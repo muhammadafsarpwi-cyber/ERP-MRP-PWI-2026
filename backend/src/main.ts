@@ -4,6 +4,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
+import { resolveTrustProxy } from './common/utils/trust-proxy.util';
 import * as path from 'path';
 import * as net from 'net';
 import * as https from 'https';
@@ -159,6 +160,12 @@ async function bootstrap() {
     }
     return originalReply(response, body, statusCode);
   };
+  // Use the real client IP (X-Forwarded-For) behind the hosting proxy, so
+  // per-IP limits are not shared by every user. See TRUST_PROXY.
+  const trustProxy = resolveTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV);
+  app.set('trust proxy', trustProxy);
+  console.log(`[HTTP] trust proxy = ${JSON.stringify(trustProxy)}`);
+
   app.use(compression({ threshold: 1024 }));
 
   // Increase payload limit for base64 audio/voice queries and bulk uploads to prevent 413 Payload Too Large

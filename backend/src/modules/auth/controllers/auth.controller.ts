@@ -3,7 +3,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagg
 import { AuthService } from '../services/auth.service';
 import { SupabaseJwtGuard } from '../guards/supabase-jwt.guard';
 import { Public } from '../decorators/public.decorator';
-import { AuthRateLimitGuard } from '../guards/auth-rate-limit.guard';
+import { AuthRateLimitGuard, AuthRateLimitProfileName } from '../guards/auth-rate-limit.guard';
 import { LoginDto, ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, UpdateOwnProfileDto, AvatarUploadDto } from '../dto/auth.dto';
 
 @ApiTags('auth')
@@ -24,6 +24,7 @@ export class AuthController {
 
   @Post('refresh')
   @Public()
+  @AuthRateLimitProfileName('refresh')
   @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Refresh access token' })
