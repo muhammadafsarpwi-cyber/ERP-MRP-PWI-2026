@@ -1,10 +1,11 @@
-import { Controller, Get, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { StockLedgerService } from '../services/stock-ledger.service';
 import { InventoryBalanceService } from '../services/inventory-balance.service';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 
 @ApiTags('inventory/reports')
 @Controller('inventory/reports')
@@ -17,13 +18,9 @@ export class StockReportController {
   ) {}
 
   /** Resolve the caller's company scope (authoritative when no explicit filter is sent). */
+  // H4: a requested companyId must be inside the caller's org scope.
   private resolveCompanyId(req: any, queryCompanyId?: string): string {
-    if (queryCompanyId) return queryCompanyId;
-    const companyId = req?.erpUser?.defaultCompanyId || req?.orgScopes?.[0]?.companyId;
-    if (!companyId) {
-      throw new BadRequestException('No company scope found. Set a default company or assign an org scope.');
-    }
-    return companyId;
+    return resolveScopedCompanyId(req, queryCompanyId);
   }
 
   @Get('stock-summary')

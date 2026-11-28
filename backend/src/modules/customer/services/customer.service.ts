@@ -8,6 +8,7 @@ import { BarcodeService } from '../../barcode/services/barcode.service';
 import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
 import { CustomerLedgerService } from './customer-ledger.service';
 import { CustomerDemoSeederService } from './customer-demo-seeder.service';
+import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 
 @Injectable()
 export class CustomerService implements OnModuleInit {
@@ -395,6 +396,10 @@ export class CustomerService implements OnModuleInit {
       );
       hasWhere = true;
     }
+
+    // H5: restricted callers see their divisions plus company-wide (unassigned)
+    // customers. Applied after every other filter (later where() would reset it).
+    applyDivisionScopeFilter(qb, 'c.divisionId', filter.allowedDivisionIds, 'allowedDivisionIds', { includeUnassigned: true });
 
     const validSortFields = [
       'createdAt',

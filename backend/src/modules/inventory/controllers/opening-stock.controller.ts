@@ -3,13 +3,17 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { OpeningStockService } from '../services/opening-stock.service';
 import { OpeningStockBatchActionDto, PostOpeningStockDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 
 const DEFAULT_COMPANY_ID = '7725aa04-a270-4314-9e82-90949cbe7791';
 
 @ApiTags('inventory/opening-stock')
 @Controller('inventory/opening-stock')
-@UseGuards(SupabaseJwtGuard)
+// H5: rejects an explicit out-of-scope divisionId (query/body/params) and
+// denies callers with no division access at all.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class OpeningStockController {
   constructor(private readonly openingStockService: OpeningStockService) {}

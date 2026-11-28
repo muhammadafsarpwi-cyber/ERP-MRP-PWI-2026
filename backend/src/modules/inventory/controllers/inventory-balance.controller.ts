@@ -5,6 +5,7 @@ import { RawMaterialReceivingService } from '../services/raw-material-receiving.
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 
 @ApiTags('inventory/balances')
 @Controller('inventory/balances')
@@ -17,13 +18,9 @@ export class InventoryBalanceController {
   ) {}
 
   /** Resolve the caller's company scope (authoritative when no explicit filter is sent). */
+  // H4: a requested companyId must be inside the caller's org scope.
   private resolveCompanyId(req: any, queryCompanyId?: string): string {
-    if (queryCompanyId) return queryCompanyId;
-    const companyId = req?.erpUser?.defaultCompanyId || req?.orgScopes?.[0]?.companyId;
-    if (!companyId) {
-      throw new BadRequestException('No company scope found. Set a default company or assign an org scope.');
-    }
-    return companyId;
+    return resolveScopedCompanyId(req, queryCompanyId);
   }
 
   @Get()

@@ -2,11 +2,15 @@ import { Controller, Get, Post, Patch, Body, Param, Query, HttpCode, HttpStatus,
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { AutomatedPrEngineService } from '../services/automated-pr-engine.service';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 
 @ApiTags('procurement/automated-pr')
 @Controller('procurement/automated-pr')
-@UseGuards(SupabaseJwtGuard)
+// H5: rejects an explicit out-of-scope divisionId (query/body/params) and
+// denies callers with no division access at all.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class AutomatedPrController {
   constructor(private readonly engineService: AutomatedPrEngineService) {}

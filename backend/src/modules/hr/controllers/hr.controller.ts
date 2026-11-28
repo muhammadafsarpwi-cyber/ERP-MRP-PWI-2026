@@ -16,11 +16,15 @@ import {
   DisburseAdvanceDto, RecoverAdvanceDto, GetAdvancesDto,
 } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard, SkipDivisionScope } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 
 @ApiTags('hr')
 @Controller('hr')
-@UseGuards(SupabaseJwtGuard)
+// H5: rejects an explicit out-of-scope divisionId (query/body/params) and
+// denies callers with no division access at all.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class HrController {
   constructor(
@@ -231,6 +235,7 @@ export class HrController {
 
   // ---- Attendance ----
   @Get('my-attendance')
+  @SkipDivisionScope() // self-service: the caller's own attendance
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.view')
   async myAttendance(@Query() query: GetMyAttendanceDto, @Request() req: any) {

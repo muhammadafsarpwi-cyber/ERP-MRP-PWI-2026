@@ -1,13 +1,18 @@
-import { Controller, Get, Post, Patch, Put, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Put, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { PurchaseRequisitionService } from '../services/purchase-requisition.service';
 import { CreatePurchaseRequisitionDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 
 @ApiTags('procurement/requisitions')
 @Controller('procurement/requisitions')
-@UseGuards(SupabaseJwtGuard)
+// H5: rejects an explicit out-of-scope divisionId (query/body/params) and
+// denies callers with no division access at all.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class PurchaseRequisitionController {
   constructor(private readonly service: PurchaseRequisitionService) {}
@@ -29,9 +34,10 @@ export class PurchaseRequisitionController {
     @Query('page') page?: number, @Query('limit') limit?: number, @Query('search') search?: string,
     @Query('companyId') companyId?: string, @Query('status') status?: string, @Query('origin') origin?: string,
     @Query('sortField') sortField?: string, @Query('sortOrder') sortOrder?: string,
+    @Req() req?: any,
   ) {
     const result = await this.service.findAll({
-      page: Number(page) || 1, limit: Number(limit) || 20, search, companyId, status, origin, sortField, sortOrder,
+      page: Number(page) || 1, limit: Number(limit) || 20, search, companyId: resolveScopedCompanyId(req, companyId), status, origin, sortField, sortOrder,
     });
     return { success: true, ...result };
   }

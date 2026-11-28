@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus,
-  UseGuards, Request, Inject, Optional, forwardRef,
+  UseGuards, Request, Inject, Optional, forwardRef, NotFoundException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { CustomerService } from '../services/customer.service';
@@ -9,12 +9,18 @@ import { CreateCustomerDto, CreateCustomerContactDto, CreateCustomerAddressDto }
 import { CustomerDocumentType } from '../entities';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
+import { assertCompanyInScope, resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { assertDivisionInScope } from '../../../common/division-scope.util';
 import { CustomerReceiptService } from '../../sales/services/customer-receipt.service';
 import { CustomerCreditService } from '../../sales/services/customer-credit.service';
 
 @ApiTags('customer/customers')
 @Controller('customer/customers')
-@UseGuards(SupabaseJwtGuard)
+// H5: DivisionScopeGuard rejects an explicit out-of-scope divisionId and
+// publishes req.allowedDivisionIds for the list filter / by-id checks below.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class CustomerController {
   constructor(
@@ -28,12 +34,32 @@ export class CustomerController {
     private readonly creditService?: CustomerCreditService,
   ) {}
 
+  /**
+   * Load a customer and refuse it when it belongs to another company or to
+   * a division outside the caller's scope. Customers with no division are
+   * company-wide master data and stay visible. Every :id route uses this.
+   */
+  private async scopedCustomer(req: any, id: string) {
+    const record = await this.customerService.findOne(id);
+    if (record.companyId) assertCompanyInScope(req, record.companyId);
+    if (record.divisionId) assertDivisionInScope(record.divisionId, req?.allowedDivisionIds);
+    return record;
+  }
+
+  /** Contacts/addresses are addressed by their own id: make sure it belongs to this customer. */
+  private assertChildOf(customer: any, relation: 'contacts' | 'addresses', childId: string) {
+    const children: any[] = Array.isArray(customer?.[relation]) ? customer[relation] : [];
+    if (!children.some((c) => c?.id === childId)) {
+      throw new NotFoundException(`Not found on customer ${customer?.id}`);
+    }
+  }
+
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission('customer.customer.create')
   @ApiOperation({ summary: 'Create a customer' })
   async create(@Body() dto: CreateCustomerDto, @Request() req: any) {
-    const companyId = req.erpUser?.defaultCompanyId || req.user?.defaultCompanyId || dto.companyId;
+    const companyId = resolveScopedCompanyId(req, dto.companyId);
     const userId = req.erpUser?.id || req.user?.id;
     const customer = await this.customerService.create({ ...dto, companyId }, userId);
     return { success: true, data: customer, message: 'Customer created successfully' };
@@ -59,8 +85,9 @@ export class CustomerController {
     @Query('sortOrder') sortOrder?: string,
     @Request() req?: any,
   ) {
-    const activeCompanyId = companyId || req?.user?.defaultCompanyId;
+    const activeCompanyId = resolveScopedCompanyId(req, companyId);
     const result = await this.customerService.findAll({
+      allowedDivisionIds: req?.allowedDivisionIds,
       page: Number(page) || 1,
       limit: Number(limit) || 20,
       search,
@@ -83,7 +110,7 @@ export class CustomerController {
   @RequirePermission('customer.customer.create')
   @ApiOperation({ summary: 'Seed safe DEMO customer records' })
   async seedDemo(@Body('companyId') companyId?: string, @Request() req?: any) {
-    const activeCompanyId = companyId || req?.user?.defaultCompanyId || '00000000-0000-0000-0000-000000000001';
+    const activeCompanyId = resolveScopedCompanyId(req, companyId);
     const seeded = await this.customerService.seedDemo(activeCompanyId, req?.user?.id);
     return { success: true, data: seeded, message: `Seeded ${seeded.length} demo customers` };
   }
@@ -94,7 +121,7 @@ export class CustomerController {
   @RequirePermission('customer.customer.view')
   @ApiOperation({ summary: 'Get top customers by sales and ledger volume' })
   async getTopCustomers(@Query('limit') limit?: number, @Request() req?: any) {
-    const companyId = req?.user?.defaultCompanyId;
+    const companyId = resolveScopedCompanyId(req);
     const top = await this.ledgerService.getTopCustomers(companyId, Number(limit) || 5);
     return { success: true, data: top };
   }
@@ -104,7 +131,7 @@ export class CustomerController {
   @RequirePermission('customer.customer.view')
   @ApiOperation({ summary: 'Get product/item sales analysis across customers' })
   async getItemAnalysis(@Request() req?: any) {
-    const companyId = req?.user?.defaultCompanyId;
+    const companyId = resolveScopedCompanyId(req);
     const analysis = await this.ledgerService.getItemAnalysis(companyId);
     return { success: true, data: analysis };
   }
@@ -113,8 +140,8 @@ export class CustomerController {
   @UseGuards(PermissionGuard)
   @RequirePermission('customer.customer.view')
   @ApiOperation({ summary: 'Get customer by ID' })
-  async findOne(@Param('id') id: string) {
-    const customer = await this.customerService.findOne(id);
+  async findOne(@Param('id') id: string, @Request() req: any) {
+    const customer = await this.scopedCustomer(req, id);
     return { success: true, data: customer };
   }
 
@@ -123,6 +150,7 @@ export class CustomerController {
   @RequirePermission('customer.customer.update')
   @ApiOperation({ summary: 'Activate customer' })
   async activate(@Param('id') id: string, @Request() req: any) {
+    await this.scopedCustomer(req, id);
     const customer = await this.customerService.activate(id, req.user?.id);
     return { success: true, data: customer, message: 'Customer activated successfully' };
   }
@@ -132,6 +160,7 @@ export class CustomerController {
   @RequirePermission('customer.customer.update')
   @ApiOperation({ summary: 'Deactivate customer' })
   async deactivate(@Param('id') id: string, @Request() req: any) {
+    await this.scopedCustomer(req, id);
     const customer = await this.customerService.deactivate(id, req.user?.id);
     return { success: true, data: customer, message: 'Customer deactivated successfully' };
   }
@@ -141,6 +170,7 @@ export class CustomerController {
   @RequirePermission('customer.customer.update')
   @ApiOperation({ summary: 'Update customer' })
   async update(@Param('id') id: string, @Body() dto: Partial<CreateCustomerDto>, @Request() req: any) {
+    await this.scopedCustomer(req, id);
     const customer = await this.customerService.update(id, dto, req.user?.id);
     return { success: true, data: customer, message: 'Customer updated successfully' };
   }
@@ -151,6 +181,7 @@ export class CustomerController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Move a customer to the Recycle Bin (recoverable soft-delete)' })
   async remove(@Param('id') id: string, @Request() req: any) {
+    await this.scopedCustomer(req, id);
     await this.customerService.remove(id, req?.erpUser?.id || req?.user?.id);
     return { success: true, message: 'Customer moved to Recycle Bin' };
   }
@@ -161,8 +192,8 @@ export class CustomerController {
   @RequirePermission('customer.customer.view')
   @ApiOperation({ summary: 'Get Customer 360 commercial and sales metrics' })
   async getSalesSummary(@Param('id') id: string, @Request() req: any) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const summary = await this.ledgerService.getSalesSummary(id, companyId);
     return { success: true, data: summary };
   }
@@ -172,8 +203,8 @@ export class CustomerController {
   @RequirePermission('customer.customer.view')
   @ApiOperation({ summary: 'Get customer product/item purchase history' })
   async getCustomerItems(@Param('id') id: string, @Request() req: any) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const items = await this.ledgerService.getCustomerItems(id, companyId);
     return { success: true, data: items };
   }
@@ -190,8 +221,8 @@ export class CustomerController {
     @Query('divisionId') divisionId?: string,
     @Request() req?: any,
   ) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const statement = await this.ledgerService.getStatement(id, companyId, {
       fromDate,
       toDate,
@@ -217,8 +248,8 @@ export class CustomerController {
     @Query('limit') limit?: number,
     @Request() req?: any,
   ) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const ledger = await this.ledgerService.getLedger(id, companyId, {
       fromDate,
       toDate,
@@ -236,8 +267,8 @@ export class CustomerController {
   @RequirePermission('customer.customer.view')
   @ApiOperation({ summary: 'Get customer 5-bucket AR aging breakdown' })
   async getAging(@Param('id') id: string, @Request() req?: any) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const aging = await this.ledgerService.getAgingAnalysis(id, companyId);
     return { success: true, data: aging };
   }
@@ -251,8 +282,8 @@ export class CustomerController {
     @Query('proposedAmount') proposedAmount?: number,
     @Request() req?: any,
   ) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     if (this.creditService) {
       const data = await this.creditService.evaluatePolicy(companyId, id, Number(proposedAmount) || 0);
       return { success: true, data };
@@ -280,8 +311,8 @@ export class CustomerController {
   @RequirePermission('customer.customer.view')
   @ApiOperation({ summary: 'Get customer ledger summary' })
   async getLedgerSummary(@Param('id') id: string, @Request() req?: any) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const summary = await this.ledgerService.getSummary(id, companyId);
     return { success: true, data: summary };
   }
@@ -296,8 +327,8 @@ export class CustomerController {
     @Body('type') type: 'DEBIT' | 'CREDIT',
     @Request() req: any,
   ) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const entry = await this.ledgerService.recordOpeningBalance(
       companyId,
       id,
@@ -339,8 +370,8 @@ export class CustomerController {
     },
     @Request() req: any,
   ) {
-    const customer = await this.customerService.findOne(id);
-    const companyId = customer.companyId || req?.user?.defaultCompanyId;
+    const customer = await this.scopedCustomer(req, id);
+    const companyId = customer.companyId;
     const userId = req.user?.id;
 
     if (this.receiptService) {
@@ -409,6 +440,7 @@ export class CustomerController {
   @RequirePermission('customer.contact.create')
   @ApiOperation({ summary: 'Add contact to customer' })
   async addContact(@Param('id') id: string, @Body() dto: CreateCustomerContactDto, @Request() req: any) {
+    await this.scopedCustomer(req, id);
     const contact = await this.customerService.addContact(id, dto, req.user?.id);
     return { success: true, data: contact, message: 'Contact added successfully' };
   }
@@ -417,7 +449,8 @@ export class CustomerController {
   @UseGuards(PermissionGuard)
   @RequirePermission('customer.contact.update')
   @ApiOperation({ summary: 'Update customer contact' })
-  async updateContact(@Param('contactId') contactId: string, @Body() dto: Partial<CreateCustomerContactDto>, @Request() req: any) {
+  async updateContact(@Param('id') id: string, @Param('contactId') contactId: string, @Body() dto: Partial<CreateCustomerContactDto>, @Request() req: any) {
+    this.assertChildOf(await this.scopedCustomer(req, id), 'contacts', contactId);
     const contact = await this.customerService.updateContact(contactId, dto, req.user?.id);
     return { success: true, data: contact, message: 'Contact updated successfully' };
   }
@@ -427,7 +460,8 @@ export class CustomerController {
   @RequirePermission('customer.contact.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Remove customer contact' })
-  async removeContact(@Param('contactId') contactId: string) {
+  async removeContact(@Param('id') id: string, @Param('contactId') contactId: string, @Request() req: any) {
+    this.assertChildOf(await this.scopedCustomer(req, id), 'contacts', contactId);
     await this.customerService.removeContact(contactId);
     return { success: true, message: 'Contact removed successfully' };
   }
@@ -438,6 +472,7 @@ export class CustomerController {
   @RequirePermission('customer.address.create')
   @ApiOperation({ summary: 'Add address to customer' })
   async addAddress(@Param('id') id: string, @Body() dto: CreateCustomerAddressDto, @Request() req: any) {
+    await this.scopedCustomer(req, id);
     const address = await this.customerService.addAddress(id, dto, req.user?.id);
     return { success: true, data: address, message: 'Address added successfully' };
   }
@@ -446,7 +481,8 @@ export class CustomerController {
   @UseGuards(PermissionGuard)
   @RequirePermission('customer.address.update')
   @ApiOperation({ summary: 'Update customer address' })
-  async updateAddress(@Param('addressId') addressId: string, @Body() dto: Partial<CreateCustomerAddressDto>, @Request() req: any) {
+  async updateAddress(@Param('id') id: string, @Param('addressId') addressId: string, @Body() dto: Partial<CreateCustomerAddressDto>, @Request() req: any) {
+    this.assertChildOf(await this.scopedCustomer(req, id), 'addresses', addressId);
     const address = await this.customerService.updateAddress(addressId, dto, req.user?.id);
     return { success: true, data: address, message: 'Address updated successfully' };
   }
@@ -456,7 +492,8 @@ export class CustomerController {
   @RequirePermission('customer.address.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Remove customer address' })
-  async removeAddress(@Param('addressId') addressId: string) {
+  async removeAddress(@Param('id') id: string, @Param('addressId') addressId: string, @Request() req: any) {
+    this.assertChildOf(await this.scopedCustomer(req, id), 'addresses', addressId);
     await this.customerService.removeAddress(addressId);
     return { success: true, message: 'Address removed successfully' };
   }

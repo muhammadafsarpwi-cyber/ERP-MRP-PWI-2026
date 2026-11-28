@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { PurchaseOrder, PurchaseOrderLine, PurchaseOrderImportUpdate } from '../entities';
 import { CreatePurchaseOrderDto, UpdatePurchaseOrderDto, PurchaseOrderFilterDto, AddPoImportUpdateDto } from '../dto';
+import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { Item, Uom } from '../../item/entities';
 import {
   extractAuditActor,
@@ -301,6 +302,9 @@ export class PurchaseOrderService {
     if (status) { qb[hasWhere ? 'andWhere' : 'where']('po.status = :status', { status }); hasWhere = true; }
     if (origin && origin !== 'ALL') { qb[hasWhere ? 'andWhere' : 'where']('po.purchaseOrigin = :origin', { origin: origin.toUpperCase() }); hasWhere = true; }
     if (search) { qb[hasWhere ? 'andWhere' : 'where']('(po.poCode ILIKE :search)', { search: `%${search}%` }); hasWhere = true; }
+    // H5: hide other divisions' POs. Division is optional on a PO, so POs with
+    // no division stay visible company-wide. Applied after all other filters.
+    applyDivisionScopeFilter(qb, 'po.divisionId', filter.allowedDivisionIds, 'allowedDivisionIds', { includeUnassigned: true });
     const validSortFields = ['createdAt', 'poCode', 'orderDate', 'status', 'totalAmount'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';
     const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';

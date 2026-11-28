@@ -1,13 +1,18 @@
-import { Controller, Get, Post, Patch, Body, Param, Query, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { QuotationService } from '../services/quotation.service';
 import { CreateQuotationDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 
 @ApiTags('procurement/quotations')
 @Controller('procurement/quotations')
-@UseGuards(SupabaseJwtGuard)
+// H5: rejects an explicit out-of-scope divisionId (query/body/params) and
+// denies callers with no division access at all.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class QuotationController {
   constructor(private readonly service: QuotationService) {}
@@ -30,9 +35,10 @@ export class QuotationController {
     @Query('companyId') companyId?: string, @Query('supplierId') supplierId?: string,
     @Query('rfqId') rfqId?: string, @Query('status') status?: string,
     @Query('sortField') sortField?: string, @Query('sortOrder') sortOrder?: string,
+    @Req() req?: any,
   ) {
     const result = await this.service.findAll({
-      page: Number(page) || 1, limit: Number(limit) || 20, search, companyId, supplierId, rfqId, status, sortField, sortOrder,
+      page: Number(page) || 1, limit: Number(limit) || 20, search, companyId: resolveScopedCompanyId(req, companyId), supplierId, rfqId, status, sortField, sortOrder,
     });
     return { success: true, ...result };
   }

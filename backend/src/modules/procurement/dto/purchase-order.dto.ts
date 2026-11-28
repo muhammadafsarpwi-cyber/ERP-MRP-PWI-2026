@@ -13,6 +13,7 @@ import {
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsUUID } from '../../../common/uuid-loose.validator';
+import type { DivisionAccess } from '../../../common/division-scope.util';
 
 export class CreatePurchaseOrderLineDto {
   @ApiPropertyOptional({ description: 'Line ID' })
@@ -422,6 +423,9 @@ export class UpdatePurchaseOrderDto {
 }
 
 export class PurchaseOrderFilterDto {
+  /** Server-derived division access (never from the client; no validator ⇒ stripped from input). */
+  allowedDivisionIds?: DivisionAccess;
+
   @ApiPropertyOptional({ description: 'Page number', default: 1 })
   @IsNumber()
   @IsOptional()

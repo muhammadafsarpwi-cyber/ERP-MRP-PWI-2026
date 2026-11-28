@@ -3,11 +3,16 @@ import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiBearerAuth } from '@nestj
 import { SupplierService } from '../services/supplier.service';
 import { CreateSupplierDto, CreateSupplierItemDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 
 @ApiTags('procurement/suppliers')
 @Controller('procurement/suppliers')
-@UseGuards(SupabaseJwtGuard)
+// H5: rejects an explicit out-of-scope divisionId (query/body/params) and
+// denies callers with no division access at all.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class SupplierController {
   constructor(private readonly supplierService: SupplierService) {}
@@ -17,7 +22,7 @@ export class SupplierController {
   @RequirePermission('procurement.supplier.create')
   @ApiOperation({ summary: 'Create a supplier' })
   async create(@Body() dto: CreateSupplierDto, @Req() req: any) {
-    const companyId = req.erpUser?.defaultCompanyId || req.user?.defaultCompanyId || dto.companyId;
+    const companyId = resolveScopedCompanyId(req, dto.companyId);
     const userId = req.erpUser?.id || req.user?.id;
     const supplier = await this.supplierService.create({ ...dto, companyId }, userId);
     return { success: true, data: supplier, message: 'Supplier created successfully' };
@@ -31,9 +36,10 @@ export class SupplierController {
     @Query('page') page?: number, @Query('limit') limit?: number, @Query('search') search?: string,
     @Query('companyId') companyId?: string, @Query('status') status?: string,
     @Query('sortField') sortField?: string, @Query('sortOrder') sortOrder?: string,
+    @Req() req?: any,
   ) {
     const result = await this.supplierService.findAll({
-      page: Number(page) || 1, limit: Number(limit) || 20, search, companyId, status, sortField, sortOrder,
+      page: Number(page) || 1, limit: Number(limit) || 20, search, companyId: resolveScopedCompanyId(req, companyId), status, sortField, sortOrder,
     });
     return { success: true, ...result };
   }

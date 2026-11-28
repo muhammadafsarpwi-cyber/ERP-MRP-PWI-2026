@@ -4,19 +4,38 @@ import { PurchaseOrderService } from '../services/purchase-order.service';
 import { CreatePurchaseOrderDto, UpdatePurchaseOrderDto, AddPoImportUpdateDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
+import { assertCompanyInScope, resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { assertDivisionInScope } from '../../../common/division-scope.util';
 
 @ApiTags('procurement/orders')
 @Controller('procurement/orders')
-@UseGuards(SupabaseJwtGuard)
+// H5: DivisionScopeGuard rejects an explicit out-of-scope divisionId and
+// publishes req.allowedDivisionIds for the list filter / by-id checks below.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class PurchaseOrderController {
   constructor(private readonly service: PurchaseOrderService) {}
+
+  /**
+   * Load a PO and refuse it when it belongs to another company or to a
+   * division outside the caller's scope (POs with no division are
+   * company-wide). Every :id route goes through this.
+   */
+  private async scopedPo(req: any, id: string) {
+    const po = await this.service.findOne(id);
+    if (po.companyId) assertCompanyInScope(req, po.companyId);
+    if (po.divisionId) assertDivisionInScope(po.divisionId, req.allowedDivisionIds);
+    return po;
+  }
 
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.order.create')
   @ApiOperation({ summary: 'Create purchase order' })
-  async create(@Body() dto: CreatePurchaseOrderDto) {
+  async create(@Req() req: any, @Body() dto: CreatePurchaseOrderDto) {
+    dto.companyId = resolveScopedCompanyId(req, dto.companyId);
     const po = await this.service.create(dto);
     return { success: true, data: po, message: 'Purchase order created successfully' };
   }
@@ -30,9 +49,13 @@ export class PurchaseOrderController {
     @Query('companyId') companyId?: string, @Query('supplierId') supplierId?: string,
     @Query('status') status?: string, @Query('origin') origin?: string,
     @Query('sortField') sortField?: string, @Query('sortOrder') sortOrder?: string,
+    @Req() req?: any,
   ) {
     const result = await this.service.findAll({
-      page: Number(page) || 1, limit: Number(limit) || 20, search, companyId, supplierId, status, origin, sortField, sortOrder,
+      page: Number(page) || 1, limit: Number(limit) || 20, search,
+      companyId: resolveScopedCompanyId(req, companyId),
+      allowedDivisionIds: req?.allowedDivisionIds,
+      supplierId, status, origin, sortField, sortOrder,
     });
     return { success: true, ...result };
   }
@@ -50,7 +73,8 @@ export class PurchaseOrderController {
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.order.view')
   @ApiOperation({ summary: 'Get import milestone & date revision history for a PO' })
-  async getImportUpdates(@Param('id') id: string) {
+  async getImportUpdates(@Req() req: any, @Param('id') id: string) {
+    await this.scopedPo(req, id);
     const updates = await this.service.getImportUpdates(id);
     return { success: true, data: updates };
   }
@@ -60,6 +84,7 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.create')
   @ApiOperation({ summary: 'Add an import milestone update or date revision to a PO' })
   async addImportUpdate(@Param('id') id: string, @Body() dto: AddPoImportUpdateDto, @Req() req: any) {
+    await this.scopedPo(req, id);
     const result = await this.service.addImportUpdate(id, dto, {
       id: req.user?.id,
       name: req.user?.fullName || req.user?.email || 'User',
@@ -71,8 +96,8 @@ export class PurchaseOrderController {
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.order.view')
   @ApiOperation({ summary: 'Get purchase order by ID' })
-  async findOne(@Param('id') id: string) {
-    const po = await this.service.findOne(id);
+  async findOne(@Req() req: any, @Param('id') id: string) {
+    const po = await this.scopedPo(req, id);
     return { success: true, data: po };
   }
 
@@ -82,6 +107,7 @@ export class PurchaseOrderController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Update purchase order' })
   async update(@Req() req: any, @Param('id') id: string, @Body() dto: UpdatePurchaseOrderDto) {
+    await this.scopedPo(req, id);
     const po = await this.service.update(id, dto, req.user?.id, req);
     return { success: true, data: po, message: 'Purchase order updated successfully' };
   }
@@ -91,7 +117,8 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.submit')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Submit purchase order' })
-  async submit(@Param('id') id: string) {
+  async submit(@Req() req: any, @Param('id') id: string) {
+    await this.scopedPo(req, id);
     const po = await this.service.submit(id);
     return { success: true, data: po, message: 'Purchase order submitted' };
   }
@@ -101,7 +128,8 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Approve purchase order' })
-  async approve(@Param('id') id: string) {
+  async approve(@Req() req: any, @Param('id') id: string) {
+    await this.scopedPo(req, id);
     const po = await this.service.approve(id);
     return { success: true, data: po, message: 'Purchase order approved' };
   }
@@ -111,7 +139,8 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.cancel')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel purchase order' })
-  async cancel(@Param('id') id: string, @Body('reason') reason: string) {
+  async cancel(@Req() req: any, @Param('id') id: string, @Body('reason') reason: string) {
+    await this.scopedPo(req, id);
     const po = await this.service.cancel(id, reason);
     return { success: true, data: po, message: 'Purchase order cancelled' };
   }
@@ -121,7 +150,8 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Close purchase order' })
-  async close(@Param('id') id: string) {
+  async close(@Req() req: any, @Param('id') id: string) {
+    await this.scopedPo(req, id);
     const po = await this.service.close(id);
     return { success: true, data: po, message: 'Purchase order closed' };
   }
@@ -130,7 +160,8 @@ export class PurchaseOrderController {
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.order.create')
   @ApiOperation({ summary: 'Add line to purchase order' })
-  async addLine(@Param('id') id: string, @Body() dto: any) {
+  async addLine(@Req() req: any, @Param('id') id: string, @Body() dto: any) {
+    await this.scopedPo(req, id);
     const line = await this.service.addLine(id, dto);
     return { success: true, data: line, message: 'PO line added' };
   }
@@ -140,7 +171,8 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.update', 'procurement.order.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Remove line from purchase order' })
-  async removeLine(@Param('id') id: string, @Param('lineId') lineId: string) {
+  async removeLine(@Req() req: any, @Param('id') id: string, @Param('lineId') lineId: string) {
+    await this.scopedPo(req, id);
     await this.service.removeLine(id, lineId);
     return { success: true, message: 'PO line removed' };
   }
@@ -150,7 +182,8 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.delete', 'procurement.order.cancel')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete purchase order' })
-  async remove(@Param('id') id: string) {
+  async remove(@Req() req: any, @Param('id') id: string) {
+    await this.scopedPo(req, id);
     await this.service.remove(id);
     return { success: true, message: 'Purchase order deleted successfully' };
   }

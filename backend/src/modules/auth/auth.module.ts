@@ -8,6 +8,7 @@ import { PermissionGuard } from './guards/permission.guard';
 import { OrgScopeGuard } from './guards/org-scope.guard';
 import { DivisionScopeGuard } from './guards/division-scope.guard';
 import { AuthRateLimitGuard } from './guards/auth-rate-limit.guard';
+import { CompanyScopeGuard } from './guards/company-scope.guard';
 import { UserModule } from '../user/user.module';
 import { PermissionModule } from '../permission/permission.module';
 
@@ -23,6 +24,11 @@ import { PermissionModule } from '../permission/permission.module';
     {
       provide: APP_GUARD,
       useClass: SupabaseJwtGuard,
+    },
+    // H4: must stay AFTER SupabaseJwtGuard (global guards run in this order).
+    {
+      provide: APP_GUARD,
+      useClass: CompanyScopeGuard,
     },
     SupabaseJwtGuard,
     PermissionGuard,

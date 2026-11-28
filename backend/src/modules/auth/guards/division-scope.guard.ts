@@ -14,6 +14,14 @@ export const REQUIRE_DIVISION_SCOPE_KEY = 'require_division_scope';
  */
 export const RequireDivisionScope = () => SetMetadata(REQUIRE_DIVISION_SCOPE_KEY, true);
 
+/**
+ * Opt a single handler out of a class-level DivisionScopeGuard — only for
+ * self-service routes that read the caller's OWN data (e.g. my attendance),
+ * where division access is irrelevant.
+ */
+export const SKIP_DIVISION_SCOPE_KEY = 'skip_division_scope';
+export const SkipDivisionScope = () => SetMetadata(SKIP_DIVISION_SCOPE_KEY, true);
+
 /** Body/query/route keys that may carry an explicit division reference. */
 const DIVISION_KEYS = ['divisionId', 'division_id'];
 
@@ -42,6 +50,12 @@ export class DivisionScopeGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
+
+    if (
+      this.reflector.getAllAndOverride<boolean>(SKIP_DIVISION_SCOPE_KEY, [context.getHandler(), context.getClass()])
+    ) {
+      return true;
+    }
 
     const permissionCode = this.reflector.getAllAndOverride<string>(REQUIRE_PERMISSION_KEY, [
       context.getHandler(),

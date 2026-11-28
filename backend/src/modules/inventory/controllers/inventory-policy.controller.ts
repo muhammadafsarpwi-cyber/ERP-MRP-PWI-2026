@@ -1,10 +1,11 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, HttpCode, HttpStatus, UseGuards, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { InventoryPolicyService } from '../services/inventory-policy.service';
 import { CreateInventoryPolicyDto, UpdateInventoryPolicyDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 
 @ApiTags('inventory/policies')
 @Controller('inventory/policies')
@@ -13,13 +14,9 @@ import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guar
 export class InventoryPolicyController {
   constructor(private readonly inventoryPolicyService: InventoryPolicyService) {}
 
+  // H4: a requested companyId must be inside the caller's org scope.
   private resolveCompanyId(req: any, queryCompanyId?: string): string {
-    if (queryCompanyId) return queryCompanyId;
-    const companyId = req?.erpUser?.defaultCompanyId || req?.orgScopes?.[0]?.companyId;
-    if (!companyId) {
-      throw new BadRequestException('No company scope found. Set a default company or assign an org scope.');
-    }
-    return companyId;
+    return resolveScopedCompanyId(req, queryCompanyId);
   }
 
   @Post()
