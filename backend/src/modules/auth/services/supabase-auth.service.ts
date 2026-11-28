@@ -47,10 +47,12 @@ export class SupabaseAuthService {
   }
 
   async verifyToken(token: string): Promise<SupabaseJwtPayload> {
-    // First, try to verify as a locally-issued JWT (fallback tokens)
+    // First, try to verify as a locally-issued JWT (fallback tokens).
+    // Signature is verified with JWT_SECRET (HS256 only); refresh tokens are
+    // never accepted as access tokens.
     try {
-      const payload = jwt.verify(token, this.localJwtSecret) as any;
-      if (payload.sub && payload.iss === 'pwi-local-auth') {
+      const payload = jwt.verify(token, this.localJwtSecret, { algorithms: ['HS256'] }) as any;
+      if (payload.sub && payload.iss === 'pwi-local-auth' && payload.type !== 'refresh') {
         return { sub: payload.sub, email: payload.email, role: payload.role };
       }
     } catch {
@@ -73,7 +75,11 @@ export class SupabaseAuthService {
       return cached.payload;
     }
 
-    // Try Supabase API, fall back to local if quota exhausted
+    // Verify via the Supabase API. There is deliberately NO fallback that
+    // decodes the token without checking its signature: a token Supabase
+    // rejects (or cannot check) is rejected here too. When Supabase Auth is
+    // down, users sign in again through the local fallback login, which
+    // issues HS256 tokens verified above.
     try {
       const payload = await this.verifyTokenViaSupabase(token);
       const decoded = jwt.decode(token) as { exp?: number } | null;
@@ -89,39 +95,10 @@ export class SupabaseAuthService {
       }
       return payload;
     } catch (error) {
-      // If Supabase is down/quota exhausted, try decoding locally with JWT_SECRET
-      try {
-        const payload = jwt.verify(token, this.localJwtSecret) as any;
-        if (payload.sub) {
-          return { sub: payload.sub, email: payload.email, role: payload.role };
-        }
-      } catch {}
-
-      // Fallback: if Supabase API is down or quota exhausted (402), decode token and verify user in PostgreSQL
-      try {
-        const decoded = jwt.decode(token) as any;
-        const nowSec = Math.floor(Date.now() / 1000);
-        if (decoded && decoded.sub && (!decoded.exp || decoded.exp > nowSec)) {
-          const rows = await this.dataSource.query(
-            `SELECT id, email, role FROM auth.users WHERE id = $1 AND (banned_until IS NULL OR banned_until < NOW()) LIMIT 1`,
-            [decoded.sub],
-          );
-          if (rows && rows.length > 0) {
-            this.logger.log(`Fallback auth: validated user ${decoded.email || decoded.sub} directly against PostgreSQL`);
-            const payload: SupabaseJwtPayload = {
-              sub: rows[0].id,
-              email: rows[0].email,
-              role: rows[0].role || 'authenticated',
-            };
-            this.verifyCache.set(token, { payload, expiresAt: now + SupabaseAuthService.VERIFY_CACHE_TTL_MS });
-            return payload;
-          }
-        }
-      } catch {}
-
-      throw error;
+      throw error instanceof UnauthorizedException
+        ? error
+        : new UnauthorizedException('Invalid or expired token');
     }
-
   }
 
   private validateJwtSecret(): void {
@@ -151,7 +128,7 @@ export class SupabaseAuthService {
       if (!secret) {
         throw new UnauthorizedException('JWT secret not configured');
       }
-      return jwt.verify(token, secret) as SupabaseJwtPayload;
+      return jwt.verify(token, secret, { algorithms: ['HS256'] }) as SupabaseJwtPayload;
     } catch (error) {
       if (error instanceof UnauthorizedException) throw error;
       this.logger.warn(`Local JWT verification failed: ${error.message}`);
@@ -380,7 +357,7 @@ export class SupabaseAuthService {
   ): Promise<{ accessToken: string; refreshToken: string; user: any }> {
     // First, check if this is a locally-issued refresh token
     try {
-      const payload = jwt.verify(refreshToken, this.localJwtSecret) as any;
+      const payload = jwt.verify(refreshToken, this.localJwtSecret, { algorithms: ['HS256'] }) as any;
       if (payload.iss === 'pwi-local-auth' && payload.type === 'refresh' && payload.sub) {
         return this.refreshLocalSession(payload.sub);
       }
@@ -410,16 +387,11 @@ export class SupabaseAuthService {
 
       const data = await response.json();
 
-      // Quota/service issues — try to decode the original refresh token for a local refresh
-      if (response.status === 402 || response.status === 500 || response.status === 503) {
-        this.logger.warn(`Supabase refresh API returned ${response.status} — attempting local fallback`);
-        // Try to extract sub from the expired/original Supabase refresh token
-        try {
-          const decoded = jwt.decode(refreshToken) as any;
-          if (decoded?.sub) {
-            return this.refreshLocalSession(decoded.sub);
-          }
-        } catch {}
+      // Quota/service issues: the Supabase refresh token cannot be verified,
+      // so it must NOT be trusted (never decode it without verification).
+      // The user signs in again and gets a locally-issued session instead.
+      if (response.status === 402 || response.status >= 500) {
+        this.logger.warn(`Supabase refresh API returned ${response.status} — refresh rejected, re-login required`);
         throw new UnauthorizedException('Unable to refresh session — Supabase service unavailable');
       }
 
@@ -436,14 +408,7 @@ export class SupabaseAuthService {
       };
     } catch (error) {
       if (error instanceof UnauthorizedException) throw error;
-      this.logger.warn(`Supabase refresh API unreachable: ${error.message}`);
-      // Try local fallback with decoded token
-      try {
-        const decoded = jwt.decode(refreshToken) as any;
-        if (decoded?.sub) {
-          return this.refreshLocalSession(decoded.sub);
-        }
-      } catch {}
+      this.logger.warn(`Supabase refresh API unreachable: ${error.message} — refresh rejected, re-login required`);
       throw new UnauthorizedException('Unable to refresh session');
     }
   }
