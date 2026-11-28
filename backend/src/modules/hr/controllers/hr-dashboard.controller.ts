@@ -3,11 +3,13 @@ import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger'
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { HrDashboardService } from '../services/hr-dashboard.service';
 
 @ApiTags('hr')
 @Controller('hr')
-@UseGuards(SupabaseJwtGuard, OrgScopeGuard)
+// H5: dashboard numbers are narrowed to the caller's divisions.
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class HrDashboardController {
   constructor(private readonly hrDashboardService: HrDashboardService) {}
@@ -45,6 +47,7 @@ export class HrDashboardController {
       divisionId,
       sectionId,
       departmentId,
+      allowedDivisionIds: req.allowedDivisionIds,
     });
     return { success: true, data };
   }

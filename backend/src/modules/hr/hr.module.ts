@@ -22,6 +22,7 @@ import { PermissionModule } from '../permission/permission.module';
 import { UserModule } from '../user/user.module';
 import { BarcodeModule } from '../barcode/barcode.module';
 import { FinanceModule } from '../finance/finance.module';
+import { HrDivisionScopeService } from './services/hr-division-scope.service';
 
 @Module({
   imports: [
@@ -39,7 +40,7 @@ import { FinanceModule } from '../finance/finance.module';
     FinanceModule,
   ],
   controllers: [HrController, HrDashboardController],
-  providers: [HrService, HrDashboardService, HrRegularizationsService, HrOvertimeService, HrAdvancesService],
+  providers: [HrService, HrDashboardService, HrRegularizationsService, HrOvertimeService, HrAdvancesService, HrDivisionScopeService],
   exports: [HrService],
 })
 export class HrModule {}

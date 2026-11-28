@@ -15,6 +15,7 @@ import {
   HR_REGULARIZATION_TYPES,
 } from '../dto';
 import crypto from 'crypto';
+import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 
 const HR_REG_BLOCKED_STATUSES = new Set(['LEAVE', 'HOLIDAY', 'WEEKEND']);
 const HR_REG_BLOCKED_REQ_STATUS = new Set(['LEAVE', 'HOLIDAY', 'WEEKEND']);
@@ -178,6 +179,7 @@ export class HrRegularizationsService {
     if (opts.employeeId) qb.andWhere('r.employeeId = :employeeId', { employeeId: opts.employeeId });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.type) qb.andWhere('r.correctionType = :correctionType', { correctionType: opts.type });
     if (opts.dateFrom) qb.andWhere(`TO_CHAR(r.attendanceDate, 'YYYY-MM-DD') >= :dateFrom`, { dateFrom: opts.dateFrom });

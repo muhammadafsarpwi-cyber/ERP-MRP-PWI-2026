@@ -4,6 +4,8 @@ import { HrService } from '../services/hr.service';
 import { HrRegularizationsService } from '../services/hr-regularizations.service';
 import { HrOvertimeService } from '../services/hr-overtime.service';
 import { HrAdvancesService } from '../services/hr-advances.service';
+import { HrDivisionScopeService } from '../services/hr-division-scope.service';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 import {
   CreateHrDesignationDto, CreateHrEmployeeDto, CreateHrAttendanceDto,
   CreateHrLeaveRequestDto, UpdateHrLeaveRequestDto, ApproveHrLeaveDto, RejectHrLeaveDto,
@@ -32,6 +34,9 @@ export class HrController {
     private readonly regularizationService: HrRegularizationsService,
     private readonly overtimeService: HrOvertimeService,
     private readonly advancesService: HrAdvancesService,
+    // H5: every HR record is checked against the caller's divisions through
+    // its employee (employee → department → division).
+    private readonly hrScope: HrDivisionScopeService,
   ) {}
 
   // ---- Shift Roster ----
@@ -39,7 +44,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.shift_roster.view')
   async shiftRosterOptions(@Request() req: any) {
-    const data = await this.hrService.getShiftRosterOptions(req.user?.id);
+    const data = await this.hrScope.filterOptions(req, await this.hrService.getShiftRosterOptions(req.user?.id));
     return { success: true, data };
   }
 
@@ -47,7 +52,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.shift_roster.view')
   async shiftRoster(@Query() query: GetShiftRosterDto, @Request() req: any) {
-    const data = await this.hrService.getShiftRoster(req.user?.id, query);
+    const data = await this.hrService.getShiftRoster(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, data };
   }
 
@@ -55,6 +60,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.shift_roster.view')
   async shiftRosterById(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'shiftRoster', id);
     const data = await this.hrService.getShiftRosterById(req.user?.id, id);
     return { success: true, data };
   }
@@ -63,6 +69,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.shift_roster.create')
   async createShiftRoster(@Body() dto: CreateHrShiftRosterDto, @Request() req: any) {
+    await this.hrScope.assertBody(req, dto);
     const data = await this.hrService.createShiftRoster(req.user?.id, dto);
     return { success: true, data, message: 'Shift assignment created' };
   }
@@ -71,6 +78,8 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.shift_roster.update')
   async updateShiftRoster(@Param('id') id: string, @Body() dto: UpdateHrShiftRosterDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'shiftRoster', id);
+    await this.hrScope.assertBody(req, dto);
     const data = await this.hrService.updateShiftRoster(req.user?.id, id, dto);
     return { success: true, data, message: 'Shift assignment updated' };
   }
@@ -80,6 +89,7 @@ export class HrController {
   @RequirePermission('hr.shift_roster.delete')
   @HttpCode(HttpStatus.OK)
   async deleteShiftRoster(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'shiftRoster', id);
     const data = await this.hrService.softDeleteShiftRoster(req.user?.id, id);
     return { success: true, data, message: 'Shift assignment removed' };
   }
@@ -89,7 +99,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.live_map.view')
   async liveMapOptions(@Request() req: any) {
-    const data = await this.hrService.getLiveMapOptions(req.user?.id);
+    const data = await this.hrScope.filterOptions(req, await this.hrService.getLiveMapOptions(req.user?.id));
     return { success: true, data };
   }
 
@@ -97,7 +107,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.live_map.view')
   async liveMap(@Query() query: GetLiveMapDto, @Request() req: any) {
-    const data = await this.hrService.getLiveMap(req.user?.id, query);
+    const data = await this.hrService.getLiveMap(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, data };
   }
 
@@ -139,7 +149,7 @@ export class HrController {
   )
   async employeeLookup(@Request() req: any, @Query('departmentId') departmentId?: string) {
     try {
-      const data = await this.hrService.getEmployeeLookup(req.user?.id, departmentId);
+      const data = await this.hrScope.filterEmployeeRows(req, await this.hrService.getEmployeeLookup(req.user?.id, departmentId));
       return { success: true, data: Array.isArray(data) ? data : [] };
     } catch {
       return { success: true, data: [] };
@@ -156,15 +166,17 @@ export class HrController {
     @Query('departmentId') departmentId?: string, @Query('designationId') designationId?: string,
     @Query('divisionId') divisionId?: string, @Query('sectionId') sectionId?: string,
   ) {
-    const effectiveCompanyId = companyId || req.user?.defaultCompanyId || '7725aa04-a270-4314-9e82-90949cbe7791';
-    const result = await this.hrService.listEmployees(effectiveCompanyId, { page, limit, search, status, departmentId, designationId, divisionId, sectionId });
+    // req.user has no defaultCompanyId (it fell through to a hardcoded company); use the scoped company.
+    const effectiveCompanyId = resolveScopedCompanyId(req, companyId);
+    const result = await this.hrService.listEmployees(effectiveCompanyId, { page, limit, search, status, departmentId, designationId, divisionId, sectionId, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, ...result };
   }
 
   @Get('employees/:id')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.view')
-  async findEmployee(@Param('id') id: string) {
+  async findEmployee(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
     const data = await this.hrService.findEmployee(id);
     return { success: true, data };
   }
@@ -172,7 +184,8 @@ export class HrController {
   @Post('employees')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.create')
-  async createEmployee(@Body() dto: CreateHrEmployeeDto) {
+  async createEmployee(@Body() dto: CreateHrEmployeeDto, @Request() req: any) {
+    await this.hrScope.assertBody(req, dto);
     const data = await this.hrService.createEmployee(dto);
     return { success: true, data, message: 'Employee created' };
   }
@@ -180,7 +193,8 @@ export class HrController {
   @Post('employees/bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.create')
-  async bulkImportEmployees(@Body() body: { companyId: string; employees: any[] }) {
+  async bulkImportEmployees(@Body() body: { companyId: string; employees: any[] }, @Request() req: any) {
+    await this.hrScope.assertBody(req, body.employees || []);
     const data = await this.hrService.bulkImportEmployees(body.companyId, body.employees || []);
     return { success: true, data, message: `Processed ${data.total} employees: ${data.created} created, ${data.updated} updated.` };
   }
@@ -188,7 +202,9 @@ export class HrController {
   @Patch('employees/:id')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.update')
-  async updateEmployee(@Param('id') id: string, @Body() dto: Partial<CreateHrEmployeeDto>) {
+  async updateEmployee(@Param('id') id: string, @Body() dto: Partial<CreateHrEmployeeDto>, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
+    await this.hrScope.assertBody(req, dto);
     const data = await this.hrService.updateEmployee(id, dto);
     return { success: true, data, message: 'Employee updated' };
   }
@@ -196,7 +212,8 @@ export class HrController {
   @Delete('employees/:id')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.delete')
-  async deleteEmployee(@Param('id') id: string) {
+  async deleteEmployee(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
     const data = await this.hrService.deleteEmployee(id);
     return { success: true, data, message: 'Employee status toggled' };
   }
@@ -204,7 +221,8 @@ export class HrController {
   @Post('employees/:id/skills')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.update')
-  async addSkill(@Param('id') id: string, @Body() dto: any) {
+  async addSkill(@Param('id') id: string, @Body() dto: any, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
     const data = await this.hrService.addSkill(id, dto);
     return { success: true, data, message: 'Skill added' };
   }
@@ -212,7 +230,8 @@ export class HrController {
   @Post('employees/:id/training')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.update')
-  async addTraining(@Param('id') id: string, @Body() dto: any) {
+  async addTraining(@Param('id') id: string, @Body() dto: any, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
     const data = await this.hrService.addTraining(id, dto);
     return { success: true, data, message: 'Training added' };
   }
@@ -220,7 +239,8 @@ export class HrController {
   @Post('employees/:id/documents')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.update')
-  async addDocument(@Param('id') id: string, @Body() dto: any) {
+  async addDocument(@Param('id') id: string, @Body() dto: any, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
     const data = await this.hrService.addDocument(id, dto);
     return { success: true, data, message: 'Document added' };
   }
@@ -228,7 +248,8 @@ export class HrController {
   @Get('employees/:id/histories')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.view')
-  async listHistories(@Param('id') id: string) {
+  async listHistories(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
     const data = await this.hrService.listHistories(id);
     return { success: true, data };
   }
@@ -247,7 +268,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.view')
   async attendanceRegisterOptions(@Request() req: any) {
-    const data = await this.hrService.getAttendanceRegisterOptions(req.user?.id);
+    const data = await this.hrScope.filterOptions(req, await this.hrService.getAttendanceRegisterOptions(req.user?.id));
     return { success: true, data };
   }
 
@@ -255,7 +276,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.view')
   async attendanceRegister(@Query() query: GetAttendanceRegisterDto, @Request() req: any) {
-    const data = await this.hrService.getAttendanceRegister(req.user?.id, query);
+    const data = await this.hrService.getAttendanceRegister(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, data };
   }
 
@@ -265,15 +286,17 @@ export class HrController {
   async listAttendance(
     @Query('companyId') companyId: string, @Query('page') page?: number, @Query('limit') limit?: number,
     @Query('employeeId') employeeId?: string, @Query('from') from?: string, @Query('to') to?: string,
+    @Request() req?: any,
   ) {
-    const result = await this.hrService.listAttendance(companyId, { page, limit, employeeId, from, to });
+    const result = await this.hrService.listAttendance(resolveScopedCompanyId(req, companyId), { page, limit, employeeId, from, to, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, ...result };
   }
 
   @Post('attendance')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.manage')
-  async recordAttendance(@Body() dto: CreateHrAttendanceDto) {
+  async recordAttendance(@Body() dto: CreateHrAttendanceDto, @Request() req: any) {
+    await this.hrScope.assertBody(req, dto);
     const data = await this.hrService.recordAttendance(dto);
     return { success: true, data, message: 'Attendance recorded' };
   }
@@ -299,7 +322,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.leave.view')
   async leaveRequestOptions(@Request() req: any) {
-    const data = await this.hrService.getLeaveRequestOptions(req.user?.id);
+    const data = await this.hrScope.filterOptions(req, await this.hrService.getLeaveRequestOptions(req.user?.id));
     return { success: true, data };
   }
 
@@ -307,7 +330,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.leave.view')
   async listLeaveRequests(@Query() query: GetLeaveRequestsDto, @Request() req: any) {
-    const data = await this.hrService.listLeaveRequests(req.user?.id, query);
+    const data = await this.hrService.listLeaveRequests(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, data };
   }
 
@@ -315,6 +338,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.leave.view')
   async leaveRequestById(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'leaveRequest', id);
     const data = await this.hrService.getLeaveRequestById(req.user?.id, id);
     return { success: true, data };
   }
@@ -323,6 +347,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.leave.create')
   async createLeaveRequest(@Body() dto: CreateHrLeaveRequestDto, @Request() req: any) {
+    await this.hrScope.assertBody(req, dto);
     const data = await this.hrService.createLeaveRequest(req.user?.id, dto);
     return { success: true, data, message: 'Leave request submitted' };
   }
@@ -331,6 +356,8 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.leave.update')
   async updateLeaveRequest(@Param('id') id: string, @Body() dto: UpdateHrLeaveRequestDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'leaveRequest', id);
+    await this.hrScope.assertBody(req, dto);
     const data = await this.hrService.updateLeaveRequest(req.user?.id, id, dto);
     return { success: true, data, message: 'Leave request updated' };
   }
@@ -340,6 +367,7 @@ export class HrController {
   @RequirePermission('hr.leave.delete')
   @HttpCode(HttpStatus.OK)
   async deleteLeaveRequest(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'leaveRequest', id);
     const data = await this.hrService.deleteLeaveRequest(req.user?.id, id);
     return { success: true, data, message: 'Leave request removed' };
   }
@@ -349,6 +377,7 @@ export class HrController {
   @RequirePermission('hr.leave.manage')
   @HttpCode(HttpStatus.OK)
   async approveLeave(@Param('id') id: string, @Body() dto: ApproveHrLeaveDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'leaveRequest', id);
     const data = await this.hrService.approveLeave(req.user?.id, id, dto);
     return { success: true, data, message: 'Leave approved' };
   }
@@ -358,6 +387,7 @@ export class HrController {
   @RequirePermission('hr.leave.manage')
   @HttpCode(HttpStatus.OK)
   async rejectLeave(@Param('id') id: string, @Body() dto: RejectHrLeaveDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'leaveRequest', id);
     const data = await this.hrService.rejectLeave(req.user?.id, id, dto);
     return { success: true, data, message: 'Leave rejected' };
   }
@@ -367,6 +397,7 @@ export class HrController {
   @RequirePermission('hr.leave.manage')
   @HttpCode(HttpStatus.OK)
   async cancelLeave(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'leaveRequest', id);
     const data = await this.hrService.cancelLeave(req.user?.id, id);
     return { success: true, data, message: 'Leave cancelled' };
   }
@@ -410,7 +441,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.regularization.view')
   async regularizationOptions(@Request() req: any) {
-    const data = await this.regularizationService.getRegularizationOptions(req.user?.id);
+    const data = await this.hrScope.filterOptions(req, await this.regularizationService.getRegularizationOptions(req.user?.id));
     return { success: true, data };
   }
 
@@ -418,7 +449,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.regularization.view')
   async listRegularizations(@Query() query: GetRegularizationsDto, @Request() req: any) {
-    const data = await this.regularizationService.listRegularizations(req.user?.id, query);
+    const data = await this.regularizationService.listRegularizations(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, data };
   }
 
@@ -426,6 +457,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.regularization.view')
   async regularizationById(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'regularization', id);
     const data = await this.regularizationService.getById(req.user?.id, id);
     return { success: true, data };
   }
@@ -434,6 +466,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.regularization.create')
   async createRegularization(@Body() dto: CreateRegularizationDto, @Request() req: any) {
+    await this.hrScope.assertBody(req, dto);
     const data = await this.regularizationService.create(req.user?.id, dto);
     return { success: true, data, message: 'Regularization submitted successfully.' };
   }
@@ -442,6 +475,8 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.regularization.update')
   async updateRegularization(@Param('id') id: string, @Body() dto: UpdateRegularizationDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'regularization', id);
+    await this.hrScope.assertBody(req, dto);
     const data = await this.regularizationService.update(req.user?.id, id, dto);
     return { success: true, data, message: 'Regularization updated' };
   }
@@ -451,6 +486,7 @@ export class HrController {
   @RequirePermission('hr.regularization.delete')
   @HttpCode(HttpStatus.OK)
   async deleteRegularization(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'regularization', id);
     const data = await this.regularizationService.delete(req.user?.id, id);
     return { success: true, data, message: 'Regularization removed' };
   }
@@ -460,6 +496,7 @@ export class HrController {
   @RequirePermission('hr.regularization.approve')
   @HttpCode(HttpStatus.OK)
   async approveRegularization(@Param('id') id: string, @Body() dto: RegularizationDecisionDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'regularization', id);
     const data = await this.regularizationService.approve(req.user?.id, id, dto);
     return { success: true, data, message: 'Regularization approved successfully.' };
   }
@@ -469,6 +506,7 @@ export class HrController {
   @RequirePermission('hr.regularization.approve')
   @HttpCode(HttpStatus.OK)
   async rejectRegularization(@Param('id') id: string, @Body() dto: RegularizationDecisionDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'regularization', id);
     const data = await this.regularizationService.reject(req.user?.id, id, dto);
     return { success: true, data, message: 'Regularization rejected.' };
   }
@@ -478,7 +516,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.overtime.view')
   async overtimeOptions(@Request() req: any) {
-    const data = await this.overtimeService.getOvertimeOptions(req.user?.id);
+    const data = await this.hrScope.filterOptions(req, await this.overtimeService.getOvertimeOptions(req.user?.id));
     return { success: true, data };
   }
 
@@ -486,7 +524,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.overtime.view')
   async listOvertime(@Query() query: GetOvertimeDto, @Request() req: any) {
-    const data = await this.overtimeService.listOvertime(req.user?.id, query);
+    const data = await this.overtimeService.listOvertime(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, data };
   }
 
@@ -494,6 +532,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.overtime.view')
   async overtimeHistory(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'overtime', id);
     const detail = await this.overtimeService.getById(req.user?.id, id);
     return { success: true, data: detail.history ?? [] };
   }
@@ -502,6 +541,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.overtime.view')
   async overtimeById(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'overtime', id);
     const data = await this.overtimeService.getById(req.user?.id, id);
     return { success: true, data };
   }
@@ -510,6 +550,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.overtime.create')
   async createOvertime(@Body() dto: CreateOvertimeDto, @Request() req: any) {
+    await this.hrScope.assertBody(req, dto);
     const data = await this.overtimeService.create(req.user?.id, dto);
     return { success: true, data, message: 'Overtime request submitted successfully.' };
   }
@@ -518,6 +559,8 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.overtime.update')
   async updateOvertime(@Param('id') id: string, @Body() dto: UpdateOvertimeDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'overtime', id);
+    await this.hrScope.assertBody(req, dto);
     const data = await this.overtimeService.update(req.user?.id, id, dto);
     return { success: true, data, message: 'Overtime request updated' };
   }
@@ -527,6 +570,7 @@ export class HrController {
   @RequirePermission('hr.overtime.approve')
   @HttpCode(HttpStatus.OK)
   async approveOvertime(@Param('id') id: string, @Body() dto: ApproveOvertimeDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'overtime', id);
     const data = await this.overtimeService.approve(req.user?.id, id, dto);
     return { success: true, data, message: 'Overtime approved successfully.' };
   }
@@ -536,6 +580,7 @@ export class HrController {
   @RequirePermission('hr.overtime.approve')
   @HttpCode(HttpStatus.OK)
   async rejectOvertime(@Param('id') id: string, @Body() dto: RejectOvertimeDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'overtime', id);
     const data = await this.overtimeService.reject(req.user?.id, id, dto);
     return { success: true, data, message: 'Overtime rejected.' };
   }
@@ -545,6 +590,7 @@ export class HrController {
   @RequirePermission('hr.overtime.delete')
   @HttpCode(HttpStatus.OK)
   async deleteOvertime(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'overtime', id);
     const data = await this.overtimeService.delete(req.user?.id, id);
     return { success: true, data, message: 'Overtime request removed' };
   }
@@ -554,7 +600,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.advance.view')
   async getAdvanceOptions(@Request() req: any) {
-    const data = await this.advancesService.getAdvanceOptions(req.user?.id);
+    const data = await this.hrScope.filterOptions(req, await this.advancesService.getAdvanceOptions(req.user?.id));
     return { success: true, data };
   }
 
@@ -562,7 +608,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.advance.view')
   async listAdvances(@Request() req: any, @Query() query: GetAdvancesDto) {
-    const data = await this.advancesService.listAdvances(req.user?.id, query as Record<string, any>);
+    const data = await this.advancesService.listAdvances(req.user?.id, { ...(query as Record<string, any>), allowedDivisionIds: this.hrScope.access(req) });
     return { success: true, data };
   }
 
@@ -570,6 +616,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.advance.view')
   async getAdvanceDetailWithHistory(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.getById(req.user?.id, id);
     return { success: true, data };
   }
@@ -578,6 +625,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.advance.view')
   async getAdvanceDetail(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.getById(req.user?.id, id);
     return { success: true, data };
   }
@@ -587,6 +635,7 @@ export class HrController {
   @RequirePermission('hr.advance.create')
   @HttpCode(HttpStatus.CREATED)
   async createAdvance(@Body() dto: CreateAdvanceDto, @Request() req: any) {
+    await this.hrScope.assertBody(req, dto);
     const data = await this.advancesService.create(req.user?.id, dto);
     return { success: true, data, message: 'Advance request created' };
   }
@@ -596,6 +645,8 @@ export class HrController {
   @RequirePermission('hr.advance.update')
   @HttpCode(HttpStatus.OK)
   async updateAdvance(@Param('id') id: string, @Body() dto: UpdateAdvanceDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
+    await this.hrScope.assertBody(req, dto);
     const data = await this.advancesService.update(req.user?.id, id, dto);
     return { success: true, data, message: 'Advance updated' };
   }
@@ -605,6 +656,7 @@ export class HrController {
   @RequirePermission('hr.advance.update')
   @HttpCode(HttpStatus.OK)
   async submitAdvance(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.submit(req.user?.id, id);
     return { success: true, data, message: 'Advance submitted for approval' };
   }
@@ -614,6 +666,7 @@ export class HrController {
   @RequirePermission('hr.advance.delete')
   @HttpCode(HttpStatus.OK)
   async deleteAdvance(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.delete(req.user?.id, id);
     return { success: true, data, message: 'Advance request removed' };
   }
@@ -623,6 +676,7 @@ export class HrController {
   @RequirePermission('hr.advance.approve')
   @HttpCode(HttpStatus.OK)
   async approveAdvance(@Param('id') id: string, @Body() dto: ApproveAdvanceDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.approve(req.user?.id, id, dto);
     return { success: true, data, message: 'Advance approved' };
   }
@@ -632,6 +686,7 @@ export class HrController {
   @RequirePermission('hr.advance.reject')
   @HttpCode(HttpStatus.OK)
   async rejectAdvance(@Param('id') id: string, @Body() dto: RejectAdvanceDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.reject(req.user?.id, id, dto);
     return { success: true, data, message: 'Advance rejected' };
   }
@@ -641,6 +696,7 @@ export class HrController {
   @RequirePermission('hr.advance.disburse')
   @HttpCode(HttpStatus.OK)
   async disburseAdvance(@Param('id') id: string, @Body() dto: DisburseAdvanceDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.disburse(req.user?.id, id, dto);
     return { success: true, data, message: 'Loan disbursed' };
   }
@@ -650,6 +706,7 @@ export class HrController {
   @RequirePermission('hr.advance.recover')
   @HttpCode(HttpStatus.OK)
   async recoverAdvance(@Param('id') id: string, @Body() dto: RecoverAdvanceDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.recover(req.user?.id, id, dto);
     return { success: true, data, message: 'Loan recovery recorded' };
   }

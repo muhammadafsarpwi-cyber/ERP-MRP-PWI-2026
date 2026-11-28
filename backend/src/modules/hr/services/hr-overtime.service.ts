@@ -12,6 +12,7 @@ import { Section } from '../../organization/entities/section.entity';
 import { ErpUser } from '../../user/entities/erp-user.entity';
 import { CreateOvertimeDto, UpdateOvertimeDto, ApproveOvertimeDto, RejectOvertimeDto } from '../dto';
 import crypto from 'crypto';
+import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 
 const HR_OT_BLOCKED_STATUSES = new Set(['LEAVE', 'HOLIDAY', 'WEEKEND']);
 
@@ -223,6 +224,7 @@ export class HrOvertimeService {
     if (opts.employeeId) qb.andWhere('r.employeeId = :employeeId', { employeeId: opts.employeeId });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.shiftId) qb.andWhere('r.shiftId = :shiftId', { shiftId: opts.shiftId });
     if (opts.dateFrom) qb.andWhere(`TO_CHAR(r.overtimeDate, 'YYYY-MM-DD') >= :dateFrom`, { dateFrom: opts.dateFrom });

@@ -26,6 +26,9 @@ import { Section } from '../../organization/entities/section.entity';
 import { ErpUser } from '../../user/entities/erp-user.entity';
 import { BarcodeService } from '../../barcode/services/barcode.service';
 import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
+import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
+import type { DivisionAccess } from '../../../common/division-scope.util';
+import { applyHrDepartmentScope, applyHrEmployeeScope } from './hr-division-scope.service';
 
 export interface MyAttendanceQuery {
   from?: string;
@@ -37,6 +40,8 @@ export interface MyAttendanceQuery {
 }
 
 export interface AttendanceRegisterQuery {
+  /** Server-derived division access (set by the controller, never by the client). */
+  allowedDivisionIds?: DivisionAccess;
   from?: string;
   to?: string;
   divisionId?: string;
@@ -51,6 +56,8 @@ export interface AttendanceRegisterQuery {
 }
 
 export interface ShiftRosterQuery {
+  /** Server-derived division access (set by the controller, never by the client). */
+  allowedDivisionIds?: DivisionAccess;
   rosterDate?: string;
   divisionId?: string;
   sectionId?: string;
@@ -65,6 +72,8 @@ export interface ShiftRosterQuery {
 }
 
 export interface LiveMapQuery {
+  /** Server-derived division access (set by the controller, never by the client). */
+  allowedDivisionIds?: DivisionAccess;
   divisionId?: string;
   sectionId?: string;
   departmentId?: string;
@@ -77,6 +86,8 @@ export interface LiveMapQuery {
 }
 
 export interface LeaveRequestsQuery {
+  /** Server-derived division access (set by the controller, never by the client). */
+  allowedDivisionIds?: DivisionAccess;
   dateFrom?: string;
   dateTo?: string;
   divisionId?: string;
@@ -433,6 +444,7 @@ export class HrService {
     if (opts.employeeId) qb.andWhere('a.employeeId = :employeeId', { employeeId: opts.employeeId });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.shiftId) qb.andWhere('a.shiftId = :shiftId', { shiftId: opts.shiftId });
     if (opts.status === 'LATE') {
@@ -778,6 +790,7 @@ export class HrService {
     qb.andWhere('e.status = :empStatus', { empStatus: 'ACTIVE' });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.employeeId) qb.andWhere('e.id = :employeeId', { employeeId: opts.employeeId });
     if (opts.search) {
@@ -806,6 +819,7 @@ export class HrService {
       qb.andWhere('e.status = :empStatus', { empStatus: 'ACTIVE' });
       if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
       if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+      applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
       if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
       if (opts.employeeId) qb.andWhere('e.id = :employeeId', { employeeId: opts.employeeId });
       if (opts.search) {
@@ -839,6 +853,7 @@ export class HrService {
     qb.andWhere('r.rosterDate = :rosterDate', { rosterDate });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.employeeId) qb.andWhere('r.employeeId = :employeeId', { employeeId: opts.employeeId });
     if (opts.shiftId) qb.andWhere('r.shiftId = :shiftId', { shiftId: opts.shiftId });
@@ -895,6 +910,7 @@ export class HrService {
       .andWhere('e.status = :empStatus', { empStatus: 'ACTIVE' });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     const row = (await qb.getRawOne<Record<string, unknown>>()) ?? {};
     return Number(row.c) || 0;
@@ -912,6 +928,7 @@ export class HrService {
       .andWhere('r.rosterDate = :rosterDate', { rosterDate });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     const row = (await qb.getRawOne<Record<string, unknown>>()) ?? {};
     return Number(row.c) || 0;
@@ -929,6 +946,7 @@ export class HrService {
       .andWhere('r.rosterDate = :rosterDate', { rosterDate });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     const row = (await qb.getRawOne<Record<string, unknown>>()) ?? {};
     return Number(row.c) || 0;
@@ -949,6 +967,7 @@ export class HrService {
       .groupBy('r.shiftId');
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     return qb.getRawMany<{ shift_id: string; assigned: string }>();
   }
@@ -1296,6 +1315,7 @@ export class HrService {
     if (opts.employeeId) qb.andWhere('e.id = :employeeId', { employeeId: opts.employeeId });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.search) {
       qb.andWhere(
@@ -1449,7 +1469,7 @@ export class HrService {
     }
   }
 
-  async listEmployees(companyId: string, query: { page?: number; limit?: number; search?: string; status?: string; departmentId?: string; designationId?: string; divisionId?: string; sectionId?: string }) {
+  async listEmployees(companyId: string, query: { page?: number; limit?: number; search?: string; status?: string; departmentId?: string; designationId?: string; divisionId?: string; sectionId?: string; allowedDivisionIds?: DivisionAccess }) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
     const qb = this.employeeRepo.createQueryBuilder('e');
@@ -1460,6 +1480,7 @@ export class HrService {
     if (query.status) qb.andWhere('e.status = :st', { st: query.status });
     if (query.departmentId) qb.andWhere('e.department_id = :dept', { dept: query.departmentId });
     if (query.designationId) qb.andWhere('e.designation_id = :des', { des: query.designationId });
+    applyHrDepartmentScope(qb, 'e.department_id', query.allowedDivisionIds); // H5
     if (query.divisionId) {
       qb.innerJoin(Department, 'd_div', 'd_div.id = e.department_id')
         .andWhere('d_div.division_id = :divId', { divId: query.divisionId });
@@ -1710,7 +1731,7 @@ export class HrService {
   }
 
   // ---- Attendance ----
-  async listAttendance(companyId: string, query: { page?: number; limit?: number; employeeId?: string; from?: string; to?: string }) {
+  async listAttendance(companyId: string, query: { page?: number; limit?: number; employeeId?: string; from?: string; to?: string; allowedDivisionIds?: DivisionAccess }) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
     const qb = this.attendanceRepo.createQueryBuilder('a')
@@ -1718,6 +1739,7 @@ export class HrService {
     if (query.employeeId) qb.andWhere('a.employee_id = :eid', { eid: query.employeeId });
     if (query.from) qb.andWhere('a.attendance_date >= :from', { from: query.from });
     if (query.to) qb.andWhere('a.attendance_date <= :to', { to: query.to });
+    applyHrEmployeeScope(qb, 'a.employee_id', query.allowedDivisionIds); // H5
     qb.orderBy('a.attendance_date', 'DESC');
     const [data, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
     // load employee names in a second pass
@@ -1856,6 +1878,7 @@ export class HrService {
     if (opts.employeeId) qb.andWhere('l.employeeId = :employeeId', { employeeId: opts.employeeId });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.leaveTypeId) qb.andWhere('l.leaveTypeId = :leaveTypeId', { leaveTypeId: opts.leaveTypeId });
     if (opts.dateFrom && opts.dateTo) {
@@ -2009,6 +2032,7 @@ export class HrService {
     if (opts.employeeId) qb.andWhere('a.employeeId = :employeeId', { employeeId: opts.employeeId });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     const row = (await qb.getRawOne<Record<string, unknown>>()) ?? {};
     return Number(row.c) || 0;

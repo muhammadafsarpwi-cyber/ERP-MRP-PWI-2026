@@ -18,6 +18,7 @@ import {
   DisburseAdvanceDto, RecoverAdvanceDto, HR_ADVANCE_STATUSES,
 } from '../dto';
 import crypto from 'crypto';
+import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 
 /**
  * Statuses that occupy the DB partial-unique slot for (company, employee,
@@ -206,6 +207,7 @@ export class HrAdvancesService {
     if (opts.employeeId) qb.andWhere('r.employeeId = :employeeId', { employeeId: opts.employeeId });
     if (opts.departmentId) qb.andWhere('e.departmentId = :departmentId', { departmentId: opts.departmentId });
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
+    applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
     if (opts.dateFrom) qb.andWhere(`TO_CHAR(r.requestDate, 'YYYY-MM-DD') >= :dateFrom`, { dateFrom: opts.dateFrom });
     if (opts.dateTo) qb.andWhere(`TO_CHAR(r.requestDate, 'YYYY-MM-DD') <= :dateTo`, { dateTo: opts.dateTo });

@@ -6,6 +6,7 @@ import { HrAttendance } from '../entities/hr-attendance.entity';
 import { HrLeaveRequest } from '../entities/hr-leave-request.entity';
 import { HrShift } from '../entities/hr-shift.entity';
 import { Department } from '../../organization/entities/department.entity';
+import { DivisionAccess, applyDivisionScopeFilter, isUnrestricted } from '../../../common/division-scope.util';
 
 export interface HrDashboardOptions {
   /** As-of date in YYYY-MM-DD (defaults to today). */
@@ -15,6 +16,8 @@ export interface HrDashboardOptions {
   divisionId?: string;
   sectionId?: string;
   departmentId?: string;
+  /** Server-derived division access (set by the controller, never by the client). */
+  allowedDivisionIds?: DivisionAccess;
 }
 
 export interface HrDepartmentBucket {
@@ -184,19 +187,22 @@ export class HrDashboardService {
     companyId: string,
     options: HrDashboardOptions,
   ): Promise<string[] | null> {
-    const { divisionId, sectionId, departmentId } = options;
-    if (!divisionId && !sectionId && !departmentId) return null;
+    const { divisionId, sectionId, departmentId, allowedDivisionIds } = options;
+    // H5: a division-restricted caller is always narrowed to their divisions.
+    const restricted = !isUnrestricted(allowedDivisionIds);
+    if (!divisionId && !sectionId && !departmentId && !restricted) return null;
 
     const qb = this.employeeRepo.createQueryBuilder('e');
     qb.select('e.id', 'id').where('e.companyId = :companyId', { companyId });
+    qb.leftJoin(Department, 'd', 'd.id = e.departmentId');
 
     if (departmentId) {
       qb.andWhere('e.departmentId = :departmentId', { departmentId });
     } else {
-      qb.leftJoin(Department, 'd', 'd.id = e.departmentId');
       if (divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId });
       if (sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId });
     }
+    applyDivisionScopeFilter(qb, 'd.divisionId', allowedDivisionIds);
 
     const rows = await qb.getRawMany<{ id: string }>();
     return rows.map((r) => String(r.id));
