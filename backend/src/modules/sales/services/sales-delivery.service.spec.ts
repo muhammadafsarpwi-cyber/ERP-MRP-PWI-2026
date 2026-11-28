@@ -172,6 +172,30 @@ describe('SalesDeliveryService', () => {
   });
 
   describe('confirm with inventory', () => {
+    // confirm() now runs its stock writes inside repo.manager.transaction with
+    // the delivery row locked (C4). Minimal transaction double:
+    const txManager: any = {
+      queryRunner: { isTransactionActive: true },
+      update: jest.fn(),
+      getRepository: jest.fn((entity: any) =>
+        entity === SalesDelivery
+          ? {
+              createQueryBuilder: () => {
+                const qb: any = {
+                  setLock: () => qb,
+                  where: () => qb,
+                  getOne: async () => ({ id: UUID_DN, status: 'DELIVERED' }),
+                };
+                return qb;
+              },
+            }
+          : { count: jest.fn().mockResolvedValue(0) },
+      ),
+    };
+    beforeEach(() => {
+      (repo as any).manager = { transaction: jest.fn((cb: any) => cb(txManager)) };
+    });
+
     it('should create ledger entry and deduct balance for each line', async () => {
       repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'DELIVERED' });
       lineRepo.find.mockResolvedValue([mockLine]);
@@ -187,10 +211,11 @@ describe('SalesDeliveryService', () => {
         warehouseId: UUID_WH,
         quantity: 10,
         uomId: UUID_UOM,
-      }));
+      }), txManager);
       expect(balanceService.updateBalance).toHaveBeenCalledWith(
-        UUID_COMPANY, UUID_ITEM, UUID_WH, null, null, UUID_UOM, 10, 'OUT',
+        UUID_COMPANY, UUID_ITEM, UUID_WH, null, null, UUID_UOM, 10, 'OUT', txManager,
       );
+      expect(txManager.update).toHaveBeenCalledWith(SalesDelivery, UUID_DN, expect.objectContaining({ status: 'CONFIRMED' }));
       expect(result.status).toBe('CONFIRMED');
     });
 

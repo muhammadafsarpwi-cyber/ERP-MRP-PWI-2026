@@ -148,3 +148,64 @@ describe('InventoryBalanceService — availability contracts (TASK #39 Part C)',
     expect(saved.available).toBe(1000);
   });
 });
+describe('InventoryBalanceService.updateBalance — concurrency lock (C4)', () => {
+  const COMPANY = 'company-1';
+  const ITEM = 'item-1';
+  const WH = 'wh-1';
+
+  function makeManager(inTransaction: boolean) {
+    const lockQb: any = {
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([]),
+    };
+    const balanceRepo: any = {
+      createQueryBuilder: jest.fn(() => lockQb),
+      find: jest.fn().mockResolvedValue([{ id: 'b1', batchId: null, onHand: 50, reserved: 0, available: 50 }]),
+      findOne: jest.fn(),
+      create: jest.fn((x: any) => x),
+      save: jest.fn(async (x: any) => x),
+    };
+    const order: string[] = [];
+    const manager: any = {
+      queryRunner: { isTransactionActive: inTransaction },
+      query: jest.fn(async () => {
+        order.push('advisory');
+        return [];
+      }),
+      getRepository: jest.fn(() => balanceRepo),
+    };
+    lockQb.getMany.mockImplementation(async () => {
+      order.push('rowlock');
+      return [];
+    });
+    balanceRepo.find.mockImplementation(async () => {
+      order.push('read');
+      return [{ id: 'b1', batchId: null, onHand: 50, reserved: 0, available: 50 }];
+    });
+    return { manager, lockQb, balanceRepo, order };
+  }
+
+  const service = new InventoryBalanceService({} as any, { findOne: jest.fn() } as any);
+
+  it('inside a transaction, locks the item/warehouse BEFORE reading the balance', async () => {
+    const { manager, lockQb, balanceRepo, order } = makeManager(true);
+    await service.updateBalance(COMPANY, ITEM, WH, null, null, 'uom', 10, 'OUT', manager);
+
+    expect(manager.query).toHaveBeenCalledWith('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `inventory_balance:${COMPANY}:${ITEM}:${WH}`,
+    ]);
+    expect(lockQb.setLock).toHaveBeenCalledWith('pessimistic_write');
+    expect(lockQb.where).toHaveBeenCalledWith(expect.any(String), { companyId: COMPANY, itemId: ITEM, warehouseId: WH });
+    expect(order).toEqual(['advisory', 'rowlock', 'read']);
+    expect(balanceRepo.save).toHaveBeenCalledWith(expect.objectContaining({ onHand: 40 }));
+  });
+
+  it('outside a transaction, behaves as before (no lock statements)', async () => {
+    const { manager, lockQb } = makeManager(false);
+    await service.updateBalance(COMPANY, ITEM, WH, null, null, 'uom', 10, 'OUT', manager);
+    expect(manager.query).not.toHaveBeenCalled();
+    expect(lockQb.setLock).not.toHaveBeenCalled();
+  });
+});

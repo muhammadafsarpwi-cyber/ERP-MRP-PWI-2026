@@ -5,7 +5,8 @@ import {
   recordAdminOverrideAudit,
 } from '../../../common/utils/admin-override.util';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
+import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
 import {
   SalesDelivery,
   SalesDeliveryLine,
@@ -1317,130 +1318,166 @@ export class SalesDeliveryService implements OnModuleInit {
       throw new BadRequestException('Delivery must have a warehouse assigned before confirmation');
     }
 
-    // Check if ledger entries already created for this delivery (to prevent duplicate stock deduction)
-    const existingLedgers = await this.ledgerService.findAll({
-      companyId: delivery.companyId,
-      referenceType: 'SALES_DELIVERY',
-      referenceId: delivery.id,
-    });
+    const safeUserId = isUuid(userId) ? userId : null;
+    // Deduct in a fixed item/warehouse order so two deliveries touching the
+    // same items always take their balance locks in the same order (no deadlock).
+    const orderedLines = [...lines].sort((a, b) =>
+      `${a.itemId}|${a.warehouseId || warehouseId}`.localeCompare(`${b.itemId}|${b.warehouseId || warehouseId}`),
+    );
 
-    if (!existingLedgers || existingLedgers.total === 0) {
-      for (const line of lines) {
-        if (!line.itemId) {
-          throw new BadRequestException(`Delivery line ${line.lineNumber} has no item assigned`);
-        }
-        if (!line.uomId) {
-          throw new BadRequestException(`Delivery line ${line.lineNumber} has no UOM assigned`);
-        }
-        const lineWarehouse = line.warehouseId || warehouseId;
-        const rawQty = Number(line.quantity || 0);
+    // C4: ledger rows, balance deductions and the CONFIRMED status are written
+    // in ONE transaction while the delivery row is locked. A second concurrent
+    // confirm waits for the lock, then sees CONFIRMED and does nothing; a
+    // failure on any line (e.g. insufficient stock) rolls back every line.
+    const didConfirm = await this.repo.manager.transaction(async (manager: EntityManager) => {
+      const locked = await manager
+        .getRepository(SalesDelivery)
+        .createQueryBuilder('d')
+        .setLock('pessimistic_write')
+        .where('d.id = :id', { id: delivery.id })
+        .getOne();
+      if (!locked) {
+        throw new NotFoundException(`Delivery ${delivery.deliveryNumber} not found`);
+      }
+      if (locked.status === 'CONFIRMED') {
+        return false;
+      }
+      if (locked.status !== 'DELIVERED' && locked.status !== 'SHIPPED') {
+        throw new BadRequestException('Can only confirm deliveries in DELIVERED or SHIPPED status');
+      }
 
-        // Resolve item and base UOM to ensure accurate physical stock deduction
-        const item = await this.itemRepo.findOne({
-          where: { id: line.itemId },
-          relations: ['baseUom'],
-        });
+      // Legacy guard: stock was already deducted for this delivery by an older
+      // (non-atomic) confirm, so never deduct it twice.
+      const existingLedgerCount = await manager.getRepository(StockLedger).count({
+        where: { companyId: delivery.companyId, referenceType: 'SALES_DELIVERY', referenceId: delivery.id },
+      });
 
-        const lineUom = await this.uomRepo.findOne({ where: { id: line.uomId } });
-        const lineUomCode = (lineUom?.code || '').toUpperCase();
-        const baseUomId = item?.baseUomId || line.uomId;
-        const baseUomCode = (item?.baseUom?.code || lineUomCode || 'PCS').toUpperCase();
+      if (existingLedgerCount === 0) {
+        for (const line of orderedLines) {
+          if (!line.itemId) {
+            throw new BadRequestException(`Delivery line ${line.lineNumber} has no item assigned`);
+          }
+          if (!line.uomId) {
+            throw new BadRequestException(`Delivery line ${line.lineNumber} has no UOM assigned`);
+          }
+          const lineWarehouse = line.warehouseId || warehouseId;
+          const rawQty = Number(line.quantity || 0);
 
-        // Convert quantity to base UOM if line UOM differs (e.g. GRS -> 144 PCS, CTN -> cartons * exactPcsPerCarton)
-        // For (CS) items where packagingSize is a 3-decimal GRS approximation (e.g. 10.556 GRS = 1,520 PCS/CTN),
-        // snap whole-carton GRS/CTN dispatches to exact integer PCS/CTN to avoid 10.556 * 144 = 1,520.064 drift.
-        let baseQty = rawQty;
-        if (line.uomId !== baseUomId && lineUomCode !== baseUomCode) {
-          const itemPkgSize = Number(item?.packagingSize) || 0;
-          const isCS =
-            (item?.itemCode || '').toUpperCase().includes('SPK-011') ||
-            (item?.itemCode || '').toUpperCase().includes('SPK-012') ||
-            (item?.itemCode || '').toUpperCase().includes('SPK-013') ||
-            (item?.name || '').toUpperCase().includes('(CS)');
-          const effectiveGrossPerCarton = itemPkgSize > 0 ? itemPkgSize : (isCS ? 10.555556 : 10);
-          const rawPcsPerCarton = effectiveGrossPerCarton * 144;
-          const exactPcsPerCarton =
-            Math.abs(rawPcsPerCarton - Math.round(rawPcsPerCarton)) <= 0.15
-              ? Math.round(rawPcsPerCarton)
-              : rawPcsPerCarton;
+          // Resolve item and base UOM to ensure accurate physical stock deduction
+          const item = await this.itemRepo.findOne({
+            where: { id: line.itemId },
+            relations: ['baseUom'],
+          });
 
-          if (lineUomCode === 'GRS' && baseUomCode === 'PCS') {
-            if (itemPkgSize > 0 && rawQty > 0) {
-              const approxCartons = rawQty / itemPkgSize;
-              const nearestCartons = Math.round(approxCartons);
-              if (nearestCartons > 0 && Math.abs(approxCartons - nearestCartons) < 0.01) {
-                baseQty = nearestCartons * exactPcsPerCarton;
+          const lineUom = await this.uomRepo.findOne({ where: { id: line.uomId } });
+          const lineUomCode = (lineUom?.code || '').toUpperCase();
+          const baseUomId = item?.baseUomId || line.uomId;
+          const baseUomCode = (item?.baseUom?.code || lineUomCode || 'PCS').toUpperCase();
+
+          // Convert quantity to base UOM if line UOM differs (e.g. GRS -> 144 PCS, CTN -> cartons * exactPcsPerCarton)
+          // For (CS) items where packagingSize is a 3-decimal GRS approximation (e.g. 10.556 GRS = 1,520 PCS/CTN),
+          // snap whole-carton GRS/CTN dispatches to exact integer PCS/CTN to avoid 10.556 * 144 = 1,520.064 drift.
+          let baseQty = rawQty;
+          if (line.uomId !== baseUomId && lineUomCode !== baseUomCode) {
+            const itemPkgSize = Number(item?.packagingSize) || 0;
+            const isCS =
+              (item?.itemCode || '').toUpperCase().includes('SPK-011') ||
+              (item?.itemCode || '').toUpperCase().includes('SPK-012') ||
+              (item?.itemCode || '').toUpperCase().includes('SPK-013') ||
+              (item?.name || '').toUpperCase().includes('(CS)');
+            const effectiveGrossPerCarton = itemPkgSize > 0 ? itemPkgSize : (isCS ? 10.555556 : 10);
+            const rawPcsPerCarton = effectiveGrossPerCarton * 144;
+            const exactPcsPerCarton =
+              Math.abs(rawPcsPerCarton - Math.round(rawPcsPerCarton)) <= 0.15
+                ? Math.round(rawPcsPerCarton)
+                : rawPcsPerCarton;
+
+            if (lineUomCode === 'GRS' && baseUomCode === 'PCS') {
+              if (itemPkgSize > 0 && rawQty > 0) {
+                const approxCartons = rawQty / itemPkgSize;
+                const nearestCartons = Math.round(approxCartons);
+                if (nearestCartons > 0 && Math.abs(approxCartons - nearestCartons) < 0.01) {
+                  baseQty = nearestCartons * exactPcsPerCarton;
+                } else {
+                  baseQty = Math.round(rawQty * 144);
+                }
               } else {
-                baseQty = Math.round(rawQty * 144);
+                baseQty = rawQty * 144;
               }
+            } else if (lineUomCode === 'CTN' && baseUomCode === 'PCS') {
+              baseQty = Math.round(rawQty * exactPcsPerCarton);
+            } else if (lineUomCode === 'PCS' && baseUomCode === 'GRS') {
+              baseQty = rawQty / 144;
             } else {
-              baseQty = rawQty * 144;
-            }
-          } else if (lineUomCode === 'CTN' && baseUomCode === 'PCS') {
-            baseQty = Math.round(rawQty * exactPcsPerCarton);
-          } else if (lineUomCode === 'PCS' && baseUomCode === 'GRS') {
-            baseQty = rawQty / 144;
-          } else {
-            // Check global UOM conversions table
-            const conv = await this.uomConversionRepo.findOne({
-              where: { fromUomId: line.uomId, toUomId: baseUomId },
-            });
-            if (conv && Number(conv.conversionFactor) > 0) {
-              baseQty = rawQty * Number(conv.conversionFactor);
-            } else {
-              const invConv = await this.uomConversionRepo.findOne({
-                where: { fromUomId: baseUomId, toUomId: line.uomId },
+              // Check global UOM conversions table
+              const conv = await this.uomConversionRepo.findOne({
+                where: { fromUomId: line.uomId, toUomId: baseUomId },
               });
-              if (invConv && Number(invConv.conversionFactor) > 0) {
-                baseQty = rawQty / Number(invConv.conversionFactor);
+              if (conv && Number(conv.conversionFactor) > 0) {
+                baseQty = rawQty * Number(conv.conversionFactor);
+              } else {
+                const invConv = await this.uomConversionRepo.findOne({
+                  where: { fromUomId: baseUomId, toUomId: line.uomId },
+                });
+                if (invConv && Number(invConv.conversionFactor) > 0) {
+                  baseQty = rawQty / Number(invConv.conversionFactor);
+                }
               }
             }
           }
+
+          const safeUserIdForLedger = isUuid(userId) ? userId : undefined;
+          const txDate = delivery.deliveryDate ? new Date(delivery.deliveryDate) : new Date();
+          const customerName = delivery.customer?.companyName || (delivery.customer as any)?.name || '';
+          const notesStr = customerName
+            ? `Sales delivery to ${customerName} (${delivery.deliveryNumber}) confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`
+            : `Sales delivery ${delivery.deliveryNumber} confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`;
+
+          await this.ledgerService.create({
+            companyId: delivery.companyId,
+            transactionType: 'SALES_DELIVERY',
+            transactionDate: txDate,
+            itemId: line.itemId,
+            warehouseId: lineWarehouse,
+            quantity: baseQty,
+            uomId: baseUomId,
+            direction: 'OUT',
+            referenceType: 'SALES_DELIVERY',
+            referenceId: delivery.id,
+            referenceNumber: delivery.deliveryNumber,
+            notes: notesStr,
+            createdBy: safeUserIdForLedger,
+          }, manager);
+
+          await this.balanceService.updateBalance(
+            delivery.companyId,
+            line.itemId,
+            lineWarehouse,
+            null,
+            null,
+            baseUomId,
+            baseQty,
+            'OUT',
+            manager,
+          );
         }
-
-        const safeUserIdForLedger = isUuid(userId) ? userId : undefined;
-        const txDate = delivery.deliveryDate ? new Date(delivery.deliveryDate) : new Date();
-        const customerName = delivery.customer?.companyName || (delivery.customer as any)?.name || '';
-        const notesStr = customerName
-          ? `Sales delivery to ${customerName} (${delivery.deliveryNumber}) confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`
-          : `Sales delivery ${delivery.deliveryNumber} confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`;
-
-        await this.ledgerService.create({
-          companyId: delivery.companyId,
-          transactionType: 'SALES_DELIVERY',
-          transactionDate: txDate,
-          itemId: line.itemId,
-          warehouseId: lineWarehouse,
-          quantity: baseQty,
-          uomId: baseUomId,
-          direction: 'OUT',
-          referenceType: 'SALES_DELIVERY',
-          referenceId: delivery.id,
-          referenceNumber: delivery.deliveryNumber,
-          notes: notesStr,
-          createdBy: safeUserIdForLedger,
-        });
-
-        await this.balanceService.updateBalance(
-          delivery.companyId,
-          line.itemId,
-          lineWarehouse,
-          null,
-          null,
-          baseUomId,
-          baseQty,
-          'OUT',
-        );
+      } else {
+        this.logger.warn(`Ledger entries already exist for delivery ${delivery.deliveryNumber}. Skipping balance re-deduction.`);
       }
-    } else {
-      this.logger.warn(`Ledger entries already exist for delivery ${delivery.deliveryNumber}. Skipping balance re-deduction.`);
+
+      await manager.update(SalesDelivery, delivery.id, {
+        status: 'CONFIRMED',
+        updatedBy: safeUserId,
+      });
+      return true;
+    });
+
+    if (!didConfirm) {
+      // Another request confirmed this delivery first (and updated the sales
+      // order). Do not touch stock or shipped quantities again.
+      return this.findOne(id, companyId, allowedDivisionIds);
     }
 
-    const safeUserId = isUuid(userId) ? userId : null;
-    await this.repo.update(delivery.id, {
-      status: 'CONFIRMED',
-      updatedBy: safeUserId,
-    });
     delivery.status = 'CONFIRMED';
     delivery.updatedBy = safeUserId;
 

@@ -522,6 +522,37 @@ export class InventoryBalanceService {
     return available;
   }
 
+  /**
+   * Transaction-scoped lock on one company/item/warehouse:
+   *  - an advisory lock, which also covers the case where no balance row
+   *    exists yet (two first-time receipts would otherwise both INSERT);
+   *  - FOR UPDATE on the existing balance rows, so writers that only use row
+   *    locks are serialized too.
+   * Both are released automatically at COMMIT/ROLLBACK. Re-entrant within the
+   * same transaction.
+   */
+  private async lockItemWarehouse(
+    manager: EntityManager,
+    companyId: string,
+    itemId: string,
+    warehouseId: string,
+  ): Promise<void> {
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `inventory_balance:${companyId}:${itemId}:${warehouseId}`,
+    ]);
+    await manager
+      .getRepository(InventoryBalance)
+      .createQueryBuilder('b')
+      .select('b.id')
+      .where('b.companyId = :companyId AND b.itemId = :itemId AND b.warehouseId = :warehouseId', {
+        companyId,
+        itemId,
+        warehouseId,
+      })
+      .setLock('pessimistic_write')
+      .getMany();
+  }
+
   async updateBalance(
     companyId: string,
     itemId: string,
@@ -536,6 +567,13 @@ export class InventoryBalanceService {
   ): Promise<InventoryBalance> {
     const repo = manager ? manager.getRepository(InventoryBalance) : this.repo;
     const policyRepo = manager ? manager.getRepository(InventoryPolicy) : this.policyRepo;
+
+    // C4: inside a transaction, serialize writers of this item/warehouse so
+    // two concurrent movements cannot both read the same on-hand and overwrite
+    // each other's result (lost update / overselling).
+    if (manager?.queryRunner?.isTransactionActive) {
+      await this.lockItemWarehouse(manager, companyId, itemId, warehouseId);
+    }
 
     // Handle general (unbatched) warehouse consumption across all active balance rows in that warehouse
     if (direction === 'OUT' && !batchId) {
