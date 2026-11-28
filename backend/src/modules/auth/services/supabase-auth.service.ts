@@ -6,6 +6,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
 import { SupabaseUser, SupabaseJwtPayload } from '../interfaces/supabase-user.interface';
+import { resolveLocalJwtSecret } from '../local-jwt-secret';
 
 @Injectable()
 export class SupabaseAuthService {
@@ -42,7 +43,14 @@ export class SupabaseAuthService {
       supabaseServiceKey || 'dummy-key',
     );
 
-    this.localJwtSecret = this.configService.get<string>('JWT_SECRET', 'dev-jwt-secret-not-for-production');
+    // Throws in production when JWT_SECRET is missing or a known placeholder,
+    // which stops the server from starting.
+    const { secret, warnings } = resolveLocalJwtSecret(
+      this.configService.get<string>('JWT_SECRET'),
+      this.configService.get<string>('NODE_ENV') ?? process.env.NODE_ENV,
+    );
+    warnings.forEach((w) => this.logger.warn(w));
+    this.localJwtSecret = secret;
     this.localJwtExpiration = this.configService.get<string>('JWT_EXPIRATION', '1h');
   }
 
