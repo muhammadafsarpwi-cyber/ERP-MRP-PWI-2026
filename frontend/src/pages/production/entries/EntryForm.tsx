@@ -3378,8 +3378,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
             <div className={`entry-book-form-pane ${!effectiveShowLinked ? 'full-width' : ''}`}>
               {/* ── UNIFIED STEP 1 & 2: Operator & Store Routing ── */}
               <Card
+                className="operator-store-flow-card"
                 title={
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}>
+                  <span className="operator-store-flow-card__title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}>
                     <UserOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
                     <span>Operator & Store Flow</span>
                   </span>

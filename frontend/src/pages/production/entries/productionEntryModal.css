@@ -934,3 +934,36 @@ div:where(.ant-modal-confirm) {
   z-index: 69999 !important;
 }
 
+
+/* ── "Operator & Store Flow" card header ─────────────────────────────────────
+ * The heading never breaks onto two lines; when there is not enough room the
+ * Direct Posting switch and Step badges drop to their own row below it
+ * (always on small screens) instead of colliding with the heading.
+ */
+.operator-store-flow-card > .ant-card-head .ant-card-head-wrapper {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.operator-store-flow-card > .ant-card-head .ant-card-head-title {
+  flex: 1 0 auto;
+  overflow: visible;
+  white-space: nowrap;
+}
+.operator-store-flow-card__title,
+.operator-store-flow-card__title > span {
+  white-space: nowrap;
+}
+.operator-store-flow-card > .ant-card-head .ant-card-extra {
+  margin-inline-start: auto;
+}
+@media (max-width: 768px) {
+  .operator-store-flow-card > .ant-card-head {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .operator-store-flow-card > .ant-card-head .ant-card-extra {
+    flex: 1 1 100%;
+    margin-inline-start: 0;
+    padding-bottom: 4px;
+  }
+}

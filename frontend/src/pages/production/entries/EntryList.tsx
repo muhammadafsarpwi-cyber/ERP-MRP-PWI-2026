@@ -4,8 +4,6 @@ import {
   Card,
   Button,
   Space,
-  Select,
-  DatePicker,
   App,
   Tabs,
   Typography,
@@ -17,7 +15,6 @@ import {
   Modal,
   Tag,
   Grid,
-  Badge,
   Skeleton,
   Popover,
   Checkbox,
@@ -53,8 +50,6 @@ import {
   UploadOutlined,
   FilePdfOutlined,
   PrinterOutlined,
-  FilterOutlined,
-  ClearOutlined,
   DownOutlined,
   UpOutlined,
   CarryOutOutlined,
@@ -85,7 +80,7 @@ import {
   parsePartRejectionKgFromRemarks,
   parseWeightKgFromRemarks,
 } from '../../../utils/productionWeight';
-import { useLookups, Department, ShiftLk } from './lookups';
+import { useLookups, ShiftLk } from './lookups';
 import { entryOvertimeHours, sumOvertime } from './overtimeHours';
 import { effectiveRunning } from './downtimeHours';
 import {
@@ -130,7 +125,36 @@ import {
 import ProductionEntryEditModal from './ProductionEntryEditModal';
 import ProductionEntryDetailModal from './ProductionEntryDetailModal';
 import EntryMachineSelect from './EntryMachineSelect';
+import { useAllowedDivisions, enforceAllowedDivision } from '../../../hooks/useAllowedDivisions';
+import ProductionFilterBar, {
+  productionPresetToRange,
+  type ProductionDatePreset,
+  type ProductionFilterValues,
+} from '../../../components/production/ProductionFilterBar';
 import './entryList.css';
+
+/** Filters sent to /production/entries and /production/entries/report. */
+type EntryQueryFilters = {
+  search?: string;
+  divisionId?: string;
+  sectionId?: string;
+  departmentId?: string;
+  warehouseId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  shiftId?: string;
+  machineNo?: string;
+  status?: string;
+  itemId?: string;
+};
+
+/** Status options for the Production filter bar (same values the old Status select used). */
+const ENTRY_STATUS_FILTER_OPTIONS = [
+  { id: 'COMPLETED', name: 'Completed' },
+  { id: 'IN_PROGRESS', name: 'In Progress' },
+  { id: 'DRAFT', name: 'Draft' },
+  { id: 'CANCELLED', name: 'Cancelled' },
+];
 
 interface KpiCardProps {
   testId: string;
@@ -435,7 +459,6 @@ const EntryStatusChevronRibbon: React.FC<{
 };
 
 const { Text } = Typography;
-const { RangePicker } = DatePicker;
 
 /**
  * ONE PRODUCED LINE of a multi-item production document, exactly as the list
@@ -933,6 +956,8 @@ interface EntryListTabCache {
   total: number;
   report: ReportResponse | null;
   summary: ServerSummary | null;
+  /** Filters the cached rows were loaded with (restored with them). */
+  filters?: ProductionFilterValues;
 }
 
 /** True when a request was cancelled by an AbortController (never an error). */
@@ -977,6 +1002,8 @@ const EntryList: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const lookups = useLookups();
+  // Standard Division rule: open on ONE allowed division (locked when only one), never "All Divisions".
+  const allowedDivisions = useAllowedDivisions(lookups.divisions);
   const screens = Grid.useBreakpoint();
   const PAGE_SIZE_KEY = 'production_entry_pagesize';
   const [recordsViewMode, setRecordsViewMode] = useState<'table' | 'card'>(() => {
@@ -1077,21 +1104,32 @@ const EntryList: React.FC = () => {
 
   // Filters & Chevron Ribbon State
   const [activeChevronKey, setActiveChevronKey] = useState<string>('all');
-  const [moreFiltersOpen, setMoreFiltersOpen] = useState<boolean>(false);
   const [fSearch, setFSearch] = useState<string>('');
-  const [fDivision, setFDivision] = useState<string>();
-  const [fSection, setFSection] = useState<string>();
-  const [fDepartment, setFDepartment] = useState<string>();
-  const [fWarehouse, setFWarehouse] = useState<string>();
+  // A restored tab (session cache) brings back the filters its rows were loaded with.
+  const cachedFilters = cachedTab?.filters;
+  /** Item filter (matches the entry's main item or any item it produced). */
+  const [fItem, setFItem] = useState<string | undefined>(cachedFilters?.itemId);
+  /** Date preset shown in the filter bar; `dateRange` below holds the resolved dates. */
+  const [datePreset, setDatePreset] = useState<ProductionDatePreset>(cachedFilters?.datePreset ?? 'last7Days');
+  const [customRange, setCustomRange] = useState<[string, string] | undefined>(cachedFilters?.customRange);
+  const [fDivision, setFDivision] = useState<string | undefined>(cachedFilters?.divisionId);
+  const [fSection, setFSection] = useState<string | undefined>(cachedFilters?.sectionId);
+  const [fDepartment, setFDepartment] = useState<string | undefined>(cachedFilters?.departmentId);
+  const [fWarehouse, setFWarehouse] = useState<string | undefined>(cachedFilters?.warehouseId);
   const [warehouses, setWarehouses] = useState<{ id: string; name: string; warehouseCode: string }[]>([]);
   // Default initial load to weekly (Last 7 Days); clear/reset or pick custom dates/month to view wider history
-  const [dateRange, setDateRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null]>(() => [
-    dayjs().subtract(6, 'day'),
-    dayjs(),
-  ]);
-  const [fShift, setFShift] = useState<string>();
-  const [fMachineNo, setFMachineNo] = useState<string>('');
-  const [fStatus, setFStatus] = useState<string>();
+  const [dateRange, setDateRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null]>(() => {
+    if (cachedFilters) {
+      const r = productionPresetToRange(cachedFilters.datePreset, cachedFilters.customRange);
+      return [r.dateFrom ? dayjs(r.dateFrom) : null, r.dateTo ? dayjs(r.dateTo) : null];
+    }
+    return [dayjs().subtract(6, 'day'), dayjs()];
+  });
+  const [fShift, setFShift] = useState<string | undefined>(cachedFilters?.shiftId);
+  const [fMachineNo, setFMachineNo] = useState<string>(cachedFilters?.machineNo ?? '');
+  const [fStatus, setFStatus] = useState<string | undefined>(cachedFilters?.status);
+  /** Filters the current rows were loaded with — saved with the rows in the tab cache. */
+  const appliedValuesRef = useRef<ProductionFilterValues | undefined>(cachedFilters);
 
   // Hydrate warehouses from global lookupsCache (eliminates redundant /warehouses fetches)
   useEffect(() => {
@@ -1152,21 +1190,32 @@ const EntryList: React.FC = () => {
   // ── In-Modal Daily Production Entry Wizard Dialog State ──
   const [wizardModalOpen, setWizardModalOpen] = useState(false);
 
-  const buildFilters = useCallback((chevron = activeChevronKey) => ({
-    search: fSearch.trim() || undefined,
-    divisionId: fDivision,
-    sectionId: fSection,
-    departmentId: fDepartment,
-    warehouseId: fWarehouse,
-    dateFrom: dateRange[0]?.format('YYYY-MM-DD'),
-    dateTo: dateRange[1]?.format('YYYY-MM-DD'),
-    shiftId: fShift,
-    machineNo: fMachineNo.trim() || undefined,
-    status: fStatus,
-    chevronKey: chevron !== 'all' ? chevron : undefined,
-  }), [fSearch, fDivision, fSection, fDepartment, fWarehouse, dateRange, fShift, fMachineNo, fStatus, activeChevronKey]);
+  /**
+   * Query filters. `override` carries a just-applied filter set: React state
+   * updates are not visible to this render's closures yet, so the filter bar
+   * passes the exact values to query with instead of waiting for a re-render.
+   */
+  const buildFilters = useCallback((chevron = activeChevronKey, override?: EntryQueryFilters) => {
+    const current: EntryQueryFilters = {
+      search: fSearch.trim() || undefined,
+      divisionId: fDivision,
+      sectionId: fSection,
+      departmentId: fDepartment,
+      warehouseId: fWarehouse,
+      dateFrom: dateRange[0]?.format('YYYY-MM-DD'),
+      dateTo: dateRange[1]?.format('YYYY-MM-DD'),
+      shiftId: fShift,
+      machineNo: fMachineNo.trim() || undefined,
+      status: fStatus,
+      itemId: fItem,
+    };
+    return {
+      ...(override ?? current),
+      chevronKey: chevron !== 'all' ? chevron : undefined,
+    };
+  }, [fSearch, fDivision, fSection, fDepartment, fWarehouse, dateRange, fShift, fMachineNo, fStatus, fItem, activeChevronKey]);
 
-  const fetchRows = useCallback(async (p = page, ps = pageSize, chevron = activeChevronKey) => {
+  const fetchRows = useCallback(async (p = page, ps = pageSize, chevron = activeChevronKey, override?: EntryQueryFilters) => {
     // Supersede any in-flight list request (refresh / search / filter races)
     // so an older response can never overwrite newer tab state.
     rowsAbortRef.current?.abort();
@@ -1182,7 +1231,7 @@ const EntryList: React.FC = () => {
         summary?: ServerSummary;
       }>(
         '/production/entries',
-        { page: p, limit: ps, ...buildFilters(chevron) },
+        { page: p, limit: ps, ...buildFilters(chevron, override) },
         { signal: controller.signal },
       );
       if (disposedRef.current || rowsAbortRef.current !== controller) return;
@@ -1202,6 +1251,7 @@ const EntryList: React.FC = () => {
         total: newTotal,
         report: current?.report ?? null,
         summary: newSummary ?? current?.summary ?? null,
+        filters: appliedValuesRef.current ?? current?.filters,
       });
     } catch (err) {
       if (isRequestAbort(err) || disposedRef.current || rowsAbortRef.current !== controller) return;
@@ -1214,7 +1264,7 @@ const EntryList: React.FC = () => {
     }
   }, [page, pageSize, activeChevronKey, buildFilters, message]);
 
-  const fetchReport = useCallback(async () => {
+  const fetchReport = useCallback(async (override?: EntryQueryFilters) => {
     reportAbortRef.current?.abort();
     const controller = new AbortController();
     reportAbortRef.current = controller;
@@ -1223,7 +1273,7 @@ const EntryList: React.FC = () => {
     try {
       const res = await apiService.get<{ success: boolean } & ReportResponse>(
         '/production/entries/report',
-        buildFilters(),
+        buildFilters(undefined, override),
         { signal: controller.signal },
       );
       if (disposedRef.current || reportAbortRef.current !== controller) return;
@@ -1236,6 +1286,7 @@ const EntryList: React.FC = () => {
         total: current?.total ?? total,
         report: res,
         summary: current?.summary ?? serverSummary,
+        filters: appliedValuesRef.current ?? current?.filters,
       });
     } catch (err) {
       if (isRequestAbort(err) || disposedRef.current || reportAbortRef.current !== controller) return;
@@ -1248,26 +1299,41 @@ const EntryList: React.FC = () => {
     }
   }, [buildFilters, message, rows, total, serverSummary]);
 
+  const initialLoadStartedRef = useRef(false);
   useEffect(() => {
+    if (initialLoadStartedRef.current) return;
     // (1) Returning to an already-open tab: its data lives in the session
     //     cache, so switching tabs must never behave like a refresh.
     if (tabSessionCache.has(tabKey)) {
+      initialLoadStartedRef.current = true;
       return;
     }
-    // (2) Single-flight lock: React 18 StrictMode re-runs this mount effect in
+    // (2) Standard Division rule: never query "All Divisions" — wait until the
+    //     caller's allowed divisions are known, then open on the default one.
+    if (allowedDivisions.loading) return;
+    // (3) Single-flight lock: React 18 StrictMode re-runs this mount effect in
     //     dev. Only the very first run may issue the requests, which makes a
     //     cold load exactly 1 × /production/entries + 1 × /entries/report.
     if (!tabSessionCache.tryAcquireFetchLock(tabKey)) {
       return;
     }
+    initialLoadStartedRef.current = true;
+    const divisionId = allowedDivisions.defaultDivisionId;
+    setFDivision(divisionId);
+    appliedValuesRef.current = { datePreset: 'last7Days', divisionId };
+    const override: EntryQueryFilters = {
+      divisionId,
+      dateFrom: dateRange[0]?.format('YYYY-MM-DD'),
+      dateTo: dateRange[1]?.format('YYYY-MM-DD'),
+    };
     let settled = 0;
     const onSettled = () => {
       if (++settled >= 2) tabSessionCache.releaseFetchLock(tabKey);
     };
-    void fetchRows(page, pageSize).then(onSettled, onSettled);
-    void fetchReport().then(onSettled, onSettled);
+    void fetchRows(page, pageSize, activeChevronKey, override).then(onSettled, onSettled);
+    void fetchReport(override).then(onSettled, onSettled);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [allowedDivisions.loading, allowedDivisions.defaultDivisionId]);
 
   const handleSearch = () => {
     setPage(1);
@@ -1275,22 +1341,73 @@ const EntryList: React.FC = () => {
     void fetchReport();
   };
 
+  /** Filter bar → applied filters: store them and query with the exact values (no re-render wait). */
+  const applyProductionFilters = useCallback((requested: ProductionFilterValues, opts?: { search?: string; chevron?: string }) => {
+    // Standard Division rule: always exactly one allowed division.
+    const next: ProductionFilterValues = {
+      ...requested,
+      divisionId: enforceAllowedDivision(requested.divisionId, allowedDivisions.divisions, allowedDivisions.defaultDivisionId),
+    };
+    if (next.divisionId !== requested.divisionId) {
+      next.sectionId = undefined;
+      next.departmentId = undefined;
+    }
+    appliedValuesRef.current = next;
+    const range = productionPresetToRange(next.datePreset, next.customRange);
+    setDatePreset(next.datePreset);
+    setCustomRange(next.datePreset === 'custom' ? next.customRange : undefined);
+    setDateRange([range.dateFrom ? dayjs(range.dateFrom) : null, range.dateTo ? dayjs(range.dateTo) : null]);
+    setFDivision(next.divisionId);
+    setFSection(next.sectionId);
+    setFDepartment(next.departmentId);
+    setFWarehouse(next.warehouseId);
+    setFShift(next.shiftId);
+    setFMachineNo(next.machineNo ?? '');
+    setFStatus(next.status);
+    setFItem(next.itemId);
+    setPage(1);
+    const search = opts?.search ?? fSearch;
+    const chevron = opts?.chevron ?? activeChevronKey;
+    const override: EntryQueryFilters = {
+      search: search.trim() || undefined,
+      divisionId: next.divisionId,
+      sectionId: next.sectionId,
+      departmentId: next.departmentId,
+      warehouseId: next.warehouseId,
+      dateFrom: range.dateFrom,
+      dateTo: range.dateTo,
+      shiftId: next.shiftId,
+      machineNo: next.machineNo?.trim() || undefined,
+      status: next.status,
+      itemId: next.itemId,
+    };
+    void fetchRows(1, pageSize, chevron, override);
+    void fetchReport(override);
+  }, [fSearch, activeChevronKey, pageSize, fetchRows, fetchReport, allowedDivisions.divisions, allowedDivisions.defaultDivisionId]);
+
+  /** "Clear all" / "Clear Filters": search, status ribbon and every filter back to the default view (default division, Last 7 Days). */
   const handleReset = () => {
     setFSearch('');
-    setFDivision(undefined);
-    setFSection(undefined);
-    setFDepartment(undefined);
-    setFWarehouse(undefined);
-    setDateRange([null, null]);
-    setFShift(undefined);
-    setFMachineNo('');
-    setFStatus(undefined);
     setActiveChevronKey('all');
-    setPage(1);
-    setTimeout(() => {
-      void fetchRows(1, pageSize, 'all').then(() => fetchReport());
-    }, 0);
+    applyProductionFilters(
+      { datePreset: 'last7Days', divisionId: allowedDivisions.defaultDivisionId },
+      { search: '', chevron: 'all' },
+    );
   };
+
+  /** Applied filters, as the filter bar shows them. */
+  const appliedFilterValues = useMemo<ProductionFilterValues>(() => ({
+    datePreset,
+    customRange,
+    divisionId: fDivision,
+    sectionId: fSection,
+    departmentId: fDepartment,
+    warehouseId: fWarehouse,
+    shiftId: fShift,
+    machineNo: fMachineNo.trim() || undefined,
+    status: fStatus,
+    itemId: fItem,
+  }), [datePreset, customRange, fDivision, fSection, fDepartment, fWarehouse, fShift, fMachineNo, fStatus, fItem]);
 
   // Status & Attribute Counts for 2027 Chevron Status Ribbon
   const ribbonCounts = useMemo(() => {
@@ -1347,7 +1464,9 @@ const EntryList: React.FC = () => {
   }, [rows, serverSummary, activeChevronKey, fStatus]);
 
   // Analytical wide sample hook for exact parity with Rejection & Scrap Details
-  const analysis = useAnalysisRows(displayedRows, buildFilters, true);
+  // Standard Division rule: the wide analytics sample waits for the division
+  // (it used to fire on first render with no division — an "All Divisions" query).
+  const analysis = useAnalysisRows(displayedRows, buildFilters, !!fDivision);
 
   const rawScrapRollup = useMemo(() => {
     if (analysis.loaded && analysis.rows.length > 0) {
@@ -1481,32 +1600,6 @@ const EntryList: React.FC = () => {
   const [whatsAppModalVisible, setWhatsAppModalVisible] = useState(false);
   const [summaryModalVisible, setSummaryModalVisible] = useState(false);
 
-  const activeFilterCount = useMemo(() => {
-    let count = 0;
-    if (fSearch.trim()) count++;
-    if (fDivision) count++;
-    if (fSection) count++;
-    if (fDepartment) count++;
-    if (fWarehouse) count++;
-    if (fShift) count++;
-    if (fMachineNo.trim()) count++;
-    if (fStatus) count++;
-    if (dateRange[0] || dateRange[1]) count++;
-    return count;
-  }, [fSearch, fDivision, fSection, fDepartment, fWarehouse, fShift, fMachineNo, fStatus, dateRange]);
-
-  const panelFilterCount = useMemo(() => {
-    let count = 0;
-    if (fDivision) count++;
-    if (fSection) count++;
-    if (fDepartment) count++;
-    if (fWarehouse) count++;
-    if (fShift) count++;
-    if (fMachineNo.trim()) count++;
-    if (fStatus) count++;
-    if (dateRange[0] || dateRange[1]) count++;
-    return count;
-  }, [fDivision, fSection, fDepartment, fWarehouse, fShift, fMachineNo, fStatus, dateRange]);
 
   const handleRefresh = useCallback(() => {
     tabSessionCache.remove(tabKey);
@@ -3619,7 +3712,30 @@ const EntryList: React.FC = () => {
           </div>
         </Tooltip></div>
 
-      {/* ── Chevron Status Pipeline Ribbon & Unified Filter Strip (Image 2 style) ──── */}
+      {/* ── Filter bar: same pattern as the Main Dashboard (+ Warehouse, Machine No, Status, Item) ── */}
+      <ProductionFilterBar
+        ariaLabel="Production entry filters"
+        value={appliedFilterValues}
+        onApply={(next) => applyProductionFilters(next)}
+        onReset={handleReset}
+        loading={loading}
+        optionsLoading={allowedDivisions.loading}
+        divisionRequired
+        divisionLocked={allowedDivisions.locked}
+        defaultDivisionId={allowedDivisions.defaultDivisionId}
+        options={{
+          divisions: allowedDivisions.divisions,
+          sections: lookups.sections,
+          departments: lookups.departments,
+          warehouses,
+          shifts: lookups.shifts || [],
+          machines: lookups.machines,
+          items: lookups.items,
+          statuses: ENTRY_STATUS_FILTER_OPTIONS,
+        }}
+      />
+
+      {/* ── Chevron Status Pipeline Ribbon & Search / Columns / View toolbar ──── */}
       <Card style={{ marginBottom: 12, borderRadius: 12 }} styles={{ body: { padding: '12px 14px' } }}>
         <EntryStatusChevronRibbon
           counts={ribbonCounts}
@@ -3662,28 +3778,7 @@ const EntryList: React.FC = () => {
               Search
             </Button>
 
-            {/* Single Unified "Filters" Button */}
-            <Button
-              icon={<FilterOutlined />}
-              onClick={() => setMoreFiltersOpen((prev) => !prev)}
-              type={moreFiltersOpen ? 'primary' : 'default'}
-              data-testid="toggle-filters-btn"
-              style={{ fontWeight: 600 }}
-            >
-              Filters
-              {panelFilterCount > 0 && (
-                <Badge
-                  count={panelFilterCount}
-                  style={{
-                    marginLeft: 6,
-                    backgroundColor: moreFiltersOpen ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                    color: moreFiltersOpen ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
-                  }}
-                />
-              )}
-            </Button>
-
-            {/* Manage Columns Button directly beside Filters button */}
+            {/* Manage Columns Button */}
             <Popover
               trigger="click"
               placement="bottomLeft"
@@ -3749,215 +3844,6 @@ const EntryList: React.FC = () => {
           </div>
         </div>
 
-        {/* Collapsible Panel with ALL Filters (Single-Line Compact Row, No Close Buttons) */}
-        {moreFiltersOpen && (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-              padding: '10px 14px',
-              background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
-              border: '1px solid var(--theme-border, #e2e8f0)',
-              borderRadius: 8,
-              marginTop: 12,
-            }}
-          >
-            {/* Header: Title + Active Count (Close button removed) */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
-              <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
-              <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
-                Filter Production Entries
-              </span>
-              {panelFilterCount > 0 && (
-                <Tag color="blue" style={{ margin: 0, borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
-                  {panelFilterCount} Active
-                </Tag>
-              )}
-            </div>
-
-            {/* Single-Line Compact Horizontal Filter Row */}
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: 8,
-                alignItems: 'flex-end',
-              }}
-            >
-              <div style={{ minWidth: 200, flex: '1 1 200px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Date Range
-                </label>
-                <RangePicker
-                  size="small"
-                  style={{ width: '100%' }}
-                  value={dateRange as never}
-                  onChange={(v) => {
-                    setDateRange(dateRangeTuple(v));
-                  }}
-                />
-              </div>
-
-              <div style={{ minWidth: 130, flex: '1 1 130px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Division
-                </label>
-                <Select
-                  size="small"
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="All Divisions"
-                  style={{ width: '100%' }}
-                  value={fDivision}
-                  options={lookups.divisions.map((d) => ({ value: d.id, label: d.name }))}
-                  onChange={(v) => {
-                    setFDivision(v);
-                    setFSection(undefined);
-                    setFDepartment(undefined);
-                  }}
-                />
-              </div>
-
-              <div style={{ minWidth: 140, flex: '1 1 140px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Department
-                </label>
-                <Select
-                  size="small"
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="All Depts"
-                  style={{ width: '100%' }}
-                  value={fDepartment}
-                  options={lookups.departments.map((d: Department) => ({ value: d.id, label: d.name }))}
-                  onChange={(v) => setFDepartment(v)}
-                />
-              </div>
-
-              <div style={{ minWidth: 130, flex: '1 1 130px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Section
-                </label>
-                <Select
-                  size="small"
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="All Sections"
-                  style={{ width: '100%' }}
-                  value={fSection}
-                  options={lookups.sections.map((s) => ({ value: s.id, label: s.name }))}
-                  onChange={(v) => setFSection(v)}
-                />
-              </div>
-
-              <div style={{ minWidth: 140, flex: '1 1 140px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Warehouse
-                </label>
-                <Select
-                  size="small"
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="All Warehouses"
-                  style={{ width: '100%' }}
-                  value={fWarehouse}
-                  options={warehouses.map((w) => ({ value: w.id, label: `${w.name} (${w.warehouseCode})` }))}
-                  onChange={(v) => setFWarehouse(v)}
-                />
-              </div>
-
-              <div style={{ minWidth: 110, flex: '1 1 110px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Shift
-                </label>
-                <Select
-                  size="small"
-                  allowClear
-                  placeholder="All Shifts"
-                  style={{ width: '100%' }}
-                  value={fShift}
-                  options={(lookups.shifts || []).map((s) => ({ value: s.id, label: s.name }))}
-                  onChange={(v) => setFShift(v)}
-                />
-              </div>
-
-              <div style={{ minWidth: 110, flex: '1 1 110px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Machine No
-                </label>
-                <Input
-                  size="small"
-                  allowClear
-                  placeholder="e.g. FT-04"
-                  value={fMachineNo}
-                  onChange={(e) => setFMachineNo(e.target.value)}
-                  onPressEnter={handleSearch}
-                />
-              </div>
-
-              <div style={{ minWidth: 120, flex: '1 1 120px' }}>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 3 }}>
-                  Status
-                </label>
-                <Select
-                  size="small"
-                  allowClear
-                  placeholder="All Statuses"
-                  style={{ width: '100%' }}
-                  value={fStatus}
-                  options={[
-                    { value: 'COMPLETED', label: 'Completed' },
-                    { value: 'IN_PROGRESS', label: 'In Progress' },
-                    { value: 'DRAFT', label: 'Draft' },
-                    { value: 'CANCELLED', label: 'Cancelled' },
-                  ]}
-                  onChange={(v) => setFStatus(v)}
-                />
-              </div>
-            </div>
-
-            {/* Footer: Clear Filters on left, Apply Filters on right (Close button removed) */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-                paddingTop: 8,
-                borderTop: '1px solid var(--theme-border, #e2e8f0)',
-              }}
-            >
-              <Button
-                size="small"
-                icon={<ClearOutlined />}
-                onClick={handleReset}
-                danger={activeFilterCount > 0}
-              >
-                Clear Filters
-              </Button>
-
-              <Button
-                size="small"
-                type="primary"
-                icon={<SearchOutlined />}
-                onClick={() => {
-                  handleSearch();
-                  setMoreFiltersOpen(false);
-                }}
-                loading={loading}
-                style={{ fontWeight: 600 }}
-              >
-                Apply Filters
-              </Button>
-            </div>
-          </div>
-        )}
       </Card>
 
       {/* ── Main Production Tabs ─────────────────────────────────────────── */}
