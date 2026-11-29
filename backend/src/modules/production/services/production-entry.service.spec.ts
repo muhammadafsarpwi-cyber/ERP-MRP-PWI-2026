@@ -2160,8 +2160,28 @@ describe('ProductionEntryService — WITHOUT_NIPPLE deferred receipt & completeN
       update: jest.fn().mockReturnThis(),
       set: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
+      delete: jest.fn().mockReturnThis(),
       execute: jest.fn().mockResolvedValue({ affected: 1 }),
     }));
+    // Completion now runs in one transaction with the batch row locked, and
+    // validates the chosen store as a nipple store (wh-np is one).
+    const lockQb: any = {
+      setLock: jest.fn(() => lockQb),
+      where: jest.fn(() => lockQb),
+      getOne: jest.fn(async () => parentEntry),
+    };
+    const txEntryRepo: any = {
+      createQueryBuilder: jest.fn(() => lockQb),
+      create: jest.fn((x: any) => ({ ...x })),
+      save: jest.fn(async (x: any) => ({ id: x.id ?? 'entry-completed', ...x, ...(x.id ? {} : { id: 'entry-completed' }) })),
+      update: jest.fn(),
+    };
+    (entryRepo as any).manager.transaction = jest.fn(async (cb: (m: any) => Promise<any>) =>
+      cb({
+        getRepository: jest.fn((e: any) => (e === ProductionEntry ? txEntryRepo : entryItemRepo)),
+        query: jest.fn(async (sql: string) => (sql.includes('FROM warehouses w') ? [{ id: 'wh-np' }] : [])),
+      }),
+    );
 
     const result = await service.completePendingNippleBatch(
       'entry-wo-nip',
@@ -2187,6 +2207,9 @@ describe('ProductionEntryService — WITHOUT_NIPPLE deferred receipt & completeN
     expect(reversalCalls).toHaveLength(0);
     expect(nippleOutCalls).toHaveLength(1);
     expect(nippleOutCalls[0][0]).toMatchObject({ itemId: 'item-np-5', direction: 'OUT', quantity: 63840 });
+    // Nipples belong to the split-off completed entry, not the parent batch.
+    expect(nippleOutCalls[0][0]).toMatchObject({ referenceType: 'PRODUCTION_ENTRY_NIPPLE', warehouseId: 'wh-np' });
+    expect(nippleOutCalls[0][0].referenceId).not.toBe('entry-wo-nip');
     expect(receiptCalls).toHaveLength(1);
     expect(receiptCalls[0][0]).toMatchObject({
       itemId: 'fg-spk-11',
@@ -2195,7 +2218,7 @@ describe('ProductionEntryService — WITHOUT_NIPPLE deferred receipt & completeN
       quantity: 63840,
     });
     expect(balanceService.updateBalance).toHaveBeenCalledWith(
-      COMPANY, 'fg-spk-11', 'wh-fg', null, null, 'uom-pcs', 63840, 'IN',
+      COMPANY, 'fg-spk-11', 'wh-fg', null, null, 'uom-pcs', 63840, 'IN', expect.anything(),
     );
   });
 });

@@ -38,6 +38,13 @@ import { applyDivisionScopeFilter, isUnrestricted } from '../../../common/divisi
 import { classifyLedgerMovement, REVERSAL_ORIGIN_PATTERN } from '../../../common/stock-movement.classifier';
 
 const ENTRY_REFERENCE_TYPE = 'PRODUCTION_ENTRY';
+/**
+ * Nipple stock issued by "Complete Nipple" on a hand-packing batch. A separate
+ * reference type so the edit-time delta engine (which only reconciles
+ * ENTRY_REFERENCE_TYPE rows) can never mistake it for its own posting and
+ * reverse it. Delete still reverses it (see reverseInventoryPostings).
+ */
+export const NIPPLE_COMPLETION_REFERENCE_TYPE = 'PRODUCTION_ENTRY_NIPPLE';
 const HAND_PACKING_PCS_PER_GROSS = 144;
 const HAND_PACKING_PCS_PER_CARTON = 1440;
 
@@ -75,6 +82,21 @@ interface ComponentConsumptionOverride {
 
 /** `production_entry_items` lines holding the posting path's raw-material consumption audit start here. */
 const INPUT_AUDIT_LINE_NUMBER = 1000;
+/** INPUT lines recording nipples issued by "Complete Nipple" (rebuilt from the ledger). */
+const NIPPLE_AUDIT_LINE_NUMBER = 2000;
+
+/**
+ * A nipple COMPONENT (e.g. FG-NP-001 "225X17 Front Wheel Nipple"). Packed spoke
+ * sets are named "<spoke>__<nipple>" and are not components, so a "__" name
+ * never counts even though it mentions "Nipple".
+ */
+export function isNippleComponentItem(item: { itemCode?: string | null; name?: string | null } | null | undefined): boolean {
+  if (!item) return false;
+  const code = (item.itemCode || '').toLowerCase();
+  const name = (item.name || '').toLowerCase();
+  if (name.includes('__')) return false;
+  return /(^|[^a-z])np([^a-z]|$)/.test(code) || name.includes('nipple');
+}
 
 /**
  * Strips the posting path's INPUT audit lines (lineNumber >= 1000) from an
@@ -132,6 +154,8 @@ interface PostedMovements {
   reliable: boolean;
   /** True when the entry has at least one posted movement. */
   seen: boolean;
+  /** `itemId|warehouseId` → latest transaction date posted for it (reversals are never dated earlier). */
+  lastDates?: Map<string, Date>;
 }
 
 const movementKey = (itemId: string, warehouseId: string): string => `${itemId}|${warehouseId}`;
@@ -499,7 +523,9 @@ export class ProductionEntryService {
     if (shiftId) qb.andWhere('pe.shiftId = :shiftId', { shiftId });
     if (machineNo) qb.andWhere('pe.machineNo ILIKE :machineNo', { machineNo: `%${machineNo}%` });
     if (machineId) qb.andWhere('pe.machineId = :machineId', { machineId });
-    if (itemId) qb.andWhere('pe.itemId = :itemId', { itemId });
+    // Item filter: the entry's main item OR any item it produced (multi-item entries keep
+    // extra outputs in production_entry_items). Consumed INPUT lines do not count.
+    if (itemId) qb.andWhere('(pe.itemId = :itemId OR EXISTS (SELECT 1 FROM production_entry_items pei_f WHERE pei_f.production_entry_id = pe.id AND pei_f.item_id = :itemId AND pei_f.entry_kind = :itemFilterKind))', { itemId, itemFilterKind: ProductionEntryItemKind.OUTPUT });
     if (uomId) qb.andWhere('pe.uomId = :uomId', { uomId });
     if (warehouseId) qb.andWhere('(pe.rawMaterialWarehouseId = :warehouseId OR pe.warehouseId = :warehouseId)', { warehouseId });
     if (productionOrderId) qb.andWhere('pe.productionOrderId = :productionOrderId', { productionOrderId });
@@ -532,7 +558,7 @@ export class ProductionEntryService {
     if (shiftId) summaryQb.andWhere('pe.shiftId = :shiftId', { shiftId });
     if (machineNo) summaryQb.andWhere('pe.machineNo ILIKE :machineNo', { machineNo: `%${machineNo}%` });
     if (machineId) summaryQb.andWhere('pe.machineId = :machineId', { machineId });
-    if (itemId) summaryQb.andWhere('pe.itemId = :itemId', { itemId });
+    if (itemId) summaryQb.andWhere('(pe.itemId = :itemId OR EXISTS (SELECT 1 FROM production_entry_items pei_f WHERE pei_f.production_entry_id = pe.id AND pei_f.item_id = :itemId AND pei_f.entry_kind = :itemFilterKind))', { itemId, itemFilterKind: ProductionEntryItemKind.OUTPUT });
     if (uomId) summaryQb.andWhere('pe.uomId = :uomId', { uomId });
     if (warehouseId) summaryQb.andWhere('(pe.rawMaterialWarehouseId = :warehouseId OR pe.warehouseId = :warehouseId)', { warehouseId });
     if (productionOrderId) summaryQb.andWhere('pe.productionOrderId = :productionOrderId', { productionOrderId });
@@ -1568,6 +1594,7 @@ addToDept(org, {
         actualQuantity: number;
         uom?: string | null;
         remarks?: string | null;
+        operatorName?: string | null;
       }>;
     }>;
     meta: {
@@ -1610,6 +1637,7 @@ addToDept(org, {
         'pe.itemId',
         'pe.targetQuantity',
         'pe.actualQuantity',
+        'pe.operatorName',
         'item.name',
         'uom.code',
         'uom.symbol',
@@ -1695,6 +1723,7 @@ addToDept(org, {
         actualQuantity: number;
         uom?: string | null;
         remarks?: string | null;
+        operatorName?: string | null;
       }> = [];
 
       for (const e of machineEntries) {
@@ -1710,6 +1739,7 @@ addToDept(org, {
               actualQuantity: Number(ni.actualQuantity || 0),
               uom: ni.uomCode ?? (e.uom as any)?.code ?? (e.uom as any)?.symbol ?? null,
               remarks: (e.remarks || '').trim() || null,
+              operatorName: (e.operatorName || '').trim() || null,
             });
           }
         } else {
@@ -1723,6 +1753,7 @@ addToDept(org, {
             actualQuantity: Number(e.actualQuantity || 0),
             uom: (e.uom as any)?.code ?? (e.uom as any)?.symbol ?? null,
             remarks: (e.remarks || '').trim() || null,
+            operatorName: (e.operatorName || '').trim() || null,
           });
         }
       }
@@ -2319,24 +2350,33 @@ addToDept(org, {
 
     const saved = await this.entryRepo.manager.transaction(async (manager) => {
       let previous: PostedMovements | null = null;
+      // Nipples of a batch that went through "Complete Nipple" belong to that
+      // flow: this edit must neither reverse nor re-post them.
+      const nippleOwnedByCompletion = await this.isNippleOwnedByCompletion(manager, entry);
+      (entry as any).nippleOwnedByCompletion = nippleOwnedByCompletion;
 
       if (reconcile) {
         // What this document has ALREADY posted — the "original stored value"
         // every delta is measured against. Never the live balance: that one
         // already includes this entry, which is what caused the double
         // deduction when the edit screen re-read it as a fresh baseline.
-        previous = await this.readPostedMovements(manager, companyId, entry.id);
+        previous = await this.readPostedMovements(manager, companyId, entry.id, {
+          skipNippleConsumption: nippleOwnedByCompletion,
+        });
         const posted = entry.inventoryReferenceId != null || previous.seen;
         if (posted && !previous.reliable) {
           // The prior state cannot be reconstructed (reversal rows whose origin
           // is unreadable): restate the document — reverse everything first,
           // then post the new quantities. Net stock movement is still exact.
-          await this.reverseInventoryPostings(manager, entry, companyId, userId);
+          await this.reverseInventoryPostings(manager, entry, companyId, userId, {
+            skipNippleConsumption: nippleOwnedByCompletion,
+          });
           entry.inventoryReferenceId = null;
         }
       }
 
       const updated = await manager.getRepository(ProductionEntry).save(entry);
+      (updated as any).nippleOwnedByCompletion = nippleOwnedByCompletion;
       await this.persistChildren(updated.id, companyId, requestedItems, dto.downtimes, userId, true);
 
       if (!reconcile || !resolved.warehouseId || !previous) return updated;
@@ -2370,6 +2410,12 @@ addToDept(org, {
       }
       return updated;
     });
+
+    // Saving rewrote the entry's child lines; restore the INPUT lines that show
+    // nipples issued by "Complete Nipple" (rebuilt from the ledger).
+    if (this.isHandPackingRef(saved)) {
+      await this.syncCompletionNippleAuditLines(this.entryRepo.manager, companyId, saved.id);
+    }
 
     // Auto-record SHIFTED_TO_SOC movement log if a Safety Stock packing entry was reassigned to a customer SOC via Edit
     try {
@@ -2523,6 +2569,7 @@ addToDept(org, {
     manager: EntityManager,
     companyId: string,
     entryId: string,
+    opts: { skipNippleConsumption?: boolean } = {},
   ): Promise<PostedMovements> {
     const movements: PostedMovements = {
       receipts: new Map(),
@@ -2531,15 +2578,35 @@ addToDept(org, {
       uoms: new Map(),
       reliable: true,
       seen: false,
+      lastDates: new Map(),
     };
     let rows: Array<Record<string, any>> = [];
     try {
       rows = await manager.query(
-        `SELECT transaction_type, item_id, warehouse_id, uom_id, quantity, direction, notes
-           FROM stock_ledger
-          WHERE company_id = $1 AND reference_type = $2 AND reference_id = $3`,
+        `SELECT sl.transaction_type, sl.item_id, sl.warehouse_id, sl.uom_id, sl.quantity, sl.direction, sl.notes,
+                sl.transaction_date, i.item_code, i.name AS item_name
+           FROM stock_ledger sl
+           LEFT JOIN items i ON i.id = sl.item_id
+          WHERE sl.company_id = $1 AND sl.reference_type = $2 AND sl.reference_id = $3`,
         [companyId, ENTRY_REFERENCE_TYPE, entryId],
       );
+      if (opts.skipNippleConsumption) {
+        // Nipples of a completion-owned entry are not this engine's to diff:
+        // drop nipple consumption rows (and their reversals) entirely.
+        // A production entry only ever CONSUMES nipple components, so every
+        // consumption or reversal row of one belongs to that family (older
+        // reversal rows do not always keep a readable origin note).
+        rows = rows.filter((row) =>
+          !((row.transaction_type === 'PRODUCTION_CONSUMPTION' || row.transaction_type === 'PRODUCTION_REVERSAL')
+            && isNippleComponentItem({ itemCode: row.item_code, name: row.item_name })));
+      }
+      for (const row of rows) {
+        if (!row.item_id || !row.warehouse_id || !row.transaction_date) continue;
+        const key = movementKey(String(row.item_id), String(row.warehouse_id));
+        const d = new Date(row.transaction_date);
+        const prev = movements.lastDates!.get(key);
+        if (!prev || d > prev) movements.lastDates!.set(key, d);
+      }
     } catch (err) {
       // Without the prior state no delta can be trusted — the caller falls back
       // to restating the entry (reverse + repost) rather than guessing.
@@ -2804,6 +2871,15 @@ addToDept(org, {
     await this.writeInputAuditLines(companyId, entry, plan.lines, plan.routingCode, userId);
     if (!deltas.length) return;
 
+    // Nipple components must never be issued into a negative balance (that is
+    // how SPL Spoke Plating ended at −43,200 FG-NP-001).
+    const consumedIds = [...new Set(deltas.filter((d) => d.family === 'consumption').map((d) => d.itemId))];
+    const nippleIds = new Set<string>();
+    if (consumedIds.length) {
+      const items = await this.itemRepo.find({ where: { id: In(consumedIds) } });
+      for (const it of items) if (isNippleComponentItem(it)) nippleIds.add(it.id);
+    }
+
     // ── 3. Validate every NEW deduction before writing anything ───────────
     for (const delta of deltas) {
       const change = delta.newQty - delta.oldQty;
@@ -2812,7 +2888,7 @@ addToDept(org, {
         companyId, delta.itemId, delta.warehouseId, undefined, undefined, manager,
       );
       if (available + 1e-6 < change) {
-        if (previous.seen) {
+        if (previous.seen && !nippleIds.has(delta.itemId)) {
           this.logger.warn(
             `Allowing historical consumption delta for posted entry ${entry.entryNumber || entry.id}: required ${change}, available ${available}`,
           );
@@ -2843,10 +2919,16 @@ addToDept(org, {
 
       const uomId = await this.resolveMovementUomId(entry, delta.itemId, delta.uomId);
 
+      // A reversal is never dated before the posting it undoes (a 4 Nov
+      // reversal of 14–16 Nov consumption distorted every period report).
+      const entryBusinessDate = this.resolveBusinessTransactionDate(entry.entryDate);
+      const lastPosted = previous.lastDates?.get(movementKey(delta.itemId, delta.warehouseId));
+      const transactionDate = !increasing && lastPosted && lastPosted > entryBusinessDate ? lastPosted : entryBusinessDate;
+
       const posted = await this.stockLedgerService.create({
         companyId,
         transactionType: increasing ? familyType : 'PRODUCTION_REVERSAL',
-        transactionDate: this.resolveBusinessTransactionDate(entry.entryDate),
+        transactionDate,
         itemId: delta.itemId,
         warehouseId: delta.warehouseId,
         quantity,
@@ -2865,8 +2947,10 @@ addToDept(org, {
       // adjustment must not either (this used to inflate finished-goods stock
       // on every edit).
       if (delta.family !== 'scrap') {
+        // Nipples follow the stock policy (no negative unless the policy allows it).
+        const allowNegative = !(delta.family === 'consumption' && nippleIds.has(delta.itemId));
         await this.inventoryBalanceService.updateBalance(
-          companyId, delta.itemId, delta.warehouseId, null, null, uomId, quantity, direction, manager, true,
+          companyId, delta.itemId, delta.warehouseId, null, null, uomId, quantity, direction, manager, allowNegative,
         );
       }
 
@@ -2913,27 +2997,52 @@ addToDept(org, {
     entry: ProductionEntry,
     companyId: string,
     userId?: string,
+    opts: {
+      /** Edit-time restate of a completion-owned entry: leave its nipples alone. */
+      skipNippleConsumption?: boolean;
+      /** Delete: also give back nipples issued by "Complete Nipple". */
+      includeNippleCompletion?: boolean;
+      /**
+       * Delete of a completion-owned entry: give back at most this many nipple
+       * PCS. An older parent can still carry nipples it issued for split-off
+       * batches; those belong to the split-off entries, not to this one.
+       */
+      nippleReversalCapPcs?: number;
+    } = {},
   ): Promise<void> {
     try {
-      const movements: Array<Record<string, any>> = await manager.query(
-        `SELECT * FROM stock_ledger 
-         WHERE company_id = $1 
-           AND reference_type = $2 
-           AND reference_id = $3`,
-        [companyId, ENTRY_REFERENCE_TYPE, entry.id],
+      const referenceTypes = opts.includeNippleCompletion
+        ? [ENTRY_REFERENCE_TYPE, NIPPLE_COMPLETION_REFERENCE_TYPE]
+        : [ENTRY_REFERENCE_TYPE];
+      let movements: Array<Record<string, any>> = await manager.query(
+        `SELECT sl.*, i.item_code AS _item_code, i.name AS _item_name
+           FROM stock_ledger sl
+           LEFT JOIN items i ON i.id = sl.item_id
+          WHERE sl.company_id = $1
+            AND sl.reference_type = ANY($2::text[])
+            AND sl.reference_id = $3`,
+        [companyId, referenceTypes, entry.id],
       );
+      if (opts.skipNippleConsumption) {
+        movements = movements.filter((m) =>
+          !((m.transaction_type === 'PRODUCTION_CONSUMPTION' || m.transaction_type === 'PRODUCTION_REVERSAL')
+            && isNippleComponentItem({ itemCode: m._item_code, name: m._item_name })));
+      }
       if (!movements.length) return;
 
       const groups = new Map<
         string,
         {
           family: string;
+          referenceType: string;
           itemId: string;
           warehouseId: string;
           uomId: any;
           locationId: any;
           batchId: any;
           net: number;
+          lastDate: Date | null;
+          isNipple: boolean;
         }
       >();
 
@@ -2943,26 +3052,37 @@ addToDept(org, {
         const classified = this.classifyPostedMovement(m);
         if (!classified) continue;
 
-        const key = `${classified.family}|${m.item_id}|${m.warehouse_id}`;
+        const refType = String(m.reference_type || ENTRY_REFERENCE_TYPE);
+        const key = `${refType}|${classified.family}|${m.item_id}|${m.warehouse_id}`;
         const group = groups.get(key) ?? {
           family: classified.family,
+          referenceType: refType,
           itemId: m.item_id,
           warehouseId: m.warehouse_id,
           uomId: m.uom_id ?? null,
           locationId: m.location_id ?? null,
           batchId: m.batch_id ?? null,
           net: 0,
+          lastDate: null,
+          isNipple: isNippleComponentItem({ itemCode: m._item_code, name: m._item_name }),
         };
         group.net += classified.sign * qty;
         if (m.uom_id && !group.uomId) group.uomId = m.uom_id;
         if (m.location_id && !group.locationId) group.locationId = m.location_id;
         if (m.batch_id && !group.batchId) group.batchId = m.batch_id;
+        if (m.transaction_date) {
+          const d = new Date(m.transaction_date);
+          if (!group.lastDate || d > group.lastDate) group.lastDate = d;
+        }
         groups.set(key, group);
       }
 
-      const transactionDate = this.resolveBusinessTransactionDate(entry.entryDate);
+      const entryBusinessDate = this.resolveBusinessTransactionDate(entry.entryDate);
+      let nippleCapLeft = opts.nippleReversalCapPcs;
 
       for (const g of groups.values()) {
+        // Never dated before the postings it undoes.
+        const transactionDate = g.lastDate && g.lastDate > entryBusinessDate ? g.lastDate : entryBusinessDate;
         if (Math.abs(g.net) < 1e-9) continue; // already square — no-op
 
         // A receipt ADDS to the balance, a consumption REMOVES from it, so the
@@ -2971,7 +3091,12 @@ addToDept(org, {
         const balanceSign = g.family === 'PRODUCTION_CONSUMPTION' ? -1 : 1;
         const held = balanceSign * g.net;
         const direction: 'IN' | 'OUT' = held > 0 ? 'OUT' : 'IN';
-        const quantity = Math.abs(g.net);
+        let quantity = Math.abs(g.net);
+        if (nippleCapLeft !== undefined && g.isNipple && g.family === 'PRODUCTION_CONSUMPTION' && g.net > 0) {
+          quantity = Math.min(quantity, Math.max(0, nippleCapLeft));
+          nippleCapLeft -= quantity;
+          if (quantity < 1e-9) continue;
+        }
 
         // The ledger row must ALSO walk `net` back to zero for
         // readPostedMovements, and a PRODUCTION_REVERSAL row always SUBTRACTS
@@ -2989,7 +3114,9 @@ addToDept(org, {
           quantity,
           uomId: g.uomId,
           direction,
-          referenceType: ENTRY_REFERENCE_TYPE,
+          // Keep the reversal in the same reference family it undoes, so each
+          // family nets to zero on its own.
+          referenceType: g.referenceType,
           referenceId: entry.id,
           referenceNumber: entry.entryNumber || undefined,
           notes: decreasing
@@ -3035,7 +3162,18 @@ addToDept(org, {
       // showing up as phantom "System Book Stock" on the Production Item Open
       // Stock matrix. reverseInventoryPostings nets the ledger to zero and does
       // nothing when there is nothing to undo, so it is safe unconditionally.
-      await this.reverseInventoryPostings(manager, entry, companyId, userId);
+      //
+      // Nipples: "Complete Nipple" stock is given back too. An entry still
+      // waiting for nipples never had its own nipples deducted, so any nipple
+      // rows it holds were issued for split-off batches and stay put; a
+      // completed, completion-owned entry gives back at most its own pieces.
+      const nippleOwned = await this.isNippleOwnedByCompletion(manager, entry);
+      const pendingNipple = this.isHandPackingRef(entry) && this.isWithoutNippleEntry(entry);
+      await this.reverseInventoryPostings(manager, entry, companyId, userId, {
+        includeNippleCompletion: true,
+        skipNippleConsumption: pendingNipple,
+        nippleReversalCapPcs: nippleOwned && !pendingNipple ? Number(entry.actualQuantity) || 0 : undefined,
+      });
       entry.inventoryReferenceId = null;
       entry.isActive = false;
       // RECYCLE BIN — this is a recoverable delete, not a destroy. The row is
@@ -4126,6 +4264,12 @@ addToDept(org, {
         // Pack Without Nipple: Nipple deduction is deferred until arrival
         continue;
       }
+      if (isHandPacking && isLineNipple && (entryRef as any)?.nippleOwnedByCompletion) {
+        // Nipples of this batch were issued by "Complete Nipple" — an edit must
+        // not deduct them again (or deduct a different nipple from the spokes'
+        // store, as PE-2026-01378 did on 23 Nov).
+        continue;
+      }
       if (isOnlyInner && isLineOuter) {
         // Exclude Outer spoke from deduction when packing Only Inner
         continue;
@@ -4207,6 +4351,15 @@ addToDept(org, {
           if (platingWh) effectiveWh = platingWh.id;
         }
       }
+      // Nipples come from a nipple store — never from the spokes' source store
+      // (PE-2026-02422 sent 43,200 FG-NP-001 to SPL Spoke Plating). A store the
+      // screen pre-filled is kept only when it really is a nipple store.
+      const lineIsNippleComponent = isHandPacking && isNippleComponentItem(component);
+      if (lineIsNippleComponent) {
+        effectiveWh = await this.resolveNippleStore(
+          manager, companyId, line.itemId, (entryRef as any)?.divisionId ?? null, effectiveWh ?? null, false,
+        );
+      }
       if (!effectiveWh) {
         effectiveWh = sourceStoreId ?? undefined;
       }
@@ -4228,7 +4381,7 @@ addToDept(org, {
       // A plan only resolves WHERE consumption belongs; stock-driven relocation
       // is a posting decision (and `available` already excludes this entry's own
       // deduction while editing, so it would relocate spuriously).
-      if (!plan && available < required) {
+      if (!plan && available < required && !lineIsNippleComponent) {
         // Fallback: check if the component exists in WH-002 or main warehouse
         const alternateWhs = await this.warehouseRepo.find({
           where: [
@@ -4907,418 +5060,605 @@ addToDept(org, {
   }
 
   /**
+   * True when this hand-packing entry's nipple stock belongs to the
+   * "Complete Nipple" flow rather than to the edit-time delta engine. For such
+   * an entry an edit must neither reverse nor re-post nipples — that is how
+   * 216,000 PCS of FG-NP-001 were silently returned to stock (PE-2026-01856).
+   *
+   * Older entries lost their remarks markers on later edits, so the ledger is
+   * checked too: the engine always dates its rows on the entry date, completion
+   * dates them on the completion day; and an entry that carried nipples for
+   * split-off batches holds more nipples than its own packed pieces.
+   */
+  private async isNippleOwnedByCompletion(manager: EntityManager, entry: ProductionEntry): Promise<boolean> {
+    if (!this.isHandPackingRef(entry)) return false;
+    if (this.isWithoutNippleEntry(entry)) return true;
+    const remarks = String(entry.remarks || '');
+    if (/Nipple Stock Deducted|Partial Completed|Partial Completion from/i.test(remarks)) return true;
+    const rows: Array<{ owned: boolean }> = await manager.query(
+      `SELECT (
+          EXISTS (SELECT 1 FROM packing_activity_logs l
+                   WHERE l.activity_type = 'NIPPLE_COMPLETED'
+                     AND (l.production_entry_id = $2 OR l.source_entry_id = $2))
+          OR EXISTS (SELECT 1 FROM stock_ledger s
+                      WHERE s.company_id = $1 AND s.reference_id = $2 AND s.reference_type = $3)
+          OR EXISTS (SELECT 1 FROM stock_ledger s JOIN items i ON i.id = s.item_id
+                      WHERE s.company_id = $1 AND s.reference_id = $2 AND s.reference_type = $4
+                        AND s.transaction_type = 'PRODUCTION_CONSUMPTION'
+                        AND (LOWER(i.item_code) ~ '(^|[^a-z])np([^a-z]|$)' OR (LOWER(i.name) LIKE '%nipple%' AND i.name NOT LIKE '%\\_\\_%'))
+                        AND (s.transaction_date AT TIME ZONE 'Asia/Karachi')::date <> $5::date)
+          OR COALESCE((SELECT SUM(CASE WHEN s.direction = 'OUT' THEN s.quantity ELSE -s.quantity END)
+                         FROM stock_ledger s JOIN items i ON i.id = s.item_id
+                        WHERE s.company_id = $1 AND s.reference_id = $2
+                          AND s.transaction_type IN ('PRODUCTION_CONSUMPTION', 'PRODUCTION_REVERSAL')
+                          AND (LOWER(i.item_code) ~ '(^|[^a-z])np([^a-z]|$)' OR (LOWER(i.name) LIKE '%nipple%' AND i.name NOT LIKE '%\\_\\_%'))), 0)
+             > $6::numeric * 1.01
+        ) AS owned`,
+      [
+        entry.companyId,
+        entry.id,
+        NIPPLE_COMPLETION_REFERENCE_TYPE,
+        ENTRY_REFERENCE_TYPE,
+        typeof entry.entryDate === 'string'
+          ? String(entry.entryDate).slice(0, 10)
+          : new Date(entry.entryDate as any).toISOString().slice(0, 10),
+        Number(entry.actualQuantity) || 0,
+      ],
+    );
+    return !!rows?.[0]?.owned;
+  }
+
+  /**
+   * The store nipples are issued from. Never the spokes' source store (that is
+   * how SPL Spoke Plating went to −43,200 FG-NP-001).
+   *
+   * A requested store is accepted only if it is a nipple store for this item
+   * (it has received the item, or is named as a nipple store). Otherwise the
+   * store in the entry's division that has received the item and holds stock is
+   * chosen. `strict` (an explicit user choice) refuses an invalid request
+   * instead of overriding it.
+   */
+  private async resolveNippleStore(
+    manager: EntityManager,
+    companyId: string,
+    nippleItemId: string,
+    divisionId: string | null | undefined,
+    requestedWarehouseId: string | null | undefined,
+    strict: boolean,
+  ): Promise<string> {
+    const receivesSql = `EXISTS (SELECT 1 FROM stock_ledger s
+                                  WHERE s.company_id = $1 AND s.item_id = $2 AND s.warehouse_id = w.id
+                                    AND s.direction = 'IN'
+                                    AND s.transaction_type NOT IN ('PRODUCTION_REVERSAL', 'PRODUCTION_RECEIPT'))`;
+    if (requestedWarehouseId) {
+      const ok: Array<{ id: string }> = await manager.query(
+        `SELECT w.id FROM warehouses w
+          WHERE w.company_id = $1 AND w.id = $3 AND (w.name ILIKE '%nipple%' OR ${receivesSql})`,
+        [companyId, nippleItemId, requestedWarehouseId],
+      );
+      if (ok.length) return requestedWarehouseId;
+      if (strict) {
+        throw new BadRequestException(
+          'The selected warehouse is not a nipple store for this nipple item. Choose the store the nipples are kept in.',
+        );
+      }
+      this.logger.warn(
+        `Ignoring non-nipple warehouse ${requestedWarehouseId} for nipple item ${nippleItemId}; resolving the nipple store instead.`,
+      );
+    }
+    const rows: Array<{ id: string; same_div: boolean }> = await manager.query(
+      `SELECT w.id, (w.division_id IS NOT DISTINCT FROM $3::uuid) AS same_div
+         FROM warehouses w
+         LEFT JOIN (SELECT warehouse_id, SUM(on_hand) AS on_hand
+                      FROM inventory_balances
+                     WHERE company_id = $1 AND item_id = $2 AND status = 'ACTIVE'
+                     GROUP BY warehouse_id) b ON b.warehouse_id = w.id
+        WHERE w.company_id = $1 AND (w.name ILIKE '%nipple%' OR ${receivesSql})
+        ORDER BY (w.division_id IS NOT DISTINCT FROM $3::uuid) DESC,
+                 (COALESCE(b.on_hand, 0) > 0) DESC,
+                 (w.name ILIKE '%nipple%') DESC,
+                 COALESCE(b.on_hand, 0) DESC
+        LIMIT 1`,
+      [companyId, nippleItemId, divisionId ?? null],
+    );
+    if (!rows.length) {
+      throw new BadRequestException(
+        'No nipple store found for this nipple item. Receive the nipples into a store first, or select the store.',
+      );
+    }
+    if (divisionId && !rows[0].same_div) {
+      this.logger.warn(`No nipple store in division ${divisionId} for item ${nippleItemId}; using store ${rows[0].id}.`);
+    }
+    return rows[0].id;
+  }
+
+  /**
+   * Rebuild the INPUT lines that show the nipples "Complete Nipple" issued for
+   * an entry, from its NIPPLE_COMPLETION ledger rows. Editing an entry rewrites
+   * its child lines, so they are restored from the ledger (the authority)
+   * rather than trusted to survive.
+   */
+  private async syncCompletionNippleAuditLines(manager: EntityManager, companyId: string, entryId: string): Promise<void> {
+    const repo = manager.getRepository(ProductionEntryItem);
+    await repo
+      .createQueryBuilder()
+      .delete()
+      .where('productionEntryId = :entryId AND entryKind = :kind AND lineNumber >= :start', {
+        entryId,
+        kind: ProductionEntryItemKind.INPUT,
+        start: NIPPLE_AUDIT_LINE_NUMBER,
+      })
+      .execute();
+    const rows: Array<{ item_id: string; warehouse_id: string; uom_id: string | null; net: string }> = await manager.query(
+      `SELECT item_id, warehouse_id, MAX(uom_id::text) AS uom_id,
+              SUM(CASE WHEN direction = 'OUT' THEN quantity ELSE -quantity END) AS net
+         FROM stock_ledger
+        WHERE company_id = $1 AND reference_id = $2 AND reference_type = $3
+        GROUP BY item_id, warehouse_id`,
+      [companyId, entryId, NIPPLE_COMPLETION_REFERENCE_TYPE],
+    );
+    const lines = rows
+      .filter((r) => Number(r.net) > 0)
+      .map((r, idx) =>
+        repo.create({
+          companyId,
+          productionEntryId: entryId,
+          lineNumber: NIPPLE_AUDIT_LINE_NUMBER + (idx + 1) * 10,
+          entryKind: ProductionEntryItemKind.INPUT,
+          itemId: r.item_id,
+          uomId: r.uom_id,
+          sourceWarehouseId: r.warehouse_id,
+          targetQuantity: this.round4(Number(r.net)),
+          actualQuantity: this.round4(Number(r.net)),
+          scrapQuantity: 0,
+          remarks: 'Nipples issued by Complete Nipple',
+        }),
+      );
+    if (lines.length) await repo.save(lines);
+  }
+
+  /**
    * Complete a batch that was packed WITHOUT_NIPPLE:
    * Deducts pending nipple requirement from WH-002 (SPI Nipple Packing Warehouse)
    * in inventory_balances, logs PRODUCTION_CONSUMPTION in stock_ledger,
    * and updates entry remarks to COMPLETED.
    */
-    async completePendingNippleBatch(
+  async completePendingNippleBatch(
     entryId: string,
     dto: { warehouseId?: string; completionDate?: string; completedCartons?: number },
     companyId: string,
     userId?: string,
   ) {
-    const entry = await this.entryRepo.findOne({
-      where: { id: entryId, companyId },
-    });
-    if (!entry) {
-      throw new NotFoundException(`Production entry ${entryId} not found`);
-    }
-    if (!this.isWithoutNippleEntry(entry)) {
-      throw new BadRequestException(
-        `Batch ${entry.entryNumber || entryId} is already completed (${entry.packingMode || 'FULL_SET'}) and cannot receive additional nipples.`,
-      );
-    }
+    // ONE transaction with the batch row locked: a double click or a retry
+    // waits for the first request, then finds the batch already completed;
+    // any failure (e.g. not enough nipples) rolls back every write.
+    return this.entryRepo.manager.transaction(async (manager: EntityManager) => {
+      const entryRepo = manager.getRepository(ProductionEntry);
+      const entryItemRepo = manager.getRepository(ProductionEntryItem);
+      const entry = await entryRepo
+        .createQueryBuilder('pe')
+        .setLock('pessimistic_write')
+        .where('pe.id = :id AND pe.companyId = :companyId', { id: entryId, companyId })
+        .getOne();
+      if (!entry) {
+        throw new NotFoundException(`Production entry ${entryId} not found`);
+      }
+      if (!this.isWithoutNippleEntry(entry)) {
+        throw new BadRequestException(
+          `Batch ${entry.entryNumber || entryId} is already completed (${entry.packingMode || 'FULL_SET'}) and cannot receive additional nipples.`,
+        );
+      }
 
-    const remarks = entry.remarks || '';
-    const match =
-      remarks.match(/Pending Nipple:\s*([A-Za-z0-9_-]+)\s*\(([\d.]+)\s*GRS\s*(?:\/\s*([\d.]+)\s*PCS)?\)/i) ||
-      remarks.match(/Without Nipple:\s*([A-Za-z0-9_-]+)\s*\(([\d.]+)\s*GRS/i);
+      const remarks = entry.remarks || '';
+      const match =
+        remarks.match(/Pending Nipple:\s*([A-Za-z0-9_-]+)\s*\(([\d.]+)\s*GRS\s*(?:\/\s*([\d.]+)\s*PCS)?\)/i) ||
+        remarks.match(/Without Nipple:\s*([A-Za-z0-9_-]+)\s*\(([\d.]+)\s*GRS/i);
 
-    const ctnMatch = remarks.match(/Cartons:\s*(\d+(?:\.\d+)?)/i);
-    const totalCartons = ctnMatch ? parseFloat(ctnMatch[1]) : Math.max(1, Math.round(Number(entry.actualQuantity || 0) / 1440));
-    const requestedCartons = Number(dto.completedCartons || 0);
-    const isPartial = totalCartons > 0 && requestedCartons > 0 && requestedCartons < totalCartons;
-    const completedCartons = isPartial ? requestedCartons : totalCartons;
-    const ratio = totalCartons > 0 ? (completedCartons / totalCartons) : 1;
+      const ctnMatch = remarks.match(/Cartons:\s*(\d+(?:\.\d+)?)/i);
+      const totalCartons = ctnMatch ? parseFloat(ctnMatch[1]) : Math.max(1, Math.round(Number(entry.actualQuantity || 0) / 1440));
+      const requestedCartons = Number(dto.completedCartons || 0);
+      const isPartial = totalCartons > 0 && requestedCartons > 0 && requestedCartons < totalCartons;
+      const completedCartons = isPartial ? requestedCartons : totalCartons;
+      const ratio = totalCartons > 0 ? (completedCartons / totalCartons) : 1;
 
-    const completionDateStr = dto.completionDate || new Date().toISOString().slice(0, 10);
-    const origPackedDateStr = entry.entryDate
-      ? (typeof entry.entryDate === 'string'
-        ? String(entry.entryDate).slice(0, 10)
-        : new Date(entry.entryDate).toISOString().slice(0, 10))
-      : completionDateStr;
-    const batchMatch = remarks.match(/Batch:\s*([^|\]]+)/i);
-    const batchNo = batchMatch ? batchMatch[1].trim() : (entry.entryNumber || 'PKG-BATCH');
-    const custMatch = remarks.match(/Customer:\s*([^|\]]+)/i);
-    const customerName = custMatch ? custMatch[1].trim() : 'SAFETY STOCK';
-    const socMatch = remarks.match(/SOC:\s*([^|\]]+)/i);
-    const socNo = socMatch ? socMatch[1].trim() : 'SAFETY_STOCK';
-    const fgItem = entry.itemId
-      ? await this.itemRepo.findOne({ where: { id: entry.itemId } }).catch(() => null)
-      : null;
-    const targetWhId = dto.warehouseId || 'cf5c9db8-5e84-41d5-a4b4-988b8dfd122d'; // Dedicated WH-002 SPI Nipple Packing Warehouse
+      const completionDateStr = dto.completionDate || new Date().toISOString().slice(0, 10);
+      const origPackedDateStr = entry.entryDate
+        ? (typeof entry.entryDate === 'string'
+          ? String(entry.entryDate).slice(0, 10)
+          : new Date(entry.entryDate).toISOString().slice(0, 10))
+        : completionDateStr;
+      const batchMatch = remarks.match(/Batch:\s*([^|\]]+)/i);
+      const batchNo = batchMatch ? batchMatch[1].trim() : (entry.entryNumber || 'PKG-BATCH');
+      const custMatch = remarks.match(/Customer:\s*([^|\]]+)/i);
+      const customerName = custMatch ? custMatch[1].trim() : 'SAFETY STOCK';
+      const socMatch = remarks.match(/SOC:\s*([^|\]]+)/i);
+      const socNo = socMatch ? socMatch[1].trim() : 'SAFETY_STOCK';
+      const fgItem = entry.itemId
+        ? await this.itemRepo.findOne({ where: { id: entry.itemId } }).catch(() => null)
+        : null;
+      // Resolved below from the nipple item (never a hard-coded store).
+      let targetWhId = '';
 
-    let totalPendingGross = 0;
-    let totalPendingPcs = 0;
-    let deductedPcs = 0;
-    let deductedGross = 0;
-    let nippleItemCode = '';
-    let nippleWpp = 0.00167;
+      let totalPendingGross = 0;
+      let totalPendingPcs = 0;
+      let deductedPcs = 0;
+      let deductedGross = 0;
+      let nippleItemCode = '';
+      let nippleWpp = 0.00167;
 
-    if (match) {
-      nippleItemCode = match[1].trim();
-      totalPendingGross = parseFloat(match[2]) || 0;
-      totalPendingPcs = match[3] ? parseFloat(match[3]) : Math.round(totalPendingGross * 144);
-    } else {
-      const qtyMatch = remarks.match(/Cartons:\s*[\d.]+\s*\(\s*([\d.]+)\s*Gross(?:\s*\/\s*([\d.]+)\s*PCS)?\s*\)/i);
-      const nipCodeMatch = remarks.match(/NippleCode:\s*([A-Za-z0-9_-]+)/i);
-      nippleItemCode = nipCodeMatch ? nipCodeMatch[1].trim() : 'FG-NP-001';
-      totalPendingGross = qtyMatch ? (parseFloat(qtyMatch[1]) || totalCartons * 10) : totalCartons * 10;
-      totalPendingPcs = qtyMatch && qtyMatch[2] ? parseFloat(qtyMatch[2]) : (Number(entry.actualQuantity) || Math.round(totalPendingGross * 144));
-    }
+      if (match) {
+        nippleItemCode = match[1].trim();
+        totalPendingGross = parseFloat(match[2]) || 0;
+        totalPendingPcs = match[3] ? parseFloat(match[3]) : Math.round(totalPendingGross * 144);
+      } else {
+        const qtyMatch = remarks.match(/Cartons:\s*[\d.]+\s*\(\s*([\d.]+)\s*Gross(?:\s*\/\s*([\d.]+)\s*PCS)?\s*\)/i);
+        const nipCodeMatch = remarks.match(/NippleCode:\s*([A-Za-z0-9_-]+)/i);
+        nippleItemCode = nipCodeMatch ? nipCodeMatch[1].trim() : 'FG-NP-001';
+        totalPendingGross = qtyMatch ? (parseFloat(qtyMatch[1]) || totalCartons * 10) : totalCartons * 10;
+        totalPendingPcs = qtyMatch && qtyMatch[2] ? parseFloat(qtyMatch[2]) : (Number(entry.actualQuantity) || Math.round(totalPendingGross * 144));
+      }
 
-    deductedGross = Math.round((totalPendingGross * ratio) * 100) / 100;
-    deductedPcs = Math.round(totalPendingPcs * ratio);
+      deductedGross = Math.round((totalPendingGross * ratio) * 100) / 100;
+      deductedPcs = Math.round(totalPendingPcs * ratio);
 
-    if (nippleItemCode && deductedPcs > 0) {
-      const item = await this.itemRepo.findOne({
-        where: [{ itemCode: nippleItemCode, companyId }, { itemCode: nippleItemCode }],
-        relations: ['baseUom'],
-      });
-
-      if (item) {
-        if (Number(item.weightPerPiece) > 0) {
-          nippleWpp = Number(item.weightPerPiece);
+      let nippleItem: Item | null = null;
+      if (nippleItemCode && deductedPcs > 0) {
+        nippleItem = await this.itemRepo.findOne({
+          where: [{ itemCode: nippleItemCode, companyId }, { itemCode: nippleItemCode }],
+          relations: ['baseUom'],
+        });
+        if (!nippleItem) {
+          // Used to complete the batch silently WITHOUT deducting any nipple.
+          throw new BadRequestException(`Nipple item ${nippleItemCode} was not found; the batch was not completed.`);
         }
+        if (Number(nippleItem.weightPerPiece) > 0) {
+          nippleWpp = Number(nippleItem.weightPerPiece);
+        }
+        targetWhId = await this.resolveNippleStore(
+          manager, companyId, nippleItem.id, entry.divisionId, dto.warehouseId ?? null, !!dto.warehouseId,
+        );
+      }
+
+      /**
+       * Issue the nipples against the entry that now holds the completed pieces
+       * (the split-off entry on a partial completion), under its own reference
+       * type so a later edit of either entry can never reverse them.
+       */
+      const postNippleConsumption = async (owner: ProductionEntry) => {
+        if (!nippleItem || deductedPcs <= 0) return;
         await this.inventoryBalanceService.updateBalance(
           companyId,
-          item.id,
+          nippleItem.id,
           targetWhId,
           null,
           null,
-          item.baseUomId,
+          nippleItem.baseUomId,
           deductedPcs,
           'OUT',
+          manager,
         );
-
         await this.stockLedgerService.create({
           companyId,
           transactionType: 'PRODUCTION_CONSUMPTION',
           transactionDate: new Date(completionDateStr),
-          itemId: item.id,
+          itemId: nippleItem.id,
           warehouseId: targetWhId,
           quantity: deductedPcs,
-          uomId: item.baseUomId,
+          uomId: nippleItem.baseUomId,
           direction: 'OUT',
-          referenceType: 'PRODUCTION_ENTRY',
-          referenceId: entry.id,
-          referenceNumber: entry.entryNumber ?? undefined,
+          referenceType: NIPPLE_COMPLETION_REFERENCE_TYPE,
+          referenceId: owner.id,
+          referenceNumber: owner.entryNumber ?? undefined,
           notes: isPartial
-            ? `Nipple stock issued for Batch ${entry.entryNumber} partial completion (${completedCartons} of ${totalCartons} Cartons: ${deductedGross} GRS / ${deductedPcs} PCS) from WH-002 SPI Nipple Packing Warehouse`
-            : `Nipple stock issued for Batch ${entry.entryNumber} completion (${deductedGross} GRS / ${deductedPcs} PCS) from WH-002 SPI Nipple Packing Warehouse`,
+            ? `Nipple stock issued for Batch ${batchNo} partial completion (${completedCartons} of ${totalCartons} Cartons: ${deductedGross} GRS / ${deductedPcs} PCS) — split from ${entry.entryNumber}`
+            : `Nipple stock issued for Batch ${batchNo} completion (${deductedGross} GRS / ${deductedPcs} PCS)`,
           createdBy: userId,
-        });
-      }
-    }
-
-    const wtMatch = remarks.match(/Weight:\s*([\d.]+)\s*KG/i);
-    const origWeightKg = wtMatch ? parseFloat(wtMatch[1]) : 0;
-    const addedNippleWeightKg = Math.round(deductedPcs * nippleWpp * 10) / 10;
-
-    if (isPartial) {
-      const remainingCartons = Math.round((totalCartons - completedCartons) * 100) / 100;
-      const remainingGross = Math.round((totalPendingGross - deductedGross) * 100) / 100;
-      const remainingPcs = Math.max(0, Math.round(totalPendingPcs - deductedPcs));
-      const remainingRatio = totalCartons > 0 ? (remainingCartons / totalCartons) : 0;
-      const remainingWeightKg = origWeightKg > 0 ? Math.round(origWeightKg * remainingRatio * 10) / 10 : 0;
-      const completedWeightKg = origWeightKg > 0 ? Math.round((origWeightKg * ratio + addedNippleWeightKg) * 10) / 10 : 0;
-
-      entry.actualQuantity = Number(remainingPcs);
-      entry.packingMode = 'WITHOUT_NIPPLE';
-      let updatedRemarks = remarks
-        .replace(
-          /Cartons:\s*[\d.]+\s*\(\s*[\d.]+\s*Gross(?:\s*\/\s*[\d.]+\s*PCS)?\s*\)/i,
-          `Cartons: ${remainingCartons} (${remainingGross} Gross / ${remainingPcs} PCS)`,
-        )
-        .replace(/Without Nipple:\s*[^|]+/gi, `Without Nipple: ${nippleItemCode} (${remainingGross} GRS)`)
-        .replace(
-          /Pending Nipple:\s*[^|]+/gi,
-          `Pending Nipple: ${nippleItemCode} (${remainingGross} GRS / ${remainingPcs} PCS)`,
-        )
-        .replace(/\|?\s*Partial Completed:[^|]+/gi, '')
-        .trim();
-      if (remainingWeightKg > 0 && /Weight:\s*[\d.]+\s*KG/i.test(updatedRemarks)) {
-        updatedRemarks = updatedRemarks.replace(/Weight:\s*[\d.]+\s*KG/i, `Weight: ${remainingWeightKg} KG`);
-      }
-      updatedRemarks += ` | Partial Completed: ${completionDateStr} (${completedCartons} of ${totalCartons} CTN completed with nipples, ${remainingCartons} CTN remaining in Safety Stock)`;
-      entry.remarks = updatedRemarks;
-      await this.entryRepo.save(entry);
-
-      let completedRemarks = remarks
-        .replace(
-          /Cartons:\s*[\d.]+\s*\(\s*[\d.]+\s*Gross(?:\s*\/\s*[\d.]+\s*PCS)?\s*\)/i,
-          `Cartons: ${completedCartons} (${deductedGross} Gross / ${deductedPcs} PCS)`,
-        )
-        .replace(/Status:\s*WITHOUT_NIPPLE/gi, 'Status: COMPLETED')
-        .replace(/SpokePackingMode:\s*WITHOUT_NIPPLE/gi, 'SpokePackingMode: FULL_SET')
-        .replace(/\|?\s*Without Nipple:[^|]+/gi, '')
-        .replace(/\|?\s*Pending Nipple:[^|]+/gi, '')
-        .replace(/\|?\s*Partial Completed:[^|]+/gi, '')
-        .replace(/\|?\s*(?:Component Scrap|Part Rejection):[^|]+/gi, '')
-        .replace(/\|?\s*(?:Scrap Detail|Reject Detail):[^|]+/gi, '')
-        .replace(/\|?\s*(?:Scrap Reasons|Fault Reasons):[^|]+/gi, '')
-        .trim();
-      if (completedWeightKg > 0 && /Weight:\s*[\d.]+\s*KG/i.test(completedRemarks)) {
-        completedRemarks = completedRemarks.replace(/Weight:\s*[\d.]+\s*KG/i, `Weight: ${completedWeightKg} KG`);
-      }
-      if (!/Status:\s*COMPLETED/i.test(completedRemarks)) {
-        completedRemarks += ' | Status: COMPLETED';
-      }
-      completedRemarks += ` | Orig. Packed: ${origPackedDateStr} | Nipple Stock Deducted: ${completionDateStr} (${deductedGross} GRS / ${deductedPcs} PCS from WH-002) | Partial Completion from ${entry.entryNumber} (${completedCartons} of ${totalCartons} CTN) | Completed by User`;
-
-      const lockedPackingTargetPcs = Math.round(
-        (125 + Math.max(0, Number(entry.overtimeHours) || 0) * (125 / 8)) * 1440,
-      );
-
-      const completedEntry = this.entryRepo.create({
-        companyId: entry.companyId,
-        entryNumber: await this.generateEntryNumber(companyId),
-        productionOrderId: entry.productionOrderId,
-        productionOrderOperationId: entry.productionOrderOperationId,
-        divisionId: entry.divisionId,
-        sectionId: entry.sectionId,
-        departmentId: entry.departmentId,
-        entryDate: entry.entryDate,
-        shiftId: entry.shiftId,
-        machineId: entry.machineId,
-        machineNo: `HAND-PACK-NP-${Date.now()}`.slice(0, 50),
-        operatorName: entry.operatorName,
-        supervisorName: entry.supervisorName,
-        coilSize: entry.coilSize,
-        itemId: entry.itemId,
-        uomId: entry.uomId,
-        targetQuantity: lockedPackingTargetPcs,
-        actualQuantity: Number(deductedPcs),
-        overtimeHours: Number(entry.overtimeHours) || 0,
-        packingMode: 'FULL_SET',
-        rawMaterialWarehouseId: entry.rawMaterialWarehouseId,
-        warehouseId: entry.warehouseId,
-        remarks: completedRemarks,
-        createdBy: userId ?? null,
-        updatedBy: userId ?? null,
-      });
-      await this.entryRepo.save(completedEntry);
-
-      // Sync OUTPUT lines in production_entry_items for both shrunken parent and new child entry
-      await this.entryItemRepo
-        .createQueryBuilder()
-        .update(ProductionEntryItem)
-        .set({
-          actualQuantity: Number(remainingPcs),
-          targetQuantity: Math.max(0, Math.round(Number(entry.targetQuantity || 0) * remainingRatio)),
-        })
-        .where('productionEntryId = :entryId AND lineNumber < :auditStart', {
-          entryId: entry.id,
-          auditStart: INPUT_AUDIT_LINE_NUMBER,
-        })
-        .execute();
-
-      if (completedEntry.itemId) {
-        const childOutputLine = this.entryItemRepo.create({
-          companyId,
-          productionEntryId: completedEntry.id,
-          lineNumber: 1,
-          entryKind: ProductionEntryItemKind.OUTPUT,
-          itemId: completedEntry.itemId,
-          uomId: completedEntry.uomId,
-          targetQuantity: Number(completedEntry.targetQuantity || deductedPcs),
-          actualQuantity: Number(deductedPcs),
-          scrapQuantity: 0,
-          remarks: completedRemarks,
-        });
-        await this.entryItemRepo.save(childOutputLine);
-      }
-
-      // Business Rule: A WITHOUT_NIPPLE batch was never credited to SPI FG Dispatch Warehouse.
-      // Completing nipples credits ONLY the completed quantity (+IN) once—never post PRODUCTION_REVERSAL (OUT).
-      const fgWhId = entry.warehouseId || completedEntry.warehouseId;
-      const fgUomId = entry.uomId || fgItem?.baseUomId;
-      if (entry.itemId && fgWhId && fgUomId && deductedPcs > 0) {
-        await this.inventoryBalanceService.updateBalance(
-          companyId,
-          entry.itemId,
-          fgWhId,
-          null,
-          null,
-          fgUomId,
-          deductedPcs,
-          'IN',
-        );
-
-        const fgReceipt = await this.stockLedgerService.create({
-          companyId,
-          transactionType: 'PRODUCTION_RECEIPT',
-          transactionDate: new Date(completionDateStr),
-          itemId: entry.itemId,
-          warehouseId: fgWhId,
-          quantity: deductedPcs,
-          uomId: fgUomId,
-          direction: 'IN',
-          referenceType: 'PRODUCTION_ENTRY',
-          referenceId: completedEntry.id,
-          referenceNumber: completedEntry.entryNumber ?? undefined,
-          notes: `Daily production receipt on nipple completion (${completedCartons} CTN / ${deductedGross} GRS, from ${entry.entryNumber})`,
-          createdBy: userId,
-        });
-        if (fgReceipt?.id) {
-          await this.entryRepo.update(completedEntry.id, { inventoryReferenceId: fgReceipt.id });
-          completedEntry.inventoryReferenceId = fgReceipt.id;
-        }
-      }
-
-      await this.recordPackingActivityLog({
-        companyId,
-        productionEntryId: completedEntry.id,
-        sourceEntryId: entry.id,
-        entryNumber: completedEntry.entryNumber || entry.entryNumber || null,
-        batchNo,
-        activityType: 'NIPPLE_COMPLETED',
-        activityDate: completionDateStr,
-        originalPackedDate: origPackedDateStr,
-        itemId: entry.itemId || null,
-        itemCode: fgItem?.itemCode || null,
-        itemName: fgItem?.name || null,
-        customerName,
-        socNo,
-        cartons: completedCartons,
-        gross: deductedGross,
-        pcs: deductedPcs,
-        nippleItemCode: nippleItemCode || null,
-        status: 'COMPLETED',
-        notes: `Nipples added (${completedCartons} CTN / ${deductedGross} GRS) — Partial completion from ${entry.entryNumber} (Originally packed ${origPackedDateStr})`,
-        createdBy: userId ?? null,
-      });
-
-      return {
-        success: true,
-        message: `Partial batch completed! ${completedCartons} Cartons finalized with ${deductedGross} GRS (${deductedPcs.toLocaleString()} PCS) of nipple ${nippleItemCode} deducted from WH-002. Remaining ${remainingCartons} Cartons (${remainingGross} GRS) remain in Safety Stock.`,
-        isPartial: true,
-        completedCartons,
-        remainingCartons,
-        remainingGross,
-        remainingPcs,
-        deductedPcs,
-        deductedGross,
-        nippleItemCode,
-        completedEntryId: completedEntry.id,
+        }, manager);
+        await this.syncCompletionNippleAuditLines(manager, companyId, owner.id);
       };
-    } else {
-      let cleanRemarks = remarks
-        .replace(/Status:\s*WITHOUT_NIPPLE/gi, 'Status: COMPLETED')
-        .replace(/SpokePackingMode:\s*WITHOUT_NIPPLE/gi, 'SpokePackingMode: FULL_SET')
-        .replace(/\|?\s*Without Nipple:[^|]+/gi, '')
-        .replace(/\|?\s*Pending Nipple:[^|]+/gi, '')
-        .replace(/\|?\s*Partial Completed:[^|]+/gi, '')
-        .trim();
-      if (origWeightKg > 0 && /Weight:\s*[\d.]+\s*KG/i.test(cleanRemarks)) {
-        const fullWeightKg = Math.round((origWeightKg + addedNippleWeightKg) * 10) / 10;
-        cleanRemarks = cleanRemarks.replace(/Weight:\s*[\d.]+\s*KG/i, `Weight: ${fullWeightKg} KG`);
-      }
-      if (!/Status:\s*COMPLETED/i.test(cleanRemarks)) {
-        cleanRemarks += ' | Status: COMPLETED';
-      }
-      cleanRemarks += ` | Orig. Packed: ${origPackedDateStr} | Nipple Stock Deducted: ${completionDateStr} (${deductedGross} GRS / ${deductedPcs} PCS from WH-002) | Completed by User`;
 
-      entry.remarks = cleanRemarks;
-      entry.packingMode = 'FULL_SET';
-      await this.entryRepo.save(entry);
+      const wtMatch = remarks.match(/Weight:\s*([\d.]+)\s*KG/i);
+      const origWeightKg = wtMatch ? parseFloat(wtMatch[1]) : 0;
+      const addedNippleWeightKg = Math.round(deductedPcs * nippleWpp * 10) / 10;
 
-      // Idempotently ensure the completed FULL_SET entry has its FG receipt posted in stock_ledger & inventory_balances
-      const fgWhIdFull = entry.warehouseId;
-      const fgUomIdFull = entry.uomId || fgItem?.baseUomId;
-      const fullEntryPcs = Number(entry.actualQuantity || deductedPcs || 0);
-      if (entry.itemId && fgWhIdFull && fgUomIdFull && fullEntryPcs > 0) {
-        const existingReceipts: Array<{ net_pcs: string | number }> = await this.entryRepo.manager.query(
-          `SELECT COALESCE(SUM(CASE WHEN transaction_type = 'PRODUCTION_RECEIPT' THEN quantity
-                                    WHEN transaction_type = 'PRODUCTION_REVERSAL' THEN -quantity
-                                    ELSE 0 END), 0) AS net_pcs
-             FROM public.stock_ledger
-            WHERE company_id = $1
-              AND item_id = $2
-              AND (reference_id = $3 OR reference_number = $4)
-              AND transaction_type IN ('PRODUCTION_RECEIPT', 'PRODUCTION_REVERSAL')`,
-          [companyId, entry.itemId, entry.id, entry.entryNumber || ''],
+      if (isPartial) {
+        const remainingCartons = Math.round((totalCartons - completedCartons) * 100) / 100;
+        const remainingGross = Math.round((totalPendingGross - deductedGross) * 100) / 100;
+        const remainingPcs = Math.max(0, Math.round(totalPendingPcs - deductedPcs));
+        const remainingRatio = totalCartons > 0 ? (remainingCartons / totalCartons) : 0;
+        const remainingWeightKg = origWeightKg > 0 ? Math.round(origWeightKg * remainingRatio * 10) / 10 : 0;
+        const completedWeightKg = origWeightKg > 0 ? Math.round((origWeightKg * ratio + addedNippleWeightKg) * 10) / 10 : 0;
+
+        entry.actualQuantity = Number(remainingPcs);
+        entry.packingMode = 'WITHOUT_NIPPLE';
+        let updatedRemarks = remarks
+          .replace(
+            /Cartons:\s*[\d.]+\s*\(\s*[\d.]+\s*Gross(?:\s*\/\s*[\d.]+\s*PCS)?\s*\)/i,
+            `Cartons: ${remainingCartons} (${remainingGross} Gross / ${remainingPcs} PCS)`,
+          )
+          .replace(/Without Nipple:\s*[^|]+/gi, `Without Nipple: ${nippleItemCode} (${remainingGross} GRS)`)
+          .replace(
+            /Pending Nipple:\s*[^|]+/gi,
+            `Pending Nipple: ${nippleItemCode} (${remainingGross} GRS / ${remainingPcs} PCS)`,
+          )
+          .replace(/\|?\s*Partial Completed:[^|]+/gi, '')
+          .trim();
+        if (remainingWeightKg > 0 && /Weight:\s*[\d.]+\s*KG/i.test(updatedRemarks)) {
+          updatedRemarks = updatedRemarks.replace(/Weight:\s*[\d.]+\s*KG/i, `Weight: ${remainingWeightKg} KG`);
+        }
+        updatedRemarks += ` | Partial Completed: ${completionDateStr} (${completedCartons} of ${totalCartons} CTN completed with nipples, ${remainingCartons} CTN remaining in Safety Stock)`;
+        entry.remarks = updatedRemarks;
+        await entryRepo.save(entry);
+
+        let completedRemarks = remarks
+          .replace(
+            /Cartons:\s*[\d.]+\s*\(\s*[\d.]+\s*Gross(?:\s*\/\s*[\d.]+\s*PCS)?\s*\)/i,
+            `Cartons: ${completedCartons} (${deductedGross} Gross / ${deductedPcs} PCS)`,
+          )
+          .replace(/Status:\s*WITHOUT_NIPPLE/gi, 'Status: COMPLETED')
+          .replace(/SpokePackingMode:\s*WITHOUT_NIPPLE/gi, 'SpokePackingMode: FULL_SET')
+          .replace(/\|?\s*Without Nipple:[^|]+/gi, '')
+          .replace(/\|?\s*Pending Nipple:[^|]+/gi, '')
+          .replace(/\|?\s*Partial Completed:[^|]+/gi, '')
+          .replace(/\|?\s*(?:Component Scrap|Part Rejection):[^|]+/gi, '')
+          .replace(/\|?\s*(?:Scrap Detail|Reject Detail):[^|]+/gi, '')
+          .replace(/\|?\s*(?:Scrap Reasons|Fault Reasons):[^|]+/gi, '')
+          .trim();
+        if (completedWeightKg > 0 && /Weight:\s*[\d.]+\s*KG/i.test(completedRemarks)) {
+          completedRemarks = completedRemarks.replace(/Weight:\s*[\d.]+\s*KG/i, `Weight: ${completedWeightKg} KG`);
+        }
+        if (!/Status:\s*COMPLETED/i.test(completedRemarks)) {
+          completedRemarks += ' | Status: COMPLETED';
+        }
+        completedRemarks += ` | Orig. Packed: ${origPackedDateStr} | Nipple Stock Deducted: ${completionDateStr} (${deductedGross} GRS / ${deductedPcs} PCS from WH-002) | Partial Completion from ${entry.entryNumber} (${completedCartons} of ${totalCartons} CTN) | Completed by User`;
+
+        const lockedPackingTargetPcs = Math.round(
+          (125 + Math.max(0, Number(entry.overtimeHours) || 0) * (125 / 8)) * 1440,
         );
-        const existingNetPcs = Number(existingReceipts?.[0]?.net_pcs || 0);
-        const missingPcs = Math.max(0, fullEntryPcs - existingNetPcs);
-        if (missingPcs > 0) {
+
+        const completedEntry = entryRepo.create({
+          companyId: entry.companyId,
+          entryNumber: await this.generateEntryNumber(companyId),
+          productionOrderId: entry.productionOrderId,
+          productionOrderOperationId: entry.productionOrderOperationId,
+          divisionId: entry.divisionId,
+          sectionId: entry.sectionId,
+          departmentId: entry.departmentId,
+          entryDate: entry.entryDate,
+          shiftId: entry.shiftId,
+          machineId: entry.machineId,
+          machineNo: `HAND-PACK-NP-${Date.now()}`.slice(0, 50),
+          operatorName: entry.operatorName,
+          supervisorName: entry.supervisorName,
+          coilSize: entry.coilSize,
+          itemId: entry.itemId,
+          uomId: entry.uomId,
+          targetQuantity: lockedPackingTargetPcs,
+          actualQuantity: Number(deductedPcs),
+          overtimeHours: Number(entry.overtimeHours) || 0,
+          packingMode: 'FULL_SET',
+          rawMaterialWarehouseId: entry.rawMaterialWarehouseId,
+          warehouseId: entry.warehouseId,
+          remarks: completedRemarks,
+          createdBy: userId ?? null,
+          updatedBy: userId ?? null,
+        });
+        await entryRepo.save(completedEntry);
+        await postNippleConsumption(completedEntry);
+
+        // Sync OUTPUT lines in production_entry_items for both shrunken parent and new child entry
+        await entryItemRepo
+          .createQueryBuilder()
+          .update(ProductionEntryItem)
+          .set({
+            actualQuantity: Number(remainingPcs),
+            targetQuantity: Math.max(0, Math.round(Number(entry.targetQuantity || 0) * remainingRatio)),
+          })
+          .where('productionEntryId = :entryId AND lineNumber < :auditStart', {
+            entryId: entry.id,
+            auditStart: INPUT_AUDIT_LINE_NUMBER,
+          })
+          .execute();
+
+        if (completedEntry.itemId) {
+          const childOutputLine = entryItemRepo.create({
+            companyId,
+            productionEntryId: completedEntry.id,
+            lineNumber: 1,
+            entryKind: ProductionEntryItemKind.OUTPUT,
+            itemId: completedEntry.itemId,
+            uomId: completedEntry.uomId,
+            targetQuantity: Number(completedEntry.targetQuantity || deductedPcs),
+            actualQuantity: Number(deductedPcs),
+            scrapQuantity: 0,
+            remarks: completedRemarks,
+          });
+          await entryItemRepo.save(childOutputLine);
+        }
+
+        // Business Rule: A WITHOUT_NIPPLE batch was never credited to SPI FG Dispatch Warehouse.
+        // Completing nipples credits ONLY the completed quantity (+IN) once—never post PRODUCTION_REVERSAL (OUT).
+        const fgWhId = entry.warehouseId || completedEntry.warehouseId;
+        const fgUomId = entry.uomId || fgItem?.baseUomId;
+        if (entry.itemId && fgWhId && fgUomId && deductedPcs > 0) {
           await this.inventoryBalanceService.updateBalance(
             companyId,
             entry.itemId,
-            fgWhIdFull,
+            fgWhId,
             null,
             null,
-            fgUomIdFull,
-            missingPcs,
+            fgUomId,
+            deductedPcs,
             'IN',
+            manager,
           );
-          const fgReceiptFull = await this.stockLedgerService.create({
+
+          const fgReceipt = await this.stockLedgerService.create({
             companyId,
             transactionType: 'PRODUCTION_RECEIPT',
             transactionDate: new Date(completionDateStr),
             itemId: entry.itemId,
-            warehouseId: fgWhIdFull,
-            quantity: missingPcs,
-            uomId: fgUomIdFull,
+            warehouseId: fgWhId,
+            quantity: deductedPcs,
+            uomId: fgUomId,
             direction: 'IN',
             referenceType: 'PRODUCTION_ENTRY',
-            referenceId: entry.id,
-            referenceNumber: entry.entryNumber ?? undefined,
-            notes: `Daily production receipt on nipple completion (${totalCartons} CTN / ${deductedGross} GRS)`,
+            referenceId: completedEntry.id,
+            referenceNumber: completedEntry.entryNumber ?? undefined,
+            notes: `Daily production receipt on nipple completion (${completedCartons} CTN / ${deductedGross} GRS, from ${entry.entryNumber})`,
             createdBy: userId,
-          });
-          if (fgReceiptFull?.id) {
-            await this.entryRepo.update(entry.id, { inventoryReferenceId: fgReceiptFull.id });
-            entry.inventoryReferenceId = fgReceiptFull.id;
+          }, manager);
+          if (fgReceipt?.id) {
+            await entryRepo.update(completedEntry.id, { inventoryReferenceId: fgReceipt.id });
+            completedEntry.inventoryReferenceId = fgReceipt.id;
           }
         }
+
+        await this.recordPackingActivityLog({
+          companyId,
+          productionEntryId: completedEntry.id,
+          sourceEntryId: entry.id,
+          entryNumber: completedEntry.entryNumber || entry.entryNumber || null,
+          batchNo,
+          activityType: 'NIPPLE_COMPLETED',
+          activityDate: completionDateStr,
+          originalPackedDate: origPackedDateStr,
+          itemId: entry.itemId || null,
+          itemCode: fgItem?.itemCode || null,
+          itemName: fgItem?.name || null,
+          customerName,
+          socNo,
+          cartons: completedCartons,
+          gross: deductedGross,
+          pcs: deductedPcs,
+          nippleItemCode: nippleItemCode || null,
+          status: 'COMPLETED',
+          notes: `Nipples added (${completedCartons} CTN / ${deductedGross} GRS) — Partial completion from ${entry.entryNumber} (Originally packed ${origPackedDateStr})`,
+          createdBy: userId ?? null,
+        }, manager);
+
+        return {
+          success: true,
+          message: `Partial batch completed! ${completedCartons} Cartons finalized with ${deductedGross} GRS (${deductedPcs.toLocaleString()} PCS) of nipple ${nippleItemCode} deducted from WH-002. Remaining ${remainingCartons} Cartons (${remainingGross} GRS) remain in Safety Stock.`,
+          isPartial: true,
+          completedCartons,
+          remainingCartons,
+          remainingGross,
+          remainingPcs,
+          deductedPcs,
+          deductedGross,
+          nippleItemCode,
+          completedEntryId: completedEntry.id,
+        };
+      } else {
+        let cleanRemarks = remarks
+          .replace(/Status:\s*WITHOUT_NIPPLE/gi, 'Status: COMPLETED')
+          .replace(/SpokePackingMode:\s*WITHOUT_NIPPLE/gi, 'SpokePackingMode: FULL_SET')
+          .replace(/\|?\s*Without Nipple:[^|]+/gi, '')
+          .replace(/\|?\s*Pending Nipple:[^|]+/gi, '')
+          .replace(/\|?\s*Partial Completed:[^|]+/gi, '')
+          .trim();
+        if (origWeightKg > 0 && /Weight:\s*[\d.]+\s*KG/i.test(cleanRemarks)) {
+          const fullWeightKg = Math.round((origWeightKg + addedNippleWeightKg) * 10) / 10;
+          cleanRemarks = cleanRemarks.replace(/Weight:\s*[\d.]+\s*KG/i, `Weight: ${fullWeightKg} KG`);
+        }
+        if (!/Status:\s*COMPLETED/i.test(cleanRemarks)) {
+          cleanRemarks += ' | Status: COMPLETED';
+        }
+        cleanRemarks += ` | Orig. Packed: ${origPackedDateStr} | Nipple Stock Deducted: ${completionDateStr} (${deductedGross} GRS / ${deductedPcs} PCS from WH-002) | Completed by User`;
+
+        entry.remarks = cleanRemarks;
+        entry.packingMode = 'FULL_SET';
+        await entryRepo.save(entry);
+        await postNippleConsumption(entry);
+
+        // Idempotently ensure the completed FULL_SET entry has its FG receipt posted in stock_ledger & inventory_balances
+        const fgWhIdFull = entry.warehouseId;
+        const fgUomIdFull = entry.uomId || fgItem?.baseUomId;
+        const fullEntryPcs = Number(entry.actualQuantity || deductedPcs || 0);
+        if (entry.itemId && fgWhIdFull && fgUomIdFull && fullEntryPcs > 0) {
+          const existingReceipts: Array<{ net_pcs: string | number }> = await manager.query(
+            `SELECT COALESCE(SUM(CASE WHEN transaction_type = 'PRODUCTION_RECEIPT' THEN quantity
+                                      WHEN transaction_type = 'PRODUCTION_REVERSAL' THEN -quantity
+                                      ELSE 0 END), 0) AS net_pcs
+               FROM public.stock_ledger
+              WHERE company_id = $1
+                AND item_id = $2
+                AND (reference_id = $3 OR reference_number = $4)
+                AND transaction_type IN ('PRODUCTION_RECEIPT', 'PRODUCTION_REVERSAL')`,
+            [companyId, entry.itemId, entry.id, entry.entryNumber || ''],
+          );
+          const existingNetPcs = Number(existingReceipts?.[0]?.net_pcs || 0);
+          const missingPcs = Math.max(0, fullEntryPcs - existingNetPcs);
+          if (missingPcs > 0) {
+            await this.inventoryBalanceService.updateBalance(
+              companyId,
+              entry.itemId,
+              fgWhIdFull,
+              null,
+              null,
+              fgUomIdFull,
+              missingPcs,
+              'IN',
+              manager,
+            );
+            const fgReceiptFull = await this.stockLedgerService.create({
+              companyId,
+              transactionType: 'PRODUCTION_RECEIPT',
+              transactionDate: new Date(completionDateStr),
+              itemId: entry.itemId,
+              warehouseId: fgWhIdFull,
+              quantity: missingPcs,
+              uomId: fgUomIdFull,
+              direction: 'IN',
+              referenceType: 'PRODUCTION_ENTRY',
+              referenceId: entry.id,
+              referenceNumber: entry.entryNumber ?? undefined,
+              notes: `Daily production receipt on nipple completion (${totalCartons} CTN / ${deductedGross} GRS)`,
+              createdBy: userId,
+            }, manager);
+            if (fgReceiptFull?.id) {
+              await entryRepo.update(entry.id, { inventoryReferenceId: fgReceiptFull.id });
+              entry.inventoryReferenceId = fgReceiptFull.id;
+            }
+          }
+        }
+
+        await this.recordPackingActivityLog({
+          companyId,
+          productionEntryId: entry.id,
+          sourceEntryId: entry.id,
+          entryNumber: entry.entryNumber || null,
+          batchNo,
+          activityType: 'NIPPLE_COMPLETED',
+          activityDate: completionDateStr,
+          originalPackedDate: origPackedDateStr,
+          itemId: entry.itemId || null,
+          itemCode: fgItem?.itemCode || null,
+          itemName: fgItem?.name || null,
+          customerName,
+          socNo,
+          cartons: totalCartons,
+          gross: deductedGross,
+          pcs: deductedPcs,
+          nippleItemCode: nippleItemCode || null,
+          status: 'COMPLETED',
+          notes: `Nipples added (${totalCartons} CTN / ${deductedGross} GRS) — Full batch completed (Originally packed ${origPackedDateStr})`,
+          createdBy: userId ?? null,
+        }, manager);
+
+        return {
+          success: true,
+          message: `Batch completed successfully! ${deductedGross} GRS (${deductedPcs.toLocaleString()} PCS) of nipple ${nippleItemCode} deducted from SPI Nipple Packing Warehouse (WH-002).`,
+          isPartial: false,
+          completedCartons: totalCartons,
+          remainingCartons: 0,
+          deductedPcs,
+          deductedGross,
+          nippleItemCode,
+        };
       }
-
-      await this.recordPackingActivityLog({
-        companyId,
-        productionEntryId: entry.id,
-        sourceEntryId: entry.id,
-        entryNumber: entry.entryNumber || null,
-        batchNo,
-        activityType: 'NIPPLE_COMPLETED',
-        activityDate: completionDateStr,
-        originalPackedDate: origPackedDateStr,
-        itemId: entry.itemId || null,
-        itemCode: fgItem?.itemCode || null,
-        itemName: fgItem?.name || null,
-        customerName,
-        socNo,
-        cartons: totalCartons,
-        gross: deductedGross,
-        pcs: deductedPcs,
-        nippleItemCode: nippleItemCode || null,
-        status: 'COMPLETED',
-        notes: `Nipples added (${totalCartons} CTN / ${deductedGross} GRS) — Full batch completed (Originally packed ${origPackedDateStr})`,
-        createdBy: userId ?? null,
-      });
-
-      return {
-        success: true,
-        message: `Batch completed successfully! ${deductedGross} GRS (${deductedPcs.toLocaleString()} PCS) of nipple ${nippleItemCode} deducted from SPI Nipple Packing Warehouse (WH-002).`,
-        isPartial: false,
-        completedCartons: totalCartons,
-        remainingCartons: 0,
-        deductedPcs,
-        deductedGross,
-        nippleItemCode,
-      };
-    }
+    });
   }
 
   /**
@@ -5348,9 +5688,9 @@ addToDept(org, {
     status: string;
     notes?: string | null;
     createdBy?: string | null;
-  }) {
+  }, manager?: EntityManager) {
     try {
-      await this.entryRepo.manager.query(
+      await (manager ?? this.entryRepo.manager).query(
         `INSERT INTO public.packing_activity_logs (
           company_id, production_entry_id, source_entry_id, entry_number, batch_no,
           activity_type, activity_date, original_packed_date, item_id, item_code, item_name,
