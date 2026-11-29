@@ -77,6 +77,7 @@ export class ProductionEntryController {
   @ApiQuery({ name: 'sortDir', required: false, enum: ['ASC', 'DESC'] })
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'allDates', required: false })
+  @ApiQuery({ name: 'stockView', required: false, description: 'Packing stock only: Without-Nipple and Safety Stock batches' })
   @ApiOperation({ summary: 'List daily production entries with organization/date/shift/machine/item/UOM/search filters' })
   async findAll(
     @Req() req: any,
@@ -100,6 +101,7 @@ export class ProductionEntryController {
     @Query('chevronKey') chevronKey?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('allDates') allDates?: string,
+    @Query('stockView') stockView?: string,
   ) {
     const companyId = this.getCompanyId(req);
     const result = await this.entryService.findAll(companyId, {
@@ -123,6 +125,7 @@ export class ProductionEntryController {
       chevronKey,
       warehouseId,
       allDates: allDates === 'true' || allDates === '1',
+      stockView: stockView === 'true' || stockView === '1',
       allowedDivisionIds: this.divisions(req),
     });
     return { success: true, ...result };
@@ -309,9 +312,18 @@ export class ProductionEntryController {
   @RequireOrgScope()
   @RequirePermission('manufacturing.packing.view', 'manufacturing.production.entries.view')
   @ApiOperation({ summary: 'Ultra-fast hand packing entries for Packing Department Hub' })
-  async packingEntries(@Req() req: any, @Query('limit') limit?: number, @Query('search') search?: string) {
+  async packingEntries(
+    @Req() req: any,
+    @Query('limit') limit?: number,
+    @Query('search') search?: string,
+    @Query('divisionId') divisionId?: string,
+  ) {
     const companyId = this.getCompanyId(req);
-    const data = await this.entryService.findPackingEntries(companyId, limit ? Number(limit) : 1000, search);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const data = await this.entryService.findPackingEntries(companyId, limit ? Number(limit) : 500, search, {
+      allowedDivisionIds: this.divisions(req),
+      divisionId: divisionId && uuid.test(divisionId) ? divisionId : undefined,
+    });
     return { success: true, data };
   }
 
@@ -320,13 +332,59 @@ export class ProductionEntryController {
   @RequireOrgScope()
   @RequirePermission('manufacturing.packing.view', 'manufacturing.production.entries.view')
   @ApiOperation({ summary: 'Transaction-dated packing movement events (Nipple Completions & Safety Stock Shifts)' })
-  async packingActivityLedger(@Req() req: any, @Query('limit') limit?: number) {
+  async packingActivityLedger(
+    @Req() req: any,
+    @Query('limit') limit?: number,
+    @Query('divisionId') divisionId?: string,
+    @Query('entryIds') entryIds?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
     const companyId = this.getCompanyId(req);
-    const data = await this.entryService.findPackingActivityLedger(companyId, limit ? Number(limit) : 500);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const date = /^\d{4}-\d{2}-\d{2}$/;
+    const ids = String(entryIds || '').split(',').map((v) => v.trim()).filter((v) => uuid.test(v)).slice(0, 500);
+    const data = await this.entryService.findPackingActivityLedger(companyId, limit ? Number(limit) : 500, {
+      allowedDivisionIds: this.divisions(req),
+      divisionId: divisionId && uuid.test(divisionId) ? divisionId : undefined,
+      entryIds: ids.length ? ids : undefined,
+      dateFrom: dateFrom && date.test(dateFrom) ? dateFrom : undefined,
+      dateTo: dateTo && date.test(dateTo) ? dateTo : undefined,
+    });
+    return { success: true, data };
+  }
+
+  @Get('entries/packing-soc-summary')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.packing.view', 'manufacturing.production.entries.view')
+  @ApiOperation({ summary: 'Cartons / gross / pieces already packed against a customer SOC, per FG item' })
+  async packingSocSummary(
+    @Req() req: any,
+    @Query('socNo') socNo?: string,
+    @Query('excludeEntryId') excludeEntryId?: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const data = await this.entryService.findPackingSocSummary(companyId, String(socNo || '').slice(0, 100), {
+      allowedDivisionIds: this.divisions(req),
+      excludeEntryId: excludeEntryId && uuid.test(excludeEntryId) ? excludeEntryId : undefined,
+    });
     return { success: true, data };
   }
 
   // ─── Single entry operations ────────────────────────────────────────────────
+
+  @Get('entries/:id/posted-consumption')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.production.entries.view', 'manufacturing.packing.view')
+  @ApiOperation({ summary: 'Stock this entry already consumed, per item and store (edit-mode add-back)' })
+  async postedConsumption(@Param('id', ParseUUIDPipe) id: string, @Req() req: any) {
+    const companyId = this.getCompanyId(req);
+    const data = await this.entryService.findPostedConsumption(id, companyId, this.divisions(req));
+    return { success: true, data };
+  }
 
   @Get('entries/:id')
   @UseGuards(PermissionGuard)
@@ -373,7 +431,7 @@ export class ProductionEntryController {
     @Req() req: any,
   ) {
     const companyId = this.getCompanyId(req);
-    return this.entryService.completePendingNippleBatch(id, dto, companyId, this.getUserId(req));
+    return this.entryService.completePendingNippleBatch(id, dto, companyId, this.getUserId(req), this.divisions(req));
   }
 
   @Delete('entries/:id')

@@ -397,6 +397,8 @@ export class ProductionEntryService {
     chevronKey?: string;
     warehouseId?: string;
     allDates?: boolean;
+    /** Packing stock only (Without-Nipple + Safety Stock batches), any date. */
+    stockView?: boolean;
   }): Promise<{
     data: ProductionEntry[];
     total: number;
@@ -447,10 +449,11 @@ export class ProductionEntryService {
       chevronKey,
       warehouseId,
       allDates,
+      stockView,
     } = filters || {};
 
     const hasExplicitDateWindow = Boolean(dateFrom || dateTo);
-    const hasNarrowingFilter = Boolean(search?.trim() || productionOrderId || machineId || itemId);
+    const hasNarrowingFilter = Boolean(search?.trim() || productionOrderId || machineId || itemId || stockView);
     const effectiveDateFrom =
       dateFrom ||
       (!hasExplicitDateWindow && !hasNarrowingFilter && !allDates
@@ -529,6 +532,11 @@ export class ProductionEntryService {
     if (uomId) qb.andWhere('pe.uomId = :uomId', { uomId });
     if (warehouseId) qb.andWhere('(pe.rawMaterialWarehouseId = :warehouseId OR pe.warehouseId = :warehouseId)', { warehouseId });
     if (productionOrderId) qb.andWhere('pe.productionOrderId = :productionOrderId', { productionOrderId });
+    if (stockView) {
+      qb.andWhere(
+        "(pe.packingMode = 'WITHOUT_NIPPLE' OR pe.remarks ILIKE '%safety stock%' OR pe.remarks ILIKE '%safety\\_stock%')",
+      );
+    }
     if (search?.trim()) {
       qb.andWhere(
         '(pe.entryNumber ILIKE :search OR pe.operatorName ILIKE :search OR pe.machineNo ILIKE :search OR item.itemCode ILIKE :search OR item.name ILIKE :search OR pe.remarks ILIKE :search)',
@@ -562,6 +570,11 @@ export class ProductionEntryService {
     if (uomId) summaryQb.andWhere('pe.uomId = :uomId', { uomId });
     if (warehouseId) summaryQb.andWhere('(pe.rawMaterialWarehouseId = :warehouseId OR pe.warehouseId = :warehouseId)', { warehouseId });
     if (productionOrderId) summaryQb.andWhere('pe.productionOrderId = :productionOrderId', { productionOrderId });
+    if (stockView) {
+      summaryQb.andWhere(
+        "(pe.packingMode = 'WITHOUT_NIPPLE' OR pe.remarks ILIKE '%safety stock%' OR pe.remarks ILIKE '%safety\\_stock%')",
+      );
+    }
     if (search?.trim()) {
       summaryQb.andWhere(
         '(pe.entryNumber ILIKE :search OR pe.operatorName ILIKE :search OR pe.machineNo ILIKE :search OR item.itemCode ILIKE :search OR item.name ILIKE :search OR pe.remarks ILIKE :search)',
@@ -670,10 +683,25 @@ export class ProductionEntryService {
    * Ultra-fast query for Hand Packing & Packing Department Hub.
    * Directly fetches only packing entries without heavy audit/target joins.
    */
-  async findPackingEntries(companyId: string, limit = 200, search?: string): Promise<any[]> {
+  async findPackingEntries(
+    companyId: string,
+    limit = 200,
+    search?: string,
+    opts: { allowedDivisionIds?: string[]; divisionId?: string } = {},
+  ): Promise<any[]> {
     const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
     let searchClause = '';
     const params: any[] = [companyId];
+    // Division isolation: only the caller's divisions (and the one picked).
+    let divisionClause = '';
+    if (Array.isArray(opts.allowedDivisionIds)) {
+      params.push(opts.allowedDivisionIds);
+      divisionClause += ` AND pe.division_id = ANY($${params.length}::uuid[])`;
+    }
+    if (opts.divisionId) {
+      params.push(opts.divisionId);
+      divisionClause += ` AND pe.division_id = $${params.length}::uuid`;
+    }
     if (search?.trim()) {
       params.push(`%${search.trim()}%`);
       searchClause = ` AND (pe.remarks ILIKE $${params.length} OR pe.entry_number ILIKE $${params.length} OR it.item_code ILIKE $${params.length} OR it.name ILIKE $${params.length})`;
@@ -683,8 +711,10 @@ export class ProductionEntryService {
     params.push(safeLimit);
     const limitParam = `$${params.length}`;
 
+    // The NEWEST rows within the limit (the old ASC + LIMIT returned the oldest
+    // ones once the window held more than the limit), still returned oldest first.
     const rows = await this.entryRepo.query(
-      `SELECT pe.id, pe.entry_number AS "entryNumber", pe.entry_date AS "entryDate", pe.created_at AS "createdAt",
+      `SELECT * FROM (SELECT pe.id, pe.entry_number AS "entryNumber", pe.entry_date AS "entryDate", pe.created_at AS "createdAt",
               pe.machine_no AS "machineNo", pe.operator_name AS "operatorName", pe.actual_quantity AS "actualQuantity",
               pe.remarks, pe.company_id AS "companyId", pe.inventory_reference_id AS "inventoryReferenceId",
               pe.packing_mode AS "packingMode",
@@ -705,9 +735,10 @@ export class ProductionEntryService {
            OR pe.machine_no ILIKE 'hand-pack%'
            OR pe.remarks ILIKE '%[packing]%'
          )
-         ${searchClause}
-       ORDER BY pe.entry_date ASC, pe.created_at ASC
-       LIMIT ${limitParam}`,
+         ${searchClause}${divisionClause}
+       ORDER BY pe.entry_date DESC, pe.created_at DESC
+       LIMIT ${limitParam}) newest
+       ORDER BY "entryDate" ASC, "createdAt" ASC`,
       params,
     );
 
@@ -1652,6 +1683,13 @@ addToDept(org, {
     if (departmentId) entriesQb.andWhere('pe.departmentId = :departmentId', { departmentId });
     const entries = await entriesQb.getMany();
     await this.hydrateNestedItems(entries);
+    // An operator saved as an HR employee code or id prints as the employee's
+    // full name (the field normally holds the name itself).
+    const operatorNames = await this.resolveOperatorNames(companyId, entries.map((e) => e.operatorName));
+    for (const e of entries) {
+      const key = (e.operatorName || '').trim();
+      if (key && operatorNames.has(key.toUpperCase())) e.operatorName = operatorNames.get(key.toUpperCase())!;
+    }
 
     let activeTargets: any[] = [];
     if (typeof (this.machineTargetService as any)?.findActiveTargetsForShift === 'function') {
@@ -1797,6 +1835,38 @@ addToDept(org, {
         shiftId,
       },
     };
+  }
+
+  /**
+   * HR full names for operator values that are an employee code (e.g.
+   * "EMP-0012") or an employee id. Keys are upper-cased; plain names are left
+   * out (they are already what should print).
+   */
+  private async resolveOperatorNames(companyId: string, values: Array<string | null | undefined>): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const candidates = [...new Set(values.map((v) => (v || '').trim()).filter((v) => v && (uuid.test(v) || /\d/.test(v)) && v.length <= 64))];
+    if (!candidates.length) return result;
+    const ids = candidates.filter((v) => uuid.test(v));
+    const codes = candidates.filter((v) => !uuid.test(v)).map((v) => v.toUpperCase());
+    try {
+      const rows: Array<{ id: string; code: string | null; name: string | null }> = await this.entryRepo.manager.query(
+        `SELECT e.id::text AS id, e.employee_code AS code,
+                NULLIF(TRIM(CONCAT_WS(' ', e.first_name, e.last_name)), '') AS name
+           FROM hr_employees e
+          WHERE e.company_id = $1
+            AND (e.id::text = ANY($2::text[]) OR UPPER(e.employee_code) = ANY($3::text[]))`,
+        [companyId, ids, codes],
+      );
+      for (const r of rows || []) {
+        if (!r.name) continue;
+        result.set(String(r.id).toUpperCase(), r.name);
+        if (r.code) result.set(String(r.code).toUpperCase(), r.name);
+      }
+    } catch (err) {
+      this.logger.warn(`operator name lookup skipped: ${(err as any)?.message || err}`);
+    }
+    return result;
   }
 
   /**
@@ -2871,14 +2941,6 @@ addToDept(org, {
     await this.writeInputAuditLines(companyId, entry, plan.lines, plan.routingCode, userId);
     if (!deltas.length) return;
 
-    // Nipple components must never be issued into a negative balance (that is
-    // how SPL Spoke Plating ended at −43,200 FG-NP-001).
-    const consumedIds = [...new Set(deltas.filter((d) => d.family === 'consumption').map((d) => d.itemId))];
-    const nippleIds = new Set<string>();
-    if (consumedIds.length) {
-      const items = await this.itemRepo.find({ where: { id: In(consumedIds) } });
-      for (const it of items) if (isNippleComponentItem(it)) nippleIds.add(it.id);
-    }
 
     // ── 3. Validate every NEW deduction before writing anything ───────────
     for (const delta of deltas) {
@@ -2887,13 +2949,10 @@ addToDept(org, {
       const available = await this.inventoryBalanceService.getAvailableStock(
         companyId, delta.itemId, delta.warehouseId, undefined, undefined, manager,
       );
+      // Only the EXTRA quantity is checked: what this entry already consumed
+      // is not part of `change`, so 50 → 53 cartons needs 3 more, not 53.
+      // No shortage is let through — not for spokes and not for nipples.
       if (available + 1e-6 < change) {
-        if (previous.seen && !nippleIds.has(delta.itemId)) {
-          this.logger.warn(
-            `Allowing historical consumption delta for posted entry ${entry.entryNumber || entry.id}: required ${change}, available ${available}`,
-          );
-          continue;
-        }
         const component = await this.itemRepo.findOne({ where: { id: delta.itemId }, relations: ['baseUom'] });
         const uomCode = component?.baseUom?.code ?? '';
         throw new BadRequestException(
@@ -2947,8 +3006,9 @@ addToDept(org, {
       // adjustment must not either (this used to inflate finished-goods stock
       // on every edit).
       if (delta.family !== 'scrap') {
-        // Nipples follow the stock policy (no negative unless the policy allows it).
-        const allowNegative = !(delta.family === 'consumption' && nippleIds.has(delta.itemId));
+        // A component issue never drives a store negative (nipples or spokes —
+        // that is how SPL Spoke Plating ended at −43,200 FG-NP-001).
+        const allowNegative = delta.family !== 'consumption';
         await this.inventoryBalanceService.updateBalance(
           companyId, delta.itemId, delta.warehouseId, null, null, uomId, quantity, direction, manager, allowNegative,
         );
@@ -5228,6 +5288,7 @@ addToDept(org, {
     dto: { warehouseId?: string; completionDate?: string; completedCartons?: number },
     companyId: string,
     userId?: string,
+    allowedDivisionIds?: string[],
   ) {
     // ONE transaction with the batch row locked: a double click or a retry
     // waits for the first request, then finds the batch already completed;
@@ -5243,6 +5304,8 @@ addToDept(org, {
       if (!entry) {
         throw new NotFoundException(`Production entry ${entryId} not found`);
       }
+      // A batch of another division cannot be completed by guessing its id.
+      this.assertDivisionAccess(allowedDivisionIds, entry.divisionId, 'production entry');
       if (!this.isWithoutNippleEntry(entry)) {
         throw new BadRequestException(
           `Batch ${entry.entryNumber || entryId} is already completed (${entry.packingMode || 'FULL_SET'}) and cannot receive additional nipples.`,
@@ -5746,9 +5809,150 @@ addToDept(org, {
    * Read transaction-dated packing movement events (Nipple Completions & Safety Stock Shifts)
    * for the Packing Production Register and Single-Line Packing Activity & SOC Ledger.
    */
-  async findPackingActivityLedger(companyId: string, limit = 500) {
+  /**
+   * What an entry has already taken out of each store, net of its reversals.
+   * The edit screen adds this back to the live balance: the balance already
+   * excludes these pieces, so without it 50 → 53 cartons is wrongly checked
+   * against the 4 cartons left instead of 4 + 50 = 54.
+   */
+  async findPostedConsumption(entryId: string, companyId: string, allowedDivisionIds?: string[]) {
+    const entry = await this.entryRepo.findOne({ where: { id: entryId, companyId } });
+    if (!entry || !entry.isActive) {
+      throw new NotFoundException(`Production Entry with ID '${entryId}' not found`);
+    }
+    this.assertDivisionAccess(allowedDivisionIds, entry.divisionId, 'production entry');
+    const nippleManagedByCompletion = await this.isNippleOwnedByCompletion(this.entryRepo.manager, entry);
+    const rows: Array<Record<string, any>> = await this.entryRepo.manager.query(
+      `SELECT sl.item_id AS "itemId", sl.warehouse_id AS "warehouseId", sl.reference_type AS "referenceType",
+              i.item_code AS "itemCode", i.name AS "itemName",
+              SUM(CASE WHEN sl.direction = 'OUT' THEN sl.quantity ELSE -sl.quantity END)::float AS quantity
+         FROM stock_ledger sl
+         LEFT JOIN items i ON i.id = sl.item_id
+        WHERE sl.company_id = $1 AND sl.reference_id = $2
+          AND sl.reference_type IN ($3, $4)
+          AND sl.transaction_type IN ('PRODUCTION_CONSUMPTION', 'PRODUCTION_REVERSAL')
+        GROUP BY 1, 2, 3, 4, 5`,
+      [companyId, entryId, 'PRODUCTION_ENTRY', NIPPLE_COMPLETION_REFERENCE_TYPE],
+    );
+    // Reversals of the finished-good receipt are PRODUCTION_REVERSAL IN on the FG
+    // item; only components the entry actually consumed have a positive net.
+    const consumption = rows
+      .map((r) => ({
+        itemId: r.itemId,
+        warehouseId: r.warehouseId,
+        itemCode: r.itemCode,
+        itemName: r.itemName,
+        quantity: Math.round(Number(r.quantity || 0) * 10000) / 10000,
+        // Nipples posted by "Complete Nipple" stay with that flow: an edit
+        // neither re-checks nor re-posts them.
+        managedByCompletion: r.referenceType === NIPPLE_COMPLETION_REFERENCE_TYPE
+          || (nippleManagedByCompletion && isNippleComponentItem({ itemCode: r.itemCode, name: r.itemName })),
+      }))
+      .filter((r) => r.quantity > 1e-6);
+    return { entryId, entryNumber: entry.entryNumber, nippleManagedByCompletion, consumption };
+  }
+
+  /**
+   * Cartons / gross / pieces already packed against one customer SOC, per FG
+   * item (keyed by item id and by item code). Replaces two 1,000-row downloads.
+   * `excludeEntryId` leaves out the entry being edited, so its own cartons are
+   * not counted twice.
+   */
+  async findPackingSocSummary(
+    companyId: string,
+    socNo: string,
+    opts: { allowedDivisionIds?: string[]; excludeEntryId?: string } = {},
+  ) {
+    const soc = String(socNo || '').trim();
+    if (!soc) return {};
+    const like = `%${soc.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    const params: any[] = [companyId, like];
+    let scope = '';
+    if (Array.isArray(opts.allowedDivisionIds)) {
+      params.push(opts.allowedDivisionIds);
+      scope = ` AND pe.division_id = ANY($${params.length}::uuid[])`;
+    }
+    let exclude = '';
+    if (opts.excludeEntryId) {
+      params.push(opts.excludeEntryId);
+      exclude = ` AND pe.id <> $${params.length}::uuid`;
+    }
+    const entries: Array<Record<string, any>> = await this.entryRepo.manager.query(
+      `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.actual_quantity::float AS pcs
+         FROM production_entries pe
+         LEFT JOIN items i ON i.id = pe.item_id
+        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no = 'HAND-PACK'
+          AND pe.remarks ILIKE $2${scope}${exclude}`,
+      params,
+    );
+    const osParams: any[] = [companyId, like];
+    let osScope = '';
+    if (Array.isArray(opts.allowedDivisionIds)) {
+      osParams.push(opts.allowedDivisionIds);
+      osScope = ` AND i.division_id = ANY($${osParams.length}::uuid[])`;
+    }
+    const openStock: Array<Record<string, any>> = await this.entryRepo.manager.query(
+      `SELECT sl.item_id AS "itemId", i.item_code AS "itemCode", sl.notes AS remarks, sl.quantity::float AS pcs
+         FROM stock_ledger sl
+         LEFT JOIN items i ON i.id = sl.item_id
+        WHERE sl.company_id = $1
+          AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
+          AND sl.notes ILIKE $2${osScope}`,
+      osParams,
+    );
+    const stats: Record<string, { packedCartons: number; packedGross: number; packedPcs: number }> = {};
+    const add = (key: string | null | undefined, ctn: number, grs: number, pcs: number) => {
+      if (!key) return;
+      const cur = stats[key] || (stats[key] = { packedCartons: 0, packedGross: 0, packedPcs: 0 });
+      cur.packedCartons += ctn;
+      cur.packedGross += grs;
+      cur.packedPcs += pcs;
+    };
+    for (const row of [...entries, ...openStock]) {
+      const text = String(row.remarks || '');
+      const pcs = Number(row.pcs || 0);
+      const ctnMatch = text.match(/Cartons:\s*([\d.]+)/i) || text.match(/\[([\d.]+)\s*CTN/i);
+      const grsMatch = text.match(/Gross:\s*([\d.]+)/i) || text.match(/\(([\d.]+)\s*Gross/i) || text.match(/([\d.]+)\s*GRS/i);
+      const ctn = ctnMatch ? Number(ctnMatch[1]) : Math.round(pcs / 1440);
+      const grs = grsMatch ? Number(grsMatch[1]) : Math.round(pcs / 144);
+      add(row.itemId, ctn, grs, pcs);
+      if (row.itemCode && row.itemCode !== row.itemId) add(row.itemCode, ctn, grs, pcs);
+    }
+    return stats;
+  }
+
+  async findPackingActivityLedger(
+    companyId: string,
+    limit = 500,
+    opts: { allowedDivisionIds?: string[]; divisionId?: string; entryIds?: string[]; dateFrom?: string; dateTo?: string } = {},
+  ) {
     try {
       const safeLimit = Math.min(Math.max(Number(limit) || 500, 1), 2000);
+      // Division isolation: an activity belongs to the division of the batch it
+      // was recorded on (or the batch it was split from).
+      const params: any[] = [companyId, safeLimit];
+      const where: string[] = ['pal.company_id = $1'];
+      const divisionExpr = 'COALESCE(pe.division_id, src.division_id)';
+      if (Array.isArray(opts.allowedDivisionIds)) {
+        params.push(opts.allowedDivisionIds);
+        where.push(`${divisionExpr} = ANY($${params.length}::uuid[])`);
+      }
+      if (opts.divisionId) {
+        params.push(opts.divisionId);
+        where.push(`${divisionExpr} = $${params.length}::uuid`);
+      }
+      if (opts.entryIds?.length) {
+        params.push(opts.entryIds);
+        where.push(`(pal.production_entry_id = ANY($${params.length}::uuid[]) OR pal.source_entry_id = ANY($${params.length}::uuid[]))`);
+      }
+      if (opts.dateFrom) {
+        params.push(opts.dateFrom);
+        where.push(`pal.activity_date >= $${params.length}::date`);
+      }
+      if (opts.dateTo) {
+        params.push(opts.dateTo);
+        where.push(`pal.activity_date <= $${params.length}::date`);
+      }
       const rows = await this.entryRepo.manager.query(
         `SELECT
            pal.id,
@@ -5775,10 +5979,12 @@ addToDept(org, {
            pal.created_at AS "createdAt"
          FROM public.packing_activity_logs pal
          LEFT JOIN public.items i ON i.id = pal.item_id
-         WHERE pal.company_id = $1
+         LEFT JOIN public.production_entries pe ON pe.id = pal.production_entry_id
+         LEFT JOIN public.production_entries src ON src.id = pal.source_entry_id
+         WHERE ${where.join(' AND ')}
          ORDER BY pal.activity_date DESC, pal.created_at DESC
          LIMIT $2`,
-        [companyId, safeLimit],
+        params,
       );
       return rows;
     } catch (err) {
