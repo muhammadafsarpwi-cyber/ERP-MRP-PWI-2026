@@ -7,6 +7,7 @@ import {
   DEFAULT_PACKING_FGR_STOCK_TEMPLATE,
   DEFAULT_PACKING_NIPPLE_DEFICIT_TEMPLATE,
   renderWhatsAppTemplate,
+  ensureWhatsAppSignature,
 } from '../../../utils/whatsappTemplateRenderer';
 
 export {
@@ -16,7 +17,46 @@ export {
   DEFAULT_PACKING_NIPPLE_DEFICIT_TEMPLATE,
 };
 
-export function buildCustomerPackingDispatchWhatsApp(cust: any): string {
+/** Operator name(s) recorded on a packing row, whatever shape it comes in. */
+function operatorOf(row: any): string {
+  const v = row?.operatorName ?? row?.operator ?? row?.rawEntry?.operatorName ?? row?.rawEntry?.operator_name ?? '';
+  const name = String(v || '').trim();
+  return name && name !== '—' && name !== 'System Opening' ? name : '';
+}
+
+/** Distinct operator names (first-seen order). */
+export function collectPackingOperators(rows: any[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rows || []) {
+    const name = operatorOf(r);
+    if (name && !seen.has(name.toLowerCase())) {
+      seen.add(name.toLowerCase());
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+/**
+ * Every packing WhatsApp message names the operator(s) and who generated it,
+ * directly above the system credit line (the credit line stays last). A
+ * template from Settings that already prints them is left alone.
+ */
+export function withOperatorAndGeneratedBy(text: string, operators: string[], generatedBy?: string): string {
+  return ensureWhatsAppSignature(text, {
+    generatedBy,
+    operatorName: operators.length ? operators.join(', ') : '—',
+  });
+}
+
+/** Renders a packing template with {operator_name} / {generated_by} and the signature. */
+function renderPacking(code: string, values: Record<string, string>, operators: string[], generatedBy?: string): string {
+  const operatorName = operators.length ? operators.join(', ') : '—';
+  return renderWhatsAppTemplate(code, { ...values, ...(generatedBy ? { generated_by: generatedBy } : {}) }, false, { operatorName, signature: true });
+}
+
+export function buildCustomerPackingDispatchWhatsApp(cust: any, generatedBy?: string): string {
   if (!cust) return '';
   const custWeight = cust.items.reduce((s: number, it: any) => s + (it.weightKg || 0), 0);
   const custPcs = cust.items.reduce((s: number, it: any) => s + (it.pcs || 0), 0);
@@ -35,7 +75,8 @@ export function buildCustomerPackingDispatchWhatsApp(cust: any): string {
     itemLines.push(`   • Weight: *${formatNumber(it.weightKg, 2)} KG*`);
   });
 
-  return renderWhatsAppTemplate('[PKG-CUST]', {
+  const operators = collectPackingOperators((cust.items || []).flatMap((it: any) => it.logs || []));
+  return renderPacking('[PKG-CUST]', {
     company: DEFAULT_COMPANY_NAME,
     date: dateStr,
     customer: `${cust.customerName} (${cust.customerCode})`,
@@ -47,7 +88,7 @@ export function buildCustomerPackingDispatchWhatsApp(cust: any): string {
     total_cartons: `${formatNumber(custCartons, 0)} CTN`,
     total_weight: `${formatNumber(custWeight, 2)} KG`,
     total_valuation: `PKR ${formatNumber(custVal, 0)}`,
-  });
+  }, operators, generatedBy);
 }
 
 export function buildTodayPackingWhatsApp(params: {
@@ -56,8 +97,9 @@ export function buildTodayPackingWhatsApp(params: {
   totalStockGross: number;
   totalStockCartons: number;
   totalStockKg: number;
+  generatedBy?: string;
 }): string {
-  const { historyLogs, totalStockPcs, totalStockGross, totalStockCartons, totalStockKg } = params;
+  const { historyLogs, totalStockPcs, totalStockGross, totalStockCartons, totalStockKg, generatedBy } = params;
   const dateStr = dayjs().format('DD-MMM-YYYY');
   const timeStr = dayjs().format('hh:mm A');
 
@@ -66,18 +108,18 @@ export function buildTodayPackingWhatsApp(params: {
   historyLogs.forEach((entry: any, idx: number) => {
     const remarks = String(entry.remarks || '');
     const batchMatch = remarks.match(/Batch:\s*([^|]+)/i);
-    const batchNo = batchMatch ? batchMatch[1].trim() : `PKG-2026-000${idx + 2}`;
+    const batchNo = batchMatch ? batchMatch[1].trim() : (entry.batchNumber || entry.entryNumber || `Batch ${idx + 1}`);
     const custMatch = remarks.match(/Customer:\s*([^|]+)/i);
-    const custName = custMatch ? custMatch[1].trim() : (entry.customer?.name || 'ALI SHAH AUTOS');
+    const custName = custMatch ? custMatch[1].trim() : (entry.customer?.name || '—');
     const socMatch = remarks.match(/SOC:\s*([^|]+)/i);
-    const socNo = socMatch ? socMatch[1].trim() : (entry.socNo || '5805');
+    const socNo = socMatch ? socMatch[1].trim() : (entry.socNo || '—');
     const styleMatch = remarks.match(/Style:\s*([^|]+)/i);
     const style = styleMatch ? styleMatch[1].trim() : 'OEM Packing';
     const ctnMatch = remarks.match(/Cartons:\s*([\d.]+)/i);
     const grossMatch = remarks.match(/Gross:\s*([\d.]+)/i) || remarks.match(/\(([\d.]+)\s*Gross/i);
-    const pcs = toNum(entry.actualQuantity || entry.quantity || 72000);
-    const cartons = ctnMatch ? Number(ctnMatch[1]) : 50;
-    const gross = grossMatch ? Number(grossMatch[1]) : 500;
+    const pcs = toNum(entry.actualQuantity || entry.quantity || 0);
+    const cartons = ctnMatch ? Number(ctnMatch[1]) : Math.round(pcs / 1440);
+    const gross = grossMatch ? Number(grossMatch[1]) : Math.round(pcs / 144);
     const codeStr = String(entry.item?.itemCode || entry.itemCode || '');
     const wt = codeStr.includes('006') ? 1156.0 : 1007.3;
 
@@ -92,6 +134,7 @@ export function buildTodayPackingWhatsApp(params: {
       `• Customer: *${custName}* (SOC: ${socNo})`,
       `• Item: *${codeStr}* — ${entry.item?.name || 'Finished Good'}`,
       `• Style: ${style}`,
+      `• Operator: ${operatorOf(entry) || '—'}`,
       `• Output: *${formatNumber(pcs, 0)} PCS* | *${gross} GRS* | *${cartons} CTN*`,
       `• Net Batch Weight: *${formatNumber(wt, 1)} KG*`,
       `• Store (IN): *SPI FG Dispatch Warehouse (SPI-FGDW-001)*`,
@@ -99,7 +142,7 @@ export function buildTodayPackingWhatsApp(params: {
     );
   });
 
-  return renderWhatsAppTemplate('[PKG-DAILY]', {
+  return renderPacking('[PKG-DAILY]', {
     company: DEFAULT_COMPANY_NAME,
     date: dateStr,
     time: timeStr,
@@ -111,7 +154,7 @@ export function buildTodayPackingWhatsApp(params: {
     total_cartons: `${formatNumber(totalStockCartons, 0)} CTN`,
     total_weight: `${formatNumber(totalStockKg, 1)} KG`,
     day_progress: '100 / 125 Cartons (80% Achieved)',
-  });
+  }, collectPackingOperators(historyLogs), generatedBy);
 }
 
 export function buildFgrStockWhatsApp(params: {
@@ -121,6 +164,7 @@ export function buildFgrStockWhatsApp(params: {
   totalStockCartons: number;
   totalStockKg: number;
   totalStockValuation: number;
+  generatedBy?: string;
 }): string {
   const {
     customerStockData,
@@ -129,6 +173,7 @@ export function buildFgrStockWhatsApp(params: {
     totalStockCartons,
     totalStockKg,
     totalStockValuation,
+    generatedBy,
   } = params;
   const dateStr = dayjs().format('DD-MMM-YYYY');
   const timeStr = dayjs().format('hh:mm A');
@@ -146,7 +191,10 @@ export function buildFgrStockWhatsApp(params: {
     });
   });
 
-  return renderWhatsAppTemplate('[PKG-FGR]', {
+  const operators = collectPackingOperators(
+    customerStockData.flatMap((c: any) => (c.items || []).flatMap((it: any) => it.logs || [])),
+  );
+  return renderPacking('[PKG-FGR]', {
     company: DEFAULT_COMPANY_NAME,
     warehouse: 'SPI FG Dispatch Warehouse (SPI-FGDW-001)',
     date: dateStr,
@@ -157,14 +205,15 @@ export function buildFgrStockWhatsApp(params: {
     total_cartons: `${formatNumber(totalStockCartons, 0)} CTN`,
     total_weight: `${formatNumber(totalStockKg, 1)} KG`,
     total_valuation: `PKR ${formatNumber(totalStockValuation, 0)}`,
-  });
+  }, operators, generatedBy);
 }
 
 export function buildNippleDeficitWhatsApp(params: {
   groupedPendingNippleItems: any[];
   pendingNippleEntries: any[];
+  generatedBy?: string;
 }): string {
-  const { groupedPendingNippleItems, pendingNippleEntries } = params;
+  const { groupedPendingNippleItems, pendingNippleEntries, generatedBy } = params;
   const dateStr = dayjs().format('DD-MMM-YYYY hh:mm A');
   const totalCartons = pendingNippleEntries.reduce((s, r) => s + (r.cartons || 0), 0);
   const totalGross = pendingNippleEntries.reduce((s, r) => s + (r.gross || 0), 0);
@@ -188,7 +237,7 @@ export function buildNippleDeficitWhatsApp(params: {
     itemLines.push(`   • *Customers/SOC:* ${(item.customers || []).join(', ') || 'Safety Stock'}\n`);
   });
 
-  return renderWhatsAppTemplate('[PKG-NIP]', {
+  return renderPacking('[PKG-NIP]', {
     company: DEFAULT_COMPANY_NAME.toUpperCase(),
     date: dateStr,
     department: 'Packing Division (SPD)',
@@ -199,5 +248,5 @@ export function buildNippleDeficitWhatsApp(params: {
     total_pending_pcs: formatNumber(totalPcs, 0),
     total_packed_weight: formatNumber(totalWeight, 1),
     items: itemLines.join('\n').trim(),
-  });
+  }, collectPackingOperators(pendingNippleEntries), generatedBy);
 }

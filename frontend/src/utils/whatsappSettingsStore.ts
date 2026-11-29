@@ -21,6 +21,11 @@ export {
   buildWhatsAppShareUrl,
   openWhatsAppWithTemplate,
   useWhatsAppSettingsVersion,
+  ensureWhatsAppSignature,
+  upgradeSavedTemplateSignature,
+  migrateSavedTemplateSignatures,
+  WHATSAPP_CREDIT_LINE_RE,
+  WHATSAPP_FRAGMENT_TEMPLATE_KEYS,
 } from './whatsappTemplateRenderer';
 
 export type {
