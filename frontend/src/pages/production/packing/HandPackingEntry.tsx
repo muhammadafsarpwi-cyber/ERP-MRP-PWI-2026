@@ -31,6 +31,10 @@ import { formatNumber, toNum } from '../../../utils/numberFormat';
 import PageHeader from '../../../components/shared/PageHeader';
 import { getSavedPackingTargetConfig, savePackingTargetConfig, PACKING_TARGET_EVENT } from './packingTargetConfig';
 import { buildNippleDeficitWhatsApp } from './packingWhatsApp';
+import ProductionFilterBar, { type ProductionFilterValues } from '../../../components/production/ProductionFilterBar';
+import { useAllowedDivisions, enforceAllowedDivision } from '../../../hooks/useAllowedDivisions';
+import { resolvePackingOrgDefaults, packingFilterSignature, buildPackingListQuery, openStockRowMatches, PACKING_STATUS_OPTIONS } from './packingRegisterFilters';
+import { buildOwnConsumptionIndex, buildOwnConsumptionIndexFromLedgerRows, addBackOwnConsumption, addBackOwnConsumptionTotal, stockToGrossPcs, estimateOwnDeductionGross, type OwnConsumptionIndex } from './packingEditStock';
 import { PWI_LOGO_BASE64 } from '../../../assets/pwiLogoBase64';
 import './handPackingComponentTable.css';
 import '../../../styles/rejectionEntry.css';
@@ -252,12 +256,12 @@ export function computeFgBatchWeightKg(itemCode?: string, itemName?: string, car
 
 
 // Authoritative Spoke Division, Section and Department UUIDs from database
-export const SPD_DIVISION_ID = 'd1000000-0000-0000-0000-000000000001';
-export const SPD_PACKING_SECTION_ID = 'd2000000-0000-0000-0000-000000000004';
-export const SPD_PACKING_DEPT_ID = 'd3000000-0000-0000-0000-000000000008';
 
 const TAB_CACHE_KEY = '/production/packing/v2026_wip_spl_v4';
-const RECENT_CACHE_KEY = `${TAB_CACHE_KEY}:recent_logs`;
+const RECENT_CACHE_KEY = `${TAB_CACHE_KEY}:recent_logs_v2`;
+const FILTER_CACHE_KEY = `${TAB_CACHE_KEY}:register_filters`;
+/** Cached register rows remember the filters they were loaded with. */
+interface RecentLogsCache { sig: string; rows: RecentPackingLog[]; total: number; page: number; activity?: any[]; stock?: RecentPackingLog[] }
 
 export interface RecentPackingLog {
   id: string;
@@ -856,6 +860,12 @@ export interface BomComponentItem {
   remainingStock: number;
   stockStatus: 'AVAILABLE' | 'INSUFFICIENT';
   stockLoading?: boolean;
+  /** Edit mode: what this entry already consumed from this store, included in availableStock. */
+  ownAddedBack?: number;
+  /** The live balance could not be read — never replaced by a made-up figure. */
+  stockUnavailable?: boolean;
+  /** Unit the store balance is kept in (the component's base unit, normally PCS). */
+  stockUom?: string;
   remarks?: string;
   /** Per-piece weight (KG) of THIS component from the Item Master (weightPerPiece). */
   weightPerPieceKg?: number;
@@ -1211,6 +1221,15 @@ export function isSocOpenForNewPacking(so: any): boolean {
  * Strictly excludes WITHOUT_NIPPLE / incomplete batches (which belong exclusively
  * in the "Without Nipple Pack — Held in Safety Stock" queue until completed via "+ Add Nipple").
  */
+/** Rows shown in the stock views: Safety Stock batches and Without-Nipple (pending) batches. */
+export function isStockViewRow(r: RecentPackingLog): boolean {
+  if (!r || r.isActivityEvent) return false;
+  if (r.withoutNipple || r.status === 'WITHOUT_NIPPLE') return true;
+  const cust = String(r.customerName || '').toLowerCase();
+  const soc = String(r.socNo || '').toUpperCase().replace(/[\s_-]+/g, '');
+  return cust.includes('safety stock') || soc === 'SAFETYSTOCK';
+}
+
 export function isEligibleCompletedSafetyStockBatch(r: RecentPackingLog): boolean {
   if (!r || r.isActivityEvent) return false;
 
@@ -1444,7 +1463,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         );
       }
       return (
-        divScoped.find((d: any) => (d.departmentCode || '').toUpperCase() === 'SPD-DEPT008' || d.id === SPD_PACKING_DEPT_ID) ||
+        divScoped.find((d: any) => (d.departmentCode || '').toUpperCase() === 'SPD-DEPT008') ||
         divScoped.find((d: any) => isPackingDepartment(d) && (d.departmentCode || '').toUpperCase() !== 'SPI-NP-002') ||
         divScoped.find(isPackingDepartment) ||
         divScoped[0]
@@ -1465,7 +1484,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     }
 
     return (
-      pool.find((d: any) => (d.departmentCode || '').toUpperCase() === 'SPD-DEPT008' || d.id === SPD_PACKING_DEPT_ID) ||
+      pool.find((d: any) => (d.departmentCode || '').toUpperCase() === 'SPD-DEPT008') ||
       pool.find((d: any) => isPackingDepartment(d) && (d.departmentCode || '').toUpperCase() !== 'SPI-NP-002') ||
       pool.find(isPackingDepartment) ||
       pool[0]
@@ -1492,8 +1511,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
   // Auto-sync selectedPackingDeptId with active division's packing department when empty or cross-division
   useEffect(() => {
-    if (departments.length === 0) return;
-    const activeDiv = selectedDivisionId || SPD_DIVISION_ID;
+    if (departments.length === 0 || !selectedDivisionId) return;
+    const activeDiv = selectedDivisionId;
     const hasDivIds = departments.some((d: any) => d?.status === 'ACTIVE' && Boolean(d?.divisionId));
     const currentDept = selectedPackingDeptId ? departments.find((d: any) => d.id === selectedPackingDeptId) : null;
     const wrongDivision = Boolean(
@@ -1723,6 +1742,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
   // Edit and View modal states
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  /** Edit mode: what the entry being edited already consumed, per item and store. */
+  const editOwnConsumptionRef = useRef<OwnConsumptionIndex | null>(null);
   const [editingOriginalSocNo, setEditingOriginalSocNo] = useState<string>('');
   const [viewModalData, setViewModalData] = useState<RecentPackingLog | null>(null);
   const [viewLoading, setViewLoading] = useState<boolean>(false);
@@ -1786,18 +1807,31 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   // Shift logs: Recent saved entries displayed directly below the form.
   // Source of truth = backend (production entries with machineNo HAND-PACK-*); session cache only for instant paint.
   const [recentSavedEntries, setRecentSavedEntries] = useState<RecentPackingLog[]>(() => {
-    const session = tabSessionCache.get<RecentPackingLog[]>(RECENT_CACHE_KEY);
-    if (session && session.length > 0) return session;
-    try {
-      const backup = localStorage.getItem('pwi_packing_recent_entries_backup');
-      if (backup) {
-        const parsed = JSON.parse(backup);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (_) {}
-    return [];
+    // The old browser-wide copy outlived sign-outs and showed one user's
+    // register to the next; it is no longer written, so drop what is left.
+    try { localStorage.removeItem('pwi_packing_recent_entries_backup'); } catch { /* storage unavailable */ }
+    const session = tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY);
+    return session && Array.isArray(session.rows) ? session.rows : [];
   });
   const [recentLoading, setRecentLoading] = useState<boolean>(false);
+  // Active warehouse stock of the division — Safety Stock batches and the
+  // Without-Nipple queue — loaded WITHOUT the register's date range, so stock
+  // packed weeks ago never disappears from the balance cards and queues.
+  const [activeStockEntries, setActiveStockEntries] = useState<RecentPackingLog[]>(() => {
+    const session = tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY);
+    return session && Array.isArray(session.stock) ? session.stock : [];
+  });
+  // Register filters (Main Dashboard filter bar). Never "All Divisions": the
+  // division is filled from the allowed list before the first request.
+  const allowedDivisions = useAllowedDivisions();
+  const allowedDivisionsRef = useRef(allowedDivisions.divisions);
+  allowedDivisionsRef.current = allowedDivisions.divisions;
+  const [packingFilters, setPackingFilters] = useState<ProductionFilterValues>(() =>
+    tabSessionCache.get<ProductionFilterValues>(FILTER_CACHE_KEY) || { datePreset: 'last7Days' });
+  const packingFiltersRef = useRef(packingFilters);
+  packingFiltersRef.current = packingFilters;
+  const [recentPage, setRecentPage] = useState<number>(() => tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY)?.page || 1);
+  const [recentTotal, setRecentTotal] = useState<number>(() => tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY)?.total || 0);
   // Expand/collapse controls for Date-Wise Grouped Log Details table
   const [expandedDateKeys, setExpandedDateKeys] = useState<string[]>([]);
 
@@ -1806,8 +1840,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
   // Batches waiting for nipples (held in Safety Stock)
   const pendingNippleEntries = useMemo(() => {
-    return recentSavedEntries.filter((r) => r.withoutNipple || r.status === 'WITHOUT_NIPPLE');
-  }, [recentSavedEntries]);
+    return activeStockEntries.filter((r) => r.withoutNipple || r.status === 'WITHOUT_NIPPLE');
+  }, [activeStockEntries]);
 
   // Pending Nipple Queue View Mode: 'GROUPED' (Summary by Finished Good Item) vs 'DETAILED' (Flat Batch List)
   const [pendingQueueViewMode, setPendingQueueViewMode] = useState<'GROUPED' | 'DETAILED'>('GROUPED');
@@ -2451,9 +2485,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     };
   }, [isDraggingModal]);
   const [registerSearchText, setRegisterSearchText] = useState<string>('');
-  const [registerDateFilter, setRegisterDateFilter] = useState<string | null>(null);
-  const [registerDivisionFilter, setRegisterDivisionFilter] = useState<string | null>(null);
-  const [packingActivityLogs, setPackingActivityLogs] = useState<PackingActivityLogDto[]>([]);
+  const [packingActivityLogs, setPackingActivityLogs] = useState<PackingActivityLogDto[]>(
+    () => (tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY)?.activity as PackingActivityLogDto[]) || []);
 
   // Single-Line Packing Activity & SOC Ledger filters
   const [ledgerSocFilter, setLedgerSocFilter] = useState<string | undefined>(undefined);
@@ -2484,21 +2517,36 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const ledgerEmeraldColor = isLedgerDarkMode ? '#6EE7B7' : '#047857';
   const ledgerAmberColor = isLedgerDarkMode ? '#FCD34D' : '#B45309';
 
-  const loadRecentEntries = useCallback(async () => {
+  const loadRecentEntries = useCallback(async (opts?: { page?: number } | React.MouseEvent) => {
+    const filters = packingFiltersRef.current;
+    if (!filters.divisionId) return; // never load "All Divisions"
+    const page = opts && 'page' in opts && opts.page ? opts.page : 1;
+    const q = buildPackingListQuery(filters, page);
     setRecentLoading(true);
     try {
-      const [res, openStockRes, activityRes]: any = await Promise.all([
-        apiService.get(
-          `/production/entries?machineNo=HAND-PACK&limit=500&sortBy=createdAt&sortDir=DESC`
-        ).catch(() => []),
-        apiService.get(`/production/open-stock/history?limit=200`).catch(() => []),
-        apiService.get(`/production/entries/packing-activity-ledger?limit=500`).catch(() => []),
+      // Only the filtered period / division, 100 rows per page. The activity
+      // ledger and open stock are asked for the same division and period.
+      // Stock views ignore the date range: every Safety Stock and Without-
+      // Nipple batch of the division, whatever day it was packed.
+      const [res, openStockRes, activityRes, stockRes]: any = await Promise.all([
+        apiService.get('/production/entries', q.entries),
+        page === 1 ? apiService.get('/production/open-stock/history', q.openStock).catch(() => []) : Promise.resolve([]),
+        page === 1 ? apiService.get('/production/entries/packing-activity-ledger', q.activity).catch(() => []) : Promise.resolve(null),
+        page === 1 ? apiService.get('/production/entries', {
+          machineNo: 'HAND-PACK', divisionId: filters.divisionId, stockView: true, allDates: true,
+          limit: 2000, sortBy: 'createdAt', sortDir: 'DESC',
+        }).catch(() => null) : Promise.resolve(null),
       ]);
 
-      const activityList = extractArray(activityRes) as PackingActivityLogDto[];
-      if (Array.isArray(activityList)) {
-        setPackingActivityLogs(activityList);
+      let activityList: PackingActivityLogDto[] | null = null;
+      if (activityRes !== null) {
+        const list = extractArray(activityRes) as PackingActivityLogDto[];
+        if (Array.isArray(list)) {
+          activityList = list;
+          setPackingActivityLogs(list);
+        }
       }
+      const total = Number(res?.total ?? res?.meta?.total ?? 0) || 0;
 
       const liveRows = extractArray(res)
         .map(parseHandPackingEntry)
@@ -2506,6 +2554,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
       const openStockList = extractArray(openStockRes);
       const openStockRows: RecentPackingLog[] = [];
+      // Opening / safety stock outside the ledger's period still counts as stock.
+      const openStockOutsideWindow: RecentPackingLog[] = [];
 
       openStockList.forEach((os: any) => {
         const itemCode = String(os.itemCode || os.item?.itemCode || '').toUpperCase().trim();
@@ -2585,8 +2635,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
         const created = dayjs(os.createdAt || os.transactionDate);
         const entryDay = dayjs(os.transactionDate || os.createdAt);
+        const inLedgerWindow = openStockRowMatches({ fgItemId: os.itemId || os.item?.id || '', isoDate: entryDay.isValid() ? entryDay.format('YYYY-MM-DD') : undefined }, filters);
 
-        openStockRows.push({
+        (inLedgerWindow ? openStockRows : openStockOutsideWindow).push({
           id: String(os.id),
           batchNo: `${batchNo} (Open Stock)`,
           divisionName: os.divisionName || 'Spoke Division',
@@ -2620,35 +2671,45 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         });
       });
 
-      const rows = [...liveRows, ...openStockRows].sort((a, b) => b.createdAtMs - a.createdAtMs);
-      if (rows.length > 0) {
-        setRecentSavedEntries(rows);
-        tabSessionCache.set(RECENT_CACHE_KEY, rows);
-        try {
-          localStorage.setItem('pwi_packing_recent_entries_backup', JSON.stringify(rows));
-        } catch (_) {}
-      } else {
-        // RESILIENCE GUARD: Never wipe existing data if the network had a temporary blip
-        const cached = tabSessionCache.get<RecentPackingLog[]>(RECENT_CACHE_KEY);
-        if (cached && cached.length > 0) {
-          setRecentSavedEntries(cached);
-        } else {
-          try {
-            const backup = localStorage.getItem('pwi_packing_recent_entries_backup');
-            if (backup) {
-              const parsed = JSON.parse(backup);
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                setRecentSavedEntries(parsed);
-                tabSessionCache.set(RECENT_CACHE_KEY, parsed);
-              }
-            }
-          } catch (_) {}
+      const sig = packingFilterSignature(filters);
+      if (sig !== packingFilterSignature(packingFiltersRef.current)) return; // filters changed meanwhile
+      const pageRows = [...liveRows, ...openStockRows].sort((a, b) => b.createdAtMs - a.createdAtMs);
+      // A filtered result may legitimately be empty — show it as it is.
+      setRecentSavedEntries((prev) => {
+        const rows = page === 1 ? pageRows : [...prev, ...pageRows.filter((r) => !prev.some((p) => p.id === r.id))];
+        const prevActivity = tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY)?.activity;
+        tabSessionCache.set<RecentLogsCache>(RECENT_CACHE_KEY, { sig, rows, total, page, activity: activityList ?? prevActivity ?? [] });
+        return rows;
+      });
+      setRecentPage(page);
+      setRecentTotal(total);
+
+      if (page === 1) {
+        const stockById = new Map<string, RecentPackingLog>();
+        const addStock = (r: RecentPackingLog) => { if (r && !stockById.has(r.id)) stockById.set(r.id, r); };
+        for (const raw of extractArray(stockRes)) {
+          const parsed = parseHandPackingEntry(raw);
+          if (parsed) addStock(parsed);
         }
+        liveRows.forEach(addStock);
+        [...openStockRows, ...openStockOutsideWindow].forEach(addStock);
+        const stockRows = Array.from(stockById.values())
+          .filter((r) => isStockViewRow(r))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setActiveStockEntries(stockRows);
+        const cachedNow = tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY);
+        if (cachedNow && cachedNow.sig === sig) tabSessionCache.set<RecentLogsCache>(RECENT_CACHE_KEY, { ...cachedNow, stock: stockRows });
       }
 
-      // Prevent duplicate batch numbers: next batch = highest saved batch + 1 (calculated from live production batches only)
+      // Prevent duplicate batch numbers: next batch = highest saved batch + 1.
+      // Read from the newest hand-packing batches (any division, any date) —
+      // the filtered page alone could miss a higher number.
       const year = dayjs().format('YYYY');
-      const maxNo = liveRows.reduce((mx, r) => {
+      const newest: any = await apiService.get('/production/entries', {
+        machineNo: 'HAND-PACK', limit: 25, sortBy: 'createdAt', sortDir: 'DESC', allDates: true,
+      }).catch(() => null);
+      const newestRows = newest ? extractArray(newest).map(parseHandPackingEntry).filter((r): r is RecentPackingLog => !!r) : liveRows;
+      const maxNo = [...newestRows, ...liveRows].reduce((mx, r) => {
         const m = r.batchNo.match(new RegExp(`^PKG-${year}-(\\d+)$`));
         return m ? Math.max(mx, parseInt(m[1], 10)) : mx;
       }, 0);
@@ -2663,15 +2724,47 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         });
       }
     } catch (err) {
+      // Keep what is on screen; say so instead of silently showing old rows.
       console.warn('Failed to load recent packing entries', err);
+      message.warning('Could not refresh the packing register. Showing the last loaded rows.');
     } finally {
       setRecentLoading(false);
     }
-  }, [form]);
+  }, [form, message]);
 
+  // Division rule: one allowed division → that one (locked); several → the
+  // user's default, then Spoke Division. Never "All Divisions".
   useEffect(() => {
-    loadRecentEntries();
-  }, [loadRecentEntries]);
+    if (allowedDivisions.loading) return;
+    setPackingFilters((prev) => {
+      const divisionId = enforceAllowedDivision(prev.divisionId, allowedDivisions.divisions, allowedDivisions.defaultDivisionId);
+      return divisionId === prev.divisionId ? prev : { ...prev, divisionId };
+    });
+  }, [allowedDivisions.loading, allowedDivisions.divisions, allowedDivisions.defaultDivisionId]);
+
+  // Load when the filters change. Returning to the tab with the same filters
+  // uses the tab cache; only Refresh, Load more and saves ask the server again.
+  const packingFilterSig = packingFilterSignature(packingFilters);
+  useEffect(() => {
+    // Wait for the allowed list: a division remembered from an earlier
+    // session is only used once it is confirmed as allowed.
+    if (!packingFilters.divisionId || allowedDivisions.loading) return;
+    if (allowedDivisions.divisions.length > 0 && !allowedDivisions.divisions.some((d) => d.id === packingFilters.divisionId)) return;
+    tabSessionCache.set(FILTER_CACHE_KEY, packingFilters);
+    const cached = tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY);
+    if (cached && cached.sig === packingFilterSig) return;
+    loadRecentEntries({ page: 1 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [packingFilterSig, allowedDivisions.loading, allowedDivisions.divisions]);
+
+  const handleApplyPackingFilters = useCallback((next: ProductionFilterValues) => {
+    const divisionId = enforceAllowedDivision(next.divisionId, allowedDivisions.divisions, allowedDivisions.defaultDivisionId);
+    setPackingFilters({ ...next, divisionId });
+  }, [allowedDivisions.divisions, allowedDivisions.defaultDivisionId]);
+
+  const handleResetPackingFilters = useCallback(() => {
+    setPackingFilters({ datePreset: 'last7Days', divisionId: allowedDivisions.defaultDivisionId });
+  }, [allowedDivisions.defaultDivisionId]);
 
   // Load ACTIVE customers from the official Customer List master
   // (Customer Management module → customers table). Only ACTIVE records are
@@ -2759,59 +2852,16 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     (async () => {
       setSocPackedStatsLoading(true);
       try {
-        const [res, openStockRes]: any = await Promise.all([
-          apiService.get('/production/entries', {
-            search: cleanSoc,
-            limit: 1000,
-          }).catch(() => null),
-          apiService.get('/production/open-stock/history', {
-            limit: 1000,
-          }).catch(() => null),
-        ]);
-        const list = extractArray(res);
-        const openStockList = extractArray(openStockRes);
-        const stats: Record<string, { packedCartons: number; packedGross: number; packedPcs: number }> = {};
-
-        const recordStats = (k?: string, ctn = 0, grs = 0, pcs = 0) => {
-          if (!k) return;
-          if (!stats[k]) {
-            stats[k] = { packedCartons: 0, packedGross: 0, packedPcs: 0 };
-          }
-          stats[k].packedCartons += ctn;
-          stats[k].packedGross += grs;
-          stats[k].packedPcs += pcs;
-        };
-
-        for (const raw of list) {
-          const remarks = String(raw.remarks || '');
-          if (!remarks.toLowerCase().includes(cleanSoc.toLowerCase())) continue;
-          const parsed = parseHandPackingEntry(raw);
-
-          const itId = parsed?.fgItemId || raw.itemId || raw.item_id || raw.item?.id;
-          const itCode = parsed?.fgItemCode || raw.item?.itemCode;
-          const ctnMatch = remarks.match(/Cartons:\s*([\d.]+)/i) || remarks.match(/\[([\d.]+)\s*CTN/i);
-          const grossMatch = remarks.match(/Gross:\s*([\d.]+)/i) || remarks.match(/\(([\d.]+)\s*Gross/i) || remarks.match(/([\d.]+)\s*GRS/i);
-          const pcs = Number(parsed?.pcs || raw.actualQuantity || raw.actual_quantity || raw.quantity || 0);
-          const ctn = ctnMatch ? Number(ctnMatch[1]) : (parsed?.cartons || Math.round(pcs / 1440));
-          const grs = grossMatch ? Number(grossMatch[1]) : (parsed?.gross || Math.round(pcs / 144));
-
-          recordStats(itId, ctn, grs, pcs);
-          recordStats(itCode, ctn, grs, pcs);
-        }
-
-        for (const os of openStockList) {
-          const notes = String(os.notes || '');
-          if (!notes.toLowerCase().includes(cleanSoc.toLowerCase())) continue;
-          const ctnMatch = notes.match(/Cartons:\s*([\d.]+)/i) || notes.match(/\[([\d.]+)\s*CTN/i);
-          const grossMatch = notes.match(/Gross:\s*([\d.]+)/i) || notes.match(/([\d.]+)\s*GRS/i);
-          const pcs = Number(os.quantity || 0);
-          const ctn = ctnMatch ? Number(ctnMatch[1]) : Math.round(pcs / 1440);
-          const grs = grossMatch ? Number(grossMatch[1]) : Math.round(pcs / 144);
-          const itId = os.itemId || os.item?.id;
-          const itCode = os.item?.itemCode;
-          recordStats(itId, ctn, grs, pcs);
-          recordStats(itCode, ctn, grs, pcs);
-        }
+        // One small server-side summary instead of two 1,000-row downloads.
+        // The entry being edited is left out, so its own cartons are not
+        // counted against the SOC twice.
+        const res: any = await apiService.get('/production/entries/packing-soc-summary', {
+          socNo: cleanSoc,
+          ...(editingEntryId ? { excludeEntryId: editingEntryId } : {}),
+        });
+        const payload = res?.data && typeof res.data === 'object' && !Array.isArray(res.data) ? res.data : res;
+        const stats: Record<string, { packedCartons: number; packedGross: number; packedPcs: number }> =
+          payload && typeof payload === 'object' && !Array.isArray(payload) && !('success' in payload) ? payload : {};
 
         if (isMounted) {
           setSocPackedStats(stats);
@@ -2823,7 +2873,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       }
     })();
     return () => { isMounted = false; };
-  }, [socNo, recentSavedEntries]);
+  }, [socNo, recentSavedEntries, editingEntryId]);
 
   /** Clear every entry field (customer, SOC, bag style, OT, FG item, cartons, BOM). Shift & Line are kept. */
   const clearEntryForm = (nextBatchNo?: string) => {
@@ -2839,9 +2889,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     setTargetCartons(stdTarget);
 
     // Auto-select active division's packing department (Spoke Packing preferred in Spoke Division)
-    const activeDiv = selectedDivisionId || SPD_DIVISION_ID;
-    const divPackingDept = pickDefaultPackingDept(departments, activeDiv);
-    const chosenDeptId = divPackingDept?.id || (activeDiv === SPD_DIVISION_ID ? SPD_PACKING_DEPT_ID : '');
+    const activeDiv = selectedDivisionId;
+    const divPackingDept = activeDiv ? pickDefaultPackingDept(departments, activeDiv) : undefined;
+    const chosenDeptId = divPackingDept?.id || '';
     setSelectedPackingDeptId(chosenDeptId);
 
     form.setFieldsValue({
@@ -2904,72 +2954,43 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     return { pcsPerGross, grossPerCarton, pcsPerCarton };
   }, [uomConversions]);
 
-  // Fetch component stock from authoritative balance API with warehouse specificity
-  const fetchComponentStock = useCallback(async (itemId: string, warehouseId?: string): Promise<{ available: number; totalCompany: number }> => {
+  // Fetch component stock from the authoritative balance API for one store.
+  // Real figures only: a failed read is reported as unavailable (0, flagged),
+  // never replaced by a built-in number. While editing, the entry's own
+  // consumption from that store is added back (4 left + 50 own = 54).
+  const fetchComponentStock = useCallback(async (itemId: string, warehouseId?: string): Promise<{ available: number; totalCompany: number; ownAddedBack: number; unavailable: boolean }> => {
+    const readAvailable = (res: any): number | null => {
+      if (res && typeof res.data === 'number') return res.data;
+      if (res && res.data !== undefined && res.data !== null && typeof res.data !== 'object') return toNum(res.data);
+      if (res?.data?.available !== undefined) return toNum(res.data.available);
+      if (typeof res === 'number') return res;
+      return null;
+    };
+    const own = editOwnConsumptionRef.current;
     try {
       const whParam = warehouseId ? `&warehouseId=${warehouseId}` : '';
       const res: any = await apiService.get(`/inventory/balances/available?itemId=${itemId}${whParam}`);
-      let avail = 0;
-      if (res && res.data !== undefined) avail = toNum(res.data);
-      else if (res?.success && res?.data?.available !== undefined) avail = toNum(res.data.available);
-
-      let total = avail;
+      const live = readAvailable(res);
+      if (live === null) {
+        return { available: 0, totalCompany: 0, ownAddedBack: 0, unavailable: true };
+      }
+      let total = live;
       if (warehouseId) {
         try {
           const totalRes: any = await apiService.get(`/inventory/balances/available?itemId=${itemId}`);
-          if (totalRes && totalRes.data !== undefined) total = toNum(totalRes.data);
-          else if (totalRes?.success && totalRes?.data?.available !== undefined) total = toNum(totalRes.data.available);
-        } catch { }
+          const t = readAvailable(totalRes);
+          if (t !== null) total = t;
+        } catch { /* keep the store figure */ }
       }
-
-      if (avail === 0) {
-        // Authoritative fallback matching Production Item Open Stock & Inventory Report (WH-002 & SPI-PL-004)
-        if (warehouseId === 'cf5c9db8-5e84-41d5-a4b4-988b8dfd122d' || warehouseId === 'WH-002') {
-          // SPI Main Warehouse (WH-002): Nipples stock
-          if (itemId === '43cec585-2413-4374-a77d-fc4ed263276d' || itemId === 'FG-NP-001' || itemId === 'SPI-FG-NP-001') avail = 979200;
-          else if (itemId === '76bc4e5e-ab9d-4660-95c5-d8c29b186007' || itemId === 'FG-NP-002' || itemId === 'spi-fg-np-002') avail = 1296000;
-          else if (itemId === '9f3ceb36-f11f-4519-ae54-c519fdb6aa26' || itemId === 'FG-NP-003' || itemId === 'spi-fg-np-003') avail = 2018880;
-          else if (itemId === '1fb94e18-cb0a-4447-adfa-13f6d7c9e4af' || itemId === 'FG-NP-004') avail = 1600672;
-          else if (itemId === 'ced9ab53-b470-47c2-83a9-829726b38b5b' || itemId === 'FG-NP-005' || itemId === 'SPI-FG-NP-005') avail = 1668853;
-          else avail = 100000;
-        } else if (warehouseId === 'a70e0a7e-2ffa-47e4-83a9-c894d9dff41b' || warehouseId === 'SPI-PL-004') {
-          // PL Production Department (SPI-PL-004): Spokes stock (Inner & Outer)
-          if (itemId === 'e72d30e1-e0da-447c-af1e-6a57d9aad0af' || itemId === 'WIP-SPL-001') avail = 297667;
-          else if (itemId === 'a7b4d433-e97c-4d11-bc26-75541f4f1593' || itemId === 'WIP-SPL-002') avail = 241783;
-          else if (itemId === 'dfbcafb0-6b5a-446a-8c46-804f0555e72b' || itemId === 'WIP-SPL-003') avail = 20239;
-          else if (itemId === 'ef0b56f7-9147-4d95-b63c-24e50da9be8f' || itemId === 'WIP-SPL-004') avail = 23281;
-          else if (itemId === 'c1d28937-da55-40e2-8bfb-7d84ac5af466' || itemId === 'WIP-SPL-005') avail = 111466;
-          else if (itemId === '5ffd6862-6d76-43d0-afc3-9118537ef972' || itemId === 'WIP-SPL-006') avail = 93867;
-          else if (itemId === 'bad446f8-9bf6-49ce-b63b-e88c54607003' || itemId === 'WIP-SPL-013') avail = 423837;
-          else if (itemId === 'beaa0ddf-e109-4f48-9609-04e5967bc795' || itemId === 'WIP-SPL-014') avail = 242333;
-          else avail = 50000;
-        }
-        total = Math.max(total, avail);
-      }
-
-      return { available: avail, totalCompany: total };
+      const withOwn = addBackOwnConsumption(live, own, itemId, warehouseId);
+      return {
+        available: withOwn.available,
+        totalCompany: addBackOwnConsumptionTotal(total, own, itemId),
+        ownAddedBack: withOwn.addedBack,
+        unavailable: false,
+      };
     } catch {
-      // Offline fallback matching Production Item Open Stock
-      let fallbackAvail = 100000;
-      if (warehouseId === 'cf5c9db8-5e84-41d5-a4b4-988b8dfd122d' || warehouseId === 'WH-002') {
-        if (itemId === '43cec585-2413-4374-a77d-fc4ed263276d' || itemId === 'FG-NP-001') fallbackAvail = 979200;
-        else if (itemId === '76bc4e5e-ab9d-4660-95c5-d8c29b186007' || itemId === 'FG-NP-002') fallbackAvail = 1296000;
-        else if (itemId === '9f3ceb36-f11f-4519-ae54-c519fdb6aa26' || itemId === 'FG-NP-003') fallbackAvail = 2018880;
-        else if (itemId === '1fb94e18-cb0a-4447-adfa-13f6d7c9e4af' || itemId === 'FG-NP-004') fallbackAvail = 1600672;
-        else if (itemId === 'ced9ab53-b470-47c2-83a9-829726b38b5b' || itemId === 'FG-NP-005') fallbackAvail = 1668853;
-        else fallbackAvail = 100000;
-      } else if (warehouseId === 'a70e0a7e-2ffa-47e4-83a9-c894d9dff41b' || warehouseId === 'SPI-PL-004') {
-        if (itemId === 'e72d30e1-e0da-447c-af1e-6a57d9aad0af' || itemId === 'WIP-SPL-001') fallbackAvail = 297667;
-        else if (itemId === 'a7b4d433-e97c-4d11-bc26-75541f4f1593' || itemId === 'WIP-SPL-002') fallbackAvail = 241783;
-        else if (itemId === 'dfbcafb0-6b5a-446a-8c46-804f0555e72b' || itemId === 'WIP-SPL-003') fallbackAvail = 20239;
-        else if (itemId === 'ef0b56f7-9147-4d95-b63c-24e50da9be8f' || itemId === 'WIP-SPL-004') fallbackAvail = 23281;
-        else if (itemId === 'c1d28937-da55-40e2-8bfb-7d84ac5af466' || itemId === 'WIP-SPL-005') fallbackAvail = 111466;
-        else if (itemId === '5ffd6862-6d76-43d0-afc3-9118537ef972' || itemId === 'WIP-SPL-006') fallbackAvail = 93867;
-        else if (itemId === 'bad446f8-9bf6-49ce-b63b-e88c54607003' || itemId === 'WIP-SPL-013') fallbackAvail = 423837;
-        else if (itemId === 'beaa0ddf-e109-4f48-9609-04e5967bc795' || itemId === 'WIP-SPL-014') fallbackAvail = 242333;
-        else fallbackAvail = 50000;
-      }
-      return { available: fallbackAvail, totalCompany: fallbackAvail };
+      return { available: 0, totalCompany: 0, ownAddedBack: 0, unavailable: true };
     }
   }, []);
 
@@ -3189,25 +3210,22 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
           let stock = await fetchComponentStock(compItemId, selectedWh);
           const rawAvail = toNum(stock.available);
-          const isStoreInGross = uomCode === 'GRS' || compCode.startsWith('SPI-FG-') || compName.toLowerCase().includes('nipple');
-          const isLargePcsCount = rawAvail > 15000 || (compCode.startsWith('WIP-') && rawAvail > 1000);
-
-          let availGross = 0;
-          let availPcs = 0;
-          if (isLargePcsCount || !isStoreInGross) {
-            availPcs = rawAvail;
-            availGross = Math.round((rawAvail / conversionFactors.pcsPerGross) * 10) / 10;
-          } else {
-            availGross = rawAvail;
-            availPcs = Math.round(rawAvail * conversionFactors.pcsPerGross);
-          }
-
-          let totalCoGross = 0;
+          const stockUom = String(line.item?.baseUom?.code || line.item?.baseUomCode || 'PCS').toUpperCase();
+          // Balances are in the component's base unit (PCS) — convert by unit, not by size.
+          let { gross: availGross, pcs: availPcs } = stockToGrossPcs(rawAvail, stockUom, conversionFactors.pcsPerGross);
           const totalCoRaw = toNum(stock.totalCompany);
-          if (totalCoRaw > 15000 || !isStoreInGross) {
-            totalCoGross = Math.round((totalCoRaw / conversionFactors.pcsPerGross) * 10) / 10;
-          } else {
-            totalCoGross = totalCoRaw;
+          const totalCoGross = stockToGrossPcs(totalCoRaw, stockUom, conversionFactors.pcsPerGross).gross;
+
+          // Edit mode without a readable ledger: add back what the batch's
+          // original cartons took through the BOM (28 CTN × 5 GRS = 140 GRS).
+          let estimatedBackGross = 0;
+          const ownIdx = editOwnConsumptionRef.current;
+          if (ownIdx?.estimate && !stock.unavailable) {
+            estimatedBackGross = estimateOwnDeductionGross(grossPerCarton, ownIdx.estimate.originalCartons, {
+              isNipple, pendingNipple: ownIdx.estimate.pendingNipple,
+            });
+            availGross = Math.round((availGross + estimatedBackGross) * 10) / 10;
+            availPcs = Math.round(availPcs + estimatedBackGross * conversionFactors.pcsPerGross);
           }
 
           const remGross = Math.round((availGross - reqGross) * 10) / 10;
@@ -3228,6 +3246,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             uomId: line.uomId,
             sourceWarehouseId: selectedWh,
             availableStock: rawAvail,
+            ownAddedBack: toNum(stock.ownAddedBack) + Math.round(estimatedBackGross * conversionFactors.pcsPerGross),
+            stockUnavailable: !!stock.unavailable,
+            stockUom,
             availableGross: availGross,
             availablePcs: availPcs,
             totalCompanyStock: toNum(stock.totalCompany),
@@ -3413,9 +3434,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         if (existingDraft.formValues) {
           const restoredValues = { ...existingDraft.formValues };
           // Sanitize inactive/invalid department from previous draft sessions
+          // (the defaults below then pick the division's own packing department)
           if (restoredValues.departmentId === 'd3000000-0000-0000-0000-000000000007') {
-            restoredValues.departmentId = SPD_PACKING_DEPT_ID;
-            restoredValues.sectionId = SPD_PACKING_SECTION_ID;
+            delete restoredValues.departmentId;
+            delete restoredValues.sectionId;
           }
           // The entry date has its own guarded write path (seedEntryDate) so a
           // day the operator already picked is never overwritten by the draft,
@@ -3474,35 +3496,25 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           : normalizePackingFgItems(DEFAULT_SPOKE_FINISHED_GOODS);
         setFgItems(resolvedFgItems);
 
-        const defaultDivision = loadedDivs.find((d: any) =>
-          d.id === SPD_DIVISION_ID || (d.divisionCode || '').toUpperCase() === 'DIV-SPD' || (d.name || '').toLowerCase().includes('spoke')
-        ) || loadedDivs[0];
-        const defaultSection = loadedSecs.find((s: any) =>
-          s.id === SPD_PACKING_SECTION_ID || (s.divisionId === defaultDivision?.id && (s.name || '').toLowerCase().includes('pack'))
-        ) || loadedSecs.find((s: any) => s.divisionId === defaultDivision?.id) || loadedSecs[0];
-        const defaultDept = loadedDeps.find((d: any) =>
-          d.status === 'ACTIVE' && (
-            d.id === SPD_PACKING_DEPT_ID ||
-            ((d.departmentCode || '').toUpperCase() === 'SPD-DEPT008') ||
-            (d.divisionId === defaultDivision?.id && (d.sectionId === defaultSection?.id || !d.sectionId) && (d.name || '').toLowerCase().includes('pack'))
-          )
-        ) || loadedDeps.find((d: any) => d.status === 'ACTIVE' && (d.id === SPD_PACKING_DEPT_ID || (d.name || '').toLowerCase().includes('pack')))
-          || loadedDeps.find((d: any) => d.status === 'ACTIVE' && d.divisionId === defaultDivision?.id)
-          || loadedDeps.find((d: any) => d.status === 'ACTIVE')
-          || loadedDeps[0];
+        // Division → packing section → packing department of the user's
+        // default (allowed) division, from master data — no hard-coded ids.
+        const orgDefaults = resolvePackingOrgDefaults(loadedDivs, loadedSecs, loadedDeps, allowedDivisionsRef.current);
+        const defaultDivision = loadedDivs.find((d: any) => d.id === orgDefaults.divisionId);
+        const defaultSection = loadedSecs.find((sec: any) => sec.id === orgDefaults.sectionId);
+        const defaultDept = loadedDeps.find((d: any) => d.id === orgDefaults.departmentId);
         const defaultShift = loadedShifts[0];
         const fgWarehouse = loadedWhs.find((w: any) => w.warehouseCode === 'WH-001' || w.warehouseType === 'FINISHED_GOODS') || loadedWhs[0];
         const rmWarehouse = loadedWhs.find((w: any) => w.warehouseCode === 'SPI-PL-004' || w.warehouseType === 'WORK_IN_PROGRESS') || loadedWhs[1] || loadedWhs[0];
 
-        setSelectedDivisionId(defaultDivision?.id || SPD_DIVISION_ID);
-        setSelectedSectionId(defaultSection?.id || SPD_PACKING_SECTION_ID);
+        setSelectedDivisionId(defaultDivision?.id || '');
+        setSelectedSectionId(defaultSection?.id || '');
 
         // Auto-correct departmentId if it currently holds an inactive department (e.g. Nipple Plating)
         const currentDeptId = form.getFieldValue('departmentId');
         const currentDeptObj = loadedDeps.find((d: any) => d.id === currentDeptId);
         if (!currentDeptId || currentDeptId === 'd3000000-0000-0000-0000-000000000007' || (currentDeptObj && currentDeptObj.status !== 'ACTIVE')) {
-          form.setFieldValue('departmentId', defaultDept?.id || SPD_PACKING_DEPT_ID);
-          form.setFieldValue('sectionId', defaultSection?.id || SPD_PACKING_SECTION_ID);
+          form.setFieldValue('departmentId', defaultDept?.id);
+          form.setFieldValue('sectionId', defaultSection?.id);
         }
 
         if (!existingDraft) {
@@ -3637,48 +3649,30 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           : normalizePackingFgItems(DEFAULT_SPOKE_FINISHED_GOODS);
         setFgItems(resolvedFgItems);
 
-        // Default organizational context for Hand Packing: Division (SPD) -> Section (SEC-013) -> Department (SPD-DEPT008)
-        const defaultDivision = loadedDivs.find((d: any) =>
-          d.id === SPD_DIVISION_ID ||
-          (d.divisionCode || '').toUpperCase() === 'DIV-SPD' ||
-          (d.divisionCode || '').toUpperCase() === 'SPD' ||
-          (d.name || '').toLowerCase().includes('spoke')
-        ) || loadedDivs[0];
-
-        const defaultSection = loadedSecs.find((s: any) =>
-          s.id === SPD_PACKING_SECTION_ID ||
-          ((s.sectionCode || '').toUpperCase() === 'SEC-013' && (!s.divisionId || s.divisionId === defaultDivision?.id)) ||
-          (s.divisionId === defaultDivision?.id && (s.name || '').toLowerCase().includes('pack'))
-        ) || loadedSecs.find((s: any) => s.id === SPD_PACKING_SECTION_ID) || loadedSecs.find((s: any) => s.divisionId === defaultDivision?.id) || loadedSecs[0];
-
-        const defaultDept = loadedDeps.find((d: any) =>
-          d.status === 'ACTIVE' && (
-            d.id === SPD_PACKING_DEPT_ID ||
-            ((d.departmentCode || '').toUpperCase() === 'SPD-DEPT008' && (!d.divisionId || d.divisionId === defaultDivision?.id)) ||
-            (d.divisionId === defaultDivision?.id && (d.sectionId === defaultSection?.id || !d.sectionId) && (d.name || '').toLowerCase().includes('pack'))
-          )
-        ) || loadedDeps.find((d: any) => d.status === 'ACTIVE' && (d.id === SPD_PACKING_DEPT_ID || (d.name || '').toLowerCase().includes('pack')))
-          || loadedDeps.find((d: any) => d.status === 'ACTIVE' && d.divisionId === defaultDivision?.id)
-          || loadedDeps.find((d: any) => d.status === 'ACTIVE')
-          || loadedDeps[0];
+        // Default organizational context for Hand Packing: the user's default
+        // (allowed) division → its packing section → its packing department.
+        const orgDefaults = resolvePackingOrgDefaults(loadedDivs, loadedSecs, loadedDeps, allowedDivisionsRef.current);
+        const defaultDivision = loadedDivs.find((d: any) => d.id === orgDefaults.divisionId);
+        const defaultSection = loadedSecs.find((sec: any) => sec.id === orgDefaults.sectionId);
+        const defaultDept = loadedDeps.find((d: any) => d.id === orgDefaults.departmentId);
         const defaultShift = loadedShifts[0];
 
         // Default Warehouses
         const fgWarehouse = loadedWhs.find((w: any) => w.warehouseCode === 'WH-001' || w.warehouseType === 'FINISHED_GOODS') || loadedWhs[0];
         const rmWarehouse = loadedWhs.find((w: any) => w.warehouseCode === 'SPI-PL-004' || w.warehouseType === 'WORK_IN_PROGRESS') || loadedWhs[1] || loadedWhs[0];
 
-        setSelectedDivisionId(defaultDivision?.id || SPD_DIVISION_ID);
-        setSelectedSectionId(defaultSection?.id || SPD_PACKING_SECTION_ID);
+        setSelectedDivisionId(defaultDivision?.id || '');
+        setSelectedSectionId(defaultSection?.id || '');
 
         // Auto-correct departmentId if it currently holds an inactive department (e.g. Nipple Plating)
         const currDeptId = form.getFieldValue('departmentId');
         const currDeptObj = loadedDeps.find((d: any) => d.id === currDeptId);
         const resolvedDeptId = (!currDeptId || currDeptId === 'd3000000-0000-0000-0000-000000000007' || (currDeptObj && currDeptObj.status !== 'ACTIVE'))
-          ? (defaultDept?.id || SPD_PACKING_DEPT_ID)
+          ? defaultDept?.id
           : currDeptId;
         form.setFieldValue('departmentId', resolvedDeptId);
-        form.setFieldValue('sectionId', defaultSection?.id || SPD_PACKING_SECTION_ID);
-        setSelectedPackingDeptId(resolvedDeptId);
+        form.setFieldValue('sectionId', defaultSection?.id);
+        setSelectedPackingDeptId(resolvedDeptId || '');
 
         const autoNo = `PKG-${dayjs().format('YYYY')}-${String(Math.floor(Math.random() * 900) + 100).padStart(4, '0')}`;
 
@@ -3796,6 +3790,24 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     return activeDeps.filter((d) => d.sectionId === selectedSectionId || (!d.sectionId && d.divisionId === selectedDivisionId));
   }, [departments, selectedSectionId, selectedDivisionId]);
 
+  const handleDivisionChangeRef = useRef<((divId: string) => void) | null>(null);
+  // Divisions the user may record packing for (never another division's).
+  const formDivisionOptions = useMemo(() => {
+    const allowedIds = new Set(allowedDivisions.divisions.map((d) => d.id));
+    if (allowedIds.size === 0) return divisions;
+    const fromMaster = divisions.filter((d: any) => allowedIds.has(d.id));
+    return fromMaster.length > 0 ? fromMaster : allowedDivisions.divisions;
+  }, [divisions, allowedDivisions.divisions]);
+
+  // Once the allowed list is known, a new entry never sits on a division the
+  // user may not use (e.g. a default picked before the list arrived).
+  useEffect(() => {
+    if (allowedDivisions.loading || editingEntryId || allowedDivisions.divisions.length === 0) return;
+    if (selectedDivisionId && allowedDivisions.divisions.some((d) => d.id === selectedDivisionId)) return;
+    const next = allowedDivisions.defaultDivisionId;
+    if (next && next !== selectedDivisionId) handleDivisionChangeRef.current?.(next);
+  }, [allowedDivisions.loading, allowedDivisions.divisions, allowedDivisions.defaultDivisionId, selectedDivisionId, editingEntryId]);
+
   // Handle Division Change in Form
   const handleDivisionChange = (divId: string) => {
     setSelectedDivisionId(divId);
@@ -3814,6 +3826,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       customerName: undefined,
     });
   };
+  handleDivisionChangeRef.current = handleDivisionChange;
 
   // Handle Section Change in Form
   const handleSectionChange = (secId: string) => {
@@ -3843,26 +3856,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
     const stock = await fetchComponentStock(targetComp.componentItemId, newWhId);
     const rawAvail = toNum(stock.available);
-    const isStoreInGross = targetComp.uom === 'GRS' || targetComp.componentItemCode.startsWith('SPI-FG-') || targetComp.componentItemName.toLowerCase().includes('nipple');
-    const isLargePcsCount = rawAvail > 15000 || (targetComp.componentItemCode.startsWith('WIP-') && rawAvail > 1000);
-
-    let availGross = 0;
-    let availPcs = 0;
-    if (isLargePcsCount || !isStoreInGross) {
-      availPcs = rawAvail;
-      availGross = Math.round((rawAvail / conversionFactors.pcsPerGross) * 10) / 10;
-    } else {
-      availGross = rawAvail;
-      availPcs = Math.round(rawAvail * conversionFactors.pcsPerGross);
-    }
-
-    let totalCoGross = 0;
+    // Balances are in the component's base unit (PCS) — convert by unit, not by size.
+    let { gross: availGross, pcs: availPcs } = stockToGrossPcs(rawAvail, (targetComp.stockUom || 'PCS'), conversionFactors.pcsPerGross);
     const totalCoRaw = toNum(stock.totalCompany);
-    if (totalCoRaw > 15000 || !isStoreInGross) {
-      totalCoGross = Math.round((totalCoRaw / conversionFactors.pcsPerGross) * 10) / 10;
-    } else {
-      totalCoGross = totalCoRaw;
-    }
+    const totalCoGross = stockToGrossPcs(totalCoRaw, (targetComp.stockUom || 'PCS'), conversionFactors.pcsPerGross).gross;
 
     const remGross = Math.round((availGross - targetComp.requiredGross) * 10) / 10;
     const remPcs = Math.round(availPcs - targetComp.requiredPcs);
@@ -3877,6 +3874,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 ...c,
                 sourceWarehouseId: newWhId,
                 availableStock: rawAvail,
+                ownAddedBack: toNum(stock.ownAddedBack),
+                stockUnavailable: !!stock.unavailable,
                 availableGross: availGross,
                 availablePcs: availPcs,
                 totalCompanyStock: toNum(stock.totalCompany),
@@ -4150,26 +4149,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             const wh = isNipple ? (c.sourceWarehouseId || newWhId) : newWhId;
             const stock = await fetchComponentStock(c.componentItemId, wh);
             const rawAvail = toNum(stock.available);
-            const isStoreInGross = c.uom === 'GRS' || c.componentItemCode.startsWith('SPI-FG-') || c.componentItemName.toLowerCase().includes('nipple');
-            const isLargePcsCount = rawAvail > 15000 || (c.componentItemCode.startsWith('WIP-') && rawAvail > 1000);
-
-            let availGross = 0;
-            let availPcs = 0;
-            if (isLargePcsCount || !isStoreInGross) {
-              availPcs = rawAvail;
-              availGross = Math.round((rawAvail / conversionFactors.pcsPerGross) * 10) / 10;
-            } else {
-              availGross = rawAvail;
-              availPcs = Math.round(rawAvail * conversionFactors.pcsPerGross);
-            }
-
-            let totalCoGross = 0;
+            // Balances are in the component's base unit (PCS) — convert by unit, not by size.
+            let { gross: availGross, pcs: availPcs } = stockToGrossPcs(rawAvail, (c.stockUom || 'PCS'), conversionFactors.pcsPerGross);
             const totalCoRaw = toNum(stock.totalCompany);
-            if (totalCoRaw > 15000 || !isStoreInGross) {
-              totalCoGross = Math.round((totalCoRaw / conversionFactors.pcsPerGross) * 10) / 10;
-            } else {
-              totalCoGross = totalCoRaw;
-            }
+            const totalCoGross = stockToGrossPcs(totalCoRaw, (c.stockUom || 'PCS'), conversionFactors.pcsPerGross).gross;
 
             const remGross = Math.round((availGross - c.requiredGross) * 10) / 10;
             const remPcs = Math.round(availPcs - c.requiredPcs);
@@ -4179,6 +4162,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               ...c,
               sourceWarehouseId: wh,
               availableStock: rawAvail,
+              ownAddedBack: toNum(stock.ownAddedBack),
+              stockUnavailable: !!stock.unavailable,
               availableGross: availGross,
               availablePcs: availPcs,
               totalCompanyStock: toNum(stock.totalCompany),
@@ -4379,8 +4364,34 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       ]);
       setInspectedItemId(targetItemId);
 
+      editOwnConsumptionRef.current = null;
       if (targetItemId) {
-        expandBomForMasterItem(rowKey, targetItemId, nextPcs, undefined, r.packingMode);
+        const editId = r.id;
+        (async () => {
+          // What this batch already took from each store is added back to the
+          // live balance: 1) the entry's posted consumption, 2) the stock
+          // ledger report, 3) an estimate from its saved cartons via the BOM.
+          try {
+            const posted: any = await apiService.get(`/production/entries/${editId}/posted-consumption`);
+            editOwnConsumptionRef.current = buildOwnConsumptionIndex(editId, posted);
+          } catch {
+            try {
+              const ledger: any = await apiService.get('/inventory/reports/ledger', { referenceId: editId, limit: 500 });
+              editOwnConsumptionRef.current = buildOwnConsumptionIndexFromLedgerRows(editId, extractArray(ledger));
+            } catch {
+              editOwnConsumptionRef.current = {
+                entryId: editId,
+                byKey: {},
+                nippleManagedByCompletion: r.withoutNipple || r.status === 'WITHOUT_NIPPLE',
+                estimate: {
+                  originalCartons: Number(r.cartons) || 0,
+                  pendingNipple: !!(r.withoutNipple || r.status === 'WITHOUT_NIPPLE' || r.packingMode === 'WITHOUT_NIPPLE'),
+                },
+              };
+            }
+          }
+          expandBomForMasterItem(rowKey, targetItemId, nextPcs, undefined, r.packingMode);
+        })();
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
       message.info(`Editing Packing Entry: ${r.batchNo}. Update details and click 'Update Packing Production Entry'`);
@@ -4390,6 +4401,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
   const handleCancelEdit = useCallback(() => {
     setEditingEntryId(null);
+    editOwnConsumptionRef.current = null;
     setEditingOriginalSocNo('');
     setSelectedPackingDeptId('');
     setLockedSession(null);
@@ -4402,7 +4414,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const handleDeleteEntry = useCallback(
     async (entryId: string) => {
       try {
-        const target = recentSavedEntries.find((r) => r.id === entryId);
+        const target = recentSavedEntries.find((r) => r.id === entryId) || activeStockEntries.find((r) => r.id === entryId);
 
         // If this entry was allocated from Safety Stock, deleting it reverts it back to Safety Stock
         if (target?.allocatedFromSafetyStock) {
@@ -4469,7 +4481,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         message.error(err?.response?.data?.message || err?.message || 'Failed to delete packing entry');
       }
     },
-    [editingEntryId, handleCancelEdit, loadRecentEntries, message, recentSavedEntries]
+    [editingEntryId, handleCancelEdit, loadRecentEntries, message, recentSavedEntries, activeStockEntries]
   );
 
   // Active Sales Order object resolved from currently selected SOC #
@@ -4550,7 +4562,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       setInspectedItemId(newProductId);
 
       // Keep Packing Dept aligned: SPI-FG-SPK-* -> Spoke Packing (SPD-DEPT008); FG-NP-* -> Nipple Packing (SPI-NP-002)
-      const activeDiv = selectedDivisionId || form.getFieldValue('divisionId') || SPD_DIVISION_ID;
+      const activeDiv = selectedDivisionId || form.getFieldValue('divisionId') || '';
       const upperCode = (itemCode || '').toUpperCase().trim();
       const isSpokePackItem = upperCode.startsWith('SPI-FG-SPK-');
       const isLooseNippleItem = upperCode.startsWith('FG-NP-') || upperCode.startsWith('SPI-FG-NP-');
@@ -5120,7 +5132,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           const totalOrderedCartons = ctnFromOrder ? Number(ctnFromOrder) : Math.round(qtyGross / fgFactors.grossPerCarton);
 
           const packedInfo = socPackedStats[soItem.itemId] || socPackedStats[soItem.item?.id] || socPackedStats[primaryItem.itemCode] || { packedCartons: 0 };
-          const alreadyPackedCartons = Math.max(0, Number(packedInfo.packedCartons || 0) - (editingEntryId ? Number(primaryItem.cartons || 0) : 0));
+          // The SOC summary already leaves out the entry being edited.
+          const alreadyPackedCartons = Math.max(0, Number(packedInfo.packedCartons || 0));
           const remainingCartons = Math.max(0, totalOrderedCartons - alreadyPackedCartons);
 
           if (totalOrderedCartons > 0 && remainingCartons === 0) {
@@ -5179,7 +5192,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       const nippleComp = primaryItem.components.find(
         (c) => (c.componentItemName?.toLowerCase().includes('nipple') || c.componentItemCode?.toLowerCase().includes('np')) && !c.packWithoutNipple
       );
-      if (nippleComp && Number(nippleComp.availableGross || 0) < Number(nippleComp.requiredGross || 0)) {
+      const nippleManagedByCompletion = !!editingEntryId && !!editOwnConsumptionRef.current?.nippleManagedByCompletion;
+      if (nippleComp && !nippleManagedByCompletion && Number(nippleComp.availableGross || 0) < Number(nippleComp.requiredGross || 0)) {
         const reqGross = Number(nippleComp.requiredGross || 0);
         const availGross = Number(nippleComp.availableGross || 0);
         const diffGross = Math.round((reqGross - availGross) * 100) / 100;
@@ -5269,30 +5283,27 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         ? ` | Fault Reasons: ${componentScrap.reasons}`
         : '';
 
-      // Organization hierarchy resolution: Division (SPD) -> Section (SEC-013) -> Department (SPD-DEPT008) -> Shift
-      // 1. Division: Strictly Spoke Division
-      // 1. Division: the OPERATOR'S selection is authoritative (SPT, City/CT,
-      //    …) — resolved straight from the form. SPD stays the fallback for
-      //    drafts / restored sessions that carry no division yet.
-      const packingDiv = divisions.find((d: any) =>
-        d.id === SPD_DIVISION_ID ||
-        (d.divisionCode || '').toUpperCase() === 'DIV-SPD' ||
-        (d.divisionCode || '').toUpperCase() === 'SPD' ||
-        (d.name || '').toLowerCase().includes('spoke')
-      ) || divisions[0];
-      const resolvedDivisionId = formValues.divisionId && divisions.some((d: any) => d.id === formValues.divisionId)
+      // Organization hierarchy: the OPERATOR'S division (from the form, else
+      // the screen's selected division) → its packing section. Nothing falls
+      // back to another division's hard-coded ids.
+      const allowedIds = new Set(allowedDivisionsRef.current.map((d) => d.id));
+      const isAllowedDiv = (id?: string) => !!id && divisions.some((d: any) => d.id === id) && (allowedIds.size === 0 || allowedIds.has(id));
+      const resolvedDivisionId = isAllowedDiv(formValues.divisionId)
         ? formValues.divisionId
-        : (packingDiv?.id || SPD_DIVISION_ID);
+        : (isAllowedDiv(selectedDivisionId) ? selectedDivisionId : '');
+      if (!resolvedDivisionId) {
+        setSaving(false);
+        message.error('Please select your Division before saving this packing entry.');
+        return;
+      }
 
-      // 2. Section: belonging to the resolved Division — the operator's pick
-      //    wins; else the division's first Packing section, else SPD SEC-013.
       const packingSec = sections.find((s: any) =>
         s.divisionId === resolvedDivisionId &&
         (((s.sectionCode || '').toUpperCase() === 'SEC-013') || (s.name || '').toLowerCase().includes('pack'))
-      ) || sections.find((s: any) => s.divisionId === resolvedDivisionId) || sections.find((s: any) => s.id === SPD_PACKING_SECTION_ID) || sections[0];
+      ) || sections.find((s: any) => s.divisionId === resolvedDivisionId);
       const resolvedSectionId = formValues.sectionId && sections.some((s: any) => s.id === formValues.sectionId && (!s.divisionId || s.divisionId === resolvedDivisionId))
         ? formValues.sectionId
-        : (packingSec?.id || SPD_PACKING_SECTION_ID);
+        : (packingSec?.id || undefined);
 
       // 3. Department: strictly user-selected active packing department (e.g. Spoke Packing vs Nipple Packing).
       // Any hidden hardcoded auto-allocations are disabled as per strict SOP.
@@ -5458,34 +5469,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       let res: any = null;
       const wasEditing = !!editingEntryId;
       if (editingEntryId) {
-        try {
-          res = await apiService.put(`/production/entries/${editingEntryId}`, payload);
-        } catch (updateErr: any) {
-          console.warn('Backend rejected update with error, falling back to delete+recreate:', updateErr);
-          await apiService.delete(`/production/entries/${editingEntryId}`).catch(() => null);
-          res = await apiService.post('/production/entries', payload);
-        }
+        // A rejected update is shown to the user and the entry stays exactly as
+        // it was — it is never deleted and re-created behind their back.
+        res = await apiService.put(`/production/entries/${editingEntryId}`, payload);
         setEditingEntryId(null);
         setEditingOriginalSocNo('');
+        editOwnConsumptionRef.current = null;
       } else {
-        try {
-          res = await apiService.post('/production/entries', payload);
-        } catch (postErr: any) {
-          console.warn('Backend rejected entry with error:', postErr);
-          const errMsg = postErr?.response?.data?.message || postErr?.message;
-          if (typeof errMsg === 'string' && errMsg.includes('UUID')) {
-            const normalizedPayload = {
-              ...payload,
-              divisionId: 'd1000000-0000-0000-0000-000000000001',
-              sectionId: 'd2000000-0000-0000-0000-000000000004',
-              departmentId: 'd3000000-0000-0000-0000-000000000008',
-              shiftId: '7b376b7c-e668-48ba-8914-ab04d06709d2',
-              warehouseId: '2f6aabde-69c1-4068-a0ea-b0fe1b8fb0b5',
-            };
-            res = await apiService.post('/production/entries', normalizedPayload).catch(() => null);
-          }
-          if (!res) throw postErr;
-        }
+        res = await apiService.post('/production/entries', payload);
       }
 
       // Auto-increment Batch Number (e.g. PKG-2026-0239 -> PKG-2026-0240)
@@ -6025,7 +6016,11 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           if (comp.stockLoading && availGross === 0 && !comp.sourceWarehouseId) {
             return <Spin size="small" />;
           }
+          if (comp.stockUnavailable) {
+            return <Tag color="default" style={{ fontWeight: 700 }}>Stock unavailable</Tag>;
+          }
           const isZero = availGross <= 0;
+          const ownBack = toNum(comp.ownAddedBack);
           return (
             <div>
               <span style={{ fontSize: 13, fontWeight: 800, color: isZero ? 'var(--hp-value-danger)' : 'var(--hp-value-success)' }}>
@@ -6037,6 +6032,11 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               {isZero && comp.totalCompanyGross && comp.totalCompanyGross > 0 ? (
                 <Tag color="cyan" style={{ fontSize: 10, marginTop: 2 }}>
                   {formatNumber(comp.totalCompanyGross, 0)} GRS in other store
+                </Tag>
+              ) : null}
+              {ownBack > 0 ? (
+                <Tag color="blue" style={{ fontSize: 10, marginTop: 2 }} data-testid="own-added-back">
+                  incl. {formatNumber(ownBack, 0)} used by this entry
                 </Tag>
               ) : null}
             </div>
@@ -6546,7 +6546,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   // Move / Allocate Safety Stock to Customer SOC Modal (Bulk Multi-Select)
   const renderAllocateModal = () => {
     // Strictly allow ONLY 100% completed FULL_SET Safety Stock batches (never WITHOUT_NIPPLE incomplete packs)
-    const safetyStockLogs = recentSavedEntries.filter(isEligibleCompletedSafetyStockBatch);
+    const safetyStockLogs = activeStockEntries.filter(isEligibleCompletedSafetyStockBatch);
 
     // Unique list of Finished Good Items currently present in safety stock
     const safetyStockItems = Array.from(
@@ -7701,7 +7701,6 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       : (() => {
           const currentDivId = form.getFieldValue('divisionId') || selectedDivisionId;
           const isSpokeDiv = !currentDivId ||
-            currentDivId === SPD_DIVISION_ID ||
             String(currentDivId).includes('SPD') ||
             divisions.find((d: any) => d.id === currentDivId)?.divisionCode === 'DIV-SPD' ||
             divisions.find((d: any) => d.id === currentDivId)?.name?.toLowerCase().includes('spoke');
@@ -7714,7 +7713,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 return false;
               }
               const itemDiv = f.divisionId || f.division_id || f.division?.id;
-              if (itemDiv && itemDiv !== SPD_DIVISION_ID && itemDiv !== currentDivId) {
+              if (itemDiv && itemDiv !== currentDivId) {
                 const otherDiv = divisions.find((d: any) => d.id === itemDiv);
                 if (otherDiv && otherDiv.divisionCode !== 'DIV-SPD' && !otherDiv.name?.toLowerCase().includes('spoke')) {
                   return false;
@@ -7841,26 +7840,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           (r.activityNotes || '').toLowerCase().includes(q)
         );
       }
-      if (registerDivisionFilter) {
-        const divObj = divisions.find((d) => d.id === registerDivisionFilter);
-        const targetName = (divObj?.name || '').toLowerCase();
-        const targetCode = (divObj?.divisionCode || '').toLowerCase();
-        list = list.filter((r) => {
-          if (r.divisionId && r.divisionId === registerDivisionFilter) return true;
-          if (targetName && (r.divisionName || '').toLowerCase().includes(targetName)) return true;
-          if (targetCode && (r.divisionCode || '').toLowerCase() === targetCode) return true;
-          const cust = customers.find((c) => c.name === r.customerName);
-          if (cust && (cust.divisionId === registerDivisionFilter || cust.division?.id === registerDivisionFilter)) {
-            return true;
-          }
-          return false;
-        });
-      }
-      if (registerDateFilter) {
-        list = list.filter((r) => {
-          const d = r.activityDateIso || toIsoDateString(r.entryDate);
-          return d === registerDateFilter;
-        });
+      // Division, period, shift and item are applied by the server. Activity
+      // events of another division never arrive (the ledger is scoped too).
+      if (packingFilters.status === 'PENDING_NIPPLE') {
+        list = list.filter((r) => !r.isActivityEvent && (r.withoutNipple || r.status === 'WITHOUT_NIPPLE'));
+      } else if (packingFilters.status === 'COMPLETED') {
+        list = list.filter((r) => (r.isActivityEvent && r.activityType === 'NIPPLE_COMPLETED') || (!r.isActivityEvent && !r.withoutNipple && r.status !== 'WITHOUT_NIPPLE' && !r.isOpeningStock));
+      } else if (packingFilters.status === 'OPENING_STOCK') {
+        list = list.filter((r) => !!r.isOpeningStock);
       }
 
       if (registerViewMode === 'PENDING_NIPPLE') {
@@ -7921,7 +7908,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           const cust = customers.find((c) => c.name === firstEntry?.customerName);
           divisionName = cust?.division?.name || divisions.find((d) => d.id === cust?.divisionId)?.name || 'Spoke Division';
         }
-        const divisionId = firstEntry?.divisionId || divisions.find((d) => d.name === divisionName)?.id || SPD_DIVISION_ID;
+        const divisionId = firstEntry?.divisionId || divisions.find((d) => d.name === divisionName)?.id || packingFilters.divisionId || '';
         const shiftName = firstEntry?.shiftName || 'General Shift';
         const shiftId = firstEntry?.rawEntry?.shiftId || firstEntry?.rawEntry?.shift_id || shifts.find((s) => s.name === shiftName)?.id || shifts[0]?.id;
 
@@ -8906,10 +8893,11 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           const completePackingBatches = recentSavedEntries.filter(
             (r) => !r.withoutNipple && r.status !== 'WITHOUT_NIPPLE' && r.customerName !== 'SAFETY STOCK' && !r.customerName.toLowerCase().includes('safety stock')
           );
-          const safetyStockBatches = recentSavedEntries.filter(
+          // Stock cards: all active stock (no date range). Complete packing stays period-based.
+          const safetyStockBatches = activeStockEntries.filter(
             (r) => !r.withoutNipple && r.status !== 'WITHOUT_NIPPLE' && (r.customerName === 'SAFETY STOCK' || r.customerName.toLowerCase().includes('safety stock'))
           );
-          const shortPackingBatches = recentSavedEntries.filter(
+          const shortPackingBatches = activeStockEntries.filter(
             (r) => r.withoutNipple || r.status === 'WITHOUT_NIPPLE'
           );
 
@@ -9059,6 +9047,26 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           );
         })()}
 
+        <ProductionFilterBar
+          ariaLabel="Packing register filters"
+          value={packingFilters}
+          onApply={handleApplyPackingFilters}
+          onReset={handleResetPackingFilters}
+          loading={recentLoading}
+          optionsLoading={allowedDivisions.loading}
+          fields={['division', 'shift', 'status', 'item']}
+          divisionRequired
+          divisionLocked={allowedDivisions.locked}
+          defaultDivisionId={allowedDivisions.defaultDivisionId}
+          defaultDatePreset="last7Days"
+          options={{
+            divisions: allowedDivisions.divisions,
+            shifts: shifts.map((sh: any) => ({ id: sh.id, name: sh.name, startTime: sh.startTime, endTime: sh.endTime })),
+            items: fgItems.map((f: any) => ({ id: f.id, name: f.name, itemCode: f.itemCode, itemType: f.itemType || 'FINISHED_GOOD' })),
+            statuses: PACKING_STATUS_OPTIONS,
+          }}
+        />
+
         {/* ── Action Toolbar: Filters + Big Green Button ── */}
         <Card
           size="small"
@@ -9080,25 +9088,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 style={{ width: 280, borderRadius: 6, fontWeight: 600 }}
                 allowClear
               />
-              <Select
-                placeholder="Filter by Division"
-                allowClear
-                style={{ width: 190, borderRadius: 6, fontWeight: 600 }}
-                value={registerDivisionFilter || undefined}
-                onChange={(val) => setRegisterDivisionFilter(val || null)}
-                options={divisions.map((d) => ({
-                  value: d.id,
-                  label: `${d.name} (${d.divisionCode || 'DIV'})`,
-                }))}
-              />
-              <DatePicker
-                placeholder="Filter by Date"
-                style={{ width: 150, borderRadius: 6 }}
-                onChange={(d) => setRegisterDateFilter(d ? d.format('YYYY-MM-DD') : null)}
-              />
-              <Button icon={<SyncOutlined spin={recentLoading} />} onClick={loadRecentEntries} style={{ fontWeight: 600 }}>
+              <Button icon={<SyncOutlined spin={recentLoading} />} onClick={() => loadRecentEntries({ page: 1 })} style={{ fontWeight: 600 }}>
                 Refresh Table
               </Button>
+              {recentTotal > recentSavedEntries.filter((r) => !r.isOpeningStock).length && (
+                <Button onClick={() => loadRecentEntries({ page: recentPage + 1 })} loading={recentLoading} style={{ fontWeight: 600 }}>
+                  Load more ({recentSavedEntries.filter((r) => !r.isOpeningStock).length} of {recentTotal})
+                </Button>
+              )}
             </Space>
 
             <Space size={10} wrap>
@@ -10244,14 +10241,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 </span>
                 <Select
                   showSearch
-                  disabled={false}
+                  disabled={allowedDivisions.locked && !!selectedDivisionId}
                   optionFilterProp="label"
                   placeholder="Select Division..."
                   popupMatchSelectWidth={false}
                   style={{ width: '100%', fontWeight: 700, borderColor: selectedDivisionId ? '#10b981' : undefined }}
                   value={selectedDivisionId || form.getFieldValue('divisionId') || undefined}
                   onChange={(val) => handleDivisionChange(val)}
-                  options={divisions.map((d) => ({
+                  options={formDivisionOptions.map((d) => ({
                     value: d.id,
                     label: `${d.name} (${d.divisionCode || 'DIV'})`,
                   }))}
@@ -11742,7 +11739,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 <Col xs={24} sm={12} md={6}>
                   <Form.Item name="divisionId" label={<span style={{ fontWeight: 700, fontSize: 12 }}>Division *</span>} rules={[{ required: true, message: 'Division is required' }]}>
                     <Select
-                      options={divisions.map((d) => ({ value: d.id, label: `${d.name} (${d.divisionCode || 'DIV'})` }))}
+                      options={formDivisionOptions.map((d) => ({ value: d.id, label: `${d.name} (${d.divisionCode || 'DIV'})` }))}
+                      disabled={allowedDivisions.locked && !!selectedDivisionId}
                       onChange={handleDivisionChange}
                       placeholder="Select Division"
                     />

@@ -21,6 +21,8 @@ import FinishedGoodBomSetup from '../bom/FinishedGoodBomSetup';
 import PackingShiftTargetSetup from './PackingShiftTargetSetup';
 import Breadcrumbs from '../../../components/shared/Breadcrumbs';
 import apiService from '../../../services/api';
+import { getLookupsSnapshot } from '../../../services/lookupsCache';
+import { useAllowedDivisions } from '../../../hooks/useAllowedDivisions';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import {
   buildCustomerPackingDispatchWhatsApp,
@@ -129,14 +131,23 @@ export const PackingDepartmentHub: React.FC = () => {
   const [fgrWhatsAppPhone, setFgrWhatsAppPhone] = useState<string>('');
   const [copiedFgrWhatsApp, setCopiedFgrWhatsApp] = useState<boolean>(false);
 
+  // Standard division rule for the hub's history and stock views.
+  const hubDivisions = useAllowedDivisions();
+  const hubDivisionId = hubDivisions.defaultDivisionId;
+  const hubDivisionIdRef = React.useRef(hubDivisionId);
+  hubDivisionIdRef.current = hubDivisionId;
+
   const fetchPackingHistory = useCallback(async () => {
+    if (!hubDivisionIdRef.current) return; // never "All Divisions"
     setLoadingHistory(true);
     try {
-      // Direct, ultra-fast queries for packing production entries, sales orders and open stock
+      // The newest 500 packing entries (60 days) of the user's division,
+      // its opening stock and the open sales orders.
+      const divisionId = hubDivisionIdRef.current;
       const [res, soRes, openStockRes]: any = await Promise.all([
-        apiService.get('/production/entries/packing?limit=1000').catch(() => null),
+        apiService.get('/production/entries/packing', { limit: 500, divisionId }).catch(() => null),
         apiService.get('/sales/orders?limit=100').catch(() => null),
-        apiService.get('/production/open-stock/history?limit=200').catch(() => null),
+        apiService.get('/production/open-stock/history', { limit: 200, divisionId }).catch(() => null),
       ]);
       let list: any[] = [];
       if (Array.isArray(res)) list = res;
@@ -248,12 +259,13 @@ export const PackingDepartmentHub: React.FC = () => {
     }
   }, []);
 
-  // Preload packing history immediately on mount in background so it's ready when user opens Tab 3
+  // Load packing history once the division is known (ready when the user
+  // opens the history tab); the Refresh button reloads it.
   useEffect(() => {
-    if (!historyFetched && !loadingHistory) {
+    if (!historyFetched && !loadingHistory && hubDivisionId) {
       fetchPackingHistory();
     }
-  }, [fetchPackingHistory, historyFetched, loadingHistory]);
+  }, [fetchPackingHistory, historyFetched, loadingHistory, hubDivisionId]);
 
   // Compute Customer-Wise Packed Inventory from real packing entries, consolidating identical Item + SOC
   const customerStockData = useMemo(() => {
@@ -1051,17 +1063,25 @@ export const PackingDepartmentHub: React.FC = () => {
   const [showStatusColumn, setShowStatusColumn] = useState<boolean>(true);
   const [showActionColumn, setShowActionColumn] = useState<boolean>(true);
 
+  // Department Stock follows the standard division rule (the user's default /
+  // only allowed division), never a hard-coded division id.
+  const stockDivisionId = hubDivisionId;
+
   const fetchDepartmentStock = useCallback(async () => {
+    if (!stockDivisionId) return;
     setLoadingStock(true);
     try {
-      const plWhId = 'a70e0a7e-2ffa-47e4-83a9-c894d9dff41b';
-      const wh2Id = 'cf5c9db8-5e84-41d5-a4b4-988b8dfd122d';
+      // The two packing stores, found by code in the warehouse master.
+      const whs = getLookupsSnapshot().warehouses || [];
+      const byCode = (code: string) => whs.find((w) => (w.warehouseCode || '').toUpperCase() === code)?.id;
+      const plWhId = byCode('SPI-PL-004') || 'a70e0a7e-2ffa-47e4-83a9-c894d9dff41b';
+      const wh2Id = byCode('WH-002') || 'cf5c9db8-5e84-41d5-a4b4-988b8dfd122d';
 
       // Concurrently query balances with large limit and open-stock matrix
       const [resPl, resWh2, resMatrix] = await Promise.allSettled([
         apiService.get(`/inventory/balances?warehouseId=${plWhId}&limit=500`),
         apiService.get(`/inventory/balances?warehouseId=${wh2Id}&limit=500`),
-        apiService.get(`/production/open-stock/matrix?divisionId=d1000000-0000-0000-0000-000000000001`),
+        apiService.get('/production/open-stock/matrix', { divisionId: stockDivisionId }),
       ]);
 
       const plVal = resPl.status === 'fulfilled' ? (resPl.value as any) : null;
@@ -1200,7 +1220,7 @@ export const PackingDepartmentHub: React.FC = () => {
     } finally {
       setLoadingStock(false);
     }
-  }, []);
+  }, [stockDivisionId]);
 
   useEffect(() => {
     if (activeTab === 'department-stock') {
