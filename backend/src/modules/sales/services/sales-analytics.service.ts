@@ -1,4 +1,5 @@
-import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, Logger, Inject, forwardRef, OnModuleDestroy } from '@nestjs/common';
+import { cacheInvalidationBus } from '../../../common/cache/cache-invalidation-bus';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
 import {
@@ -18,6 +19,12 @@ import { CustomerLedgerService } from '../../customer/services/customer-ledger.s
 import { customerNameMatchKeys, normalizeCustomerName } from './customer-match.util';
 import { isCommittedOrderStatus } from './sales-order-status.util';
 import { isCommittedReturnStatus } from './sales-return-status.util';
+import {
+  computeSocPositionByItem,
+  isOpenWithoutNipplePacking,
+  splitPackedStock,
+  balanceToPackQty,
+} from './spoke-nipple-position.util';
 import {
   applyDivisionScopeFilter,
   narrowWhereByDivision,
@@ -51,9 +58,35 @@ export interface MatrixCell {
   outstanding: number;
 }
 
+/** Tags whose invalidation means the dashboard memo is stale. */
+const DASHBOARD_MEMO_TAGS = ['sales-analytics', 'nipple-alerts'];
+/** How long one dashboard computation is reused by /dashboard, /nipple-shipment-plan and /nipple-import-alerts. */
+export const DASHBOARD_MEMO_TTL_MS = 30_000;
+
 @Injectable()
-export class SalesAnalyticsService {
+export class SalesAnalyticsService implements OnModuleDestroy {
   private readonly logger = new Logger(SalesAnalyticsService.name);
+
+  /**
+   * Memo of getSalesDashboard per (company, filter, division scope). The dashboard
+   * is the heaviest analytics computation and three endpoints need it; without the
+   * memo the Nipple Demand page computed it twice per load and again on every
+   * planning-filter change. Concurrent callers share one in-flight promise.
+   * Cleared through cacheInvalidationBus whenever the HTTP response cache drops
+   * sales-analytics (any sales/inventory/production/procurement mutation, or a
+   * manual no-cache refresh), so it is never staler than the response cache.
+   */
+  private readonly dashboardMemo = new Map<string, { expiresAt: number; promise: Promise<any> }>();
+  private readonly unsubscribeInvalidation = cacheInvalidationBus.subscribe((tags) => {
+    if (tags === 'ALL' || tags.some((t) => DASHBOARD_MEMO_TAGS.includes(t))) {
+      this.dashboardMemo.clear();
+    }
+  });
+
+  onModuleDestroy() {
+    this.unsubscribeInvalidation();
+    this.dashboardMemo.clear();
+  }
 
   constructor(
     @InjectRepository(SalesOrder)
@@ -169,6 +202,39 @@ export class SalesAnalyticsService {
    * 1. SALES DASHBOARD & EXECUTIVE KPIS
    */
   async getSalesDashboard(
+    companyId: string,
+    filter?: SalesAnalyticsFilterDto,
+    allowedDivisionIds?: DivisionAccess,
+  ): ReturnType<SalesAnalyticsService['computeSalesDashboard']> {
+    const scopeKey = Array.isArray(allowedDivisionIds)
+      ? allowedDivisionIds.slice().sort().join(',')
+      : String(allowedDivisionIds ?? 'ALL');
+    const filterKey = filter
+      ? JSON.stringify(
+          Object.keys(filter)
+            .filter((k) => (filter as any)[k] !== undefined && (filter as any)[k] !== null && (filter as any)[k] !== '')
+            .sort()
+            .map((k) => [k, String((filter as any)[k])]),
+        )
+      : '';
+    const key = `${companyId}|${scopeKey}|${filterKey}`;
+    const now = Date.now();
+    const hit = this.dashboardMemo.get(key);
+    if (hit && hit.expiresAt > now) return hit.promise;
+
+    const promise = this.computeSalesDashboard(companyId, filter, allowedDivisionIds);
+    this.dashboardMemo.set(key, { expiresAt: now + DASHBOARD_MEMO_TTL_MS, promise });
+    // Never cache a failure.
+    promise.catch(() => {
+      if (this.dashboardMemo.get(key)?.promise === promise) this.dashboardMemo.delete(key);
+    });
+    if (this.dashboardMemo.size > 50) {
+      for (const [k, v] of this.dashboardMemo) if (v.expiresAt <= now) this.dashboardMemo.delete(k);
+    }
+    return promise;
+  }
+
+  private async computeSalesDashboard(
     companyId: string,
     filter?: SalesAnalyticsFilterDto,
     allowedDivisionIds?: DivisionAccess,
@@ -488,11 +554,23 @@ export class SalesAnalyticsService {
           else if (cleanSpec === nName || nName.includes(cleanSpec) || cleanSpec.includes(nName)) matches = true;
         }
 
-        if (matches && ((Number(sItem.orderedQuantity) || 0) > 0 || (Number(sItem.deliveredQuantity) || 0) > 0)) {
-          // 1. Exclude already-dispatched quantities: Pending Order = Total Order - Dispatched
+        const hasActivity =
+          (Number(sItem.orderedQuantity) || 0) > 0 ||
+          (Number(sItem.deliveredQuantity) || 0) > 0 ||
+          (Number((sItem as any).withNippleFgrAvailable) || 0) > 0 ||
+          (Number((sItem as any).withoutNippleFgrGrs) || 0) > 0;
+        if (matches && hasActivity) {
+          // 1. Canonical SOC-line pending (spoke-nipple-position.util): Delivered/Closed SOCs owe 0,
+          //    open SOCs owe max(0, ordered - confirmed deliveries raised on that SOC).
           const totalOrderedGrs = Math.max(0, Math.round((Number(sItem.orderedQuantity) || 0) * 100) / 100);
-          const dispatchedGrs = Math.max(0, Math.round((Number(sItem.deliveredQuantity) || 0) * 100) / 100);
-          const pendingOrderGrs = Math.max(0, Math.round((totalOrderedGrs - dispatchedGrs) * 100) / 100);
+          const dispatchedGrs = Math.max(
+            0,
+            Math.round((Number((sItem as any).socDispatchedQuantity ?? sItem.deliveredQuantity) || 0) * 100) / 100,
+          );
+          const pendingOrderGrs = Math.max(
+            0,
+            Math.round((Number((sItem as any).pendingOrderQuantity ?? totalOrderedGrs - dispatchedGrs) || 0) * 100) / 100,
+          );
 
           // 2. Exclude WITHOUT_NIPPLE cartons from Packed FGR; only verified With-Nipple cartons consume nipples
           const packedWithNipplesGrs = Math.max(
@@ -505,7 +583,7 @@ export class SalesAnalyticsService {
           );
 
           // 3. Balance Remaining to Pack = max(0, Pending Order - Packed With Nipples)
-          const balanceToPackGrs = Math.max(0, Math.round((pendingOrderGrs - packedWithNipplesGrs) * 100) / 100);
+          const balanceToPackGrs = balanceToPackQty(pendingOrderGrs, packedWithNipplesGrs);
 
           linkedSpokeSets.push({
             spokeName: parts[0].trim(),
@@ -978,7 +1056,7 @@ export class SalesAnalyticsService {
 
     const itemIds = items.map(i => i.id);
 
-    const [orderItems, deliveryLines, returnLines, allReturns, prodOrders, balances, orders, withoutNippleRows] = await Promise.all([
+    const [orderItems, deliveryLines, returnLines, allReturns, prodOrders, balances, orders, withoutNippleRows, deliveryHeaders] = await Promise.all([
       this.orderItemRepo.createQueryBuilder('soi')
         .where('soi.itemId IN (:...itemIds)', { itemIds })
         .getMany(),
@@ -998,37 +1076,44 @@ export class SalesAnalyticsService {
         .andWhere('ib.itemId IN (:...itemIds)', { itemIds })
         .getMany(),
       this.orderRepo.find({ where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds), select: ['id', 'customerId', 'orderDate', 'divisionId', 'status'] }),
+      // Candidate WITHOUT_NIPPLE packing rows; the canonical classifier
+      // (isOpenWithoutNipplePacking) decides which are still un-nippled.
       this.orderRepo.manager?.query
         ? this.orderRepo.manager
             .query(
-              `SELECT pe.item_id,
-                      COALESCE(SUM(pe.actual_quantity), 0) AS without_nipple_pcs
+              `SELECT pe.item_id, pe.packing_mode, pe.remarks,
+                      COALESCE(pe.actual_quantity, 0) AS qty
                FROM public.production_entries pe
                WHERE pe.company_id = $1
                  AND pe.deleted_at IS NULL
                  AND pe.is_active = true
-                 AND NOT (
-                   pe.remarks ILIKE '%Status: COMPLETED%'
-                   OR pe.remarks ILIKE '%Nipple Stock Deducted:%'
-                   OR pe.remarks ILIKE '%Nipple Added:%'
-                 )
                  AND (
                    pe.packing_mode = 'WITHOUT_NIPPLE'
                    OR pe.remarks ILIKE '%WITHOUT_NIPPLE%'
                    OR pe.remarks ILIKE '%Without Nipple%'
-                 )
-               GROUP BY pe.item_id`,
+                 )`,
               [companyId],
             )
             .catch(() => [])
+        : Promise.resolve([]),
+      // Delivery headers: only confirmed (non-draft/cancelled/void, non-deleted)
+      // deliveries count as dispatched, and only against their own SOC.
+      this.deliveryRepo
+        ? this.deliveryRepo.find({ where: { companyId }, select: ['id', 'salesOrderId', 'status'] as any }).catch(() => [])
         : Promise.resolve([]),
     ]);
 
     const withoutNippleBaseByItem = new Map<string, number>();
     for (const r of (withoutNippleRows || []) as any[]) {
-      if (r.item_id) {
-        withoutNippleBaseByItem.set(String(r.item_id), Math.max(0, Number(r.without_nipple_pcs) || 0));
-      }
+      if (!r.item_id) continue;
+      if (!isOpenWithoutNipplePacking({ packingMode: r.packing_mode, remarks: r.remarks })) continue;
+      const k = String(r.item_id);
+      withoutNippleBaseByItem.set(k, (withoutNippleBaseByItem.get(k) || 0) + Math.max(0, Number(r.qty) || 0));
+    }
+
+    const deliveryHeaderById = new Map<string, any>();
+    for (const d of (deliveryHeaders || []) as any[]) {
+      if (d && d.id) deliveryHeaderById.set(String(d.id), d);
     }
 
     // Only committed returns (approved or later) may reduce returned quantities/values;
@@ -1048,9 +1133,41 @@ export class SalesAnalyticsService {
       if (o.orderDate) orderDateMap.set(o.id, o.orderDate);
     });
 
+    const orderStatusById = new Map<string, string>();
+    committedOrders.forEach(o => orderStatusById.set(o.id, String(o.status || '')));
+
+    // Canonical SOC position (identical rule to Customer Analytics' reconcileCustomerSocContracts):
+    // pending per SOC line = Delivered/Closed ? 0 : max(0, ordered - confirmed deliveries of THAT SOC).
+    const socPositionByItem = computeSocPositionByItem(
+      orderItems
+        .filter(oi => committedOrderIdSet.has(oi.salesOrderId))
+        .map(oi => ({
+          salesOrderId: oi.salesOrderId,
+          orderStatus: orderStatusById.get(oi.salesOrderId) || '',
+          itemKey: String(oi.itemId || ''),
+          orderedQty: Number(oi.quantity) || 0,
+        })),
+      deliveryLines.map(dl => {
+        const hdr = deliveryHeaderById.get(String(dl.deliveryId));
+        return {
+          salesOrderId: hdr?.salesOrderId || null,
+          deliveryStatus: hdr ? String(hdr.status || '') : 'VOID',
+          deleted: !hdr,
+          itemKey: String(dl.itemId || ''),
+          qty: Number(dl.quantity) || 0,
+        };
+      }),
+    );
+
     return items.map(item => {
       const curOrderItems = orderItems.filter(oi => oi.itemId === item.id && committedOrderIdSet.has(oi.salesOrderId));
-      const curDelLines = deliveryLines.filter(dl => dl.itemId === item.id);
+      const curDelLines = deliveryLines.filter(dl => {
+        if (dl.itemId !== item.id) return false;
+        // Draft / cancelled / void / deleted deliveries never left the warehouse.
+        if (deliveryHeaderById.size === 0) return true;
+        const hdr = deliveryHeaderById.get(String(dl.deliveryId));
+        return Boolean(hdr) && !['DRAFT', 'CANCELLED', 'VOID'].includes(String(hdr.status || '').toUpperCase());
+      });
       const curReturnLines = returnLines.filter(rl => rl.itemId === item.id && committedReturnIds.has(rl.returnId));
       const curProdOrders = prodOrders.filter(po => po.productId === item.id);
       const curBalances = balances.filter(b => b.itemId === item.id);
@@ -1079,8 +1196,10 @@ export class SalesAnalyticsService {
       );
       const rawOnHandBase = Math.max(0, curBalances.reduce((sum, b) => sum + (Number(b.onHand) || 0), 0));
       const positiveOnHandBase = Math.max(0, curBalances.reduce((sum, b) => sum + Math.max(0, Number(b.onHand) || 0), 0));
-      const withoutNippleBase = Math.max(0, withoutNippleBaseByItem.get(item.id) || 0);
-      const verifiedWithNippleBase = Math.max(0, rawOnHandBase - withoutNippleBase);
+      // Physical FG Dispatch Warehouse split: FULL_SET = on-hand - open WITHOUT_NIPPLE (capped at on-hand)
+      const packedSplitBase = splitPackedStock(rawOnHandBase, withoutNippleBaseByItem.get(item.id) || 0);
+      const withoutNippleBase = packedSplitBase.withoutNippleQty;
+      const verifiedWithNippleBase = packedSplitBase.fullSetQty;
       const withNippleFgrAvailable = Math.max(
         0,
         Math.round(this.convertQty(verifiedWithNippleBase, baseUomCode, salesUomCode) * 100) / 100,
@@ -1097,6 +1216,10 @@ export class SalesAnalyticsService {
       const finishedGoodsAvailable = isSpokeSetItem
         ? withNippleFgrAvailable
         : Math.max(0, Math.round(this.convertQty(positiveOnHandBase, baseUomCode, salesUomCode) * 100) / 100);
+
+      const socPosition = socPositionByItem.get(item.id) || { orderedQty: 0, dispatchedQty: 0, pendingQty: 0 };
+      const pendingOrderQuantity = socPosition.pendingQty;
+      const socDispatchedQuantity = socPosition.dispatchedQty;
 
       const netSoldQuantity = Math.max(0, deliveredQuantity - returnedQuantity);
       const salesAmount = curDelLines.reduce((sum, dl) => sum + (Number(dl.lineTotal) || 0), 0);
@@ -1145,6 +1268,8 @@ export class SalesAnalyticsService {
         fgAvailable: finishedGoodsAvailable,
         withNippleFgrAvailable,
         withoutNippleFgrGrs,
+        pendingOrderQuantity,
+        socDispatchedQuantity,
         packedInCartonsFgr,
         currentFgStock,
         totalAvailableStock,

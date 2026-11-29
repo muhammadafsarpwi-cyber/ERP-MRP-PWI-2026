@@ -10,6 +10,7 @@ import { Observable, from, of } from 'rxjs';
 import { map, tap } from 'rxjs/operators';
 import { ResponseCacheService } from './response-cache.service';
 import { authLookupCache } from './auth-lookup-cache';
+import { cacheInvalidationBus } from './cache-invalidation-bus';
 
 @Injectable()
 export class ResponseCacheInterceptor implements NestInterceptor {
@@ -61,6 +62,8 @@ export class ResponseCacheInterceptor implements NestInterceptor {
         String(req?.headers?.['x-bypass-server-cache'] || '') === '1';
     if (bypass) {
       authLookupCache.invalidateUser(req?.erpUser?.id, req?.user?.id);
+      // A manual refresh must also skip service-level memos behind this route.
+      cacheInvalidationBus.emit(rule.tags);
       return next.handle();
     }
 

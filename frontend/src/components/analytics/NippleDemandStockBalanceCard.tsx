@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Card,
@@ -49,6 +49,11 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import {
+  matchesTabRefresh,
+  tabSessionCache,
+  TAB_REFRESH_EVENT,
+} from '../../services/tabSessionCache';
 import { updateNipplePlanningConfig } from '../../services/nippleAlertsService';
 import { formatDecimal } from '../../utils/numberFormat';
 import {
@@ -72,14 +77,6 @@ export interface NippleDemandStockBalanceCardProps {
   mode?: 'sales' | 'inventory';
 }
 
-const FALLBACK_STOCK_MAP: Record<string, { code: string; name: string; stockGrs: number; stockPcs: number }> = {
-  '225x17': { code: 'FG-NP-001', name: '225X17 Front Wheel Nipple', stockGrs: 500, stockPcs: 72000 },
-  cd250: { code: 'FG-NP-002', name: 'CD-250X17 Nipple', stockGrs: 7000, stockPcs: 1008000 },
-  '125300': { code: 'FG-NP-003', name: '125-300X17 Nipple', stockGrs: 15020, stockPcs: 2162880 },
-  rm250: { code: 'FG-NP-004', name: 'RM-250*17 Nipple', stockGrs: 9336, stockPcs: 1344352 },
-  '125s9': { code: 'FG-NP-005', name: '125-S9 Nipple', stockGrs: 8961, stockPcs: 1290320 },
-};
-
 const IMPORT_STAGE_OPTIONS = [
   { value: 'ORDER_PLACED', label: 'Order Placed' },
   { value: 'UNDER_PRODUCTION', label: 'Under Production' },
@@ -89,19 +86,6 @@ const IMPORT_STAGE_OPTIONS = [
   { value: 'CUSTOMS_CLEARANCE', label: 'Customs Clearance' },
   { value: 'CLEARED', label: 'Cleared / In Transit to Factory' },
 ];
-
-/**
- * Helper to convert PCS to GRS if a PO line was entered in PCS.
- */
-function toGrs(qty: number, uomCode?: string): number {
-  const n = Number(qty || 0);
-  if (!n) return 0;
-  const u = String(uomCode || 'GRS').toUpperCase().trim();
-  if (u === 'PCS' || u === 'PC' || u === 'EA') {
-    return Math.round((n / 144) * 100) / 100;
-  }
-  return Math.round(n * 100) / 100;
-}
 
 function toIsoDate(val: any, fallbackIso: string): string {
   if (!val) return fallbackIso;
@@ -125,75 +109,10 @@ export function computeNippleDemandRows(
   topItems: any[] = [],
   poByItemCode?: Record<string, any[]>,
 ): any[] {
-  let rawList: any[] = [];
-  if (nippleAnalytics && nippleAnalytics.length > 0) {
-    rawList = nippleAnalytics;
-  } else {
-    const results: Record<string, any> = {};
-
-    Object.entries(FALLBACK_STOCK_MAP).forEach(([key, info]) => {
-      results[key] = {
-        itemCode: info.code,
-        itemName: info.name,
-        uom: 'GRS',
-        fgStock: info.stockGrs,
-        baseQuantity: info.stockPcs,
-        baseUom: 'PCS',
-        totalDemand: 0,
-        totalPackedInSpokes: 0,
-        netPendingDemand: 0,
-        linkedSpokeSets: [],
-      };
-    });
-
-    (topItems || []).forEach((item: any) => {
-      const name = item.itemName || '';
-      if (!name.includes('_')) return;
-      const [spokePart, ...rest] = name.split('_');
-      const spec = rest.join('_').toLowerCase();
-
-      let matchedKey: string | null = null;
-      if (spec.includes('125s9') || spec.includes('125-s9')) matchedKey = '125s9';
-      else if (spec.includes('rm250') || spec.includes('rm-250')) matchedKey = 'rm250';
-      else if (spec.includes('225x17')) matchedKey = '225x17';
-      else if (spec.includes('cd250') || spec.includes('cd-250')) matchedKey = 'cd250';
-      else if (spec.includes('125-300') || spec.includes('300x17')) matchedKey = '125300';
-
-      if (matchedKey && results[matchedKey]) {
-        const ordQty = Math.max(0, Number(item.orderedQuantity) || 0);
-        const dispatchedQty = Math.max(
-          0,
-          Number(item.dispatchedQuantity ?? item.deliveredQuantity) || 0,
-        );
-        const pendingOrderQty = Math.max(0, Math.round((ordQty - dispatchedQty) * 100) / 100);
-        const packedQty = Math.max(
-          0,
-          Number(item.withNippleFgrAvailable ?? item.finishedGoodsAvailable) || 0,
-        );
-        const withoutNippleQty = Math.max(0, Number(item.withoutNippleFgrGrs) || 0);
-        const balanceToPackQty = Math.max(0, Math.round((pendingOrderQty - packedQty) * 100) / 100);
-
-        results[matchedKey].totalDemand += ordQty;
-        results[matchedKey].totalDispatched = (results[matchedKey].totalDispatched || 0) + dispatchedQty;
-        results[matchedKey].netPendingOrder = (results[matchedKey].netPendingOrder || 0) + pendingOrderQty;
-        results[matchedKey].totalPackedInSpokes += packedQty;
-        results[matchedKey].netPendingDemand += balanceToPackQty;
-        results[matchedKey].linkedSpokeSets.push({
-          spokeName: spokePart.trim(),
-          orderedQuantity: ordQty,
-          dispatchedQuantity: dispatchedQty,
-          pendingOrderQuantity: pendingOrderQty,
-          packedQuantity: packedQty,
-          withoutNippleQuantity: withoutNippleQty,
-          balanceToPackQuantity: balanceToPackQty,
-          pendingQuantity: balanceToPackQty,
-          uom: item.uom || 'GRS',
-        });
-      }
-    });
-
-    rawList = Object.values(results);
-  }
+  // Single source of truth: backend `nippleAnalytics` (canonical rules in
+  // spoke-nipple-position.util). No client-side fallback with hard-coded stock —
+  // an empty / failed response shows an empty table instead of invented numbers.
+  const rawList: any[] = Array.isArray(nippleAnalytics) ? nippleAnalytics : [];
 
   return rawList
     .map((r: any) => {
@@ -335,7 +254,7 @@ export function computeNippleDemandRows(
         Math.round(Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0) * 100) / 100,
       );
 
-      // Total Combined Stock = [Packed with Nipple (FGR)] + [Current Unpacked Nipple Stock (WH-002)]
+      // Total Combined Stock = [Packed with Nipple (FGR)] + [Current Unpacked Nipple Stock (SPI-NP-006)]
       const totalAvailableStock = Math.round((packed + fgStock) * 100) / 100;
 
       // Exact Packable Balance & Net Shortage (compare Unpacked Nipple Stock directly against Remaining to Pack without double-adding Packed FGR)
@@ -446,6 +365,16 @@ export function computeNippleDemandRows(
     .sort((a: any, b: any) => String(a.itemCode || '').localeCompare(String(b.itemCode || '')));
 }
 
+/** Tab-session cache keys (memory + sessionStorage) so revisits and filter switches render instantly. */
+const NIPPLE_BASE_CACHE_KEY = 'nipple-demand:base:v2';
+const nipplePlanCacheKey = (safetyMonths: number, horizonIso: string, includeFgrStock: boolean) =>
+  `nipple-demand:plan:v2:${safetyMonths}:${horizonIso}:${includeFgrStock ? 1 : 0}`;
+
+interface NippleBaseSnapshot {
+  nippleAnalytics: any[];
+  topItems: any[];
+}
+
 export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCardProps> = ({
   dataSource,
   loading: externalLoading = false,
@@ -464,10 +393,16 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const [targetArrivalMonth, setTargetArrivalMonth] = useState<dayjs.Dayjs>(() => dayjs().add(4, 'month'));
   const [includeFgrStock, setIncludeFgrStock] = useState<boolean>(false);
 
-  const [internalLoading, setInternalLoading] = useState(false);
-  const [nippleAnalytics, setNippleAnalytics] = useState<any[]>([]);
-  const [topItems, setTopItems] = useState<any[]>([]);
-  const [poByItemCode, setPoByItemCode] = useState<Record<string, any[]>>({});
+  const cachedBase = useMemo(
+    () => (isControlled ? undefined : tabSessionCache.get<NippleBaseSnapshot>(NIPPLE_BASE_CACHE_KEY)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [baseLoading, setBaseLoading] = useState(false);
+  const [planLoading, setPlanLoading] = useState(false);
+  const internalLoading = baseLoading || planLoading;
+  const [nippleAnalytics, setNippleAnalytics] = useState<any[]>(() => cachedBase?.nippleAnalytics || []);
+  const [topItems, setTopItems] = useState<any[]>(() => cachedBase?.topItems || []);
   const [serverShipmentPlan, setServerShipmentPlan] = useState<any | null>(null);
 
   // Manage Import Shipments Drawer state
@@ -515,95 +450,108 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     [targetArrivalMonth],
   );
 
-  const fetchLive = useCallback(async () => {
-    setInternalLoading(true);
-    try {
-      const [salesRes, poRes, planRes] = await Promise.all([
-        apiService.get<any>('/sales/analytics/dashboard', { period: 'all' }).catch(() => null),
-        apiService.get<any>('/procurement/orders', { page: 1, limit: 100 }).catch(() => null),
-        apiService
-          .get<any>('/sales/analytics/nipple-shipment-plan', {
-            safetyMonths,
-            horizonDate: horizonIso,
-            includeFgrStock: includeFgrStock ? 'true' : 'false',
-          })
-          .catch(() => null),
-      ]);
+  // Latest-request guards so a slow, superseded response never overwrites newer data.
+  const baseReqSeq = useRef(0);
+  const planReqSeq = useRef(0);
 
+  /**
+   * Demand & stock rows (nippleAnalytics) — independent of the planning filters, so they
+   * are fetched once per visit. Stale-while-revalidate: a cached snapshot renders at once
+   * and the spinner only shows when there is nothing to show yet.
+   * Linked POs come with each nipple row from the backend (no extra /procurement/orders call).
+   */
+  const fetchBase = useCallback(async (force = false) => {
+    const seq = ++baseReqSeq.current;
+    const hasCached = tabSessionCache.has(NIPPLE_BASE_CACHE_KEY);
+    if (!hasCached || force) setBaseLoading(true);
+    try {
+      const salesRes = await apiService
+        .get<any>('/sales/analytics/dashboard', { period: 'all' }, force ? { forceRefresh: true } : undefined)
+        .catch(() => null);
+      if (seq !== baseReqSeq.current) return;
       const d = salesRes?.data;
       if (d) {
-        if (d.itemSection?.topSellingFinishedGoods) setTopItems(d.itemSection.topSellingFinishedGoods);
-        if (d.nippleAnalytics || d.itemSection?.nippleAnalytics) {
-          setNippleAnalytics(d.nippleAnalytics || d.itemSection?.nippleAnalytics || []);
-        }
+        const snapshot: NippleBaseSnapshot = {
+          nippleAnalytics: d.nippleAnalytics || d.itemSection?.nippleAnalytics || [],
+          topItems: d.itemSection?.topSellingFinishedGoods || [],
+        };
+        setNippleAnalytics(snapshot.nippleAnalytics);
+        setTopItems(snapshot.topItems);
+        tabSessionCache.set(NIPPLE_BASE_CACHE_KEY, snapshot);
       }
-
-      if (planRes?.data) {
-        setServerShipmentPlan(planRes.data);
-      }
-
-      // Extract Nipple PO lines from /procurement/orders if available
-      const poList: any[] = Array.isArray(poRes?.data)
-        ? poRes.data
-        : Array.isArray(poRes?.data?.data)
-        ? poRes.data.data
-        : [];
-
-      if (poList.length > 0) {
-        const map: Record<string, any[]> = {};
-        const CLOSED_STATUSES = ['FULLY_RECEIVED', 'RECEIVED', 'CLOSED', 'CANCELLED', 'VOID'];
-        for (const po of poList) {
-          const statusUpper = String(po.status || 'DRAFT').toUpperCase();
-          if (CLOSED_STATUSES.includes(statusUpper)) continue;
-          const lines: any[] = Array.isArray(po.lines) ? po.lines : [];
-          for (const ln of lines) {
-            const code = String(ln.item?.itemCode || ln.itemCode || '').trim().toUpperCase();
-            const name = String(ln.item?.name || ln.itemName || '');
-            if (!code.startsWith('FG-NP-') && !name.toLowerCase().includes('nipple')) continue;
-            const uomCode = ln.uom?.code || ln.uomCode || 'GRS';
-            const ordQty = toGrs(Number(ln.quantity || 0), uomCode);
-            const recQty = toGrs(Number(ln.receivedQuantity || 0), uomCode);
-            const pendingQty = Math.max(0, Math.round((ordQty - recQty) * 100) / 100);
-            if (pendingQty <= 0) continue;
-            if (!map[code]) map[code] = [];
-            map[code].push({
-              poId: po.id,
-              poCode: po.poCode,
-              fileNumber: po.lcTtNumber || po.poCode,
-              lcTtNumber: po.lcTtNumber || null,
-              orderDate: po.orderDate,
-              expectedDeliveryDate: po.expectedDeliveryDate,
-              etaDate: po.etaDate || po.expectedDeliveryDate,
-              etdDate: po.etdDate || null,
-              status: po.status || 'DRAFT',
-              purchaseOrigin: po.purchaseOrigin || 'IMPORT',
-              importStage: po.importStage || null,
-              supplierName: po.supplier?.name || po.supplierName || 'Overseas Supplier',
-              orderedQuantity: ordQty,
-              receivedQuantity: recQty,
-              pendingQuantity: pendingQty,
-              uom: 'GRS',
-            });
-          }
-        }
-        setPoByItemCode(map);
-      }
-    } catch {
-      // keep existing state on transient error
     } finally {
-      setInternalLoading(false);
+      if (seq === baseReqSeq.current) setBaseLoading(false);
     }
-  }, [safetyMonths, horizonIso, includeFgrStock]);
+  }, []);
+
+  /** Time-phased shipment plan — the only data that depends on the planning filters. */
+  const fetchPlan = useCallback(
+    async (force = false) => {
+      const seq = ++planReqSeq.current;
+      const key = nipplePlanCacheKey(safetyMonths, horizonIso, includeFgrStock);
+      const cached = force ? undefined : tabSessionCache.get<any>(key);
+      if (cached) setServerShipmentPlan(cached); // 0 ms filter switch for combinations already seen
+      if (!cached) setPlanLoading(true);
+      try {
+        const planRes = await apiService
+          .get<any>(
+            '/sales/analytics/nipple-shipment-plan',
+            {
+              safetyMonths,
+              horizonDate: horizonIso,
+              includeFgrStock: includeFgrStock ? 'true' : 'false',
+            },
+            force ? { forceRefresh: true } : undefined,
+          )
+          .catch(() => null);
+        if (seq !== planReqSeq.current) return;
+        if (planRes?.data) {
+          setServerShipmentPlan(planRes.data);
+          tabSessionCache.set(key, planRes.data);
+        }
+      } finally {
+        if (seq === planReqSeq.current) setPlanLoading(false);
+      }
+    },
+    [safetyMonths, horizonIso, includeFgrStock],
+  );
+
+  /** Full reload after a save / on Reload: bypasses browser and server caches. */
+  const fetchLive = useCallback(async () => {
+    await Promise.all([fetchBase(true), fetchPlan(true)]);
+  }, [fetchBase, fetchPlan]);
 
   useEffect(() => {
-    if (!isControlled) {
-      fetchLive();
-    }
-  }, [isControlled, fetchLive]);
+    if (!isControlled) fetchBase(false);
+  }, [isControlled, fetchBase]);
+
+  useEffect(() => {
+    if (!isControlled) fetchPlan(false);
+  }, [isControlled, fetchPlan]);
+
+  // Workspace "refresh tab" and upstream data changes (packing, deliveries, POs) force a reload.
+  const fetchLiveRef = useRef(fetchLive);
+  fetchLiveRef.current = fetchLive;
+  useEffect(() => {
+    if (isControlled) return undefined;
+    const onTabRefresh = (e: Event) => {
+      if (
+        matchesTabRefresh(e, '/inventory/nipple-demand') ||
+        matchesTabRefresh(e, '/sales/analytics') ||
+        matchesTabRefresh(e, '/sales/deliveries') ||
+        matchesTabRefresh(e, '/production/entries') ||
+        matchesTabRefresh(e, '/procurement/orders')
+      ) {
+        fetchLiveRef.current();
+      }
+    };
+    window.addEventListener(TAB_REFRESH_EVENT, onTabRefresh);
+    return () => window.removeEventListener(TAB_REFRESH_EVENT, onTabRefresh);
+  }, [isControlled]);
 
   const computedInternal = useMemo(
-    () => (isControlled ? [] : computeNippleDemandRows(nippleAnalytics, topItems, poByItemCode)),
-    [isControlled, nippleAnalytics, topItems, poByItemCode],
+    () => (isControlled ? [] : computeNippleDemandRows(nippleAnalytics, topItems)),
+    [isControlled, nippleAnalytics, topItems],
   );
 
   const rows = useMemo(() => {
@@ -1469,7 +1417,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         <>
           Unpacked Stock
           <br />
-          (WH-002)
+          (SPI-NP-006)
         </>
       ),
       key: 'unpackedStockCol',
@@ -2323,7 +2271,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 </Tooltip>
                 {!isControlled && (
                   <Tooltip title="Refresh Live Data">
-                    <Button icon={<ReloadOutlined />} onClick={fetchLive} loading={isLoading}>
+                    <Button icon={<ReloadOutlined />} onClick={() => fetchLive()} loading={isLoading}>
                       Refresh
                     </Button>
                   </Tooltip>
@@ -2437,7 +2385,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             },
             {
               key: 'stock',
-              label: 'Unpacked Nipple Stock (WH-002)',
+              label: 'Unpacked Nipple Stock (SPI-NP-006)',
               value: `${formatDecimal(totals.currentFg, 0)} GRS`,
               valColor: token.colorSuccess,
               accent: token.colorSuccess,

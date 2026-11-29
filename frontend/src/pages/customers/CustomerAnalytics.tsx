@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { isOpenWithoutNipplePacking } from '../../utils/spokeNipplePosition';
 import {
   Table, Tag, Input, Select, Button, Spin, Empty, Tooltip,
   Progress, Row, Col, Statistic, Card, Tabs, Badge, Modal, theme,
@@ -382,9 +383,9 @@ function parsePackingEntry(e: any, masterCtx?: BufferMasterContext): PackedEntry
   const machineNo = String(e.machineNo || e.machine_no || '');
   if (!rem.includes('[HAND PACKING]') && !machineNo.toUpperCase().startsWith('HAND-PACK')) return null;
 
-  // Exclude pending-nipple batches (WITHOUT_NIPPLE): they are NOT ready Finished Goods in FG Dispatch Warehouse
-  const packingMode = String(e.packingMode || e.packing_mode || '').toUpperCase().trim();
-  if (packingMode === 'WITHOUT_NIPPLE' || (!packingMode && rem.toUpperCase().includes('WITHOUT_NIPPLE'))) {
+  // Exclude pending-nipple batches (WITHOUT_NIPPLE): they are NOT ready Finished Goods in FG Dispatch Warehouse.
+  // Same classifier as Nipple Demand & Stock Balance (utils/spokeNipplePosition.ts).
+  if (isOpenWithoutNipplePacking({ packingMode: e.packingMode ?? e.packing_mode, remarks: rem })) {
     return null;
   }
 

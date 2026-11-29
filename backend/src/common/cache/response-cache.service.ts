@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { authLookupCache } from './auth-lookup-cache';
+import { cacheInvalidationBus } from './cache-invalidation-bus';
 
 export interface CacheRule {
   id: string;
@@ -310,6 +311,7 @@ export class ResponseCacheService {
   invalidateTags(tags: string[]): void {
     if (!tags || tags.length === 0) return;
     const tagSet = new Set(tags);
+    cacheInvalidationBus.emit(Array.from(tagSet));
     for (const [key, entry] of this.store.entries()) {
       for (const t of entry.tags) {
         if (tagSet.has(t)) {
@@ -339,6 +341,7 @@ export class ResponseCacheService {
 
   invalidateAll(): void {
     this.store.clear();
+    cacheInvalidationBus.emit('ALL');
     authLookupCache.invalidateAll();
   }
 }
