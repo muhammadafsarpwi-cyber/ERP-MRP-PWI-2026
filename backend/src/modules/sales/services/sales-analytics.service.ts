@@ -21,7 +21,11 @@ import { isCommittedOrderStatus } from './sales-order-status.util';
 import { isCommittedReturnStatus } from './sales-return-status.util';
 import {
   computeSocPositionByItem,
+  computeSocReadyToDispatchByItem,
+  computeSpokePackedPositionByItem,
+  classifyPackingBatch,
   isOpenWithoutNipplePacking,
+  packingSocTag,
   splitPackedStock,
   balanceToPackQty,
 } from './spoke-nipple-position.util';
@@ -526,7 +530,13 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         dispatchedQuantity: number;
         pendingOrderQuantity: number;
         packedQuantity: number;
+        socPackedQuantity: number;
+        safetyStockQuantity: number;
         withoutNippleQuantity: number;
+        withoutNippleBatchCount: number;
+        safetyStockBatchCount: number;
+        withoutNippleCartonCount: number;
+        safetyStockCartonCount: number;
         balanceToPackQuantity: number;
         pendingQuantity: number;
         uom: string;
@@ -536,6 +546,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       let totalDispatchedInSpokes = 0;
       let totalPendingOrderInSpokes = 0;
       let totalPackedInSpokes = 0;
+      let totalSocPackedInSpokes = 0;
+      let totalSafetyStockInSpokes = 0;
       let totalWithoutNippleInSpokes = 0;
       let totalBalanceToPackInSpokes = 0;
 
@@ -557,8 +569,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         const hasActivity =
           (Number(sItem.orderedQuantity) || 0) > 0 ||
           (Number(sItem.deliveredQuantity) || 0) > 0 ||
-          (Number((sItem as any).withNippleFgrAvailable) || 0) > 0 ||
-          (Number((sItem as any).withoutNippleFgrGrs) || 0) > 0;
+          (Number((sItem as any).packedWithNippleQuantity) || 0) > 0 ||
+          (Number((sItem as any).withoutNippleHeldQuantity) || 0) > 0;
         if (matches && hasActivity) {
           // 1. Canonical SOC-line pending (spoke-nipple-position.util): Delivered/Closed SOCs owe 0,
           //    open SOCs owe max(0, ordered - confirmed deliveries raised on that SOC).
@@ -572,14 +584,14 @@ export class SalesAnalyticsService implements OnModuleDestroy {
             Math.round((Number((sItem as any).pendingOrderQuantity ?? totalOrderedGrs - dispatchedGrs) || 0) * 100) / 100,
           );
 
-          // 2. Exclude WITHOUT_NIPPLE cartons from Packed FGR; only verified With-Nipple cartons consume nipples
-          const packedWithNipplesGrs = Math.max(
-            0,
-            Math.round((Number((sItem as any).withNippleFgrAvailable ?? sItem.finishedGoodsAvailable) || 0) * 100) / 100,
-          );
+          // 2. Packed w/ Nipple = SOC-allocated full sets awaiting dispatch + Safety Stock full sets.
+          //    Without Nipple = batches held in Safety Stock for nipples (Daily Packing Entry queue).
+          const socPackedGrs = Math.max(0, Math.round((Number((sItem as any).socPackedReadyQuantity) || 0) * 100) / 100);
+          const safetyStockGrs = Math.max(0, Math.round((Number((sItem as any).safetyStockFullSetQuantity) || 0) * 100) / 100);
+          const packedWithNipplesGrs = Math.round((socPackedGrs + safetyStockGrs) * 100) / 100;
           const withoutNippleCartonsGrs = Math.max(
             0,
-            Math.round((Number((sItem as any).withoutNippleFgrGrs) || 0) * 100) / 100,
+            Math.round((Number((sItem as any).withoutNippleHeldQuantity) || 0) * 100) / 100,
           );
 
           // 3. Balance Remaining to Pack = max(0, Pending Order - Packed With Nipples)
@@ -592,7 +604,13 @@ export class SalesAnalyticsService implements OnModuleDestroy {
             dispatchedQuantity: dispatchedGrs,
             pendingOrderQuantity: pendingOrderGrs,
             packedQuantity: packedWithNipplesGrs,
+            socPackedQuantity: socPackedGrs,
+            safetyStockQuantity: safetyStockGrs,
             withoutNippleQuantity: withoutNippleCartonsGrs,
+            withoutNippleBatchCount: Number((sItem as any).withoutNippleBatchCount) || 0,
+            safetyStockBatchCount: Number((sItem as any).safetyStockBatchCount) || 0,
+            withoutNippleCartonCount: Number((sItem as any).withoutNippleCartonCount) || 0,
+            safetyStockCartonCount: Number((sItem as any).safetyStockCartonCount) || 0,
             balanceToPackQuantity: balanceToPackGrs,
             pendingQuantity: balanceToPackGrs,
             uom: sItem.uom || 'GRS',
@@ -601,6 +619,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
           totalDispatchedInSpokes += dispatchedGrs;
           totalPendingOrderInSpokes += pendingOrderGrs;
           totalPackedInSpokes += packedWithNipplesGrs;
+          totalSocPackedInSpokes += socPackedGrs;
+          totalSafetyStockInSpokes += safetyStockGrs;
           totalWithoutNippleInSpokes += withoutNippleCartonsGrs;
           totalBalanceToPackInSpokes += balanceToPackGrs;
         }
@@ -706,6 +726,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         totalPackedInSpokes: packedInCartonsFgr,
         packedInCartonsFgr,
         packedWithNipplesFgr: packedInCartonsFgr,
+        socPackedFgr: Math.round(totalSocPackedInSpokes * 100) / 100,
+        safetyStockFullSetFgr: Math.round(totalSafetyStockInSpokes * 100) / 100,
         withoutNippleCartonsFgr,
         remainingToPack,
         netPendingDemand: remainingToPack,
@@ -1075,9 +1097,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         .where('ib.companyId = :companyId', { companyId })
         .andWhere('ib.itemId IN (:...itemIds)', { itemIds })
         .getMany(),
-      this.orderRepo.find({ where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds), select: ['id', 'customerId', 'orderDate', 'divisionId', 'status'] }),
-      // Candidate WITHOUT_NIPPLE packing rows; the canonical classifier
-      // (isOpenWithoutNipplePacking) decides which are still un-nippled.
+      this.orderRepo.find({ where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds), select: ['id', 'orderNumber', 'customerId', 'orderDate', 'divisionId', 'status'] as any }),
+      // Packed spoke-set batches, the same sources Daily Packing Entry reads:
+      // hand-packing entries + opening-stock packed batches (stock_ledger) that
+      // name a customer / SOC / Safety Stock. classifyPackingBatch() buckets them.
       this.orderRepo.manager?.query
         ? this.orderRepo.manager
             .query(
@@ -1087,12 +1110,20 @@ export class SalesAnalyticsService implements OnModuleDestroy {
                WHERE pe.company_id = $1
                  AND pe.deleted_at IS NULL
                  AND pe.is_active = true
-                 AND (
-                   pe.packing_mode = 'WITHOUT_NIPPLE'
-                   OR pe.remarks ILIKE '%WITHOUT_NIPPLE%'
-                   OR pe.remarks ILIKE '%Without Nipple%'
-                 )`,
-              [companyId],
+                 AND (pe.machine_no ILIKE 'HAND-PACK%' OR pe.remarks ILIKE '%[HAND PACKING]%'
+                      OR pe.packing_mode = 'WITHOUT_NIPPLE' OR pe.remarks ILIKE '%WITHOUT_NIPPLE%')
+                 AND ($2::text[] IS NULL OR pe.division_id::text = ANY($2::text[]))
+               UNION ALL
+               SELECT sl.item_id, NULL AS packing_mode, sl.notes AS remarks,
+                      COALESCE(sl.quantity, 0) AS qty
+               FROM public.stock_ledger sl
+               WHERE sl.company_id = $1
+                 AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
+                 AND UPPER(sl.direction) = 'IN'
+                 AND COALESCE(sl.quantity, 0) > 0
+                 AND (sl.notes ILIKE '%Customer:%' OR sl.notes ILIKE '%SOC:%' OR sl.notes ILIKE '%safety%stock%')
+                 AND ($2::text[] IS NULL OR sl.division_id::text = ANY($2::text[]))`,
+              [companyId, Array.isArray(allowedDivisionIds) ? allowedDivisionIds : null],
             )
             .catch(() => [])
         : Promise.resolve([]),
@@ -1103,8 +1134,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         : Promise.resolve([]),
     ]);
 
+    const packingRows: any[] = Array.isArray(withoutNippleRows) ? withoutNippleRows : [];
     const withoutNippleBaseByItem = new Map<string, number>();
-    for (const r of (withoutNippleRows || []) as any[]) {
+    for (const r of packingRows) {
       if (!r.item_id) continue;
       if (!isOpenWithoutNipplePacking({ packingMode: r.packing_mode, remarks: r.remarks })) continue;
       const k = String(r.item_id);
@@ -1158,6 +1190,53 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         };
       }),
     );
+
+    // Packed w/ Nipple = SOC-allocated full sets awaiting dispatch + Safety Stock full sets;
+    // Without Nipple = batches held in Safety Stock for nipples (Daily Packing Entry queue).
+    // Batches are in the item's base unit; convert to the sales unit used by SOC lines.
+    const itemById = new Map(items.map(i => [i.id, i]));
+    const toSalesUnit = (itemId: string, qty: number) => {
+      const it: any = itemById.get(itemId);
+      const base = it?.baseUom?.code || 'PCS';
+      return this.convertQty(Number(qty) || 0, base, it?.salesUom?.code || base);
+    };
+    const spokeBatches = packingRows
+      .filter(r => r.item_id && itemById.has(String(r.item_id)))
+      .map(r => ({
+        itemKey: String(r.item_id),
+        remarks: r.remarks,
+        packingMode: r.packing_mode,
+        qty: toSalesUnit(String(r.item_id), Number(r.qty) || 0),
+      }));
+    const socReadyByItem = computeSocReadyToDispatchByItem(
+      (orders as any[]).map(o => ({
+        orderId: o.id,
+        orderNumber: String(o.orderNumber || ''),
+        customerKey: String(o.customerId || ''),
+        status: String(o.status || ''),
+      })),
+      orderItems.map(oi => ({
+        salesOrderId: oi.salesOrderId,
+        orderStatus: orderStatusById.get(oi.salesOrderId) || '',
+        itemKey: String(oi.itemId || ''),
+        orderedQty: Number(oi.quantity) || 0,
+      })),
+      deliveryLines.map(dl => {
+        const hdr = deliveryHeaderById.get(String(dl.deliveryId));
+        return {
+          salesOrderId: hdr?.salesOrderId || null,
+          deliveryStatus: hdr ? String(hdr.status || '') : 'VOID',
+          deleted: !hdr,
+          itemKey: String(dl.itemId || ''),
+          qty: Number(dl.quantity) || 0,
+        };
+      }),
+      spokeBatches
+        .filter(b => classifyPackingBatch(b) === 'SOC')
+        .map(b => ({ socNo: packingSocTag(b.remarks), itemKey: b.itemKey, qty: b.qty }))
+        .filter(b => b.socNo),
+    );
+    const packedPositionByItem = computeSpokePackedPositionByItem(spokeBatches, socReadyByItem);
 
     return items.map(item => {
       const curOrderItems = orderItems.filter(oi => oi.itemId === item.id && committedOrderIdSet.has(oi.salesOrderId));
@@ -1220,6 +1299,11 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       const socPosition = socPositionByItem.get(item.id) || { orderedQty: 0, dispatchedQty: 0, pendingQty: 0 };
       const pendingOrderQuantity = socPosition.pendingQty;
       const socDispatchedQuantity = socPosition.dispatchedQty;
+      const packedPosition = packedPositionByItem.get(item.id);
+      const socPackedReadyQuantity = packedPosition?.socPackedQty || 0;
+      const safetyStockFullSetQuantity = packedPosition?.safetyStockQty || 0;
+      const packedWithNippleQuantity = packedPosition?.packedWithNippleQty || 0;
+      const withoutNippleHeldQuantity = packedPosition?.withoutNippleQty || 0;
 
       const netSoldQuantity = Math.max(0, deliveredQuantity - returnedQuantity);
       const salesAmount = curDelLines.reduce((sum, dl) => sum + (Number(dl.lineTotal) || 0), 0);
@@ -1270,6 +1354,14 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         withoutNippleFgrGrs,
         pendingOrderQuantity,
         socDispatchedQuantity,
+        socPackedReadyQuantity,
+        safetyStockFullSetQuantity,
+        packedWithNippleQuantity,
+        withoutNippleHeldQuantity,
+        withoutNippleBatchCount: packedPosition?.withoutNippleBatches || 0,
+        safetyStockBatchCount: packedPosition?.safetyStockBatches || 0,
+        withoutNippleCartonCount: packedPosition?.withoutNippleCartons || 0,
+        safetyStockCartonCount: packedPosition?.safetyStockCartons || 0,
         packedInCartonsFgr,
         currentFgStock,
         totalAvailableStock,

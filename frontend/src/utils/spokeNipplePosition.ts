@@ -2,9 +2,11 @@
  * CANONICAL SPOKE-SET / NIPPLE ORDER POSITION RULES
  *
  * This file is the single definition of how the ERP computes, per spoke-set item:
- *   - Pending Order   (open SOC lines minus confirmed dispatches)
- *   - Packed w/ Nipple (FULL_SET cartons physically in stock)
- *   - Without Nipple   (cartons packed WITHOUT_NIPPLE and not yet converted)
+ *   - Pending Order    (open SOC lines minus confirmed dispatches)
+ *   - Packed w/ Nipple (SOC-allocated full-set cartons awaiting dispatch
+ *                       + completed full-set Safety Stock batches)
+ *   - Without Nipple   (batches held in Safety Stock waiting for nipples —
+ *                       the same queue Daily Packing Entry shows)
  *   - Balance to Pack  (Pending Order - Packed w/ Nipple)
  *
  * It is mirrored byte-for-byte at:
@@ -62,18 +64,63 @@ export function socLinePendingQty(orderStatus: unknown, orderedQty: unknown, dis
 }
 
 /**
- * True when a packing entry is a WITHOUT_NIPPLE carton batch that still has no nipples.
- * The stored packing_mode wins; remarks are only consulted for legacy rows without a mode.
- * Batches whose remarks record a nipple conversion are FULL_SET again.
+ * True when a packing batch is in the "Without Nipple Pack — Held in Safety Stock"
+ * queue of Daily Packing Entry: its remarks say WITHOUT_NIPPLE / Without Nipple and
+ * record no nipple conversion yet.
+ * Decided by remarks, exactly like Daily Packing Entry: packing_mode alone is not
+ * enough, because a batch shifted from Safety Stock to a customer SOC keeps
+ * packing_mode = WITHOUT_NIPPLE while its remarks are rewritten to the allocation.
+ * (`packingMode` is accepted for call-site compatibility and intentionally ignored.)
  */
 export function isOpenWithoutNipplePacking(entry: { packingMode?: unknown; remarks?: unknown }): boolean {
-  const mode = upper(entry?.packingMode);
   const rem = upper(entry?.remarks);
-  const flagged = mode
-    ? mode === 'WITHOUT_NIPPLE'
-    : rem.includes('WITHOUT_NIPPLE') || rem.includes('WITHOUT NIPPLE');
-  if (!flagged) return false;
+  if (!(rem.includes('WITHOUT_NIPPLE') || rem.includes('WITHOUT NIPPLE'))) return false;
   return !NIPPLE_CONVERSION_MARKERS.some((m) => rem.includes(m));
+}
+
+function remarkTag(remarks: unknown, tag: string): string {
+  const m = String(remarks ?? '').match(new RegExp(`${tag}:\\s*([^|\\]\\n\u2014]+)`, 'i'));
+  return m ? m[1].trim() : '';
+}
+
+/** SOC number written on a packing batch ("SOC: SOC-2026-05806"). */
+export function packingSocTag(remarks: unknown): string {
+  return remarkTag(remarks, 'SOC');
+}
+
+/** Normalises SOC numbers so "SOC-2026-5817" and "soc-2026-05817" match. */
+export function normalizeSocNo(socNo: unknown): string {
+  return upper(socNo).replace(/\s+/g, '').replace(/-0+(\d)/g, '-$1');
+}
+
+/**
+ * True when a packing batch belongs to Safety Stock (same rule as Daily Packing Entry
+ * and Customer Analytics). Batches shifted to a customer SOC are no longer Safety Stock.
+ */
+export function isSafetyStockPacking(remarks: unknown): boolean {
+  const rem = upper(remarks);
+  const cust = remarkTag(remarks, 'Customer').toUpperCase().replace(/[\s_-]+/g, '');
+  const soc = packingSocTag(remarks).toUpperCase().replace(/[\s_-]+/g, '');
+  return (
+    cust === 'SAFETYSTOCK' ||
+    soc === 'SAFETYSTOCK' ||
+    rem.includes('CUSTOMER: SAFETY') ||
+    rem.includes('SOC: SAFETY')
+  );
+}
+
+export type PackingBatchClass = 'WITHOUT_NIPPLE' | 'SAFETY_STOCK' | 'SOC';
+
+/**
+ * Every packed spoke-set carton is in exactly one bucket:
+ *   WITHOUT_NIPPLE — held in Safety Stock waiting for nipples (not in Packed w/ Nipple)
+ *   SAFETY_STOCK   — completed full-set Safety Stock batch, free to allocate
+ *   SOC            — full-set batch packed against a customer SOC
+ */
+export function classifyPackingBatch(entry: { remarks?: unknown; packingMode?: unknown }): PackingBatchClass {
+  if (isOpenWithoutNipplePacking(entry)) return 'WITHOUT_NIPPLE';
+  if (isSafetyStockPacking(entry?.remarks)) return 'SAFETY_STOCK';
+  return 'SOC';
 }
 
 /**
@@ -152,4 +199,181 @@ export function computeSocPositionByItem(
 /** Balance still to be packed (needs nipples) for one spoke set. */
 export function balanceToPackQty(pendingQty: unknown, fullSetPackedQty: unknown): number {
   return Math.max(0, roundQty2(Number(pendingQty || 0) - Number(fullSetPackedQty || 0)));
+}
+
+export interface SocOrderInput {
+  orderId: string;
+  orderNumber: string;
+  customerKey: string;
+  status: string;
+}
+
+export interface SocPackedBatchInput {
+  socNo: string;
+  itemKey: string;
+  qty: number;
+}
+
+/**
+ * Full-set cartons packed against customer SOCs and still awaiting dispatch, per item —
+ * the "Ready to Dispatch" of Customer Analytics' reconcileCustomerSocContracts:
+ *   - batches count against the SOC named on them, only for items ordered on that SOC;
+ *   - batches tagged to a draft / cancelled / void SOC are ignored;
+ *   - within one customer and item, a SOC dispatched beyond what was packed for it
+ *     takes the surplus packed on the customer's other SOCs (Delivered SOCs first);
+ *   - Delivered / Closed SOCs hold nothing ready; open SOCs hold max(0, packed - dispatched);
+ *   - batches naming a SOC that does not exist are still physical stock: counted ready.
+ */
+export function computeSocReadyToDispatchByItem(
+  orders: SocOrderInput[],
+  lines: SpokeSocLineInput[],
+  deliveries: SpokeDeliveryLineInput[],
+  packed: SocPackedBatchInput[],
+): Map<string, number> {
+  const orderById = new Map<string, SocOrderInput>();
+  const orderBySocNo = new Map<string, SocOrderInput>();
+  const knownSocNos = new Set<string>();
+  for (const o of orders || []) {
+    knownSocNos.add(normalizeSocNo(o.orderNumber));
+    if (!isSocCommitted(o.status)) continue;
+    orderById.set(o.orderId, o);
+    orderBySocNo.set(normalizeSocNo(o.orderNumber), o);
+  }
+
+  type Cell = { order: SocOrderInput; itemKey: string; ordered: number; packed: number; dispatched: number };
+  const cells = new Map<string, Cell>();
+  for (const l of lines || []) {
+    const order = orderById.get(l.salesOrderId);
+    if (!order) continue;
+    const k = `${order.orderId}|${l.itemKey}`;
+    const c = cells.get(k) || { order, itemKey: l.itemKey, ordered: 0, packed: 0, dispatched: 0 };
+    c.ordered += Number(l.orderedQty) || 0;
+    cells.set(k, c);
+  }
+  for (const d of deliveries || []) {
+    if (!d || !d.salesOrderId || !isDispatchingDelivery(d.deliveryStatus, d.deleted)) continue;
+    const c = cells.get(`${d.salesOrderId}|${d.itemKey}`);
+    if (c) c.dispatched += Number(d.qty) || 0;
+  }
+
+  const out = new Map<string, number>();
+  const addOut = (itemKey: string, qty: number) => {
+    if (qty > 0) out.set(itemKey, roundQty2((out.get(itemKey) || 0) + qty));
+  };
+
+  for (const b of packed || []) {
+    const socKey = normalizeSocNo(b.socNo);
+    const order = orderBySocNo.get(socKey);
+    if (!order) {
+      // Unknown SOC (never a real order): physical cartons with no dispatch against them.
+      if (!knownSocNos.has(socKey)) addOut(b.itemKey, Number(b.qty) || 0);
+      continue;
+    }
+    const c = cells.get(`${order.orderId}|${b.itemKey}`);
+    if (c) c.packed += Number(b.qty) || 0;
+  }
+
+  // Delivered / Closed SOCs are treated as fully dispatched against their order.
+  for (const c of cells.values()) {
+    if (isSocClosed(c.order.status)) c.dispatched = Math.max(c.dispatched, c.ordered);
+  }
+
+  // Cross-SOC shortfall reallocation within one customer + item.
+  const groups = new Map<string, Cell[]>();
+  for (const c of cells.values()) {
+    const g = `${c.order.customerKey}|${c.itemKey}`;
+    const list = groups.get(g) || [];
+    list.push(c);
+    groups.set(g, list);
+  }
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const needers = list
+      .filter((c) => c.dispatched > c.packed)
+      .sort((a, b) => Number(isSocClosed(b.order.status)) - Number(isSocClosed(a.order.status)));
+    for (const needer of needers) {
+      let deficit = needer.dispatched - needer.packed;
+      for (const donor of list) {
+        if (donor === needer || deficit <= 0) continue;
+        const surplus = Math.max(0, donor.packed - donor.dispatched);
+        if (surplus <= 0) continue;
+        const take = Math.min(deficit, surplus);
+        donor.packed -= take;
+        needer.packed += take;
+        deficit -= take;
+      }
+    }
+  }
+
+  for (const c of cells.values()) {
+    if (isSocClosed(c.order.status)) continue;
+    addOut(c.itemKey, Math.max(0, c.packed - c.dispatched));
+  }
+  return out;
+}
+
+export interface SpokePackedPosition {
+  socPackedQty: number;
+  safetyStockQty: number;
+  packedWithNippleQty: number;
+  withoutNippleQty: number;
+  withoutNippleBatches: number;
+  safetyStockBatches: number;
+  withoutNippleCartons: number;
+  safetyStockCartons: number;
+}
+
+/** Cartons written on a packing batch ("Cartons: 35 (350 Gross ..."), 0 when absent. */
+export function packingCartons(remarks: unknown): number {
+  const m = String(remarks ?? '').match(/Cartons:\s*([\d.]+)/i);
+  return m ? Number(m[1]) || 0 : 0;
+}
+
+/**
+ * Per-item packed position from packing batches:
+ * Packed w/ Nipple = SOC-allocated ready to dispatch + completed Safety Stock full sets.
+ */
+export function computeSpokePackedPositionByItem(
+  batches: Array<{ itemKey: string; remarks: unknown; packingMode?: unknown; qty: number }>,
+  socReadyByItem: Map<string, number>,
+): Map<string, SpokePackedPosition> {
+  const out = new Map<string, SpokePackedPosition>();
+  const get = (k: string) => {
+    let p = out.get(k);
+    if (!p) {
+      p = {
+        socPackedQty: 0,
+        safetyStockQty: 0,
+        packedWithNippleQty: 0,
+        withoutNippleQty: 0,
+        withoutNippleBatches: 0,
+        safetyStockBatches: 0,
+        withoutNippleCartons: 0,
+        safetyStockCartons: 0,
+      };
+      out.set(k, p);
+    }
+    return p;
+  };
+  for (const b of batches || []) {
+    const cls = classifyPackingBatch(b);
+    if (cls === 'SOC') continue;
+    const p = get(b.itemKey);
+    if (cls === 'WITHOUT_NIPPLE') {
+      p.withoutNippleQty = roundQty2(p.withoutNippleQty + (Number(b.qty) || 0));
+      p.withoutNippleBatches += 1;
+      p.withoutNippleCartons = roundQty2(p.withoutNippleCartons + packingCartons(b.remarks));
+    } else {
+      p.safetyStockQty = roundQty2(p.safetyStockQty + (Number(b.qty) || 0));
+      p.safetyStockBatches += 1;
+      p.safetyStockCartons = roundQty2(p.safetyStockCartons + packingCartons(b.remarks));
+    }
+  }
+  for (const [k, qty] of socReadyByItem || new Map<string, number>()) {
+    get(k).socPackedQty = roundQty2(qty);
+  }
+  for (const p of out.values()) {
+    p.packedWithNippleQty = roundQty2(p.socPackedQty + p.safetyStockQty);
+  }
+  return out;
 }

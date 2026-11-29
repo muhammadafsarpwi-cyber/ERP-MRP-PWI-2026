@@ -18,8 +18,10 @@ import { Item, ItemType } from '../../item/entities/item.entity';
 import { Customer } from '../../customer/entities/customer.entity';
 import { CustomerLedgerService } from '../../customer/services/customer-ledger.service';
 import {
+  classifyPackingBatch,
   computeSocPositionByItem,
   isOpenWithoutNipplePacking,
+  normalizeSocNo,
   splitPackedStock,
   socLinePendingQty,
 } from './spoke-nipple-position.util';
@@ -32,26 +34,36 @@ import {
  * Analytics' reconcileCustomerSocContracts and the Nipple Demand card.
  * If either side changes a rule, one of the two suites fails.
  *
- * Fixture (all quantities in GRS; stock in PCS = GRS x 144):
- *   SOC-A Processing : SPK-006 ordered 1000, confirmed DN 300, DRAFT DN 200 (ignored)
- *                      SPK-001 ordered  500, confirmed DN 600 (over-delivered -> 0 pending)
- *                      SPK-010 not ordered, confirmed DN 100 (off-order -> reduces nothing)
- *   SOC-B Delivered  : SPK-006 ordered  400, confirmed DN 350 (short-closed -> 0 pending)
- *   SOC-C Cancelled  : SPK-006 ordered  900 (ignored)
- *   FGDW on hand     : SPK-006 500, SPK-001 50
- *   Packing entries  : SPK-006 WITHOUT_NIPPLE 150 open + 100 converted ("Nipple Added:")
- *                      SPK-001 WITHOUT_NIPPLE 80 open (more than on hand -> capped at 50)
+ * Fixture (GRS; packing/stock rows in PCS = GRS x 144), customer cu:
+ *   SOC-2026-00101 Processing : SPK-006 ordered 1000, confirmed DN 300, DRAFT DN 200 (ignored)
+ *                               SPK-001 ordered  500, confirmed DN 600 (over-delivered -> 0 pending)
+ *                               SPK-010 not ordered, confirmed DN 100 (off-order -> reduces nothing)
+ *   SOC-2026-00102 Delivered  : SPK-006 ordered  400, confirmed DN 350 (short-closed -> 0 pending)
+ *   SOC-2026-00103 Cancelled  : SPK-006 ordered  900 (ignored)
+ *   Packing batches (SPK-006):
+ *     500 tagged "SOC-2026-101" (no zero padding)  -> SOC 00101
+ *      60 shifted from Safety Stock to SOC 00101 (packing_mode still WITHOUT_NIPPLE) -> SOC 00101
+ *     380 tagged SOC 00102 (Delivered, dispatched 400: takes 20 from SOC 00101's surplus)
+ *      90 tagged SOC 00103 (Cancelled -> ignored)
+ *     200 Safety Stock full set + 100 Safety Stock converted ("Nipple Added:") -> Safety 300, 2 batches
+ *     150 Safety Stock WITHOUT_NIPPLE (15 CTN)    -> Without Nipple
+ *   Packing batches (SPK-001): 80 Without Nipple (8 CTN, more than the 50 on hand: still counted)
  * Expected:
- *   Pending  : SPK-006 700, SPK-001 0           -> total 700
- *   Packed   : SPK-006 350, SPK-001 0           -> total 350 (FULL_SET)
- *   W/O Nip  : SPK-006 150, SPK-001 50          -> total 200
- *   Balance to pack (125-S9 nipple): 700 - 350 = 350
+ *   Pending         : SPK-006 700, SPK-001 0                   -> 700
+ *   SOC Packed      : SPK-006 (500 + 60 - 20) - 300 = 240      -> 240
+ *   Safety Stock    : SPK-006 300                              -> 300
+ *   Packed w/ Nipple: 240 + 300                                -> 540
+ *   Without Nipple  : SPK-006 150, SPK-001 80                  -> 230 (23 CTN, 2 batches)
+ *   Balance to pack (125-S9 nipple): 700 - 540 = 160
  */
 export const PARITY_EXPECTED = {
   pendingTotal: 700,
-  packedFullSetTotal: 350,
-  withoutNippleTotal: 200,
-  s9BalanceToPack: 350,
+  socPackedTotal: 240,
+  safetyStockTotal: 300,
+  packedWithNippleTotal: 540,
+  withoutNippleTotal: 230,
+  withoutNippleCartons: 23,
+  s9BalanceToPack: 160,
 };
 
 describe('Spoke / Nipple cross-module parity', () => {
@@ -71,14 +83,30 @@ describe('Spoke / Nipple cross-module parity', () => {
       expect(socLinePendingQty('Confirmed', 1000, 300)).toBe(700);
     });
 
-    it('classifies WITHOUT_NIPPLE packing by mode first, remarks only for legacy rows', () => {
-      expect(isOpenWithoutNipplePacking({ packingMode: 'WITHOUT_NIPPLE', remarks: '' })).toBe(true);
-      expect(isOpenWithoutNipplePacking({ packingMode: 'FULL_SET', remarks: 'SpokePackingMode: WITHOUT_NIPPLE' })).toBe(false);
-      expect(isOpenWithoutNipplePacking({ packingMode: null, remarks: 'Status: WITHOUT_NIPPLE' })).toBe(true);
-      expect(isOpenWithoutNipplePacking({ packingMode: 'WITHOUT_NIPPLE', remarks: 'Nipple Added: FG-NP-005' })).toBe(false);
+    it('classifies Without Nipple exactly like Daily Packing Entry (by remarks)', () => {
+      expect(isOpenWithoutNipplePacking({ packingMode: 'WITHOUT_NIPPLE', remarks: 'Status: WITHOUT_NIPPLE' })).toBe(true);
+      expect(isOpenWithoutNipplePacking({ packingMode: null, remarks: 'Without Nipple: FG-NP-001 (30 GRS)' })).toBe(true);
+      // Shifted to a customer SOC: packing_mode still WITHOUT_NIPPLE, remarks rewritten -> not held
+      expect(
+        isOpenWithoutNipplePacking({
+          packingMode: 'WITHOUT_NIPPLE',
+          remarks: 'Customer: CROWN FIT | SOC: SOC-2026-05819 | Allocated from Safety Stock',
+        }),
+      ).toBe(false);
+      expect(
+        isOpenWithoutNipplePacking({ packingMode: 'FULL_SET', remarks: 'SpokePackingMode: WITHOUT_NIPPLE | Nipple Added: FG-NP-005' }),
+      ).toBe(false);
     });
 
-    it('never lets WITHOUT_NIPPLE exceed physical on-hand', () => {
+    it('puts every packed batch in exactly one bucket', () => {
+      expect(classifyPackingBatch({ remarks: 'Customer: SAFETY STOCK | SOC: SAFETY_STOCK | Status: WITHOUT_NIPPLE' })).toBe('WITHOUT_NIPPLE');
+      expect(classifyPackingBatch({ remarks: 'Customer: Safety Stock | SOC: SAFETY-STOCK | Cartons: 48' })).toBe('SAFETY_STOCK');
+      expect(classifyPackingBatch({ remarks: 'Customer: JT-Gold | SOC: SOC-2026-05820' })).toBe('SOC');
+      expect(classifyPackingBatch({ remarks: 'Customer: CROWN | SOC: SOC-2026-05819 | [SHIFTED FROM SAFETY STOCK]' })).toBe('SOC');
+      expect(normalizeSocNo('SOC-2026-5817')).toBe(normalizeSocNo('soc-2026-05817'));
+    });
+
+    it('physical FGDW split never lets WITHOUT_NIPPLE exceed on-hand', () => {
       expect(splitPackedStock(50, 80)).toEqual({ fullSetQty: 0, withoutNippleQty: 50 });
       expect(splitPackedStock(500, 150)).toEqual({ fullSetQty: 350, withoutNippleQty: 150 });
     });
@@ -125,9 +153,9 @@ describe('Spoke / Nipple cross-module parity', () => {
     }));
 
     const orders = [
-      { id: 'A', customerId: 'cu', status: 'Processing', companyId: COMPANY_ID, orderDate: '2026-11-01' },
-      { id: 'B', customerId: 'cu', status: 'Delivered', companyId: COMPANY_ID, orderDate: '2026-10-01' },
-      { id: 'C', customerId: 'cu', status: 'Cancelled', companyId: COMPANY_ID, orderDate: '2026-10-05' },
+      { id: 'A', orderNumber: 'SOC-2026-00101', customerId: 'cu', status: 'Processing', companyId: COMPANY_ID, orderDate: '2026-11-01' },
+      { id: 'B', orderNumber: 'SOC-2026-00102', customerId: 'cu', status: 'Delivered', companyId: COMPANY_ID, orderDate: '2026-10-01' },
+      { id: 'C', orderNumber: 'SOC-2026-00103', customerId: 'cu', status: 'Cancelled', companyId: COMPANY_ID, orderDate: '2026-10-05' },
     ];
     const orderItems = [
       { id: 'l1', salesOrderId: 'A', itemId: 'i-006', quantity: 1000, shippedQuantity: 0 },
@@ -153,9 +181,34 @@ describe('Spoke / Nipple cross-module parity', () => {
       { id: 'b3', itemId: 'i-np5', onHand: 2000 * 144 },
     ];
     const packingRows = [
-      { item_id: 'i-006', packing_mode: 'WITHOUT_NIPPLE', remarks: 'Status: WITHOUT_NIPPLE', qty: 150 * 144 },
-      { item_id: 'i-006', packing_mode: 'WITHOUT_NIPPLE', remarks: 'Nipple Added: FG-NP-005', qty: 100 * 144 },
-      { item_id: 'i-001', packing_mode: 'WITHOUT_NIPPLE', remarks: '', qty: 80 * 144 },
+      { item_id: 'i-006', packing_mode: 'FULL_SET', remarks: '[HAND PACKING] Customer: Acme | SOC: SOC-2026-101 | Cartons: 50', qty: 500 * 144 },
+      {
+        item_id: 'i-006',
+        packing_mode: 'WITHOUT_NIPPLE',
+        remarks: '[HAND PACKING] Customer: Acme | SOC: SOC-2026-00101 | [SHIFTED FROM SAFETY STOCK] | Allocated from Safety Stock',
+        qty: 60 * 144,
+      },
+      { item_id: 'i-006', packing_mode: 'FULL_SET', remarks: '[HAND PACKING] Customer: Acme | SOC: SOC-2026-00102 | Cartons: 38', qty: 380 * 144 },
+      { item_id: 'i-006', packing_mode: 'FULL_SET', remarks: '[HAND PACKING] Customer: Acme | SOC: SOC-2026-00103 | Cartons: 9', qty: 90 * 144 },
+      { item_id: 'i-006', packing_mode: 'FULL_SET', remarks: '[HAND PACKING] SOC: SAFETY_STOCK | Customer: SAFETY STOCK | Cartons: 20', qty: 200 * 144 },
+      {
+        item_id: 'i-006',
+        packing_mode: 'FULL_SET',
+        remarks: '[HAND PACKING] SOC: SAFETY_STOCK | Customer: SAFETY STOCK | Cartons: 10 | SpokePackingMode: WITHOUT_NIPPLE | Nipple Added: FG-NP-005',
+        qty: 100 * 144,
+      },
+      {
+        item_id: 'i-006',
+        packing_mode: 'WITHOUT_NIPPLE',
+        remarks: '[HAND PACKING] SOC: SAFETY_STOCK | Customer: SAFETY STOCK | Cartons: 15 (150 Gross) | Status: WITHOUT_NIPPLE',
+        qty: 150 * 144,
+      },
+      {
+        item_id: 'i-001',
+        packing_mode: 'WITHOUT_NIPPLE',
+        remarks: '[HAND PACKING] SOC: SAFETY_STOCK | Customer: SAFETY STOCK | Cartons: 8 | Without Nipple: FG-NP-001 (80 GRS)',
+        qty: 80 * 144,
+      },
     ];
 
     const qb = (records: any[]) => ({
@@ -212,11 +265,23 @@ describe('Spoke / Nipple cross-module parity', () => {
       const byCode = new Map(rows.map((r: any) => [r.itemCode, r]));
       expect(byCode.get('SPI-FG-SPK-006')).toMatchObject({
         pendingOrderQuantity: 700,
+        socPackedReadyQuantity: 240,
+        safetyStockFullSetQuantity: 300,
+        packedWithNippleQuantity: 540,
+        withoutNippleHeldQuantity: 150,
+        withoutNippleBatchCount: 1,
+        withoutNippleCartonCount: 15,
+        safetyStockBatchCount: 2,
+        // physical FGDW split (stock availability), unchanged
         withNippleFgrAvailable: 350,
         withoutNippleFgrGrs: 150,
       });
       expect(byCode.get('SPI-FG-SPK-001')).toMatchObject({
         pendingOrderQuantity: 0,
+        socPackedReadyQuantity: 0,
+        packedWithNippleQuantity: 0,
+        withoutNippleHeldQuantity: 80,
+        withoutNippleCartonCount: 8,
         withNippleFgrAvailable: 0,
         withoutNippleFgrGrs: 50,
       });
@@ -230,7 +295,9 @@ describe('Spoke / Nipple cross-module parity', () => {
       const sum = (k: string) =>
         Math.round(nipple.reduce((s, n) => s + Number(n[k] || 0), 0) * 100) / 100;
       expect(sum('netPendingOrder')).toBe(PARITY_EXPECTED.pendingTotal);
-      expect(sum('packedWithNipplesFgr')).toBe(PARITY_EXPECTED.packedFullSetTotal);
+      expect(sum('socPackedFgr')).toBe(PARITY_EXPECTED.socPackedTotal);
+      expect(sum('safetyStockFullSetFgr')).toBe(PARITY_EXPECTED.safetyStockTotal);
+      expect(sum('packedWithNipplesFgr')).toBe(PARITY_EXPECTED.packedWithNippleTotal);
       expect(sum('withoutNippleCartonsFgr')).toBe(PARITY_EXPECTED.withoutNippleTotal);
       const s9 = nipple.find((n) => n.itemCode === 'FG-NP-005');
       expect(s9.remainingToPack).toBe(PARITY_EXPECTED.s9BalanceToPack);

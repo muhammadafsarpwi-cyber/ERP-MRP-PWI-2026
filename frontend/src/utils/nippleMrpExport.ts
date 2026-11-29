@@ -324,7 +324,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         title: 'REMAINING TO PACK',
         value: `${formatDecimal(totals.remainingToPack, 0)} GRS`,
         sub: `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)}${
-          totals.withoutNippleCartonsFgr > 0 ? `  |  No-Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''
+          totals.withoutNippleCartonsFgr > 0 ? `  |  Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''
         }`,
         bg: [254, 242, 242] as [number, number, number],
         border: [252, 165, 165] as [number, number, number],
@@ -395,7 +395,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       'Disp.',
       'Pending\nOrder',
       'Packed\n(w/ Nipple)',
-      'No-Nipple\nFGR',
+      'Without\nNipple',
       'Balance\nto Pack',
       'Unpacked\nWH-002',
       'Packable\nNow',
@@ -1981,7 +1981,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
       <div class="kpi-card" style="border-left-color:#dc2626;">
         <div class="kpi-label">Remaining to Pack</div>
         <div class="kpi-val red">${formatDecimal(totals.remainingToPack || 0, 0)} GRS</div>
-        <div class="kpi-sub">Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${totals.withoutNippleCartonsFgr > 0 ? ` · No-Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS</div>
+        <div class="kpi-sub">Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${totals.withoutNippleCartonsFgr > 0 ? ` · Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS</div>
       </div>
       <div class="kpi-card" style="border-left-color:#16a34a;">
         <div class="kpi-label">Unpacked Nipple Stock (WH-002)</div>
@@ -2007,7 +2007,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <th class="num">Disp.</th>
           <th class="num">Pend. Ord</th>
           <th class="num">Packed (w/ Nipple)</th>
-          <th class="num">No-Nipple</th>
+          <th class="num">Without Nipple</th>
           <th class="num">Bal to Pack</th>
           <th class="num">Unpacked WH-002</th>
           <th class="num">Packable Now</th>
