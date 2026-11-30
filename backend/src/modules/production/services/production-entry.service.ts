@@ -6009,6 +6009,90 @@ addToDept(org, {
     return result;
   }
 
+  /**
+   * Packing styles packed against one or many SOCs, per FG item (keyed by item id
+   * and item code): the "Style:" of each Daily Packing Entry batch (MH Packing,
+   * OEM Packing, Plain White Poly Bag, ...) with its cartons / gross / pieces.
+   * Same rows as `findPackingSocSummaries` (active HAND-PACK% entries and
+   * opening-stock packing rows whose remarks / notes name the SOC), so the
+   * quantities add up to the packed figures shown everywhere else.
+   * Used by Sales Delivery so dispatch staff see which packing to load.
+   */
+  async findPackingSocStyles(
+    companyId: string,
+    socNos: string[],
+    opts: { allowedDivisionIds?: string[] } = {},
+  ): Promise<Record<string, Record<string, PackingSocStyle[]>>> {
+    const socs = Array.from(new Set((socNos || []).map((s) => String(s || '').trim().slice(0, 100)).filter(Boolean)));
+    if (socs.length === 0) return {};
+    const likes = socs.map((soc) => `%${soc.replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
+    const params: any[] = [companyId, likes];
+    let scope = '';
+    if (Array.isArray(opts.allowedDivisionIds)) {
+      params.push(opts.allowedDivisionIds);
+      scope = ` AND pe.division_id = ANY($${params.length}::uuid[])`;
+    }
+    const entries: Array<Record<string, any>> = await this.entryRepo.manager.query(
+      `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.actual_quantity::float AS pcs
+         FROM production_entries pe
+         LEFT JOIN items i ON i.id = pe.item_id
+        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no ILIKE 'HAND-PACK%'
+          AND pe.remarks ILIKE ANY($2::text[])${scope}`,
+      params,
+    );
+    const osParams: any[] = [companyId, likes];
+    let osScope = '';
+    if (Array.isArray(opts.allowedDivisionIds)) {
+      osParams.push(opts.allowedDivisionIds);
+      osScope = ` AND i.division_id = ANY($${osParams.length}::uuid[])`;
+    }
+    const openStock: Array<Record<string, any>> = await this.entryRepo.manager.query(
+      `SELECT sl.item_id AS "itemId", i.item_code AS "itemCode", sl.notes AS remarks, sl.quantity::float AS pcs
+         FROM stock_ledger sl
+         LEFT JOIN items i ON i.id = sl.item_id
+        WHERE sl.company_id = $1
+          AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
+          AND sl.notes ILIKE ANY($2::text[])${osScope}`,
+      osParams,
+    );
+    const result: Record<string, Record<string, PackingSocStyle[]>> = {};
+    const add = (soc: string, key: string | null | undefined, style: string, batchNo: string, ctn: number, grs: number, pcs: number) => {
+      if (!key) return;
+      const byItem = result[soc] || (result[soc] = {});
+      const list = byItem[key] || (byItem[key] = []);
+      let cur = list.find((x) => x.style.toLowerCase() === style.toLowerCase());
+      if (!cur) {
+        cur = { style, cartons: 0, gross: 0, pcs: 0, batchNos: [] };
+        list.push(cur);
+      }
+      cur.cartons += ctn;
+      cur.gross += grs;
+      cur.pcs += pcs;
+      if (batchNo && !cur.batchNos.includes(batchNo)) cur.batchNos.push(batchNo);
+    };
+    const lowerSocs = socs.map((soc) => [soc, soc.toLowerCase()] as const);
+    for (const row of [...entries, ...openStock]) {
+      const text = String(row.remarks || '');
+      const lowerText = text.toLowerCase();
+      const pcs = Number(row.pcs || 0);
+      const ctnMatch = text.match(/Cartons:\s*([\d.]+)/i) || text.match(/\[([\d.]+)\s*CTN/i);
+      const grsMatch = text.match(/Gross:\s*([\d.]+)/i) || text.match(/\(([\d.]+)\s*Gross/i) || text.match(/([\d.]+)\s*GRS/i);
+      const ctn = ctnMatch ? Number(ctnMatch[1]) : Math.round(pcs / 1440);
+      const grs = grsMatch ? Number(grsMatch[1]) : Math.round(pcs / 144);
+      const style = (text.match(/Style:\s*([^|\]\n]+)/i)?.[1] || '').trim() || 'Not recorded';
+      const batchNo = (text.match(/Batch:\s*([^|\s\]]+)/i)?.[1] || '').trim();
+      for (const [soc, lowerSoc] of lowerSocs) {
+        if (!lowerText.includes(lowerSoc)) continue;
+        add(soc, row.itemId, style, batchNo, ctn, grs, pcs);
+        if (row.itemCode && row.itemCode !== row.itemId) add(soc, row.itemCode, style, batchNo, ctn, grs, pcs);
+      }
+    }
+    for (const byItem of Object.values(result)) {
+      for (const list of Object.values(byItem)) list.sort((a, b) => b.gross - a.gross);
+    }
+    return result;
+  }
+
   async findPackingActivityLedger(
     companyId: string,
     limit = 500,
@@ -6085,6 +6169,14 @@ addToDept(org, {
 /**
  * Standalone TypeORM helper for extracting de-duplicated operator daily summary.
  */
+export interface PackingSocStyle {
+  style: string;
+  cartons: number;
+  gross: number;
+  pcs: number;
+  batchNos: string[];
+}
+
 export async function getOperatorDailySummary(
   dataSource: DataSource,
   companyId: string,

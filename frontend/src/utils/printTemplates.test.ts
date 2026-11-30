@@ -198,4 +198,27 @@ describe('Outward Gate Pass & Delivery Challan print templates', () => {
     expect(html).toContain('Store / Warehouse Incharge');
     expect(html).toContain('Gate Security Officer');
   });
+
+  it('prints the packing style of each line (from Daily Packing Entry) on the Delivery Challan, HTML-escaped', () => {
+    const html = capturePrintedHtml(() =>
+      printDeliveryNoteDocument({
+        deliveryNumber: 'DN-2026-00200',
+        customer: { companyName: 'ALI SHAH AUTOS' },
+        lines: [
+          {
+            itemCode: 'SPI-FG-SPK-004',
+            itemName: '250*17 Inn / Out Spoke Straight [SOC: SOC-2026-05805]',
+            quantity: 300,
+            uomCode: 'GRS',
+            packagingUnit: 'Carton',
+            packageQuantity: 30,
+            packingStyleText: 'MH Packing: 171 CTN (1,710 GRS); Plain White Poly Bag (Without Sticker) <A&B>: 68 CTN (680 GRS)',
+          },
+          { itemCode: 'SPI-FG-SPK-006', itemName: 'No style line', quantity: 10, uomCode: 'GRS' },
+        ],
+      }),
+    );
+    expect(html).toContain('Packing: MH Packing: 171 CTN (1,710 GRS); Plain White Poly Bag (Without Sticker) &lt;A&amp;B&gt;: 68 CTN (680 GRS)');
+    expect(html).toContain('Standard Dispatch');
+  });
 });

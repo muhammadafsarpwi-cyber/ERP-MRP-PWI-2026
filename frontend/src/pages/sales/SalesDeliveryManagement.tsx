@@ -33,6 +33,14 @@ import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import './SalesInvoiceManagement.css';
 import { printDeliveryNoteDocument, printTableList, printGatePassDocument } from '../../utils/printTemplates';
 import {
+  PackingStylesBySoc,
+  collectDeliverySocs,
+  formatPackingStyle,
+  loadPackingStylesForSocs,
+  lookupLinePackingStyles,
+  withPackingStyleText,
+} from '../../utils/packingStyles';
+import {
   DEFAULT_COMPANY_NAME,
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
@@ -1018,6 +1026,9 @@ const SalesDeliveryManagement: React.FC = () => {
   const [modalVisible, setModalVisible] = useState(false);
   const [detailVisible, setDetailVisible] = useState(false);
   const [detailItem, setDetailItem] = useState<SalesDelivery | null>(null);
+  // Packing styles (MH Packing, OEM Packing, Plain White Poly Bag, ...) from Daily Packing Entry
+  const [detailPackingStyles, setDetailPackingStyles] = useState<PackingStylesBySoc>({});
+  const [draftPackingStyles, setDraftPackingStyles] = useState<PackingStylesBySoc>({});
   const [editingItem, setEditingItem] = useState<SalesDelivery | null>(null);
   const [warningModalVisible, setWarningModalVisible] = useState(false);
   const [preSaveConfirmVisible, setPreSaveConfirmVisible] = useState(false);
@@ -1039,6 +1050,40 @@ const SalesDeliveryManagement: React.FC = () => {
   const [creditOverrideReason, setCreditOverrideReason] = useState('');
   const [form] = Form.useForm();
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
+  const draftSocKey = useMemo(
+    () => collectDeliverySocs(lineItems.map((l) => ({ ...l, socNumber: l.salesOrderNumber }))).sort().join(','),
+    [lineItems],
+  );
+  useEffect(() => {
+    let active = true;
+    if (!draftSocKey) {
+      setDraftPackingStyles({});
+      return undefined;
+    }
+    loadPackingStylesForSocs(draftSocKey.split(',')).then((m) => {
+      if (active) setDraftPackingStyles(m);
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftSocKey]);
+  const detailSocKey = useMemo(
+    () => (detailItem ? collectDeliverySocs((detailItem as any).lines || [], detailItem).sort().join(',') : ''),
+    [detailItem],
+  );
+  useEffect(() => {
+    let active = true;
+    if (!detailSocKey) {
+      setDetailPackingStyles({});
+      return undefined;
+    }
+    loadPackingStylesForSocs(detailSocKey.split(',')).then((m) => {
+      if (active) setDetailPackingStyles(m);
+    });
+    return () => {
+      active = false;
+    };
+  }, [detailSocKey]);
   const [companyId, setCompanyId] = useState('');
   const [customers, setCustomers] = useState<Array<{ id: string; name?: string; companyName?: string; customerCode?: string; divisionId?: string }>>([]);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; divisionId?: string }>>([]);
@@ -2159,13 +2204,26 @@ const SalesDeliveryManagement: React.FC = () => {
     handlePrintOutwardGatePass(draft as any);
   };
 
-  const handleModalPrintChallan = () => {
+  // Delivery challan with the packing style of each line (from Daily Packing Entry).
+  const printDeliveryChallanWithPackingStyles = async (delivery: any) => {
+    let printable = delivery;
+    try {
+      const lines = delivery?.lines || delivery?.items || [];
+      const map = await loadPackingStylesForSocs(collectDeliverySocs(lines, delivery));
+      printable = withPackingStyleText(delivery, map);
+    } catch {
+      printable = delivery;
+    }
+    printDeliveryNoteDocument(printable);
+  };
+
+  const handleModalPrintChallan = async () => {
     const draft = buildCurrentDeliveryDraft();
     if (draft.lines.length === 0) {
       message.warning('Please add at least one line item to print the delivery challan');
       return;
     }
-    printDeliveryNoteDocument(draft as any);
+    await printDeliveryChallanWithPackingStyles(draft);
   };
 
   const handleEdit = async (record: SalesDelivery) => {
@@ -2884,7 +2942,7 @@ const SalesDeliveryManagement: React.FC = () => {
         await handleEdit(record);
         setConfirmModal(prev => ({ ...prev, visible: false, loading: false }));
       } else if (actionKey === 'print_challan') {
-        printDeliveryNoteDocument(record);
+        await printDeliveryChallanWithPackingStyles(record);
         setConfirmModal(prev => ({ ...prev, visible: false, loading: false }));
       } else if (actionKey === 'gate_pass') {
         handlePrintOutwardGatePass(record);
@@ -4920,6 +4978,46 @@ const SalesDeliveryManagement: React.FC = () => {
             orderId={form.getFieldValue('salesOrderId')}
             warehouseId={form.getFieldValue('warehouseId')}
           />
+          {(() => {
+            const rows = lineItems
+              .map((l) => ({ line: l, styles: lookupLinePackingStyles(draftPackingStyles, { ...l, socNumber: l.salesOrderNumber }) }))
+              .filter((r) => r.styles.length > 0);
+            if (rows.length === 0) return null;
+            return (
+              <div
+                style={{
+                  margin: '8px 0 16px',
+                  padding: '10px 12px',
+                  border: '1px solid #fed7aa',
+                  borderLeft: '4px solid #ea580c',
+                  borderRadius: 8,
+                  background: 'rgba(255, 237, 213, 0.35)',
+                }}
+              >
+                <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 6, color: '#c2410c' }}>
+                  Packing Style to Load (from Daily Packing Entry)
+                </div>
+                {rows.map(({ line, styles }) => (
+                  <div key={line.id} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 4 }}>
+                    <span style={{ fontWeight: 700, fontSize: 12 }}>
+                      {line.itemCode || line.itemName}
+                      {line.salesOrderNumber ? ` · ${line.salesOrderNumber}` : ''}:
+                    </span>
+                    {styles.map((st) => (
+                      <Tooltip key={st.style} title={st.batchNos.length ? `Batches: ${st.batchNos.join(', ')}` : undefined}>
+                        <Tag color="orange" style={{ margin: 0, fontSize: 11, fontWeight: 600 }}>
+                          {formatPackingStyle(st)}
+                        </Tag>
+                      </Tooltip>
+                    ))}
+                  </div>
+                ))}
+                <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
+                  Quantities are the total packed against the SOC, including cartons already dispatched.
+                </div>
+              </div>
+            );
+          })()}
           <Form.Item name="notes" label="Dispatch & Delivery Notes">
             <Input.TextArea rows={3} placeholder="Add any special handling or delivery instructions..." />
           </Form.Item>
@@ -5592,13 +5690,28 @@ const SalesDeliveryManagement: React.FC = () => {
                           const socMatch = text?.match(/\[SOC:\s*([^\]]+)\]/i);
                           const cleanText = socMatch ? text.replace(socMatch[0], '').trim() : text;
                           const lineSoc = socMatch ? socMatch[1].trim() : row.socNumber;
+                          const styles = lookupLinePackingStyles(detailPackingStyles, row, detailItem);
                           return (
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                              <span style={{ fontWeight: 600 }}>{cleanText}</span>
-                              {lineSoc && (
-                                <Tag color="purple" style={{ margin: 0, fontWeight: 700, fontSize: 11 }}>
-                                  SOC: {lineSoc}
-                                </Tag>
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                <span style={{ fontWeight: 600 }}>{cleanText}</span>
+                                {lineSoc && (
+                                  <Tag color="purple" style={{ margin: 0, fontWeight: 700, fontSize: 11 }}>
+                                    SOC: {lineSoc}
+                                  </Tag>
+                                )}
+                              </div>
+                              {styles.length > 0 && (
+                                <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                                  <span style={{ fontSize: 11, fontWeight: 700, color: '#64748b' }}>Packing Style:</span>
+                                  {styles.map((st) => (
+                                    <Tooltip key={st.style} title={st.batchNos.length ? `Batches: ${st.batchNos.join(', ')}` : undefined}>
+                                      <Tag color="orange" style={{ margin: 0, fontSize: 11, fontWeight: 600 }}>
+                                        {formatPackingStyle(st)}
+                                      </Tag>
+                                    </Tooltip>
+                                  ))}
+                                </div>
                               )}
                             </div>
                           );

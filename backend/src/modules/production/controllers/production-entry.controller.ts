@@ -394,6 +394,32 @@ export class ProductionEntryController {
     return { success: true, data };
   }
 
+  @Get('entries/packing-soc-styles')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission(
+    'sales.deliveries.view',
+    'sales.deliveries.create',
+    'manufacturing.packing.view',
+    'manufacturing.production.entries.view',
+  )
+  @ApiOperation({ summary: 'Packing styles (MH Packing, OEM Packing, Plain White Poly Bag, ...) packed against customer SOCs, per FG item' })
+  async packingSocStyles(
+    @Req() req: any,
+    @Query('socNos') socNos?: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    const socs = String(socNos || '')
+      .split(',')
+      .map((v) => v.trim().slice(0, 100))
+      .filter(Boolean)
+      .slice(0, 300);
+    const data = await this.entryService.findPackingSocStyles(companyId, socs, {
+      allowedDivisionIds: this.divisions(req),
+    });
+    return { success: true, data };
+  }
+
   // ─── Single entry operations ────────────────────────────────────────────────
 
   @Get('entries/:id/posted-consumption')

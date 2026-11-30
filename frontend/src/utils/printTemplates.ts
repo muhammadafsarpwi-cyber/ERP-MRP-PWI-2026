@@ -846,6 +846,9 @@ export function printSalesOrderDocument(order: any): void {
 }
 
 // 3. SALES DELIVERY NOTE / CHALLAN PRINT
+const escapeChallanHtml = (v: unknown): string =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+
 export function printDeliveryNoteDocument(delivery: any): void {
   if (!delivery) return;
   const items = delivery.items || delivery.lines || [];
@@ -957,7 +960,11 @@ export function printDeliveryNoteDocument(delivery: any): void {
         <td style="text-align: center; vertical-align: top; background: #fafafa;">
           ${pkgCellHtml}
         </td>
-        <td style="vertical-align: top;">${it.remarks || 'Standard Dispatch'}</td>
+        <td style="vertical-align: top;">
+          ${it.packingStyleText
+            ? `<div style="font-weight: 800; color: #c2410c;">Packing: ${escapeChallanHtml(it.packingStyleText)}</div>${it.remarks ? `<div style="margin-top: 2px;">${it.remarks}</div>` : ''}`
+            : (it.remarks || 'Standard Dispatch')}
+        </td>
       </tr>
     `;
   }).join('');

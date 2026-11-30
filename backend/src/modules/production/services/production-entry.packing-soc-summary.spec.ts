@@ -105,6 +105,37 @@ describe('ProductionEntryService.findPackingSocSummaries (Daily Packing Entry = 
   });
 });
 
+describe('ProductionEntryService.findPackingSocStyles (packing style for Sales Delivery)', () => {
+  it('groups the packed batches of a SOC by Style, and the totals equal findPackingSocSummaries', async () => {
+    const { service } = makeService();
+    const styles = (await service.findPackingSocStyles('company-1', [SOC]))[SOC];
+    const summary = (await service.findPackingSocSummaries('company-1', [SOC]))[SOC];
+    for (const code of ['SPI-FG-SPK-001', 'SPI-FG-SPK-002', 'SPI-FG-SPK-006']) {
+      const total = styles[code].reduce((a, s) => a + s.gross, 0);
+      expect(total).toBe(summary[code].packedGross);
+    }
+    // SPK-002: six "Style: Plain" batch entries (1,200 GRS) + item-line / opening-stock rows with no style (300 GRS)
+    expect(styles['SPI-FG-SPK-002']).toEqual([
+      { style: 'Plain', cartons: 120, gross: 1200, pcs: 172800, batchNos: ['PKG-2026-0901', 'PKG-2026-0910', 'PKG-2026-0950', 'PKG-2026-0981', 'PKG-2026-0960'] },
+      { style: 'Not recorded', cartons: 30, gross: 300, pcs: 43200, batchNos: ['PKG-2026-0930'] },
+    ]);
+  });
+
+  it('reads multi-word styles up to the next field separator', async () => {
+    const remarks = '[HAND PACKING] Batch: PKG-2026-0809 | SOC: SOC-2026-05805 | Customer: ALI SHAH AUTOS | Style: Plain White Poly Bag (Without Sticker) | Line: A | Cartons: 38 (380 Gross / 54720 PCS)';
+    const query = jest.fn(async (sql: string) =>
+      sql.includes('FROM stock_ledger') ? [] : [{ itemId: 'spk-004', itemCode: 'SPI-FG-SPK-004', remarks, pcs: 54720 }],
+    );
+    const service = Object.create(ProductionEntryService.prototype) as ProductionEntryService;
+    (service as any).entryRepo = { manager: { query } };
+    const styles = await service.findPackingSocStyles('company-1', ['SOC-2026-05805']);
+    expect(styles['SOC-2026-05805']['SPI-FG-SPK-004']).toEqual([
+      { style: 'Plain White Poly Bag (Without Sticker)', cartons: 38, gross: 380, pcs: 54720, batchNos: ['PKG-2026-0809'] },
+    ]);
+    expect(await service.findPackingSocStyles('company-1', [])).toEqual({});
+  });
+});
+
 describe('packingSocTag (Items & FG packed / ready-to-dispatch positions)', () => {
   it('returns the bare SOC number for the item-line format and keeps SAFETY_STOCK', () => {
     expect(packingSocTag(itemLineRemark(8, 80))).toBe(SOC);

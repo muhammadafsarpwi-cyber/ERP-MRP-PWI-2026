@@ -415,9 +415,7 @@ async function loadCanonicalSocPacking(socNos: string[]): Promise<CanonicalSocPa
     }
     const results = await Promise.all(
       batches.map((batch) =>
-        apiService.get('/production/entries/packing-soc-summaries', {
-          params: { socNos: batch.join(',') },
-        }),
+        apiService.get('/production/entries/packing-soc-summaries', { socNos: batch.join(',') }),
       ),
     );
     const merged: CanonicalSocPacking = {};

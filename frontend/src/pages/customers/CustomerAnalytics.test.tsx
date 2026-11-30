@@ -210,6 +210,25 @@ describe('CustomerAnalytics Division Selector, Dynamic Units & Caching', () => {
     (apiService.get as jest.Mock).mockImplementation(buildMockApiImplementation());
   });
 
+  it('requests the canonical packing summary with socNos as a query parameter', async () => {
+    render(
+      <MemoryRouter initialEntries={['/customers/analytics']}>
+        <CustomerAnalytics />
+      </MemoryRouter>,
+    );
+    await waitFor(
+      () => {
+        const call = (apiService.get as jest.Mock).mock.calls.find(
+          (c) => String(c[0]) === '/production/entries/packing-soc-summaries',
+        );
+        expect(call).toBeDefined();
+        // apiService.get(url, params): the SOC list must be a top-level query parameter
+        expect(call![1]).toEqual({ socNos: expect.stringContaining('SOC-2026-05801') });
+      },
+      { timeout: 15000 },
+    );
+  });
+
   it('defaults strictly to Spoke Division, keeps a single header selector, scopes API requests, and switches to Control Cable (M/COIL) while caching master lookups', async () => {
     const { container } = render(
       <MemoryRouter initialEntries={['/customers/analytics']}>
