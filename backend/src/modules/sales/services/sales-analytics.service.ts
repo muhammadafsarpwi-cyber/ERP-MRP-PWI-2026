@@ -389,7 +389,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
               WHERE pe.company_id = $1
                 AND pe.deleted_at IS NULL
                 AND UPPER(COALESCE(i.item_type, '')) = 'FINISHED_GOOD'
-                AND ($2::text[] IS NULL OR pe.division_id::text = ANY($2::text[]))
+                AND ($2::text[] IS NULL OR COALESCE(pe.division_id, i.division_id)::text = ANY($2::text[]))
                 AND ($3::date IS NULL OR pe.entry_date >= $3::date)
                 AND ($4::date IS NULL OR pe.entry_date <= $4::date)
               GROUP BY pe.item_id, bu.code, su.code`,
@@ -895,17 +895,16 @@ export class SalesAnalyticsService implements OnModuleDestroy {
   /**
    * Packed quantities from exactly the rows Daily Packing Entry totals
    * (`ProductionEntryService.findPackingSocSummary`): active HAND-PACK
-   * production entries (scoped by the entry's division) plus opening-stock
-   * packing rows in `stock_ledger` (scoped by the item's division).
+   * production entries plus opening-stock packing rows in `stock_ledger`.
+   *
+   * No division filter on these packing rows: hand-packing entries are saved
+   * with division_id = NULL, so filtering by division wipes out every packed
+   * quantity. Division isolation comes from the in-scope sales orders (SOC)
+   * and items the totals are looked up for.
    */
-  private async loadCanonicalPacking(
-    companyId: string,
-    allowedDivisionIds?: DivisionAccess,
-  ): Promise<CanonicalPackingTotals> {
+  private async loadCanonicalPacking(companyId: string): Promise<CanonicalPackingTotals> {
     const empty = summarizeCanonicalPacking([]);
     if (!this.orderRepo.manager?.query) return empty;
-    const divisionIds = isUnrestricted(allowedDivisionIds) ? null : toDivisionList(allowedDivisionIds);
-    if (divisionIds && divisionIds.length === 0) return empty;
     const [entries, openStock] = await Promise.all([
       this.orderRepo.manager
         .query(
@@ -913,20 +912,17 @@ export class SalesAnalyticsService implements OnModuleDestroy {
              FROM production_entries pe
             WHERE pe.company_id = $1
               AND pe.is_active = true
-              AND pe.machine_no = 'HAND-PACK'
-              AND ($2::text[] IS NULL OR pe.division_id::text = ANY($2::text[]))`,
-          [companyId, divisionIds],
+              AND pe.machine_no = 'HAND-PACK'`,
+          [companyId],
         )
         .catch(() => []),
       this.orderRepo.manager
         .query(
           `SELECT sl.item_id AS "itemId", sl.notes AS remarks, sl.quantity::float AS pcs
              FROM stock_ledger sl
-             LEFT JOIN items i ON i.id = sl.item_id
             WHERE sl.company_id = $1
-              AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
-              AND ($2::text[] IS NULL OR i.division_id::text = ANY($2::text[]))`,
-          [companyId, divisionIds],
+              AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')`,
+          [companyId],
         )
         .catch(() => []),
     ]);
@@ -1320,7 +1316,6 @@ export class SalesAnalyticsService implements OnModuleDestroy {
                  AND pe.is_active = true
                  AND (pe.machine_no ILIKE 'HAND-PACK%' OR pe.remarks ILIKE '%[HAND PACKING]%'
                       OR pe.packing_mode = 'WITHOUT_NIPPLE' OR pe.remarks ILIKE '%WITHOUT_NIPPLE%')
-                 AND ($2::text[] IS NULL OR pe.division_id::text = ANY($2::text[]))
                UNION ALL
                SELECT sl.item_id, NULL AS packing_mode, sl.notes AS remarks,
                       COALESCE(sl.quantity, 0) AS qty
@@ -1329,9 +1324,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
                  AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
                  AND UPPER(sl.direction) = 'IN'
                  AND COALESCE(sl.quantity, 0) > 0
-                 AND (sl.notes ILIKE '%Customer:%' OR sl.notes ILIKE '%SOC:%' OR sl.notes ILIKE '%safety%stock%')
-                 AND ($2::text[] IS NULL OR sl.division_id::text = ANY($2::text[]))`,
-              [companyId, Array.isArray(allowedDivisionIds) ? allowedDivisionIds : null],
+                 AND (sl.notes ILIKE '%Customer:%' OR sl.notes ILIKE '%SOC:%' OR sl.notes ILIKE '%safety%stock%')`,
+              // No division filter: hand-packing rows have division_id = NULL.
+              [companyId],
             )
             .catch(() => [])
         : Promise.resolve([]),
@@ -1458,7 +1453,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     }
     const packedPositionByItem = computeSpokePackedPositionByItem(spokeBatches, socReadyByItem, fullSetOnHandByItem);
     // "Produced" for packed (GRS) items = canonical Daily Packing Entry total.
-    const canonicalPacking = await this.loadCanonicalPacking(companyId, allowedDivisionIds);
+    const canonicalPacking = await this.loadCanonicalPacking(companyId);
 
     // Division scope: a delivery line counts only when it dispatches against an
     // in-scope sales order, and only the division's items are listed (an
@@ -1968,7 +1963,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
 
     // Packed quantity per SOC and item: the canonical Daily Packing Entry rows
     // (HAND-PACK entries + opening-stock packing), so this tab matches it exactly.
-    const canonicalPacking = await this.loadCanonicalPacking(companyId, allowedDivisionIds);
+    const canonicalPacking = await this.loadCanonicalPacking(companyId);
     const prodBySocItem = canonicalPacking.bySocItem;
     const prodBySoc = canonicalPacking.bySoc;
 
