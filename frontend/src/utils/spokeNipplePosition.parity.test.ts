@@ -131,7 +131,8 @@ function customerAnalyticsTotals() {
   const rec = reconcileCustomerSocContracts(raw);
   return {
     pending: round2(rec.reduce((a, s) => a + s.totalPendingQty, 0)),
-    ready: round2(rec.reduce((a, s) => a + s.totalReadyToDispatchQty, 0)),
+    // Customer header (stock view): total packed - total dispatched across the customer's SOCs
+    ready: round2(rec.reduce((a, s) => a + (s.totalStockReadyToDispatchQty ?? s.totalReadyToDispatchQty), 0)),
   };
 }
 

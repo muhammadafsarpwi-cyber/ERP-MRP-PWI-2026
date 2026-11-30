@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
-import CustomerAnalytics from './CustomerAnalytics';
+import CustomerAnalytics, { applyCanonicalSocPacking } from './CustomerAnalytics';
 import apiService from '../../services/api';
 import { tabSessionCache } from '../../services/tabSessionCache';
 import { SPOKE_DIVISION_DEFAULT_ID } from './safetyStockBufferUtils';
@@ -721,5 +721,37 @@ describe('CustomerAnalytics Division Selector, Dynamic Units & Caching', () => {
     ).toBeNull();
     // OUT / adjustment open-stock row must NOT inflate ALI SHAH AUTOS packed/ready above 100 GRS
     expect(screen.queryByText(/50,000/)).not.toBeInTheDocument();
+  });
+});
+
+describe('applyCanonicalSocPacking (Packed Qty = backend findPackingSocSummaries)', () => {
+  const item = (itemCode: string, packedPcs: number, isGrossUnit = true) =>
+    ({ itemCode, itemName: itemCode, packedPcs, packedQty: packedPcs / 144, packedQtyRaw: packedPcs / 144, isGrossUnit }) as any;
+
+  test('replaces loader figures with the canonical summary by item code (SOC-2026-05805: 2,630 GRS)', () => {
+    const soc = { items: [item('SPI-FG-SPK-004', 2400 * 144)] };
+    applyCanonicalSocPacking(soc, {
+      'item-uuid-004': { packedCartons: 263, packedGross: 2630, packedPcs: 378720 },
+      'SPI-FG-SPK-004': { packedCartons: 263, packedGross: 2630, packedPcs: 378720 },
+    });
+    expect(soc.items[0].packedPcs).toBe(378720);
+    expect(soc.items[0].packedQty).toBe(2630);
+    expect(soc.items[0].packedQtyRaw).toBe(2630);
+  });
+
+  test('sets GRS items with no canonical packing to 0 and leaves non-GRS items untouched', () => {
+    const soc = { items: [item('SPI-FG-SPK-006', 500 * 144), item('CCD-FGR-011', 0, false)] };
+    soc.items[1].packedQtyRaw = 3000;
+    applyCanonicalSocPacking(soc, undefined);
+    expect(soc.items[0].packedPcs).toBe(0);
+    expect(soc.items[0].packedQty).toBe(0);
+    expect(soc.items[1].packedQtyRaw).toBe(3000);
+  });
+
+  test('falls back to gross x 144 when the summary has no piece count', () => {
+    const soc = { items: [item('SPI-FG-SPK-010', 0)] };
+    applyCanonicalSocPacking(soc, { 'SPI-FG-SPK-010': { packedCartons: 5, packedGross: 50, packedPcs: 0 } });
+    expect(soc.items[0].packedPcs).toBe(7200);
+    expect(soc.items[0].packedQty).toBe(50);
   });
 });

@@ -280,7 +280,7 @@ describe('safetyStockBufferUtils', () => {
     expect(reg.pcs).toBe(144000);
   });
 
-  test('reconciles cross-SOC packed shortfalls (SOC-2026-05645 & SOC-2026-05806) so Ready to Dispatch matches physical FG stock 100%', () => {
+  test('keeps each SOC own Packed Qty (SOC-2026-05645 & SOC-2026-05806) while the stock view still matches physical FG stock', () => {
     const reconciled = reconcileCustomerSocContracts([
       {
         orderId: 'so-05645',
@@ -341,16 +341,23 @@ describe('safetyStockBufferUtils', () => {
     expect(soc5645.items[0].packedCartons).toBe(130);
     expect(soc5645.items[0].readyToDispatchPcs).toBe(0);
 
-    // SPI-FG-SPK-011: 475 CTN packed - 295 CTN dispatched = 180 CTN (273,600 PCS / 1,900 GRS)
-    expect(item011.packedCartons).toBe(475);
-    expect(item011.packedPcs).toBe(722000);
+    // SPI-FG-SPK-011, SOC's own figures: 570 CTN packed (never reduced for SOC-2026-05645),
+    // 295 CTN dispatched -> 275 CTN ready on this SOC.
+    expect(item011.packedCartons).toBe(570);
+    expect(item011.packedPcs).toBe(866400);
     expect(item011.dispatchedCartons).toBe(295);
     expect(item011.dispatchedPcs).toBe(448400);
-    expect(item011.readyToDispatchCartons).toBe(180);
-    expect(item011.readyToDispatchPcs).toBe(273600);
-    expect(item011.readyToDispatchQty).toBe(1900);
+    expect(item011.readyToDispatchCartons).toBe(275);
+    expect(item011.readyToDispatchPcs).toBe(418000);
+    expect(item011.overDispatchedPcs).toBe(0);
     expect(item011.remainingPendingCartons).toBe(325);
-    expect(item011.toPackCartons).toBe(145);
+    expect(item011.toPackCartons).toBe(50);
+    // Stock view: the 95 CTN SOC-2026-05645 shipped beyond its own packing come out of this
+    // SOC's surplus -> 180 CTN (273,600 PCS / 1,900 GRS) physically in the warehouse.
+    expect(item011.stockReadyToDispatchCartons).toBe(180);
+    expect(item011.stockReadyToDispatchPcs).toBe(273600);
+    expect(item011.stockReadyToDispatchQty).toBe(1900);
+    expect(item011.stockToPackCartons).toBe(145);
 
     // SPI-FG-SPK-012: 286 CTN packed - 175 CTN dispatched = 111 CTN (168,720 PCS / 1,171.67 GRS)
     expect(item012.packedCartons).toBe(286);
@@ -362,11 +369,70 @@ describe('safetyStockBufferUtils', () => {
     expect(item012.remainingPendingCartons).toBe(170);
     expect(item012.toPackCartons).toBe(59);
 
-    // Contract total Ready to Dispatch = 291 CTN (442,320 PCS)
-    expect(soc5806.totalReadyToDispatchCartons).toBe(291);
-    expect(soc5806.totalReadyToDispatchPcs).toBe(442320);
+    // Contract totals: own Ready = 275 + 111 = 386 CTN; stock Ready = 180 + 111 = 291 CTN (442,320 PCS)
+    expect(soc5806.totalReadyToDispatchCartons).toBe(386);
+    expect(soc5806.totalStockReadyToDispatchCartons).toBe(291);
+    expect(soc5806.totalStockReadyToDispatchPcs).toBe(442320);
     expect(soc5806.totalPendingCartons).toBe(495);
-    expect(soc5806.totalToPackCartons).toBe(204);
+    expect(soc5806.totalToPackCartons).toBe(109);
+    expect(soc5806.totalStockToPackCartons).toBe(204);
+  });
+
+  test('ALI SHAH AUTOS SPI-FG-SPK-004: Packed Qty per SOC matches Daily Packing Entry; over-dispatch is flagged, not borrowed', () => {
+    const spk004 = (orderId: string, socNumber: string, ordered: number, packed: number, dispatched: number) => ({
+      orderId,
+      socNumber,
+      status: 'PROCESSING',
+      isOfficialOrder: true,
+      items: [
+        {
+          key: `${socNumber}-004`,
+          itemCode: 'SPI-FG-SPK-004',
+          itemName: '250*17 Inn / Out Spoke Straight__RM-250*17 Nipple',
+          orderedPcs: ordered * 144,
+          packedPcs: packed * 144,
+          dispatchedPcs: dispatched * 144,
+          pcsPerCarton: 1440,
+          grossPerCarton: 10,
+          isOrderItem: true,
+          orderedQtyRaw: ordered,
+          dispatchedQtyRaw: dispatched,
+        },
+      ],
+    });
+    const socs = reconcileCustomerSocContracts([
+      spk004('so-05805', 'SOC-2026-05805', 3930, 2630, 2100),
+      spk004('so-05815', 'SOC-2026-05815', 6070, 880, 1110),
+    ]);
+    const s05805 = socs.find((s) => s.socNumber === 'SOC-2026-05805')!;
+    const s05815 = socs.find((s) => s.socNumber === 'SOC-2026-05815')!;
+
+    expect(s05805.totalPackedQty).toBe(2630);
+    expect(s05805.totalDispatchedQty).toBe(2100);
+    expect(s05805.totalReadyToDispatchQty).toBe(530);
+    expect(s05805.totalReadyToDispatchCartons).toBe(53);
+    expect(s05805.totalOverDispatchedQty).toBe(0);
+
+    expect(s05815.totalPackedQty).toBe(880);
+    expect(s05815.totalDispatchedQty).toBe(1110);
+    expect(s05815.totalReadyToDispatchQty).toBe(0);
+    expect(s05815.totalOverDispatchedQty).toBe(230);
+    expect(s05815.totalOverDispatchedCartons).toBe(23);
+    expect(s05815.totalToPackQty).toBe(4960);
+
+    // Customer header (stock view) = total packed - total dispatched = 3,510 - 3,210 = 300 GRS
+    const headerReady = socs.reduce((a, s) => a + (s.totalStockReadyToDispatchQty || 0), 0);
+    expect(headerReady).toBe(300);
+    expect(socs.reduce((a, s) => a + (s.totalStockReadyToDispatchCartons || 0), 0)).toBe(30);
+
+    // Item rollup uses the same stock view
+    const rollup = buildUnifiedItemRollupFromCustomers({
+      regularCustomers: [{ id: 'cust-ali', customerCode: 'CUS-ASA', name: 'ALI SHAH AUTOS', socContracts: socs }],
+    });
+    const item = rollup.find((r) => r.itemCode === 'SPI-FG-SPK-004')!;
+    expect(item.totalPackedGross).toBe(3510);
+    expect(item.readyFgrGross).toBe(300);
+    expect(item.balancePendingGross).toBe(Math.round((item.undispatchedGross - item.readyFgrGross) * 100) / 100);
   });
 
   test('splits __ item names cleanly onto primary and secondary lines', () => {

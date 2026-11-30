@@ -373,6 +373,27 @@ export class ProductionEntryController {
     return { success: true, data };
   }
 
+  @Get('entries/packing-soc-summaries')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.packing.view', 'manufacturing.production.entries.view')
+  @ApiOperation({ summary: 'Packed cartons / gross / pieces for many customer SOCs at once (same figures as packing-soc-summary)' })
+  async packingSocSummaries(
+    @Req() req: any,
+    @Query('socNos') socNos?: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    const socs = String(socNos || '')
+      .split(',')
+      .map((v) => v.trim().slice(0, 100))
+      .filter(Boolean)
+      .slice(0, 300);
+    const data = await this.entryService.findPackingSocSummaries(companyId, socs, {
+      allowedDivisionIds: this.divisions(req),
+    });
+    return { success: true, data };
+  }
+
   // ─── Single entry operations ────────────────────────────────────────────────
 
   @Get('entries/:id/posted-consumption')

@@ -83,6 +83,15 @@ export interface SocItemDetail {
   orderedQtyRaw?: number;
   packedQtyRaw?: number;
   dispatchedQtyRaw?: number;
+  overDispatchedQty?: number;
+  overDispatchedPcs?: number;
+  overDispatchedCartons?: number;
+  stockReadyToDispatchQty?: number;
+  stockReadyToDispatchPcs?: number;
+  stockReadyToDispatchCartons?: number;
+  stockToPackQty?: number;
+  stockToPackPcs?: number;
+  stockToPackCartons?: number;
   totalPackedGross?: number;
   totalPackedCartons?: number;
   warehouseFgrGross?: number;
@@ -114,6 +123,15 @@ export interface SocContractSummary {
   fulfillmentPct: number;
   items: SocItemDetail[];
   isOfficialOrder?: boolean;
+  totalOverDispatchedQty?: number;
+  totalOverDispatchedPcs?: number;
+  totalOverDispatchedCartons?: number;
+  totalStockReadyToDispatchQty?: number;
+  totalStockReadyToDispatchPcs?: number;
+  totalStockReadyToDispatchCartons?: number;
+  totalStockToPackQty?: number;
+  totalStockToPackPcs?: number;
+  totalStockToPackCartons?: number;
   primaryUom?: string;
   packagingUnitCode?: string;
 }
@@ -375,6 +393,67 @@ interface BufferMasterContext {
   itemMasterMap: Map<string, ItemMasterUomRecord>;
   uomConversions: UomConversionRecord[];
   divisions: DivisionOptionRecord[];
+}
+
+type CanonicalSocPacking = Record<string, Record<string, { packedCartons: number; packedGross: number; packedPcs: number }>>;
+
+const CANONICAL_PACKING_BATCH = 150;
+
+/**
+ * Packed quantities per SOC (keyed by item id and item code) from
+ * GET /production/entries/packing-soc-summaries, the same implementation
+ * (findPackingSocSummaries) behind Daily Packing Entry and Sales Intelligence.
+ * Returns null when any batch fails, so the caller keeps its own figures.
+ */
+async function loadCanonicalSocPacking(socNos: string[]): Promise<CanonicalSocPacking | null> {
+  const socs = Array.from(new Set(socNos.map((s) => s.trim()).filter(Boolean)));
+  if (socs.length === 0) return {};
+  try {
+    const batches: string[][] = [];
+    for (let i = 0; i < socs.length; i += CANONICAL_PACKING_BATCH) {
+      batches.push(socs.slice(i, i + CANONICAL_PACKING_BATCH));
+    }
+    const results = await Promise.all(
+      batches.map((batch) =>
+        apiService.get('/production/entries/packing-soc-summaries', {
+          params: { socNos: batch.join(',') },
+        }),
+      ),
+    );
+    const merged: CanonicalSocPacking = {};
+    for (const res of results) {
+      const payload = (res as any)?.data?.data ?? (res as any)?.data;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+      Object.assign(merged, payload);
+    }
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
+/** Sets each GRS item's packed quantity on an official SOC to the canonical summary (0 when none). */
+export function applyCanonicalSocPacking(
+  soc: { items: SocItemDetail[] },
+  stats: Record<string, { packedCartons: number; packedGross: number; packedPcs: number }> | undefined,
+): void {
+  const byKey = new Map<string, { packedGross: number; packedPcs: number }>();
+  for (const [key, v] of Object.entries(stats || {})) {
+    const k = normKey(key);
+    if (k && !byKey.has(k)) byKey.set(k, v);
+  }
+  for (const it of soc.items) {
+    if (it.isGrossUnit === false) continue;
+    const resolvedCode = resolveFgItem(it.itemCode, it.itemName).code;
+    const hit = byKey.get(normKey(it.itemCode)) || byKey.get(normKey(resolvedCode));
+    const pcs = hit
+      ? Math.round(Number(hit.packedPcs) > 0 ? Number(hit.packedPcs) : Number(hit.packedGross || 0) * 144)
+      : 0;
+    const grs = Math.round((pcs / 144) * 100) / 100;
+    it.packedPcs = pcs;
+    it.packedQty = grs;
+    it.packedQtyRaw = grs;
+  }
 }
 
 function parsePackingEntry(e: any, masterCtx?: BufferMasterContext): PackedEntryInfo | null {
@@ -829,6 +908,13 @@ const CustomerAnalytics: React.FC = () => {
         return true;
       };
       const orders: any[] = rawOrders.filter(isCommittedOrder);
+
+      // Canonical packed quantities per SOC + item, from the same backend summary that powers
+      // Daily Packing Entry and Sales Intelligence (no row limit). Fetched in batches while the
+      // rest of the page is computed; if it fails, the packing entries loaded above are used.
+      const canonicalPackingPromise = loadCanonicalSocPacking(
+        orders.map((o) => String(o.orderNumber || o.order_number || o.socNumber || '').trim()),
+      );
 
       // Strictly keep CONFIRMED / DELIVERED / SHIPPED deliveries (exclude CANCELLED, DRAFT, VOID & deliveries for excluded orders)
       const deliveries: any[] = rawDeliveries.filter((d: any) => {
@@ -1659,6 +1745,19 @@ const CustomerAnalytics: React.FC = () => {
         }
       }
 
+      // Packed Qty of every official SOC = the canonical backend packing summary, so it is
+      // identical to Daily Packing Entry and Sales Intelligence. GRS items only: their packed
+      // quantity is counted in pieces; other units keep the packing entries parsed above.
+      const canonicalPacking = await canonicalPackingPromise;
+      if (canonicalPacking) {
+        for (const socList of custSocMap.values()) {
+          for (const soc of socList) {
+            if (!soc.isOfficialOrder) continue;
+            applyCanonicalSocPacking(soc, canonicalPacking[String(soc.socNumber || '').trim()]);
+          }
+        }
+      }
+
       // Build item metadata lookup (weightPerPiece, packagingSize, FGR warehouse ready stock) early so SOC details can access it
       const itemMetaMap = new Map<
         string,
@@ -1781,11 +1880,14 @@ const CustomerAnalytics: React.FC = () => {
         const totalOrders = finalizedSocs.length > 0 ? finalizedSocs.length : c.totalOrders;
 
         // Ready to dispatch = exact sum of undispatched packed FG across open SOCs
+        // Customer level = total packed - total dispatched (stock view): an over-dispatched SOC
+        // is covered by the packed surplus of the customer's other SOCs, so this is the physical
+        // FG still in the warehouse. Each SOC row keeps its own Packed / Ready figures.
         const readyToDispatchGross = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalReadyToDispatchQty, 0) * 100) / 100
+          ? Math.round(finalizedSocs.reduce((s, x) => s + (x.totalStockReadyToDispatchQty ?? x.totalReadyToDispatchQty), 0) * 100) / 100
           : Math.max(0, Math.round((totalPackedGross - totalDispatchedGross) * 100) / 100);
         const readyToDispatchCartons = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalReadyToDispatchCartons, 0) * 10) / 10
+          ? Math.round(finalizedSocs.reduce((s, x) => s + (x.totalStockReadyToDispatchCartons ?? x.totalReadyToDispatchCartons), 0) * 10) / 10
           : totalPackedGross > 0 && packed.cartons > 0
           ? Math.round((readyToDispatchGross / totalPackedGross) * packed.cartons)
           : Math.round(readyToDispatchGross / 10);
@@ -1807,7 +1909,7 @@ const CustomerAnalytics: React.FC = () => {
           socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.dispatchedQty })),
         );
         const readyUomBuckets = summarizeUomBuckets(
-          socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.readyToDispatchQty })),
+          socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.stockReadyToDispatchQty ?? it.readyToDispatchQty })),
         );
         const pendingUomBuckets = summarizeUomBuckets(
           socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.remainingPendingQty })),
@@ -4055,6 +4157,13 @@ const CustomerAnalytics: React.FC = () => {
                               <span className="ca-soc-metric-val" style={{ color: '#10b981' }}>
                                 {fmtNum(soc.totalReadyToDispatchQty, 0)} {cardUom}
                               </span>
+                              {(soc.totalOverDispatchedQty || 0) > 0 && (
+                                <Tooltip title="This SOC has dispatched more than was packed against it. The extra quantity was shipped from stock packed for another SOC.">
+                                  <Tag color="orange" style={{ marginTop: 2, marginInlineEnd: 0, fontSize: 10, fontWeight: 700 }}>
+                                    Over-Dispatched: {fmtNum(soc.totalOverDispatchedQty || 0, 0)} {cardUom}
+                                  </Tag>
+                                </Tooltip>
+                              )}
                             </div>
                             <div className="ca-soc-metric">
                               <span className="ca-soc-metric-lbl">Balance</span>
@@ -4149,6 +4258,17 @@ const CustomerAnalytics: React.FC = () => {
                         {fmtCleanCtn(selectedSocContract.totalReadyToDispatchCartons)} {socPkgUnit})
                       </strong>
                     </span>
+                    {(selectedSocContract.totalOverDispatchedQty || 0) > 0 && (
+                      <>
+                        <span>•</span>
+                        <Tooltip title="Dispatched more than was packed against this SOC. The extra quantity was shipped from stock packed for another SOC of this customer.">
+                          <Tag color="orange" style={{ marginInlineEnd: 0, fontWeight: 700 }}>
+                            Over-Dispatched: {fmtNum(selectedSocContract.totalOverDispatchedQty || 0, 0)} {socUnit} (
+                            {fmtCleanCtn(selectedSocContract.totalOverDispatchedCartons || 0)} {socPkgUnit})
+                          </Tag>
+                        </Tooltip>
+                      </>
+                    )}
                     <span>•</span>
                     <span style={{ color: selectedSocContract.totalPendingQty > 0 ? '#f59e0b' : '#10b981' }}>
                       Remaining Balance: <strong>{fmtNum(selectedSocContract.totalPendingQty, 0)} {socUnit}</strong>
@@ -4286,6 +4406,13 @@ const CustomerAnalytics: React.FC = () => {
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
                               {formatSocSubLine(item.readyToDispatchCartons, item.readyToDispatchPcs, pkg, isGrossItem)}
                             </div>
+                            {(item.overDispatchedQty || 0) > 0 && (
+                              <Tooltip title="Dispatched more than was packed against this SOC for this item.">
+                                <Tag color="orange" style={{ marginTop: 2, marginInlineEnd: 0, fontSize: 10, fontWeight: 700 }}>
+                                  Over-Dispatched: {fmtNum(item.overDispatchedQty || 0, 0)} {uom}
+                                </Tag>
+                              </Tooltip>
+                            )}
                           </div>
                         );
                       },
