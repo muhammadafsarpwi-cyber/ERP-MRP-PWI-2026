@@ -29,7 +29,14 @@ import {
   packedAgainstOrders,
   buildSocNoIndex,
   resolveDeliveryLineOrderId,
+  normalizeSocNo,
 } from './spoke-nipple-position.util';
+import {
+  CanonicalPackingTotals,
+  parsePackingBatch,
+  socItemKey,
+  summarizeCanonicalPacking,
+} from './canonical-packing.util';
 import {
   applyDivisionScopeFilter,
   narrowWhereByDivision,
@@ -886,6 +893,50 @@ export class SalesAnalyticsService implements OnModuleDestroy {
    * 2. CUSTOMER-WISE SALES ANALYTICS
    */
   /**
+   * Packed quantities from exactly the rows Daily Packing Entry totals
+   * (`ProductionEntryService.findPackingSocSummary`): active HAND-PACK
+   * production entries (scoped by the entry's division) plus opening-stock
+   * packing rows in `stock_ledger` (scoped by the item's division).
+   */
+  private async loadCanonicalPacking(
+    companyId: string,
+    allowedDivisionIds?: DivisionAccess,
+  ): Promise<CanonicalPackingTotals> {
+    const empty = summarizeCanonicalPacking([]);
+    if (!this.orderRepo.manager?.query) return empty;
+    const divisionIds = isUnrestricted(allowedDivisionIds) ? null : toDivisionList(allowedDivisionIds);
+    if (divisionIds && divisionIds.length === 0) return empty;
+    const [entries, openStock] = await Promise.all([
+      this.orderRepo.manager
+        .query(
+          `SELECT pe.item_id AS "itemId", pe.remarks, pe.actual_quantity::float AS pcs
+             FROM production_entries pe
+            WHERE pe.company_id = $1
+              AND pe.is_active = true
+              AND pe.machine_no = 'HAND-PACK'
+              AND ($2::text[] IS NULL OR pe.division_id::text = ANY($2::text[]))`,
+          [companyId, divisionIds],
+        )
+        .catch(() => []),
+      this.orderRepo.manager
+        .query(
+          `SELECT sl.item_id AS "itemId", sl.notes AS remarks, sl.quantity::float AS pcs
+             FROM stock_ledger sl
+             LEFT JOIN items i ON i.id = sl.item_id
+            WHERE sl.company_id = $1
+              AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
+              AND ($2::text[] IS NULL OR i.division_id::text = ANY($2::text[]))`,
+          [companyId, divisionIds],
+        )
+        .catch(() => []),
+    ]);
+    const batches = [...(entries as any[]), ...(openStock as any[])]
+      .map((r) => parsePackingBatch(r))
+      .filter((b): b is NonNullable<typeof b> => Boolean(b));
+    return summarizeCanonicalPacking(batches);
+  }
+
+  /**
    * Quotations carry no division. In a division-scoped view a quotation
    * belongs to the division when it was converted into one of the division's
    * sales orders, or when any of its lines is one of the division's items.
@@ -1406,6 +1457,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       fullSetOnHandByItem.set(it.id, Math.max(0, Math.round(toSalesUnit(it.id, onHandBase) * 100) / 100));
     }
     const packedPositionByItem = computeSpokePackedPositionByItem(spokeBatches, socReadyByItem, fullSetOnHandByItem);
+    // "Produced" for packed (GRS) items = canonical Daily Packing Entry total.
+    const canonicalPacking = await this.loadCanonicalPacking(companyId, allowedDivisionIds);
 
     // Division scope: a delivery line counts only when it dispatches against an
     // in-scope sales order, and only the division's items are listed (an
@@ -1451,7 +1504,11 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       const deliveredQuantity = Math.max(deliveredFromLines, shippedFromOrderItems);
       const returnedQuantity = curReturnLines.reduce((sum, rl) => sum + (Number(rl.quantity) || 0), 0);
       const producedQuantityBase = curProdOrders.reduce((sum, po) => sum + (Number(po.completedQuantity) || 0), 0);
-      const producedQuantity = Math.round(this.convertQty(producedQuantityBase, baseUomCode, salesUomCode) * 100) / 100;
+      const canonicalPackedGrs = canonicalPacking.byItem.get(item.id);
+      const producedQuantity =
+        canonicalPackedGrs !== undefined && String(salesUomCode).toUpperCase() === 'GRS'
+          ? Math.round(canonicalPackedGrs * 100) / 100
+          : Math.round(this.convertQty(producedQuantityBase, baseUomCode, salesUomCode) * 100) / 100;
       
       const isSpokeSetItem = Boolean(
         (item.name && item.name.includes('_')) ||
@@ -1909,37 +1966,11 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       }
     }
 
-    // Production entries linked by SOC in remarks (deduplicating duplicate batch records)
-    const peRows = this.orderRepo.manager?.query
-      ? await this.orderRepo.manager.query(
-          `SELECT entry_number, remarks, actual_quantity, item_id
-           FROM public.production_entries
-           WHERE remarks ILIKE '%SOC%'
-           ORDER BY entry_number DESC`
-        )
-      : [];
-    const prodBySocItem = new Map<string, number>();
-    const prodBySoc = new Map<string, number>();
-    const seenBatches = new Set<string>();
-
-    for (const r of peRows) {
-      const socMatch = r.remarks?.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
-      if (!socMatch) continue;
-      const soc = socMatch[1].trim();
-
-      const batchMatch = r.remarks?.match(/Batch[:\s]+(PKG-[A-Za-z0-9-]+)/i);
-      const batchKey = batchMatch ? `${soc}__${batchMatch[1].trim()}` : `${soc}__${r.entry_number}`;
-      if (seenBatches.has(batchKey)) continue;
-      seenBatches.add(batchKey);
-
-      // In production entries, actual_quantity is in PCS. 1 Gross = 144 PCS.
-      const qtyGrs = Math.round(((Number(r.actual_quantity) || 0) / 144) * 100) / 100;
-      prodBySoc.set(soc, (prodBySoc.get(soc) || 0) + qtyGrs);
-      if (r.item_id) {
-        const key = `${soc}__${r.item_id}`;
-        prodBySocItem.set(key, (prodBySocItem.get(key) || 0) + qtyGrs);
-      }
-    }
+    // Packed quantity per SOC and item: the canonical Daily Packing Entry rows
+    // (HAND-PACK entries + opening-stock packing), so this tab matches it exactly.
+    const canonicalPacking = await this.loadCanonicalPacking(companyId, allowedDivisionIds);
+    const prodBySocItem = canonicalPacking.bySocItem;
+    const prodBySoc = canonicalPacking.bySoc;
 
     // Production orders linked (fallback)
     const prodOrders = await this.productionOrderRepo.find({
@@ -1964,7 +1995,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         const isItemDelivered = isOrderDelivered || String(item.status).trim().toLowerCase() === 'delivered';
 
         let itemDelivered = shippedBySocItem.get(`${order.orderNumber}__${item.itemId}`) ?? Number(item.shippedQuantity || 0);
-        const rawItemProduced = prodBySocItem.get(`${order.orderNumber}__${item.itemId}`) ?? (prodBySoItem.get(item.id) || 0);
+        const rawItemProduced = prodBySocItem.get(socItemKey(order.orderNumber, item.itemId)) ?? (prodBySoItem.get(item.id) || 0);
         
         // Fulfillment production allocated to this order: at least what was shipped, capped at ordered requirement
         let itemProduced = Math.min(itemOrdered, Math.max(itemDelivered, rawItemProduced));
@@ -2008,8 +2039,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
             deliveredQuantity = Math.min(orderedQuantity, rawShip);
           }
         }
-        if (prodBySoc.has(order.orderNumber)) {
-          const rawProd = prodBySoc.get(order.orderNumber) || 0;
+        const orderSocKey = normalizeSocNo(order.orderNumber);
+        if (prodBySoc.has(orderSocKey)) {
+          const rawProd = prodBySoc.get(orderSocKey) || 0;
           if (rawProd > producedQuantity) {
             producedQuantity = Math.min(orderedQuantity, Math.max(deliveredQuantity, rawProd));
             fgAvailable = Math.max(0, Math.min(orderedQuantity - deliveredQuantity, producedQuantity - deliveredQuantity));
