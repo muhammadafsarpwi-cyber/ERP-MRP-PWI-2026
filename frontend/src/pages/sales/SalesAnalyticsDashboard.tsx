@@ -41,7 +41,9 @@ import {
 } from './salesAnalyticsUi';
 import usePermission from '../../hooks/usePermission';
 import FgrAvailablePanel from './FgrAvailablePanel';
-import { splitFulfillmentOrders, fgrUnitOf, type FgrRow } from './fulfillmentView.util';
+import { splitFulfillmentOrders, fgrUnitOf, filterFgrRows, type FgrRow } from './fulfillmentView.util';
+import { buildFgrAvailableWhatsApp } from '../production/packing/packingWhatsApp';
+import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
 import './SalesInvoiceManagement.css';
 
@@ -645,6 +647,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
   // Order Fulfillment: activity in the selected period (per division unit) and live FGR stock
   const [periodActivity, setPeriodActivity] = useState<Array<{ unit: string; data: any }>>([]);
   const [fgrRows, setFgrRows] = useState<FgrRow[]>([]);
+  const [fgrSearch, setFgrSearch] = useState<string>('');
   const [fulfillmentSearch, setFulfillmentSearch] = useState<string>('');
   const [fulfillmentView, setFulfillmentView] = useState<string>('pending');
   const [outstandingReport, setOutstandingReport] = useState<CustomerOutstanding[]>([]);
@@ -1854,6 +1857,27 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     }
   })();
 
+  // FGR Available on WhatsApp: the rows on screen (search applied), copied and opened in WhatsApp.
+  const handleShareFgrWhatsApp = async () => {
+    const rows = filterFgrRows(fgrRows, fgrSearch);
+    if (rows.length === 0) {
+      message.warning('There is no ready FGR stock to share');
+      return;
+    }
+    const divisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : '';
+    const text = buildFgrAvailableWhatsApp({
+      rows,
+      warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success('FGR Available report copied to the clipboard');
+    } catch {
+      // Clipboard can be blocked; WhatsApp still opens with the full text.
+    }
+    window.open(buildWhatsAppShareUrl(text), '_blank', 'noopener,noreferrer');
+  };
+
   const handleHeaderRefresh = () => {
     if (isDispatchTab) {
       matrixActionsRef.current?.refresh();
@@ -1924,6 +1948,17 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
         Print
       </Button>
+      {activeTab === 'fgr_available' && (
+        <Tooltip title="Copy the FGR Available report and open WhatsApp">
+          <Button
+            icon={<WhatsAppOutlined />}
+            onClick={() => void handleShareFgrWhatsApp()}
+            style={{ color: '#16a34a', borderColor: '#86efac' }}
+          >
+            WhatsApp
+          </Button>
+        </Tooltip>
+      )}
       {isDispatchTab && (
         <Tooltip title="Share the dispatch summary on WhatsApp">
           <Button
@@ -2669,6 +2704,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                 loading={loading}
                 printMode={printMode}
                 showDivision={divisionScopes.length > 1}
+                search={fgrSearch}
+                onSearchChange={setFgrSearch}
               />
             ),
           },

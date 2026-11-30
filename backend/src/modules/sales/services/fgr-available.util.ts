@@ -4,6 +4,7 @@ import {
   normalizeSocNo,
   packingSocTag,
 } from './spoke-nipple-position.util';
+import { normalizePackingStyle } from '../../../common/packing-style.util';
 
 /**
  * FGR Available: finished goods packed and sitting ready in the FG warehouse,
@@ -26,6 +27,8 @@ export interface FgrOpenOrder {
   socNo: string;
   customerId?: string | null;
   customerName: string;
+  /** SOC line price per sales unit, by item id (for the stock value). */
+  unitPriceByItem?: Map<string, number>;
 }
 
 export interface FgrPackingBatch {
@@ -40,6 +43,8 @@ export interface FgrPackingBatch {
   qty: number;
   pcs: number;
   cartons: number;
+  /** Packed weight written on the batch ("Weight: 587 KG"), if any. */
+  weightKg?: number;
   /** Division of the batch / item; used to scope Safety Stock rows. */
   divisionId?: string | null;
 }
@@ -57,6 +62,15 @@ export interface FgrAvailableRow {
   readyCartons: number;
   readyQty: number;
   readyPcs: number;
+  readyWeightKg: number;
+  /** Ready value at the SOC price, else the item's selling / cost price (0 when unknown). */
+  readyValue: number;
+  /**
+   * Packed and not dispatched per Daily Packing Entry, but not in the warehouse:
+   * removed by the reconciliation to the live warehouse on-hand.
+   */
+  shortfallQty: number;
+  shortfallCartons: number;
   batchNos: string[];
   oldestPackedAt: string | null;
 }
@@ -76,13 +90,19 @@ export function isLooseNippleItem(itemCode: unknown, itemName: unknown): boolean
 
 export function packingStyleOf(remarks: unknown): string {
   const m = String(remarks ?? '').match(/Style:\s*([^|\]\n]+)/i);
-  const style = m ? m[1].trim() : '';
+  const style = normalizePackingStyle(m ? m[1] : '');
   return style || NOT_RECORDED_STYLE;
 }
 
 export function packingBatchNoOf(remarks: unknown): string {
   const m = String(remarks ?? '').match(/Batch:\s*([^|\s\]]+)/i);
   return m ? m[1].trim() : '';
+}
+
+/** Packed weight written on a batch ("Weight: 587 KG"). */
+export function packingWeightKgOf(remarks: unknown): number {
+  const m = String(remarks ?? '').match(/Weight:\s*([\d.]+)\s*KG/i);
+  return m ? Number(m[1]) || 0 : 0;
 }
 
 /** Cartons written on a batch ("Cartons: 31 (310 Gross / …)" or "[31 CTN …]"). */
@@ -121,6 +141,8 @@ interface Piece {
   order: FgrOpenOrder | null;
   batch: FgrPackingBatch;
   left: number;
+  /** Removed by the warehouse reconciliation. */
+  cut: number;
 }
 
 /**
@@ -140,6 +162,8 @@ export function computeFgrAvailable(input: {
   dispatchedBySocItem: Map<string, number>;
   scopeDivisionIds?: Set<string> | null;
   warehouseByItem?: Map<string, FgrWarehouseStock> | null;
+  /** Item selling / cost price per sales unit, used when the SOC has no price. */
+  itemPriceById?: Map<string, number> | null;
 }): FgrAvailableRow[] {
   const inScope = (divisionId?: string | null) =>
     !input.scopeDivisionIds || (!!divisionId && input.scopeDivisionIds.has(String(divisionId)));
@@ -183,7 +207,7 @@ export function computeFgrAvailable(input: {
       const used = Math.min(qty, toConsume);
       toConsume -= used;
       const left = qty - used;
-      if (left > 0.0001) pieces.push({ groupKey, order: g.order, batch: b, left });
+      if (left > 0.0001) pieces.push({ groupKey, order: g.order, batch: b, left, cut: 0 });
     }
   });
 
@@ -213,6 +237,7 @@ export function computeFgrAvailable(input: {
           if (excess <= 0.0001) break;
           const cut = Math.min(p.left, excess);
           p.left -= cut;
+          p.cut += cut;
           excess -= cut;
         }
       } else if (onHand - packed >= 0.5 && w) {
@@ -221,6 +246,7 @@ export function computeFgrAvailable(input: {
           groupKey: `SAFETY__${itemId}`,
           order: null,
           left: extra,
+          cut: 0,
           batch: {
             itemId,
             itemCode: w.itemCode,
@@ -240,10 +266,12 @@ export function computeFgrAvailable(input: {
   // 4. Group by customer / SOC / item / packing style.
   const rows = new Map<string, FgrAvailableRow>();
   for (const p of pieces) {
-    if (p.left <= 0.0001) continue;
+    if (p.left <= 0.0001 && p.cut <= 0.0001) continue;
     const b = p.batch;
     const qty = Number(b.qty) || 0;
     const share = qty > 0 ? p.left / qty : 0;
+    const price =
+      Number(p.order?.unitPriceByItem?.get(b.itemId)) || Number(input.itemPriceById?.get(b.itemId)) || 0;
     const style = packingStyleOf(b.remarks);
     const rowKey = `${p.groupKey}__${style.toLowerCase()}`;
     const row =
@@ -261,12 +289,24 @@ export function computeFgrAvailable(input: {
         readyCartons: 0,
         readyQty: 0,
         readyPcs: 0,
+        readyWeightKg: 0,
+        readyValue: 0,
+        shortfallQty: 0,
+        shortfallCartons: 0,
         batchNos: [],
         oldestPackedAt: null,
       } as FgrAvailableRow);
     row.readyCartons += (Number(b.cartons) || 0) * share;
     row.readyQty += p.left;
     row.readyPcs += (Number(b.pcs) || 0) * share;
+    row.readyWeightKg += (Number(b.weightKg) || 0) * share;
+    row.readyValue += p.left * price;
+    row.shortfallQty += p.cut;
+    row.shortfallCartons += qty > 0 ? (Number(b.cartons) || 0) * (p.cut / qty) : 0;
+    if (p.left <= 0.0001) {
+      rows.set(rowKey, row);
+      continue;
+    }
     const batchNo = packingBatchNoOf(b.remarks);
     if (batchNo && !row.batchNos.includes(batchNo)) row.batchNos.push(batchNo);
     if (b.packedAt) {
@@ -282,6 +322,10 @@ export function computeFgrAvailable(input: {
       readyCartons: Math.round(r.readyCartons),
       readyQty: round2(r.readyQty),
       readyPcs: Math.round(r.readyPcs),
+      readyWeightKg: Math.round(r.readyWeightKg * 10) / 10,
+      readyValue: Math.round(r.readyValue),
+      shortfallQty: round2(r.shortfallQty),
+      shortfallCartons: Math.round(r.shortfallCartons),
     }))
     // Zero-hide: a row that rounds to 0 in the sales unit is not shown.
     .filter((r) => Math.round(r.readyQty) > 0)

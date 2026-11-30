@@ -105,4 +105,37 @@ describe('computeFgrAvailable (Sales Intelligence: FGR Available)', () => {
     });
     expect(rows.map((r) => [r.itemCode, r.readyQty])).toEqual([['SPI-FG-SPK-001', 1850]]);
   });
+
+  it('merges "Customer Branded Printed Bag (Poly Bag)" into one style and reports the warehouse shortfall, weight and value', () => {
+    const b = (no: string, style: string, qty: number, at: string) =>
+      batch({
+        itemId: 'spk002',
+        itemCode: 'SPI-FG-SPK-002',
+        remarks: `Batch: ${no} | SOC: SOC-2026-05831 | Style: ${style} | Cartons: ${qty / 10} (${qty} Gross) | Weight: ${qty} KG`,
+        qty,
+        cartons: qty / 10,
+        weightKg: qty,
+        packedAt: at,
+      });
+    const rows = computeFgrAvailable({
+      openOrders: [
+        { socNo: 'SOC-2026-05831', customerName: 'CROWN FIT PAKISTAN', unitPriceByItem: new Map([['spk002', 1000]]) },
+      ],
+      batches: [
+        b('PKG-A', 'Customer Branded Printed Bag (Poly Bag)', 530, '2026-10-10'),
+        b('PKG-B', 'Customer Branded Printed Bag', 750, '2026-11-20'),
+        b('PKG-C', 'Plain White Poly Bag (Without Sticker)', 220, '2026-11-27'),
+      ],
+      dispatchedBySocItem: new Map(),
+      // 1,500 GRS packed, 1,450 GRS on hand: 5 CTN went out on another SOC's delivery.
+      warehouseByItem: new Map([['spk002', { itemId: 'spk002', itemCode: 'SPI-FG-SPK-002', uom: 'GRS', qty: 1450, pcs: 208800 }]]),
+    });
+    expect(rows.map((r) => [r.packingStyle, r.readyCartons, r.readyQty, r.shortfallCartons])).toEqual([
+      ['Customer Branded Printed Bag', 123, 1230, 5],
+      ['Plain White Poly Bag (Without Sticker)', 22, 220, 0],
+    ]);
+    expect(rows[0].readyWeightKg).toBe(1230);
+    expect(rows[0].readyValue).toBe(1230000);
+    expect(rows[0].batchNos).toEqual(['PKG-A', 'PKG-B']);
+  });
 });

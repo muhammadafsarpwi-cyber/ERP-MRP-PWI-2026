@@ -38,6 +38,7 @@ import {
   FgrWarehouseStock,
   packingCartonsOf,
   packingGrossOf,
+  packingWeightKgOf,
 } from './fgr-available.util';
 
 /** YYYY-MM-DD of a date in the server's local calendar (toISOString() would shift it to UTC). */
@@ -2156,7 +2157,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     if (!manager) return [];
     const rawOrders = await this.orderRepo.find({
       where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds),
-      relations: ['customer'],
+      relations: ['customer', 'items'],
     });
     const openOrders = rawOrders
       .filter((o) => isCommittedOrderStatus(o.status))
@@ -2165,6 +2166,11 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         socNo: String(o.orderNumber || ''),
         customerId: o.customerId || null,
         customerName: o.customer?.companyName || 'N/A',
+        unitPriceByItem: new Map(
+          (o.items || [])
+            .filter((it: any) => it.itemId && Number(it.unitPrice) > 0)
+            .map((it: any) => [String(it.itemId), Number(it.unitPrice)] as [string, number]),
+        ),
       }));
 
     const [entryRows, stockRows, shippedRows, balanceRows]: [any[], any[], any[], any[]] = await Promise.all([
@@ -2213,6 +2219,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       manager.query(
         `SELECT b.item_id AS "itemId", i.item_code AS "itemCode", i.name AS "itemName",
                 su.code AS "salesUom", bu.code AS "baseUom", i.division_id AS "divisionId",
+                COALESCE(NULLIF(i.selling_price, 0), i.cost_price, 0)::float AS price,
                 SUM(b.on_hand)::float AS "onHand"
            FROM public.inventory_balances b
            JOIN public.items i ON i.id = b.item_id
@@ -2220,7 +2227,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
            LEFT JOIN public.uoms su ON su.id = i.sales_uom_id
           WHERE b.company_id = $1
             AND UPPER(COALESCE(i.item_type, '')) = 'FINISHED_GOOD'
-          GROUP BY b.item_id, i.item_code, i.name, su.code, bu.code, i.division_id`,
+          GROUP BY b.item_id, i.item_code, i.name, su.code, bu.code, i.division_id, i.selling_price, i.cost_price`,
         [companyId],
       ),
     ]);
@@ -2252,13 +2259,16 @@ export class SalesAnalyticsService implements OnModuleDestroy {
           : this.convertQty(pcs, r.baseUom || 'PCS', r.salesUom || r.baseUom || 'PCS'),
         pcs,
         cartons: packingCartonsOf(r.remarks, pcs),
+        weightKg: packingWeightKgOf(r.remarks),
         divisionId: r.divisionId ? String(r.divisionId) : null,
       };
     };
 
     // Live warehouse on-hand per FG item, in its sales unit: the FGR total per item equals it.
     const warehouseByItem = new Map<string, FgrWarehouseStock>();
+    const itemPriceById = new Map<string, number>();
     for (const r of balanceRows) {
+      if (Number(r.price) > 0) itemPriceById.set(String(r.itemId), Number(r.price));
       const pcs = Math.max(0, Number(r.onHand) || 0);
       const salesUom = String(r.salesUom || r.baseUom || 'PCS').toUpperCase();
       warehouseByItem.set(String(r.itemId), {
@@ -2280,6 +2290,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         ? null
         : new Set(toDivisionList(allowedDivisionIds).map(String)),
       warehouseByItem,
+      itemPriceById,
     });
   }
 

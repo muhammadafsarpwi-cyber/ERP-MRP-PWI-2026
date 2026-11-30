@@ -1773,7 +1773,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const [allocateBatchCartonOverrides, setAllocateBatchCartonOverrides] = useState<Record<string, number>>({});
   const [allocateTargetCustomer, setAllocateTargetCustomer] = useState<string>('');
   const [allocateTargetSoc, setAllocateTargetSoc] = useState<string>('');
-  const [allocatePackagingStyle, setAllocatePackagingStyle] = useState<string>('Customer Branded Printed Bag (Poly Bag)');
+  const [allocatePackagingStyle, setAllocatePackagingStyle] = useState<string>('Customer Branded Printed Bag');
   const [allocateDate, setAllocateDate] = useState<string>(dayjs().format('YYYY-MM-DD'));
   const [allocateFilterItemCode, setAllocateFilterItemCode] = useState<string>('ALL');
   const [allocateSearchText, setAllocateSearchText] = useState<string>('');
@@ -6965,7 +6965,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   value={allocatePackagingStyle}
                   onChange={(val) => setAllocatePackagingStyle(val)}
                   options={[
-                    { value: 'Customer Branded Printed Bag (Poly Bag)', label: '🛍️ Customer Branded Printed Bag (Poly Bag)' },
+                    { value: 'Customer Branded Printed Bag', label: '🛍️ Customer Branded Printed Bag' },
                     { value: 'Customer Branded Printed Box', label: '📦 Customer Branded Printed Box' },
                     { value: 'White Poly Bag with Brand Sticker', label: '🏷️ White Poly Bag with Brand Sticker' },
                     { value: 'Plain White Poly Bag (Without Sticker)', label: '⚪ Plain White Poly Bag (Without Sticker)' },

@@ -250,3 +250,98 @@ export function buildNippleDeficitWhatsApp(params: {
     items: itemLines.join('\n').trim(),
   }, collectPackingOperators(pendingNippleEntries), generatedBy);
 }
+
+/** One FGR Available line (Sales Intelligence), as `buildFgrAvailableWhatsApp` reads it. */
+export interface FgrAvailableWhatsAppRow {
+  customerName: string;
+  socNo: string | null;
+  isSafetyStock: boolean;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  uom: string;
+  packingStyle: string;
+  readyCartons: number;
+  readyQty: number;
+  readyPcs: number;
+  readyWeightKg?: number;
+  readyValue?: number;
+}
+
+/**
+ * Sales Intelligence -> FGR Available on WhatsApp, in the same [PKG-FGR]
+ * "FGR Finished Goods Warehouse Stock Report" layout the Packing Department
+ * Hub sends: customer -> SOC -> item, with the ready cartons of each packing
+ * style, then the executive totals.
+ */
+export function buildFgrAvailableWhatsApp(params: {
+  rows: FgrAvailableWhatsAppRow[];
+  warehouse?: string;
+  generatedBy?: string;
+}): string {
+  const rows = params.rows.filter((r) => Math.round(Number(r.readyQty) || 0) > 0);
+  const qty = (n: number, unit: string) => `${formatNumber(n, 0)} ${unit || 'GRS'}`;
+
+  // customer -> SOC -> item -> styles (first-seen order; rows arrive sorted)
+  const customers = new Map<string, { name: string; socs: Map<string, Map<string, FgrAvailableWhatsAppRow[]>> }>();
+  rows.forEach((r) => {
+    // Trim names: "*ALI SHAH AUTOS *" (trailing space) is not bold on WhatsApp.
+    const custName = String(r.customerName || '').replace(/\s+/g, ' ').trim();
+    const custKey = r.isSafetyStock ? '__safety__' : custName.toUpperCase();
+    const cust = customers.get(custKey) || { name: custName, socs: new Map() };
+    const socKey = r.socNo || '';
+    const items = cust.socs.get(socKey) || new Map<string, FgrAvailableWhatsAppRow[]>();
+    const list = items.get(r.itemId) || [];
+    list.push(r);
+    items.set(r.itemId, list);
+    cust.socs.set(socKey, items);
+    customers.set(custKey, cust);
+  });
+
+  const lines: string[] = [];
+  let cIdx = 0;
+  customers.forEach((cust) => {
+    cIdx += 1;
+    lines.push(`\n*Customer ${cIdx}: ${cust.name}*`);
+    cust.socs.forEach((items, socNo) => {
+      lines.push(`   • SOC #: ${socNo || 'Not tagged'}`);
+      let iIdx = 0;
+      items.forEach((styles) => {
+        iIdx += 1;
+        const first = styles[0];
+        const unit = first.uom || 'GRS';
+        const sum = (f: (r: FgrAvailableWhatsAppRow) => number) => styles.reduce((s, r) => s + (Number(f(r)) || 0), 0);
+        lines.push(`   ${iIdx}. *${String(first.itemCode || '').trim()}* — ${String(first.itemName || '').trim()}`);
+        styles.forEach((st) => {
+          const ctn = Number(st.readyCartons) || 0;
+          lines.push(
+            `      • Packing Style: ${st.packingStyle} — *${ctn > 0 ? `${formatNumber(ctn, 0)} CTN / ` : ''}${qty(st.readyQty, unit)}*`,
+          );
+        });
+        lines.push(`      • Pieces: *${formatNumber(sum((r) => r.readyPcs), 0)} PCS*`);
+        lines.push(`      • Gross: *${qty(sum((r) => r.readyQty), unit)}*`);
+        lines.push(`      • Cartons: *${formatNumber(sum((r) => r.readyCartons), 0)} CTN*`);
+        lines.push(`      • Weight: *${formatNumber(sum((r) => r.readyWeightKg || 0), 1)} KG*`);
+      });
+    });
+  });
+
+  // Quantities are added per unit and never mixed ("12,909 GRS · 500 M").
+  const byUnit = new Map<string, number>();
+  rows.forEach((r) => byUnit.set(r.uom || 'GRS', (byUnit.get(r.uom || 'GRS') || 0) + (Number(r.readyQty) || 0)));
+  const totalQty = Array.from(byUnit.entries()).map(([u, n]) => qty(n, u)).join(' · ') || '0 GRS';
+  const total = (f: (r: FgrAvailableWhatsAppRow) => number) => rows.reduce((s, r) => s + (Number(f(r)) || 0), 0);
+
+  return renderPacking('[PKG-FGR]', {
+    company: DEFAULT_COMPANY_NAME,
+    warehouse: params.warehouse || 'FG Dispatch Warehouse',
+    date: dayjs().format('DD-MMM-YYYY'),
+    time: dayjs().format('hh:mm A'),
+    items: lines.join('\n').trimStart() || 'No ready finished goods stock.',
+    total_pcs: `${formatNumber(total((r) => r.readyPcs), 0)} PCS`,
+    total_gross: totalQty,
+    total_cartons: `${formatNumber(total((r) => r.readyCartons), 0)} CTN`,
+    total_weight: `${formatNumber(total((r) => r.readyWeightKg || 0), 1)} KG`,
+    total_valuation: `PKR ${formatNumber(total((r) => r.readyValue || 0), 0)}`,
+  }, [], params.generatedBy);
+}

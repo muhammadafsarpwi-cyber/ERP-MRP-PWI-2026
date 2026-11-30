@@ -12,6 +12,9 @@ interface FgrAvailablePanelProps {
   loading: boolean;
   printMode?: boolean;
   showDivision?: boolean;
+  /** Filter text, owned by the page so the WhatsApp report shares the same rows. */
+  search?: string;
+  onSearchChange?: (value: string) => void;
 }
 
 const fmt0 = (n: number) => formatDecimal(Number(n) || 0, 0);
@@ -21,8 +24,17 @@ const fmtParts = (parts: Parameters<typeof formatQtyParts>[0]) => formatQtyParts
  * FGR Available: live ready finished goods in the FG warehouse by customer,
  * item and packing style. Rows with zero ready stock are never shown.
  */
-const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({ rows, loading, printMode, showDivision }) => {
-  const [search, setSearch] = useState('');
+const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
+  rows,
+  loading,
+  printMode,
+  showDivision,
+  search: controlledSearch,
+  onSearchChange,
+}) => {
+  const [localSearch, setLocalSearch] = useState('');
+  const search = controlledSearch ?? localSearch;
+  const setSearch = onSearchChange ?? setLocalSearch;
   const visible = useMemo(() => filterFgrRows(rows, search), [rows, search]);
   const summary = useMemo(() => summarizeFgr(visible), [visible]);
 
@@ -99,7 +111,23 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({ rows, loading, pr
       align: 'right',
       width: 110,
       sorter: (a, b) => a.readyCartons - b.readyCartons,
-      render: (n: number) => (n > 0 ? <span style={{ fontWeight: 700 }}>{fmt0(n)}</span> : '—'),
+      render: (n: number, r) => {
+        const short = Number(r.shortfallCartons) || 0;
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+            <span style={{ fontWeight: 700 }}>{n > 0 ? fmt0(n) : '—'}</span>
+            {short > 0 && (
+              <Tooltip
+                title={`Daily Packing Entry shows ${fmt0(n + short)} CTN packed and not dispatched, but the warehouse balance holds ${fmt0(short)} CTN (${fmt0(Number(r.shortfallQty) || 0)} ${fgrUnitOf(r)}) less. Usually another order's delivery took these cartons.`}
+              >
+                <Tag color="orange" style={{ margin: 0, fontSize: 10.5, fontWeight: 700 }}>
+                  {fmt0(short)} CTN short in warehouse
+                </Tag>
+              </Tooltip>
+            )}
+          </div>
+        );
+      },
     },
     {
       title: 'Ready Qty',

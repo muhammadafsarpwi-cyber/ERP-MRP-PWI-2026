@@ -60,6 +60,11 @@ export interface FgrRow {
   readyCartons: number;
   readyQty: number;
   readyPcs: number;
+  readyWeightKg?: number;
+  readyValue?: number;
+  /** Packed per Daily Packing Entry but not in the warehouse (see the backend reconciliation). */
+  shortfallQty?: number;
+  shortfallCartons?: number;
   batchNos: string[];
   oldestPackedAt: string | null;
   __unit?: string;

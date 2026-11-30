@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { normalizePackingStyle } from '../../../common/packing-style.util';
 import { Repository, EntityManager, DeepPartial, In, DataSource, ILike } from 'typeorm';
 import {
   ProductionEntry,
@@ -6079,7 +6080,7 @@ addToDept(org, {
       const grsMatch = text.match(/Gross:\s*([\d.]+)/i) || text.match(/\(([\d.]+)\s*Gross/i) || text.match(/([\d.]+)\s*GRS/i);
       const ctn = ctnMatch ? Number(ctnMatch[1]) : Math.round(pcs / 1440);
       const grs = grsMatch ? Number(grsMatch[1]) : Math.round(pcs / 144);
-      const style = (text.match(/Style:\s*([^|\]\n]+)/i)?.[1] || '').trim() || 'Not recorded';
+      const style = normalizePackingStyle(text.match(/Style:\s*([^|\]\n]+)/i)?.[1]) || 'Not recorded';
       const batchNo = (text.match(/Batch:\s*([^|\s\]]+)/i)?.[1] || '').trim();
       for (const [soc, lowerSoc] of lowerSocs) {
         if (!lowerText.includes(lowerSoc)) continue;
