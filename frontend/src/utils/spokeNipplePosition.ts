@@ -85,7 +85,11 @@ function remarkTag(remarks: unknown, tag: string): string {
 
 /** SOC number written on a packing batch ("SOC: SOC-2026-05806"). */
 export function packingSocTag(remarks: unknown): string {
-  return remarkTag(remarks, 'SOC');
+  const tag = remarkTag(remarks, 'SOC');
+  // Item-line remarks read "… (SOC: SOC-2026-05831) | …": the tag runs up to
+  // the "|", so keep only the SOC number (never the trailing ")").
+  const socNo = tag.match(/SOC-\d{4}-\d+/i);
+  return socNo ? socNo[0] : tag.replace(/[)\s]+$/, '');
 }
 
 /** Normalises SOC numbers so "SOC-2026-5817" and "soc-2026-05817" match. */

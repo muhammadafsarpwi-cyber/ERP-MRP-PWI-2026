@@ -33,8 +33,9 @@ import {
 } from './spoke-nipple-position.util';
 import {
   CanonicalPackingTotals,
+  packedForItem,
+  packedForSocItem,
   parsePackingBatch,
-  socItemKey,
   summarizeCanonicalPacking,
 } from './canonical-packing.util';
 import {
@@ -908,8 +909,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     const [entries, openStock] = await Promise.all([
       this.orderRepo.manager
         .query(
-          `SELECT pe.item_id AS "itemId", pe.remarks, pe.actual_quantity::float AS pcs
+          `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.actual_quantity::float AS pcs
              FROM production_entries pe
+             LEFT JOIN items i ON i.id = pe.item_id
             WHERE pe.company_id = $1
               AND pe.is_active = true
               AND pe.machine_no = 'HAND-PACK'`,
@@ -918,8 +920,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         .catch(() => []),
       this.orderRepo.manager
         .query(
-          `SELECT sl.item_id AS "itemId", sl.notes AS remarks, sl.quantity::float AS pcs
+          `SELECT sl.item_id AS "itemId", i.item_code AS "itemCode", sl.notes AS remarks, sl.quantity::float AS pcs
              FROM stock_ledger sl
+             LEFT JOIN items i ON i.id = sl.item_id
             WHERE sl.company_id = $1
               AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')`,
           [companyId],
@@ -1499,7 +1502,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       const deliveredQuantity = Math.max(deliveredFromLines, shippedFromOrderItems);
       const returnedQuantity = curReturnLines.reduce((sum, rl) => sum + (Number(rl.quantity) || 0), 0);
       const producedQuantityBase = curProdOrders.reduce((sum, po) => sum + (Number(po.completedQuantity) || 0), 0);
-      const canonicalPackedGrs = canonicalPacking.byItem.get(item.id);
+      const canonicalPackedGrs = packedForItem(canonicalPacking, item.id, item.itemCode);
       const producedQuantity =
         canonicalPackedGrs !== undefined && String(salesUomCode).toUpperCase() === 'GRS'
           ? Math.round(canonicalPackedGrs * 100) / 100
@@ -1964,7 +1967,6 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     // Packed quantity per SOC and item: the canonical Daily Packing Entry rows
     // (HAND-PACK entries + opening-stock packing), so this tab matches it exactly.
     const canonicalPacking = await this.loadCanonicalPacking(companyId);
-    const prodBySocItem = canonicalPacking.bySocItem;
     const prodBySoc = canonicalPacking.bySoc;
 
     // Production orders linked (fallback)
@@ -1990,7 +1992,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         const isItemDelivered = isOrderDelivered || String(item.status).trim().toLowerCase() === 'delivered';
 
         let itemDelivered = shippedBySocItem.get(`${order.orderNumber}__${item.itemId}`) ?? Number(item.shippedQuantity || 0);
-        const rawItemProduced = prodBySocItem.get(socItemKey(order.orderNumber, item.itemId)) ?? (prodBySoItem.get(item.id) || 0);
+        const rawItemProduced =
+          packedForSocItem(canonicalPacking, order.orderNumber, item.itemId, (item as any).item?.itemCode) ??
+          (prodBySoItem.get(item.id) || 0);
         
         // Fulfillment production allocated to this order: at least what was shipped, capped at ordered requirement
         let itemProduced = Math.min(itemOrdered, Math.max(itemDelivered, rawItemProduced));
