@@ -5929,10 +5929,15 @@ addToDept(org, {
    * SOCs in a single pair of queries. Sales Intelligence (Order Fulfillment,
    * Items & FG) calls this so it shows exactly what Daily Packing Entry shows.
    *
-   * Rows: active HAND-PACK production entries and opening-stock packing rows
-   * in `stock_ledger` whose remarks / notes contain the SOC number (same as
-   * `ILIKE '%SOC%'`). Result: SOC (as passed in) -> item id AND item code ->
+   * Rows: active hand-packing production entries and opening-stock packing
+   * rows in `stock_ledger` whose remarks / notes contain the SOC number (same
+   * as `ILIKE '%SOC%'`). Result: SOC (as passed in) -> item id AND item code ->
    * packed cartons / gross / pieces.
+   *
+   * Hand-packing entries are saved with a batch-specific machine number
+   * ("HAND-PACK-PKG-2026-0001-1796015245012", "HAND-PACK-NP-…"), so the filter
+   * is a prefix match. An exact `machine_no = 'HAND-PACK'` only found old
+   * entries and returned nothing for current SOCs (e.g. SOC-2026-05831).
    */
   async findPackingSocSummaries(
     companyId: string,
@@ -5957,7 +5962,7 @@ addToDept(org, {
       `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.actual_quantity::float AS pcs
          FROM production_entries pe
          LEFT JOIN items i ON i.id = pe.item_id
-        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no = 'HAND-PACK'
+        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no ILIKE 'HAND-PACK%'
           AND pe.remarks ILIKE ANY($2::text[])${scope}${exclude}`,
       params,
     );

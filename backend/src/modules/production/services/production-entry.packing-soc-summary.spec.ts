@@ -76,11 +76,25 @@ describe('ProductionEntryService.findPackingSocSummaries (Daily Packing Entry = 
     await service.findPackingSocSummaries('company-1', [SOC, 'SOC-2026-05999', SOC, '']);
     expect(query).toHaveBeenCalledTimes(2);
     const [entriesSql, entriesParams] = query.mock.calls[0];
-    expect(entriesSql).toContain("pe.is_active = true AND pe.machine_no = 'HAND-PACK'");
+    expect(entriesSql).toContain("pe.is_active = true AND pe.machine_no ILIKE 'HAND-PACK%'");
     expect(entriesSql).toContain('pe.remarks ILIKE ANY($2::text[])');
     expect(entriesParams[0]).toBe('company-1');
     expect(entriesParams[1]).toEqual([`%${SOC}%`, '%SOC-2026-05999%']);
     expect(query.mock.calls[1][0]).toContain('sl.notes ILIKE ANY($2::text[])');
+  });
+
+  it('finds entries saved with batch-specific machine numbers (HAND-PACK-PKG-…), not only "HAND-PACK"', async () => {
+    // Live SOC-2026-05831: all 22 entries use machine numbers like these.
+    const machines = ['HAND-PACK', 'HAND-PACK-PKG-2026-0001-1796015245012', 'HAND-PACK-PKG-2026-0983-A-918866', 'HAND-PACK-NP-1795000000000'];
+    const { service, query } = makeService();
+    await service.findPackingSocSummaries('company-1', [SOC]);
+    const entriesSql: string = query.mock.calls[0][0];
+    expect(entriesSql).not.toMatch(/machine_no\s*=\s*'HAND-PACK'/);
+    // The SQL pattern 'HAND-PACK%' (ILIKE, so case-insensitive) matches each of them.
+    const pattern = entriesSql.match(/machine_no ILIKE '([^']+)'/)![1];
+    const asRegex = new RegExp(`^${pattern.replace(/%/g, '.*')}$`, 'i');
+    machines.forEach((m) => expect(m).toMatch(asRegex));
+    expect('MACHINE-07').not.toMatch(asRegex);
   });
 
   it('returns nothing and runs no query for an empty SOC list', async () => {
