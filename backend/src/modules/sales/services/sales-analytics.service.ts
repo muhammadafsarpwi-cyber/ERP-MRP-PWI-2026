@@ -26,11 +26,23 @@ import {
   classifyPackingBatch,
   isOpenWithoutNipplePacking,
   packingSocTag,
+  normalizeSocNo,
   packedAgainstOrders,
   buildSocNoIndex,
   resolveDeliveryLineOrderId,
 } from './spoke-nipple-position.util';
 import { ProductionEntryService } from '../../production/services/production-entry.service';
+import {
+  computeFgrAvailable,
+  FgrPackingBatch,
+  FgrWarehouseStock,
+  packingCartonsOf,
+  packingGrossOf,
+} from './fgr-available.util';
+
+/** YYYY-MM-DD of a date in the server's local calendar (toISOString() would shift it to UTC). */
+const localDateKey = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** Packed cartons / gross / pieces per SOC -> item id and item code (Daily Packing Entry). */
 type SocPackingSummaries = Record<string, Record<string, { packedCartons: number; packedGross: number; packedPcs: number }>>;
@@ -196,7 +208,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         case 'all' as any:
           return {};
         case SalesAnalyticsPeriod.TODAY: {
-          const today = now.toISOString().split('T')[0];
+          const today = localDateKey(now);
           return { startDate: today, endDate: today };
         }
         case SalesAnalyticsPeriod.THIS_WEEK: {
@@ -206,8 +218,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
           const sunday = new Date(monday);
           sunday.setDate(monday.getDate() + 6);
           return {
-            startDate: monday.toISOString().split('T')[0],
-            endDate: sunday.toISOString().split('T')[0],
+            startDate: localDateKey(monday),
+            endDate: localDateKey(sunday),
           };
         }
         case SalesAnalyticsPeriod.THIS_MONTH: {
@@ -216,8 +228,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
           const start = new Date(year, month, 1);
           const end = new Date(year, month + 1, 0);
           return {
-            startDate: start.toISOString().split('T')[0],
-            endDate: end.toISOString().split('T')[0],
+            startDate: localDateKey(start),
+            endDate: localDateKey(end),
           };
         }
         case SalesAnalyticsPeriod.THIS_QUARTER: {
@@ -2056,6 +2068,218 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         fulfillmentPercentage,
         items: itemBreakdowns,
       };
+    });
+  }
+
+  /**
+   * Order Fulfillment period activity: what was actually packed (Daily Packing
+   * Entry HAND-PACK batches, in each item's sales unit) and actually dispatched
+   * (confirmed / shipped / delivered delivery notes) between the period dates,
+   * in the division scope. "All Time" has no date bounds.
+   */
+  async getFulfillmentPeriodActivity(
+    companyId: string,
+    filter?: SalesAnalyticsFilterDto,
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    const { startDate, endDate } = this.resolveDateRange(filter);
+    const scope = isUnrestricted(allowedDivisionIds) ? null : toDivisionList(allowedDivisionIds);
+    const manager = typeof this.orderRepo.manager?.query === 'function' ? this.orderRepo.manager : null;
+    const [packRows, dispatchRows]: [any[], any[]] = manager
+      ? await Promise.all([
+          manager
+            .query(
+              `SELECT pe.remarks, pe.actual_quantity::float AS pcs, bu.code AS base_uom, su.code AS sales_uom
+                 FROM public.production_entries pe
+                 JOIN public.items i ON i.id = pe.item_id
+                 LEFT JOIN public.uoms bu ON bu.id = i.base_uom_id
+                 LEFT JOIN public.uoms su ON su.id = i.sales_uom_id
+                WHERE pe.company_id = $1
+                  AND pe.is_active = true
+                  AND pe.machine_no ILIKE 'HAND-PACK%'
+                  AND UPPER(COALESCE(i.item_type, '')) = 'FINISHED_GOOD'
+                  AND ($2::text[] IS NULL OR COALESCE(pe.division_id, i.division_id)::text = ANY($2::text[]))
+                  AND ($3::date IS NULL OR pe.entry_date >= $3::date)
+                  AND ($4::date IS NULL OR pe.entry_date <= $4::date)`,
+              [companyId, scope, startDate || null, endDate || null],
+            )
+            .catch(() => []),
+          manager
+            .query(
+              `SELECT sd.id AS delivery_id, sdl.quantity::float AS qty
+                 FROM erp_sales.sales_delivery_lines sdl
+                 JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
+                 LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
+                 LEFT JOIN public.items i ON i.id = sdl.item_id
+                WHERE sd.company_id = $1
+                  AND sd.deleted_at IS NULL
+                  AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+                  AND ($2::text[] IS NULL OR COALESCE(so.division_id, i.division_id)::text = ANY($2::text[]))
+                  AND ($3::date IS NULL OR sd.delivery_date::date >= $3::date)
+                  AND ($4::date IS NULL OR sd.delivery_date::date <= $4::date)`,
+              [companyId, scope, startDate || null, endDate || null],
+            )
+            .catch(() => []),
+        ])
+      : [[], []];
+
+    let packedQty = 0;
+    let packedCartons = 0;
+    for (const r of packRows) {
+      const pcs = Number(r.pcs) || 0;
+      const salesUom = String(r.sales_uom || r.base_uom || 'PCS').toUpperCase();
+      packedQty +=
+        salesUom === 'GRS' || salesUom === 'GROSS'
+          ? packingGrossOf(r.remarks, pcs)
+          : this.convertQty(pcs, r.base_uom || 'PCS', r.sales_uom || r.base_uom || 'PCS');
+      packedCartons += packingCartonsOf(r.remarks, pcs);
+    }
+    const dispatchedQty = dispatchRows.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
+    return {
+      period: filter?.period || null,
+      startDate: startDate || null,
+      endDate: endDate || null,
+      packedQty: Math.round(packedQty * 100) / 100,
+      packedCartons: Math.round(packedCartons),
+      packingBatches: packRows.length,
+      dispatchedQty: Math.round(dispatchedQty * 100) / 100,
+      deliveryNotes: new Set(dispatchRows.map((r) => String(r.delivery_id))).size,
+    };
+  }
+
+  /**
+   * FGR Available: live ready finished goods by customer, SOC, item and packing
+   * style (see `computeFgrAvailable`). Only rows with ready stock above zero.
+   */
+  async getFgrAvailable(companyId: string, allowedDivisionIds?: DivisionAccess) {
+    const manager = typeof this.orderRepo.manager?.query === 'function' ? this.orderRepo.manager : null;
+    if (!manager) return [];
+    const rawOrders = await this.orderRepo.find({
+      where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds),
+      relations: ['customer'],
+    });
+    const openOrders = rawOrders
+      .filter((o) => isCommittedOrderStatus(o.status))
+      .filter((o) => !['delivered', 'closed', 'cancelled'].includes(String(o.status || '').trim().toLowerCase()))
+      .map((o) => ({
+        socNo: String(o.orderNumber || ''),
+        customerId: o.customerId || null,
+        customerName: o.customer?.companyName || 'N/A',
+      }));
+
+    const [entryRows, stockRows, shippedRows, balanceRows]: [any[], any[], any[], any[]] = await Promise.all([
+      manager.query(
+        `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", i.name AS "itemName",
+                su.code AS "salesUom", bu.code AS "baseUom",
+                pe.remarks, pe.packing_mode AS "packingMode", pe.actual_quantity::float AS pcs,
+                COALESCE(pe.entry_date, pe.created_at) AS "packedAt",
+                COALESCE(pe.division_id, i.division_id) AS "divisionId"
+           FROM public.production_entries pe
+           JOIN public.items i ON i.id = pe.item_id
+           LEFT JOIN public.uoms bu ON bu.id = i.base_uom_id
+           LEFT JOIN public.uoms su ON su.id = i.sales_uom_id
+          WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no ILIKE 'HAND-PACK%'
+            AND UPPER(COALESCE(i.item_type, '')) = 'FINISHED_GOOD'
+            AND (pe.remarks ILIKE '%SOC%' OR pe.remarks ILIKE '%SAFETY%')
+          ORDER BY COALESCE(pe.entry_date, pe.created_at), pe.created_at`,
+        [companyId],
+      ),
+      manager.query(
+        `SELECT sl.item_id AS "itemId", i.item_code AS "itemCode", i.name AS "itemName",
+                su.code AS "salesUom", bu.code AS "baseUom",
+                sl.notes AS remarks, NULL AS "packingMode", sl.quantity::float AS pcs,
+                COALESCE(sl.transaction_date, sl.created_at) AS "packedAt",
+                i.division_id AS "divisionId"
+           FROM public.stock_ledger sl
+           JOIN public.items i ON i.id = sl.item_id
+           LEFT JOIN public.uoms bu ON bu.id = i.base_uom_id
+           LEFT JOIN public.uoms su ON su.id = i.sales_uom_id
+          WHERE sl.company_id = $1
+            AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
+            AND COALESCE(sl.direction, 'IN') = 'IN'
+            AND UPPER(COALESCE(i.item_type, '')) = 'FINISHED_GOOD'
+            AND (sl.notes ILIKE '%SOC%' OR sl.notes ILIKE '%SAFETY%')`,
+        [companyId],
+      ),
+      manager.query(
+        `SELECT so.order_number AS header_soc, sdl.item_id, sdl.description, sdl.quantity::float AS qty
+           FROM erp_sales.sales_delivery_lines sdl
+           JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
+           LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
+          WHERE sd.company_id = $1 AND sd.deleted_at IS NULL
+            AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')`,
+        [companyId],
+      ),
+      manager.query(
+        `SELECT b.item_id AS "itemId", i.item_code AS "itemCode", i.name AS "itemName",
+                su.code AS "salesUom", bu.code AS "baseUom", i.division_id AS "divisionId",
+                SUM(b.on_hand)::float AS "onHand"
+           FROM public.inventory_balances b
+           JOIN public.items i ON i.id = b.item_id
+           LEFT JOIN public.uoms bu ON bu.id = i.base_uom_id
+           LEFT JOIN public.uoms su ON su.id = i.sales_uom_id
+          WHERE b.company_id = $1
+            AND UPPER(COALESCE(i.item_type, '')) = 'FINISHED_GOOD'
+          GROUP BY b.item_id, i.item_code, i.name, su.code, bu.code, i.division_id`,
+        [companyId],
+      ),
+    ]);
+
+    // Same SOC attribution as Order Fulfillment: the line's own [SOC: …] tag, else the header SOC.
+    const dispatchedBySocItem = new Map<string, number>();
+    for (const r of shippedRows) {
+      const socMatch = r.description?.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
+      const soc = normalizeSocNo(socMatch ? socMatch[1].trim() : r.header_soc);
+      if (!soc || !r.item_id) continue;
+      const key = `${soc}__${r.item_id}`;
+      dispatchedBySocItem.set(key, (dispatchedBySocItem.get(key) || 0) + (Number(r.qty) || 0));
+    }
+
+    const toBatch = (r: any): FgrPackingBatch => {
+      const pcs = Number(r.pcs) || 0;
+      const salesUom = String(r.salesUom || r.baseUom || 'GRS').toUpperCase();
+      const isGross = salesUom === 'GRS' || salesUom === 'GROSS';
+      return {
+        itemId: String(r.itemId),
+        itemCode: r.itemCode,
+        itemName: r.itemName,
+        uom: isGross ? 'GRS' : salesUom,
+        remarks: String(r.remarks || ''),
+        packingMode: r.packingMode,
+        packedAt: r.packedAt,
+        qty: isGross
+          ? packingGrossOf(r.remarks, pcs)
+          : this.convertQty(pcs, r.baseUom || 'PCS', r.salesUom || r.baseUom || 'PCS'),
+        pcs,
+        cartons: packingCartonsOf(r.remarks, pcs),
+        divisionId: r.divisionId ? String(r.divisionId) : null,
+      };
+    };
+
+    // Live warehouse on-hand per FG item, in its sales unit: the FGR total per item equals it.
+    const warehouseByItem = new Map<string, FgrWarehouseStock>();
+    for (const r of balanceRows) {
+      const pcs = Math.max(0, Number(r.onHand) || 0);
+      const salesUom = String(r.salesUom || r.baseUom || 'PCS').toUpperCase();
+      warehouseByItem.set(String(r.itemId), {
+        itemId: String(r.itemId),
+        itemCode: r.itemCode,
+        itemName: r.itemName,
+        uom: salesUom === 'GROSS' ? 'GRS' : salesUom,
+        qty: Math.round(this.convertQty(pcs, r.baseUom || 'PCS', r.salesUom || r.baseUom || 'PCS') * 100) / 100,
+        pcs,
+        divisionId: r.divisionId ? String(r.divisionId) : null,
+      });
+    }
+
+    return computeFgrAvailable({
+      openOrders,
+      batches: [...stockRows, ...entryRows].map(toBatch),
+      dispatchedBySocItem,
+      scopeDivisionIds: isUnrestricted(allowedDivisionIds)
+        ? null
+        : new Set(toDivisionList(allowedDivisionIds).map(String)),
+      warehouseByItem,
     });
   }
 

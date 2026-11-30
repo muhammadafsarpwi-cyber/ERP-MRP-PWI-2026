@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Card, Row, Col, Table, Tabs, Select, DatePicker, Button,
   Tag, Progress, Space, Typography, App, Drawer, Descriptions,
-  Segmented, Dropdown, Tooltip, Alert,
+  Segmented, Dropdown, Tooltip, Alert, Input,
 } from 'antd';
 import {
   DashboardOutlined, ShoppingCartOutlined, InboxOutlined,
@@ -13,6 +13,7 @@ import {
   AlertOutlined, SafetyCertificateOutlined,
   FileTextOutlined, SwapOutlined, TrophyOutlined,
   RollbackOutlined, TableOutlined, WhatsAppOutlined, DownOutlined,
+  SearchOutlined, GoldOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -39,6 +40,8 @@ import {
   type QtyPart,
 } from './salesAnalyticsUi';
 import usePermission from '../../hooks/usePermission';
+import FgrAvailablePanel from './FgrAvailablePanel';
+import { splitFulfillmentOrders, fgrUnitOf, type FgrRow } from './fulfillmentView.util';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
 import './SalesInvoiceManagement.css';
 
@@ -306,6 +309,7 @@ const TAB_TITLES: Record<string, string> = {
   item_analytics: 'Items & FG',
   dispatch_matrix: 'Dispatch Matrix',
   fulfillment: 'Order Fulfillment',
+  fgr_available: 'FGR Available',
   outstanding: 'Statements',
 };
 
@@ -638,6 +642,11 @@ export const SalesAnalyticsDashboard: React.FC = () => {
   const [itemAnalytics, setItemAnalytics] = useState<ItemSalesAnalysis[]>([]);
   const [fulfillmentData, setFulfillmentData] = useState<OrderFulfillment[]>([]);
   const [fgAvailability, setFgAvailability] = useState<FinishedGoodsAvailability[]>([]);
+  // Order Fulfillment: activity in the selected period (per division unit) and live FGR stock
+  const [periodActivity, setPeriodActivity] = useState<Array<{ unit: string; data: any }>>([]);
+  const [fgrRows, setFgrRows] = useState<FgrRow[]>([]);
+  const [fulfillmentSearch, setFulfillmentSearch] = useState<string>('');
+  const [fulfillmentView, setFulfillmentView] = useState<string>('pending');
   const [outstandingReport, setOutstandingReport] = useState<CustomerOutstanding[]>([]);
 
   // Drawer / Statement States
@@ -742,12 +751,22 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       } else if (tab === 'item_analytics') {
         setItemAnalytics(collectDivisionRows(await fetchPerDivision('/sales/analytics/item-analytics', params)));
       } else if (tab === 'fulfillment') {
-        const [fulResults, fgResults] = await Promise.all([
+        const [fulResults, fgResults, activityResults, fgrResults] = await Promise.all([
           fetchPerDivision('/sales/analytics/order-fulfillment', params),
           fetchPerDivision('/sales/analytics/finished-goods-availability', params),
+          fetchPerDivision('/sales/analytics/fulfillment-period-activity', params),
+          fetchPerDivision('/sales/analytics/fgr-available', {}),
         ]);
         setFulfillmentData(collectDivisionRows(fulResults));
         setFgAvailability(collectDivisionRows(fgResults));
+        setPeriodActivity(
+          activityResults
+            .filter((r) => r.res?.success && r.res?.data)
+            .map(({ unit, res }) => ({ unit, data: res.data })),
+        );
+        setFgrRows(collectDivisionRows(fgrResults));
+      } else if (tab === 'fgr_available') {
+        setFgrRows(collectDivisionRows(await fetchPerDivision('/sales/analytics/fgr-available', {})));
       } else if (tab === 'outstanding') {
         // Amounts only (PKR), so All Divisions is a single company-wide call.
         const res = await apiService.get<any>('/sales/analytics/customer-outstanding', {
@@ -1393,33 +1412,55 @@ export const SalesAnalyticsDashboard: React.FC = () => {
   ];
 
   // Order Fulfillment Summary (totals stay split by unit)
+  //   Order demand / pending balance: active (open) orders only.
+  //   Packed / delivered: actual activity within the selected period.
+  //   Ready FG: live warehouse FG balance (same figure as the FGR Available tab).
   const fulfillmentSummary = useMemo(() => {
-    const ordered = sumByUnit(fulfillmentData, 'orderedQuantity', primaryUnit);
-    const produced = sumByUnit(fulfillmentData, 'producedQuantity', primaryUnit);
-    const fgAvailable = sumByUnit(fulfillmentData, 'finishedGoodsAvailable', primaryUnit);
-    const delivered = sumByUnit(fulfillmentData, 'deliveredQuantity', primaryUnit);
-    const remaining = sumByUnit(fulfillmentData, 'remainingDeliveryQuantity', primaryUnit);
+    const openRows = fulfillmentData.filter((r) => !['delivered', 'closed'].includes(String(r.status || '').toLowerCase()));
+    const ordered = sumByUnit(openRows, 'orderedQuantity', primaryUnit);
+    const remaining = sumByUnit(openRows, 'remainingDeliveryQuantity', primaryUnit);
+    const packedInPeriod = mergeQtyParts(periodActivity.map((p) => ({ unit: p.unit, qty: Number(p.data?.packedQty) || 0 })));
+    const dispatchedInPeriod = mergeQtyParts(periodActivity.map((p) => ({ unit: p.unit, qty: Number(p.data?.dispatchedQty) || 0 })));
+    const packingBatches = periodActivity.reduce((s, p) => s + (Number(p.data?.packingBatches) || 0), 0);
+    const packedCartons = periodActivity.reduce((s, p) => s + (Number(p.data?.packedCartons) || 0), 0);
+    const deliveryNotes = periodActivity.reduce((s, p) => s + (Number(p.data?.deliveryNotes) || 0), 0);
+    const fgAvailable = mergeQtyParts(fgrRows.map((r) => ({ unit: fgrUnitOf(r), qty: Number(r.readyQty) || 0 })));
+    // Fulfillment rate: cumulative delivered vs ordered across every listed order.
+    const allOrdered = sumByUnit(fulfillmentData, 'orderedQuantity', primaryUnit);
+    const allDelivered = sumByUnit(fulfillmentData, 'deliveredQuantity', primaryUnit);
     const qtyOf = (parts: QtyPart[], unit: string) => parts.find((x) => x.unit === unit)?.qty || 0;
-    const rates = (ordered.length > 0 ? ordered : [{ unit: primaryUnit, qty: 0 }]).map(({ unit, qty }) => ({
+    const rates = (allOrdered.length > 0 ? allOrdered : [{ unit: primaryUnit, qty: 0 }]).map(({ unit, qty }) => ({
       unit,
-      deliveredPct: qty > 0 ? Math.round((qtyOf(delivered, unit) / qty) * 100) : 0,
-      producedPct: qty > 0 ? Math.round((qtyOf(produced, unit) / qty) * 100) : 0,
+      deliveredPct: qty > 0 ? Math.round((qtyOf(allDelivered, unit) / qty) * 100) : 0,
     }));
-    const formatRates = (key: 'deliveredPct' | 'producedPct') =>
-      rates.length <= 1 ? `${rates[0]?.[key] ?? 0}%` : rates.map((r) => `${r[key]}% ${r.unit}`).join(' · ');
     return {
       totalOrdersCount: fulfillmentData.length,
+      openOrdersCount: openRows.length,
       ordered,
-      produced,
-      fgAvailable,
-      delivered,
       remaining,
-      fulfillmentRateText: formatRates('deliveredPct'),
-      packedRateText: formatRates('producedPct'),
+      packedInPeriod,
+      dispatchedInPeriod,
+      packingBatches,
+      packedCartons,
+      deliveryNotes,
+      fgAvailable,
+      allOrdered,
+      allDelivered,
+      fulfillmentRateText: rates.length <= 1 ? `${rates[0]?.deliveredPct ?? 0}%` : rates.map((r) => `${r.deliveredPct}% ${r.unit}`).join(' · '),
       lowestFulfillmentPct: Math.min(...rates.map((r) => r.deliveredPct)),
       units: rates.map((r) => r.unit),
     };
-  }, [fulfillmentData, primaryUnit]);
+  }, [fulfillmentData, periodActivity, fgrRows, primaryUnit]);
+
+  const periodText =
+    period === 'custom' && dateRange?.[0] && dateRange?.[1]
+      ? `${dateRange[0].format('DD MMM')} – ${dateRange[1].format('DD MMM YYYY')}`
+      : PERIOD_LABELS[period] || period;
+
+  const fulfillmentSplit = useMemo(
+    () => splitFulfillmentOrders(fulfillmentData, fulfillmentSearch),
+    [fulfillmentData, fulfillmentSearch],
+  );
 
   // Order Fulfillment Columns
   const fulfillmentColumns: ColumnsType<OrderFulfillment> = [
@@ -1777,6 +1818,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
 
   // ===================== SINGLE PAGE HEADER: ACTIVE TAB ACTIONS =====================
   const isDispatchTab = activeTab === 'dispatch_matrix';
+  // Tabs that show live data and ignore the period filter
+  const isLiveTab = isDispatchTab || activeTab === 'fgr_available';
   const headerLoading = isDispatchTab ? matrixLoading : loading;
 
   const exportOptions: Array<{ key: string; label: string; run: () => void }> = (() => {
@@ -1802,6 +1845,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
           { key: 'fulfillment', label: 'Order Fulfillment', run: () => handleExportCSV(fulfillmentData, 'Order_Fulfillment') },
           { key: 'fg', label: 'FG Planning', run: () => handleExportCSV(fgAvailability, 'FG_Planning') },
         ];
+      case 'fgr_available':
+        return [{ key: 'fgr', label: 'FGR Available', run: () => handleExportCSV(fgrRows, 'FGR_Available') }];
       case 'outstanding':
         return [{ key: 'outstanding', label: 'Customer Statements', run: () => handleExportCSV(outstandingReport, 'Customer_Outstanding') }];
       default:
@@ -1835,7 +1880,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
   const headerExtra = (
     <Space size={8} wrap>
       {divisionSelect('Analytics Division', 270)}
-      {!isDispatchTab && (
+      {!isLiveTab && (
         <Select
           aria-label="Analytics Period"
           value={period}
@@ -1852,7 +1897,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
           ]}
         />
       )}
-      {!isDispatchTab && period === 'custom' && (
+      {!isLiveTab && period === 'custom' && (
         <RangePicker
           value={dateRange}
           onChange={(dates) => setDateRange(dates as any)}
@@ -1917,8 +1962,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
         Sales Intelligence & Analytics: {TAB_TITLES[activeTab] || 'Report'}
         <small>
           {isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : 'Division'}
-          {activeTab !== 'dispatch_matrix' ? ` · ${PERIOD_LABELS[period] || period}` : ''}
-          {activeTab !== 'dispatch_matrix' && period === 'custom' && dateRange?.[0] && dateRange?.[1]
+          {!isLiveTab ? ` · ${PERIOD_LABELS[period] || period}` : ' · Live stock'}
+          {!isLiveTab && period === 'custom' && dateRange?.[0] && dateRange?.[1]
             ? ` (${dateRange[0].format('DD MMM YYYY')} – ${dateRange[1].format('DD MMM YYYY')})`
             : ''}
           {` · Printed ${dayjs().format('DD MMM YYYY, HH:mm')}`}
@@ -2422,49 +2467,51 @@ export const SalesAnalyticsDashboard: React.FC = () => {
             children: (
               <div>
                 {/* Fulfillment KPI Summary Cards */}
-                <SectionCaption>Order Fulfillment Summary ({fulfillmentSummary.units.join(' · ')})</SectionCaption>
+                <SectionCaption>Order Fulfillment Summary ({fulfillmentSummary.units.join(' · ')} · {periodText})</SectionCaption>
                 <div className="sa-kpi-grid">
                     <ActionKpiCard
                       {...qtyKpi(fulfillmentSummary.ordered)}
                       label="Total Order Demand"
                       icon={<ShoppingCartOutlined />}
                       accent="#7c3aed"
-                      subLabel={`${fulfillmentSummary.totalOrdersCount} sales orders`}
+                      subLabel={`Open order demand · ${fulfillmentSummary.openOrdersCount} active orders`}
                     />
                     <ActionKpiCard
-                      {...qtyKpi(fulfillmentSummary.produced)}
+                      {...qtyKpi(fulfillmentSummary.packedInPeriod)}
                       label="Total Packed / Produced"
                       icon={<BuildOutlined />}
                       accent="#0284c7"
-                      subLabel={`${fulfillmentSummary.packedRateText} packed for orders`}
+                      subLabel={`Packed in selected period (${periodText}) · ${formatDecimal(fulfillmentSummary.packedCartons, 0)} CTN`}
                     />
                     <ActionKpiCard
                       {...qtyKpi(fulfillmentSummary.fgAvailable)}
                       label="Ready FG Available"
                       icon={<InboxOutlined />}
                       accent="#0d9488"
-                      subLabel="Ready for immediate dispatch"
+                      subLabel="Live warehouse FG balance"
+                      actionText="View FGR Available"
+                      onAction={() => setActiveTab('fgr_available')}
                     />
                     <ActionKpiCard
-                      {...qtyKpi(fulfillmentSummary.delivered)}
+                      {...qtyKpi(fulfillmentSummary.dispatchedInPeriod)}
                       label="Delivered to Customers"
                       icon={<CheckCircleOutlined />}
                       accent="#16a34a"
-                      subLabel="Dispatched & confirmed"
+                      subLabel={`Dispatched in selected period (${periodText}) · ${fulfillmentSummary.deliveryNotes} delivery notes`}
                     />
                     <ActionKpiCard
                       {...qtyKpi(fulfillmentSummary.remaining)}
                       label="Pending Delivery Balance"
                       icon={<ClockCircleOutlined />}
                       accent="#ea580c"
-                      subLabel="Unfulfilled order balance"
+                      subLabel="Remaining open order balance"
                     />
                     <ActionKpiCard
                       value={fulfillmentSummary.fulfillmentRateText}
                       label="Overall Fulfillment Rate"
                       icon={<SafetyCertificateOutlined />}
                       accent={fulfillmentSummary.lowestFulfillmentPct >= 80 ? '#059669' : '#6366f1'}
-                      subLabel={`${fmtParts(fulfillmentSummary.delivered)} of ${fmtParts(fulfillmentSummary.ordered)}`}
+                      subLabel={`${fmtParts(fulfillmentSummary.allDelivered)} of ${fmtParts(fulfillmentSummary.allOrdered)} · all listed orders`}
                     />
                 </div>
 
@@ -2478,10 +2525,31 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                           <span>Sales Order Fulfillment</span>
                         </Space>
                       }
+                      extra={
+                        <Input
+                          allowClear
+                          prefix={<SearchOutlined />}
+                          placeholder="Search by SOC #, Customer name, or Item..."
+                          value={fulfillmentSearch}
+                          onChange={(e) => setFulfillmentSearch(e.target.value)}
+                          style={{ width: 340 }}
+                          aria-label="Search orders"
+                        />
+                      }
                       style={{ marginBottom: 24 }}
                     >
+                      <Tabs
+                        size="small"
+                        activeKey={fulfillmentView}
+                        onChange={setFulfillmentView}
+                        style={{ marginBottom: 4 }}
+                        items={[
+                          { key: 'pending', label: `Pending / Active Orders (${fulfillmentSplit.pending.length})` },
+                          { key: 'delivered', label: `Delivered Orders (${fulfillmentSplit.delivered.length})` },
+                        ]}
+                      />
                       <Table
-                        dataSource={fulfillmentData}
+                        dataSource={fulfillmentView === 'delivered' ? fulfillmentSplit.delivered : fulfillmentSplit.pending}
                         columns={fulfillmentColumns}
                         rowKey="orderId"
                         loading={loading}
@@ -2590,6 +2658,18 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                   </Col>
                 </Row>
               </div>
+            ),
+          },
+          {
+            key: 'fgr_available',
+            label: tabLabel(<GoldOutlined />, 'FGR Available'),
+            children: (
+              <FgrAvailablePanel
+                rows={fgrRows}
+                loading={loading}
+                printMode={printMode}
+                showDivision={divisionScopes.length > 1}
+              />
             ),
           },
           {

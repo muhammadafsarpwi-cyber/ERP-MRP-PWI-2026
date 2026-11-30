@@ -209,6 +209,30 @@ export class SalesAnalyticsController {
     return { success: true, data };
   }
 
+  @Get('fulfillment-period-activity')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.analytics.view', 'sales.order_command.view', 'sales.orders.view')
+  @ApiOperation({ summary: 'Quantity packed and dispatched within the selected period (Order Fulfillment KPIs)' })
+  async getFulfillmentPeriodActivity(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
+    const data = await this.analyticsService.getFulfillmentPeriodActivity(
+      this.resolveCompanyId(req), filter, this.divisionScope(req, filter),
+    );
+    return { success: true, data };
+  }
+
+  @Get('fgr-available')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.finished_goods.view', 'sales.analytics.view', 'sales.orders.view')
+  @ApiOperation({ summary: 'Live ready finished goods (FGR) by customer, item and packing style' })
+  async getFgrAvailable(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
+    const data = await this.analyticsService.getFgrAvailable(
+      this.resolveCompanyId(req), this.divisionScope(req, filter),
+    );
+    return { success: true, data };
+  }
+
   @Get('finished-goods-availability')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()

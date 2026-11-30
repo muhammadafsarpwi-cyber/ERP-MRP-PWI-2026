@@ -1,0 +1,192 @@
+import React, { useMemo, useState } from 'react';
+import { Card, Input, Table, Tag, Tooltip, Empty } from 'antd';
+import { InboxOutlined, SearchOutlined } from '@ant-design/icons';
+import type { ColumnsType } from 'antd/es/table';
+import dayjs from 'dayjs';
+import { formatDecimal } from '../../utils/numberFormat';
+import { SectionCaption, formatQtyParts } from './salesAnalyticsUi';
+import { filterFgrRows, fgrUnitOf, summarizeFgr, type FgrRow } from './fulfillmentView.util';
+
+interface FgrAvailablePanelProps {
+  rows: FgrRow[];
+  loading: boolean;
+  printMode?: boolean;
+  showDivision?: boolean;
+}
+
+const fmt0 = (n: number) => formatDecimal(Number(n) || 0, 0);
+const fmtParts = (parts: Parameters<typeof formatQtyParts>[0]) => formatQtyParts(parts, (n) => formatDecimal(n, 0));
+
+/**
+ * FGR Available: live ready finished goods in the FG warehouse by customer,
+ * item and packing style. Rows with zero ready stock are never shown.
+ */
+const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({ rows, loading, printMode, showDivision }) => {
+  const [search, setSearch] = useState('');
+  const visible = useMemo(() => filterFgrRows(rows, search), [rows, search]);
+  const summary = useMemo(() => summarizeFgr(visible), [visible]);
+
+  const columns: ColumnsType<FgrRow> = [
+    {
+      title: 'Customer',
+      dataIndex: 'customerName',
+      key: 'customerName',
+      width: 220,
+      render: (name: string, r) =>
+        r.isSafetyStock ? (
+          <Tag color="gold" style={{ fontWeight: 700, margin: 0 }}>
+            {name}
+          </Tag>
+        ) : (
+          <span style={{ fontWeight: 700 }}>{name}</span>
+        ),
+    },
+    ...(showDivision
+      ? [
+          {
+            title: 'Division',
+            dataIndex: '__divisionName',
+            key: '__divisionName',
+            width: 150,
+            render: (d: string) => d || '—',
+          },
+        ]
+      : []),
+    {
+      title: 'SOC #',
+      dataIndex: 'socNo',
+      key: 'socNo',
+      width: 150,
+      render: (soc: string | null) =>
+        soc ? (
+          <Tag color="purple" style={{ fontWeight: 600, margin: 0 }}>
+            {soc}
+          </Tag>
+        ) : (
+          <span style={{ color: 'var(--inv-text-muted, #94a3b8)' }}>Not tagged</span>
+        ),
+    },
+    {
+      title: 'Item',
+      key: 'item',
+      width: 300,
+      render: (_: unknown, r) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <Tag color="geekblue" style={{ fontWeight: 700, margin: 0, width: 'fit-content' }}>
+            {r.itemCode || '—'}
+          </Tag>
+          <span style={{ fontSize: 12 }}>{r.itemName || '—'}</span>
+        </div>
+      ),
+    },
+    {
+      title: 'Packing Style',
+      dataIndex: 'packingStyle',
+      key: 'packingStyle',
+      width: 230,
+      render: (style: string, r) => (
+        <Tooltip title={r.batchNos.length ? `Batches: ${r.batchNos.join(', ')}` : 'No packing batch recorded'}>
+          <Tag color={style === 'Not recorded' ? 'default' : 'orange'} style={{ fontWeight: 600, margin: 0 }}>
+            {style}
+          </Tag>
+        </Tooltip>
+      ),
+    },
+    {
+      title: 'Ready CTN',
+      dataIndex: 'readyCartons',
+      key: 'readyCartons',
+      align: 'right',
+      width: 110,
+      sorter: (a, b) => a.readyCartons - b.readyCartons,
+      render: (n: number) => (n > 0 ? <span style={{ fontWeight: 700 }}>{fmt0(n)}</span> : '—'),
+    },
+    {
+      title: 'Ready Qty',
+      dataIndex: 'readyQty',
+      key: 'readyQty',
+      align: 'right',
+      width: 140,
+      sorter: (a, b) => a.readyQty - b.readyQty,
+      render: (n: number, r) => (
+        <span style={{ fontWeight: 800, color: '#0d9488' }}>
+          {fmt0(n)} {fgrUnitOf(r)}
+        </span>
+      ),
+    },
+    {
+      title: 'Packed Since',
+      dataIndex: 'oldestPackedAt',
+      key: 'oldestPackedAt',
+      width: 120,
+      render: (d: string | null) => (d ? dayjs(d).format('DD MMM YYYY') : '—'),
+    },
+  ];
+
+  return (
+    <div>
+      <SectionCaption>Live Ready Finished Goods (FGR) by Customer, Item and Packing Style</SectionCaption>
+      <Card size="small" style={{ marginBottom: 12 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 240 }}>
+            <InboxOutlined style={{ fontSize: 26, color: '#0d9488' }} />
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: 'var(--inv-text-secondary, #64748b)' }}>
+                TOTAL READY FGR STOCK
+              </div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: '#0d9488', lineHeight: 1.2 }}>{fmtParts(summary.total)}</div>
+              <div style={{ fontSize: 11, color: 'var(--inv-text-muted, #94a3b8)' }}>
+                {fmt0(summary.cartons)} CTN · {visible.length} lines · {summary.customers} customers / stock groups
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, flex: 1 }}>
+            {summary.byStyle.map((s) => (
+              <Tag
+                key={s.style}
+                color={s.style === 'Not recorded' ? 'default' : 'orange'}
+                style={{ margin: 0, padding: '3px 8px', fontSize: 12 }}
+              >
+                <strong>{s.style}:</strong> {fmtParts(s.total)}
+                {s.cartons > 0 ? ` (${fmt0(s.cartons)} CTN)` : ''}
+              </Tag>
+            ))}
+          </div>
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--inv-text-muted, #94a3b8)', marginTop: 8 }}>
+          Live warehouse FG balance, split by Daily Packing Entry batches. Dispatches are taken from the oldest batches
+          first. Stock without a packing batch is shown as Safety Stock / Unassigned. Batches waiting for nipples are not
+          included.
+        </div>
+      </Card>
+
+      <Card
+        size="small"
+        title={
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder="Filter by Customer, Item, or Packing Style..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ maxWidth: 420 }}
+            aria-label="Filter FGR Available"
+          />
+        }
+      >
+        <Table<FgrRow>
+          dataSource={visible}
+          columns={columns}
+          rowKey={(r) => `${r.__divisionId || ''}_${r.socNo || 'SAFETY'}_${r.itemId}_${r.packingStyle}`}
+          loading={loading}
+          size="small"
+          scroll={{ x: 'max-content' }}
+          pagination={printMode ? false : { pageSize: 50, showSizeChanger: true }}
+          locale={{ emptyText: <Empty description="No ready finished goods stock" /> }}
+        />
+      </Card>
+    </div>
+  );
+};
+
+export default FgrAvailablePanel;
