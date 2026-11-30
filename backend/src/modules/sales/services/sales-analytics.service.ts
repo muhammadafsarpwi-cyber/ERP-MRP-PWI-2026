@@ -1,4 +1,4 @@
-import { Injectable, Logger, Inject, forwardRef, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, Inject, forwardRef, OnModuleDestroy, Optional } from '@nestjs/common';
 import { cacheInvalidationBus } from '../../../common/cache/cache-invalidation-bus';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
@@ -29,15 +29,11 @@ import {
   packedAgainstOrders,
   buildSocNoIndex,
   resolveDeliveryLineOrderId,
-  normalizeSocNo,
 } from './spoke-nipple-position.util';
-import {
-  CanonicalPackingTotals,
-  packedForItem,
-  packedForSocItem,
-  parsePackingBatch,
-  summarizeCanonicalPacking,
-} from './canonical-packing.util';
+import { ProductionEntryService } from '../../production/services/production-entry.service';
+
+/** Packed cartons / gross / pieces per SOC -> item id and item code (Daily Packing Entry). */
+type SocPackingSummaries = Record<string, Record<string, { packedCartons: number; packedGross: number; packedPcs: number }>>;
 import {
   applyDivisionScopeFilter,
   narrowWhereByDivision,
@@ -163,6 +159,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     private readonly customerMasterRepo: Repository<Customer>,
     @Inject(forwardRef(() => CustomerLedgerService))
     private readonly customerLedgerService: CustomerLedgerService,
+    // Packed quantities come from the same method Daily Packing Entry uses.
+    @Optional()
+    @Inject(forwardRef(() => ProductionEntryService))
+    private readonly productionEntryService?: ProductionEntryService,
   ) {}
 
   /**
@@ -894,45 +894,28 @@ export class SalesAnalyticsService implements OnModuleDestroy {
    * 2. CUSTOMER-WISE SALES ANALYTICS
    */
   /**
-   * Packed quantities from exactly the rows Daily Packing Entry totals
-   * (`ProductionEntryService.findPackingSocSummary`): active HAND-PACK
-   * production entries plus opening-stock packing rows in `stock_ledger`.
-   *
-   * No division filter on these packing rows: hand-packing entries are saved
-   * with division_id = NULL, so filtering by division wipes out every packed
-   * quantity. Division isolation comes from the in-scope sales orders (SOC)
-   * and items the totals are looked up for.
+   * Packed quantities per SOC, from `ProductionEntryService.findPackingSocSummaries`:
+   * the one implementation behind Daily Packing Entry's `findPackingSocSummary`.
+   * No division filter is passed: hand-packing rows are saved with
+   * division_id = NULL; division isolation comes from the in-scope SOCs.
    */
-  private async loadCanonicalPacking(companyId: string): Promise<CanonicalPackingTotals> {
-    const empty = summarizeCanonicalPacking([]);
-    if (!this.orderRepo.manager?.query) return empty;
-    const [entries, openStock] = await Promise.all([
-      this.orderRepo.manager
-        .query(
-          `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.actual_quantity::float AS pcs
-             FROM production_entries pe
-             LEFT JOIN items i ON i.id = pe.item_id
-            WHERE pe.company_id = $1
-              AND pe.is_active = true
-              AND pe.machine_no = 'HAND-PACK'`,
-          [companyId],
-        )
-        .catch(() => []),
-      this.orderRepo.manager
-        .query(
-          `SELECT sl.item_id AS "itemId", i.item_code AS "itemCode", sl.notes AS remarks, sl.quantity::float AS pcs
-             FROM stock_ledger sl
-             LEFT JOIN items i ON i.id = sl.item_id
-            WHERE sl.company_id = $1
-              AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')`,
-          [companyId],
-        )
-        .catch(() => []),
-    ]);
-    const batches = [...(entries as any[]), ...(openStock as any[])]
-      .map((r) => parsePackingBatch(r))
-      .filter((b): b is NonNullable<typeof b> => Boolean(b));
-    return summarizeCanonicalPacking(batches);
+  private async loadSocPackingSummaries(companyId: string, socNos: string[]): Promise<SocPackingSummaries> {
+    const socs = Array.from(new Set(socNos.map((s) => String(s || '').trim()).filter(Boolean)));
+    if (!this.productionEntryService || socs.length === 0) return {};
+    return this.productionEntryService.findPackingSocSummaries(companyId, socs);
+  }
+
+  /** Packed GRS for one SOC line, by item code first (as Daily Packing Entry), then item id. */
+  private packedGrsFor(
+    summaries: SocPackingSummaries,
+    socNo: unknown,
+    itemId: unknown,
+    itemCode?: unknown,
+  ): number | undefined {
+    const stats = summaries[String(socNo || '').trim()];
+    if (!stats) return undefined;
+    const hit = (itemCode ? stats[String(itemCode)] : undefined) || stats[String(itemId || '')];
+    return hit ? Number(hit.packedGross) || 0 : undefined;
   }
 
   /**
@@ -1455,8 +1438,12 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       fullSetOnHandByItem.set(it.id, Math.max(0, Math.round(toSalesUnit(it.id, onHandBase) * 100) / 100));
     }
     const packedPositionByItem = computeSpokePackedPositionByItem(spokeBatches, socReadyByItem, fullSetOnHandByItem);
-    // "Produced" for packed (GRS) items = canonical Daily Packing Entry total.
-    const canonicalPacking = await this.loadCanonicalPacking(companyId);
+    // "Produced" for packed (GRS) items = packed against the in-scope SOCs,
+    // exactly as Daily Packing Entry reports it.
+    const socPacking = await this.loadSocPackingSummaries(
+      companyId,
+      committedOrders.map(o => String(o.orderNumber || '')),
+    );
 
     // Division scope: a delivery line counts only when it dispatches against an
     // in-scope sales order, and only the division's items are listed (an
@@ -1502,7 +1489,11 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       const deliveredQuantity = Math.max(deliveredFromLines, shippedFromOrderItems);
       const returnedQuantity = curReturnLines.reduce((sum, rl) => sum + (Number(rl.quantity) || 0), 0);
       const producedQuantityBase = curProdOrders.reduce((sum, po) => sum + (Number(po.completedQuantity) || 0), 0);
-      const canonicalPackedGrs = packedForItem(canonicalPacking, item.id, item.itemCode);
+      let canonicalPackedGrs: number | undefined;
+      for (const soc of Object.keys(socPacking)) {
+        const packed = this.packedGrsFor(socPacking, soc, item.id, item.itemCode);
+        if (packed !== undefined) canonicalPackedGrs = (canonicalPackedGrs || 0) + packed;
+      }
       const producedQuantity =
         canonicalPackedGrs !== undefined && String(salesUomCode).toUpperCase() === 'GRS'
           ? Math.round(canonicalPackedGrs * 100) / 100
@@ -1966,8 +1957,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
 
     // Packed quantity per SOC and item: the canonical Daily Packing Entry rows
     // (HAND-PACK entries + opening-stock packing), so this tab matches it exactly.
-    const canonicalPacking = await this.loadCanonicalPacking(companyId);
-    const prodBySoc = canonicalPacking.bySoc;
+    const socPacking = await this.loadSocPackingSummaries(
+      companyId,
+      orders.map(o => String(o.orderNumber || '')),
+    );
 
     // Production orders linked (fallback)
     const prodOrders = await this.productionOrderRepo.find({
@@ -1993,7 +1986,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
 
         let itemDelivered = shippedBySocItem.get(`${order.orderNumber}__${item.itemId}`) ?? Number(item.shippedQuantity || 0);
         const rawItemProduced =
-          packedForSocItem(canonicalPacking, order.orderNumber, item.itemId, (item as any).item?.itemCode) ??
+          this.packedGrsFor(socPacking, order.orderNumber, item.itemId, (item as any).item?.itemCode) ??
           (prodBySoItem.get(item.id) || 0);
         
         // Fulfillment production allocated to this order: at least what was shipped, capped at ordered requirement
@@ -2036,14 +2029,6 @@ export class SalesAnalyticsService implements OnModuleDestroy {
           const rawShip = shippedBySoc.get(order.orderNumber) || 0;
           if (rawShip > deliveredQuantity) {
             deliveredQuantity = Math.min(orderedQuantity, rawShip);
-          }
-        }
-        const orderSocKey = normalizeSocNo(order.orderNumber);
-        if (prodBySoc.has(orderSocKey)) {
-          const rawProd = prodBySoc.get(orderSocKey) || 0;
-          if (rawProd > producedQuantity) {
-            producedQuantity = Math.min(orderedQuantity, Math.max(deliveredQuantity, rawProd));
-            fgAvailable = Math.max(0, Math.min(orderedQuantity - deliveredQuantity, producedQuantity - deliveredQuantity));
           }
         }
       } else {

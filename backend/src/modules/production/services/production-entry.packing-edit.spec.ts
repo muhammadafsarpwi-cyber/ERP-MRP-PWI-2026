@@ -148,7 +148,8 @@ describe('findPackingSocSummary', () => {
     const stats = await svc.findPackingSocSummary(CO, ' SOC-9 ', { allowedDivisionIds: [DIV_SPD], excludeEntryId: 'pe-edit' });
     expect(stats['fg-1']).toEqual({ packedCartons: 35, packedGross: 350, packedPcs: 50400 });
     expect(stats['SPI-FG-SPK-001'].packedCartons).toBe(35);
-    expect(query.mock.calls[0][1]).toEqual([CO, '%SOC-9%', [DIV_SPD], 'pe-edit']);
+    expect(query.mock.calls[0][1]).toEqual([CO, ['%SOC-9%'], [DIV_SPD], 'pe-edit']);
+    expect(query.mock.calls[0][0]).toContain('pe.remarks ILIKE ANY($2::text[])');
     expect(query.mock.calls[0][0]).toMatch(/pe\.id <> \$4/);
     expect(query.mock.calls[1][0]).toMatch(/i\.division_id = ANY/);
   });

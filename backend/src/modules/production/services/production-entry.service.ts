@@ -5920,8 +5920,29 @@ addToDept(org, {
   ) {
     const soc = String(socNo || '').trim();
     if (!soc) return {};
-    const like = `%${soc.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-    const params: any[] = [companyId, like];
+    const bySoc = await this.findPackingSocSummaries(companyId, [soc], opts);
+    return bySoc[soc] || {};
+  }
+
+  /**
+   * The one implementation behind `findPackingSocSummary`, for one or many
+   * SOCs in a single pair of queries. Sales Intelligence (Order Fulfillment,
+   * Items & FG) calls this so it shows exactly what Daily Packing Entry shows.
+   *
+   * Rows: active HAND-PACK production entries and opening-stock packing rows
+   * in `stock_ledger` whose remarks / notes contain the SOC number (same as
+   * `ILIKE '%SOC%'`). Result: SOC (as passed in) -> item id AND item code ->
+   * packed cartons / gross / pieces.
+   */
+  async findPackingSocSummaries(
+    companyId: string,
+    socNos: string[],
+    opts: { allowedDivisionIds?: string[]; excludeEntryId?: string } = {},
+  ): Promise<Record<string, Record<string, { packedCartons: number; packedGross: number; packedPcs: number }>>> {
+    const socs = Array.from(new Set((socNos || []).map((s) => String(s || '').trim().slice(0, 100)).filter(Boolean)));
+    if (socs.length === 0) return {};
+    const likes = socs.map((soc) => `%${soc.replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
+    const params: any[] = [companyId, likes];
     let scope = '';
     if (Array.isArray(opts.allowedDivisionIds)) {
       params.push(opts.allowedDivisionIds);
@@ -5937,10 +5958,10 @@ addToDept(org, {
          FROM production_entries pe
          LEFT JOIN items i ON i.id = pe.item_id
         WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no = 'HAND-PACK'
-          AND pe.remarks ILIKE $2${scope}${exclude}`,
+          AND pe.remarks ILIKE ANY($2::text[])${scope}${exclude}`,
       params,
     );
-    const osParams: any[] = [companyId, like];
+    const osParams: any[] = [companyId, likes];
     let osScope = '';
     if (Array.isArray(opts.allowedDivisionIds)) {
       osParams.push(opts.allowedDivisionIds);
@@ -5952,28 +5973,35 @@ addToDept(org, {
          LEFT JOIN items i ON i.id = sl.item_id
         WHERE sl.company_id = $1
           AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
-          AND sl.notes ILIKE $2${osScope}`,
+          AND sl.notes ILIKE ANY($2::text[])${osScope}`,
       osParams,
     );
-    const stats: Record<string, { packedCartons: number; packedGross: number; packedPcs: number }> = {};
-    const add = (key: string | null | undefined, ctn: number, grs: number, pcs: number) => {
+    const result: Record<string, Record<string, { packedCartons: number; packedGross: number; packedPcs: number }>> = {};
+    const add = (soc: string, key: string | null | undefined, ctn: number, grs: number, pcs: number) => {
       if (!key) return;
+      const stats = result[soc] || (result[soc] = {});
       const cur = stats[key] || (stats[key] = { packedCartons: 0, packedGross: 0, packedPcs: 0 });
       cur.packedCartons += ctn;
       cur.packedGross += grs;
       cur.packedPcs += pcs;
     };
+    const lowerSocs = socs.map((soc) => [soc, soc.toLowerCase()] as const);
     for (const row of [...entries, ...openStock]) {
       const text = String(row.remarks || '');
+      const lowerText = text.toLowerCase();
       const pcs = Number(row.pcs || 0);
       const ctnMatch = text.match(/Cartons:\s*([\d.]+)/i) || text.match(/\[([\d.]+)\s*CTN/i);
       const grsMatch = text.match(/Gross:\s*([\d.]+)/i) || text.match(/\(([\d.]+)\s*Gross/i) || text.match(/([\d.]+)\s*GRS/i);
       const ctn = ctnMatch ? Number(ctnMatch[1]) : Math.round(pcs / 1440);
       const grs = grsMatch ? Number(grsMatch[1]) : Math.round(pcs / 144);
-      add(row.itemId, ctn, grs, pcs);
-      if (row.itemCode && row.itemCode !== row.itemId) add(row.itemCode, ctn, grs, pcs);
+      for (const [soc, lowerSoc] of lowerSocs) {
+        // Same match as ILIKE '%<soc>%'
+        if (!lowerText.includes(lowerSoc)) continue;
+        add(soc, row.itemId, ctn, grs, pcs);
+        if (row.itemCode && row.itemCode !== row.itemId) add(soc, row.itemCode, ctn, grs, pcs);
+      }
     }
-    return stats;
+    return result;
   }
 
   async findPackingActivityLedger(
