@@ -521,6 +521,45 @@ export class CustomerLedgerService {
     return saved;
   }
 
+  /**
+   * Admin Override Edit of a posted sales invoice: re-state the invoice's
+   * SALES_INVOICE debit row at the new total, re-run running balances and
+   * move customer.totalRevenue by the difference. Returns the previous debit,
+   * or null when the invoice has no ledger row (nothing was changed).
+   */
+  async restateInvoiceDebit(
+    companyId: string,
+    salesInvoiceId: string,
+    newDebit: number,
+    userId?: string | null,
+    manager?: EntityManager,
+    note?: string,
+  ): Promise<number | null> {
+    const ledgerRepo = manager ? manager.getRepository(CustomerLedgerEntry) : this.ledgerRepo;
+    const custRepo = manager ? manager.getRepository(Customer) : this.customerRepo;
+    const row = await ledgerRepo.findOne({
+      where: { companyId, salesInvoiceId, documentType: CustomerDocumentType.SALES_INVOICE },
+      order: { createdAt: 'ASC' },
+    });
+    if (!row) return null;
+    const previous = Number(row.debit) || 0;
+    const next = round4(newDebit);
+    if (Math.abs(previous - next) < 0.0001) return previous;
+
+    row.debit = next;
+    row.updatedBy = userId || null;
+    if (note) row.notes = row.notes ? `${row.notes} | ${note}` : note;
+    await ledgerRepo.save(row);
+    await this.recalculateRunningBalances(row.customerId, companyId, manager);
+
+    const customer = await custRepo.findOne({ where: { id: row.customerId, companyId } });
+    if (customer) {
+      customer.totalRevenue = round4((Number(customer.totalRevenue) || 0) + (next - previous));
+      await custRepo.save(customer);
+    }
+    return previous;
+  }
+
   async recordOpeningBalance(
     companyId: string,
     customerId: string,

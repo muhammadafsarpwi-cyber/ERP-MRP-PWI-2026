@@ -28,6 +28,7 @@ import {
   fetchCachedCustomers,
 } from '../../../services/lookupsCache';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
+import { isOpenWithoutNipplePacking } from '../../../utils/spokeNipplePosition';
 import PageHeader from '../../../components/shared/PageHeader';
 import { getSavedPackingTargetConfig, savePackingTargetConfig, PACKING_TARGET_EVENT } from './packingTargetConfig';
 import { buildNippleDeficitWhatsApp } from './packingWhatsApp';
@@ -387,7 +388,9 @@ const parseHandPackingEntry = (e: any): RecentPackingLog | null => {
   const entryDay = dayjs(e.entryDate || e.entry_date || e.createdAt);
 
   const isExplicitlyCompleted = remarks.includes('Status: COMPLETED') || remarks.includes('Nipple Stock Deducted:') || remarks.includes('Nipple Added:');
-  const withoutNippleMatch = !isExplicitlyCompleted && (remarks.includes('WITHOUT_NIPPLE') || remarks.includes('Without Nipple'));
+  // Shared rule (utils/spokeNipplePosition): packing_mode or remarks, minus nipple conversions.
+  // A batch shifted to a SOC while still without nipples stays in this queue until "+ Add Nipple".
+  const withoutNippleMatch = !isExplicitlyCompleted && isOpenWithoutNipplePacking({ packingMode: e.packingMode ?? e.packing_mode, remarks });
   const pendingNippleCode = remarks.match(/Pending Nipple:\s*([^\s(]+)/i)?.[1]?.trim() || remarks.match(/Without Nipple:\s*([^\s(]+)/i)?.[1]?.trim() || '';
   const pendingNippleGross = Number(remarks.match(/Pending Nipple:[^(]+\(([\d.]+)\s*GRS/i)?.[1] || remarks.match(/Without Nipple:[^(]+\(([\d.]+)\s*GRS/i)?.[1]) || 0;
   const pendingNipplePcs = Number(remarks.match(/Pending Nipple:[^/]+\/\s*([\d.]+)\s*PCS/i)?.[1]) || (pendingNippleGross * PCS_PER_GROSS);

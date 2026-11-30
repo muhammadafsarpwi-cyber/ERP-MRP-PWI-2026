@@ -12,6 +12,11 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { withTransaction } from '../../../common/transaction.util';
+import {
+  extractAuditActor,
+  isAdministratorRequest,
+  recordAdminOverrideAudit,
+} from '../../../common/utils/admin-override.util';
 import { assertDivisionInScope, DivisionAccess } from '../../../common/division-scope.util';
 import {
   AllocationType,
@@ -309,6 +314,25 @@ export class CustomerReceiptService implements OnModuleInit {
     return Array.from(ids);
   }
 
+  /**
+   * Row-lock sales invoices for the rest of the caller's transaction, in a
+   * stable (sorted) order so concurrent receipts cannot deadlock.
+   */
+  private async lockInvoices(manager: EntityManager, invoiceIds: Array<string | null | undefined>, companyId: string): Promise<void> {
+    const ids = [...new Set(invoiceIds.filter((v): v is string => typeof v === 'string' && isUuid(v)))].sort();
+    if (ids.length === 0 || typeof (manager as any)?.getRepository !== 'function') return;
+    const repo: any = manager.getRepository(SalesInvoice);
+    if (typeof repo?.createQueryBuilder !== 'function') return;
+    const qb = repo.createQueryBuilder('si');
+    if (typeof qb?.setLock !== 'function') return;
+    await qb
+      .setLock('pessimistic_write')
+      .where('si.id IN (:...ids)', { ids })
+      .andWhere('si.companyId = :companyId', { companyId })
+      .orderBy('si.id', 'ASC')
+      .getMany();
+  }
+
   async generateNextReceiptNumber(companyId: string, manager?: EntityManager): Promise<string> {
     const repo = manager ? manager.getRepository(CustomerReceipt) : this.receiptRepo;
     const year = new Date().getFullYear();
@@ -543,6 +567,12 @@ export class CustomerReceiptService implements OnModuleInit {
           if (amt <= 0) continue;
           grouped.set(item.salesInvoiceId, round2((grouped.get(item.salesInvoiceId) || 0) + amt));
         }
+
+        // Lock every target invoice (in id order, so two receipts never
+        // deadlock) before reading its paid amount: otherwise two receipts on
+        // the same invoice both pass the outstanding check and one payment is
+        // lost when the second save overwrites the first.
+        await this.lockInvoices(manager, [...grouped.keys()], companyId);
 
         for (const [invoiceId, allocAmt] of grouped.entries()) {
           const invoice = await invRepo.findOne({
@@ -830,6 +860,9 @@ export class CustomerReceiptService implements OnModuleInit {
       const targets: Array<{ invoice: SalesInvoice; amount: number }> = [];
       let totalRequested = 0;
 
+      // Same row locks as createReceipt (see there).
+      await this.lockInvoices(manager, [...grouped.keys()], companyId);
+
       for (const [invoiceId, amt] of grouped.entries()) {
         const invoice = await invRepo.findOne({
           where: { id: invoiceId, companyId },
@@ -1068,6 +1101,9 @@ export class CustomerReceiptService implements OnModuleInit {
         where: { receiptId: receipt.id, status: 'POSTED' },
       });
 
+      // Lock the invoices this receipt paid before giving their payments back.
+      await this.lockInvoices(manager, allocations.map((a) => a.salesInvoiceId), companyId);
+
       let reversedInvoiceAmount = 0;
       for (const alloc of allocations) {
         const amt = round2(Number(alloc.allocatedAmount) || 0);
@@ -1261,6 +1297,8 @@ export class CustomerReceiptService implements OnModuleInit {
       page?: number;
       limit?: number;
       allowedDivisionIds?: DivisionAccess;
+      /** Exact receipt id (used by getReceipt). */
+      receiptId?: string;
     },
   ) {
     const page = Math.max(1, Number(filter.page) || 1);
@@ -1289,6 +1327,10 @@ export class CustomerReceiptService implements OnModuleInit {
       }
       whereClauses.push(`(r.division_id IS NULL OR r.division_id = ANY($${idx++}::uuid[]))`);
       params.push(filter.allowedDivisionIds);
+    }
+    if (filter.receiptId) {
+      whereClauses.push(`r.id = $${idx++}`);
+      params.push(filter.receiptId);
     }
     if (filter.paymentMode && filter.paymentMode !== 'ALL') {
       whereClauses.push(`r.payment_mode = $${idx++}`);
@@ -1450,6 +1492,119 @@ export class CustomerReceiptService implements OnModuleInit {
     };
   }
 
+  /**
+   * Edit a customer receipt voucher.
+   *
+   * A posted receipt already drove the GL journal, the customer ledger and the
+   * invoice allocations, so only descriptive fields may change: reference,
+   * remarks, PO reference, bank name and (while the cheque is still pending)
+   * cheque number / date. Amount, customer, date, payment mode, deposit
+   * account and allocations are locked: bounce or reverse the receipt and
+   * record a new one instead. Non-administrators may only edit DRAFT receipts.
+   */
+  async updateReceipt(
+    id: string,
+    dto: {
+      referenceNo?: string | null;
+      remarks?: string | null;
+      poReference?: string | null;
+      bankName?: string | null;
+      chequeNumber?: string | null;
+      chequeDate?: string | null;
+      amount?: number;
+      customerId?: string;
+      receiptDate?: string;
+      paymentMode?: string;
+      bankAccountId?: string;
+      allocations?: any[];
+    },
+    userId: string | undefined,
+    companyId: string,
+    allowedDivisionIds?: DivisionAccess,
+    req?: any,
+  ) {
+    if (!isUuid(id)) throw new BadRequestException(`Invalid receipt ID format: ${id}`);
+    const receipt = await this.receiptRepo.findOne({ where: { id, companyId } });
+    if (!receipt) throw new NotFoundException(`Receipt '${id}' not found`);
+    assertDivisionInScope(receipt.divisionId, allowedDivisionIds);
+
+    const previousStatus = String(receipt.status || 'POSTED');
+    const statusUpper = previousStatus.toUpperCase();
+    const isDraft = statusUpper === 'DRAFT';
+    const isAdmin = req ? await isAdministratorRequest(req, this.receiptRepo.manager) : false;
+    if (!isDraft && !isAdmin) {
+      throw new BadRequestException('Only draft receipts can be edited. Ask an Administrator for an override edit.');
+    }
+    if (['CANCELLED', 'VOID', 'REVERSED'].includes(statusUpper)) {
+      throw new BadRequestException(`${previousStatus} receipts cannot be edited.`);
+    }
+
+    const locked: string[] = [];
+    const differs = (a: any, b: any) => a !== undefined && String(a ?? '') !== String(b ?? '');
+    if (dto.amount !== undefined && Math.abs(Number(dto.amount) - Number(receipt.amount)) > 0.009) locked.push('amount');
+    if (differs(dto.customerId, receipt.customerId)) locked.push('customer');
+    if (differs(dto.receiptDate, receipt.receiptDate)) locked.push('receipt date');
+    if (differs(dto.paymentMode, receipt.paymentMode)) locked.push('payment mode');
+    if (differs(dto.bankAccountId, receipt.bankAccountId)) locked.push('deposit account');
+    if (Array.isArray(dto.allocations)) locked.push('invoice allocations');
+    const chequeSettled = String(receipt.clearanceStatus || '').toUpperCase() !== 'PENDING_CLEARANCE';
+    if (chequeSettled && (differs(dto.chequeNumber, receipt.chequeNumber) || differs(dto.chequeDate, receipt.chequeDate))) {
+      locked.push('cheque details (the cheque is already cleared or bounced)');
+    }
+    if (locked.length > 0) {
+      throw new BadRequestException(
+        `Receipt ${receipt.receiptNumber} is posted to the GL and customer ledger, so its ${locked.join(', ')} cannot be changed. ` +
+          'Reference, remarks, PO reference and bank name can be edited. To change money values, bounce or reverse this receipt and record a new one.',
+      );
+    }
+
+    const clean = (v: any) => (v === undefined ? undefined : v === null || String(v).trim() === '' ? null : String(v).trim());
+    const before = {
+      referenceNo: receipt.referenceNo,
+      remarks: receipt.remarks,
+      poReference: receipt.poReference,
+      bankName: receipt.bankName,
+      chequeNumber: receipt.chequeNumber,
+      chequeDate: receipt.chequeDate,
+    };
+    const patch: Record<string, any> = {};
+    for (const key of Object.keys(before) as Array<keyof typeof before>) {
+      const next = clean((dto as any)[key]);
+      if (next !== undefined && next !== (before as any)[key]) patch[key] = next;
+    }
+    if (Object.keys(patch).length === 0) {
+      return this.getReceipt(id, companyId, allowedDivisionIds);
+    }
+
+    await withTransaction(this.dataSource, async (manager) => {
+      await manager.update(CustomerReceipt, receipt.id, { ...patch, updatedBy: isUuid(userId) ? userId : null });
+      // Keep the cheque number printed on the posted journal in step.
+      if (patch.chequeNumber !== undefined && receipt.journalId) {
+        await manager
+          .query(`UPDATE finance_journals SET cheque_number = $1 WHERE id = $2`, [patch.chequeNumber, receipt.journalId])
+          .catch(() => undefined);
+      }
+    });
+
+    if (!isDraft && isAdmin) {
+      await recordAdminOverrideAudit(this.receiptRepo.manager, {
+        actor: extractAuditActor(req),
+        targetType: 'CUSTOMER_RECEIPT',
+        targetId: receipt.id,
+        targetName: receipt.receiptNumber,
+        previousStatus,
+        details:
+          `Admin override edited customer receipt ${receipt.receiptNumber}: ` +
+          Object.keys(patch)
+            .map((k) => `${k} "${(before as any)[k] ?? ''}" -> "${patch[k] ?? ''}"`)
+            .join('; ') +
+          '. Amount, ledger and GL unchanged.',
+      });
+    }
+
+    return this.getReceipt(id, companyId, allowedDivisionIds);
+  }
+
   async getReceipt(id: string, companyId: string, allowedDivisionIds?: DivisionAccess) {
     if (!isUuid(id)) {
       throw new BadRequestException(`Invalid receipt ID format: ${id}`);
@@ -1457,7 +1612,8 @@ export class CustomerReceiptService implements OnModuleInit {
     const result = await this.listReceipts({
       companyId,
       allowedDivisionIds,
-      limit: 500,
+      receiptId: id,
+      limit: 1,
     });
     const exact = result.data.find((r) => r.id === id);
     if (!exact) {

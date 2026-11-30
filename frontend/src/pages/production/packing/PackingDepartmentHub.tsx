@@ -24,6 +24,7 @@ import apiService from '../../../services/api';
 import { getLookupsSnapshot } from '../../../services/lookupsCache';
 import { useAllowedDivisions } from '../../../hooks/useAllowedDivisions';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
+import { isOpenWithoutNipplePacking } from '../../../utils/spokeNipplePosition';
 import {
   buildCustomerPackingDispatchWhatsApp,
   buildTodayPackingWhatsApp,
@@ -308,7 +309,9 @@ export const PackingDepartmentHub: React.FC = () => {
       const weightKg = toNum(entry.totalWeightKg || entry.total_weight_kg) ||
         (weightMatch ? Number(weightMatch[1]) : Math.round(pcs * perPieceWeightKg * 10) / 10);
 
-      const isWithoutNipple = remarks.includes('WITHOUT_NIPPLE') || entry.status === 'WITHOUT_NIPPLE';
+      const isWithoutNipple =
+        isOpenWithoutNipplePacking({ packingMode: entry.packingMode ?? entry.packing_mode, remarks }) ||
+        entry.status === 'WITHOUT_NIPPLE';
       const isOpeningStock = Boolean(entry.isOpeningStock || remarks.includes('[OPENING STOCK]'));
       const batchMatch = remarks.match(/Batch:\s*([^|\]]+)/i);
       const batchNo = batchMatch ? batchMatch[1].trim() : (entry.batchNumber || entry.batchNo || (isOpeningStock ? 'OPENING' : '—'));

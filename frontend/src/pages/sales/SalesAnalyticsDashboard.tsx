@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Card, Row, Col, Table, Tabs, Select, DatePicker, Button,
   Tag, Progress, Space, Typography, App, Drawer, Descriptions,
-  Segmented,
+  Segmented, Dropdown, Tooltip, Alert,
 } from 'antd';
 import {
   DashboardOutlined, ShoppingCartOutlined, InboxOutlined,
@@ -11,8 +11,8 @@ import {
   BarChartOutlined, ReloadOutlined, FileExcelOutlined, PrinterOutlined,
   UserOutlined, AppstoreOutlined, BuildOutlined, ArrowUpOutlined,
   AlertOutlined, SafetyCertificateOutlined,
-  FileTextOutlined, SwapOutlined, TrophyOutlined, RightCircleOutlined,
-  RollbackOutlined, TableOutlined,
+  FileTextOutlined, SwapOutlined, TrophyOutlined,
+  RollbackOutlined, TableOutlined, WhatsAppOutlined, DownOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -22,7 +22,24 @@ import {
   NippleDemandStockBalanceCard,
   computeNippleDemandRows,
 } from '../../components/analytics/NippleDemandStockBalanceCard';
-import CustomerItemDispatchMatrix from './CustomerItemDispatchMatrix';
+import CustomerItemDispatchMatrix, { type DispatchMatrixHeaderActions } from './CustomerItemDispatchMatrix';
+import PageHeader from '../../components/shared/PageHeader';
+import {
+  ExecutiveKpiCard,
+  SectionCaption,
+  useAnalyticsSurfaceVars,
+  usePrintMode,
+  divisionUnit,
+  sellingUnitOf,
+  divisionLabel,
+  formatQtyParts,
+  mergeQtyParts,
+  sumByUnit,
+  type AnalyticsDivision,
+  type QtyPart,
+} from './salesAnalyticsUi';
+import usePermission from '../../hooks/usePermission';
+import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
 import './SalesInvoiceManagement.css';
 
 const { Title, Text } = Typography;
@@ -32,8 +49,9 @@ interface ActionKpiCardProps {
   value: string | number;
   label: string;
   icon: React.ReactNode;
-  gradient: string;
-  actionText: string;
+  /** Semantic accent colour for the card's accent bar and icon badge. */
+  accent: string;
+  actionText?: string;
   onAction?: () => void;
   prefix?: string;
   suffix?: string;
@@ -41,75 +59,32 @@ interface ActionKpiCardProps {
   subLabel?: string;
 }
 
+/** Compact executive KPI card (formats numeric values; see ExecutiveKpiCard). */
 const ActionKpiCard: React.FC<ActionKpiCardProps> = ({
   value,
   label,
   icon,
-  gradient,
+  accent,
   actionText,
   onAction,
   prefix,
   suffix,
   stepBadge,
   subLabel,
-}) => {
-  return (
-    <div
-      onClick={onAction}
-      className="action-kpi-card"
-      style={{
-        background: gradient,
-        cursor: onAction ? 'pointer' : 'default',
-        position: 'relative',
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        minHeight: 125,
-      }}
-    >
-      <div className="action-kpi-body" style={{ position: 'relative', zIndex: 1 }}>
-        {stepBadge && (
-          <div style={{ marginBottom: 6 }}>
-            <span
-              style={{
-                fontSize: 10,
-                fontWeight: 800,
-                letterSpacing: '0.6px',
-                background: 'rgba(255, 255, 255, 0.22)',
-                color: '#ffffff',
-                padding: '2px 7px',
-                borderRadius: 4,
-                textTransform: 'uppercase',
-                display: 'inline-block',
-                boxShadow: '0 2px 4px rgba(0,0,0,0.15)',
-              }}
-            >
-              {stepBadge}
-            </span>
-          </div>
-        )}
-        <div className="action-kpi-val" style={{ fontSize: 24, fontWeight: 800, lineHeight: 1.15 }}>
-          {prefix ? <span style={{ fontSize: 15, marginRight: 4, opacity: 0.9 }}>{prefix}</span> : null}
-          {typeof value === 'number' ? formatDecimal(value, 0) : value}
-          {suffix ? <span style={{ fontSize: 13, marginLeft: 5, fontWeight: 700, opacity: 0.95 }}>{suffix}</span> : null}
-        </div>
-        <div className="action-kpi-label" style={{ fontWeight: 700, fontSize: 13, marginTop: 4 }}>
-          {label}
-        </div>
-        {subLabel && (
-          <div style={{ fontSize: 11, color: 'rgba(255, 255, 255, 0.78)', marginTop: 2, fontWeight: 500 }}>
-            {subLabel}
-          </div>
-        )}
-        <div className="action-kpi-watermark">{icon}</div>
-      </div>
-      <div className="action-kpi-footer">
-        <span>{actionText}</span>
-        <RightCircleOutlined style={{ fontSize: 13 }} />
-      </div>
-    </div>
-  );
-};
+}) => (
+  <ExecutiveKpiCard
+    value={typeof value === 'number' ? formatDecimal(value, 0) : value}
+    label={label}
+    icon={icon}
+    accent={accent}
+    prefix={prefix}
+    suffix={suffix}
+    step={stepBadge}
+    sub={subLabel}
+    actionText={actionText}
+    onAction={onAction}
+  />
+);
 
 // Types
 interface DashboardKPIs {
@@ -274,7 +249,7 @@ export const renderItemNameWithParts = (name: string, code?: string) => {
   if (!hasUnderscore) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, whiteSpace: 'nowrap' }}>
-        <span style={{ fontWeight: 700, color: 'var(--inv-text-primary, #f1f5f9)', fontSize: 13, letterSpacing: -0.2 }}>
+        <span style={{ fontWeight: 700, color: 'var(--sa-text, var(--inv-text-primary))', fontSize: 13, letterSpacing: -0.2 }}>
           {name}
         </span>
         {code && (
@@ -306,7 +281,7 @@ export const renderItemNameWithParts = (name: string, code?: string) => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, whiteSpace: 'nowrap' }}>
-      <span style={{ fontWeight: 700, color: 'var(--inv-text-primary, #f1f5f9)', fontSize: 13, letterSpacing: -0.2 }}>
+      <span style={{ fontWeight: 700, color: 'var(--sa-text, var(--inv-text-primary))', fontSize: 13, letterSpacing: -0.2 }}>
         {spokePart.trim()}
       </span>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 1 }}>
@@ -323,6 +298,36 @@ export const renderItemNameWithParts = (name: string, code?: string) => {
       </div>
     </div>
   );
+};
+
+const TAB_TITLES: Record<string, string> = {
+  dashboard: 'Pipeline Overview',
+  customer_analytics: 'Customer Rankings',
+  item_analytics: 'Items & FG',
+  dispatch_matrix: 'Dispatch Matrix',
+  fulfillment: 'Order Fulfillment',
+  outstanding: 'Statements',
+};
+
+const PERIOD_LABELS: Record<string, string> = {
+  all: 'All Time',
+  today: 'Today',
+  this_week: 'This Week',
+  this_month: 'This Month',
+  this_quarter: 'This Quarter',
+  this_year: 'This Year',
+  custom: 'Custom Range',
+};
+
+const STAGE_UNIT_LABEL: Record<string, string> = {
+  QUOTATION: 'quotes',
+  SALES_ORDER: 'orders',
+  PRODUCTION: 'entries',
+  DELIVERY: 'dispatches',
+  INVOICE: 'invoices',
+  SALES_RETURN: 'returns',
+  CREDIT_NOTE: 'notes',
+  PAYMENT: 'payments',
 };
 
 const getStageMeta = (stage: string) => {
@@ -350,6 +355,149 @@ const getStageMeta = (stage: string) => {
   }
 };
 
+// ===================== DIVISION-SCOPED DATA HELPERS =====================
+
+interface DashboardDivisionPart {
+  division: AnalyticsDivision | null;
+  unit: string;
+  kpis: Partial<DashboardKPIs>;
+  pipeline: PipelineStage[];
+  topCustomers: any[];
+  topItems: any[];
+  nipple: any[];
+}
+
+interface MergedPipelineStage extends PipelineStage {
+  /** Quantity value per unit (empty for PKR stages). */
+  valueParts: QtyPart[];
+}
+
+interface ExecutiveMetrics {
+  totalOrderDemand: number;
+  dispatchedVolume: number;
+  netPendingOrders: number;
+  availableFgStock: number;
+  netDeficitForProduction: number;
+}
+
+/** Tag rows with the division they were loaded for and that division's unit. */
+const tagDivisionRows = (rows: any[] | undefined, division: AnalyticsDivision | null, unit: string): any[] =>
+  (Array.isArray(rows) ? rows : []).map((r) => ({
+    ...r,
+    __unit: unit,
+    __divisionId: division?.id,
+    __divisionName: division?.name,
+  }));
+
+const collectDivisionRows = (
+  results: Array<{ division: AnalyticsDivision | null; unit: string; res: any }>,
+): any[] => results.flatMap(({ division, unit, res }) => (res?.success ? tagDivisionRows(res.data, division, unit) : []));
+
+/** Sum every numeric field across objects; a field absent everywhere stays absent. */
+const sumNumericFields = (items: Array<Record<string, any>>): Record<string, number> => {
+  const out: Record<string, number> = {};
+  items.forEach((obj) => {
+    Object.keys(obj || {}).forEach((k) => {
+      const v = Number(obj[k]);
+      if (obj[k] !== null && obj[k] !== undefined && obj[k] !== '' && Number.isFinite(v)) {
+        out[k] = (out[k] || 0) + v;
+      }
+    });
+  });
+  return out;
+};
+
+/** Merge per-division pipelines: counts and PKR values add up, quantities stay split by unit. */
+const mergePipelineParts = (parts: DashboardDivisionPart[]): MergedPipelineStage[] => {
+  const byStage = new Map<string, MergedPipelineStage>();
+  parts.forEach((part) => {
+    part.pipeline.forEach((p) => {
+      const isMoney = p.unit === 'PKR';
+      const existing = byStage.get(p.stage);
+      const valuePart = isMoney ? [] : [{ qty: Number(p.value) || 0, unit: part.unit }];
+      if (!existing) {
+        byStage.set(p.stage, {
+          ...p,
+          count: Number(p.count) || 0,
+          value: isMoney ? Number(p.value) || 0 : 0,
+          valueParts: valuePart,
+        });
+      } else {
+        existing.count += Number(p.count) || 0;
+        if (isMoney) existing.value += Number(p.value) || 0;
+        existing.valueParts = mergeQtyParts([...existing.valueParts, ...valuePart]);
+      }
+    });
+  });
+  return Array.from(byStage.values());
+};
+
+/**
+ * Rankings loaded per division. Money and order-count metrics rank across all
+ * rows; a quantity metric ranks within each division, because GRS, M and KG
+ * cannot be compared.
+ */
+const rerankAcrossDivisions = (rows: any[], metric: string, multiDivision: boolean): any[] => {
+  if (!multiDivision) return rows;
+  const byValue = (a: any, b: any) => (Number(b.metricValue) || 0) - (Number(a.metricValue) || 0);
+  if (metric !== 'deliveredQuantity') {
+    return [...rows].sort(byValue).map((r, idx) => ({ ...r, rank: idx + 1 }));
+  }
+  const groups = new Map<string, any[]>();
+  rows.forEach((r) => {
+    const key = String(r.__divisionId || '');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(r);
+  });
+  return Array.from(groups.values()).flatMap((g) => [...g].sort(byValue).map((r, idx) => ({ ...r, rank: idx + 1 })));
+};
+
+/** The 5-step demand → dispatch → pending → FG → deficit flow for one division (one unit). */
+const computeExecutiveMetrics = (
+  kpis: Partial<DashboardKPIs>,
+  topItems: any[],
+  fulfillmentRows: any[],
+): ExecutiveMetrics => {
+  const sum = (rows: any[], field: string) => rows.reduce((s, r) => s + (Number(r[field]) || 0), 0);
+  // 1. Total order demand
+  const demand = Number(
+    kpis.totalOrderDemand !== undefined
+      ? kpis.totalOrderDemand
+      : topItems.length > 0
+      ? sum(topItems, 'orderedQuantity')
+      : sum(fulfillmentRows, 'orderedQuantity'),
+  );
+  // 2. Dispatched volume
+  const dispatched = Number(
+    kpis.dispatchedVolume !== undefined
+      ? kpis.dispatchedVolume
+      : topItems.length > 0
+      ? sum(topItems, 'deliveredQuantity')
+      : sum(fulfillmentRows, 'deliveredQuantity'),
+  );
+  // 3. Net pending orders = demand − dispatched
+  const pending = Number(kpis.netPendingOrders !== undefined ? kpis.netPendingOrders : Math.max(0, demand - dispatched));
+  // 4. Available FG stock (floor stock + packed)
+  const fgStock = Number(
+    kpis.availableFgStock !== undefined
+      ? kpis.availableFgStock
+      : kpis.finishedGoodsReady !== undefined && kpis.finishedGoodsReady < 50000
+      ? kpis.finishedGoodsReady
+      : sum(topItems, 'finishedGoodsAvailable'),
+  );
+  // 5. Net deficit for production = pending − FG stock
+  const deficit = Number(
+    kpis.netDeficitForProduction !== undefined ? kpis.netDeficitForProduction : Math.max(0, pending - fgStock),
+  );
+  return {
+    totalOrderDemand: Math.round(demand),
+    dispatchedVolume: Math.round(dispatched),
+    netPendingOrders: Math.round(pending),
+    availableFgStock: Math.round(fgStock),
+    netDeficitForProduction: Math.round(deficit),
+  };
+};
+
 export const SalesAnalyticsDashboard: React.FC = () => {
   const { message } = App.useApp();
   const navigate = useNavigate();
@@ -357,21 +505,110 @@ export const SalesAnalyticsDashboard: React.FC = () => {
   const urlTab = searchParams.get('tab');
   const urlDivisionId = searchParams.get('divisionId') || undefined;
 
-  // Active Tab
-  const [activeTab, setActiveTab] = useState<string>(urlTab || 'dashboard');
+  // Active Tab (legacy ?tab=matrix links open the merged Dispatch Matrix tab)
+  const normalizeTab = (tab: string | null): string | null => (tab === 'matrix' ? 'dispatch_matrix' : tab);
+  const [activeTab, setActiveTab] = useState<string>(normalizeTab(urlTab) || 'dashboard');
 
   useEffect(() => {
-    if (urlTab) {
-      setActiveTab(urlTab);
+    const next = normalizeTab(urlTab);
+    if (next) {
+      setActiveTab(next);
     }
   }, [urlTab]);
+
+  const surfaceVars = useAnalyticsSurfaceVars();
+  const printMode = usePrintMode();
+
+  // Dispatch Matrix tab registers its own export / WhatsApp / refresh handlers here
+  const matrixActionsRef = useRef<DispatchMatrixHeaderActions | null>(null);
+  const [matrixLoading, setMatrixLoading] = useState<boolean>(false);
+
+  // ===================== MASTER DIVISION FILTER =====================
+  // Every tab is scoped to one division so customers and units (GRS / M / KG)
+  // are never mixed. "All Divisions" loads each division separately and keeps
+  // quantities split by unit.
+  const { allowedDivisions, divisionsUnrestricted } = usePermission();
+  const [divisions, setDivisions] = useState<AnalyticsDivision[]>([]);
+  const [divisionId, setDivisionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let list: AnalyticsDivision[] = [];
+      try {
+        const res: any = await apiService.get<any>('/divisions');
+        const raw: any[] = Array.isArray(res)
+          ? res
+          : Array.isArray(res?.data?.data)
+          ? res.data.data
+          : Array.isArray(res?.data?.items)
+          ? res.data.items
+          : Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res?.items)
+          ? res.items
+          : [];
+        list = raw
+          .filter((d: any) => d && d.isActive !== false)
+          .map((d: any) => ({
+            id: String(d.id || '').trim(),
+            divisionCode: String(d.divisionCode || d.code || '').trim(),
+            name: String(d.name || '').trim(),
+          }))
+          .filter((d) => d.id && d.name);
+      } catch (err) {
+        console.error('Failed to load divisions:', err);
+      }
+      if (list.length === 0) {
+        list = allowedDivisions.map((d) => ({ id: d.id, divisionCode: d.divisionCode, name: d.name }));
+      }
+      if (!divisionsUnrestricted) {
+        const allowed = new Set(allowedDivisions.map((d) => d.id));
+        list = list.filter((d) => allowed.has(d.id));
+      }
+      // Sales Analytics lists only divisions that sell finished goods.
+      list = list.filter((d) => sellingUnitOf(d) !== null);
+      if (cancelled) return;
+      setDivisions(list);
+      setDivisionId((prev) => {
+        if (prev && (prev === 'ALL' || list.some((d) => d.id === prev))) return prev;
+        if (urlDivisionId === 'ALL' && list.length > 1) return 'ALL';
+        if (urlDivisionId && list.some((d) => d.id === urlDivisionId)) return urlDivisionId;
+        return findDefaultOrderCommandDivision(list)?.id || list[0]?.id || 'ALL';
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [allowedDivisions, divisionsUnrestricted, urlDivisionId]);
+
+  const isAllDivisions = divisionId === 'ALL';
+  const activeDivision = useMemo(
+    () => (divisionId && divisionId !== 'ALL' ? divisions.find((d) => d.id === divisionId) : undefined),
+    [divisionId, divisions],
+  );
+  const primaryUnit = activeDivision ? divisionUnit(activeDivision) : divisions.length === 1 ? divisionUnit(divisions[0]) : 'GRS';
+
+  /** Divisions to query: one for a specific division, each allowed one for All Divisions. */
+  const divisionScopes = useMemo<Array<AnalyticsDivision | null>>(() => {
+    if (!divisionId) return [];
+    if (divisionId === 'ALL') return divisions;
+    return [activeDivision || { id: divisionId, divisionCode: '', name: 'Selected Division' }];
+  }, [divisionId, divisions, activeDivision]);
+
+  const divisionOptions = useMemo(
+    () => [
+      ...divisions.map((d) => ({ value: d.id, label: divisionLabel(d) })),
+      ...(divisions.length > 1 ? [{ value: 'ALL', label: 'All Divisions' }] : []),
+    ],
+    [divisions],
+  );
 
   // Filters
   const [period, setPeriod] = useState<string>('this_week');
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null] | null>(null);
   const [rankingMetric, setRankingMetric] = useState<string>('salesAmount');
   const [outstandingOnly, setOutstandingOnly] = useState<boolean>(false);
-  const [matrixCustomerFilter, setMatrixCustomerFilter] = useState<string>('ALL');
   const [customerViewMode, setCustomerViewMode] = useState<string>('table');
 
   // Loading States
@@ -389,14 +626,16 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     paidAmount: 0,
     outstandingAmount: 0,
   });
-  const [pipeline, setPipeline] = useState<PipelineStage[]>([]);
+  const [dashboardParts, setDashboardParts] = useState<DashboardDivisionPart[]>([]);
+  /** Committed orders with no division (only checked in All Divisions). */
+  const [unassignedOrderCount, setUnassignedOrderCount] = useState<number>(0);
+  const [pipeline, setPipeline] = useState<MergedPipelineStage[]>([]);
   const [topCustomers, setTopCustomers] = useState<any[]>([]);
   const [topItems, setTopItems] = useState<any[]>([]);
   const [nippleAnalytics, setNippleAnalytics] = useState<any[]>([]);
   const [customerAnalytics, setCustomerAnalytics] = useState<CustomerAnalytics[]>([]);
   const [customerRankings, setCustomerRankings] = useState<any[]>([]);
   const [itemAnalytics, setItemAnalytics] = useState<ItemSalesAnalysis[]>([]);
-  const [matrixData, setMatrixData] = useState<MatrixCell[]>([]);
   const [fulfillmentData, setFulfillmentData] = useState<OrderFulfillment[]>([]);
   const [fgAvailability, setFgAvailability] = useState<FinishedGoodsAvailability[]>([]);
   const [outstandingReport, setOutstandingReport] = useState<CustomerOutstanding[]>([]);
@@ -407,68 +646,113 @@ export const SalesAnalyticsDashboard: React.FC = () => {
   const [statementEntries, setStatementEntries] = useState<any[]>([]);
   const [statementLoading, setStatementLoading] = useState<boolean>(false);
 
+  const buildPeriodParams = useCallback(() => {
+    const params: Record<string, string> = { period };
+    if (period === 'custom' && dateRange && dateRange[0] && dateRange[1]) {
+      params.dateFrom = dateRange[0].format('YYYY-MM-DD');
+      params.dateTo = dateRange[1].format('YYYY-MM-DD');
+    }
+    return params;
+  }, [period, dateRange]);
+
+  /** Call an analytics endpoint once per division in scope. */
+  const fetchPerDivision = useCallback(
+    async (path: string, params: Record<string, string>) =>
+      Promise.all(
+        divisionScopes.map(async (division) => {
+          const res = await apiService.get<any>(path, division ? { ...params, divisionId: division.id } : params);
+          return { division, unit: division ? divisionUnit(division) : 'GRS', res };
+        }),
+      ),
+    [divisionScopes],
+  );
+
   // Load Main Dashboard
   const loadDashboardData = useCallback(async () => {
+    if (divisionScopes.length === 0) return;
     setLoading(true);
     try {
-      const params: any = { period };
-      if (period === 'custom' && dateRange && dateRange[0] && dateRange[1]) {
-        params.dateFrom = dateRange[0].format('YYYY-MM-DD');
-        params.dateTo = dateRange[1].format('YYYY-MM-DD');
-      }
-
-      const res = await apiService.get<any>('/sales/analytics/dashboard', params);
-      if (res?.success && res?.data) {
-        const d = res.data;
-        if (d.kpis) setKpis(d.kpis);
-        if (d.salesPipeline) setPipeline(d.salesPipeline);
-        if (d.customerSection?.topCustomersBySalesAmount) setTopCustomers(d.customerSection.topCustomersBySalesAmount);
-        if (d.itemSection?.topSellingFinishedGoods) setTopItems(d.itemSection.topSellingFinishedGoods);
-        if (d.nippleAnalytics || d.itemSection?.nippleAnalytics) {
-          setNippleAnalytics(d.nippleAnalytics || d.itemSection?.nippleAnalytics || []);
-        }
-      }
+      const periodParams = buildPeriodParams();
+      const [results, companyWide] = await Promise.all([
+        fetchPerDivision('/sales/analytics/dashboard', periodParams),
+        // All Divisions adds divisions up one by one, so an order with no
+        // division would vanish; compare with the company-wide order count.
+        divisionId === 'ALL'
+          ? apiService.get<any>('/sales/analytics/dashboard', periodParams).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const parts: DashboardDivisionPart[] = results
+        .filter((r) => r.res?.success && r.res?.data)
+        .map(({ division, unit, res }) => {
+          const d = res.data;
+          return {
+            division,
+            unit,
+            kpis: d.kpis || {},
+            pipeline: d.salesPipeline || [],
+            topCustomers: tagDivisionRows(d.customerSection?.topCustomersBySalesAmount, division, unit),
+            topItems: tagDivisionRows(d.itemSection?.topSellingFinishedGoods, division, unit),
+            nipple: d.nippleAnalytics || d.itemSection?.nippleAnalytics || [],
+          };
+        });
+      setDashboardParts(parts);
+      const perDivisionOrders = parts.reduce((sum, p) => sum + (Number(p.kpis.totalSalesOrders) || 0), 0);
+      const companyOrders = Number(companyWide?.data?.kpis?.totalSalesOrders) || 0;
+      setUnassignedOrderCount(companyWide?.success ? Math.max(0, companyOrders - perDivisionOrders) : 0);
+      setKpis({
+        totalSalesOrders: 0,
+        openOrders: 0,
+        ordersInProduction: 0,
+        finishedGoodsReady: 0,
+        pendingDelivery: 0,
+        deliveredOrders: 0,
+        invoicedAmount: 0,
+        paidAmount: 0,
+        outstandingAmount: 0,
+        ...sumNumericFields(parts.map((p) => p.kpis)),
+      });
+      setPipeline(mergePipelineParts(parts));
+      const salesValue = (r: any) => Number(r.invoicedAmount > 0 ? r.invoicedAmount : r.salesOrderAmount || r.salesAmount || r.netSalesValue || 0);
+      setTopCustomers(parts.flatMap((p) => p.topCustomers).sort((a, b) => salesValue(b) - salesValue(a)));
+      setTopItems(parts.flatMap((p) => p.topItems).sort((a, b) => salesValue(b) - salesValue(a)));
+      // Nipple demand is a Spoke (GRS) concept
+      setNippleAnalytics(parts.filter((p) => p.unit === 'GRS').flatMap((p) => p.nipple));
     } catch (err: any) {
       console.error('Failed to load dashboard:', err);
-      message.error('Failed to load Sales Intelligence Dashboard');
+      message.error('Failed to load the Pipeline Overview');
     } finally {
       setLoading(false);
     }
-  }, [period, dateRange, message]);
+  }, [divisionScopes, divisionId, fetchPerDivision, buildPeriodParams, message]);
 
   // Load Tab-specific data
   const loadTabData = useCallback(async (tab: string) => {
+    if (divisionScopes.length === 0) return;
     setLoading(true);
     try {
-      const params: any = { period };
-      if (period === 'custom' && dateRange && dateRange[0] && dateRange[1]) {
-        params.dateFrom = dateRange[0].format('YYYY-MM-DD');
-        params.dateTo = dateRange[1].format('YYYY-MM-DD');
-      }
+      const params = buildPeriodParams();
 
       if (tab === 'customer_analytics') {
-        const [resCust, resRank] = await Promise.all([
-          apiService.get<any>('/sales/analytics/customer-analytics', params),
-          apiService.get<any>('/sales/analytics/customer-rankings', { ...params, metric: rankingMetric }),
+        const [custResults, rankResults] = await Promise.all([
+          fetchPerDivision('/sales/analytics/customer-analytics', params),
+          fetchPerDivision('/sales/analytics/customer-rankings', { ...params, metric: rankingMetric }),
         ]);
-        if (resCust?.success) setCustomerAnalytics(resCust.data || []);
-        if (resRank?.success) setCustomerRankings(resRank.data || []);
+        setCustomerAnalytics(collectDivisionRows(custResults));
+        setCustomerRankings(rerankAcrossDivisions(collectDivisionRows(rankResults), rankingMetric, divisionScopes.length > 1));
       } else if (tab === 'item_analytics') {
-        const res = await apiService.get<any>('/sales/analytics/item-analytics', params);
-        if (res?.success) setItemAnalytics(res.data || []);
-      } else if (tab === 'matrix') {
-        const res = await apiService.get<any>('/sales/analytics/customer-item-matrix', params);
-        if (res?.success) setMatrixData(res.data || []);
+        setItemAnalytics(collectDivisionRows(await fetchPerDivision('/sales/analytics/item-analytics', params)));
       } else if (tab === 'fulfillment') {
-        const [resFul, resFg] = await Promise.all([
-          apiService.get<any>('/sales/analytics/order-fulfillment', params),
-          apiService.get<any>('/sales/analytics/finished-goods-availability', params),
+        const [fulResults, fgResults] = await Promise.all([
+          fetchPerDivision('/sales/analytics/order-fulfillment', params),
+          fetchPerDivision('/sales/analytics/finished-goods-availability', params),
         ]);
-        if (resFul?.success) setFulfillmentData(resFul.data || []);
-        if (resFg?.success) setFgAvailability(resFg.data || []);
+        setFulfillmentData(collectDivisionRows(fulResults));
+        setFgAvailability(collectDivisionRows(fgResults));
       } else if (tab === 'outstanding') {
+        // Amounts only (PKR), so All Divisions is a single company-wide call.
         const res = await apiService.get<any>('/sales/analytics/customer-outstanding', {
           ...params,
+          ...(divisionId && divisionId !== 'ALL' ? { divisionId } : {}),
           outstandingOnly: outstandingOnly ? 'true' : 'false',
         });
         if (res?.success) setOutstandingReport(res.data || []);
@@ -484,10 +768,10 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [period, dateRange, rankingMetric, outstandingOnly, message]);
+  }, [divisionScopes, divisionId, fetchPerDivision, buildPeriodParams, rankingMetric, outstandingOnly, message]);
 
   useEffect(() => {
-    if (activeTab === 'dispatch_matrix') {
+    if (!divisionId || activeTab === 'dispatch_matrix') {
       return;
     }
     if (activeTab === 'dashboard') {
@@ -495,7 +779,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     } else {
       loadTabData(activeTab);
     }
-  }, [activeTab, loadDashboardData, loadTabData]);
+  }, [activeTab, divisionId, loadDashboardData, loadTabData]);
 
   // Open Statement Drawer
   const handleOpenStatement = async (cust: any) => {
@@ -503,7 +787,12 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     setStatementDrawerVisible(true);
     setStatementLoading(true);
     try {
-      const res = await apiService.get<any>(`/customer/customers/${cust.customerId || cust.id}/statement`);
+      // Same division as the page; All Divisions shows the full ledger.
+      const statementDivisionId = cust.__divisionId || (divisionId && divisionId !== 'ALL' ? divisionId : undefined);
+      const res = await apiService.get<any>(
+        `/customer/customers/${cust.customerId || cust.id}/statement`,
+        statementDivisionId ? { divisionId: statementDivisionId } : undefined,
+      );
       if (res?.success) {
         setStatementEntries(res.data.entries || []);
       }
@@ -518,94 +807,98 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     }
   };
 
-  // CSV Export Helper
+  // CSV Export Helper (internal __ fields are dropped)
   const handleExportCSV = (data: any[], filename: string) => {
     if (!data || data.length === 0) {
       message.warning('No data available to export');
       return;
     }
-    const headers = Object.keys(data[0]).join(',');
-    const rows = data.map(obj =>
-      Object.values(obj)
-        .map(val => `"${String(val ?? '').replace(/"/g, '""')}"`)
-        .join(',')
-    );
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers, ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const rows = data.map((obj) => {
+      const out: Record<string, unknown> = {};
+      Object.keys(obj).forEach((k) => {
+        if (!k.startsWith('__')) out[k] = obj[k];
+      });
+      if (obj.__divisionName) out.division = obj.__divisionName;
+      if (obj.__unit) out.unit = obj.__unit;
+      return out;
+    });
+    const headers = Object.keys(rows[0]);
+    const cell = (val: unknown) => {
+      const text = val !== null && typeof val === 'object' ? JSON.stringify(val) : String(val ?? '');
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+    const lines = [headers.map(cell).join(','), ...rows.map((obj) => headers.map((h) => cell(obj[h])).join(','))];
+    // UTF-8 BOM so Excel opens the file with the correct encoding
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.href = url;
     link.setAttribute('download', `${filename}_${dayjs().format('YYYYMMDD_HHmm')}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // ===================== UNIT HELPERS =====================
+  /** Unit of a customer- or order-level row: the division's selling unit. */
+  const unitOf = (r: any): string => r?.__unit || r?.uom || primaryUnit;
+  /** Unit of an item-level row: the item's own sales unit, else the division's. */
+  const itemUnitOf = (r: any): string => r?.uom || r?.__unit || primaryUnit;
+  const fmtQty = (n: number, unit: string) => `${formatDecimal(Number(n) || 0, 0)} ${unit}`;
+  const fmtParts = (parts: QtyPart[]) => formatQtyParts(parts, (n) => formatDecimal(n, 0));
+  /** KPI value + suffix: one unit → number with unit suffix; several → "881,750 M · 31,700 GRS". */
+  const qtyKpi = (parts: QtyPart[]): { value: string; suffix?: string } => {
+    const merged = mergeQtyParts(parts);
+    if (merged.length <= 1) {
+      return { value: formatDecimal(merged[0]?.qty || 0, 0), suffix: merged[0]?.unit || primaryUnit };
+    }
+    return { value: fmtParts(merged) };
   };
 
   // ===================== NIPPLE ANALYTICS COMPUTATION =====================
   const computedNippleAnalytics = useMemo(
-    () => computeNippleDemandRows(nippleAnalytics, topItems),
+    () => computeNippleDemandRows(nippleAnalytics, topItems.filter((i) => (i.__unit || 'GRS') === 'GRS')),
     [nippleAnalytics, topItems],
   );
 
-  // ===================== 5-STEP MANAGEMENT ANALYTICS FLOW (GROSS · GRS) =====================
-  const executiveMetrics = useMemo(() => {
-    // 1. Total Order Demand (Gross): absolute total volume of orders received from all customers
-    const demand = Number(
-      kpis.totalOrderDemand !== undefined
-        ? kpis.totalOrderDemand
-        : topItems.length > 0
-        ? topItems.reduce((sum, i) => sum + (Number(i.orderedQuantity) || 0), 0)
-        : fulfillmentData.length > 0
-        ? fulfillmentData.reduce((sum, f) => sum + (Number(f.orderedQuantity) || 0), 0)
-        : 0
-    );
+  // ===================== 5-STEP MANAGEMENT ANALYTICS FLOW (per division unit) =====================
+  const executiveParts = useMemo(() => {
+    if (dashboardParts.length === 0) {
+      return [{ unit: primaryUnit, metrics: computeExecutiveMetrics(kpis, topItems, fulfillmentData) }];
+    }
+    return dashboardParts.map((p) => ({
+      unit: p.unit,
+      metrics: computeExecutiveMetrics(
+        p.kpis,
+        p.topItems,
+        fulfillmentData.filter((f: any) => !p.division || f.__divisionId === p.division.id),
+      ),
+    }));
+  }, [dashboardParts, kpis, topItems, fulfillmentData, primaryUnit]);
 
-    // 2. Dispatched / Delivered Volume: total stock that has already been successfully shipped out
-    const dispatched = Number(
-      kpis.dispatchedVolume !== undefined
-        ? kpis.dispatchedVolume
-        : topItems.length > 0
-        ? topItems.reduce((sum, i) => sum + (Number(i.deliveredQuantity) || 0), 0)
-        : fulfillmentData.length > 0
-        ? fulfillmentData.reduce((sum, f) => sum + (Number(f.deliveredQuantity) || 0), 0)
-        : 0
-    );
-
-    // 3. Net Pending Orders (Demand Breakdown): remaining customer volume needing fulfillment (Total Demand - Dispatched)
-    const pending = Number(
-      kpis.netPendingOrders !== undefined
-        ? kpis.netPendingOrders
-        : Math.max(0, demand - dispatched)
-    );
-
-    // 4. Available FG Stock (Ready + Packed): total usable inventory in warehouse (sum of floor stock and packed cartons)
-    // Synchronized strictly with the operational line items (in Gross / GRS, around 10k)
-    const fgStock = Number(
-      kpis.availableFgStock !== undefined
-        ? kpis.availableFgStock
-        : kpis.finishedGoodsReady !== undefined && kpis.finishedGoodsReady < 50000
-        ? kpis.finishedGoodsReady
-        : topItems.length > 0
-        ? topItems.reduce((sum, i) => sum + (Number(i.finishedGoodsAvailable) || 0), 0)
-        : 0
-    );
-
-    // 5. Net Deficit for Production: actual remaining gap production/packing must manufacture (Net Pending Orders - Available FG Stock)
-    const deficit = Number(
-      kpis.netDeficitForProduction !== undefined
-        ? kpis.netDeficitForProduction
-        : Math.max(0, pending - fgStock)
-    );
-
-    return {
-      totalOrderDemand: Math.round(demand),
-      dispatchedVolume: Math.round(dispatched),
-      netPendingOrders: Math.round(pending),
-      availableFgStock: Math.round(fgStock),
-      netDeficitForProduction: Math.round(deficit),
-    };
-  }, [kpis, topItems, fulfillmentData]);
+  const execKpi = (key: keyof ExecutiveMetrics) =>
+    qtyKpi(executiveParts.map((p) => ({ qty: p.metrics[key], unit: p.unit })));
+  const dashboardUnits = mergeQtyParts(executiveParts.map((p) => ({ qty: 0, unit: p.unit }))).map((p) => p.unit);
 
   // ===================== COLUMNS =====================
+
+  /** Division column, shown only when All Divisions is selected. */
+  const divisionColumn: ColumnsType<any> = isAllDivisions
+    ? [
+        {
+          title: 'Division',
+          key: '__divisionName',
+          width: 160,
+          render: (_: unknown, r: any) => (
+            <Tag style={{ margin: 0, whiteSpace: 'nowrap' }}>
+              {r.__divisionName || '—'}
+              {r.__unit ? ` · ${r.__unit}` : ''}
+            </Tag>
+          ),
+        },
+      ]
+    : [];
 
   // Customer Analytics Columns
   const customerColumns: ColumnsType<CustomerAnalytics> = [
@@ -623,6 +916,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       width: 160,
       render: (name) => <span style={{ fontWeight: 500 }}>{name}</span>,
     },
+    ...divisionColumn,
     {
       title: 'Orders',
       dataIndex: 'totalSalesOrders',
@@ -635,8 +929,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       dataIndex: 'orderedQuantity',
       key: 'orderedQuantity',
       align: 'right',
-      width: 100,
-      render: (qty) => formatDecimal(qty, 0),
+      width: 120,
+      render: (qty, r) => fmtQty(qty, unitOf(r)),
     },
     {
       title: 'Produced Qty',
@@ -644,7 +938,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'producedQuantity',
       align: 'right',
       width: 105,
-      render: (qty) => <span style={{ color: '#fa8c16' }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: '#fa8c16' }}>{fmtQty(qty, unitOf(r))}</span>,
     },
     {
       title: 'Delivered Qty',
@@ -652,7 +946,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'deliveredQuantity',
       align: 'right',
       width: 105,
-      render: (qty) => <span style={{ color: '#1890ff' }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: '#1890ff' }}>{fmtQty(qty, unitOf(r))}</span>,
     },
     {
       title: 'Returned Qty',
@@ -660,9 +954,9 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'returnedQuantity',
       align: 'right',
       width: 105,
-      render: (qty) => (
+      render: (qty, r) => (
         <span style={{ color: (qty || 0) > 0 ? '#ff4d4f' : 'inherit', fontWeight: (qty || 0) > 0 ? 600 : 400 }}>
-          {formatDecimal(qty || 0, 0)}
+          {fmtQty(qty || 0, unitOf(r))}
         </span>
       ),
     },
@@ -674,7 +968,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       width: 105,
       render: (qty, r) => {
         const net = qty !== undefined ? qty : Math.max(0, (r.deliveredQuantity || 0) - (r.returnedQuantity || 0));
-        return <span style={{ color: '#52c41a', fontWeight: 600 }}>{formatDecimal(net, 0)}</span>;
+        return <span style={{ color: '#52c41a', fontWeight: 600 }}>{fmtQty(net, unitOf(r))}</span>;
       },
     },
     {
@@ -768,10 +1062,10 @@ export const SalesAnalyticsDashboard: React.FC = () => {
   // Customer Dynamic Ranking Columns
   const rankingColumns: ColumnsType<any> = [
     {
-      title: 'Rank',
+      title: isAllDivisions && rankingMetric === 'deliveredQuantity' ? 'Rank in Division' : 'Rank',
       dataIndex: 'rank',
       key: 'rank',
-      width: 80,
+      width: 90,
       align: 'center',
       render: (r) => (
         <Tag color={r === 1 ? 'gold' : r === 2 ? 'cyan' : r === 3 ? 'orange' : 'default'} style={{ fontWeight: 700 }}>
@@ -790,16 +1084,21 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       title: 'Customer Name',
       dataIndex: 'customerName',
       key: 'customerName',
-      render: (name) => <span style={{ fontWeight: 600, color: 'var(--inv-text-primary, #f1f5f9)' }}>{name}</span>,
+      render: (name) => <span style={{ fontWeight: 600 }}>{name}</span>,
     },
+    ...divisionColumn,
     {
       title: 'Ranked Metric Value',
       dataIndex: 'metricValue',
       key: 'metricValue',
       align: 'right',
-      render: (val) => (
-        <span style={{ fontWeight: 700, color: '#a855f7' }}>
-          {rankingMetric.includes('Amount') ? `PKR ${formatDecimal(val, 2)}` : formatDecimal(val, 0)}
+      render: (val, r) => (
+        <span style={{ fontWeight: 700, color: '#a855f7', whiteSpace: 'nowrap' }}>
+          {rankingMetric.includes('Amount')
+            ? `PKR ${formatDecimal(val, 2)}`
+            : rankingMetric === 'deliveredQuantity'
+            ? fmtQty(val, unitOf(r))
+            : `${formatDecimal(val, 0)} ${Number(val) === 1 ? 'order' : 'orders'}`}
         </span>
       ),
     },
@@ -815,8 +1114,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       dataIndex: 'delivered',
       key: 'delivered',
       align: 'right',
-      width: 120,
-      render: (val) => formatDecimal(val, 0),
+      width: 140,
+      render: (val, r) => <span style={{ whiteSpace: 'nowrap' }}>{fmtQty(val, unitOf(r))}</span>,
     },
     {
       title: 'Invoiced Amount',
@@ -864,11 +1163,12 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       width: 260,
       render: (name) => renderItemNameWithParts(name),
     },
+    ...divisionColumn,
     {
-      title: 'UOM',
-      dataIndex: 'uom',
+      title: 'Unit',
       key: 'uom',
       width: 70,
+      render: (_, r) => itemUnitOf(r),
     },
     {
       title: 'Customers',
@@ -882,8 +1182,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       dataIndex: 'orderedQuantity',
       key: 'orderedQuantity',
       align: 'right',
-      width: 100,
-      render: (qty) => formatDecimal(qty, 0),
+      width: 120,
+      render: (qty, r) => fmtQty(qty, itemUnitOf(r)),
     },
     {
       title: 'Produced',
@@ -891,7 +1191,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'producedQuantity',
       align: 'right',
       width: 100,
-      render: (qty) => <span style={{ color: '#fa8c16' }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: '#fa8c16' }}>{fmtQty(qty, itemUnitOf(r))}</span>,
     },
     {
       title: 'FG Available',
@@ -902,7 +1202,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       render: (qty, r: any) => (
         <div style={{ textAlign: 'right' }}>
           <span style={{ color: '#0891b2', fontWeight: 700 }}>
-            {formatDecimal(qty, 0)} {r.uom || 'GRS'}
+            {fmtQty(qty, itemUnitOf(r))}
           </span>
           {r.baseQuantity > 0 && r.baseUom && r.baseUom !== r.uom && (
             <div style={{ fontSize: 10.5, color: 'var(--inv-text-secondary, #cbd5e1)', fontWeight: 600 }}>
@@ -918,7 +1218,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'deliveredQuantity',
       align: 'right',
       width: 100,
-      render: (qty) => <span style={{ color: '#1890ff' }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: '#1890ff' }}>{fmtQty(qty, itemUnitOf(r))}</span>,
     },
     {
       title: 'Returned',
@@ -926,9 +1226,9 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'returnedQuantity',
       align: 'right',
       width: 100,
-      render: (qty) => (
+      render: (qty, r) => (
         <span style={{ color: (qty || 0) > 0 ? '#ff4d4f' : 'inherit', fontWeight: (qty || 0) > 0 ? 600 : 400 }}>
-          {formatDecimal(qty || 0, 0)}
+          {fmtQty(qty || 0, itemUnitOf(r))}
         </span>
       ),
     },
@@ -940,7 +1240,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       width: 100,
       render: (qty, r) => {
         const net = qty !== undefined ? qty : Math.max(0, (r.deliveredQuantity || 0) - (r.returnedQuantity || 0));
-        return <span style={{ color: '#52c41a', fontWeight: 600 }}>{formatDecimal(net, 0)}</span>;
+        return <span style={{ color: '#52c41a', fontWeight: 600 }}>{fmtQty(net, itemUnitOf(r))}</span>;
       },
     },
     {
@@ -970,7 +1270,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       width: 130,
       render: (val, r) => {
         const net = val !== undefined ? val : Math.max(0, (r.salesAmount || 0) - (r.returnValue || 0));
-        return <strong style={{ color: '#1890ff' }}>PKR ${formatDecimal(net, 2)}</strong>;
+        return <strong style={{ color: '#1890ff' }}>PKR {formatDecimal(net, 2)}</strong>;
       },
     },
     {
@@ -1007,10 +1307,10 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       render: (name, r: any) => renderItemNameWithParts(name, r.itemCode),
     },
     {
-      title: 'UOM',
-      dataIndex: 'uom',
+      title: 'Unit',
       key: 'uom',
       width: 70,
+      render: (_, r) => itemUnitOf(r),
     },
     {
       title: 'Ordered',
@@ -1018,7 +1318,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'ordered',
       align: 'right',
       width: 95,
-      render: (val) => formatDecimal(val, 0),
+      render: (val, r) => fmtQty(val, itemUnitOf(r)),
     },
     {
       title: 'Produced',
@@ -1026,7 +1326,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'produced',
       align: 'right',
       width: 95,
-      render: (val) => <span style={{ color: '#fa8c16' }}>{formatDecimal(val, 0)}</span>,
+      render: (val, r) => <span style={{ color: '#fa8c16' }}>{fmtQty(val, itemUnitOf(r))}</span>,
     },
     {
       title: 'Delivered',
@@ -1034,7 +1334,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'delivered',
       align: 'right',
       width: 95,
-      render: (val) => <span style={{ color: '#1890ff' }}>{formatDecimal(val, 0)}</span>,
+      render: (val, r) => <span style={{ color: '#1890ff' }}>{fmtQty(val, itemUnitOf(r))}</span>,
     },
     {
       title: 'Returned',
@@ -1042,9 +1342,9 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'returned',
       align: 'right',
       width: 95,
-      render: (val) => (
+      render: (val, r) => (
         <span style={{ color: (val || 0) > 0 ? '#ff4d4f' : 'inherit' }}>
-          {formatDecimal(val || 0, 0)}
+          {fmtQty(val || 0, itemUnitOf(r))}
         </span>
       ),
     },
@@ -1056,7 +1356,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       width: 95,
       render: (val, r) => {
         const net = val !== undefined ? val : Math.max(0, (r.delivered || 0) - (r.returned || 0));
-        return <span style={{ color: '#52c41a', fontWeight: 600 }}>{formatDecimal(net, 0)}</span>;
+        return <span style={{ color: '#52c41a', fontWeight: 600 }}>{fmtQty(net, itemUnitOf(r))}</span>;
       },
     },
     {
@@ -1073,7 +1373,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'paid',
       align: 'right',
       width: 130,
-      render: (val) => <span style={{ color: '#52c41a' }}>PKR ${formatDecimal(val || 0, 2)}</span>,
+      render: (val) => <span style={{ color: '#52c41a' }}>PKR {formatDecimal(val || 0, 2)}</span>,
     },
     {
       title: 'Outstanding',
@@ -1092,25 +1392,34 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     },
   ];
 
-  // Order Fulfillment Summary
+  // Order Fulfillment Summary (totals stay split by unit)
   const fulfillmentSummary = useMemo(() => {
-    const totalOrdersCount = fulfillmentData.length;
-    const totalOrderedQty = fulfillmentData.reduce((sum, d) => sum + (Number(d.orderedQuantity) || 0), 0);
-    const totalProducedQty = fulfillmentData.reduce((sum, d) => sum + (Number(d.producedQuantity) || 0), 0);
-    const totalFgAvailableQty = fulfillmentData.reduce((sum, d) => sum + (Number(d.finishedGoodsAvailable) || 0), 0);
-    const totalDeliveredQty = fulfillmentData.reduce((sum, d) => sum + (Number(d.deliveredQuantity) || 0), 0);
-    const totalRemainingQty = fulfillmentData.reduce((sum, d) => sum + (Number(d.remainingDeliveryQuantity) || 0), 0);
-    const overallFulfillmentPct = totalOrderedQty > 0 ? Math.round((totalDeliveredQty / totalOrderedQty) * 100) : 0;
+    const ordered = sumByUnit(fulfillmentData, 'orderedQuantity', primaryUnit);
+    const produced = sumByUnit(fulfillmentData, 'producedQuantity', primaryUnit);
+    const fgAvailable = sumByUnit(fulfillmentData, 'finishedGoodsAvailable', primaryUnit);
+    const delivered = sumByUnit(fulfillmentData, 'deliveredQuantity', primaryUnit);
+    const remaining = sumByUnit(fulfillmentData, 'remainingDeliveryQuantity', primaryUnit);
+    const qtyOf = (parts: QtyPart[], unit: string) => parts.find((x) => x.unit === unit)?.qty || 0;
+    const rates = (ordered.length > 0 ? ordered : [{ unit: primaryUnit, qty: 0 }]).map(({ unit, qty }) => ({
+      unit,
+      deliveredPct: qty > 0 ? Math.round((qtyOf(delivered, unit) / qty) * 100) : 0,
+      producedPct: qty > 0 ? Math.round((qtyOf(produced, unit) / qty) * 100) : 0,
+    }));
+    const formatRates = (key: 'deliveredPct' | 'producedPct') =>
+      rates.length <= 1 ? `${rates[0]?.[key] ?? 0}%` : rates.map((r) => `${r[key]}% ${r.unit}`).join(' · ');
     return {
-      totalOrdersCount,
-      totalOrderedQty,
-      totalProducedQty,
-      totalFgAvailableQty,
-      totalDeliveredQty,
-      totalRemainingQty,
-      overallFulfillmentPct,
+      totalOrdersCount: fulfillmentData.length,
+      ordered,
+      produced,
+      fgAvailable,
+      delivered,
+      remaining,
+      fulfillmentRateText: formatRates('deliveredPct'),
+      packedRateText: formatRates('producedPct'),
+      lowestFulfillmentPct: Math.min(...rates.map((r) => r.deliveredPct)),
+      units: rates.map((r) => r.unit),
     };
-  }, [fulfillmentData]);
+  }, [fulfillmentData, primaryUnit]);
 
   // Order Fulfillment Columns
   const fulfillmentColumns: ColumnsType<OrderFulfillment> = [
@@ -1127,6 +1436,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'customerName',
       width: 200,
     },
+    ...divisionColumn,
     {
       title: 'Order Date',
       dataIndex: 'orderDate',
@@ -1147,7 +1457,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'orderedQuantity',
       align: 'right',
       width: 100,
-      render: (qty) => formatDecimal(qty, 0),
+      render: (qty, r) => fmtQty(qty, unitOf(r)),
     },
     {
       title: 'Produced',
@@ -1155,7 +1465,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'producedQuantity',
       align: 'right',
       width: 100,
-      render: (qty) => <span style={{ color: '#fa8c16' }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: '#fa8c16' }}>{fmtQty(qty, unitOf(r))}</span>,
     },
     {
       title: 'FG Available',
@@ -1163,7 +1473,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'finishedGoodsAvailable',
       align: 'right',
       width: 110,
-      render: (qty) => <span style={{ color: '#13c2c2', fontWeight: 600 }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: '#13c2c2', fontWeight: 600 }}>{fmtQty(qty, unitOf(r))}</span>,
     },
     {
       title: 'Delivered',
@@ -1171,7 +1481,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'deliveredQuantity',
       align: 'right',
       width: 100,
-      render: (qty) => <span style={{ color: '#52c41a' }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: '#52c41a' }}>{fmtQty(qty, unitOf(r))}</span>,
     },
     {
       title: 'Remaining',
@@ -1179,7 +1489,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'remainingDeliveryQuantity',
       align: 'right',
       width: 100,
-      render: (qty) => <span style={{ color: qty > 0 ? '#ff4d4f' : '#52c41a' }}>{formatDecimal(qty, 0)}</span>,
+      render: (qty, r) => <span style={{ color: qty > 0 ? '#ff4d4f' : '#52c41a' }}>{fmtQty(qty, unitOf(r))}</span>,
     },
     {
       title: 'Fulfillment %',
@@ -1220,7 +1530,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       render: (_, r: any) => {
         const netPending = Number(r.netPendingDemand ?? r.openSalesOrderQuantity ?? 0);
         const totalOrd = Number(r.totalOrderDemand || netPending);
-        const uom = r.uom || 'GRS';
+        const uom = itemUnitOf(r);
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, textAlign: 'right', whiteSpace: 'nowrap' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -1261,7 +1571,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
         const packedFgr = Number(r.packedInCartonsFgr ?? r.reserved ?? 0);
         const currentFg = Number(r.available ?? Math.max(0, (r.onHand || 0) - (r.reserved || 0)));
         const totalAvail = Number(r.totalAvailableStock ?? (packedFgr + currentFg));
-        const uom = r.uom || 'GRS';
+        const uom = itemUnitOf(r);
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, textAlign: 'right', whiteSpace: 'nowrap' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -1293,7 +1603,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
               <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700 }}>
                 Total Available Stock:
               </span>
-              <span style={{ fontWeight: 800, fontSize: 12.5, color: '#f1f5f9' }}>
+              <span style={{ fontWeight: 800, fontSize: 12.5, color: 'var(--sa-text)' }}>
                 {formatDecimal(totalAvail, 0)} {uom}
               </span>
             </div>
@@ -1313,7 +1623,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
         const netPending = Number(r.netPendingDemand ?? r.openSalesOrderQuantity ?? 0);
         const finalShortage = Number(r.finalBalanceShortage ?? (netPending - totalAvail));
         const isShortage = finalShortage > 0;
-        const uom = r.uom || 'GRS';
+        const uom = itemUnitOf(r);
         return (
           <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
             <div style={{ fontWeight: 800, fontSize: 13.5, color: isShortage ? '#ef4444' : '#22c55e' }}>
@@ -1334,7 +1644,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       align: 'right',
       width: 225,
       render: (_, r: any) => {
-        const uom = r.uom || 'GRS';
+        const uom = itemUnitOf(r);
         const netPending = Number(r.netPendingDemand ?? r.openSalesOrderQuantity ?? 0);
         const totalOrd = Number(r.totalOrderDemand || netPending);
         const monthlyAvg = Number(r.monthlyAvgConsumption ?? Math.round((totalOrd / 3) * 100) / 100);
@@ -1425,7 +1735,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       key: 'paidAmount',
       align: 'right',
       width: 140,
-      render: (val) => <span style={{ color: '#52c41a' }}>PKR ${formatDecimal(val, 2)}</span>,
+      render: (val) => <span style={{ color: '#52c41a' }}>PKR {formatDecimal(val, 2)}</span>,
     },
     {
       title: 'Outstanding Balance',
@@ -1465,463 +1775,338 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     },
   ];
 
-  // Customer Filter options for Matrix
-  const customerFilterOptions = useMemo(() => {
-    const set = new Set<string>();
-    matrixData.forEach(m => set.add(m.customerName));
-    return Array.from(set);
-  }, [matrixData]);
+  // ===================== SINGLE PAGE HEADER: ACTIVE TAB ACTIONS =====================
+  const isDispatchTab = activeTab === 'dispatch_matrix';
+  const headerLoading = isDispatchTab ? matrixLoading : loading;
 
-  const filteredMatrix = useMemo(() => {
-    if (matrixCustomerFilter === 'ALL') return matrixData;
-    return matrixData.filter(m => m.customerName === matrixCustomerFilter);
-  }, [matrixData, matrixCustomerFilter]);
+  const exportOptions: Array<{ key: string; label: string; run: () => void }> = (() => {
+    switch (activeTab) {
+      case 'dashboard':
+        return [
+          { key: 'top_customers', label: 'Top Customers', run: () => handleExportCSV(topCustomers, 'Top_Customers') },
+          { key: 'top_items', label: 'Top Finished Goods', run: () => handleExportCSV(topItems, 'Top_Finished_Goods') },
+          { key: 'nipple', label: 'Nipple Demand & Stock', run: () => handleExportCSV(computedNippleAnalytics, 'Nipple_Demand_Stock') },
+        ];
+      case 'customer_analytics':
+        return [{
+          key: 'customers',
+          label: 'Customer Rankings',
+          run: () => handleExportCSV(customerViewMode === 'rankings' ? customerRankings : customerAnalytics, 'Customer_Sales_Analytics'),
+        }];
+      case 'item_analytics':
+        return [{ key: 'items', label: 'Items & FG', run: () => handleExportCSV(itemAnalytics, 'Item_Sales_Analytics') }];
+      case 'dispatch_matrix':
+        return [{ key: 'matrix', label: 'Dispatch Matrix', run: () => matrixActionsRef.current?.exportExcel() }];
+      case 'fulfillment':
+        return [
+          { key: 'fulfillment', label: 'Order Fulfillment', run: () => handleExportCSV(fulfillmentData, 'Order_Fulfillment') },
+          { key: 'fg', label: 'FG Planning', run: () => handleExportCSV(fgAvailability, 'FG_Planning') },
+        ];
+      case 'outstanding':
+        return [{ key: 'outstanding', label: 'Customer Statements', run: () => handleExportCSV(outstandingReport, 'Customer_Outstanding') }];
+      default:
+        return [];
+    }
+  })();
+
+  const handleHeaderRefresh = () => {
+    if (isDispatchTab) {
+      matrixActionsRef.current?.refresh();
+    } else if (activeTab === 'dashboard') {
+      void loadDashboardData();
+    } else {
+      void loadTabData(activeTab);
+    }
+  };
+
+  const divisionSelect = (ariaLabel: string, width: number) => (
+    <Select
+      aria-label={ariaLabel}
+      value={divisionId ?? undefined}
+      onChange={(val) => setDivisionId(val)}
+      loading={!divisionId}
+      placeholder="Division"
+      style={{ width }}
+      popupMatchSelectWidth={false}
+      options={divisionOptions}
+    />
+  );
+
+  const headerExtra = (
+    <Space size={8} wrap>
+      {divisionSelect('Analytics Division', 270)}
+      {!isDispatchTab && (
+        <Select
+          aria-label="Analytics Period"
+          value={period}
+          onChange={(val) => setPeriod(val)}
+          style={{ width: 150 }}
+          options={[
+            { value: 'all', label: 'All Time' },
+            { value: 'today', label: 'Today' },
+            { value: 'this_week', label: 'This Week' },
+            { value: 'this_month', label: 'This Month' },
+            { value: 'this_quarter', label: 'This Quarter' },
+            { value: 'this_year', label: 'This Year' },
+            { value: 'custom', label: 'Custom Range' },
+          ]}
+        />
+      )}
+      {!isDispatchTab && period === 'custom' && (
+        <RangePicker
+          value={dateRange}
+          onChange={(dates) => setDateRange(dates as any)}
+          style={{ width: 240 }}
+        />
+      )}
+      {exportOptions.length > 1 ? (
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: exportOptions.map((o) => ({ key: o.key, label: o.label, icon: <FileExcelOutlined /> })),
+            onClick: ({ key }) => exportOptions.find((o) => o.key === key)?.run(),
+          }}
+        >
+          <Button icon={<FileExcelOutlined />}>
+            Export Excel <DownOutlined style={{ fontSize: 10 }} />
+          </Button>
+        </Dropdown>
+      ) : exportOptions.length === 1 ? (
+        <Button icon={<FileExcelOutlined />} onClick={exportOptions[0].run}>
+          Export Excel
+        </Button>
+      ) : null}
+      <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
+        Print
+      </Button>
+      {isDispatchTab && (
+        <Tooltip title="Share the dispatch summary on WhatsApp">
+          <Button
+            icon={<WhatsAppOutlined />}
+            onClick={() => matrixActionsRef.current?.shareWhatsApp()}
+            style={{ color: '#16a34a', borderColor: '#86efac' }}
+          >
+            WhatsApp
+          </Button>
+        </Tooltip>
+      )}
+      <Button icon={<ReloadOutlined />} onClick={handleHeaderRefresh} loading={headerLoading}>
+        Refresh
+      </Button>
+    </Space>
+  );
+
+  const tabLabel = (icon: React.ReactNode, text: string) => (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+      {icon}
+      {text}
+    </span>
+  );
 
   return (
-    <div className="sales-invoice-container" style={{ padding: 24 }}>
-      {/* Page Header */}
-      <div className="sales-header" style={{ marginBottom: 20 }}>
-        <Row justify="space-between" align="middle">
-          <Col>
-            <Title level={2} style={{ margin: 0 }}>
-              <DashboardOutlined style={{ marginRight: 10, color: '#722ed1' }} />
-              Sales Intelligence & Analytics
-            </Title>
-            <Text type="secondary">
-              Authoritative real-time intelligence across Quotations, Orders, Production, Finished Goods, Dispatch, Invoicing & Receivables
-            </Text>
-          </Col>
-          <Col>
-            <Space>
-              <Select
-                value={period}
-                onChange={(val) => setPeriod(val)}
-                style={{ width: 170 }}
-                options={[
-                  { value: 'all', label: 'All Time' },
-                  { value: 'today', label: 'Today' },
-                  { value: 'this_week', label: 'This Week' },
-                  { value: 'this_month', label: 'This Month' },
-                  { value: 'this_quarter', label: 'This Quarter' },
-                  { value: 'this_year', label: 'This Year' },
-                  { value: 'custom', label: 'Custom Range' },
-                ]}
-              />
-              {period === 'custom' && (
-                <RangePicker
-                  value={dateRange}
-                  onChange={(dates) => setDateRange(dates as any)}
-                  style={{ width: 240 }}
-                />
-              )}
-              <Button
-                icon={<ReloadOutlined />}
-                onClick={() => (activeTab === 'dashboard' ? loadDashboardData() : loadTabData(activeTab))}
-                loading={loading}
-              >
-                Refresh
-              </Button>
-              <Button
-                icon={<PrinterOutlined />}
-                onClick={() => window.print()}
-              >
-                Print
-              </Button>
-            </Space>
-          </Col>
-        </Row>
+    <div className="sales-invoice-container sa-root" style={surfaceVars}>
+      <PageHeader
+        icon={<DashboardOutlined />}
+        title="Sales Intelligence & Analytics"
+        subtitle="Orders, production, dispatch, invoicing and receivables in one view"
+        extra={headerExtra}
+      />
+
+      {/* Print-only heading: the app header is hidden when printing */}
+      <div className="sa-print-title">
+        Sales Intelligence & Analytics: {TAB_TITLES[activeTab] || 'Report'}
+        <small>
+          {isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : 'Division'}
+          {activeTab !== 'dispatch_matrix' ? ` · ${PERIOD_LABELS[period] || period}` : ''}
+          {activeTab !== 'dispatch_matrix' && period === 'custom' && dateRange?.[0] && dateRange?.[1]
+            ? ` (${dateRange[0].format('DD MMM YYYY')} – ${dateRange[1].format('DD MMM YYYY')})`
+            : ''}
+          {` · Printed ${dayjs().format('DD MMM YYYY, HH:mm')}`}
+        </small>
       </div>
 
-      {/* Main Tabs */}
+      {/* Folder tabs */}
       <Tabs
+        className="sa-folder-tabs"
         activeKey={activeTab}
         onChange={setActiveTab}
         type="card"
+        tabBarGutter={4}
         items={[
           {
             key: 'dashboard',
-            label: (
-              <span>
-                <DashboardOutlined /> Executive Dashboard & Pipeline
-              </span>
-            ),
+            label: tabLabel(<DashboardOutlined />, 'Pipeline Overview'),
             children: (
               <div>
+                {isAllDivisions && unassignedOrderCount > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message={`${unassignedOrderCount} sales ${unassignedOrderCount === 1 ? 'order has' : 'orders have'} no division and ${unassignedOrderCount === 1 ? 'is' : 'are'} not included in these totals.`}
+                    description="Assign a division to these orders so their quantities are counted in the correct unit."
+                  />
+                )}
                 {/* Row 1: Executive Sales Demand & Fulfillment Flow (5-Step Formula) */}
-                <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                  <Text strong style={{ fontSize: 13, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--inv-text-secondary, #64748b)' }}>
-                    Executive Sales Demand & Fulfillment Flow (Gross · GRS)
-                  </Text>
-                  <Tag color="purple" style={{ margin: 0, fontSize: 11, fontWeight: 700, borderRadius: 10, padding: '1px 8px' }}>
-                    Uniform Gross Unit Standard (1 GRS = 144 PCS)
-                  </Tag>
-                </div>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-                    gap: 14,
-                    marginBottom: 22,
-                  }}
+                <SectionCaption
+                  extra={
+                    dashboardUnits.includes('GRS') ? (
+                      <Tag style={{ margin: 0, fontSize: 11, fontWeight: 500, textTransform: 'none', letterSpacing: 0 }}>
+                        1 GRS = 144 PCS
+                      </Tag>
+                    ) : undefined
+                  }
                 >
+                  Demand & Fulfillment Flow ({dashboardUnits.join(' · ')})
+                </SectionCaption>
+                <div className="sa-kpi-grid">
                   {/* Step 1: Total Order Demand (Gross) */}
                   <ActionKpiCard
-                    stepBadge="Step 1"
-                    value={executiveMetrics.totalOrderDemand}
-                    suffix="GRS"
+                    stepBadge="1"
+                    {...execKpi('totalOrderDemand')}
                     label="Total Order Demand"
                     subLabel="Total customer order volume"
                     icon={<ShoppingCartOutlined />}
-                    gradient="linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%)"
+                    accent="#7c3aed"
                     actionText="View order book"
                     onAction={() => navigate('/sales/orders')}
                   />
 
                   {/* Step 2: Dispatched / Delivered Volume */}
                   <ActionKpiCard
-                    stepBadge="Step 2"
-                    value={executiveMetrics.dispatchedVolume}
-                    suffix="GRS"
+                    stepBadge="2"
+                    {...execKpi('dispatchedVolume')}
                     label="Dispatched Volume"
                     subLabel="Stock shipped to customers"
                     icon={<CheckCircleOutlined />}
-                    gradient="linear-gradient(135deg, #10b981 0%, #059669 100%)"
+                    accent="#10b981"
                     actionText="Delivery history"
                     onAction={() => navigate('/sales/deliveries')}
                   />
 
                   {/* Step 3: Net Pending Orders (Demand Breakdown) */}
                   <ActionKpiCard
-                    stepBadge="Step 3"
-                    value={executiveMetrics.netPendingOrders}
-                    suffix="GRS"
+                    stepBadge="3"
+                    {...execKpi('netPendingOrders')}
                     label="Net Pending Orders"
                     subLabel="Demand - Dispatched"
                     icon={<ClockCircleOutlined />}
-                    gradient="linear-gradient(135deg, #f59e0b 0%, #d97706 100%)"
+                    accent="#f59e0b"
                     actionText="Demand breakdown"
                     onAction={() => setActiveTab('fulfillment')}
                   />
 
                   {/* Step 4: Available FG Stock (Ready + Packed) */}
                   <ActionKpiCard
-                    stepBadge="Step 4"
-                    value={executiveMetrics.availableFgStock}
-                    suffix="GRS"
+                    stepBadge="4"
+                    {...execKpi('availableFgStock')}
                     label="Available FG Stock"
                     subLabel="Floor stock + packed cartons"
                     icon={<AppstoreOutlined />}
-                    gradient="linear-gradient(135deg, #0284c7 0%, #0369a1 100%)"
+                    accent="#0284c7"
                     actionText="View FG inventory"
                     onAction={() => setActiveTab('fulfillment')}
                   />
 
                   {/* Step 5: Net Deficit for Production */}
                   <ActionKpiCard
-                    stepBadge="Step 5"
-                    value={executiveMetrics.netDeficitForProduction}
-                    suffix="GRS"
+                    stepBadge="5"
+                    {...execKpi('netDeficitForProduction')}
                     label="Net Deficit for Production"
                     subLabel="Pending Demand - Available FG"
                     icon={<BuildOutlined />}
-                    gradient="linear-gradient(135deg, #e11d48 0%, #be123c 100%)"
+                    accent="#e11d48"
                     actionText="Production backlog"
                     onAction={() => setActiveTab('fulfillment')}
                   />
                 </div>
 
                 {/* Row 2: Financial Reconciliation (Audited Ledger Totals) */}
-                <div style={{ marginBottom: 12 }}>
-                  <Text strong style={{ fontSize: 13, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--inv-text-secondary, #64748b)' }}>
-                    Financial Reconciliation & Ledger Auditing
-                  </Text>
-                </div>
-                <Row gutter={[14, 14]} style={{ marginBottom: 24 }}>
-                  <Col xs={24} sm={12} md={12} lg={4} xl={4}>
+                <SectionCaption>Financial Summary</SectionCaption>
+                <div className="sa-kpi-grid">
                     <ActionKpiCard
                       value={formatDecimal(kpis.grossSales !== undefined ? kpis.grossSales : kpis.invoicedAmount, 2)}
                       prefix="PKR"
                       label="Gross Sales (Invoiced)"
                       icon={<DollarOutlined />}
-                      gradient="linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)"
+                      accent="#2563eb"
                       actionText="All sales invoices"
                       onAction={() => navigate('/sales/invoices')}
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={12} lg={5} xl={5}>
                     <ActionKpiCard
                       value={formatDecimal(kpis.creditNoteAmount !== undefined ? kpis.creditNoteAmount : (kpis.returnAmount || 0), 2)}
                       prefix="PKR"
                       label={`Returns & Credit (${kpis.creditNotesCount || kpis.returnCount || 0} CNs)`}
                       icon={<RollbackOutlined />}
-                      gradient="linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)"
+                      accent="#dc2626"
                       actionText="View returns"
                       onAction={() => navigate('/sales/returns')}
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={12} lg={5} xl={5}>
                     <ActionKpiCard
                       value={formatDecimal(kpis.netSales !== undefined ? kpis.netSales : ((kpis.grossSales ?? kpis.invoicedAmount) - (kpis.creditNoteAmount ?? 0)), 2)}
                       prefix="PKR"
                       label="Net Sales (Audited)"
                       icon={<FileTextOutlined />}
-                      gradient="linear-gradient(135deg, #1e293b 0%, #0f172a 100%)"
+                      accent="#64748b"
                       actionText="View invoices"
                       onAction={() => navigate('/sales/invoices')}
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={12} lg={5} xl={5}>
                     <ActionKpiCard
                       value={formatDecimal(kpis.paidAmount, 2)}
                       prefix="PKR"
                       label="Customer Payments Received"
                       icon={<ArrowUpOutlined />}
-                      gradient="linear-gradient(135deg, #10b981 0%, #059669 100%)"
+                      accent="#10b981"
                       actionText="Customer statements"
                       onAction={() => setActiveTab('outstanding')}
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={12} lg={5} xl={5}>
                     <ActionKpiCard
                       value={formatDecimal(kpis.reconciledOutstanding !== undefined ? kpis.reconciledOutstanding : kpis.outstandingAmount, 2)}
                       prefix="PKR"
                       label="Outstanding Receivables"
                       icon={<DollarOutlined />}
-                      gradient="linear-gradient(135deg, #f59e0b 0%, #d97706 100%)"
+                      accent="#f59e0b"
                       actionText="Chase unpaid invoices"
                       onAction={() => setActiveTab('outstanding')}
                     />
-                  </Col>
-                </Row>
+                </div>
 
                 {/* Visual Sales Pipeline (5 in Top Row, 4 in Bottom Row) */}
                 <Card
                   title={
                     <Space>
                       <BarChartOutlined style={{ color: '#722ed1' }} />
-                      <span>Authoritative Sales & Return Pipeline</span>
+                      <span>Sales & Returns Pipeline</span>
                     </Space>
                   }
                   style={{ marginBottom: 24 }}
                 >
-                  {/* Row 1: Stages 1 to 5 (5 Cards) */}
-                  <div className="pipeline-grid-5">
-                    {pipeline.slice(0, 5).map((p, idx) => {
+                  <div className="sa-pipeline-grid">
+                    {pipeline.slice(0, 9).map((p, idx) => {
                       const meta = getStageMeta(p.stage);
+                      const isFg = p.stage === 'FINISHED_GOODS';
+                      const fgStock = isFg ? execKpi('availableFgStock') : null;
+                      const qtyValue = fmtParts(p.valueParts || []);
+                      const valueLine =
+                        p.stage === 'PRODUCTION'
+                          ? `${qtyValue} produced`
+                          : isFg
+                          ? 'Ready warehouse stock'
+                          : p.unit === 'PKR'
+                          ? `PKR ${formatDecimal(p.value, 0)}`
+                          : qtyValue;
                       return (
-                        <div
+                        <ExecutiveKpiCard
                           key={p.stage}
-                          className="pipeline-stage-box"
-                          style={{
-                            borderTop: `4px solid ${p.color}`,
-                            background: `linear-gradient(160deg, ${meta.bg} 0%, var(--inv-filter-card-bg, rgba(255, 255, 255, 0.03)) 100%)`,
-                            position: 'relative',
-                            overflow: 'hidden',
-                            padding: '16px 14px 14px',
-                            borderRadius: 10,
-                            border: '1px solid var(--inv-filter-card-border, rgba(255, 255, 255, 0.08))',
-                            borderTopWidth: 4,
-                            boxShadow: '0 4px 14px rgba(0, 0, 0, 0.15)',
-                          }}
-                        >
-                          {/* Watermark Icon */}
-                          <div style={{
-                            position: 'absolute',
-                            right: 8,
-                            bottom: -6,
-                            fontSize: 54,
-                            opacity: 0.09,
-                            pointerEvents: 'none',
-                            color: p.color,
-                          }}>
-                            {meta.icon}
-                          </div>
-
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                            <Tag
-                              color={p.color}
-                              style={{
-                                fontSize: 10.5,
-                                fontWeight: 800,
-                                borderRadius: 6,
-                                margin: 0,
-                                padding: '1px 7px',
-                                letterSpacing: 0.5
-                              }}
-                            >
-                              STAGE {idx + 1}
-                            </Tag>
-                            <span style={{
-                              fontSize: 11,
-                              color: 'var(--inv-text-muted, #94a3b8)',
-                              fontWeight: 700,
-                              background: 'rgba(255, 255, 255, 0.06)',
-                              padding: '1px 6px',
-                              borderRadius: 4,
-                              border: '1px solid rgba(255, 255, 255, 0.08)'
-                            }}>
-                              {p.stage === 'QUOTATION' ? 'QUOTES' :
-                               p.stage === 'SALES_ORDER' ? 'ORDERS' :
-                               p.stage === 'PRODUCTION' ? 'ENTRIES' :
-                               p.stage === 'FINISHED_GOODS' ? 'GRS' :
-                               p.stage === 'DELIVERY' ? 'DISPATCHES' :
-                               p.stage === 'INVOICE' ? 'INVOICES' :
-                               p.stage === 'SALES_RETURN' ? 'RETURNS' :
-                               p.stage === 'CREDIT_NOTE' ? 'NOTES' :
-                               p.stage === 'PAYMENT' ? 'PAYMENTS' : p.unit}
-                            </span>
-                          </div>
-                          <div style={{
-                            fontWeight: 700,
-                            fontSize: 13.5,
-                            color: 'var(--inv-text-primary, #f1f5f9)',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            letterSpacing: -0.2
-                          }}>
-                            {p.title}
-                          </div>
-                          <div style={{
-                            fontSize: 26,
-                            fontWeight: 900,
-                            color: p.color,
-                            marginTop: 8,
-                            lineHeight: 1.1,
-                            fontVariantNumeric: 'tabular-nums',
-                            letterSpacing: -0.5
-                          }}>
-                            {formatDecimal(p.stage === 'FINISHED_GOODS' ? executiveMetrics.availableFgStock : p.count, 0)}
-                          </div>
-                          <div style={{
-                            fontSize: 12.5,
-                            color: p.unit === 'PKR' ? '#34d399' : '#38bdf8',
-                            marginTop: 6,
-                            fontWeight: 800,
-                            fontVariantNumeric: 'tabular-nums'
-                          }}>
-                            {p.stage === 'PRODUCTION'
-                              ? `${formatDecimal(p.value, 0)} GRS Produced`
-                              : p.stage === 'FINISHED_GOODS'
-                              ? `Ready Warehouse Stock`
-                              : p.unit === 'PKR'
-                              ? `PKR ${formatDecimal(p.value, 0)}`
-                              : `${formatDecimal(p.value, 0)} ${p.unit}`}
-                          </div>
-                          <div style={{
-                            fontSize: 10,
-                            color: 'var(--inv-text-muted, #94a3b8)',
-                            marginTop: 3,
-                            fontWeight: 600,
-                            letterSpacing: 0.2
-                          }}>
-                            {meta.subLabel}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Row 2: Stages 6 to 9 (4 Cards) */}
-                  <div className="pipeline-grid-4">
-                    {pipeline.slice(5, 9).map((p, idx) => {
-                      const meta = getStageMeta(p.stage);
-                      return (
-                        <div
-                          key={p.stage}
-                          className="pipeline-stage-box"
-                          style={{
-                            borderTop: `4px solid ${p.color}`,
-                            background: `linear-gradient(160deg, ${meta.bg} 0%, var(--inv-filter-card-bg, rgba(255, 255, 255, 0.03)) 100%)`,
-                            position: 'relative',
-                            overflow: 'hidden',
-                            padding: '16px 14px 14px',
-                            borderRadius: 10,
-                            border: '1px solid var(--inv-filter-card-border, rgba(255, 255, 255, 0.08))',
-                            borderTopWidth: 4,
-                            boxShadow: '0 4px 14px rgba(0, 0, 0, 0.15)',
-                          }}
-                        >
-                          {/* Watermark Icon */}
-                          <div style={{
-                            position: 'absolute',
-                            right: 8,
-                            bottom: -6,
-                            fontSize: 54,
-                            opacity: 0.09,
-                            pointerEvents: 'none',
-                            color: p.color,
-                          }}>
-                            {meta.icon}
-                          </div>
-
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                            <Tag
-                              color={p.color}
-                              style={{
-                                fontSize: 10.5,
-                                fontWeight: 800,
-                                borderRadius: 6,
-                                margin: 0,
-                                padding: '1px 7px',
-                                letterSpacing: 0.5
-                              }}
-                            >
-                              STAGE {idx + 6}
-                            </Tag>
-                            <span style={{
-                              fontSize: 11,
-                              color: 'var(--inv-text-muted, #94a3b8)',
-                              fontWeight: 700,
-                              background: 'rgba(255, 255, 255, 0.06)',
-                              padding: '1px 6px',
-                              borderRadius: 4,
-                              border: '1px solid rgba(255, 255, 255, 0.08)'
-                            }}>
-                              {p.unit}
-                            </span>
-                          </div>
-                          <div style={{
-                            fontWeight: 700,
-                            fontSize: 13.5,
-                            color: 'var(--inv-text-primary, #f1f5f9)',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            letterSpacing: -0.2
-                          }}>
-                            {p.title}
-                          </div>
-                          <div style={{
-                            fontSize: 26,
-                            fontWeight: 900,
-                            color: p.color,
-                            marginTop: 8,
-                            lineHeight: 1.1,
-                            fontVariantNumeric: 'tabular-nums',
-                            letterSpacing: -0.5
-                          }}>
-                            {formatDecimal(p.count, 0)}
-                          </div>
-                          <div style={{
-                            fontSize: 12.5,
-                            color: p.unit === 'PKR' ? '#34d399' : '#38bdf8',
-                            marginTop: 6,
-                            fontWeight: 800,
-                            fontVariantNumeric: 'tabular-nums'
-                          }}>
-                            {p.unit === 'PKR' ? `PKR ${formatDecimal(p.value, 0)}` : `${formatDecimal(p.value, 0)} ${p.unit}`}
-                          </div>
-                          <div style={{
-                            fontSize: 10,
-                            color: 'var(--inv-text-muted, #94a3b8)',
-                            marginTop: 3,
-                            fontWeight: 600,
-                            letterSpacing: 0.2
-                          }}>
-                            {meta.subLabel}
-                          </div>
-                        </div>
+                          step={String(idx + 1)}
+                          label={p.title}
+                          value={fgStock ? fgStock.value : formatDecimal(p.count, 0)}
+                          suffix={fgStock ? fgStock.suffix : STAGE_UNIT_LABEL[p.stage] || p.unit}
+                          sub={valueLine}
+                          accent={p.color}
+                          icon={meta.icon}
+                          title={meta.subLabel}
+                        />
                       );
                     })}
                   </div>
@@ -1946,7 +2131,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       <Table
                         size="small"
                         dataSource={topCustomers}
-                        rowKey="customerId"
+                        rowKey={(r: any) => `${r.customerId}_${r.__divisionId || ''}`}
                         pagination={false}
                         scroll={{ x: 680 }}
                         columns={[
@@ -1956,7 +2141,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                             width: 200,
                             render: (_, r: any) => (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, whiteSpace: 'nowrap' }}>
-                                <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--inv-text-primary, #f1f5f9)', letterSpacing: -0.2 }}>
+                                <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--sa-text, var(--inv-text-primary))', letterSpacing: -0.2 }}>
                                   {r.customerName}
                                 </div>
                                 {r.customerCode && (
@@ -1977,7 +2162,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                             render: (_, r: any) => (
                               <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                 <div style={{ fontWeight: 800, color: 'var(--theme-accent, #38bdf8)', fontSize: 13 }}>
-                                  {formatDecimal(r.orderedQuantity || 0, 0)} {r.uom || 'GRS'}
+                                  {fmtQty(r.orderedQuantity || 0, unitOf(r))}
                                 </div>
                                 <div style={{ fontSize: 11, color: 'var(--inv-text-muted, #94a3b8)', fontWeight: 600, marginTop: 1 }}>
                                   {r.totalItemsCount ? `${r.totalItemsCount} Item(s)` : 'All Items'}
@@ -2028,7 +2213,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       title={
                         <Space>
                           <AppstoreOutlined style={{ color: '#52c41a' }} />
-                          <span style={{ color: 'var(--inv-text-primary, #f1f5f9)', fontWeight: 700 }}>Top Selling Finished Goods</span>
+                          <span style={{ color: 'var(--sa-text, var(--inv-text-primary))', fontWeight: 700 }}>Top Selling Finished Goods</span>
                         </Space>
                       }
                       extra={
@@ -2040,7 +2225,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       <Table
                         size="small"
                         dataSource={topItems}
-                        rowKey="itemId"
+                        rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
                         pagination={false}
                         scroll={{ x: 880 }}
                         columns={[
@@ -2058,7 +2243,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                             width: 130,
                             render: (val, r: any) => (
                               <span style={{ fontWeight: 800, color: 'var(--theme-accent, #38bdf8)', fontSize: 13 }}>
-                                {formatDecimal(val || 0, 0)} {r.uom || 'GRS'}
+                                {fmtQty(val || 0, itemUnitOf(r))}
                               </span>
                             ),
                           },
@@ -2074,9 +2259,9 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                               return (
                                 <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                   <Tag color={Number(val || 0) > 0 ? 'cyan' : 'default'} style={{ fontWeight: 700, fontSize: 12 }}>
-                                    {formatDecimal(val || 0, 0)} {r.uom || 'GRS'}
+                                    {fmtQty(val || 0, itemUnitOf(r))}
                                   </Tag>
-                                  {Number(val || 0) > 0 && (
+                                  {Number(val || 0) > 0 && itemUnitOf(r) === 'GRS' && (
                                     <div style={{ fontSize: 10.5, color: 'var(--inv-text-secondary, #cbd5e1)', marginTop: 2, fontWeight: 600 }}>
                                       {formatDecimal(pcs, 0)} PCS {ctns > 0 ? `· ${ctns} CTN` : ''}
                                     </div>
@@ -2099,10 +2284,14 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                               return (
                                 <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                   <Tag color={rem > 0 ? 'orange' : 'green'} style={{ fontWeight: 800, fontSize: 12 }}>
-                                    {formatDecimal(rem, 0)} {r.uom || 'GRS'}
+                                    {fmtQty(rem, itemUnitOf(r))}
                                   </Tag>
                                   <div style={{ fontSize: 10.5, color: rem > 0 ? '#fb923c' : '#4ade80', marginTop: 2, fontWeight: 600 }}>
-                                    {rem > 0 ? `${formatDecimal(remPcs, 0)} PCS ${remCtns > 0 ? `· ${remCtns} CTN` : ''}` : 'Fully Packed'}
+                                    {rem <= 0
+                                      ? 'Fully packed'
+                                      : itemUnitOf(r) === 'GRS'
+                                      ? `${formatDecimal(remPcs, 0)} PCS ${remCtns > 0 ? `· ${remCtns} CTN` : ''}`
+                                      : 'To pack'}
                                   </div>
                                 </div>
                               );
@@ -2135,11 +2324,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
           },
           {
             key: 'customer_analytics',
-            label: (
-              <span>
-                <UserOutlined /> Customer Sales Analytics & Rankings
-              </span>
-            ),
+            label: tabLabel(<TrophyOutlined />, 'Customer Rankings'),
             children: (
               <div>
                 {/* Ranking selector bar */}
@@ -2147,18 +2332,25 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                 <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
                   <Col>
                     <Space size="middle">
+                      <Space size={6}>
+                        <Text type="secondary" style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+                          Division
+                        </Text>
+                        {divisionSelect('Ranking Division', 270)}
+                      </Space>
                       <Segmented
+                        className="sa-no-print"
                         value={customerViewMode}
                         onChange={(val) => setCustomerViewMode(val as string)}
                         options={[
-                          { label: 'All Customer Analytics', value: 'table' },
+                          { label: 'All Customers', value: 'table' },
                           { label: 'Ranked Leaderboard', value: 'rankings' },
                         ]}
                       />
                       {customerViewMode === 'rankings' && (
                         <Space>
                           <TrophyOutlined style={{ color: '#faad14' }} />
-                          <Text strong>Rank By:</Text>
+                          <Text strong>Rank by</Text>
                           <Select
                             value={rankingMetric}
                             onChange={(val) => {
@@ -2178,188 +2370,103 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       )}
                     </Space>
                   </Col>
-                  <Col>
-                    <Button
-                      icon={<FileExcelOutlined />}
-                      onClick={() => handleExportCSV(customerViewMode === 'rankings' ? customerRankings : customerAnalytics, 'Customer_Sales_Analytics')}
-                    >
-                      Export CSV
-                    </Button>
-                  </Col>
                 </Row>
 
                 <Table
                   dataSource={customerViewMode === 'rankings' ? customerRankings : customerAnalytics}
                   columns={customerViewMode === 'rankings' ? rankingColumns : customerColumns}
-                  rowKey="customerId"
+                  rowKey={(r: any) => `${r.customerId}_${r.__divisionId || ''}`}
                   loading={loading}
                   scroll={{ x: 'max-content' }}
-                  pagination={{ pageSize: 15 }}
+                  pagination={printMode ? false : { pageSize: 15 }}
                 />
               </div>
             ),
           },
           {
             key: 'item_analytics',
-            label: (
-              <span>
-                <AppstoreOutlined /> Item & Finished Goods Analytics
-              </span>
-            ),
+            label: tabLabel(<AppstoreOutlined />, 'Items & FG'),
             children: (
               <div>
-                <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
-                  <Col>
-                    <Title level={4} style={{ margin: 0 }}>
-                      Finished Goods Sales Performance & Stock Visibility
-                    </Title>
-                    <Text type="secondary">
-                      Analysis limited exclusively to sellable Finished Goods items
-                    </Text>
-                  </Col>
-                  <Col>
-                    <Button
-                      icon={<FileExcelOutlined />}
-                      onClick={() => handleExportCSV(itemAnalytics, 'Item_Sales_Analytics')}
-                    >
-                      Export CSV
-                    </Button>
-                  </Col>
-                </Row>
+                <SectionCaption>Finished goods sales performance and stock</SectionCaption>
 
                 <Table
                   dataSource={itemAnalytics}
                   columns={itemColumns}
-                  rowKey="itemId"
+                  rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
                   loading={loading}
                   scroll={{ x: 'max-content' }}
-                  pagination={{ pageSize: 15 }}
+                  pagination={printMode ? false : { pageSize: 15 }}
                 />
               </div>
             ),
           },
           {
-            key: 'matrix',
-            label: (
-              <span>
-                <SwapOutlined /> Customer × Item Matrix
-              </span>
-            ),
+            key: 'dispatch_matrix',
+            label: tabLabel(<TableOutlined />, 'Dispatch Matrix'),
             children: (
-              <div>
-                <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
-                  <Col>
-                    <Space>
-                      <Text strong>Filter by Customer:</Text>
-                      <Select
-                        value={matrixCustomerFilter}
-                        onChange={setMatrixCustomerFilter}
-                        style={{ width: 240 }}
-                      >
-                        <Select.Option value="ALL">All Customers</Select.Option>
-                        {customerFilterOptions.map(c => (
-                          <Select.Option key={c} value={c}>{c}</Select.Option>
-                        ))}
-                      </Select>
-                    </Space>
-                  </Col>
-                  <Col>
-                    <Button
-                      icon={<FileExcelOutlined />}
-                      onClick={() => handleExportCSV(filteredMatrix, 'Customer_Item_Matrix')}
-                    >
-                      Export CSV
-                    </Button>
-                  </Col>
-                </Row>
-
-                <Table
-                  dataSource={filteredMatrix}
-                  columns={matrixColumns}
-                  rowKey={(r) => `${r.customerId}_${r.itemId}`}
-                  loading={loading}
-                  scroll={{ x: 'max-content' }}
-                  pagination={{ pageSize: 15 }}
-                />
-              </div>
+              <CustomerItemDispatchMatrix
+                initialDivisionId={urlDivisionId}
+                divisionId={divisionId ?? undefined}
+                onDivisionChange={setDivisionId}
+                allowedDivisions={divisions}
+                actionsRef={matrixActionsRef}
+                onLoadingChange={setMatrixLoading}
+                billingColumns={matrixColumns}
+              />
             ),
           },
           {
             key: 'fulfillment',
-            label: (
-              <span>
-                <SafetyCertificateOutlined /> Order Fulfillment & FG Planning
-              </span>
-            ),
+            label: tabLabel(<SafetyCertificateOutlined />, 'Order Fulfillment'),
             children: (
               <div>
                 {/* Fulfillment KPI Summary Cards */}
-                <div style={{ marginBottom: 12 }}>
-                  <Text strong style={{ fontSize: 13, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--inv-text-secondary, #64748b)' }}>
-                    Sales Order Execution & Fulfillment Summary
-                  </Text>
-                </div>
-                <Row gutter={[14, 14]} style={{ marginBottom: 20 }}>
-                  <Col xs={24} sm={12} md={8} lg={4}>
+                <SectionCaption>Order Fulfillment Summary ({fulfillmentSummary.units.join(' · ')})</SectionCaption>
+                <div className="sa-kpi-grid">
                     <ActionKpiCard
-                      value={formatDecimal(fulfillmentSummary.totalOrderedQty, 0)}
-                      suffix="GRS"
+                      {...qtyKpi(fulfillmentSummary.ordered)}
                       label="Total Order Demand"
                       icon={<ShoppingCartOutlined />}
-                      gradient="linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%)"
-                      actionText={`${fulfillmentSummary.totalOrdersCount} Total Sales Orders`}
+                      accent="#7c3aed"
+                      subLabel={`${fulfillmentSummary.totalOrdersCount} sales orders`}
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={8} lg={4}>
                     <ActionKpiCard
-                      value={formatDecimal(fulfillmentSummary.totalProducedQty, 0)}
-                      suffix="GRS"
+                      {...qtyKpi(fulfillmentSummary.produced)}
                       label="Total Packed / Produced"
                       icon={<BuildOutlined />}
-                      gradient="linear-gradient(135deg, #0284c7 0%, #0369a1 100%)"
-                      actionText={`${fulfillmentSummary.totalOrderedQty > 0 ? Math.round((fulfillmentSummary.totalProducedQty / fulfillmentSummary.totalOrderedQty) * 100) : 0}% Packed for Orders`}
+                      accent="#0284c7"
+                      subLabel={`${fulfillmentSummary.packedRateText} packed for orders`}
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={8} lg={4}>
                     <ActionKpiCard
-                      value={formatDecimal(fulfillmentSummary.totalFgAvailableQty, 0)}
-                      suffix="GRS"
+                      {...qtyKpi(fulfillmentSummary.fgAvailable)}
                       label="Ready FG Available"
                       icon={<InboxOutlined />}
-                      gradient="linear-gradient(135deg, #0d9488 0%, #0f766e 100%)"
-                      actionText="Ready for immediate dispatch"
+                      accent="#0d9488"
+                      subLabel="Ready for immediate dispatch"
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={8} lg={4}>
                     <ActionKpiCard
-                      value={formatDecimal(fulfillmentSummary.totalDeliveredQty, 0)}
-                      suffix="GRS"
+                      {...qtyKpi(fulfillmentSummary.delivered)}
                       label="Delivered to Customers"
                       icon={<CheckCircleOutlined />}
-                      gradient="linear-gradient(135deg, #16a34a 0%, #15803d 100%)"
-                      actionText="Dispatched & confirmed"
+                      accent="#16a34a"
+                      subLabel="Dispatched & confirmed"
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={8} lg={4}>
                     <ActionKpiCard
-                      value={formatDecimal(fulfillmentSummary.totalRemainingQty, 0)}
-                      suffix="GRS"
+                      {...qtyKpi(fulfillmentSummary.remaining)}
                       label="Pending Delivery Balance"
                       icon={<ClockCircleOutlined />}
-                      gradient="linear-gradient(135deg, #ea580c 0%, #c2410c 100%)"
-                      actionText="Unfulfilled order balance"
+                      accent="#ea580c"
+                      subLabel="Unfulfilled order balance"
                     />
-                  </Col>
-                  <Col xs={24} sm={12} md={8} lg={4}>
                     <ActionKpiCard
-                      value={`${fulfillmentSummary.overallFulfillmentPct}%`}
+                      value={fulfillmentSummary.fulfillmentRateText}
                       label="Overall Fulfillment Rate"
                       icon={<SafetyCertificateOutlined />}
-                      gradient={fulfillmentSummary.overallFulfillmentPct >= 80 ? 'linear-gradient(135deg, #059669 0%, #047857 100%)' : 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)'}
-                      actionText={`${formatDecimal(fulfillmentSummary.totalDeliveredQty, 0)} of ${formatDecimal(fulfillmentSummary.totalOrderedQty, 0)} GRS`}
+                      accent={fulfillmentSummary.lowestFulfillmentPct >= 80 ? '#059669' : '#6366f1'}
+                      subLabel={`${fmtParts(fulfillmentSummary.delivered)} of ${fmtParts(fulfillmentSummary.ordered)}`}
                     />
-                  </Col>
-                </Row>
+                </div>
 
                 <Row gutter={[16, 16]}>
                   {/* Fulfillment Table */}
@@ -2368,17 +2475,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       title={
                         <Space>
                           <ShoppingCartOutlined style={{ color: '#722ed1' }} />
-                          <span>Sales Order Fulfillment Progress</span>
+                          <span>Sales Order Fulfillment</span>
                         </Space>
-                      }
-                      extra={
-                        <Button
-                          icon={<FileExcelOutlined />}
-                          size="small"
-                          onClick={() => handleExportCSV(fulfillmentData, 'Order_Fulfillment')}
-                        >
-                          Export CSV
-                        </Button>
                       }
                       style={{ marginBottom: 24 }}
                     >
@@ -2388,7 +2486,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                         rowKey="orderId"
                         loading={loading}
                         scroll={{ x: 'max-content' }}
-                        pagination={{ pageSize: 10 }}
+                        pagination={printMode ? false : { pageSize: 10 }}
                         expandable={{
                           expandedRowRender: (record: any) => {
                             if (!record.items || record.items.length === 0) {
@@ -2401,7 +2499,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                                 </div>
                                 <Table
                                   dataSource={record.items}
-                                  rowKey="itemId"
+                                  rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
                                   pagination={false}
                                   size="small"
                                   columns={[
@@ -2416,35 +2514,35 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                                       dataIndex: 'orderedQuantity',
                                       key: 'orderedQuantity',
                                       align: 'right',
-                                      render: (qty: number) => `${formatDecimal(qty, 0)} GRS`,
+                                      render: (qty: number) => fmtQty(qty, unitOf(record)),
                                     },
                                     {
                                       title: 'Produced',
                                       dataIndex: 'producedQuantity',
                                       key: 'producedQuantity',
                                       align: 'right',
-                                      render: (qty: number) => <span style={{ color: '#fa8c16' }}>{formatDecimal(qty, 0)} GRS</span>,
+                                      render: (qty: number) => <span style={{ color: '#fa8c16' }}>{fmtQty(qty, unitOf(record))}</span>,
                                     },
                                     {
                                       title: 'FG Available',
                                       dataIndex: 'finishedGoodsAvailable',
                                       key: 'finishedGoodsAvailable',
                                       align: 'right',
-                                      render: (qty: number) => <span style={{ color: '#13c2c2', fontWeight: 600 }}>{formatDecimal(qty, 0)} GRS</span>,
+                                      render: (qty: number) => <span style={{ color: '#13c2c2', fontWeight: 600 }}>{fmtQty(qty, unitOf(record))}</span>,
                                     },
                                     {
                                       title: 'Delivered',
                                       dataIndex: 'deliveredQuantity',
                                       key: 'deliveredQuantity',
                                       align: 'right',
-                                      render: (qty: number) => <span style={{ color: '#52c41a' }}>{formatDecimal(qty, 0)} GRS</span>,
+                                      render: (qty: number) => <span style={{ color: '#52c41a' }}>{fmtQty(qty, unitOf(record))}</span>,
                                     },
                                     {
                                       title: 'Remaining',
                                       dataIndex: 'remainingDeliveryQuantity',
                                       key: 'remainingDeliveryQuantity',
                                       align: 'right',
-                                      render: (qty: number) => <span style={{ color: qty > 0 ? '#ff4d4f' : '#52c41a' }}>{formatDecimal(qty, 0)} GRS</span>,
+                                      render: (qty: number) => <span style={{ color: qty > 0 ? '#ff4d4f' : '#52c41a' }}>{fmtQty(qty, unitOf(record))}</span>,
                                     },
                                     {
                                       title: 'Fulfillment %',
@@ -2476,26 +2574,17 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       title={
                         <Space>
                           <AlertOutlined style={{ color: '#fa8c16' }} />
-                          <span>Finished Goods Planning: Safety Stock & Open Demand</span>
+                          <span>FG Planning: Safety Stock & Open Demand</span>
                         </Space>
-                      }
-                      extra={
-                        <Button
-                          icon={<FileExcelOutlined />}
-                          size="small"
-                          onClick={() => handleExportCSV(fgAvailability, 'FG_Planning')}
-                        >
-                          Export CSV
-                        </Button>
                       }
                     >
                       <Table
                         dataSource={fgAvailability}
                         columns={fgPlanningColumns}
-                        rowKey="itemId"
+                        rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
                         loading={loading}
                         scroll={{ x: 'max-content' }}
-                        pagination={{ pageSize: 10 }}
+                        pagination={printMode ? false : { pageSize: 10 }}
                       />
                     </Card>
                   </Col>
@@ -2504,27 +2593,15 @@ export const SalesAnalyticsDashboard: React.FC = () => {
             ),
           },
           {
-            key: 'dispatch_matrix',
-            label: (
-              <span>
-                <TableOutlined /> Customer × Item Dispatch Matrix
-              </span>
-            ),
-            children: <CustomerItemDispatchMatrix initialDivisionId={urlDivisionId} />,
-          },
-          {
             key: 'outstanding',
-            label: (
-              <span>
-                <DollarOutlined /> Customer Outstanding & Statements
-              </span>
-            ),
+            label: tabLabel(<FileTextOutlined />, 'Statements'),
             children: (
               <div>
                 <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
                   <Col>
                     <Space>
                       <Segmented
+                        className="sa-no-print"
                         value={outstandingOnly ? 'outstanding' : 'all'}
                         onChange={(val) => {
                           setOutstandingOnly(val === 'outstanding');
@@ -2532,28 +2609,20 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                         }}
                         options={[
                           { label: 'All Customers', value: 'all' },
-                          { label: 'Outstanding Receivables Only', value: 'outstanding' },
+                          { label: 'Outstanding Only', value: 'outstanding' },
                         ]}
                       />
                     </Space>
-                  </Col>
-                  <Col>
-                    <Button
-                      icon={<FileExcelOutlined />}
-                      onClick={() => handleExportCSV(outstandingReport, 'Customer_Outstanding')}
-                    >
-                      Export CSV
-                    </Button>
                   </Col>
                 </Row>
 
                 <Table
                   dataSource={outstandingReport}
                   columns={outstandingColumns}
-                  rowKey="customerId"
+                  rowKey={(r: any) => `${r.customerId}_${r.__divisionId || ''}`}
                   loading={loading}
                   scroll={{ x: 'max-content' }}
-                  pagination={{ pageSize: 15 }}
+                  pagination={printMode ? false : { pageSize: 15 }}
                 />
               </div>
             ),
@@ -2567,6 +2636,10 @@ export const SalesAnalyticsDashboard: React.FC = () => {
           <Space>
             <FileTextOutlined style={{ color: '#1890ff' }} />
             <span>Customer Statement: {selectedCustomer?.customerName}</span>
+            <Tag style={{ margin: 0 }}>
+              {selectedCustomer?.__divisionName ||
+                (isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : '')}
+            </Tag>
           </Space>
         }
         width="min(750px, 100vw)"

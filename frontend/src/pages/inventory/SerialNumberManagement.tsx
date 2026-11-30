@@ -5,6 +5,7 @@ import {
 import { PlusOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { ERPTable, TableToolbar } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
 
@@ -59,6 +60,10 @@ const SerialNumberManagement: React.FC = () => {
   const user = JSON.parse(localStorage.getItem('erp_user') || '{}');
   const companyId = user?.defaultCompanyId;
 
+  // Division filter: one division's records at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
+
   const fetchSerialNumbers = useCallback(async (pageNum: number = 1) => {
     setLoading(true);
     try {
@@ -66,6 +71,7 @@ const SerialNumberManagement: React.FC = () => {
       if (companyId) params.companyId = companyId;
       if (search) params.search = search;
       if (filterStatus) params.status = filterStatus;
+      if (divisionParam) params.divisionId = divisionParam;
       const response = await apiService.get<{ data: SerialNumberRecord[]; total: number }>('/inventory/serial-numbers', params);
       setSerialNumbers(response.data);
       setTotal(response.total);
@@ -74,7 +80,7 @@ const SerialNumberManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [companyId, search, filterStatus, pageSize, message]);
+  }, [companyId, search, filterStatus, divisionParam, pageSize, message]);
 
   const fetchDropdowns = useCallback(async () => {
     try {
@@ -90,7 +96,10 @@ const SerialNumberManagement: React.FC = () => {
   }, []);
 
   useEffect(() => { fetchDropdowns(); }, [fetchDropdowns]);
-  useEffect(() => { fetchSerialNumbers(page); }, [page, fetchSerialNumbers]);
+  useEffect(() => {
+    if (!divisionReady) return;
+    fetchSerialNumbers(page);
+  }, [page, fetchSerialNumbers, divisionReady]);
 
   const handleCreate = async () => {
     try {
@@ -203,6 +212,7 @@ const SerialNumberManagement: React.FC = () => {
       </div>
 
       <TableToolbar
+        left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
         searchPlaceholder="Search serial numbers..."
         searchValue={search}
         onSearchChange={(v) => { setSearch(v); setPage(1); }}

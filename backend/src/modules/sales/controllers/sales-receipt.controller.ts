@@ -172,6 +172,19 @@ export class SalesReceiptController {
     };
   }
 
+  @Patch(':id')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.receipts.create', 'sales.receipts.approve', 'sales.receipts.post')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Edit receipt reference details (posted receipts: Administrator override only)' })
+  async update(@Req() req: any, @Param('id') id: string, @Body() dto: any) {
+    const companyId = req.erpUser?.defaultCompanyId;
+    const userId = req.user?.id;
+    const data = await this.service.updateReceipt(id, dto || {}, userId, companyId, this.divisionScope(req), req);
+    return { success: true, data, message: `Receipt ${data.receiptNumber} updated successfully` };
+  }
+
   @Patch(':id/clear-cheque')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()

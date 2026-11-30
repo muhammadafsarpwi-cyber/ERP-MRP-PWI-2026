@@ -127,6 +127,9 @@ export class UpdateInventoryReservationDto {
 }
 
 export class InventoryReservationFilterDto {
+  /** Explicit Division filter resolved by the controller (`[]` matches nothing). */
+  divisionIds?: string[];
+
   @ApiPropertyOptional({ description: 'Page number', default: 1 })
   @IsNumber()
   @IsOptional()

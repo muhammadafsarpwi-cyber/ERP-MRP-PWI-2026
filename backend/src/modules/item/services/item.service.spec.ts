@@ -672,7 +672,7 @@ describe('ItemService', () => {
       expect(result).toHaveLength(2);
       expect(result[0]).toMatchObject({ id: 'd1', matchReason: 'flagged' });
       expect(result[1]).toMatchObject({ id: 'd2', matchReason: 'name-pattern' });
-      expect(repository.query).toHaveBeenCalledWith(expect.stringContaining('company_id = $1'), expect.arrayContaining(['company-001']));
+      expect(repository.query).toHaveBeenCalledWith(expect.stringContaining('company_id::text = $1'), expect.arrayContaining(['company-001']));
     });
   });
 

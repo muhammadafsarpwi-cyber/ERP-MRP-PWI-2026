@@ -32,12 +32,15 @@ export class SalesQuotationController {
   async findAll(
     @Req() req: any,
     @Query('page') page?: number, @Query('limit') limit?: number, @Query('search') search?: string,
-    @Query('customerId') customerId?: string,
+    @Query('customerId') customerId?: string, @Query('divisionId') divisionId?: string,
     @Query('status') status?: string, @Query('sortField') sortField?: string, @Query('sortOrder') sortOrder?: string,
   ) {
     const companyId = req.erpUser?.defaultCompanyId;
     const result = await this.service.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20, search, companyId, customerId, status, sortField, sortOrder,
+      // Explicit Division filter (resolved through the converted order or the
+      // quoted items; see SalesQuotationService.findAll).
+      divisionId,
     });
     return { success: true, ...result };
   }
@@ -85,7 +88,7 @@ export class SalesQuotationController {
   async update(@Req() req: any, @Param('id') id: string, @Body() dto: Partial<CreateSalesQuotationDto>) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const quotation = await this.service.update(id, dto, userId, companyId);
+    const quotation = await this.service.update(id, dto, userId, companyId, req);
     return { success: true, data: quotation, message: 'Sales quotation updated successfully' };
   }
 

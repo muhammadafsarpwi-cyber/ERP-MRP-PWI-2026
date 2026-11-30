@@ -157,7 +157,8 @@ export class StockLedgerService {
       params.batchId = batchId;
     }
     if (divisionId) {
-      conditions.push('ledger.divisionId = :divisionId');
+      // Rows posted without a division fall back to the item's, then the warehouse's.
+      conditions.push('COALESCE(ledger.divisionId, item.divisionId, warehouse.divisionId) = :divisionId');
       params.divisionId = divisionId;
     }
     if (sectionId) {

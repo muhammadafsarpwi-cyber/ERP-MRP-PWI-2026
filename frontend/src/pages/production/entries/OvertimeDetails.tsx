@@ -83,7 +83,9 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
         { page: 1, limit: 500, ...filters, chevronKey: 'WITH_OVERTIME' },
       )
       .then((res) => {
-        if (Array.isArray(res?.data) && res.data.length > 0) {
+        // Replace even with an empty list: keeping the previous rows would show
+        // another division's (or date range's) overtime under the new filter.
+        if (Array.isArray(res?.data)) {
           setEntries(res.data);
         }
       })

@@ -6,6 +6,7 @@ import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { explicitDivisionFilter } from '../../../common/division-scope.util';
 
 @ApiTags('inventory/reservations')
 @Controller('inventory/reservations')
@@ -44,6 +45,7 @@ export class InventoryReservationController {
   @ApiQuery({ name: 'warehouseId', required: false })
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'reservationType', required: false })
+  @ApiQuery({ name: 'divisionId', required: false })
   @ApiQuery({ name: 'sortField', required: false })
   @ApiQuery({ name: 'sortOrder', required: false })
   async findAll(
@@ -57,11 +59,12 @@ export class InventoryReservationController {
     @Query('reservationType') reservationType?: string,
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
+    @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     const result = await this.inventoryReservationService.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20, companyId: resolvedCompanyId, itemId, warehouseId,
-      status, reservationType, sortField, sortOrder,
+      status, reservationType, sortField, sortOrder, divisionIds: explicitDivisionFilter(req, divisionId),
     });
     return { success: true, ...result };
   }

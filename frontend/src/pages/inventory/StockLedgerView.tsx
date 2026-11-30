@@ -42,6 +42,7 @@ import dayjs from 'dayjs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import PageHeader from '../../components/shared/PageHeader';
 import { formatNumber } from '../../utils/numberFormat';
 import { ERPTable, DirectionTag, TableActions, ItemBadge } from '../../components/shared';
@@ -160,12 +161,17 @@ const StockLedgerView: React.FC = () => {
     }
   };
 
+  // Division filter: one division's ledger at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
+
   const fetchEntries = useCallback(async (pageNum: number = 1, curPageSize: number = pageSize) => {
     setLoading(true);
     try {
       const params: any = { page: pageNum, limit: curPageSize };
       if (search) params.search = search.trim();
       if (filterWarehouse) params.warehouseId = filterWarehouse;
+      if (divisionParam) params.divisionId = divisionParam;
       if (filterTxType) params.transactionType = filterTxType;
       if (filterDirection) params.direction = filterDirection;
       if (dateRange && dateRange[0]) params.dateFrom = dateRange[0].format('YYYY-MM-DD');
@@ -179,15 +185,16 @@ const StockLedgerView: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, filterWarehouse, filterTxType, filterDirection, dateRange, pageSize]);
+  }, [search, filterWarehouse, divisionParam, filterTxType, filterDirection, dateRange, pageSize]);
 
   useEffect(() => {
     fetchWarehouses();
   }, []);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchEntries(page, pageSize);
-  }, [page, pageSize, fetchEntries]);
+  }, [page, pageSize, fetchEntries, divisionReady]);
 
   const handleSearch = () => {
     setPage(1);
@@ -771,6 +778,7 @@ const StockLedgerView: React.FC = () => {
           </div>
 
           <Space size={8}>
+            <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
             {activeFilterCount > 0 && (
               <Button
                 type="text"

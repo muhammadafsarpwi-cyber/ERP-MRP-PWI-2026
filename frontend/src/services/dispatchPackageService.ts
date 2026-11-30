@@ -158,6 +158,20 @@ export const dispatchPackageService = {
     return apiService.post(`/dispatch/packages/${packageId}/gate-exit`, payload || {});
   },
 
+  async update(
+    packageId: string,
+    payload: {
+      vehicleNo?: string | null;
+      driverName?: string | null;
+      driverPhone?: string | null;
+      dispatchLocation?: string | null;
+      remarks?: string | null;
+      packageDate?: string | null;
+    },
+  ): Promise<{ success: boolean; data: DispatchPackage; message: string }> {
+    return apiService.patch(`/dispatch/packages/${packageId}`, payload);
+  },
+
   async cancel(packageId: string, reason: string): Promise<{ success: boolean; data: DispatchPackage }> {
     return apiService.post(`/dispatch/packages/${packageId}/cancel`, { reason });
   },

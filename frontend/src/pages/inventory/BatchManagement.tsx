@@ -5,6 +5,7 @@ import {
 import { PlusOutlined, EditOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { formatNumber } from '../../utils/numberFormat';
 import { ERPTable, TableToolbar, TableActions } from '../../components/shared';
 
@@ -53,12 +54,17 @@ const BatchManagement: React.FC = () => {
   const [warehouses, setWarehouses] = useState<DropdownOption[]>([]);
   const [pageSize] = useState(20);
 
+  // Division filter: one division's records at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
+
   const fetchBatches = useCallback(async (pageNum: number = 1) => {
     setLoading(true);
     try {
       const params: any = { page: pageNum, limit: pageSize };
       if (search) params.search = search;
       if (filterStatus) params.status = filterStatus;
+      if (divisionParam) params.divisionId = divisionParam;
       const response = await apiService.get<{ data: Batch[]; total: number }>('/inventory/batches', params);
       setBatches(response.data);
       setTotal(response.total);
@@ -67,7 +73,7 @@ const BatchManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, filterStatus, pageSize, message]);
+  }, [search, filterStatus, divisionParam, pageSize, message]);
 
   const fetchDropdowns = useCallback(async () => {
     try {
@@ -88,8 +94,9 @@ const BatchManagement: React.FC = () => {
   }, [fetchDropdowns]);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchBatches(page);
-  }, [page, fetchBatches]);
+  }, [page, fetchBatches, divisionReady]);
 
   const handleCreate = () => {
     setEditingItem(null);
@@ -114,14 +121,14 @@ const BatchManagement: React.FC = () => {
       dataIndex: 'itemName',
       key: 'itemName',
       ellipsis: true,
-      render: (name) => <span>{name || '—'}</span>,
+      render: (name, record: any) => <span>{name || record.item?.name || '—'}</span>,
     },
     {
       title: 'Warehouse',
       dataIndex: 'warehouseName',
       key: 'warehouseName',
       width: 150,
-      render: (wh) => <span>{wh || '—'}</span>,
+      render: (wh, record: any) => <span>{wh || record.warehouse?.name || '—'}</span>,
     },
     {
       title: 'Qty',
@@ -140,7 +147,11 @@ const BatchManagement: React.FC = () => {
       dataIndex: 'uomCode',
       key: 'uomCode',
       width: 75,
-      render: (uom) => <span style={{ color: 'var(--theme-text-muted)', fontSize: 12 }}>{uom || '—'}</span>,
+      render: (uom, record: any) => (
+        <span style={{ color: 'var(--theme-text-muted)', fontSize: 12 }}>
+          {uom || record.item?.baseUom?.code || record.item?.baseUom?.symbol || '—'}
+        </span>
+      ),
     },
     {
       title: 'Mfg Date',
@@ -194,6 +205,7 @@ const BatchManagement: React.FC = () => {
       </div>
 
       <TableToolbar
+        left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
         searchPlaceholder="Search batches..."
         searchValue={search}
         onSearchChange={(v) => { setSearch(v); setPage(1); }}

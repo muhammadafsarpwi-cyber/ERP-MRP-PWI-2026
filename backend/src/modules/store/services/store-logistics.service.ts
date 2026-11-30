@@ -381,7 +381,9 @@ export class StoreLogisticsService {
         recentSince: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000),
       });
     }
-    qb.orderBy('mtn.created_at', 'DESC');
+    // Property name, not column: with a joined collection + take(), TypeORM
+    // pages through a sub-query that only resolves entity properties.
+    qb.orderBy('mtn.createdAt', 'DESC');
     const safeLimit = Math.min(Math.max(Number(query?.limit) || 200, 1), 500);
     if (typeof (qb as any).take === 'function') (qb as any).take(safeLimit);
     return qb.getMany();

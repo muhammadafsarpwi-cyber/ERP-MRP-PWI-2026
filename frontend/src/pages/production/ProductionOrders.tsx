@@ -6,6 +6,7 @@ import {
 import { PlusOutlined, EyeOutlined, SendOutlined, CloseOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { formatNumber } from '../../utils/numberFormat';
 import { calcActualKg, perUnitWeightLabel } from '../../utils/productionWeight';
 import { formatNameWithCode } from '../../utils/formatEntityLabel';
@@ -70,6 +71,7 @@ interface ProductionOrdersTabCache {
   page: number;
   search: string;
   filterStatus?: string;
+  divisionParam?: string;
 }
 
 const statusColorMap: Record<string, string> = {
@@ -119,6 +121,9 @@ const ProductionOrders: React.FC = () => {
   const [search, setSearch] = useState<string>(() => cachedTab?.search ?? '');
   const [filterStatus, setFilterStatus] = useState<string | undefined>(() => cachedTab?.filterStatus ?? undefined);
   const [pageSize] = useState(20);
+  // Division filter: one division's orders at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
   const [boms, setBoms] = useState<BomOption[]>([]);
   const [items, setItems] = useState<ItemOption[]>([]);
   const [routings, setRoutings] = useState<RoutingOption[]>([]);
@@ -135,6 +140,7 @@ const ProductionOrders: React.FC = () => {
       const params: any = { page: pageNum, limit: pageSize };
       if (search) params.search = search;
       if (filterStatus) params.status = filterStatus;
+      if (divisionParam) params.divisionId = divisionParam;
       const res = await apiService.get<{ data: ProductionOrder[]; total: number }>('/production/orders', params);
       setData(res.data);
       setTotal(res.total);
@@ -145,21 +151,26 @@ const ProductionOrders: React.FC = () => {
         page: pageNum,
         search,
         filterStatus,
+        divisionParam,
       });
     } catch {
       message.error('Failed to fetch production orders');
     } finally {
       setLoading(false);
     }
-  }, [search, filterStatus, pageSize, message]);
+  }, [search, filterStatus, divisionParam, pageSize, message]);
 
   useEffect(() => {
-    // If the tab was already loaded in this session, DO NOT re-fetch when
-    // returning to it — the cached rows are already seeded into state.
-    if (tabSessionCache.has(ORDERS_TAB_ID)) return;
-    void fetchData(page);
+    // Load once the default division is known, and again whenever it changes.
+    // If the tab was already loaded in this session for the same division, DO
+    // NOT re-fetch when returning to it — the cached rows are already seeded.
+    if (!divisionReady) return;
+    const cached = tabSessionCache.get<ProductionOrdersTabCache>(ORDERS_TAB_ID);
+    if (cached && cached.divisionParam === divisionParam) return;
+    setPage(1);
+    void fetchData(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [divisionReady, divisionParam]);
 
   useEffect(() => {
     (async () => {
@@ -407,6 +418,7 @@ const ProductionOrders: React.FC = () => {
         />
 
         <TableToolbar
+          left={<DivisionFilterSelect filter={divisionFilter} />}
           searchPlaceholder="Search orders..."
           searchValue={search}
           onSearchChange={(v: string) => { setSearch(v); setPage(1); }}

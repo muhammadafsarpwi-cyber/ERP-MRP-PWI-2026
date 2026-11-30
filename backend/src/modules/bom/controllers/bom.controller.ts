@@ -19,6 +19,7 @@ import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { BomService } from '../services/bom.service';
+import { explicitDivisionFilter } from '../../../common/division-scope.util';
 import { CreateBomDto, UpdateBomDto, UpdateBomStatusDto } from '../dto';
 
 @ApiTags('BOM')
@@ -41,9 +42,9 @@ export class BomController {
   @RequireOrgScope()
   @RequirePermission('manufacturing.bom.view')
   @ApiOperation({ summary: 'List all BOMs' })
-  async findAll(@Req() req: any) {
+  async findAll(@Req() req: any, @Query('divisionId') divisionId?: string) {
     const companyId = this.getCompanyId(req);
-    const boms = await this.bomService.findAll(companyId);
+    const boms = await this.bomService.findAll(companyId, explicitDivisionFilter(req, divisionId));
     return { data: boms, total: boms.length };
   }
 

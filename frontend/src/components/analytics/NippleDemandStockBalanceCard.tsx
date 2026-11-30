@@ -56,6 +56,7 @@ import {
 } from '../../services/tabSessionCache';
 import { updateNipplePlanningConfig } from '../../services/nippleAlertsService';
 import { formatDecimal } from '../../utils/numberFormat';
+import { packedAgainstOrders } from '../../utils/spokeNipplePosition';
 import {
   exportNippleMrpExcel,
   exportNippleMrpPdf,
@@ -145,10 +146,9 @@ export function computeNippleDemandRows(
                 (Number(s.withoutNippleQuantity ?? matchItem?.withoutNippleFgrGrs) || 0) * 100,
               ) / 100,
             );
-            const balanceToPackQty =
-              s.balanceToPackQuantity !== undefined
-                ? Math.max(0, Math.round(Number(s.balanceToPackQuantity) * 100) / 100)
-                : Math.max(0, Math.round((pendingOrderQty - packedQty) * 100) / 100);
+            // Shared rule: cartons of one spoke set only cover that spoke set's orders.
+            const applied = packedAgainstOrders(pendingOrderQty, packedQty);
+            const balanceToPackQty = applied.balanceToPackQty;
 
             return {
               ...s,
@@ -158,6 +158,10 @@ export function computeNippleDemandRows(
               packedQuantity: packedQty,
               socPackedQuantity: Math.max(0, Number(s.socPackedQuantity) || 0),
               safetyStockQuantity: Math.max(0, Number(s.safetyStockQuantity) || 0),
+              unassignedQuantity: Math.max(0, Number(s.unassignedQuantity) || 0),
+              recordExcessQuantity: Math.max(0, Number(s.recordExcessQuantity) || 0),
+              packedAppliedQuantity: applied.appliedQty,
+              packedBeyondOrdersQuantity: applied.beyondOrdersQty,
               withoutNippleQuantity: withoutNippleQty,
               withoutNippleBatchCount: Math.max(0, Number(s.withoutNippleBatchCount) || 0),
               withoutNippleCartonCount: Math.max(0, Number(s.withoutNippleCartonCount) || 0),
@@ -175,6 +179,10 @@ export function computeNippleDemandRows(
           : Math.max(0, Math.round((Number(fallback) || 0) * 100) / 100);
       const socPackedFgr = sumSpoke('socPackedQuantity', r.socPackedFgr);
       const safetyStockFullSetFgr = sumSpoke('safetyStockQuantity', r.safetyStockFullSetFgr);
+      const unassignedFullSetFgr = sumSpoke('unassignedQuantity', r.unassignedFullSetFgr);
+      const packingRecordExcessFgr = sumSpoke('recordExcessQuantity', r.packingRecordExcessFgr);
+      const packedAppliedFgr = sumSpoke('packedAppliedQuantity', r.packedAppliedFgr);
+      const packedBeyondOrdersFgr = sumSpoke('packedBeyondOrdersQuantity', r.packedBeyondOrdersFgr);
       const withoutNippleBatchCount = sumSpoke('withoutNippleBatchCount');
       const withoutNippleCartonCount = sumSpoke('withoutNippleCartonCount');
       const safetyStockBatchCount = sumSpoke('safetyStockBatchCount');
@@ -243,26 +251,11 @@ export function computeNippleDemandRows(
             )
           : Math.max(0, Math.round(Number(r.withoutNippleCartonsFgr ?? 0) * 100) / 100);
 
+      // Balance to Pack = Pending Order - Packed applied to orders (per spoke set, summed).
       const remainingToPack =
         normalizedSpokeSets.length > 0
-          ? Math.max(
-              0,
-              Math.round(
-                normalizedSpokeSets.reduce(
-                  (sum: number, s: any) =>
-                    sum + Number(s.balanceToPackQuantity ?? s.pendingQuantity ?? 0),
-                  0,
-                ) * 100,
-              ) / 100,
-            )
-          : Math.max(
-              0,
-              Math.round(
-                Number(
-                  r.remainingToPack ?? r.netPendingDemand ?? Math.max(0, netPendingOrder - packed),
-                ) * 100,
-              ) / 100,
-            );
+          ? sumSpoke('balanceToPackQuantity')
+          : Math.max(0, Math.round((netPendingOrder - Math.min(netPendingOrder, packed)) * 100) / 100);
 
       const netPending = remainingToPack;
 
@@ -350,6 +343,10 @@ export function computeNippleDemandRows(
         packedInCartonsFgr: packed,
         socPackedFgr,
         safetyStockFullSetFgr,
+        unassignedFullSetFgr,
+        packingRecordExcessFgr,
+        packedAppliedFgr,
+        packedBeyondOrdersFgr,
         withoutNippleCartonsFgr,
         withoutNippleBatchCount,
         withoutNippleCartonCount,
@@ -811,6 +808,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         acc.withoutNippleCartonsFgr += Number(r.withoutNippleCartonsFgr || 0);
         acc.socPackedFgr += Number(r.socPackedFgr || 0);
         acc.safetyStockFullSetFgr += Number(r.safetyStockFullSetFgr || 0);
+        acc.unassignedFullSetFgr += Number(r.unassignedFullSetFgr || 0);
+        acc.packingRecordExcessFgr += Number(r.packingRecordExcessFgr || 0);
+        acc.packedAppliedFgr += Number(r.packedAppliedFgr || 0);
         acc.withoutNippleCartonCount += Number(r.withoutNippleCartonCount || 0);
         acc.currentFg += Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0);
         acc.packableFromStockGrs += Number(r.packableFromStockGrs || 0);
@@ -843,6 +843,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         withoutNippleCartonsFgr: 0,
         socPackedFgr: 0,
         safetyStockFullSetFgr: 0,
+        unassignedFullSetFgr: 0,
+        packingRecordExcessFgr: 0,
+        packedAppliedFgr: 0,
         withoutNippleCartonCount: 0,
         currentFg: 0,
         packableFromStockGrs: 0,
@@ -1129,7 +1132,6 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       fixed: 'left',
       render: (_: any, r: any) => {
         const spokeSets: any[] = Array.isArray(r.linkedSpokeSets) ? r.linkedSpokeSets : [];
-        const withoutNippleFgr = Math.max(0, Number(r.withoutNippleCartonsFgr || 0));
         const uom = r.uom || 'GRS';
 
         const spokePopoverContent = (
@@ -1245,7 +1247,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                           color="warning"
                           style={{ margin: 0, fontSize: 10, fontWeight: 600, padding: '0 6px' }}
                         >
-                          Without Nipple (held in Safety Stock): {formatDecimal(withoutNipple, 0)} {sUom}
+                          Without Nipple (waiting for nipples): {formatDecimal(withoutNipple, 0)} {sUom}
                           {wnBatches > 0 ? ` · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}` : ''}
                           {wnCartons > 0 ? ` · ${formatDecimal(wnCartons, 0)} CTN` : ''}
                         </Tag>
@@ -1311,23 +1313,6 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               ) : (
                 <span style={{ fontSize: 10.5, color: token.colorTextTertiary }}>0 Spoke Sets</span>
               )}
-              {withoutNippleFgr > 0 && (
-                <Tooltip title="Without Nipple batches held in Safety Stock, waiting for nipples (same queue as Daily Packing Entry). Not included in Packed (w/ Nipple).">
-                  <Tag
-                    color="warning"
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      margin: 0,
-                      padding: '0 6px',
-                      borderRadius: 10,
-                      lineHeight: '18px',
-                    }}
-                  >
-                    {formatDecimal(withoutNippleFgr, 0)} Without Nipple
-                  </Tag>
-                </Tooltip>
-              )}
             </Space>
           </div>
         );
@@ -1362,54 +1347,67 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     {
       title: 'Packed (w/ Nipple)',
       key: 'packedWithNippleCol',
-      width: 160,
+      width: 165,
       align: 'right',
       render: (_: any, r: any) => {
-        const packedFgr = Math.max(
-          0,
-          Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? r.totalPackedInSpokes ?? 0),
-        );
+        const packedFgr = Math.max(0, Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? r.totalPackedInSpokes ?? 0));
         const socFgr = Math.max(0, Number(r.socPackedFgr || 0));
         const safetyFgr = Math.max(0, Number(r.safetyStockFullSetFgr || 0));
-        const safetyBatches = Math.max(0, Number(r.safetyStockBatchCount || 0));
-        const withoutNippleFgr = Math.max(0, Number(r.withoutNippleCartonsFgr || 0));
+        const unassignedFgr = Math.max(0, Number(r.unassignedFullSetFgr || 0));
+        const excessFgr = Math.max(0, Number(r.packingRecordExcessFgr || 0));
+        const uom = r.uom || 'GRS';
+        return (
+          <Tooltip
+            title={
+              <div style={{ fontVariantNumeric: 'tabular-nums' }}>
+                <div style={{ fontWeight: 700 }}>Full sets in SPI-FGDW-007: {formatDecimal(packedFgr, 2)} {uom}</div>
+                <div>SOC Packed (awaiting dispatch): {formatDecimal(socFgr, 2)}</div>
+                <div>Safety Stock (completed full sets): {formatDecimal(safetyFgr, 2)}</div>
+                {unassignedFgr > 0 && <div>Unassigned (no open SOC or Safety batch): {formatDecimal(unassignedFgr, 2)}</div>}
+                {excessFgr > 0 && (
+                  <div style={{ marginTop: 4, color: '#fbbf24' }}>
+                    Packing records exceed stock by {formatDecimal(excessFgr, 2)} {uom} (dispatched under another SOC or item)
+                  </div>
+                )}
+              </div>
+            }
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: '#06b6d4' }}>
+                {formatDecimal(packedFgr, 0)} {uom}
+              </span>
+              <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                SOC {formatDecimal(socFgr, 0)} · Safety {formatDecimal(safetyFgr, 0)}
+                {unassignedFgr > 0 ? ` · Other ${formatDecimal(unassignedFgr, 0)}` : ''}
+              </span>
+            </div>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: 'Without Nipple',
+      key: 'withoutNippleCol',
+      width: 130,
+      align: 'right',
+      render: (_: any, r: any) => {
+        const wnFgr = Math.max(0, Number(r.withoutNippleCartonsFgr || 0));
         const wnBatches = Math.max(0, Number(r.withoutNippleBatchCount || 0));
         const wnCartons = Math.max(0, Number(r.withoutNippleCartonCount || 0));
         const uom = r.uom || 'GRS';
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <Tooltip
-              title={
-                <div style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  <div>SOC Packed (awaiting dispatch): {formatDecimal(socFgr, 0)} {uom}</div>
-                  <div>
-                    Safety Stock (completed full sets): {formatDecimal(safetyFgr, 0)} {uom}
-                    {safetyBatches > 0 ? ` · ${safetyBatches} ${safetyBatches === 1 ? 'batch' : 'batches'}` : ''}
-                  </div>
-                  <div style={{ fontWeight: 700 }}>Packed (w/ Nipple): {formatDecimal(packedFgr, 0)} {uom}</div>
-                </div>
-              }
-            >
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: '#06b6d4', cursor: 'help' }}>
-                {formatDecimal(packedFgr, 0)} {uom}
+          <Tooltip title="Batches packed without nipples and not yet completed with '+ Add Nipple'. They are not in the FG Dispatch Warehouse and not in Packed (w/ Nipple).">
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: wnFgr > 0 ? '#d97706' : token.colorTextTertiary }}>
+                {formatDecimal(wnFgr, 0)} {uom}
               </span>
-            </Tooltip>
-            <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
-              SOC {formatDecimal(socFgr, 0)} + Safety {formatDecimal(safetyFgr, 0)}
-            </span>
-            {withoutNippleFgr > 0 && (
-              <Tooltip title="Without Nipple batches held in Safety Stock, waiting for nipples. Not included in Packed (w/ Nipple).">
-                <Tag
-                  color="warning"
-                  style={{ margin: 0, fontSize: 10, padding: '0 5px', lineHeight: '16px', fontWeight: 700 }}
-                >
-                  Without Nipple: {formatDecimal(withoutNippleFgr, 0)}
-                  {wnCartons > 0 ? ` (${formatDecimal(wnCartons, 0)} CTN` : ''}
-                  {wnCartons > 0 && wnBatches > 0 ? `, ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'})` : wnCartons > 0 ? ')' : ''}
-                </Tag>
-              </Tooltip>
-            )}
-          </div>
+              <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                {wnBatches > 0
+                  ? `${formatDecimal(wnCartons, 0)} CTN · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}`
+                  : 'None'}
+              </span>
+            </div>
+          </Tooltip>
         );
       },
     },
@@ -1419,55 +1417,43 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       width: 155,
       align: 'right',
       render: (_: any, r: any) => {
-        const totalOrd = Math.max(0, Number(r.totalDemand || 0));
-        const totalDisp = Math.max(0, Number(r.totalDispatched || 0));
-        const netPendOrder = Math.max(
-          0,
-          Number(r.netPendingOrder !== undefined ? r.netPendingOrder : Math.max(0, totalOrd - totalDisp)),
-        );
-        const packedFgr = Math.max(
-          0,
-          Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? r.totalPackedInSpokes ?? 0),
-        );
-        const remToPack = Math.max(
-          0,
-          Number(
-            r.remainingToPack !== undefined
-              ? r.remainingToPack
-              : r.netPendingDemand !== undefined
-              ? r.netPendingDemand
-              : Math.max(0, netPendOrder - packedFgr),
-          ),
-        );
-        const pctPacked =
-          netPendOrder > 0
-            ? Math.min(100, Math.round((packedFgr / netPendOrder) * 100))
-            : 100;
+        const netPendOrder = Math.max(0, Number(r.netPendingOrder || 0));
+        const applied = Math.max(0, Number(r.packedAppliedFgr || 0));
+        const beyond = Math.max(0, Number(r.packedBeyondOrdersFgr || 0));
+        const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
+        const pctPacked = netPendOrder > 0 ? Math.min(100, Math.round((applied / netPendOrder) * 100)) : 100;
         const uom = r.uom || 'GRS';
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <span
-              style={{
-                fontWeight: 800,
-                fontSize: 13.5,
-                color: remToPack > 0 ? '#ef4444' : '#16a34a',
-              }}
-            >
-              {formatDecimal(remToPack, 0)} {uom}
-            </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: 115 }}>
-              <Progress
-                percent={pctPacked}
-                size="small"
-                showInfo={false}
-                strokeColor={pctPacked >= 100 ? '#22c55e' : '#06b6d4'}
-                style={{ margin: 0, flex: 1 }}
-              />
-              <span style={{ fontSize: 10, color: token.colorTextSecondary, fontWeight: 600 }}>
-                {pctPacked}%
+          <Tooltip
+            title={
+              <div style={{ fontVariantNumeric: 'tabular-nums' }}>
+                <div>Pending Order: {formatDecimal(netPendOrder, 2)} {uom}</div>
+                <div>− Packed applied to these orders: {formatDecimal(applied, 2)}</div>
+                <div style={{ fontWeight: 700 }}>= Balance to Pack: {formatDecimal(remToPack, 2)} {uom}</div>
+                {beyond > 0 && (
+                  <div style={{ marginTop: 4 }}>
+                    Packed beyond open orders: {formatDecimal(beyond, 2)} {uom} (that spoke set has no pending order to fill)
+                  </div>
+                )}
+              </div>
+            }
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: remToPack > 0 ? '#ef4444' : '#16a34a' }}>
+                {formatDecimal(remToPack, 0)} {uom}
               </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: 115 }}>
+                <Progress
+                  percent={pctPacked}
+                  size="small"
+                  showInfo={false}
+                  strokeColor={pctPacked >= 100 ? '#22c55e' : '#06b6d4'}
+                  style={{ margin: 0, flex: 1 }}
+                />
+                <span style={{ fontSize: 10, color: token.colorTextSecondary, fontWeight: 600 }}>{pctPacked}%</span>
+              </div>
             </div>
-          </div>
+          </Tooltip>
         );
       },
     },
@@ -2436,7 +2422,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               iconBg: token.colorErrorBg,
               icon: <InboxOutlined />,
               pills: [
-                `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)} = SOC ${formatDecimal(totals.socPackedFgr, 0)} + Safety ${formatDecimal(totals.safetyStockFullSetFgr, 0)}`,
+                `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)} = SOC ${formatDecimal(totals.socPackedFgr, 0)} + Safety ${formatDecimal(totals.safetyStockFullSetFgr, 0)}` +
+                  (totals.unassignedFullSetFgr > 0 ? ` + Other ${formatDecimal(totals.unassignedFullSetFgr, 0)}` : ''),
                 ...(totals.withoutNippleCartonsFgr > 0
                   ? [
                       `Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)} GRS` +

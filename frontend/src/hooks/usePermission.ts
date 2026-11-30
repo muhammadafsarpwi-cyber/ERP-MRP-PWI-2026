@@ -288,20 +288,29 @@ export function usePermission() {
       if (typeof r === 'string') roleNames.push(r);
       else if (Array.isArray(r)) r.forEach(collect);
       else if (typeof r === 'object') {
-        if (r.name) roleNames.push(String(r.name));
-        if (r.code) roleNames.push(String(r.code));
-        if (r.role?.name) roleNames.push(String(r.role.name));
-        if (r.role?.code) roleNames.push(String(r.role.code));
+        // Skip user_roles links that were deactivated.
+        if (r.isActive === false || (r.status && String(r.status).toUpperCase() !== 'ACTIVE')) return;
+        for (const src of [r, r.role]) {
+          if (!src) continue;
+          if (src.name) roleNames.push(String(src.name));
+          if (src.code) roleNames.push(String(src.code));
+          if (src.roleCode) roleNames.push(String(src.roleCode));
+          if (src.role_code) roleNames.push(String(src.role_code));
+        }
       }
     };
-    collect(user.role);
-    collect(user.roles);
-    collect(user.userRoles);
+    const u = user as any;
+    collect(u.role);
+    collect(u.roles);
+    collect(u.userRoles);
+    // Exact matches only (mirrors backend admin-override.util.ts) so a role
+    // such as "Admin & Security" is not treated as an Administrator.
+    const ADMIN_NAMES = new Set([
+      'administrator', 'super administrator', 'system administrator', 'super admin', 'superadmin', 'admin',
+    ]);
+    const ADMIN_CODES = new Set(['ADMIN', 'SUPER_ADMIN', 'SYSTEM_ADMIN', 'ADMINISTRATOR']);
     if (
-      roleNames.some((r) => {
-        const low = r.trim().toLowerCase();
-        return low === 'administrator' || low === 'super admin' || low === 'superadmin' || low === 'admin';
-      })
+      roleNames.some((r) => ADMIN_NAMES.has(r.trim().toLowerCase()) || ADMIN_CODES.has(r.trim().toUpperCase()))
     ) {
       return true;
     }

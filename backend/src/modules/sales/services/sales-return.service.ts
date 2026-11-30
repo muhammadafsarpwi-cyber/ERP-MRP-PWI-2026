@@ -18,6 +18,12 @@ import { CreateSalesReturnDto } from '../dto';
 import { customerNameMatchKeys } from './customer-match.util';
 import { isCommittedReturnStatus } from './sales-return-status.util';
 import {
+  describeLineChanges,
+  extractAuditActor,
+  isAdministratorRequest,
+  recordAdminOverrideAudit,
+} from '../../../common/utils/admin-override.util';
+import {
   applyDivisionScopeFilter,
   assertDivisionInScope,
   DivisionAccess,
@@ -200,12 +206,65 @@ export class SalesReturnService {
   async update(
     id: string, dto: any, userId?: string, companyId?: string,
     allowedDivisionIds?: DivisionAccess,
+    req?: any,
   ): Promise<SalesReturn> {
     const salesReturn = await this.findOne(id, companyId, allowedDivisionIds);
-    if (salesReturn.status !== 'DRAFT') {
-      throw new BadRequestException('Can only update returns in DRAFT status');
+    const previousStatus = String(salesReturn.status || 'DRAFT');
+    const statusUpper = previousStatus.toUpperCase();
+    const isDraft = statusUpper === 'DRAFT';
+    const isAdmin = !isDraft && req ? await isAdministratorRequest(req, this.repo.manager) : false;
+    if (!isDraft) {
+      if (!isAdmin) {
+        throw new BadRequestException('Can only update returns in DRAFT status');
+      }
+      if (statusUpper === 'CANCELLED' || statusUpper === 'REJECTED') {
+        throw new BadRequestException(`${previousStatus} returns cannot be edited.`);
+      }
     }
 
+    // Admin Override safety: once the return has brought stock back in or
+    // posted its credit note, its lines drove the stock ledger, inventory
+    // balances, customer ledger and invoice balance. Those lines are locked.
+    const previousTotal = Number(salesReturn.totalAmount || 0);
+    let lineChangeSummary = '';
+    if (!isDraft && (salesReturn.stockPosted || salesReturn.creditPosted)) {
+      const existing: any[] = (await this.lineRepo.find({ where: { returnId: id } })) || [];
+      const sig = (l: any) =>
+        [
+          l.itemId || '',
+          l.uomId || '',
+          (Math.round(Number(l.quantity || 0) * 10000) / 10000).toFixed(4),
+          (Math.round(Number(l.unitPrice || 0) * 10000) / 10000).toFixed(4),
+          (Math.round(Number(l.taxAmount || 0) * 100) / 100).toFixed(2),
+        ].join('|');
+      const linesChanged =
+        Array.isArray(dto.lines) &&
+        dto.lines.length > 0 &&
+        (() => {
+          const a = existing.map(sig).sort();
+          const b = dto.lines.map(sig).sort();
+          return a.length !== b.length || a.some((v, i) => v !== b[i]);
+        })();
+      const warehouseChanged =
+        salesReturn.stockPosted && dto.warehouseId !== undefined && (dto.warehouseId || null) !== (salesReturn.warehouseId || null);
+      if (linesChanged || warehouseChanged) {
+        const posted = [salesReturn.stockPosted ? 'returned stock' : '', salesReturn.creditPosted ? 'its credit note' : '']
+          .filter(Boolean)
+          .join(' and ');
+        throw new BadRequestException(
+          `Return ${salesReturn.returnNumber} has already posted ${posted}, so its items, quantities, prices` +
+            `${salesReturn.stockPosted ? ' and warehouse' : ''} cannot be changed by an override edit. ` +
+            'The return date, reason and notes can still be edited.',
+        );
+      }
+      // Lines are unchanged: skip the rewrite below.
+      dto = { ...dto, lines: undefined };
+    } else if (!isDraft && Array.isArray(dto.lines) && dto.lines.length > 0) {
+      const existing: any[] = (await this.lineRepo.find({ where: { returnId: id } })) || [];
+      lineChangeSummary = await describeLineChanges(this.repo.manager, existing, dto.lines);
+    }
+
+    let pendingLines: SalesReturnLine[] | null = null;
     if (dto.lines && dto.lines.length > 0) {
       await this.validateReturnQuantities(
         salesReturn.companyId,
@@ -215,7 +274,7 @@ export class SalesReturnService {
         salesReturn.id,
       );
 
-      await this.lineRepo.delete({ returnId: id });
+      pendingLines = [];
       let subtotal = 0;
       let totalTax = 0;
       let totalAmount = 0;
@@ -244,7 +303,7 @@ export class SalesReturnService {
           salesDeliveryLineId: lineDto.salesDeliveryLineId || null,
           reason: lineDto.reason || null,
         });
-        await this.lineRepo.save(line);
+        pendingLines.push(line);
 
         subtotal += lineSubtotal;
         totalTax += taxAmount;
@@ -261,7 +320,44 @@ export class SalesReturnService {
     if (dto.notes !== undefined) salesReturn.notes = dto.notes;
     salesReturn.updatedBy = userId || null;
 
-    await this.repo.save(salesReturn);
+    for (const k of ['lines', 'customer', 'salesInvoice', 'salesOrder', 'warehouse']) {
+      if ((salesReturn as any)[k] && typeof (salesReturn as any)[k] === 'object') delete (salesReturn as any)[k];
+    }
+    // Lines and header are written together, so a failure part-way never
+    // leaves the return with its old lines deleted and no new ones.
+    const writeReturn = async (returnRepo: any, linesRepo: any) => {
+      if (pendingLines) {
+        await linesRepo.delete({ returnId: id });
+        if (pendingLines.length) await linesRepo.save(pendingLines);
+      }
+      await returnRepo.save(salesReturn);
+    };
+    if (typeof (this.repo.manager as any)?.transaction === 'function') {
+      await this.repo.manager.transaction((m) => {
+        const txReturn: any = m?.getRepository?.(SalesReturn);
+        const txLines: any = m?.getRepository?.(SalesReturnLine);
+        return writeReturn(
+          typeof txReturn?.save === 'function' ? txReturn : this.repo,
+          typeof txLines?.delete === 'function' ? txLines : this.lineRepo,
+        );
+      });
+    } else {
+      await writeReturn(this.repo, this.lineRepo);
+    }
+
+    if (!isDraft && isAdmin) {
+      await recordAdminOverrideAudit(this.repo.manager, {
+        actor: extractAuditActor(req),
+        targetType: 'SALES_RETURN',
+        targetId: salesReturn.id,
+        targetName: salesReturn.returnNumber,
+        previousStatus,
+        details:
+          `Admin override edited sales return ${salesReturn.returnNumber} (Total: ${previousTotal} -> ${salesReturn.totalAmount}; ` +
+          `stock posted: ${salesReturn.stockPosted ? 'yes' : 'no'}, credit posted: ${salesReturn.creditPosted ? 'yes' : 'no'})` +
+          (lineChangeSummary ? ` ${lineChangeSummary}` : ''),
+      });
+    }
     return this.findOne(id, companyId);
   }
 
@@ -270,7 +366,7 @@ export class SalesReturnService {
     const limit = Number(filter.limit) || 20;
     const {
       companyId, status, search, customerId, sortField = 'createdAt', sortOrder = 'DESC',
-      allowedDivisionIds,
+      allowedDivisionIds, divisionId,
     } = filter;
 
     const qb = this.repo.createQueryBuilder('sr')
@@ -308,6 +404,12 @@ export class SalesReturnService {
     // filter needs no new join. A return with no linked order is not attributed
     // to any division, so `includeUnassigned` is deliberately NOT set.
     applyDivisionScopeFilter(qb as any, 'salesOrder.divisionId', allowedDivisionIds);
+    // Explicit Division filter: the source order's division, else the invoice's.
+    if (divisionId && String(divisionId).toUpperCase() !== 'ALL') {
+      qb.andWhere('COALESCE(salesOrder.divisionId, salesInvoice.divisionId) = :filterDivisionId', {
+        filterDivisionId: String(divisionId),
+      });
+    }
 
     const validSortFields = ['createdAt', 'returnNumber', 'returnDate', 'status', 'totalAmount'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';

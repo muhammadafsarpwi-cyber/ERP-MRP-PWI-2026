@@ -51,6 +51,7 @@ import ProductionUnitScanModal from './ProductionUnitScanModal';
 import ProductionUnitPrintHistoryDrawer from './ProductionUnitPrintHistoryDrawer';
 import ProductionUnitVoidModal from './ProductionUnitVoidModal';
 import { usePermission } from '../../../hooks/usePermission';
+import { DivisionFilterSelect, useDivisionFilter } from '../../../hooks/useDivisionFilter';
 
 const { Text, Title } = Typography;
 
@@ -107,7 +108,15 @@ export const ProductionUnitsPage: React.FC<ProductionUnitsPageProps> = ({
   const [voidModalOpen, setVoidModalOpen] = useState<boolean>(false);
   const [activeVoidUnit, setActiveVoidUnit] = useState<ProductionUnitItem | null>(null);
 
+  // Division filter (standalone page only — inside one production entry the
+  // division is already fixed by that entry).
+  const divisionFilter = useDivisionFilter();
+  const showDivisionFilter = !productionEntryId;
+  const divisionParam = showDivisionFilter ? divisionFilter.divisionParam : undefined;
+  const divisionReady = !showDivisionFilter || divisionFilter.ready;
+
   const loadData = useCallback(async () => {
+    if (!divisionReady) return;
     setLoading(true);
     try {
       const [listRes, statsRes] = await Promise.all([
@@ -115,10 +124,11 @@ export const ProductionUnitsPage: React.FC<ProductionUnitsPageProps> = ({
           productionEntryId: productionEntryId || undefined,
           status: statusFilter || undefined,
           search: search.trim() || undefined,
+          divisionId: divisionParam,
           page,
           limit: pageSize,
         }),
-        productionUnitService.getStats().catch(() => ({ success: false, data: {} })),
+        productionUnitService.getStats(divisionParam).catch(() => ({ success: false, data: {} })),
       ]);
 
       setUnits(listRes.data || []);
@@ -132,7 +142,7 @@ export const ProductionUnitsPage: React.FC<ProductionUnitsPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [productionEntryId, statusFilter, search, page, pageSize]);
+  }, [productionEntryId, statusFilter, search, page, pageSize, divisionParam, divisionReady]);
 
   useEffect(() => {
     loadData();
@@ -480,6 +490,9 @@ export const ProductionUnitsPage: React.FC<ProductionUnitsPageProps> = ({
         {/* Enterprise Unified Filter Toolbar */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {showDivisionFilter && (
+              <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
+            )}
             <Input
               placeholder="Search by serial #, coil # (CN-001), batch #, or operator..."
               prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted, #94a3b8)' }} />}

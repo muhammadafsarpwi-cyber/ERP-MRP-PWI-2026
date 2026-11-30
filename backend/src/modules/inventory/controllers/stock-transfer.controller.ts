@@ -28,6 +28,7 @@ import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { explicitDivisionFilter } from '../../../common/division-scope.util';
 
 @ApiTags('inventory/transfers')
 @Controller('inventory/transfers')
@@ -60,9 +61,9 @@ export class StockTransferController {
   @RequirePermission('inventory.view')
   @ApiOperation({ summary: 'Get summary counts of stock transfers by status' })
   @ApiQuery({ name: 'companyId', required: false })
-  async getCounts(@Req() req: any, @Query('companyId') companyId?: string) {
+  async getCounts(@Req() req: any, @Query('companyId') companyId?: string, @Query('divisionId') divisionId?: string) {
     const resolvedCompanyId = this.resolveCompanyId(req, companyId);
-    const counts = await this.stockTransferService.getCounts(resolvedCompanyId);
+    const counts = await this.stockTransferService.getCounts(resolvedCompanyId, explicitDivisionFilter(req, divisionId));
     return { success: true, data: counts };
   }
 
@@ -77,6 +78,7 @@ export class StockTransferController {
   @ApiQuery({ name: 'companyId', required: false })
   @ApiQuery({ name: 'fromWarehouseId', required: false })
   @ApiQuery({ name: 'toWarehouseId', required: false })
+  @ApiQuery({ name: 'divisionId', required: false })
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'sortField', required: false })
   @ApiQuery({ name: 'sortOrder', required: false })
@@ -91,9 +93,11 @@ export class StockTransferController {
     @Query('status') status?: string,
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
+    @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     const result = await this.stockTransferService.findAll({
+      divisionIds: explicitDivisionFilter(req, divisionId),
       page: Number(page) || 1,
       limit: Number(limit) || 20,
       search,

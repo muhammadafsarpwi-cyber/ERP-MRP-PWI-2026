@@ -103,6 +103,8 @@ export interface ListProductionUnitsQuery {
   itemId?: string;
   status?: string;
   search?: string;
+  /** Division of the parent production entry. */
+  divisionId?: string;
   page?: number;
   limit?: number;
 }
@@ -122,8 +124,10 @@ export const productionUnitService = {
     return apiService.get(`/production/units/${id}`);
   },
 
-  async getStats(): Promise<{ success: boolean; data: Record<string, number> }> {
-    return apiService.get('/production/units/stats');
+  async getStats(divisionId?: string): Promise<{ success: boolean; data: Record<string, number> }> {
+    return divisionId
+      ? apiService.get('/production/units/stats', { divisionId })
+      : apiService.get('/production/units/stats');
   },
 
   async getTemplates(): Promise<{ success: boolean; data: LabelTemplateOption[] }> {

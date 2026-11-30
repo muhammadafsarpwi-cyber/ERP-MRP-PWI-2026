@@ -7,8 +7,24 @@ export interface AdminAuditActor {
   userAgent?: string | null;
 }
 
-const ADMIN_ROLE_NAMES = new Set(['administrator', 'super admin', 'superadmin', 'admin']);
-const ADMIN_ROLE_CODES = new Set(['ADMIN', 'SUPER_ADMIN', 'ADMINISTRATOR']);
+// Role names / codes that unlock Admin Override Edit. Names are matched
+// exactly (case-insensitive) so a role such as "Admin & Security" does NOT
+// inherit override rights just because its name contains "admin".
+const ADMIN_ROLE_NAMES = new Set([
+  'administrator',
+  'super administrator',
+  'system administrator',
+  'super admin',
+  'superadmin',
+  'admin',
+]);
+const ADMIN_ROLE_CODES = new Set(['ADMIN', 'SUPER_ADMIN', 'SYSTEM_ADMIN', 'ADMINISTRATOR']);
+
+export function isAdminRoleIdentifier(nameOrCode: unknown): boolean {
+  const raw = String(nameOrCode ?? '').trim();
+  if (!raw) return false;
+  return ADMIN_ROLE_NAMES.has(raw.toLowerCase()) || ADMIN_ROLE_CODES.has(raw.toUpperCase());
+}
 
 /**
  * Checks whether the current HTTP request belongs to an Administrator role.
@@ -25,10 +41,15 @@ export async function isAdministratorRequest(req: any, manager?: EntityManager):
     } else if (Array.isArray(r)) {
       r.forEach(collectRoles);
     } else if (typeof r === 'object') {
-      if (r.name) directRoles.push(String(r.name));
-      if (r.code) directRoles.push(String(r.code));
-      if (r.role?.name) directRoles.push(String(r.role.name));
-      if (r.role?.code) directRoles.push(String(r.role.code));
+      // Skip user_roles links that were deactivated.
+      if (r.isActive === false || (r.status && String(r.status).toUpperCase() !== 'ACTIVE')) return;
+      for (const src of [r, r.role]) {
+        if (!src) continue;
+        if (src.name) directRoles.push(String(src.name));
+        if (src.code) directRoles.push(String(src.code));
+        if (src.roleCode) directRoles.push(String(src.roleCode));
+        if (src.role_code) directRoles.push(String(src.role_code));
+      }
     }
   };
 
@@ -38,11 +59,7 @@ export async function isAdministratorRequest(req: any, manager?: EntityManager):
   collectRoles(req.user?.role);
   collectRoles(req.user?.roles);
 
-  if (
-    directRoles.some(
-      (role) => ADMIN_ROLE_NAMES.has(role.trim().toLowerCase()) || ADMIN_ROLE_CODES.has(role.trim().toUpperCase()),
-    )
-  ) {
+  if (directRoles.some(isAdminRoleIdentifier)) {
     return true;
   }
 
@@ -52,18 +69,18 @@ export async function isAdministratorRequest(req: any, manager?: EntityManager):
 
   try {
     const rows = await manager.query(
-      `SELECT r.name, r.code
+      `SELECT r.name, r.role_code
        FROM user_roles ur
        JOIN roles r ON r.id = ur.role_id
-       JOIN users u ON u.id = ur.user_id
-       WHERE u.id::text = $1 OR u.auth_user_id::text = $2
+       JOIN erp_users u ON u.id = ur.user_id
+       WHERE (u.id::text = $1 OR u.auth_user_id::text = $2)
+         AND u.status = 'ACTIVE'
+         AND COALESCE(ur.status, 'ACTIVE') = 'ACTIVE'
        LIMIT 20`,
       [String(erpUserId || ''), String(authUserId || '')],
     );
     return (rows || []).some(
-      (row: any) =>
-        ADMIN_ROLE_NAMES.has(String(row.name || '').trim().toLowerCase()) ||
-        ADMIN_ROLE_CODES.has(String(row.code || '').trim().toUpperCase()),
+      (row: any) => isAdminRoleIdentifier(row.name) || isAdminRoleIdentifier(row.role_code),
     );
   } catch {
     return false;
@@ -88,7 +105,15 @@ export async function recordAdminOverrideAudit(
   params: {
     actor?: AdminAuditActor;
     action?: string;
-    targetType: 'SALES_ORDER' | 'SALES_DELIVERY' | 'SALES_INVOICE' | 'PURCHASE_ORDER';
+    targetType:
+      | 'SALES_QUOTATION'
+      | 'SALES_ORDER'
+      | 'SALES_DELIVERY'
+      | 'SALES_INVOICE'
+      | 'CUSTOMER_RECEIPT'
+      | 'SALES_RETURN'
+      | 'DISPATCH_PACKAGE'
+      | 'PURCHASE_ORDER';
     targetId: string;
     targetName: string;
     previousStatus: string;
@@ -117,5 +142,53 @@ export async function recordAdminOverrideAudit(
     );
   } catch {
     // Non-blocking audit log write
+  }
+}
+
+/**
+ * Human-readable "before -> after" summary of document lines for the
+ * ADMIN_OVERRIDE_EDIT activity log entry, e.g.
+ * "Lines changed: SPI-FG-SPK-005 x200 -> SPI-FG-SPK-007 x200".
+ * Returns '' when nothing changed. Never throws.
+ */
+export async function describeLineChanges(
+  manager: EntityManager | undefined,
+  before: Array<{ itemId?: string | null; quantity?: any }>,
+  after: Array<{ itemId?: string | null; quantity?: any }>,
+): Promise<string> {
+  try {
+    const key = (rows: Array<{ itemId?: string | null; quantity?: any }>) => {
+      const m = new Map<string, number>();
+      for (const r of rows) {
+        if (!r?.itemId) continue;
+        m.set(String(r.itemId), (m.get(String(r.itemId)) || 0) + Number(r.quantity || 0));
+      }
+      return m;
+    };
+    const b = key(before);
+    const a = key(after);
+    const ids = new Set<string>([...b.keys(), ...a.keys()]);
+    const changed = [...ids].filter((id) => Math.abs((b.get(id) || 0) - (a.get(id) || 0)) > 0.0001);
+    if (changed.length === 0) return '';
+
+    const codes = new Map<string, string>();
+    if (manager && typeof manager.query === 'function') {
+      const rows = await manager
+        .query(`SELECT id, item_code FROM items WHERE id = ANY($1::uuid[])`, [changed])
+        .catch(() => []);
+      for (const r of rows || []) codes.set(String(r.id), String(r.item_code || r.id));
+    }
+    const label = (id: string) => codes.get(id) || id.slice(0, 8);
+    const fmt = (n: number) => String(Math.round(n * 10000) / 10000);
+    const parts = changed.map((id) => {
+      const from = b.get(id) || 0;
+      const to = a.get(id) || 0;
+      if (from === 0) return `added ${label(id)} x${fmt(to)}`;
+      if (to === 0) return `removed ${label(id)} x${fmt(from)}`;
+      return `${label(id)} ${fmt(from)} -> ${fmt(to)}`;
+    });
+    return `Lines changed: ${parts.join('; ')}`;
+  } catch {
+    return '';
   }
 }

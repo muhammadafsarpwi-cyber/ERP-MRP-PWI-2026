@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { formatDecimal, toNum } from '../../utils/numberFormat';
 import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import {
@@ -92,6 +93,7 @@ interface BomTabCache {
   boms: Bom[];
   search: string;
   filterStatus?: string;
+  divisionParam?: string;
 }
 
 const BomManagement: React.FC = () => {
@@ -122,6 +124,9 @@ const BomManagement: React.FC = () => {
   const [form] = Form.useForm();
   const [search, setSearch] = useState<string>(() => cachedTab?.search ?? '');
   const [filterStatus, setFilterStatus] = useState<string | undefined>(() => cachedTab?.filterStatus ?? undefined);
+  // Division filter on the finished product's division (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
 
   // Live Watched values for BOM Cost calculation
   const watchedLines = Form.useWatch('lines', form) || [];
@@ -190,7 +195,9 @@ const BomManagement: React.FC = () => {
   const fetchBoms = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await apiService.get<{ data: Bom[]; total: number }>('/bom');
+      const response = divisionParam
+        ? await apiService.get<{ data: Bom[]; total: number }>('/bom', { divisionId: divisionParam })
+        : await apiService.get<{ data: Bom[]; total: number }>('/bom');
       setBoms(response.data || []);
 
       // Seed all products and component items from all BOMs into items map so labels always resolve
@@ -233,13 +240,14 @@ const BomManagement: React.FC = () => {
         boms: response.data,
         search,
         filterStatus,
+        divisionParam,
       });
     } catch (error) {
       message.error('Failed to fetch BOMs');
     } finally {
       setLoading(false);
     }
-  }, [message, search, filterStatus]);
+  }, [message, search, filterStatus, divisionParam]);
 
   const fetchItems = useCallback(async () => {
     try {
@@ -363,11 +371,20 @@ const BomManagement: React.FC = () => {
     // If the tab was already loaded in this session, DO NOT re-fetch when
     // returning to it — the cached rows are already seeded into state.
     if (tabSessionCache.has(BOM_TAB_ID)) return;
-    void fetchBoms();
     void fetchItems();
     void fetchUoms();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    // BOMs load once the default division is known, and again when it changes
+    // (skipped when the session cache already holds this division's rows).
+    if (!divisionReady) return;
+    const cached = tabSessionCache.get<BomTabCache>(BOM_TAB_ID);
+    if (cached && cached.divisionParam === divisionParam) return;
+    void fetchBoms();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [divisionReady, divisionParam]);
 
   // Global header/tab refresh event listener
   useEffect(() => {
@@ -686,6 +703,7 @@ const BomManagement: React.FC = () => {
       <div>
         <Card title="Bill of Materials" extra={
           <Space>
+            <DivisionFilterSelect filter={divisionFilter} />
             <Input.Search placeholder="Search BOMs..." allowClear onSearch={setSearch} style={{ width: 200 }} />
             <Select placeholder="Status" allowClear style={{ width: 120 }} value={filterStatus} onChange={setFilterStatus}>
               <Select.Option value="DRAFT">Draft</Select.Option>

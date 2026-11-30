@@ -47,6 +47,7 @@ import {
   ReceivingExportMeta,
 } from './rawMaterialReceivingPdf';
 import './rawMaterialForms.css';
+import { isRawMaterialName } from '../../../utils/rawMaterialName';
 
 const { Text, Title } = Typography;
 
@@ -713,7 +714,7 @@ const RawMaterialReceiving: React.FC = () => {
   const isRawMaterialWarehouse = useCallback((w: WarehouseOption) => {
     const n = (w.name || '').toLowerCase();
     const c = (w.warehouseCode || '').toLowerCase();
-    return n.includes('raw material') || c.startsWith('rm-') || c.includes('raw') || c.includes('rm');
+    return n.includes('raw material') || isRawMaterialName(n) || isRawMaterialName(c);
   }, []);
 
   // ─────────────────────────────────────────────────────────────────────────

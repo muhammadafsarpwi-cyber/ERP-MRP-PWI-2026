@@ -1,9 +1,10 @@
-import { Controller, Get, Post, Patch, Body, Param, Query, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Param, Query, Req, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { SerialNumberService } from '../services/serial-number.service';
 import { CreateSerialNumberDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { explicitDivisionFilter } from '../../../common/division-scope.util';
 
 @ApiTags('inventory/serial-numbers')
 @Controller('inventory/serial-numbers')
@@ -33,7 +34,9 @@ export class SerialNumberController {
   @ApiQuery({ name: 'warehouseId', required: false })
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'divisionId', required: false })
   async findAll(
+    @Req() req: any,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
     @Query('companyId') companyId?: string,
@@ -41,10 +44,11 @@ export class SerialNumberController {
     @Query('warehouseId') warehouseId?: string,
     @Query('status') status?: string,
     @Query('search') search?: string,
+    @Query('divisionId') divisionId?: string,
   ) {
     const result = await this.serialNumberService.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20,
-      companyId, itemId, warehouseId, status, search,
+      companyId, itemId, warehouseId, status, search, divisionIds: explicitDivisionFilter(req, divisionId),
     });
     return { success: true, ...result };
   }

@@ -15,6 +15,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { AdminOverrideBanner } from '../../components/shared/AdminOverrideNotice';
 import { formatDecimal, formatSmartCurrency } from '../../utils/numberFormat';
 import { ERPLineItems, ERPLine, DraggableResizableModal, PreConfirmVerificationCard, TableColumnSelector, useColumnVisibility } from '../../components/shared';
 import { resolveEffectiveTaxPercent, summarizeLinesTaxVerification } from '../../utils/salesTaxVerification';
@@ -2445,7 +2446,7 @@ const SalesDeliveryManagement: React.FC = () => {
         gatePassNumber: values.gatePassNumber ? String(values.gatePassNumber).trim() : null,
         notes: values.notes || null,
         lines: lineItems.map((l) => {
-          const pkgNote = l.packageQuantity && l.packagingSize ? ` (${l.packageQuantity} ${l.packagingUnit || 'Coils'} × ${l.packagingSize} ${l.uomCode || 'M'})` : '';
+          const pkgNote = l.packageQuantity && l.packagingSize ? ` (${l.packageQuantity} ${formatPkgUnitLabel(l.packagingUnit, l.uomCode)} × ${l.packagingSize} ${normalizeSalesUomCode(l.uomCode) || l.uomCode || ''})` : '';
           const socNote = l.salesOrderNumber ? ` [SOC: ${l.salesOrderNumber}]` : '';
           const qty = Number(l.quantity) || 0;
           const rate = Number(l.rate) || 0;
@@ -2454,6 +2455,8 @@ const SalesDeliveryManagement: React.FC = () => {
           const lineTax = Math.round(lineSub * (taxPct / 100) * 100) / 100;
           const lineTot = Math.round((lineSub + lineTax) * 100) / 100;
           return {
+            // Existing line id lets the backend keep the row (Sales Returns reference it).
+            ...(editingItem && l.id && !String(l.id).startsWith('line-') ? { id: l.id } : {}),
             itemId: l.itemId,
             description: (l.itemName || (l as any).description || 'Item') + pkgNote + socNote,
             quantity: qty,
@@ -4703,15 +4706,15 @@ const SalesDeliveryManagement: React.FC = () => {
           </div>
         }
       >
-        {editingItem && String(editingItem.status || 'DRAFT').toUpperCase() !== 'DRAFT' && (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 14 }}
-            message="Admin Override Mode"
-            description="Editing a confirmed document will recalculate delivery totals and fulfillment balances. This override is recorded in the audit log."
-          />
-        )}
+        <AdminOverrideBanner
+          show={Boolean(editingItem) && String(editingItem?.status || 'DRAFT').toUpperCase() !== 'DRAFT'}
+          status={editingItem?.status}
+          restriction={
+            String(editingItem?.status || '').toUpperCase() === 'CONFIRMED'
+              ? 'This delivery has already deducted stock and credited the sales order. Items, quantities, UOM, warehouse and SOC allocation are locked; prices, tax, dates, carrier, tracking, gate pass and notes can be changed. To change goods, record a Sales Return and issue a new delivery note.'
+              : 'Stock has not been deducted yet, so lines can still be changed. Stock and SOC shipped quantities are posted when the delivery is confirmed.'
+          }
+        />
         <Form form={form} layout="vertical">
           <Row gutter={16}>
             <Col span={8}>

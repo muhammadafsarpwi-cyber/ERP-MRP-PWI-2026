@@ -15,6 +15,11 @@ import { Type } from 'class-transformer';
 import { IsUUID } from '../../../common/uuid-loose.validator';
 
 export class CreateSalesDeliveryLineDto {
+  @ApiPropertyOptional({ description: 'Existing line ID (edit only) so the row is kept instead of re-created' })
+  @IsString()
+  @IsOptional()
+  id?: string;
+
   @ApiProperty({ description: 'Item ID' })
   @IsUUID()
   @IsNotEmpty()

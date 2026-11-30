@@ -51,11 +51,21 @@ export class SalesAnalyticsController {
   }
 
   /**
-   * Effective division scope for this request, from the server-side auth
-   * context only. Never read from the query string.
+   * Effective division scope for this request.
+   *
+   * The base scope comes from the server-side auth context only. When the
+   * caller also asks for one division (`?divisionId=…`), the scope is narrowed
+   * to that division so analytics never mix divisions (and their units: GRS,
+   * M, KG). `DivisionScopeGuard` has already refused a division outside the
+   * caller's scope; the intersection below keeps that true even when guard
+   * enforcement is switched off.
    */
-  private divisionScope(req: any): string[] | undefined {
-    return divisionScopeFromRequest(req);
+  private divisionScope(req: any, filter?: { divisionId?: string } | null): string[] | undefined {
+    const base = divisionScopeFromRequest(req);
+    const requested = String(filter?.divisionId ?? '').trim();
+    if (!requested || requested.toUpperCase() === 'ALL') return base;
+    if (base && !base.includes(requested)) return [];
+    return [requested];
   }
 
   @Get('dashboard')
@@ -67,7 +77,7 @@ export class SalesAnalyticsController {
     const data = await this.analyticsService.getSalesDashboard(
       this.resolveCompanyId(req),
       filter,
-      this.divisionScope(req),
+      this.divisionScope(req, filter),
     );
     return { success: true, data };
   }
@@ -142,7 +152,7 @@ export class SalesAnalyticsController {
   @ApiOperation({ summary: 'Get Customer-wise sales analytics' })
   async getCustomerAnalytics(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
     const data = await this.analyticsService.getCustomerSalesAnalytics(
-      this.resolveCompanyId(req), filter, this.divisionScope(req),
+      this.resolveCompanyId(req), filter, this.divisionScope(req, filter),
     );
     return { success: true, data };
   }
@@ -154,7 +164,7 @@ export class SalesAnalyticsController {
   @ApiOperation({ summary: 'Get Finished Goods / Item-wise sales analysis' })
   async getItemAnalytics(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
     const data = await this.analyticsService.getItemSalesAnalysis(
-      this.resolveCompanyId(req), filter, this.divisionScope(req),
+      this.resolveCompanyId(req), filter, this.divisionScope(req, filter),
     );
     return { success: true, data };
   }
@@ -166,7 +176,7 @@ export class SalesAnalyticsController {
   @ApiOperation({ summary: 'Get Customer × Item sales matrix' })
   async getCustomerItemMatrix(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
     const data = await this.analyticsService.getCustomerItemMatrix(
-      this.resolveCompanyId(req), filter, this.divisionScope(req),
+      this.resolveCompanyId(req), filter, this.divisionScope(req, filter),
     );
     return { success: true, data };
   }
@@ -182,7 +192,7 @@ export class SalesAnalyticsController {
     @Request() req: any,
   ) {
     const data = await this.analyticsService.getCustomerRankings(
-      this.resolveCompanyId(req), metric, filter, this.divisionScope(req),
+      this.resolveCompanyId(req), metric, filter, this.divisionScope(req, filter),
     );
     return { success: true, data };
   }
@@ -194,7 +204,7 @@ export class SalesAnalyticsController {
   @ApiOperation({ summary: 'Get Sales Order Fulfillment and Finished Goods availability breakdown' })
   async getOrderFulfillment(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
     const data = await this.analyticsService.getOrderFulfillmentAnalysis(
-      this.resolveCompanyId(req), filter, this.divisionScope(req),
+      this.resolveCompanyId(req), filter, this.divisionScope(req, filter),
     );
     return { success: true, data };
   }
@@ -206,7 +216,7 @@ export class SalesAnalyticsController {
   @ApiOperation({ summary: 'Get Finished Goods availability, open orders, and safety stock planning' })
   async getFinishedGoodsAvailability(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
     const data = await this.analyticsService.getFinishedGoodsAvailability(
-      this.resolveCompanyId(req), filter, this.divisionScope(req),
+      this.resolveCompanyId(req), filter, this.divisionScope(req, filter),
     );
     return { success: true, data };
   }
@@ -224,7 +234,7 @@ export class SalesAnalyticsController {
     const data = await this.analyticsService.getCustomerOutstandingReport(
       this.resolveCompanyId(req),
       { outstandingOnly: outstandingOnly === 'true' },
-      this.divisionScope(req),
+      this.divisionScope(req, filter),
     );
     return { success: true, data };
   }

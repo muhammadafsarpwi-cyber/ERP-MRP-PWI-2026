@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Not } from 'typeorm';
 import { Batch } from '../entities';
 import { CreateBatchDto, UpdateBatchDto, BatchFilterDto } from '../dto';
+import { itemOrWarehouseDivisionCondition } from '../../../common/division-scope.util';
 
 @Injectable()
 export class BatchService {
@@ -51,6 +52,7 @@ export class BatchService {
     const qb = this.repo
       .createQueryBuilder('batch')
       .leftJoinAndSelect('batch.item', 'item')
+      .leftJoinAndSelect('item.baseUom', 'itemBaseUom')
       .leftJoinAndSelect('batch.warehouse', 'warehouse')
       .leftJoinAndSelect('batch.location', 'location');
 
@@ -67,6 +69,11 @@ export class BatchService {
     if (warehouseId) qb.andWhere('batch.warehouseId = :warehouseId', { warehouseId });
     if (status) qb.andWhere('batch.status = :status', { status });
 
+    // Explicit Division filter: the item's division, else the warehouse's.
+    if (filter.divisionIds) {
+      const div = itemOrWarehouseDivisionCondition(filter.divisionIds, 'item', 'warehouse');
+      qb.andWhere(div.sql, div.params);
+    }
     const validSortFields = ['createdAt', 'batchNumber', 'quantity', 'expiryDate'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';
     const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';

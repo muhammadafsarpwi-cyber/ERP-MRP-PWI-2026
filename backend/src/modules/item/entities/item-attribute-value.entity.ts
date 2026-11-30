@@ -19,6 +19,10 @@ export class ItemAttributeValue extends BaseEntity {
   @JoinColumn({ name: 'attribute_definition_id' })
   attributeDefinition: ItemAttributeDefinition;
 
-  @Column({ name: 'attribute_value', type: 'text' })
+  // The table stores values in typed columns (text_value / number_value /
+  // boolean_value / date_value); there is no `attribute_value` column, so
+  // mapping to it made every attribute-value query fail. Existing rows hold
+  // their value in text_value.
+  @Column({ name: 'text_value', type: 'text', nullable: true })
   attributeValue: string;
 }

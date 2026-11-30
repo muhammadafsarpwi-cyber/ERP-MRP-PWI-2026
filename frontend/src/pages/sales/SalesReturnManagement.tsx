@@ -11,6 +11,7 @@ import {
   RollbackOutlined, DollarOutlined, SolutionOutlined, SendOutlined,
   InboxOutlined, ArrowRightOutlined, FileTextOutlined,
   CloseOutlined, ClearOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
@@ -19,10 +20,12 @@ import { DraggableResizableModal } from '../../components/shared';
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { usePermission } from '../../hooks/usePermission';
+import { DocumentDetailsEditModal } from '../../components/shared/DocumentDetailsEditModal';
 import dayjs from 'dayjs';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import './SalesInvoiceManagement.css';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { printSalesReturnDocument, printTableList } from '../../utils/printTemplates';
 
 dayjs.extend(isSameOrBefore);
@@ -121,7 +124,7 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; 
 
 const SalesReturnManagement: React.FC = () => {
   const { message } = App.useApp();
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
   const canCreate = can('sales.returns.create');
   const canUpdate = can('sales.returns.update');
   const canApprove = can('sales.returns.approve');
@@ -129,6 +132,7 @@ const SalesReturnManagement: React.FC = () => {
   const canExport = can('sales.returns.export');
   const canPrint = can('sales.returns.print');
   const [data, setData] = useState<SalesReturn[]>([]);
+  const [editReturn, setEditReturn] = useState<SalesReturn | null>(null);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -141,6 +145,9 @@ const SalesReturnManagement: React.FC = () => {
   const [filtersCollapsed, setFiltersCollapsed] = useState(true);
   const [filterReason, setFilterReason] = useState<string | undefined>(undefined);
   const [filterCustomer, setFilterCustomer] = useState<string | undefined>(undefined);
+  // Division filter: returns of one division at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter({ salesOnly: true });
+  const { divisionParam, ready: divisionReady } = divisionFilter;
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
   const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(undefined);
   const [filterDateTo, setFilterDateTo] = useState<string | undefined>(undefined);
@@ -265,6 +272,7 @@ const SalesReturnManagement: React.FC = () => {
       const params: any = { page: pageNum, limit: currentLimit };
       if (search) params.search = search;
       if (filterCustomer) params.customerId = filterCustomer;
+      if (divisionParam) params.divisionId = divisionParam;
       if (filterStatus && filterStatus !== 'All statuses') params.status = filterStatus;
       const response = await apiService.get<{ data: SalesReturn[]; total: number }>('/sales/returns', params);
       setData(response.data || []);
@@ -274,11 +282,12 @@ const SalesReturnManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, filterCustomer, filterStatus, pageSize, message]);
+  }, [search, filterCustomer, divisionParam, filterStatus, pageSize, message]);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchData(page, pageSize);
-  }, [page, pageSize, fetchData]);
+  }, [page, pageSize, fetchData, divisionReady]);
 
   // Global header tab refresh
   useEffect(() => {
@@ -914,6 +923,18 @@ const SalesReturnManagement: React.FC = () => {
               </button>
             </Tooltip>
 
+            {canUpdate && (
+              <Tooltip title={s !== 'DRAFT' && isAdmin ? 'Admin Override Edit' : 'Edit Return'}>
+                <button
+                  className="inv-action-btn inv-btn-edit"
+                  onClick={() => setEditReturn(record)}
+                  disabled={s !== 'DRAFT' && !(isAdmin && !['CANCELLED', 'REJECTED'].includes(s))}
+                >
+                  <EditOutlined />
+                </button>
+              </Tooltip>
+            )}
+
             {canPrint && (
               <Tooltip title="Print Return Voucher">
                 <button className="inv-action-btn inv-btn-print" onClick={() => printSalesReturnDocument(record)}>
@@ -1078,6 +1099,8 @@ const SalesReturnManagement: React.FC = () => {
             allowClear
           />
         </div>
+
+        <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
 
         <Button
           icon={<FilterOutlined />}
@@ -1737,6 +1760,32 @@ const SalesReturnManagement: React.FC = () => {
       </DraggableResizableModal>
 
       {/* 6. RECEIVE STOCK MODAL */}
+      <DocumentDetailsEditModal
+        open={Boolean(editReturn)}
+        title={`Sales Return ${editReturn?.returnNumber || ''}`}
+        status={editReturn?.status}
+        isOverride={Boolean(editReturn) && String(editReturn?.status || '').toUpperCase() !== 'DRAFT'}
+        restriction={
+          (editReturn as any)?.stockPosted || (editReturn as any)?.creditPosted
+            ? 'This return has already posted returned stock or its credit note, so items, quantities, prices and warehouse are locked. The return date, reason and notes can be changed.'
+            : 'Stock and the credit note are posted later from the return lines; only the descriptive details are edited here.'
+        }
+        fields={[
+          { name: 'returnDate', label: 'Return Date', type: 'date' },
+          { name: 'reason', label: 'Reason', placeholder: 'Reason for return' },
+          { name: 'notes', label: 'Notes', type: 'textarea' },
+        ]}
+        initialValues={editReturn || {}}
+        onCancel={() => setEditReturn(null)}
+        onSubmit={async (values) => {
+          if (!editReturn) return;
+          await apiService.patch(`/sales/returns/${editReturn.id}`, values);
+          message.success(`Return ${editReturn.returnNumber} updated`);
+          setEditReturn(null);
+          fetchData(page, pageSize);
+        }}
+      />
+
       <Modal
         title={`Receive Finished Goods Stock — ${selectedReturnForReceive?.returnNumber || ''}`}
         open={receiveModalVisible}

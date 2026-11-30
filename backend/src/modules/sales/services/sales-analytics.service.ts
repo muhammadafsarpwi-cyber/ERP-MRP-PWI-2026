@@ -26,14 +26,46 @@ import {
   classifyPackingBatch,
   isOpenWithoutNipplePacking,
   packingSocTag,
-  splitPackedStock,
-  balanceToPackQty,
+  packedAgainstOrders,
+  buildSocNoIndex,
+  resolveDeliveryLineOrderId,
 } from './spoke-nipple-position.util';
 import {
   applyDivisionScopeFilter,
   narrowWhereByDivision,
   DivisionAccess,
+  isUnrestricted,
+  toDivisionList,
 } from '../../../common/division-scope.util';
+
+/**
+ * Deliveries, invoices and returns carry no division of their own (invoices
+ * may), so a division-scoped view keeps only the documents raised against a
+ * sales order that is inside the scope. Unrestricted access returns the
+ * documents unchanged.
+ */
+export function scopeDocsToDivisionOrders<
+  D extends { salesOrderId?: string | null },
+  I extends { salesOrderId?: string | null; divisionId?: string | null },
+  R extends { salesOrderId?: string | null },
+>(
+  access: DivisionAccess | undefined,
+  scopedOrders: Array<{ id: string }>,
+  docs: { deliveries: D[]; invoices: I[]; returns: R[] },
+): { deliveries: D[]; invoices: I[]; returns: R[]; restricted: boolean } {
+  if (isUnrestricted(access)) return { ...docs, restricted: false };
+  const divisionIds = new Set(toDivisionList(access));
+  const orderIds = new Set(scopedOrders.map((o) => o.id));
+  const inScope = (orderId?: string | null) => Boolean(orderId && orderIds.has(orderId));
+  return {
+    deliveries: docs.deliveries.filter((d) => inScope(d.salesOrderId)),
+    invoices: docs.invoices.filter((i) =>
+      i.divisionId ? divisionIds.has(i.divisionId) : inScope(i.salesOrderId),
+    ),
+    returns: docs.returns.filter((r) => inScope(r.salesOrderId)),
+    restricted: true,
+  };
+}
 import {
   getCurrentFiscalYearInfo,
   getFiscalQuarterInfo,
@@ -290,7 +322,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     const outstandingAmount = Math.max(0, invoicedAmount - paidAmount);
 
     // 3. Finished Goods Availability & 5-Step Management Analytics Flow (Uniformly in Gross / GRS)
-    const fgPlanning = await this.getFinishedGoodsAvailability(companyId, filter);
+    const fgPlanning = await this.getFinishedGoodsAvailability(companyId, filter, allowedDivisionIds);
 
     // 1. Total Order Demand: absolute total volume of orders received from all customers (in Gross)
     const totalOrderDemand = Math.round(fulfillmentAnalysis.reduce((sum, o) => sum + (Number(o.orderedQuantity) || 0), 0) * 100) / 100;
@@ -315,7 +347,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       .where('sq.companyId = :companyId', { companyId });
     if (startDate) qtnQb.andWhere('sq.quotationDate >= :startDate', { startDate });
     if (endDate) qtnQb.andWhere('sq.quotationDate <= :endDate', { endDate });
-    const quotations = await qtnQb.getMany();
+    const quotationScope = await this.quotationIdsInDivisionScope(companyId, allowedDivisionIds);
+    const quotations = (await qtnQb.getMany()).filter(q => !quotationScope || quotationScope.has(q.id));
     const totalQuotationsCount = quotations.length;
     const totalQuotationsAmount = quotations.reduce((sum, q) => sum + (Number(q.totalAmount) || 0), 0);
 
@@ -330,15 +363,42 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     const totalDeliveriesCount = deliveries.length;
     const totalDeliveriesAmount = deliveries.reduce((sum, d) => sum + (Number(d.totalAmount) || 0), 0);
 
-    // 6. Production Entries (shopfloor packing production from public.production_entries)
-    const peCountRes = this.orderRepo.manager?.query
-      ? await this.orderRepo.manager.query(
-          `SELECT count(*) as count, COALESCE(SUM(actual_quantity), 0) as total_qty
-           FROM public.production_entries`
-        )
+    // 6. Production Entries: finished-goods output in the selected period and
+    // division scope, converted from each item's base unit to its sales unit
+    // (PCS -> GRS for Spoke, M stays M for Control Cable, ...).
+    const peDivisionIds = isUnrestricted(allowedDivisionIds) ? null : toDivisionList(allowedDivisionIds);
+    const peRows: any[] = this.orderRepo.manager?.query
+      ? await this.orderRepo.manager
+          .query(
+            `SELECT pe.item_id,
+                    COUNT(*)::int AS entries,
+                    COALESCE(SUM(pe.actual_quantity), 0) AS qty,
+                    bu.code AS base_uom,
+                    su.code AS sales_uom
+               FROM public.production_entries pe
+               JOIN public.items i ON i.id = pe.item_id
+               LEFT JOIN public.uoms bu ON bu.id = i.base_uom_id
+               LEFT JOIN public.uoms su ON su.id = i.sales_uom_id
+              WHERE pe.company_id = $1
+                AND pe.deleted_at IS NULL
+                AND UPPER(COALESCE(i.item_type, '')) = 'FINISHED_GOOD'
+                AND ($2::text[] IS NULL OR pe.division_id::text = ANY($2::text[]))
+                AND ($3::date IS NULL OR pe.entry_date >= $3::date)
+                AND ($4::date IS NULL OR pe.entry_date <= $4::date)
+              GROUP BY pe.item_id, bu.code, su.code`,
+            [companyId, peDivisionIds, startDate || null, endDate || null],
+          )
+          .catch(() => [])
       : [];
-    const totalProdEntriesCount = Number(peCountRes[0]?.count) || 0;
-    const totalProdQtyGRS = Math.round(((Number(peCountRes[0]?.total_qty) || 0) / 144) * 100) / 100;
+    const totalProdEntriesCount = peRows.reduce((sum, r) => sum + (Number(r.entries) || 0), 0);
+    const totalProdQtyGRS =
+      Math.round(
+        peRows.reduce(
+          (sum, r) =>
+            sum + this.convertQty(Number(r.qty) || 0, r.base_uom || 'PCS', r.sales_uom || r.base_uom || 'PCS'),
+          0,
+        ) * 100,
+      ) / 100;
 
     // 7. Returns & Credit Notes — inherits the source order's division.
     const retQb = this.returnRepo.createQueryBuilder('sr')
@@ -532,6 +592,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         packedQuantity: number;
         socPackedQuantity: number;
         safetyStockQuantity: number;
+        unassignedQuantity: number;
+        recordExcessQuantity: number;
+        packedAppliedQuantity: number;
+        packedBeyondOrdersQuantity: number;
         withoutNippleQuantity: number;
         withoutNippleBatchCount: number;
         safetyStockBatchCount: number;
@@ -548,6 +612,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       let totalPackedInSpokes = 0;
       let totalSocPackedInSpokes = 0;
       let totalSafetyStockInSpokes = 0;
+      let totalUnassignedInSpokes = 0;
+      let totalRecordExcessInSpokes = 0;
+      let totalPackedAppliedInSpokes = 0;
+      let totalPackedBeyondInSpokes = 0;
       let totalWithoutNippleInSpokes = 0;
       let totalBalanceToPackInSpokes = 0;
 
@@ -584,18 +652,23 @@ export class SalesAnalyticsService implements OnModuleDestroy {
             Math.round((Number((sItem as any).pendingOrderQuantity ?? totalOrderedGrs - dispatchedGrs) || 0) * 100) / 100,
           );
 
-          // 2. Packed w/ Nipple = SOC-allocated full sets awaiting dispatch + Safety Stock full sets.
-          //    Without Nipple = batches held in Safety Stock for nipples (Daily Packing Entry queue).
-          const socPackedGrs = Math.max(0, Math.round((Number((sItem as any).socPackedReadyQuantity) || 0) * 100) / 100);
-          const safetyStockGrs = Math.max(0, Math.round((Number((sItem as any).safetyStockFullSetQuantity) || 0) * 100) / 100);
-          const packedWithNipplesGrs = Math.round((socPackedGrs + safetyStockGrs) * 100) / 100;
+          // 2. Packed w/ Nipple = full sets in the FG Dispatch Warehouse (stock ledger), split into
+          //    SOC Packed + Safety Stock + Unassigned. Without Nipple = batches with no nipples yet.
+          const q2 = (v: unknown) => Math.max(0, Math.round((Number(v) || 0) * 100) / 100);
+          const socPackedGrs = q2((sItem as any).socPackedReadyQuantity);
+          const safetyStockGrs = q2((sItem as any).safetyStockFullSetQuantity);
+          const unassignedGrs = q2((sItem as any).unassignedFullSetQuantity);
+          const recordExcessGrs = q2((sItem as any).packingRecordExcessQuantity);
+          const packedWithNipplesGrs = q2((sItem as any).packedWithNippleQuantity);
           const withoutNippleCartonsGrs = Math.max(
             0,
             Math.round((Number((sItem as any).withoutNippleHeldQuantity) || 0) * 100) / 100,
           );
 
-          // 3. Balance Remaining to Pack = max(0, Pending Order - Packed With Nipples)
-          const balanceToPackGrs = balanceToPackQty(pendingOrderGrs, packedWithNipplesGrs);
+          // 3. Balance to Pack = Pending Order - Packed applied to THIS spoke set's orders;
+          //    packed cartons beyond its own orders cannot fill another spoke set.
+          const applied = packedAgainstOrders(pendingOrderGrs, packedWithNipplesGrs);
+          const balanceToPackGrs = applied.balanceToPackQty;
 
           linkedSpokeSets.push({
             spokeName: parts[0].trim(),
@@ -606,6 +679,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
             packedQuantity: packedWithNipplesGrs,
             socPackedQuantity: socPackedGrs,
             safetyStockQuantity: safetyStockGrs,
+            unassignedQuantity: unassignedGrs,
+            recordExcessQuantity: recordExcessGrs,
+            packedAppliedQuantity: applied.appliedQty,
+            packedBeyondOrdersQuantity: applied.beyondOrdersQty,
             withoutNippleQuantity: withoutNippleCartonsGrs,
             withoutNippleBatchCount: Number((sItem as any).withoutNippleBatchCount) || 0,
             safetyStockBatchCount: Number((sItem as any).safetyStockBatchCount) || 0,
@@ -621,6 +698,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
           totalPackedInSpokes += packedWithNipplesGrs;
           totalSocPackedInSpokes += socPackedGrs;
           totalSafetyStockInSpokes += safetyStockGrs;
+          totalUnassignedInSpokes += unassignedGrs;
+          totalRecordExcessInSpokes += recordExcessGrs;
+          totalPackedAppliedInSpokes += applied.appliedQty;
+          totalPackedBeyondInSpokes += applied.beyondOrdersQty;
           totalWithoutNippleInSpokes += withoutNippleCartonsGrs;
           totalBalanceToPackInSpokes += balanceToPackGrs;
         }
@@ -728,6 +809,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         packedWithNipplesFgr: packedInCartonsFgr,
         socPackedFgr: Math.round(totalSocPackedInSpokes * 100) / 100,
         safetyStockFullSetFgr: Math.round(totalSafetyStockInSpokes * 100) / 100,
+        unassignedFullSetFgr: Math.round(totalUnassignedInSpokes * 100) / 100,
+        packingRecordExcessFgr: Math.round(totalRecordExcessInSpokes * 100) / 100,
+        packedAppliedFgr: Math.round(totalPackedAppliedInSpokes * 100) / 100,
+        packedBeyondOrdersFgr: Math.round(totalPackedBeyondInSpokes * 100) / 100,
         withoutNippleCartonsFgr,
         remainingToPack,
         netPendingDemand: remainingToPack,
@@ -800,6 +885,46 @@ export class SalesAnalyticsService implements OnModuleDestroy {
   /**
    * 2. CUSTOMER-WISE SALES ANALYTICS
    */
+  /**
+   * Quotations carry no division. In a division-scoped view a quotation
+   * belongs to the division when it was converted into one of the division's
+   * sales orders, or when any of its lines is one of the division's items.
+   * Returns null for unrestricted (company-wide) access.
+   */
+  private async quotationIdsInDivisionScope(
+    companyId: string,
+    allowedDivisionIds?: DivisionAccess,
+  ): Promise<Set<string> | null> {
+    if (isUnrestricted(allowedDivisionIds)) return null;
+    const divisionIds = toDivisionList(allowedDivisionIds);
+    if (divisionIds.length === 0) return new Set();
+    const [scopedOrders, itemRows] = await Promise.all([
+      this.orderRepo.find({
+        where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds),
+        select: ['id', 'quotationId'] as any,
+      }),
+      this.orderRepo.manager?.query
+        ? this.orderRepo.manager
+            .query(
+              `SELECT DISTINCT qi.quotation_id
+                 FROM erp_sales.quotation_items qi
+                 JOIN public.items i ON i.id = qi.item_id
+                WHERE i.division_id::text = ANY($1::text[])`,
+              [divisionIds],
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const ids = new Set<string>();
+    (scopedOrders as any[]).forEach((o) => {
+      if (o.quotationId) ids.add(String(o.quotationId));
+    });
+    (itemRows as any[]).forEach((r) => {
+      if (r.quotation_id) ids.add(String(r.quotation_id));
+    });
+    return ids;
+  }
+
   async getCustomerSalesAnalytics(
     companyId: string,
     filter?: SalesAnalyticsFilterDto,
@@ -826,7 +951,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     });
 
     // Fetch orders, quotations, deliveries, delivery lines, invoices, returns, return lines
-    const [orders, orderItems, quotations, deliveries, deliveryLines, invoices, returns, returnLines, prodOrders, ledgerEntries] = await Promise.all([
+    const [orders, orderItems, quotations, allDeliveries, deliveryLines, allInvoices, allReturns, returnLines, prodOrders, ledgerEntries] = await Promise.all([
       this.orderRepo.find({ 
         where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds),
         relations: ['customer'],
@@ -841,6 +966,20 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       this.productionOrderRepo.find({ where: { companyId } }),
       this.ledgerRepo.find({ where: { companyId } }),
     ]);
+
+    // Division scope: only documents raised against in-scope sales orders.
+    const {
+      deliveries,
+      invoices,
+      returns,
+      restricted: divisionRestricted,
+    } = scopeDocsToDivisionOrders(allowedDivisionIds, orders, {
+      deliveries: allDeliveries,
+      invoices: allInvoices,
+      returns: allReturns,
+    });
+
+    const quotationScope = await this.quotationIdsInDivisionScope(companyId, allowedDivisionIds);
 
     // Map order lines by orderId
     const orderItemsByOrderId = new Map<string, SalesOrderItem[]>();
@@ -913,7 +1052,11 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         (master && o.customerId === master.id) ||
         (o.customer?.companyName && (sc.companyName || '').trim().toLowerCase() === o.customer.companyName.trim().toLowerCase())
       );
-      const cQuotations = quotations.filter(q => q.customerId === sc.id || (master && q.customerId === master.id));
+      const cQuotations = quotations.filter(
+        q =>
+          (q.customerId === sc.id || (master && q.customerId === master.id)) &&
+          (!quotationScope || quotationScope.has(q.id)),
+      );
       const cDeliveries = deliveries.filter(d => d.customerId === sc.id || (master && d.customerId === master.id));
       const cInvoices = invoices.filter(i => (i.customerId === sc.id || (master && i.customerId === master.id)) && i.status !== 'Cancelled');
       const cReturns = returns.filter(r => (r.customerId === sc.id || (master && r.customerId === master.id)) && isCommittedReturnStatus(r.status));
@@ -963,7 +1106,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       // return proposals. The ledger becomes authoritative only once it fully
       // covers this customer's invoices; legacy invoices predate ledger posting.
       let outstandingAmount = Math.max(0, invoicedAmount - paidAmount - creditNoteAmount);
-      if (master) {
+      // The customer ledger spans every division, so it only overrides the
+      // invoice-based balance in an unrestricted (company-wide) view.
+      if (master && !divisionRestricted) {
         const cLedger = ledgerEntries.filter(l => l.customerId === master.id);
         const ledgerInvoiceDebits = cLedger
           .filter(l => l.documentType === CustomerDocumentType.SALES_INVOICE)
@@ -1023,7 +1168,19 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       };
     });
 
-    const sortedResults = results.sort((a, b) => {
+    // In a division view, list only customers with activity in that division.
+    const scopedResults = divisionRestricted
+      ? results.filter(
+          (r) =>
+            r.totalSalesOrders > 0 ||
+            r.deliveredQuantity > 0 ||
+            r.invoicedAmount > 0 ||
+            (r.returnedQuantity || 0) > 0 ||
+            (r.returnAmount || 0) > 0,
+        )
+      : results;
+
+    const sortedResults = scopedResults.sort((a, b) => {
       if (b.totalSalesOrders !== a.totalSalesOrders) {
         return b.totalSalesOrders - a.totalSalesOrders;
       }
@@ -1168,6 +1325,23 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     const orderStatusById = new Map<string, string>();
     committedOrders.forEach(o => orderStatusById.set(o.id, String(o.status || '')));
 
+    // Each delivery line dispatches against the SOC written on the line ("[SOC: ...]"),
+    // falling back to the delivery header — the same rule delivery confirmation uses to
+    // credit shipped quantities, and the one Customer Analytics applies.
+    const socNoIndex = buildSocNoIndex(
+      (orders as any[]).map(o => ({ orderId: o.id, orderNumber: String(o.orderNumber || '') })),
+    );
+    const dispatchLines = deliveryLines.map(dl => {
+      const hdr = deliveryHeaderById.get(String(dl.deliveryId));
+      return {
+        salesOrderId: resolveDeliveryLineOrderId(hdr?.salesOrderId || null, (dl as any).description, socNoIndex),
+        deliveryStatus: hdr ? String(hdr.status || '') : 'VOID',
+        deleted: !hdr,
+        itemKey: String(dl.itemId || ''),
+        qty: Number(dl.quantity) || 0,
+      };
+    });
+
     // Canonical SOC position (identical rule to Customer Analytics' reconcileCustomerSocContracts):
     // pending per SOC line = Delivered/Closed ? 0 : max(0, ordered - confirmed deliveries of THAT SOC).
     const socPositionByItem = computeSocPositionByItem(
@@ -1179,16 +1353,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
           itemKey: String(oi.itemId || ''),
           orderedQty: Number(oi.quantity) || 0,
         })),
-      deliveryLines.map(dl => {
-        const hdr = deliveryHeaderById.get(String(dl.deliveryId));
-        return {
-          salesOrderId: hdr?.salesOrderId || null,
-          deliveryStatus: hdr ? String(hdr.status || '') : 'VOID',
-          deleted: !hdr,
-          itemKey: String(dl.itemId || ''),
-          qty: Number(dl.quantity) || 0,
-        };
-      }),
+      dispatchLines,
     );
 
     // Packed w/ Nipple = SOC-allocated full sets awaiting dispatch + Safety Stock full sets;
@@ -1221,27 +1386,46 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         itemKey: String(oi.itemId || ''),
         orderedQty: Number(oi.quantity) || 0,
       })),
-      deliveryLines.map(dl => {
-        const hdr = deliveryHeaderById.get(String(dl.deliveryId));
-        return {
-          salesOrderId: hdr?.salesOrderId || null,
-          deliveryStatus: hdr ? String(hdr.status || '') : 'VOID',
-          deleted: !hdr,
-          itemKey: String(dl.itemId || ''),
-          qty: Number(dl.quantity) || 0,
-        };
-      }),
+      dispatchLines,
       spokeBatches
         .filter(b => classifyPackingBatch(b) === 'SOC')
         .map(b => ({ socNo: packingSocTag(b.remarks), itemKey: b.itemKey, qty: b.qty }))
         .filter(b => b.socNo),
     );
-    const packedPositionByItem = computeSpokePackedPositionByItem(spokeBatches, socReadyByItem);
+    // Without Nipple batches are never received into the FG Dispatch Warehouse, so a spoke
+    // set's on-hand balance is full-set stock only (stock ledger / inventory_balances).
+    const fullSetOnHandByItem = new Map<string, number>();
+    for (const it of items as any[]) {
+      const isSpoke = Boolean(
+        (it.name && String(it.name).includes('_')) || String(it.itemCode || '').toUpperCase().startsWith('SPI-FG-SPK-'),
+      );
+      if (!isSpoke) continue;
+      const onHandBase = balances
+        .filter(b => b.itemId === it.id)
+        .reduce((sum, b) => sum + (Number(b.onHand) || 0), 0);
+      fullSetOnHandByItem.set(it.id, Math.max(0, Math.round(toSalesUnit(it.id, onHandBase) * 100) / 100));
+    }
+    const packedPositionByItem = computeSpokePackedPositionByItem(spokeBatches, socReadyByItem, fullSetOnHandByItem);
 
-    return items.map(item => {
+    // Division scope: a delivery line counts only when it dispatches against an
+    // in-scope sales order, and only the division's items are listed (an
+    // unassigned item is listed when it has activity in the division).
+    const divisionRestricted = !isUnrestricted(allowedDivisionIds);
+    const scopedDivisionIds = new Set(toDivisionList(allowedDivisionIds));
+    const scopedOrderIdSet = new Set((orders as any[]).map(o => String(o.id)));
+    const scopedDeliveryLineIds = new Set<string>();
+    if (divisionRestricted) {
+      deliveryLines.forEach((dl, idx) => {
+        const orderId = dispatchLines[idx]?.salesOrderId;
+        if (orderId && scopedOrderIdSet.has(String(orderId))) scopedDeliveryLineIds.add(String(dl.id));
+      });
+    }
+
+    const itemRows = items.map(item => {
       const curOrderItems = orderItems.filter(oi => oi.itemId === item.id && committedOrderIdSet.has(oi.salesOrderId));
       const curDelLines = deliveryLines.filter(dl => {
         if (dl.itemId !== item.id) return false;
+        if (divisionRestricted && !scopedDeliveryLineIds.has(String(dl.id))) return false;
         // Draft / cancelled / void / deleted deliveries never left the warehouse.
         if (deliveryHeaderById.size === 0) return true;
         const hdr = deliveryHeaderById.get(String(dl.deliveryId));
@@ -1275,10 +1459,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       );
       const rawOnHandBase = Math.max(0, curBalances.reduce((sum, b) => sum + (Number(b.onHand) || 0), 0));
       const positiveOnHandBase = Math.max(0, curBalances.reduce((sum, b) => sum + Math.max(0, Number(b.onHand) || 0), 0));
-      // Physical FG Dispatch Warehouse split: FULL_SET = on-hand - open WITHOUT_NIPPLE (capped at on-hand)
-      const packedSplitBase = splitPackedStock(rawOnHandBase, withoutNippleBaseByItem.get(item.id) || 0);
-      const withoutNippleBase = packedSplitBase.withoutNippleQty;
-      const verifiedWithNippleBase = packedSplitBase.fullSetQty;
+      // FG Dispatch Warehouse holds full sets only: Without Nipple batches are never received
+      // there (production-entry service), so nothing is subtracted from the on-hand balance.
+      const withoutNippleBase = Math.max(0, withoutNippleBaseByItem.get(item.id) || 0);
+      const verifiedWithNippleBase = rawOnHandBase;
       const withNippleFgrAvailable = Math.max(
         0,
         Math.round(this.convertQty(verifiedWithNippleBase, baseUomCode, salesUomCode) * 100) / 100,
@@ -1302,6 +1486,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       const packedPosition = packedPositionByItem.get(item.id);
       const socPackedReadyQuantity = packedPosition?.socPackedQty || 0;
       const safetyStockFullSetQuantity = packedPosition?.safetyStockQty || 0;
+      const unassignedFullSetQuantity = packedPosition?.unassignedQty || 0;
+      const packingRecordExcessQuantity = packedPosition?.recordExcessQty || 0;
+      const socPackedRecordQuantity = packedPosition?.socRecordQty || 0;
+      const safetyStockRecordQuantity = packedPosition?.safetyRecordQty || 0;
       const packedWithNippleQuantity = packedPosition?.packedWithNippleQty || 0;
       const withoutNippleHeldQuantity = packedPosition?.withoutNippleQty || 0;
 
@@ -1356,6 +1544,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         socDispatchedQuantity,
         socPackedReadyQuantity,
         safetyStockFullSetQuantity,
+        unassignedFullSetQuantity,
+        packingRecordExcessQuantity,
+        socPackedRecordQuantity,
+        safetyStockRecordQuantity,
         packedWithNippleQuantity,
         withoutNippleHeldQuantity,
         withoutNippleBatchCount: packedPosition?.withoutNippleBatches || 0,
@@ -1387,8 +1579,17 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         netSalesValue,
         averageSellingPrice: Math.round(averageSellingPrice * 100) / 100,
         lastSaleDate,
+        __itemDivisionId: (item as any).divisionId || null,
       };
     });
+
+    return itemRows
+      .filter(row => {
+        if (!divisionRestricted) return true;
+        if (row.__itemDivisionId) return scopedDivisionIds.has(String(row.__itemDivisionId));
+        return row.orderedQuantity > 0 || row.deliveredQuantity > 0 || row.returnedQuantity > 0;
+      })
+      .map(({ __itemDivisionId, ...row }) => row);
   }
 
   /**
@@ -1399,7 +1600,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     filter?: SalesAnalyticsFilterDto,
     allowedDivisionIds?: DivisionAccess,
   ) {
-    const [salesCustomers, items, orders, orderItems, deliveryLines, invoices, deliveries, returns, returnLines, prodOrders] = await Promise.all([
+    const [salesCustomers, items, orders, orderItems, deliveryLines, allInvoices, allDeliveries, allReturns, returnLines, prodOrders] = await Promise.all([
       this.salesCustomerRepo.find({ where: { companyId } }),
       this.itemRepo.find({ where: { companyId }, relations: ['baseUom', 'salesUom'] }),
       this.orderRepo.find({ where: narrowWhereByDivision({ companyId }, 'divisionId', allowedDivisionIds) }),
@@ -1411,6 +1612,13 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       this.returnLineRepo.find(),
       this.productionOrderRepo.find({ where: { companyId } }),
     ]);
+
+    // Division scope: only documents raised against in-scope sales orders.
+    const { deliveries, invoices, returns } = scopeDocsToDivisionOrders(allowedDivisionIds, orders, {
+      deliveries: allDeliveries,
+      invoices: allInvoices,
+      returns: allReturns,
+    });
 
     // Production completed quantity mapped by sales order line
     const prodBySoItem = new Map<string, number>();
@@ -1892,10 +2100,17 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       orders.filter(o => !['Delivered', 'Cancelled', 'Closed'].includes(o.status)).map(o => o.id),
     );
 
+    // Division scope: demand only from in-scope sales orders; list only the
+    // division's items (unassigned items when they carry in-scope demand).
+    const divisionRestricted = !isUnrestricted(allowedDivisionIds);
+    const scopedDivisionIds = new Set(toDivisionList(allowedDivisionIds));
+    const scopedOrderIds = new Set(orders.map(o => o.id));
+
     const openQtyByItem = new Map<string, number>();
     const totalOrdByItem = new Map<string, number>();
     orderItems.forEach(oi => {
       if (!oi.itemId) return;
+      if (divisionRestricted && !scopedOrderIds.has(oi.salesOrderId)) return;
       totalOrdByItem.set(oi.itemId, (totalOrdByItem.get(oi.itemId) || 0) + (Number(oi.quantity) || 0));
       if (activeOrderIds.has(oi.salesOrderId)) {
         const remaining = Math.max(0, (Number(oi.quantity) || 0) - (Number(oi.shippedQuantity) || 0));
@@ -1912,7 +2127,13 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       stockByItem.set(b.itemId, cur);
     });
 
-    return items.map(item => {
+    const visibleItems = divisionRestricted
+      ? items.filter((item: any) =>
+          item.divisionId ? scopedDivisionIds.has(String(item.divisionId)) : totalOrdByItem.has(item.id),
+        )
+      : items;
+
+    return visibleItems.map(item => {
       const stock = stockByItem.get(item.id) || { onHand: 0, reserved: 0, available: 0 };
       const baseUomCode = item.baseUom?.code || 'PCS';
       const salesUomCode = item.salesUom?.code || baseUomCode || 'GRS';
@@ -2068,6 +2289,12 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         customerStatus: master?.status || null,
       };
     });
+
+    // In a division view, list only customers invoiced in that division.
+    if (!isUnrestricted(allowedDivisionIds)) {
+      const inDivision = report.filter(r => r.invoiceCount > 0 || r.outstanding !== 0);
+      return filter?.outstandingOnly ? inDivision.filter(r => r.outstanding > 0) : inDivision;
+    }
 
     if (filter?.outstandingOnly) {
       return report.filter(r => r.outstanding > 0);

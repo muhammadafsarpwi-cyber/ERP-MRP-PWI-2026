@@ -9,6 +9,13 @@ import { BillOfMaterials, BomLine } from '../../bom/entities';
 import { businessDayWindow } from '../date/business-day';
 import { applyDivisionScopeFilter, isUnrestricted } from '../../../common/division-scope.util';
 
+/**
+ * "Raw" as a whole word in a section/department name ("Raw Material Store").
+ * A plain substring test matched "Wire D-raw-ing", which made every Wire
+ * Drawing item a raw material (Produced 0, On Hand taken from the ledger).
+ */
+const RAW_WORD = /\braw\b/i;
+
 const N = (v: unknown): number => Number(v) || 0;
 const R4 = (v: number): number => Math.round(v * 10000) / 10000;
 
@@ -771,8 +778,8 @@ export class ProductionInventoryReportService {
         (item.itemType || '').toUpperCase().includes('RAW') ||
         (item.baseUom?.code || '').toUpperCase() === 'KG' ||
         codeUpper.startsWith('RM-') ||
-        (item.section?.name || '').toLowerCase().includes('raw') ||
-        (item.department?.name || '').toLowerCase().includes('raw');
+        RAW_WORD.test(item.section?.name || '') ||
+        RAW_WORD.test(item.department?.name || '');
       const isManufacturingWip =
         !isRawMaterial && (
           codeUpper.startsWith('WIP-') ||
@@ -1852,8 +1859,8 @@ export class ProductionInventoryReportService {
         String(row.itemType || '').toUpperCase().includes('RAW') ||
         String(row.uomCode || '').toUpperCase() === 'KG' ||
         codeUpper.startsWith('RM-') ||
-        String(row.sectionName || '').toLowerCase().includes('raw') ||
-        String(row.departmentName || '').toLowerCase().includes('raw');
+        RAW_WORD.test(String(row.sectionName || '')) ||
+        RAW_WORD.test(String(row.departmentName || ''));
 
       const openingBalance = R4(N(row.openingIn) - N(row.openingOut));
       const rangeIn = R4(N(row.rangeIn));

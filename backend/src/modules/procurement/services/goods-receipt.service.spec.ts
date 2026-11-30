@@ -22,6 +22,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
   let balanceService: any;
   let managerStub: any;
   let receiptRepoInManager: any;
+  let receiptLineRepoInManager: any;
   let warehouseRepoInManager: any;
   let poRepoInManager: any;
   let poLineRepoInManager: any;
@@ -64,13 +65,12 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
     lines: [lineFixture()],
   };
 
-  function lockedQueryBuilder(receipt: any) {
-    const qb: any = {};
-    qb.setLock = jest.fn(() => qb);
-    qb.where = jest.fn(() => qb);
-    qb.leftJoinAndSelect = jest.fn(() => qb);
-    qb.getOne = jest.fn(() => Promise.resolve(cloneReceipt(receipt)));
-    return qb;
+  // post() re-reads the receipt inside the transaction with a locked findOne
+  // (no join: Postgres refuses FOR UPDATE on an outer join) and then loads its
+  // lines separately. Point both at `receipt`.
+  function mockLockedReceipt(receipt: any) {
+    receiptRepoInManager.findOne = jest.fn(() => Promise.resolve(cloneReceipt(receipt)));
+    receiptLineRepoInManager.find = jest.fn(() => Promise.resolve(cloneReceipt(receipt).lines));
   }
 
   beforeEach(async () => {
@@ -89,18 +89,22 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
       update: jest.fn().mockResolvedValue({}),
     };
     receiptRepoInManager = {
-      createQueryBuilder: jest.fn(() => lockedQueryBuilder(receiptFixture)),
       update: jest.fn().mockResolvedValue({}),
     };
+    receiptLineRepoInManager = {};
+    mockLockedReceipt(receiptFixture);
     warehouseRepoInManager = {
       findOne: jest.fn().mockResolvedValue({ id: WH, companyId: COMPANY, warehouseCode: 'WH-1', status: 'ACTIVE' }),
     };
 
     managerStub = {
+      // post() also updates the linked material request's delivery date with raw SQL.
+      query: jest.fn().mockResolvedValue([]),
       getRepository: jest.fn().mockImplementation((entity: any) => {
         if (entity === PurchaseOrderLine) return poLineRepoInManager;
         if (entity === PurchaseOrder) return poRepoInManager;
         if (entity === GoodsReceipt) return receiptRepoInManager;
+        if (entity === GoodsReceiptLine) return receiptLineRepoInManager;
         if (entity === Warehouse) return warehouseRepoInManager;
         return {};
       }),
@@ -147,7 +151,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
     expect(stockLedgerService.create).toHaveBeenCalledWith(
       expect.objectContaining({
         companyId: COMPANY,
-        transactionType: 'GOODS_RECEIPT',
+        transactionType: 'RECEIPT',
         itemId: ITEM,
         warehouseId: WH,
         quantity: 50,
@@ -218,9 +222,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
   // create a second inventory movement.
   it('TEST 4/7 — rejects a second post of an already-posted GRN (no double inventory)', async () => {
     // Inside the transaction the locked re-read already carries posted state.
-    receiptRepoInManager.createQueryBuilder = jest.fn(() =>
-      lockedQueryBuilder({ ...receiptFixture, status: 'POSTED', postedAt: new Date(), postedBy: 'user-1' }),
-    );
+    mockLockedReceipt({ ...receiptFixture, status: 'POSTED', postedAt: new Date(), postedBy: 'user-1' });
 
     await expect(service.post(RECEIPT, 'user-1', COMPANY)).rejects.toBeInstanceOf(BadRequestException);
     expect(stockLedgerService.create).not.toHaveBeenCalled();
@@ -233,9 +235,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
   it('TEST 4b — second post attempt is rejected once the receipt already shows posted state', async () => {
     await service.post(RECEIPT, 'user-1', COMPANY);
     // Simulate the second physical call observing the posted header.
-    receiptRepoInManager.createQueryBuilder = jest.fn(() =>
-      lockedQueryBuilder({ ...receiptFixture, status: 'POSTED', postedAt: new Date(), postedBy: 'user-1' }),
-    );
+    mockLockedReceipt({ ...receiptFixture, status: 'POSTED', postedAt: new Date(), postedBy: 'user-1' });
 
     await expect(service.post(RECEIPT, 'user-1', COMPANY)).rejects.toBeInstanceOf(BadRequestException);
     // Only one ledger call happened (from the first post).
@@ -253,7 +253,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
       ],
     };
     repo.findOne.mockResolvedValue(cloneReceipt(multi));
-    receiptRepoInManager.createQueryBuilder = jest.fn(() => lockedQueryBuilder(multi));
+    mockLockedReceipt(multi);
     poLineRepoInManager.find.mockResolvedValue([
       { id: 'p1', poId: PO, quantity: 1000, receivedQuantity: 0, unitPrice: 1 },
       { id: 'p2', poId: PO, quantity: 1000, receivedQuantity: 0, unitPrice: 1 },
@@ -307,8 +307,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
   // TEST 10 — warehouse validation: missing / not-in-company / inactive.
   it('TEST 10a — missing warehouse on the GRN is rejected', async () => {
     repo.findOne.mockResolvedValue(cloneReceipt({ ...receiptFixture, warehouseId: null }));
-    receiptRepoInManager.createQueryBuilder = jest.fn(() =>
-      lockedQueryBuilder({ ...receiptFixture, warehouseId: null }));
+    mockLockedReceipt({ ...receiptFixture, warehouseId: null });
     await expect(service.post(RECEIPT, 'user-1', COMPANY)).rejects.toBeInstanceOf(BadRequestException);
     expect(stockLedgerService.create).not.toHaveBeenCalled();
   });
@@ -325,12 +324,14 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
     expect(stockLedgerService.create).not.toHaveBeenCalled();
   });
 
-  // TEST 11 — correct existing receipt transaction type is used.
-  it('TEST 11 — uses the existing GOODS_RECEIPT transaction type', async () => {
+  // TEST 11 — GRN stock is posted as transaction type RECEIPT (changed from
+  // GOODS_RECEIPT in "Raw Material Receiving"); referenceType stays
+  // GOODS_RECEIPT so the row still traces back to the GRN (TEST 12).
+  it('TEST 11 — posts GRN stock with the RECEIPT transaction type', async () => {
     poLineRepoInManager.find.mockResolvedValue([]);
     await service.post(RECEIPT, 'user-1', COMPANY);
     expect(stockLedgerService.create).toHaveBeenCalledWith(
-      expect.objectContaining({ transactionType: 'GOODS_RECEIPT', direction: 'IN' }), managerStub);
+      expect.objectContaining({ transactionType: 'RECEIPT', direction: 'IN' }), managerStub);
   });
 
   // TEST 12 — reference linkage to the source GRN.

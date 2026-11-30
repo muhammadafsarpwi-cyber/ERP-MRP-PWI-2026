@@ -18,6 +18,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { formatNumber } from '../../utils/numberFormat';
 import { ERPTable, TableActions, TableToolbar } from '../../components/shared/ERPTable';
 import { usePermission } from '../../hooks/usePermission';
@@ -249,10 +250,14 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
   const canApprove = can('inventory.transfer.approve');
   const canPost = can('inventory.transfer.post');
 
+  // Division filter: one division's documents at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
+
   // Load Counts
   const fetchCounts = useCallback(async () => {
     try {
-      const res = await apiService.get<any>('/inventory/transfers/counts');
+      const res = await apiService.get<any>('/inventory/transfers/counts', divisionParam ? { divisionId: divisionParam } : undefined);
       const raw = res?.data || res || {};
       const total = Number(raw.total ?? raw.all ?? 0);
       const mapped: TransferCounts = {
@@ -266,11 +271,14 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
         posted: Number(raw.posted ?? 0),
       };
       setCounts(mapped);
-      useNavBadgeStore.getState().setNavBadge('/inventory/transfers/pending-approval', mapped.pendingApproval);
+      // The sidebar badge stays company-wide; only update it from an unfiltered count.
+      if (!divisionParam) {
+        useNavBadgeStore.getState().setNavBadge('/inventory/transfers/pending-approval', mapped.pendingApproval);
+      }
     } catch (err) {
       console.error('Failed to load transfer counts', err);
     }
-  }, []);
+  }, [divisionParam]);
 
   // Load Transfers
   const fetchTransfers = useCallback(async (pageNum: number = 1) => {
@@ -280,6 +288,7 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
       if (search) params.search = search;
       if (filterFromWarehouse) params.fromWarehouseId = filterFromWarehouse;
       if (filterToWarehouse) params.toWarehouseId = filterToWarehouse;
+      if (divisionParam) params.divisionId = divisionParam;
 
       if (activeTab !== 'ALL') {
         params.status = activeTab;
@@ -351,7 +360,7 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
     } finally {
       setLoading(false);
     }
-  }, [search, filterFromWarehouse, filterToWarehouse, activeTab, pageSize, message]);
+  }, [search, filterFromWarehouse, filterToWarehouse, divisionParam, activeTab, pageSize, message]);
 
   // Load Dropdowns
   const fetchDropdowns = useCallback(async () => {
@@ -373,9 +382,10 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
   }, [fetchDropdowns]);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchCounts();
     fetchTransfers(page);
-  }, [page, activeTab, fetchTransfers, fetchCounts]);
+  }, [page, activeTab, fetchTransfers, fetchCounts, divisionReady]);
 
   // Action handlers
   const handleTabChange = (key: string) => {
@@ -864,6 +874,7 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
         {/* Toolbar with Search, Warehouse Filters, Refresh, and New Transfer Button */}
         <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--theme-border, rgba(148, 163, 184, 0.1))' }}>
           <TableToolbar
+            left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
             searchPlaceholder="Search by Transfer #, Item, Warehouse, Notes..."
             searchValue={search}
             onSearchChange={(v) => { setSearch(v); setPage(1); }}

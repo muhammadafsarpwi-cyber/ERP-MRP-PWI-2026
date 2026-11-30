@@ -1,11 +1,11 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { RequestForQuotation, RfqLine, RfqSupplier } from '../entities';
 import { CreateRfqDto, RfqFilterDto } from '../dto';
 
 @Injectable()
-export class RfqService {
+export class RfqService implements OnModuleInit {
   private readonly logger = new Logger(RfqService.name);
 
   constructor(
@@ -16,6 +16,23 @@ export class RfqService {
     @InjectRepository(RfqSupplier)
     private readonly rfqSupplierRepo: Repository<RfqSupplier>,
   ) {}
+
+  /**
+   * `rfq_suppliers` was created (migration 1812) without the `is_active`
+   * column that `RfqSupplier` inherits from `BaseEntity`, so every RFQ list
+   * query failed with "column rfqSuppliers.is_active does not exist". Add it
+   * idempotently at startup, as other modules do for their schema drift.
+   */
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.rfqSupplierRepo.query(
+        `ALTER TABLE rfq_suppliers ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true`,
+      );
+      this.logger.log('Verified rfq_suppliers.is_active column.');
+    } catch (e: any) {
+      this.logger.error(`Could not verify rfq_suppliers.is_active: ${e?.message || e}`);
+    }
+  }
 
   async create(dto: CreateRfqDto, userId?: string): Promise<RequestForQuotation> {
     const existing = await this.repo.findOne({

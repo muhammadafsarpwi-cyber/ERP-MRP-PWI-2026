@@ -6,6 +6,7 @@ import {
 import { PlusOutlined, EditOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { formatNumber } from '../../utils/numberFormat';
 import { ERPTable, TableActions, TableToolbar } from '../../components/shared/ERPTable';
 
@@ -56,12 +57,17 @@ const ReservationManagement: React.FC = () => {
   const [warehouses, setWarehouses] = useState<DropdownOption[]>([]);
   const [pageSize] = useState(20);
 
+  // Division filter: one division's records at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
+
   const fetchReservations = useCallback(async (pageNum: number = 1) => {
     setLoading(true);
     try {
       const params: any = { page: pageNum, limit: pageSize };
       if (search) params.search = search;
       if (filterStatus) params.status = filterStatus;
+      if (divisionParam) params.divisionId = divisionParam;
       const response = await apiService.get<{ data: Reservation[]; total: number }>('/inventory/reservations', params);
       setReservations(response.data);
       setTotal(response.total);
@@ -70,7 +76,7 @@ const ReservationManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, filterStatus, pageSize, message]);
+  }, [search, filterStatus, divisionParam, pageSize, message]);
 
   const fetchDropdowns = useCallback(async () => {
     try {
@@ -91,8 +97,9 @@ const ReservationManagement: React.FC = () => {
   }, [fetchDropdowns]);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchReservations(page);
-  }, [page, fetchReservations]);
+  }, [page, fetchReservations, divisionReady]);
 
   const handleCreate = () => {
     setEditingItem(null);
@@ -106,11 +113,11 @@ const ReservationManagement: React.FC = () => {
 
   const columns: ColumnsType<Reservation> = [
     { title: 'Reservation #', dataIndex: 'reservationNumber', key: 'reservationNumber', width: 160, render: (v: string) => <span style={{ fontWeight: 600 }}>{v}</span> },
-    { title: 'Item', dataIndex: 'itemName', key: 'itemName', ellipsis: true },
-    { title: 'Warehouse', dataIndex: 'warehouseName', key: 'warehouseName', width: 150 },
+    { title: 'Item', dataIndex: 'itemName', key: 'itemName', ellipsis: true, render: (v: string, r: any) => v || r.item?.name || '—' },
+    { title: 'Warehouse', dataIndex: 'warehouseName', key: 'warehouseName', width: 150, render: (v: string, r: any) => v || r.warehouse?.name || '—' },
     { title: 'Qty', dataIndex: 'quantity', key: 'quantity', width: 90, align: 'right' as const, render: (v: unknown) => <span style={{ fontWeight: 600, fontFamily: 'monospace' }}>{formatNumber(v, 4)}</span> },
     { title: 'Fulfilled', dataIndex: 'fulfilledQuantity', key: 'fulfilledQuantity', width: 90, align: 'right' as const, render: (v: unknown) => <span style={{ fontFamily: 'monospace', color: 'var(--theme-text-muted)' }}>{formatNumber(v, 4)}</span> },
-    { title: 'UOM', dataIndex: 'uomCode', key: 'uomCode', width: 70, render: (v: string) => <span style={{ color: 'var(--theme-text-muted)' }}>{v || '—'}</span> },
+    { title: 'UOM', dataIndex: 'uomCode', key: 'uomCode', width: 70, render: (v: string, r: any) => <span style={{ color: 'var(--theme-text-muted)' }}>{v || r.uom?.code || r.uom?.symbol || '—'}</span> },
     { title: 'Ref Type', dataIndex: 'referenceType', key: 'referenceType', width: 120, render: (v: string) => v || '—' },
     { title: 'Ref Number', dataIndex: 'referenceNumber', key: 'referenceNumber', width: 130, render: (v: string) => v || '—' },
     {
@@ -141,6 +148,7 @@ const ReservationManagement: React.FC = () => {
       </div>
 
       <TableToolbar
+        left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
         searchPlaceholder="Search reservations..."
         searchValue={search}
         onSearchChange={(v) => { setSearch(v); setPage(1); }}

@@ -6,6 +6,7 @@ import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { explicitDivisionFilter } from '../../../common/division-scope.util';
 
 @ApiTags('inventory/reports')
 @Controller('inventory/reports')
@@ -51,6 +52,7 @@ export class StockReportController {
   @ApiQuery({ name: 'companyId', required: false })
   @ApiQuery({ name: 'itemId', required: false })
   @ApiQuery({ name: 'warehouseId', required: false })
+  @ApiQuery({ name: 'divisionId', required: false })
   @ApiQuery({ name: 'transactionType', required: false })
   @ApiQuery({ name: 'direction', required: false })
   @ApiQuery({ name: 'referenceType', required: false })
@@ -75,10 +77,16 @@ export class StockReportController {
     @Query('dateTo') dateTo?: string,
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
+    @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompanyId(req, companyId);
+    const divisionFilter = explicitDivisionFilter(req, divisionId);
+    if (divisionFilter && divisionFilter.length === 0) {
+      return { success: true, data: [], total: 0 };
+    }
     const result = await this.stockLedgerService.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20, search, companyId: resolvedCompanyId, itemId, warehouseId,
+      divisionId: divisionFilter?.[0],
       transactionType, direction, referenceType, referenceId,
       transactionDateFrom: dateFrom ? new Date(dateFrom) : undefined,
       transactionDateTo: dateTo ? new Date(dateTo) : undefined,

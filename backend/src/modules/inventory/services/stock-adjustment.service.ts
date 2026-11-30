@@ -321,6 +321,8 @@ export class StockAdjustmentService {
       }
     }
 
+    this.applyDivisionFilter(qb, filter.divisionIds, 'adj', 'warehouse');
+
     const validSortFields = ['createdAt', 'adjustmentCode', 'status', 'adjustmentType'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';
     const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
@@ -401,7 +403,27 @@ export class StockAdjustmentService {
   /**
    * Live summary counts of adjustments by status for tabs and badge indicators.
    */
-  async getCounts(companyId?: string): Promise<{
+  /**
+   * Explicit Division filter: the warehouse's division; for a warehouse with
+   * no division, the division of any adjusted item. `[]` matches nothing.
+   */
+  private applyDivisionFilter(qb: any, divisionIds: string[] | undefined, adjAlias: string, warehouseAlias: string): void {
+    if (!divisionIds) return;
+    if (divisionIds.length === 0) {
+      qb.andWhere('1 = 0');
+      return;
+    }
+    qb.andWhere(
+      `(${warehouseAlias}.divisionId IN (:...filterDivisionIds)
+        OR (${warehouseAlias}.divisionId IS NULL AND EXISTS (
+          SELECT 1 FROM stock_adjustment_lines fdl
+            JOIN items fdi ON fdi.id = fdl.item_id
+           WHERE fdl.adjustment_id = ${adjAlias}.id AND fdi.division_id IN (:...filterDivisionIds))))`,
+      { filterDivisionIds: divisionIds },
+    );
+  }
+
+  async getCounts(companyId?: string, divisionIds?: string[]): Promise<{
     all: number;
     draft: number;
     pendingApproval: number;
@@ -413,6 +435,10 @@ export class StockAdjustmentService {
     const qb = this.repo.createQueryBuilder('adj').select('adj.status', 'status').addSelect('COUNT(adj.id)', 'count');
     if (companyId) {
       qb.where('adj.companyId = :companyId', { companyId });
+    }
+    if (divisionIds) {
+      qb.leftJoin('adj.warehouse', 'warehouse');
+      this.applyDivisionFilter(qb, divisionIds, 'adj', 'warehouse');
     }
     qb.groupBy('adj.status');
     const rows = await qb.getRawMany();

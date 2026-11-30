@@ -37,6 +37,7 @@ import {
 } from '../production/entries/analyticsModel';
 import { usePermission } from '../../hooks/usePermission';
 import './GeneralReports.css';
+import { hasRawWord } from '../../utils/rawMaterialName';
 
 // ==========================================
 // TYPES & DATA DEFINITIONS
@@ -135,7 +136,7 @@ export const calcEntryActualKg = (r: RealProductionEntry): number => {
   const dept = (r.departmentName || '').toLowerCase();
   const uom = (r.uomCode || '').toUpperCase();
 
-  if (uom === 'KG' || uom === 'KGS' || dept.includes('flatten') || dept.includes('raw')) {
+  if (uom === 'KG' || uom === 'KGS' || dept.includes('flatten') || hasRawWord(dept)) {
     return r.actualQuantity;
   }
   if (uom.includes('GROSS') || dept.includes('spoke packing') || dept.includes('pack')) {

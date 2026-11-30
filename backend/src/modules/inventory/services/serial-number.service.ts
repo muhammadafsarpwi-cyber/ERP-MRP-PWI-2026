@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SerialNumber } from '../entities';
 import { CreateSerialNumberDto, SerialNumberFilterDto } from '../dto';
+import { itemOrWarehouseDivisionCondition } from '../../../common/division-scope.util';
 
 @Injectable()
 export class SerialNumberService {
@@ -56,6 +57,11 @@ export class SerialNumberService {
     if (status) qb.andWhere('sn.status = :status', { status });
     if (search) qb.andWhere('sn.serialNumber ILIKE :search', { search: `%${search}%` });
 
+    // Explicit Division filter: the item's division, else the warehouse's.
+    if (filter.divisionIds) {
+      const div = itemOrWarehouseDivisionCondition(filter.divisionIds, 'item', 'warehouse');
+      qb.andWhere(div.sql, div.params);
+    }
     qb.orderBy('sn.createdAt', 'DESC');
     qb.skip((page - 1) * limit).take(limit);
 

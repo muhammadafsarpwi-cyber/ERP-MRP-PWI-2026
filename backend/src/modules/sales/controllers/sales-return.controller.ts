@@ -33,6 +33,7 @@ export class SalesReturnController {
     @Query('limit') limit?: number,
     @Query('search') search?: string,
     @Query('customerId') customerId?: string,
+    @Query('divisionId') divisionId?: string,
     @Query('status') status?: string,
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
@@ -47,6 +48,7 @@ export class SalesReturnController {
       status,
       sortField,
       sortOrder,
+      divisionId,
       allowedDivisionIds: this.divisionScope(req),
     });
     return { success: true, ...result };
@@ -90,11 +92,11 @@ export class SalesReturnController {
   @UseGuards(PermissionGuard)
   @RequireOrgScope()
   @RequirePermission('sales.returns.update')
-  @ApiOperation({ summary: 'Update sales return (DRAFT only)' })
+  @ApiOperation({ summary: 'Update sales return (DRAFT; Administrators may override later statuses)' })
   async update(@Req() req: any, @Param('id') id: string, @Body() dto: any) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const salesReturn = await this.service.update(id, dto, userId, companyId, this.divisionScope(req));
+    const salesReturn = await this.service.update(id, dto, userId, companyId, this.divisionScope(req), req);
     return { success: true, data: salesReturn, message: 'Sales return updated successfully' };
   }
 

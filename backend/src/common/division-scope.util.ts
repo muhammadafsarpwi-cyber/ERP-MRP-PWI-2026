@@ -286,3 +286,37 @@ export function deriveUserDivisionIds(
   // behaviour is unrestricted.
   return ALL_DIVISIONS;
 }
+
+/**
+ * Narrow a list request to an EXPLICIT `?divisionId=` filter.
+ *
+ * For list endpoints that are not behind `DivisionScopeGuard`: returns
+ * `undefined` when no division was requested (or "ALL"), `[divisionId]` when
+ * the caller may see it, and `[]` (match nothing) when the requested division
+ * is outside the caller's `request.allowedDivisionIds`.
+ */
+export function explicitDivisionFilter(request: unknown, divisionId?: string | null): string[] | undefined {
+  const requested = String(divisionId ?? '').trim();
+  if (!requested || ['ALL', '__ALL__', 'NULL', 'UNDEFINED'].includes(requested.toUpperCase())) return undefined;
+  const base = divisionScopeFromRequest(request);
+  if (base && !base.includes(requested)) return [];
+  return [requested];
+}
+
+/**
+ * SQL condition for "this row belongs to the filtered division", attributing
+ * the row to its item's division, else its warehouse's. Pair with
+ * `explicitDivisionFilter`; an empty list yields `1 = 0`.
+ */
+export function itemOrWarehouseDivisionCondition(
+  divisionIds: string[],
+  itemAlias: string,
+  warehouseAlias: string,
+  paramName = 'filterDivisionIds',
+): { sql: string; params: Record<string, unknown> } {
+  if (divisionIds.length === 0) return { sql: '1 = 0', params: {} };
+  return {
+    sql: `COALESCE(${itemAlias}.divisionId, ${warehouseAlias}.divisionId) IN (:...${paramName})`,
+    params: { [paramName]: divisionIds },
+  };
+}

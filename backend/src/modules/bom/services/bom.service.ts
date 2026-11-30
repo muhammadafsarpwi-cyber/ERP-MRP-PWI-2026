@@ -27,9 +27,16 @@ export class BomService {
     private readonly uomRepo: Repository<Uom>,
   ) {}
 
-  async findAll(companyId: string): Promise<BillOfMaterials[]> {
+  /**
+   * @param divisionIds explicit Division filter on the finished product's
+   *   division (`[]` matches nothing); omitted = every division.
+   */
+  async findAll(companyId: string, divisionIds?: string[]): Promise<BillOfMaterials[]> {
+    if (divisionIds && divisionIds.length === 0) return [];
     return this.bomRepo.find({
-      where: { companyId, isActive: true },
+      where: divisionIds
+        ? { companyId, isActive: true, product: { divisionId: In(divisionIds) } as any }
+        : { companyId, isActive: true },
       relations: ['lines', 'lines.item', 'lines.uom', 'product'],
       order: { bomCode: 'ASC' },
     });

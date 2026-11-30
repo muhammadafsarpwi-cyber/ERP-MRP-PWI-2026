@@ -19,10 +19,12 @@ import type { SaveResultData, SaveResultPhase } from '../../components/shared/Sa
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { usePermission } from '../../hooks/usePermission';
+import { AdminOverrideBanner } from '../../components/shared/AdminOverrideNotice';
 import dayjs from 'dayjs';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import './SalesInvoiceManagement.css';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { printQuotationDocument } from '../../utils/printTemplates';
 import {
   DEFAULT_COMPANY_NAME,
@@ -107,6 +109,7 @@ export function buildSalesQuotationPayload(values: any, lineItems: ERPLine[]): a
   return {
     ...values,
     items: lineItems.map((l) => ({
+      ...(l.id && !String(l.id).startsWith('line-') ? { id: l.id } : {}),
       itemId: l.itemId,
       description: l.itemName,
       quantity: l.quantity,
@@ -121,7 +124,7 @@ export function buildSalesQuotationPayload(values: any, lineItems: ERPLine[]): a
 
 const SalesQuotationManagement: React.FC = () => {
   const { message, modal } = App.useApp();
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
   const canCreate = can('sales.quotations.create');
   const canUpdate = can('sales.quotations.update');
   const canDelete = can('sales.quotations.delete');
@@ -140,6 +143,9 @@ const SalesQuotationManagement: React.FC = () => {
   // Filter States
   const [filterCurrency, setFilterCurrency] = useState<string | undefined>(undefined);
   const [filterCustomer, setFilterCustomer] = useState<string | undefined>(undefined);
+  // Division filter: quotations of one division at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter({ salesOnly: true });
+  const { divisionParam, ready: divisionReady } = divisionFilter;
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
   const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(undefined);
   const [filterDateTo, setFilterDateTo] = useState<string | undefined>(undefined);
@@ -263,6 +269,7 @@ const SalesQuotationManagement: React.FC = () => {
         const params: any = { page: pageNum, limit: currentLimit };
         if (search) params.search = search;
         if (filterCustomer) params.customerId = filterCustomer;
+        if (divisionParam) params.divisionId = divisionParam;
         if (filterStatus && filterStatus !== 'All statuses') params.status = filterStatus;
         const response = await apiService.get<{ data: SalesQuotation[]; total: number }>('/sales/quotations', params);
         setData(response.data || []);
@@ -273,12 +280,13 @@ const SalesQuotationManagement: React.FC = () => {
         setLoading(false);
       }
     },
-    [search, filterCustomer, filterStatus, pageSize, message],
+    [search, filterCustomer, divisionParam, filterStatus, pageSize, message],
   );
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchData(page, pageSize);
-  }, [page, pageSize, fetchData]);
+  }, [page, pageSize, fetchData, divisionReady]);
 
   // Global header tab refresh
   useEffect(() => {
@@ -541,7 +549,41 @@ const SalesQuotationManagement: React.FC = () => {
     }
   };
 
-  const handleEdit = (record: SalesQuotation) => {
+  const handleEdit = async (listRecord: SalesQuotation) => {
+    // Load the full quotation so its saved line items open in the editor.
+    let record: SalesQuotation = listRecord;
+    try {
+      const response = await apiService.get<any>(`/sales/quotations/${listRecord.id}`);
+      record = (response as any)?.data || response || listRecord;
+    } catch {
+      record = listRecord;
+    }
+    const savedItems: any[] = Array.isArray((record as any).items) ? (record as any).items : [];
+    setLineItems(
+      savedItems.map((it: any, idx: number) => {
+        const itemObj = it.item || {};
+        const qty = Number(it.quantity || 0);
+        const rate = Number(it.unitPrice ?? 0);
+        const disc = Number(it.discountPercent ?? 0);
+        const base = qty * rate * (1 - disc / 100);
+        const taxPct = base > 0 ? Math.round((Number(it.taxAmount || 0) / base) * 10000) / 100 : 0;
+        return {
+          id: it.id || `line-${idx}`,
+          itemId: it.itemId,
+          itemCode: itemObj.itemCode,
+          itemName: itemObj.name || it.description,
+          uomId: it.uomId,
+          uomCode: it.uom?.code,
+          packagingSize: itemObj.packagingSize ? Number(itemObj.packagingSize) : undefined,
+          packagingUnit: itemObj.packagingUnit || undefined,
+          quantity: qty,
+          rate,
+          discountPercent: disc,
+          taxPercent: taxPct,
+          lineTotal: Number(it.lineTotal ?? base),
+        } as ERPLine;
+      }),
+    );
     setEditingItem(record);
     const cust = customers.find((c) => c.id === record.customerId);
     setSelectedCustomerMeta(cust || null);
@@ -939,11 +981,11 @@ const SalesQuotationManagement: React.FC = () => {
             )}
 
             {canUpdate && (
-              <Tooltip title="Edit Quotation">
+              <Tooltip title={s !== 'draft' && isAdmin ? 'Admin Override Edit' : 'Edit Quotation'}>
                 <button
                   className="inv-action-btn inv-btn-edit"
                   onClick={() => handleEdit(record)}
-                  disabled={s !== 'draft'}
+                  disabled={s !== 'draft' && !(isAdmin && s !== 'cancelled')}
                 >
                   <EditOutlined />
                 </button>
@@ -1078,6 +1120,8 @@ const SalesQuotationManagement: React.FC = () => {
           </div>
 
           {/* Single Unified "Filters" Button */}
+          <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
+
           <Button
             icon={<FilterOutlined />}
             onClick={() => setShowFilters((prev) => !prev)}
@@ -1342,6 +1386,11 @@ const SalesQuotationManagement: React.FC = () => {
         onCancel={() => setModalVisible(false)}
         width={1040}
       >
+        <AdminOverrideBanner
+          show={Boolean(editingItem) && String(editingItem?.status || 'Draft').toUpperCase() !== 'DRAFT'}
+          status={editingItem?.status}
+          restriction="A quotation does not move stock or post to the customer ledger. A sales order already converted from it is not changed; edit that order separately if needed."
+        />
         <Form form={form} layout="vertical">
           <Alert
             message="Commercial Transaction Policy"

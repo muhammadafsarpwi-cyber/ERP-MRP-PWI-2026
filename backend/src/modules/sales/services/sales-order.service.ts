@@ -3,6 +3,7 @@ import {
   extractAuditActor,
   isAdministratorRequest,
   recordAdminOverrideAudit,
+  describeLineChanges,
 } from '../../../common/utils/admin-override.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
@@ -886,15 +887,47 @@ export class SalesOrderService implements OnModuleInit {
       updatedBy: userId || null,
     });
 
+    let lineChangeSummary = '';
     if (dto.items !== undefined) {
       const validItems = (dto.items || []).filter(
         (it: any) => it && it.itemId && String(it.itemId).trim() !== '',
       );
 
+      // Existing line rows: their ids are reused for the replacement rows so
+      // production orders / batch costing that reference
+      // `sales_order_item_id` keep pointing at the right line.
+      const existingItems = (await this.itemRepo.find({ where: { salesOrderId: order.id } })) || [];
+      const unusedExistingIds = new Map<string, string[]>();
+      const existingIdSet = new Set<string>();
+      for (const ex of existingItems) {
+        if (!ex?.id) continue;
+        existingIdSet.add(ex.id);
+        if (!ex.itemId) continue;
+        const list = unusedExistingIds.get(ex.itemId) || [];
+        list.push(ex.id);
+        unusedExistingIds.set(ex.itemId, list);
+      }
+      const claimedIds = new Set<string>();
+      const claimLineId = (itemDto: any): string | undefined => {
+        const requested = typeof itemDto?.id === 'string' ? itemDto.id : undefined;
+        if (requested && existingIdSet.has(requested) && !claimedIds.has(requested)) {
+          claimedIds.add(requested);
+          return requested;
+        }
+        const pool = unusedExistingIds.get(itemDto.itemId) || [];
+        while (pool.length > 0) {
+          const candidate = pool.shift()!;
+          if (!claimedIds.has(candidate)) {
+            claimedIds.add(candidate);
+            return candidate;
+          }
+        }
+        return undefined;
+      };
+
       // For Admin Override Edit on non-draft orders, preserve & validate shipped quantities
       const shippedByItemId = new Map<string, number>();
       if (!isDraft) {
-        const existingItems = await this.itemRepo.find({ where: { salesOrderId: order.id } });
         for (const ex of existingItems) {
           if (!ex.itemId) continue;
           const prev = shippedByItemId.get(ex.itemId) || 0;
@@ -906,7 +939,11 @@ export class SalesOrderService implements OnModuleInit {
             `SELECT dl.item_id, COALESCE(SUM(dl.quantity), 0) AS delivered_qty
              FROM erp_sales.sales_delivery_lines dl
              JOIN erp_sales.sales_deliveries d ON d.id = dl.delivery_id
-             WHERE (d.sales_order_id = $1 OR dl.description ILIKE $2)
+             WHERE (
+                     dl.description ILIKE $2
+                     -- header-linked lines count only when they carry no other SOC tag
+                     OR (d.sales_order_id = $1 AND COALESCE(dl.description, '') NOT ILIKE '%[SOC:%')
+                   )
                AND UPPER(COALESCE(d.status, 'DRAFT')) NOT IN ('DRAFT', 'CANCELLED', 'VOID')
                AND dl.item_id IS NOT NULL
              GROUP BY dl.item_id`,
@@ -943,12 +980,21 @@ export class SalesOrderService implements OnModuleInit {
         }
       }
 
+      if (!isDraft) {
+        lineChangeSummary = await describeLineChanges(
+          this.repo.manager,
+          existingItems.map((ex) => ({ itemId: ex.itemId, quantity: ex.quantity })),
+          validItems.map((it: any) => ({ itemId: it.itemId, quantity: it.quantity })),
+        );
+      }
+
       await this.itemRepo.delete({ salesOrderId: order.id });
       if (validItems.length > 0) {
         let subtotal = 0;
         let lineTaxTotal = 0;
         let lineNumber = 1;
         const remainingShippedToAssign = new Map(shippedByItemId);
+        const fulfillmentLines: Array<{ qty: number; shipped: number }> = [];
         for (const itemDto of validItems) {
           let uomId = itemDto.uomId;
           if (!uomId) {
@@ -971,13 +1017,18 @@ export class SalesOrderService implements OnModuleInit {
           const availShipped = remainingShippedToAssign.get(itemDto.itemId) || 0;
           const assignedShipped = Math.min(Number(itemDto.quantity || 0), availShipped);
           remainingShippedToAssign.set(itemDto.itemId, Math.max(0, availShipped - assignedShipped));
+          const reusedId = claimLineId(itemDto);
           const item = this.itemRepo.create({
+            ...(reusedId ? { id: reusedId } : {}),
             salesOrderId: order.id,
             lineNumber: lineNumber++,
             itemId: itemDto.itemId,
             description: itemDto.description || null,
             quantity: itemDto.quantity,
             shippedQuantity: assignedShipped,
+            ...(assignedShipped > 0 && assignedShipped >= Number(itemDto.quantity || 0) - 0.001
+              ? { status: 'Delivered' }
+              : {}),
             uomId: uomId || 'b932052f-141f-4d78-9baf-7025e5302442',
             unitPrice: itemDto.unitPrice,
             discountPercent: itemDto.discountPercent || 0,
@@ -988,6 +1039,17 @@ export class SalesOrderService implements OnModuleInit {
           await this.itemRepo.save(item);
           subtotal += roundedBase;
           lineTaxTotal += itemTax;
+          fulfillmentLines.push({ qty: Number(itemDto.quantity || 0), shipped: assignedShipped });
+        }
+        // Admin Override: re-derive the fulfillment status from the new
+        // ordered vs shipped balances (e.g. a quantity cut down to what was
+        // already shipped completes the order).
+        if (!isDraft && ['PROCESSING', 'DELIVERED', 'SHIPPED', 'PARTIALLY_DELIVERED'].includes(statusUpper)) {
+          const anyShipped = fulfillmentLines.some((l) => l.shipped > 0);
+          const allShipped =
+            fulfillmentLines.length > 0 && fulfillmentLines.every((l) => l.shipped >= l.qty - 0.001);
+          if (allShipped) order.status = 'Delivered';
+          else if (anyShipped || statusUpper === 'DELIVERED') order.status = 'Processing';
         }
         order.subtotal = Math.round(subtotal * 100) / 100;
         if (lineTaxTotal > 0 || dto.taxAmount === undefined) {
@@ -1033,8 +1095,8 @@ export class SalesOrderService implements OnModuleInit {
         targetType: 'SALES_ORDER',
         targetId: order.id,
         targetName: order.orderNumber,
-        previousStatus: order.status,
-        details: `Admin override edited sales order ${order.orderNumber} (Total: ${order.totalAmount}, Items: ${Array.isArray(dto.items) ? dto.items.length : 'unchanged'})`,
+        previousStatus: String(statusUpper),
+        details: `Admin override edited sales order ${order.orderNumber} (Total: ${order.totalAmount}, Items: ${Array.isArray(dto.items) ? dto.items.length : 'unchanged'})${lineChangeSummary ? ` ${lineChangeSummary}` : ''}`,
       });
     }
 

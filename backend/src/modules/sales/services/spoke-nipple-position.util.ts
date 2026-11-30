@@ -3,11 +3,12 @@
  *
  * This file is the single definition of how the ERP computes, per spoke-set item:
  *   - Pending Order    (open SOC lines minus confirmed dispatches)
- *   - Packed w/ Nipple (SOC-allocated full-set cartons awaiting dispatch
- *                       + completed full-set Safety Stock batches)
- *   - Without Nipple   (batches held in Safety Stock waiting for nipples —
- *                       the same queue Daily Packing Entry shows)
- *   - Balance to Pack  (Pending Order - Packed w/ Nipple)
+ *   - Packed w/ Nipple (full-set cartons in the FG Dispatch Warehouse, i.e. the
+ *                       stock-ledger balance; split into SOC Packed, Safety Stock
+ *                       and Unassigned from the packing batches)
+ *   - Without Nipple   (batches packed without nipples and not yet completed;
+ *                       they are never received into the FG Dispatch Warehouse)
+ *   - Balance to Pack  (Pending Order - Packed applied to that spoke set's orders)
  *
  * It is mirrored byte-for-byte at:
  *   backend/src/modules/sales/services/spoke-nipple-position.util.ts   (Nipple Demand & Stock Balance)
@@ -64,18 +65,17 @@ export function socLinePendingQty(orderStatus: unknown, orderedQty: unknown, dis
 }
 
 /**
- * True when a packing batch is in the "Without Nipple Pack — Held in Safety Stock"
- * queue of Daily Packing Entry: its remarks say WITHOUT_NIPPLE / Without Nipple and
- * record no nipple conversion yet.
- * Decided by remarks, exactly like Daily Packing Entry: packing_mode alone is not
- * enough, because a batch shifted from Safety Stock to a customer SOC keeps
- * packing_mode = WITHOUT_NIPPLE while its remarks are rewritten to the allocation.
- * (`packingMode` is accepted for call-site compatibility and intentionally ignored.)
+ * True when a packing batch has no nipples yet: packing_mode = WITHOUT_NIPPLE or its
+ * remarks say WITHOUT_NIPPLE / Without Nipple, and no nipple conversion is recorded.
+ * Same definition the production service uses when it posts stock (a batch like this
+ * is never received into the FG Dispatch Warehouse until "+ Add Nipple" completes it),
+ * whether it is held in Safety Stock or was allocated to a customer SOC.
  */
 export function isOpenWithoutNipplePacking(entry: { packingMode?: unknown; remarks?: unknown }): boolean {
+  const mode = upper(entry?.packingMode);
   const rem = upper(entry?.remarks);
-  if (!(rem.includes('WITHOUT_NIPPLE') || rem.includes('WITHOUT NIPPLE'))) return false;
-  return !NIPPLE_CONVERSION_MARKERS.some((m) => rem.includes(m));
+  if (NIPPLE_CONVERSION_MARKERS.some((m) => rem.includes(m))) return false;
+  return mode === 'WITHOUT_NIPPLE' || rem.includes('WITHOUT_NIPPLE') || rem.includes('WITHOUT NIPPLE');
 }
 
 function remarkTag(remarks: unknown, tag: string): string {
@@ -123,25 +123,46 @@ export function classifyPackingBatch(entry: { remarks?: unknown; packingMode?: u
   return 'SOC';
 }
 
-/**
- * Splits the physical FG Dispatch Warehouse balance of a spoke set into FULL_SET
- * (with nipple) and WITHOUT_NIPPLE cartons. WITHOUT_NIPPLE can never exceed what is
- * physically on hand (dispatched or written-off batches cannot reduce FULL_SET below 0).
- */
-export function splitPackedStock(
-  onHandQty: unknown,
-  openWithoutNippleQty: unknown,
-): { fullSetQty: number; withoutNippleQty: number } {
-  const onHand = Math.max(0, roundQty2(onHandQty));
-  const withoutNippleQty = Math.min(onHand, Math.max(0, roundQty2(openWithoutNippleQty)));
-  return { fullSetQty: roundQty2(onHand - withoutNippleQty), withoutNippleQty };
-}
-
 export interface SpokeSocLineInput {
   salesOrderId: string;
   orderStatus: string;
   itemKey: string;
   orderedQty: number;
+}
+
+/**
+ * SOC named on a delivery line ("... [SOC: SOC-2026-05813]"). One delivery note can
+ * carry lines for several SOCs of the same customer; the line's SOC wins over the
+ * delivery header, exactly as delivery confirmation credits shipped quantities and
+ * as Customer Analytics attributes dispatches.
+ */
+export function deliveryLineSocTag(description: unknown): string {
+  const d = String(description ?? '');
+  const m = d.match(/\[SOC:\s*([^\]]+)\]/i) || d.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
+  return m ? m[1].trim() : '';
+}
+
+/** Index of orders by normalised SOC number, for resolveDeliveryLineOrderId. */
+export function buildSocNoIndex(orders: Array<{ orderId: string; orderNumber: string }>): Map<string, string> {
+  const idx = new Map<string, string>();
+  for (const o of orders || []) {
+    if (o && o.orderId && o.orderNumber) idx.set(normalizeSocNo(o.orderNumber), o.orderId);
+  }
+  return idx;
+}
+
+/** Order a delivery line dispatches against: the SOC on the line if it exists, else the delivery header. */
+export function resolveDeliveryLineOrderId(
+  headerOrderId: string | null | undefined,
+  description: unknown,
+  socNoIndex: Map<string, string>,
+): string | null {
+  const tag = deliveryLineSocTag(description);
+  if (tag) {
+    const id = socNoIndex.get(normalizeSocNo(tag));
+    if (id) return id;
+  }
+  return headerOrderId || null;
 }
 
 export interface SpokeDeliveryLineInput {
@@ -312,9 +333,57 @@ export function computeSocReadyToDispatchByItem(
   return out;
 }
 
+/**
+ * Reconciles the packing records with the FG Dispatch Warehouse stock ledger.
+ * Full-set cartons on hand are the only physical truth, so:
+ *   Packed w/ Nipple = FGDW on hand
+ *                    = SOC Packed (records, up to on hand)
+ *                    + Safety Stock (records, up to what is left)
+ *                    + Unassigned (on hand that no open SOC / Safety batch accounts for)
+ *   Record excess    = packing records with no cartons left behind them
+ *                      (e.g. dispatched against another SOC or item) — reported, never counted.
+ */
+export function reconcilePackedWithStock(
+  socRecordQty: unknown,
+  safetyRecordQty: unknown,
+  fullSetOnHandQty: unknown,
+): { socPackedQty: number; safetyStockQty: number; unassignedQty: number; packedWithNippleQty: number; recordExcessQty: number } {
+  const onHand = Math.max(0, roundQty2(fullSetOnHandQty));
+  const socRec = Math.max(0, roundQty2(socRecordQty));
+  const safetyRec = Math.max(0, roundQty2(safetyRecordQty));
+  const socPackedQty = Math.min(socRec, onHand);
+  const safetyStockQty = Math.min(safetyRec, roundQty2(onHand - socPackedQty));
+  return {
+    socPackedQty,
+    safetyStockQty,
+    unassignedQty: roundQty2(onHand - socPackedQty - safetyStockQty),
+    packedWithNippleQty: onHand,
+    recordExcessQty: Math.max(0, roundQty2(socRec + safetyRec - onHand)),
+  };
+}
+
+/**
+ * Balance still to pack for one spoke set and the part of its packed stock that
+ * covers its own orders. Cartons of one spoke set never fill another one's orders.
+ */
+export function packedAgainstOrders(pendingQty: unknown, packedQty: unknown): { appliedQty: number; beyondOrdersQty: number; balanceToPackQty: number } {
+  const pending = Math.max(0, roundQty2(pendingQty));
+  const packed = Math.max(0, roundQty2(packedQty));
+  const appliedQty = Math.min(pending, packed);
+  return {
+    appliedQty,
+    beyondOrdersQty: roundQty2(packed - appliedQty),
+    balanceToPackQty: roundQty2(pending - appliedQty),
+  };
+}
+
 export interface SpokePackedPosition {
+  socRecordQty: number;
+  safetyRecordQty: number;
   socPackedQty: number;
   safetyStockQty: number;
+  unassignedQty: number;
+  recordExcessQty: number;
   packedWithNippleQty: number;
   withoutNippleQty: number;
   withoutNippleBatches: number;
@@ -330,20 +399,26 @@ export function packingCartons(remarks: unknown): number {
 }
 
 /**
- * Per-item packed position from packing batches:
- * Packed w/ Nipple = SOC-allocated ready to dispatch + completed Safety Stock full sets.
+ * Per-item packed position: packing batches give the SOC / Safety Stock / Without Nipple
+ * records; `fullSetOnHandByItem` (FG Dispatch Warehouse ledger balance) caps them so
+ * Packed w/ Nipple always equals physical stock (see reconcilePackedWithStock).
  */
 export function computeSpokePackedPositionByItem(
   batches: Array<{ itemKey: string; remarks: unknown; packingMode?: unknown; qty: number }>,
   socReadyByItem: Map<string, number>,
+  fullSetOnHandByItem: Map<string, number>,
 ): Map<string, SpokePackedPosition> {
   const out = new Map<string, SpokePackedPosition>();
   const get = (k: string) => {
     let p = out.get(k);
     if (!p) {
       p = {
+        socRecordQty: 0,
+        safetyRecordQty: 0,
         socPackedQty: 0,
         safetyStockQty: 0,
+        unassignedQty: 0,
+        recordExcessQty: 0,
         packedWithNippleQty: 0,
         withoutNippleQty: 0,
         withoutNippleBatches: 0,
@@ -364,16 +439,22 @@ export function computeSpokePackedPositionByItem(
       p.withoutNippleBatches += 1;
       p.withoutNippleCartons = roundQty2(p.withoutNippleCartons + packingCartons(b.remarks));
     } else {
-      p.safetyStockQty = roundQty2(p.safetyStockQty + (Number(b.qty) || 0));
+      p.safetyRecordQty = roundQty2(p.safetyRecordQty + (Number(b.qty) || 0));
       p.safetyStockBatches += 1;
       p.safetyStockCartons = roundQty2(p.safetyStockCartons + packingCartons(b.remarks));
     }
   }
   for (const [k, qty] of socReadyByItem || new Map<string, number>()) {
-    get(k).socPackedQty = roundQty2(qty);
+    get(k).socRecordQty = roundQty2(qty);
   }
-  for (const p of out.values()) {
-    p.packedWithNippleQty = roundQty2(p.socPackedQty + p.safetyStockQty);
+  for (const k of (fullSetOnHandByItem || new Map<string, number>()).keys()) get(k);
+  for (const [k, p] of out) {
+    const r = reconcilePackedWithStock(p.socRecordQty, p.safetyRecordQty, fullSetOnHandByItem?.get(k) || 0);
+    p.socPackedQty = r.socPackedQty;
+    p.safetyStockQty = r.safetyStockQty;
+    p.unassignedQty = r.unassignedQty;
+    p.recordExcessQty = r.recordExcessQty;
+    p.packedWithNippleQty = r.packedWithNippleQty;
   }
   return out;
 }

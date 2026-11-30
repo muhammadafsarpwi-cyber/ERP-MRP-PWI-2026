@@ -224,10 +224,19 @@ describe('ProductionEntryService — PHASE 4 overtime derivation', () => {
     expect(saved.overtimeHours).toBe(0);
   });
 
-  it('create: the standard is the shift plan, not a hardcoded 8 (11 + 1 on a 12h shift = 0h)', async () => {
+  it('create: a 12h shift is 8 regular hours + overtime (11 + 1 on a 12h shift = 4h)', async () => {
+    // Rule since "New Production Entry" (26 Oct): on a 12-hour shift the first
+    // 8 hours are regular time and everything beyond is overtime.
     makeOrgMocks();
     shiftRepo.findOne.mockResolvedValue({ id: 'shift-1', companyId: COMPANY, plannedHours: 12, isActive: true });
     const saved = await service.create({ ...validDto(), runningHours: 11, downtimeHours: 1 } as any, COMPANY);
+    expect(saved.overtimeHours).toBe(4);
+  });
+
+  it('create: the standard is the shift plan, not a hardcoded 8 (9 + 1 on a 10h shift = 0h)', async () => {
+    makeOrgMocks();
+    shiftRepo.findOne.mockResolvedValue({ id: 'shift-1', companyId: COMPANY, plannedHours: 10, isActive: true });
+    const saved = await service.create({ ...validDto(), runningHours: 9, downtimeHours: 1 } as any, COMPANY);
     expect(saved.overtimeHours).toBe(0);
   });
 
@@ -256,9 +265,11 @@ describe('ProductionEntryService — PHASE 4 overtime derivation', () => {
   });
 
   it('create: a shift without planned hours derives no overtime (no standard, no OT)', async () => {
+    // With no shift plan the duty itself becomes the plan, so a normal-length
+    // duty yields no overtime.
     makeOrgMocks();
     shiftRepo.findOne.mockResolvedValue({ id: 'shift-1', companyId: COMPANY, plannedHours: 0, isActive: true });
-    const saved = await service.create({ ...validDto(), runningHours: 11, downtimeHours: 1 } as any, COMPANY);
+    const saved = await service.create({ ...validDto(), runningHours: 7, downtimeHours: 1 } as any, COMPANY);
     expect(saved.overtimeHours).toBe(0);
   });
 
@@ -416,10 +427,12 @@ describe('ProductionEntryService — production order linkage', () => {
 });
 
 describe('ProductionEntryService — inventory integration (make-to-stock)', () => {
-  it('posts PRODUCTION_RECEIPT IN + scrap OUT via existing ledger when postToInventory is true', async () => {
+  it('posts PRODUCTION_RECEIPT IN via the existing ledger when postToInventory is true (output scrap stays on the entry)', async () => {
     makeOrgMocks();
     const saved = await service.create({ ...validDto(), postToInventory: true, warehouseId: 'wh-1' } as any, COMPANY);
-    expect(stockLedgerService.create).toHaveBeenCalledTimes(2);
+    // The destination store receives net good pieces; finished-goods scrap is
+    // audited on the production entry, not as a PRODUCTION_SCRAP ledger row.
+    expect(stockLedgerService.create).toHaveBeenCalledTimes(1);
     expect(stockLedgerService.create.mock.calls[0][0]).toMatchObject({
       transactionType: 'PRODUCTION_RECEIPT',
       direction: 'IN',
@@ -428,11 +441,7 @@ describe('ProductionEntryService — inventory integration (make-to-stock)', () 
       quantity: 7200,
       referenceType: 'PRODUCTION_ENTRY',
     });
-    expect(stockLedgerService.create.mock.calls[1][0]).toMatchObject({
-      transactionType: 'PRODUCTION_SCRAP',
-      direction: 'OUT',
-      quantity: 150,
-    });
+    expect(stockLedgerService.create.mock.calls.some((c: any[]) => c[0]?.transactionType === 'PRODUCTION_SCRAP')).toBe(false);
     expect(balanceService.updateBalance).toHaveBeenCalledWith(COMPANY, 'item-1', 'wh-1', null, null, 'uom-m', 7200, 'IN', expect.anything());
     expect(saved.id).toBe('entry-1');
   });
@@ -454,6 +463,13 @@ describe('ProductionEntryService — inventory integration (make-to-stock)', () 
 describe('ProductionEntryService — queries & masters', () => {
   it('findAll applies filters and company isolation', async () => {
     const qbMock = {
+      leftJoin: jest.fn().mockReturnThis(),
+      getRawOne: jest.fn().mockResolvedValue({}),
+      getRawMany: jest.fn().mockResolvedValue([]),
+      addSelect: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      setParameter: jest.fn().mockReturnThis(),
+      setParameters: jest.fn().mockReturnThis(),
       leftJoinAndSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
@@ -463,7 +479,16 @@ describe('ProductionEntryService — queries & masters', () => {
       take: jest.fn().mockReturnThis(),
       getManyAndCount: jest.fn().mockResolvedValue([[{ id: 'e1' }], 1]),
     };
-    entryRepo.createQueryBuilder.mockReturnValue(qbMock);
+    // findAll builds the list query first, then a separate summary query
+    // (totals for the KPI strip) with the same filters; count the list's only.
+    const summaryMock = { ...qbMock, andWhere: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis() };
+    Object.keys(summaryMock).forEach((k) => {
+      const fn = (summaryMock as any)[k];
+      if (jest.isMockFunction(fn) && !['getRawOne', 'getRawMany', 'getManyAndCount'].includes(k)) {
+        (summaryMock as any)[k] = jest.fn().mockReturnValue(summaryMock);
+      }
+    });
+    entryRepo.createQueryBuilder.mockReturnValueOnce(qbMock).mockReturnValue(summaryMock);
     const res = await service.findAll(COMPANY, { departmentId: 'dept-1', dateFrom: '2026-08-01', dateTo: '2026-08-21', shiftId: 'shift-1', machineNo: 'SR', itemId: 'item-1', productionOrderId: 'po-1', divisionId: 'div-1', sectionId: 'sec-1' });
     expect(res.total).toBe(1);
     expect(qbMock.where).toHaveBeenCalledWith('pe.companyId = :companyId', { companyId: COMPANY });
@@ -1120,16 +1145,18 @@ describe('ProductionEntryService — PROMPT-11: item-scoped target resolution', 
     expect(saved.targetQuantity).toBe(3750);
   });
 
-  it('rejects a manually entered targetQuantity when a machine target governs the entry', async () => {
+  it('ignores a manually entered targetQuantity when a machine target governs the entry (Machine Target Master wins)', async () => {
     makeOrgMocks();
     mockLinkedMachine();
     machineTargetService.resolveEffectiveEntity.mockImplementation(async (_c: string, _m: string, _s: string, _d: string, _fb: boolean, _u: string | undefined, itemId?: string) =>
       itemId === 'item-1'
         ? { target: { id: 'mt-item', itemId: 'item-1', uomId: 'uom-kg', targetQuantity: 5000, standardHours: 8 }, usedGeneralFallback: false }
         : { target: null, usedGeneralFallback: false });
-    await expect(
-      service.create({ ...machineLinkedDto(), runningHours: 7, targetQuantity: 9999 } as any, COMPANY),
-    ).rejects.toThrow(/must not be entered manually/);
+    // Since 16 Oct the client-echoed target no longer blocks the entry; the
+    // calculated machine target replaces it.
+    const saved = await service.create({ ...machineLinkedDto(), runningHours: 7, targetQuantity: 9999 } as any, COMPANY);
+    expect(saved.targetQuantity).not.toBe(9999);
+    expect(Number(saved.targetQuantity)).toBeGreaterThan(0);
   });
 
   it('rejects entries when no target exists at all for the machine+shift', async () => {
@@ -1251,6 +1278,13 @@ describe('ProductionEntryService — PROMPT-11: enriched entry-context preview',
 
   it('findAll supports the new machineId/uomId/search filters', async () => {
     const qbMock = {
+      leftJoin: jest.fn().mockReturnThis(),
+      getRawOne: jest.fn().mockResolvedValue({}),
+      getRawMany: jest.fn().mockResolvedValue([]),
+      addSelect: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      setParameter: jest.fn().mockReturnThis(),
+      setParameters: jest.fn().mockReturnThis(),
       leftJoinAndSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
@@ -1971,10 +2005,10 @@ describe('ProductionEntryService — TASK #37 real production inventory posting'
       const map: Record<string, any> = {
         'out-flat': { id: 'out-flat', companyId: COMPANY, itemCode: 'FLAT-WIRE-001', baseUomId: 'uom-kg', status: 'ACTIVE', productionInItemId: 'in-rm' },
         'in-rm': { id: 'in-rm', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE' },
-        'out-2': { id: 'out-2', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE' },
-        'out-3': { id: 'out-3', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE' },
-        'out-4': { id: 'out-4', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE' },
-        'out-5': { id: 'out-5', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE' },
+        'out-2': { id: 'out-2', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE', productionInItemId: 'in-rm' },
+        'out-3': { id: 'out-3', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE', productionInItemId: 'in-rm' },
+        'out-4': { id: 'out-4', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE', productionInItemId: 'in-rm' },
+        'out-5': { id: 'out-5', companyId: COMPANY, baseUomId: 'uom-kg', status: 'ACTIVE', productionInItemId: 'in-rm' },
       };
       return Promise.resolve(map[where.id] ?? fallbackItem());
     });
@@ -2239,9 +2273,13 @@ describe('Production report weight calculations (Actual KG + Scrap % on Actual K
     expect(calcActualKg('KG', 2170, 5, 2)).toBe(2170);
     expect(calcActualKg('KGS', 523.5, 5, null)).toBe(523.5);
   });
-  it('other UOM (L/ROLL): no conversion, returns null', () => {
-    expect(calcActualKg('L', 10, 1, 1)).toBeNull();
-    expect(calcActualKg('ROLL', 4, 1, null)).toBeNull();
+  it('other UOM (L/ROLL) with no item weights: no conversion, returns null', () => {
+    expect(calcActualKg('L', 10, null, null)).toBeNull();
+    expect(calcActualKg('ROLL', 4, null, null)).toBeNull();
+  });
+  it('other UOM with a configured item weight uses that weight (per metre first, then per piece)', () => {
+    expect(calcActualKg('L', 10, 1, 1)).toBe(10);
+    expect(calcActualKg('ROLL', 4, 2.5, null)).toBe(10);
   });
   it('Scrap % = Scrap KG ÷ Actual KG × 100 (5 ÷ 630.5 = 0.79)', () => {
     expect(calcScrapPct(5, 630.5)).toBe(0.79);

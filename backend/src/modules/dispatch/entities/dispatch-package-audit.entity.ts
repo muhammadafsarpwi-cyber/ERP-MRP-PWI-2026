@@ -20,6 +20,7 @@ export enum DispatchPackageAction {
   GATE_PASS_LINKED = 'GATE_PASS_LINKED',
   GATE_PASS_EXITED = 'GATE_PASS_EXITED',
   PACKAGE_DISPATCHED = 'PACKAGE_DISPATCHED',
+  PACKAGE_EDITED = 'PACKAGE_EDITED',
 }
 
 @Entity('dispatch_package_audit_logs')

@@ -38,6 +38,18 @@ export async function withTransaction<T>(
 
     const result = await work(runner.manager);
 
+    // Postgres turns COMMIT of an aborted transaction into a silent ROLLBACK.
+    // If `work` swallowed a database error (try/catch around a failing query),
+    // the caller would be told "saved" while nothing was. This probe fails in
+    // that state, so the error surfaces and the rollback below runs instead.
+    try {
+      if (typeof (runner as any).query === 'function') await runner.query('SELECT 1');
+    } catch (probeError: any) {
+      throw new Error(
+        `The transaction could not be saved because an earlier database step failed: ${probeError?.message || probeError}`,
+      );
+    }
+
     await runner.commitTransaction();
     transactionStarted = false;
 
@@ -59,5 +71,34 @@ export async function withTransaction<T>(
         // Release failure is secondary — the caller's outcome is already decided.
       }
     }
+  }
+}
+
+/**
+ * Run `fn` inside a SAVEPOINT of the caller's transaction, so a failure that
+ * the caller deliberately tolerates (try/catch around an optional step) rolls
+ * back only that step and leaves the outer transaction usable. Without it, one
+ * failed statement aborts the whole Postgres transaction. Outside a
+ * transaction (no manager) `fn` simply runs.
+ */
+export async function withSavepoint<T>(
+  manager: { query?: (sql: string) => Promise<any> } | null | undefined,
+  name: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!manager || typeof manager.query !== 'function') return fn();
+  const sp = `sp_${name.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  await manager.query(`SAVEPOINT ${sp}`);
+  try {
+    const result = await fn();
+    await manager.query(`RELEASE SAVEPOINT ${sp}`);
+    return result;
+  } catch (error) {
+    try {
+      await manager.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+    } catch {
+      // The original error is what matters.
+    }
+    throw error;
   }
 }

@@ -56,7 +56,9 @@ describe('SalesDeliveryService', () => {
 
   const makeMockRepo = () => ({
     find: jest.fn(), findOne: jest.fn(), create: jest.fn(), save: jest.fn(),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
     remove: jest.fn(), createQueryBuilder: jest.fn(() => ({
+      withDeleted: jest.fn().mockReturnThis(),
       leftJoinAndSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
@@ -133,9 +135,12 @@ describe('SalesDeliveryService', () => {
 
   describe('update', () => {
     it('should update a DRAFT delivery', async () => {
-      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'DRAFT' });
-      repo.save.mockResolvedValue({ ...mockDelivery, carrier: 'FedEx' });
+      // update() writes the header with repo.update(), then re-reads it.
+      repo.findOne
+        .mockResolvedValueOnce({ ...mockDelivery, status: 'DRAFT' })
+        .mockResolvedValue({ ...mockDelivery, status: 'DRAFT', carrier: 'FedEx' });
       const result = await service.update(UUID_DN, { carrier: 'FedEx' }, UUID_USER);
+      expect(repo.update).toHaveBeenCalledWith(UUID_DN, expect.objectContaining({ carrier: 'FedEx' }));
       expect(result.carrier).toBe('FedEx');
     });
 
@@ -153,11 +158,15 @@ describe('SalesDeliveryService', () => {
       expect(result.status).toBe('SHIPPED');
     });
 
-    it('SHIPPED -> DELIVERED', async () => {
+    it('SHIPPED -> DELIVERED, then auto-confirms so stock is deducted', async () => {
       repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'SHIPPED' });
-      repo.save.mockResolvedValue({ ...mockDelivery, status: 'DELIVERED' });
+      repo.save.mockImplementation(async (row: any) => row);
+      // confirm() (stock posting) has its own suite: sales-delivery-confirm-atomic.spec.ts
+      const confirm = jest.spyOn(service, 'confirm').mockResolvedValue({ ...mockDelivery, status: 'CONFIRMED' } as any);
       const result = await service.deliver(UUID_DN, UUID_USER);
-      expect(result.status).toBe('DELIVERED');
+      expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ status: 'DELIVERED' }));
+      expect(confirm).toHaveBeenCalledWith(UUID_DN, UUID_USER, undefined, undefined);
+      expect(result.status).toBe('CONFIRMED');
     });
 
     it('should throw if ship on non-DRAFT', async () => {
@@ -165,8 +174,8 @@ describe('SalesDeliveryService', () => {
       await expect(service.ship(UUID_DN)).rejects.toThrow(BadRequestException);
     });
 
-    it('should throw if deliver on non-SHIPPED', async () => {
-      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'DRAFT' });
+    it('should throw if deliver on a delivery that is neither SHIPPED nor DRAFT', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CONFIRMED' });
       await expect(service.deliver(UUID_DN)).rejects.toThrow(BadRequestException);
     });
   });
@@ -308,11 +317,20 @@ describe('SalesDeliveryService', () => {
     });
 
     it('REFUSES a shipped or confirmed gate pass — goods have already left', async () => {
-      for (const status of ['CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED']) {
+      for (const status of ['CONFIRMED', 'SHIPPED', 'DELIVERED']) {
         repo.findOne.mockResolvedValue({ ...mockDelivery, status });
         await expect(service.remove(UUID_DN, UUID_USER)).rejects.toThrow(BadRequestException);
       }
       expect(repo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('remove (Recycle Bin) — cancelled', () => {
+    it('recycles a CANCELLED gate pass (nothing left the premises)', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CANCELLED' });
+      repo.save.mockImplementation(async (row: any) => row);
+      const result = await service.remove(UUID_DN, UUID_USER, UUID_COMPANY);
+      expect(result.deletedAt).toBeInstanceOf(Date);
     });
   });
 

@@ -604,6 +604,18 @@ SUP.name AS supplier_name, w.name AS warehouse_name,
         .filter((r: any) => r.transaction_type?.toUpperCase() === type && (!dir || String(r.direction).toUpperCase() === dir))
         .reduce((acc: number, r: any) => acc + r.quantity, 0);
 
+    // Goods receipts (GRNs) were posted as transaction type GOODS_RECEIPT and,
+    // since "Raw Material Receiving", as RECEIPT with reference type
+    // GOODS_RECEIPT. Count both, each row once.
+    const grnReceiptsIn = rows
+      .filter((r: any) => {
+        if (String(r.direction).toUpperCase() !== 'IN') return false;
+        const type = String(r.transaction_type || '').toUpperCase();
+        const ref = String(r.reference_type || '').toUpperCase();
+        return type === 'GOODS_RECEIPT' || (type === 'RECEIPT' && ref === 'GOODS_RECEIPT');
+      })
+      .reduce((acc: number, r: any) => acc + r.quantity, 0);
+
     const explicitOpening = sumType('OPENING', 'IN') - sumType('OPENING', 'OUT');
     const hasExplicitOpening = rows.some((r: any) => r.isOpening);
     const opening = hasExplicitOpening
@@ -616,8 +628,8 @@ SUP.name AS supplier_name, w.name AS warehouse_name,
       movement: rows.reduce((acc, r) => acc + (r.direction === 'IN' ? r.quantity : -r.quantity), 0),
       totals: {
         opening: sumType('OPENING'),
-        receiptsIn: sumType('GOODS_RECEIPT', 'IN'),
-        grnsIn: sumType('GOODS_RECEIPT', 'IN'),
+        receiptsIn: grnReceiptsIn,
+        grnsIn: grnReceiptsIn,
         materialReceiptsIn: sumType('MATERIAL_RECEIPT', 'IN'),
         productionConsumption: sumType('PRODUCTION_ISSUE', 'OUT') + sumType('MANUFACTURING_ISSUE', 'OUT'),
         issuesOut: sumType('MATERIAL_ISSUE', 'OUT'),

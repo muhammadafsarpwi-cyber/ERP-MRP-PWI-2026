@@ -61,6 +61,12 @@ function repoWithQbs(qbs: any[]): Repository<any> {
 
 const ONE_ITEM = [makeItem()];
 
+// Raw materials always report Produced = 0 and take On Hand from the ledger
+// closing (since "Inventory Management", 4 Nov). Tests about produced
+// quantities and inventory-balance totals use a manufactured (WIP) item.
+const makeWipItem = (over: Partial<Item> = {}): Item =>
+  makeItem({ itemCode: 'WIP-WIRE-120', name: '1.20mm Drawn Wire [SAMPLE]', itemType: 'WORK_IN_PROGRESS' as any, ...over });
+
 const aggregateRow = (over: any = {}) => ({
   itemId: ITEM_ID,
   openingIn: '40',
@@ -126,12 +132,12 @@ const serviceWith = (opts: { items?: Item[]; aggregate?: any[]; balance?: any[];
 
 describe('ProductionInventoryReportService.getReport', () => {
   it('mirrors real aggregate math: opening, closing, shortage, produced, required, consumed', async () => {
-    const service = serviceWith({});
+    const service = serviceWith({ items: [makeWipItem()] });
     const report = await service.getReport(COMPANY_ID);
 
     expect(report.items).toHaveLength(1);
     const row = report.items[0];
-    expect(row.itemCode).toBe('RM-WIRE-120');
+    expect(row.itemCode).toBe('WIP-WIRE-120');
     expect(row.openingBalance).toBe(40);
     expect(row.totalIn).toBe(10);
     expect(row.totalOut).toBe(60);
@@ -178,10 +184,32 @@ describe('ProductionInventoryReportService.getReport', () => {
     expect(report.summary.available).toBe(0);
   });
 
+  it('raw materials report Produced 0 and On Hand from the ledger closing', async () => {
+    const service = serviceWith({});
+    const report = await service.getReport(COMPANY_ID);
+    const row = report.items[0];
+    expect(row.itemCode).toBe('RM-WIRE-120');
+    expect(row.produced).toBe(0);
+    expect(row.onHand).toBe(row.closingBalance);
+  });
+
+  it('a Wire Drawing department item is not a raw material ("drawing" is not "raw")', async () => {
+    const service = serviceWith({ items: [makeWipItem({ department: { id: 'dept-1', name: 'Wire Drawing' } as any })] });
+    const report = await service.getReport(COMPANY_ID);
+    expect(report.items[0].produced).toBe(10);
+    expect(report.items[0].onHand).toBe(5);
+  });
+
+  it('a "Raw Material Store" department item is a raw material', async () => {
+    const service = serviceWith({ items: [makeWipItem({ department: { id: 'dept-1', name: 'Raw Material Store' } as any })] });
+    const report = await service.getReport(COMPANY_ID);
+    expect(report.items[0].produced).toBe(0);
+  });
+
   it('aggregates the summary across multiple items', async () => {
-    const second = makeItem({ id: OTHER_ITEM_ID, itemCode: 'RM-PVC-400', name: 'PVC 4mm', itemType: ItemType.RAW_MATERIAL, wireSizeMm: null });
+    const second = makeWipItem({ id: OTHER_ITEM_ID, itemCode: 'WIP-PVC-400', name: 'PVC 4mm', wireSizeMm: null });
     const service = serviceWith({
-      items: [makeItem(), second],
+      items: [makeWipItem(), second],
       aggregate: [
         aggregateRow(),
         { itemId: OTHER_ITEM_ID, openingIn: '20', openingOut: '0', rangeIn: '0', rangeOut: '5', movIn: '0', movOut: '0', consumed: '0', scrapOut: '0', lastMovementDate: '2026-09-04T08:00:00.000Z' },
@@ -622,7 +650,7 @@ describe('ProductionInventoryReportService — child-level Produced isolation (i
   });
 
   it('maps the child aggregate onto the report row as Produced', async () => {
-    const service = serviceWith({ produced: [{ itemId: ITEM_ID, produced: '83500', entryCount: 1 }] });
+    const service = serviceWith({ items: [makeWipItem()], produced: [{ itemId: ITEM_ID, produced: '83500', entryCount: 1 }] });
     const report = await service.getReport(COMPANY_ID);
     expect(report.items[0].produced).toBe(83500);
   });

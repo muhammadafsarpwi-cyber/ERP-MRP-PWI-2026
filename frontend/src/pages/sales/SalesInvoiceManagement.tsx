@@ -19,6 +19,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
+import { AdminOverrideNotice } from '../../components/shared/AdminOverrideNotice';
 import { formatDecimal } from '../../utils/numberFormat';
 import { SaveResultDialog, PreConfirmVerificationCard, TableColumnSelector, useColumnVisibility } from '../../components/shared';
 import {
@@ -36,6 +37,7 @@ import dayjs from 'dayjs';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import './SalesInvoiceManagement.css';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { printInvoiceDocument, printPaymentReceiptVoucher, printTableList } from '../../utils/printTemplates';
 import {
   openWhatsAppWithTemplate,
@@ -119,6 +121,12 @@ export interface CreateInvoiceLineItem {
   discount: number;
   gstRate: number;
   lineTotal: number;
+  /** Real invoice line fields (edit mode). */
+  itemId?: string | null;
+  uomCode?: string | null;
+  socNumber?: string | null;
+  /** True for lines loaded from a saved invoice: item and quantity are fixed. */
+  locked?: boolean;
 }
 
 export const DEFAULT_PRODUCTS = [
@@ -166,6 +174,9 @@ const SalesInvoiceManagement: React.FC = () => {
   // Filter States
   const [filterDocType, setFilterDocType] = useState<string | undefined>(undefined);
   const [filterCustomer, setFilterCustomer] = useState<string | undefined>(undefined);
+  // Division filter: invoices of one division at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter({ salesOnly: true });
+  const { divisionParam, ready: divisionReady } = divisionFilter;
   const [filterOverdue, setFilterOverdue] = useState<string | undefined>(undefined);
   const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(undefined);
   const [filterDateTo, setFilterDateTo] = useState<string | undefined>(undefined);
@@ -352,6 +363,7 @@ const SalesInvoiceManagement: React.FC = () => {
       const params: any = { page: pageNum, limit: currentLimit };
       if (search) params.search = search;
       if (filterCustomer) params.customerId = filterCustomer;
+      if (divisionParam) params.divisionId = divisionParam;
       if (activeChevron && activeChevron !== 'ALL') params.status = activeChevron;
       const response = await apiService.get<{ data: SalesInvoice[]; total: number; statusCounts?: any }>('/sales/invoices', params);
       setData(response.data || []);
@@ -364,11 +376,12 @@ const SalesInvoiceManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, filterCustomer, activeChevron, pageSize, message]);
+  }, [search, filterCustomer, divisionParam, activeChevron, pageSize, message]);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchData(page, pageSize);
-  }, [page, pageSize, fetchData]);
+  }, [page, pageSize, fetchData, divisionReady]);
 
   // Global header tab refresh event listener
   useEffect(() => {
@@ -503,6 +516,11 @@ const SalesInvoiceManagement: React.FC = () => {
   }, [displayedInvoices, getCustomerDisplayName]);
 
   // Calculation Memos for Executive Creation Workspace
+  const isOverrideEditing =
+    viewMode === 'edit' &&
+    Boolean(editingItem) &&
+    !['pending', 'draft'].includes(String(editingItem?.status || '').toLowerCase());
+
   const calculatedSubtotal = useMemo(() => {
     return createLines.reduce((acc, l) => acc + (Number(l.quantity || 0) * Number(l.price || 0)), 0);
   }, [createLines]);
@@ -625,7 +643,15 @@ const SalesInvoiceManagement: React.FC = () => {
     };
   }, [page, pageSize, canCreate, canExport, canPrint, handleCreate, handleExportCsv, handlePrint, fetchData]);
 
-  const handleEdit = (record: SalesInvoice) => {
+  const handleEdit = async (listRecord: SalesInvoice) => {
+    // Load the saved invoice so the form edits its real lines, not a placeholder.
+    let record: SalesInvoice = listRecord;
+    try {
+      const response = await apiService.get<any>(`/sales/invoices/${listRecord.id}`);
+      record = (response as any)?.data || response || listRecord;
+    } catch {
+      record = listRecord;
+    }
     setEditingItem(record);
     setCreateDocType(record.documentType || (record.invoiceNo?.startsWith('QUO') ? 'quotation' : 'invoice'));
     setCreateCustomerId(record.customerId);
@@ -636,19 +662,51 @@ const SalesInvoiceManagement: React.FC = () => {
     setCreateOverallDiscount(Number(record.discountAmount) || 0);
     setCreateShipping(0);
     setCreateNotes(record.notes || '');
-    setCreateLines([
-      {
-        id: `line-${Date.now()}`,
-        productId: DEFAULT_PRODUCTS[0].id,
-        productName: DEFAULT_PRODUCTS[0].name,
-        itemCode: DEFAULT_PRODUCTS[0].code,
-        quantity: 1,
-        price: Number(record.subtotal) || Number(record.totalAmount) || 0,
-        discount: 0,
-        gstRate: 18,
-        lineTotal: Number(record.totalAmount) || 0,
-      },
-    ]);
+    const savedItems: any[] = Array.isArray((record as any).items) ? (record as any).items : [];
+    if (savedItems.length > 0) {
+      const lineDiscountSum = savedItems.reduce((acc, it) => acc + Number(it.discountAmount || 0), 0);
+      setCreateOverallDiscount(
+        Math.max(0, Math.round((Number(record.discountAmount || 0) - lineDiscountSum) * 100) / 100),
+      );
+      setCreateLines(
+        savedItems.map((it: any, idx: number) => {
+          const qty = Number(it.quantity || 0);
+          const price = Number(it.rate ?? it.unitPrice ?? 0);
+          const disc = Number(it.discountAmount || 0);
+          const gst = Number(it.gstRate ?? it.taxRate ?? 0);
+          const taxable = Math.max(0, qty * price - disc);
+          return {
+            id: it.id || `line-${idx + 1}`,
+            productId: `saved-${it.id || idx}`,
+            productName: it.product || it.description || it.itemCode || 'Item',
+            itemCode: it.itemCode || undefined,
+            itemId: it.itemId || null,
+            uomCode: it.uom || null,
+            socNumber: it.socNumber || null,
+            quantity: qty,
+            price,
+            discount: disc,
+            gstRate: gst,
+            lineTotal: Math.round(taxable * (1 + gst / 100) * 100) / 100,
+            locked: true,
+          };
+        }),
+      );
+    } else {
+      setCreateLines([
+        {
+          id: `line-${Date.now()}`,
+          productId: DEFAULT_PRODUCTS[0].id,
+          productName: DEFAULT_PRODUCTS[0].name,
+          itemCode: DEFAULT_PRODUCTS[0].code,
+          quantity: 1,
+          price: Number(record.subtotal) || Number(record.totalAmount) || 0,
+          discount: 0,
+          gstRate: 18,
+          lineTotal: Number(record.totalAmount) || 0,
+        },
+      ]);
+    }
     setViewMode('edit');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -734,7 +792,7 @@ const SalesInvoiceManagement: React.FC = () => {
       const disc = field === 'discount' ? Number(val || 0) : line.discount;
       const gst = field === 'gstRate' ? Number(val || 0) : line.gstRate;
       const taxable = Math.max(0, (qty * price) - disc);
-      updated.lineTotal = Math.round(taxable * (1 + gst / 100));
+      updated.lineTotal = Math.round(taxable * (1 + gst / 100) * 100) / 100;
       return updated;
     }));
   };
@@ -829,6 +887,9 @@ const SalesInvoiceManagement: React.FC = () => {
         const ratePct = Number(l.gstRate || 0);
         const taxAmt = Math.round(((taxable * ratePct) / 100) * 100) / 100;
         return {
+          ...(l.locked
+            ? { id: l.id, itemId: l.itemId || undefined, uomCode: l.uomCode || undefined, socNumber: l.socNumber || undefined }
+            : {}),
           itemCode: l.itemCode,
           description: l.productName,
           quantity: Number(l.quantity || 1),
@@ -1500,7 +1561,12 @@ const SalesInvoiceManagement: React.FC = () => {
                 showIcon
                 style={{ marginBottom: 14 }}
                 message="Admin Override Mode"
-                description="Editing a confirmed document will recalculate invoice totals and receivable balances. Total amount cannot be reduced below already paid amount. This override is recorded in the audit log."
+                description={
+                  <AdminOverrideNotice
+                    status={editingItem.status}
+                    restriction="Items and quantities are fixed because they must match the delivered goods; prices, discounts, GST and dates can be changed. The total cannot go below the amount already paid. When the total changes, the customer ledger entry is restated and a GL adjustment journal is posted."
+                  />
+                }
               />
             )}
 
@@ -1670,23 +1736,33 @@ const SalesInvoiceManagement: React.FC = () => {
                   {createLines.map((line) => (
                     <tr key={line.id}>
                       <td>
-                        <Select
-                          showSearch
-                          optionFilterProp="label"
-                          style={{ width: '100%' }}
-                          value={line.productId}
-                          onChange={(val) => handleProductSelect(line.id, val)}
-                          options={DEFAULT_PRODUCTS.map(p => ({
-                            value: p.id,
-                            label: `${p.name} [${p.code}] (${formatDecimal(p.stock)} ${p.uom})`,
-                          }))}
-                        />
+                        {line.locked ? (
+                          <div style={{ fontWeight: 600, color: token.colorText, lineHeight: 1.3 }}>
+                            {line.productName}
+                            <div style={{ fontSize: 11, color: token.colorTextSecondary, fontWeight: 500 }}>
+                              {[line.itemCode, line.uomCode, line.socNumber].filter(Boolean).join(' · ')}
+                            </div>
+                          </div>
+                        ) : (
+                          <Select
+                            showSearch
+                            optionFilterProp="label"
+                            style={{ width: '100%' }}
+                            value={line.productId}
+                            onChange={(val) => handleProductSelect(line.id, val)}
+                            options={DEFAULT_PRODUCTS.map(p => ({
+                              value: p.id,
+                              label: `${p.name} [${p.code}] (${formatDecimal(p.stock)} ${p.uom})`,
+                            }))}
+                          />
+                        )}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <InputNumber
                           style={{ width: '100%' }}
-                          min={1}
+                          min={0}
                           value={line.quantity}
+                          disabled={Boolean(line.locked) && isOverrideEditing}
                           onChange={(v) => handleLineFieldChange(line.id, 'quantity', v ?? 1)}
                         />
                       </td>
@@ -1727,6 +1803,7 @@ const SalesInvoiceManagement: React.FC = () => {
                           type="text"
                           danger
                           icon={<DeleteOutlined />}
+                          disabled={isOverrideEditing}
                           onClick={() => handleRemoveLine(line.id)}
                         />
                       </td>
@@ -1737,7 +1814,7 @@ const SalesInvoiceManagement: React.FC = () => {
             </div>
 
             {/* Add Line Button (Matching user screenshot 2 & 3: slate button with plus) */}
-            <button className="btn-add-line-slate" onClick={handleAddLine}>
+            <button className="btn-add-line-slate" onClick={handleAddLine} disabled={isOverrideEditing}>
               <PlusOutlined /> Add Line
             </button>
           </div>
@@ -1896,6 +1973,8 @@ const SalesInvoiceManagement: React.FC = () => {
                 allowClear
               />
             </div>
+
+            <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
 
             {/* Single Unified "Filters" Button */}
             <Button

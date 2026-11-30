@@ -13,24 +13,17 @@ import {
   Table,
   Tag,
   Tooltip,
-  Typography,
   theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  ApartmentOutlined,
   AppstoreOutlined,
-  CalendarOutlined,
   DollarOutlined,
   ExpandAltOutlined,
-  FileExcelOutlined,
   InboxOutlined,
-  PrinterOutlined,
-  ReloadOutlined,
   ShrinkOutlined,
   TableOutlined,
   UserOutlined,
-  WhatsAppOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
@@ -38,6 +31,7 @@ import { formatDecimal } from '../../utils/numberFormat';
 import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 import { TableColumnSelector, useColumnVisibility } from '../../components/shared/TableColumnSelector';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
+import { ExecutiveKpiCard, usePrintMode } from './salesAnalyticsUi';
 import {
   buildCustomerItemDispatchMatrix,
   buildMatrixExportRows,
@@ -52,11 +46,34 @@ import {
   resolveMatrixDateRange,
 } from './customerItemDispatchMatrix.util';
 
-const { Text } = Typography;
 const { RangePicker } = DatePicker;
+
+/** Handlers the page header calls for the Dispatch Matrix tab. */
+export interface DispatchMatrixHeaderActions {
+  exportExcel: () => void;
+  shareWhatsApp: () => void;
+  refresh: () => void;
+}
+
+/** Dispatch views plus the billing (invoiced / paid / outstanding) view. */
+type MatrixView = DispatchMatrixViewMode | 'billing';
 
 export interface CustomerItemDispatchMatrixProps {
   initialDivisionId?: string;
+  /** Controlled division (the page's master Division selector). */
+  divisionId?: string;
+  onDivisionChange?: (divisionId: string) => void;
+  /** Divisions the user may pick (defaults to every division from the API). */
+  allowedDivisions?: MatrixDivisionOption[];
+  /** Filled with this tab's Export / WhatsApp / Refresh handlers for the page header. */
+  actionsRef?: React.MutableRefObject<DispatchMatrixHeaderActions | null>;
+  /** Reports loading state so the header Refresh button can spin. */
+  onLoadingChange?: (loading: boolean) => void;
+  /**
+   * Columns for the Billing view (customer × item invoiced / paid / outstanding).
+   * When provided, a third "Billing" view is added to the view toggle.
+   */
+  billingColumns?: ColumnsType<any>;
 }
 
 const FALLBACK_DIVISIONS: MatrixDivisionOption[] = [
@@ -76,6 +93,23 @@ const extractList = (res: PromiseSettledResult<any>): any[] => {
   return [];
 };
 
+/**
+ * Load every record of a paginated list endpoint. The server caps page size
+ * (sales orders: 500, deliveries: 300), so one request can silently miss
+ * older records; keep requesting pages until a short page comes back.
+ */
+const fetchAllPages = async (path: string, pageSize: number, maxPages = 100): Promise<any[]> => {
+  const all: any[] = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const sep = path.includes('?') ? '&' : '?';
+    const res = await apiService.get(`${path}${sep}page=${page}&limit=${pageSize}`);
+    const rows = extractList({ status: 'fulfilled', value: res } as PromiseFulfilledResult<any>);
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+  }
+  return all;
+};
+
 const singleLineCellStyle: React.CSSProperties = {
   whiteSpace: 'nowrap',
   fontVariantNumeric: 'tabular-nums',
@@ -83,8 +117,15 @@ const singleLineCellStyle: React.CSSProperties = {
 
 export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProps> = ({
   initialDivisionId,
+  divisionId: controlledDivisionId,
+  onDivisionChange,
+  allowedDivisions,
+  actionsRef,
+  onLoadingChange,
+  billingColumns,
 }) => {
   const { token } = theme.useToken();
+  const printMode = usePrintMode();
   const { message } = App.useApp();
   const navigate = useNavigate();
 
@@ -95,7 +136,8 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
   const [divisions, setDivisions] = useState<MatrixDivisionOption[]>(FALLBACK_DIVISIONS);
 
   // Interactive filter state
-  const [divisionId, setDivisionId] = useState<string>(initialDivisionId || FALLBACK_DIVISIONS[0].id);
+  const [internalDivisionId, setDivisionId] = useState<string>(initialDivisionId || FALLBACK_DIVISIONS[0].id);
+  const divisionId = controlledDivisionId || internalDivisionId;
   const [periodPreset, setPeriodPreset] = useState<DispatchMatrixPeriodPreset>('thisMonth');
   const [customRange, setCustomRange] = useState<[string, string] | null>(() => {
     const r = resolveMatrixDateRange('thisMonth');
@@ -103,7 +145,9 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
   });
   const [customerId, setCustomerId] = useState<string>('ALL');
   const [itemId, setItemId] = useState<string>('ALL');
-  const [viewMode, setViewMode] = useState<DispatchMatrixViewMode>('customer_wise');
+  const [viewMode, setViewMode] = useState<MatrixView>('customer_wise');
+  const [billingRows, setBillingRows] = useState<any[]>([]);
+  const [billingLoading, setBillingLoading] = useState<boolean>(false);
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
 
   const periodOptions = useMemo(() => getMatrixPeriodPresetOptions(), []);
@@ -112,8 +156,8 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
     setLoading(true);
     try {
       const [ordersRes, deliveriesRes, divsRes] = await Promise.allSettled([
-        apiService.get('/sales/orders?limit=1000&status=all'),
-        apiService.get('/sales/deliveries?limit=1000&status=all'),
+        fetchAllPages('/sales/orders?status=all', 500),
+        fetchAllPages('/sales/deliveries?status=all', 300),
         apiService.get('/divisions'),
       ]);
 
@@ -146,10 +190,10 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
       setRawOrders(ordersList);
       setRawDeliveries(deliveriesList);
       if (showToast) {
-        message.success('Customer × Item Dispatch Matrix refreshed');
+        message.success('Dispatch Matrix refreshed');
       }
     } catch {
-      message.error('Failed to load Customer × Item Dispatch Matrix data');
+      message.error('Failed to load Dispatch Matrix data');
     } finally {
       setLoading(false);
     }
@@ -158,6 +202,46 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
   useEffect(() => {
     void loadRawData(false);
   }, [loadRawData]);
+
+  // Billing view: invoiced / paid / outstanding per customer × item for the selected period
+  const loadBillingData = useCallback(async () => {
+    setBillingLoading(true);
+    try {
+      const params: Record<string, string> =
+        customRange && customRange[0] && customRange[1]
+          ? { period: 'custom', dateFrom: customRange[0], dateTo: customRange[1] }
+          : { period: 'all' };
+      if (divisionId && divisionId !== 'ALL') params.divisionId = divisionId;
+      const res = await apiService.get<any>('/sales/analytics/customer-item-matrix', params);
+      setBillingRows(res?.success && Array.isArray(res.data) ? res.data : []);
+    } catch (err: any) {
+      const msg = err?.response?.data?.message;
+      message.error(Array.isArray(msg) ? String(msg[0]) : 'Failed to load billing matrix');
+    } finally {
+      setBillingLoading(false);
+    }
+  }, [customRange, divisionId, message]);
+
+  useEffect(() => {
+    if (viewMode === 'billing' && billingColumns) {
+      void loadBillingData();
+    }
+  }, [viewMode, billingColumns, loadBillingData]);
+
+  const filteredBillingRows = useMemo(
+    () =>
+      billingRows.filter(
+        (r) =>
+          (customerId === 'ALL' || r.customerId === customerId || r.masterCustomerId === customerId) &&
+          (itemId === 'ALL' || r.itemCode === itemId),
+      ),
+    [billingRows, customerId, itemId],
+  );
+
+  const isLoading = loading || billingLoading;
+  useEffect(() => {
+    onLoadingChange?.(isLoading);
+  }, [isLoading, onLoadingChange]);
 
   // Synchronize date picker when period preset changes
   const handlePresetChange = (nextPreset: DispatchMatrixPeriodPreset) => {
@@ -204,13 +288,15 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
 
   // Reset customer/item filter when switching division
   const handleDivisionChange = (nextDivId: string) => {
-    setDivisionId(nextDivId);
+    if (onDivisionChange) onDivisionChange(nextDivId);
+    else setDivisionId(nextDivId);
     setCustomerId('ALL');
     setItemId('ALL');
     setExpandedKeys([]);
   };
 
   const handleExpandAll = () => {
+    if (viewMode === 'billing') return;
     if (viewMode === 'customer_wise') {
       setExpandedKeys(matrix.customerGroups.map((g) => g.key));
     } else {
@@ -222,7 +308,24 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
 
   // Export Excel-compatible CSV (UTF-8 BOM)
   const handleExportExcel = () => {
-    const rows = buildMatrixExportRows(matrix, viewMode);
+    const rows: Array<Record<string, string | number>> =
+      viewMode === 'billing'
+        ? filteredBillingRows.map((r) => ({
+            'Customer Code': r.customerCode ?? '',
+            Customer: r.customerName ?? '',
+            'Item Code': r.itemCode ?? '',
+            Item: r.itemName ?? '',
+            UOM: r.uom ?? '',
+            Ordered: Number(r.ordered || 0),
+            Produced: Number(r.produced || 0),
+            Delivered: Number(r.delivered || 0),
+            Returned: Number(r.returned || 0),
+            'Net Sold': Number(r.netSold ?? (Number(r.delivered || 0) - Number(r.returned || 0))),
+            'Invoiced (PKR)': Number(r.invoiced || 0),
+            'Paid (PKR)': Number(r.paid || 0),
+            'Outstanding (PKR)': Number(r.outstanding || 0),
+          }))
+        : buildMatrixExportRows(matrix, viewMode);
     if (rows.length === 0) {
       message.warning('No matrix rows available to export for the selected filters');
       return;
@@ -239,7 +342,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
     const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const filename = `Customer_Item_Dispatch_Matrix_${dayjs().format('YYYYMMDD')}.csv`;
+    const filename = `${viewMode === 'billing' ? 'Customer_Item_Billing' : 'Customer_Item_Dispatch_Matrix'}_${dayjs().format('YYYYMMDD')}.csv`;
     link.href = url;
     link.setAttribute('download', filename);
     document.body.appendChild(link);
@@ -251,10 +354,31 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
 
   // WhatsApp Share
   const handleShareWhatsApp = () => {
-    const text = buildMatrixWhatsAppText(matrix, viewMode, selectedDivisionLabel);
+    const shareMode: DispatchMatrixViewMode = viewMode === 'item_wise' ? 'item_wise' : 'customer_wise';
+    const text = buildMatrixWhatsAppText(matrix, shareMode, selectedDivisionLabel);
     const url = buildWhatsAppShareUrl(text);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
+
+  const handleRefresh = () => {
+    void loadRawData(true);
+    if (viewMode === 'billing' && billingColumns) void loadBillingData();
+  };
+
+  // Expose this tab's actions to the single page header (latest closures every render)
+  if (actionsRef) {
+    actionsRef.current = {
+      exportExcel: handleExportExcel,
+      shareWhatsApp: handleShareWhatsApp,
+      refresh: handleRefresh,
+    };
+  }
+  useEffect(
+    () => () => {
+      if (actionsRef) actionsRef.current = null;
+    },
+    [actionsRef],
+  );
 
   // Parent Columns: Customer-Wise -> Items
   const customerGroupBaseColumns = useMemo<ColumnsType<CustomerWiseGroupRow>>(
@@ -670,132 +794,113 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
       label: 'Active Customers',
       value: formatDecimal(matrix.kpis.activeCustomers, 0),
       sub: selectedDivisionLabel,
-      color: '#6366f1',
+      accent: '#6366F1',
       icon: <UserOutlined />,
     },
     {
       label: 'Items Dispatched',
       value: formatDecimal(matrix.kpis.itemsDispatched, 0),
       sub: matrix.periodLabel,
-      color: '#06b6d4',
+      accent: '#0891B2',
       icon: <AppstoreOutlined />,
     },
     {
-      label: 'Period Dispatched Qty',
-      value: `${formatDecimal(matrix.kpis.periodDispatchedQty, 0)} ${matrix.kpis.primaryUom}`,
+      label: 'Dispatched Qty',
+      value: formatDecimal(matrix.kpis.periodDispatchedQty, 0),
+      suffix: matrix.kpis.primaryUom,
       sub:
         matrix.kpis.primaryPackUnit && matrix.kpis.periodPackCount > 0
           ? `${formatDecimal(matrix.kpis.periodPackCount, 0)} ${matrix.kpis.primaryPackUnit}`
           : 'Committed deliveries',
-      color: '#10b981',
+      accent: '#059669',
       icon: <InboxOutlined />,
     },
     {
-      label: 'Period Dispatched Value',
-      value: `PKR ${formatDecimal(matrix.kpis.periodDispatchedValuePkr, 0)}`,
-      sub: 'Dispatched revenue',
-      color: '#0284c7',
+      label: 'Dispatched Value',
+      value: formatDecimal(matrix.kpis.periodDispatchedValuePkr, 0),
+      prefix: 'PKR',
+      sub: 'Dispatched revenue in period',
+      accent: '#2563EB',
       icon: <DollarOutlined />,
     },
     {
-      label: 'Remaining Pending Qty',
-      value: `${formatDecimal(matrix.kpis.remainingPendingQty, 0)} ${matrix.kpis.primaryUom}`,
-      sub: 'Open SOC balance',
-      color: '#ea580c',
+      label: 'Pending Qty',
+      value: formatDecimal(matrix.kpis.remainingPendingQty, 0),
+      suffix: matrix.kpis.primaryUom,
+      sub: 'Open sales order balance',
+      accent: '#EA580C',
       icon: <TableOutlined />,
     },
   ];
 
+  const viewOptions = [
+    {
+      value: 'customer_wise',
+      label: (
+        <span>
+          <UserOutlined style={{ marginRight: 6 }} />
+          Customer-Wise → Items
+        </span>
+      ),
+    },
+    {
+      value: 'item_wise',
+      label: (
+        <span>
+          <AppstoreOutlined style={{ marginRight: 6 }} />
+          Item-Wise → Customers
+        </span>
+      ),
+    },
+    ...(billingColumns
+      ? [
+          {
+            value: 'billing',
+            label: (
+              <Tooltip title="Invoiced, paid and outstanding amounts per customer and item">
+                <span>
+                  <DollarOutlined style={{ marginRight: 6 }} />
+                  Billing
+                </span>
+              </Tooltip>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  const toolbarTitle =
+    viewMode === 'customer_wise'
+      ? { title: 'Customers', count: matrix.customerGroups.length }
+      : viewMode === 'item_wise'
+        ? { title: 'Items', count: matrix.itemGroups.length }
+        : { title: 'Customer × Item Billing', count: filteredBillingRows.length };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Top Bar: Title + Export Actions */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-          padding: '12px 16px',
-          borderRadius: 12,
-          backgroundColor: token.colorBgContainer,
-          border: `1px solid ${token.colorBorderSecondary}`,
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <TableOutlined style={{ color: token.colorPrimary, fontSize: 16 }} />
-            <span style={{ fontSize: 15, fontWeight: 800, color: token.colorText }}>
-              Customer × Item Dispatch &amp; Sales Matrix
-            </span>
-            <Tag color="geekblue" style={{ margin: 0, fontWeight: 600 }}>
-              {matrix.periodLabel}
-            </Tag>
-          </div>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            Instant in-memory dispatch breakdown by Customer and Item with division-aware units ({matrix.kpis.primaryUom}
-            {matrix.kpis.primaryPackUnit ? ` / ${matrix.kpis.primaryPackUnit}` : ''})
-          </Text>
-        </div>
-
-        <Space wrap size={8}>
-          <Button icon={<FileExcelOutlined />} onClick={handleExportExcel} style={{ fontWeight: 600 }}>
-            Export Excel
-          </Button>
-          <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
-            Print Sheet
-          </Button>
-          <Button
-            icon={<WhatsAppOutlined />}
-            onClick={handleShareWhatsApp}
-            style={{ color: '#16a34a', borderColor: '#86efac', fontWeight: 600 }}
-          >
-            WhatsApp
-          </Button>
-          <Button icon={<ReloadOutlined spin={loading} />} onClick={() => void loadRawData(true)} loading={loading}>
-            Refresh
-          </Button>
-        </Space>
-      </div>
-
-      {/* Smart Zero-Lag Filter Bar */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
-          gap: 10,
-          padding: '12px 16px',
-          borderRadius: 12,
-          backgroundColor: token.colorBgContainer,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          alignItems: 'end',
-        }}
-      >
-        {/* 1. Division */}
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: token.colorTextSecondary, marginBottom: 4 }}>
-            <ApartmentOutlined style={{ marginRight: 4 }} /> DIVISION
-          </div>
+    <div>
+      {/* Filters + view toggle: one aligned row */}
+      <div className="sa-filter-strip">
+        <div className="sa-filter sa-filter--wide">
+          <span className="sa-filter-label">Division</span>
           <Select
             aria-label="Matrix Division Filter"
             value={divisionId}
             onChange={handleDivisionChange}
             style={{ width: '100%' }}
-            options={[
-              ...divisions.map((d) => ({
-                value: d.id,
-                label: `${d.name} (${d.divisionCode})`,
-              })),
-              { value: 'ALL', label: 'All Divisions' },
-            ]}
+            options={(() => {
+              const list = allowedDivisions && allowedDivisions.length > 0 ? allowedDivisions : divisions;
+              return [
+                ...list.map((d) => ({
+                  value: d.id,
+                  label: d.divisionCode ? `${d.name} (${d.divisionCode})` : d.name,
+                })),
+                ...(list.length > 1 ? [{ value: 'ALL', label: 'All Divisions' }] : []),
+              ];
+            })()}
           />
         </div>
-
-        {/* 2. Period Preset */}
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: token.colorTextSecondary, marginBottom: 4 }}>
-            <CalendarOutlined style={{ marginRight: 4 }} /> PERIOD
-          </div>
+        <div className="sa-filter">
+          <span className="sa-filter-label">Period</span>
           <Select
             aria-label="Matrix Period Filter"
             value={periodPreset}
@@ -807,12 +912,8 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             }))}
           />
         </div>
-
-        {/* 3. Synchronized Start -> End Date Picker */}
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: token.colorTextSecondary, marginBottom: 4 }}>
-            DATE RANGE (START → END)
-          </div>
+        <div className="sa-filter sa-filter--wide">
+          <span className="sa-filter-label">Date Range</span>
           <RangePicker
             aria-label="Matrix Date Range"
             style={{ width: '100%' }}
@@ -825,12 +926,8 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             allowClear
           />
         </div>
-
-        {/* 4. Customer Searchable Select */}
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: token.colorTextSecondary, marginBottom: 4 }}>
-            <UserOutlined style={{ marginRight: 4 }} /> CUSTOMER
-          </div>
+        <div className="sa-filter">
+          <span className="sa-filter-label">Customer</span>
           <Select
             aria-label="Matrix Customer Filter"
             showSearch
@@ -838,6 +935,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             value={customerId}
             onChange={setCustomerId}
             style={{ width: '100%' }}
+            popupMatchSelectWidth={false}
             options={[
               { value: 'ALL', label: `All Customers (${matrix.availableCustomers.length})` },
               ...matrix.availableCustomers.map((c) => ({
@@ -847,12 +945,8 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             ]}
           />
         </div>
-
-        {/* 5. Item Searchable Select */}
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: token.colorTextSecondary, marginBottom: 4 }}>
-            <AppstoreOutlined style={{ marginRight: 4 }} /> ITEM
-          </div>
+        <div className="sa-filter">
+          <span className="sa-filter-label">Item</span>
           <Select
             aria-label="Matrix Item Filter"
             showSearch
@@ -860,6 +954,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             value={itemId}
             onChange={setItemId}
             style={{ width: '100%' }}
+            popupMatchSelectWidth={false}
             options={[
               { value: 'ALL', label: `All Items (${matrix.availableItems.length})` },
               ...matrix.availableItems.map((i) => ({
@@ -869,104 +964,42 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             ]}
           />
         </div>
+        <Segmented
+          className="sa-view-toggle"
+          value={viewMode}
+          onChange={(val) => {
+            setViewMode(val as MatrixView);
+            setExpandedKeys([]);
+          }}
+          options={viewOptions}
+        />
       </div>
 
-      {/* Executive KPI Cards */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))',
-          gap: 12,
-        }}
-      >
+      {/* Executive KPI cards */}
+      <div className="sa-kpi-grid">
         {kpiCards.map((card) => (
-          <div
+          <ExecutiveKpiCard
             key={card.label}
-            style={{
-              backgroundColor: token.colorBgContainer,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              borderRadius: 12,
-              padding: '12px 16px',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: 11,
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                color: token.colorTextTertiary,
-              }}
-            >
-              <span>{card.label}</span>
-              <span style={{ color: card.color, fontSize: 14 }}>{card.icon}</span>
-            </div>
-            <div
-              style={{
-                fontSize: 20,
-                fontWeight: 800,
-                color: card.color,
-                marginTop: 4,
-                fontVariantNumeric: 'tabular-nums',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {card.value}
-            </div>
-            <div style={{ fontSize: 11.5, color: token.colorTextSecondary, marginTop: 2 }}>{card.sub}</div>
-          </div>
+            label={card.label}
+            value={card.value}
+            prefix={card.prefix}
+            suffix={card.suffix}
+            sub={card.sub}
+            accent={card.accent}
+            icon={card.icon}
+          />
         ))}
       </div>
 
-      {/* View Mode Toolbar + TableColumnSelector + Expand/Collapse */}
-      <div
-        style={{
-          backgroundColor: token.colorBgContainer,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          borderRadius: 12,
-          padding: 14,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            marginBottom: 12,
-          }}
-        >
-          <Segmented
-            value={viewMode}
-            onChange={(val) => {
-              setViewMode(val as DispatchMatrixViewMode);
-              setExpandedKeys([]);
-            }}
-            options={[
-              {
-                value: 'customer_wise',
-                label: (
-                  <span style={{ fontWeight: 600 }}>
-                    <UserOutlined style={{ marginRight: 6 }} />
-                    Customer-Wise → Items ({matrix.customerGroups.length})
-                  </span>
-                ),
-              },
-              {
-                value: 'item_wise',
-                label: (
-                  <span style={{ fontWeight: 600 }}>
-                    <AppstoreOutlined style={{ marginRight: 6 }} />
-                    Item-Wise → Customers ({matrix.itemGroups.length})
-                  </span>
-                ),
-              },
-            ]}
-          />
-
+      {/* Table toolbar */}
+      <div className="sa-toolbar">
+        <span className="sa-toolbar-title">
+          {toolbarTitle.title}
+          <small>
+            {formatDecimal(toolbarTitle.count, 0)} {toolbarTitle.count === 1 ? 'row' : 'rows'} · {matrix.periodLabel}
+          </small>
+        </span>
+        {viewMode !== 'billing' && (
           <Space size={8} wrap>
             <Tooltip title="Expand all groups">
               <Button size="small" icon={<ExpandAltOutlined />} onClick={handleExpandAll}>
@@ -983,86 +1016,98 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
               size="small"
             />
           </Space>
-        </div>
-
-        <Spin spinning={loading}>
-          {viewMode === 'customer_wise' ? (
-            <Table<CustomerWiseGroupRow>
-              size="small"
-              rowKey="key"
-              dataSource={matrix.customerGroups}
-              columns={custColCtrl.visibleColumns}
-              scroll={{ x: 'max-content' }}
-              pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] }}
-              locale={{
-                emptyText: (
-                  <Empty description="No customer dispatch or order records match the selected period and division." />
-                ),
-              }}
-              expandable={{
-                expandedRowKeys: expandedKeys,
-                onExpandedRowsChange: (keys) => setExpandedKeys(Array.from(keys)),
-                rowExpandable: (record) => record.items.length > 0,
-                expandedRowRender: (record) => (
-                  <div
-                    style={{
-                      padding: '6px 10px',
-                      backgroundColor: token.colorFillAlter,
-                      borderRadius: 8,
-                    }}
-                  >
-                    <Table<MatrixCell>
-                      size="small"
-                      rowKey="key"
-                      dataSource={record.items}
-                      columns={childItemColumns}
-                      pagination={false}
-                      scroll={{ x: 'max-content' }}
-                    />
-                  </div>
-                ),
-              }}
-            />
-          ) : (
-            <Table<ItemWiseGroupRow>
-              size="small"
-              rowKey="key"
-              dataSource={matrix.itemGroups}
-              columns={itemColCtrl.visibleColumns}
-              scroll={{ x: 'max-content' }}
-              pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] }}
-              locale={{
-                emptyText: (
-                  <Empty description="No item dispatch or order records match the selected period and division." />
-                ),
-              }}
-              expandable={{
-                expandedRowKeys: expandedKeys,
-                onExpandedRowsChange: (keys) => setExpandedKeys(Array.from(keys)),
-                rowExpandable: (record) => record.customers.length > 0,
-                expandedRowRender: (record) => (
-                  <div
-                    style={{
-                      padding: '6px 10px',
-                      backgroundColor: token.colorFillAlter,
-                      borderRadius: 8,
-                    }}
-                  >
-                    <Table<MatrixCell>
-                      size="small"
-                      rowKey="key"
-                      dataSource={record.customers}
-                      columns={childCustomerColumns}
-                      pagination={false}
-                      scroll={{ x: 'max-content' }}
-                    />
-                  </div>
-                ),
-              }}
-            />
-          )}
-        </Spin>
+        )}
       </div>
+
+      <Spin spinning={isLoading}>
+        {viewMode === 'billing' && billingColumns ? (
+          <Table<any>
+            size="small"
+            rowKey={(r) => `${r.customerId}_${r.itemId}`}
+            dataSource={filteredBillingRows}
+            columns={billingColumns}
+            scroll={{ x: 'max-content' }}
+            pagination={printMode ? false : { pageSize: 20, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] }}
+            locale={{
+              emptyText: <Empty description="No billing records match the selected period, customer and item." />,
+            }}
+          />
+        ) : viewMode === 'customer_wise' ? (
+          <Table<CustomerWiseGroupRow>
+            size="small"
+            rowKey="key"
+            dataSource={matrix.customerGroups}
+            columns={custColCtrl.visibleColumns}
+            scroll={{ x: 'max-content' }}
+            pagination={printMode ? false : { pageSize: 20, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] }}
+            locale={{
+              emptyText: (
+                <Empty description="No customer dispatch or order records match the selected period and division." />
+              ),
+            }}
+            expandable={{
+              expandedRowKeys: expandedKeys,
+              onExpandedRowsChange: (keys) => setExpandedKeys(Array.from(keys)),
+              rowExpandable: (record) => record.items.length > 0,
+              expandedRowRender: (record) => (
+                <div
+                  style={{
+                    padding: '6px 10px',
+                    backgroundColor: token.colorFillAlter,
+                    borderRadius: 8,
+                  }}
+                >
+                  <Table<MatrixCell>
+                    size="small"
+                    rowKey="key"
+                    dataSource={record.items}
+                    columns={childItemColumns}
+                    pagination={false}
+                    scroll={{ x: 'max-content' }}
+                  />
+                </div>
+              ),
+            }}
+          />
+        ) : (
+          <Table<ItemWiseGroupRow>
+            size="small"
+            rowKey="key"
+            dataSource={matrix.itemGroups}
+            columns={itemColCtrl.visibleColumns}
+            scroll={{ x: 'max-content' }}
+            pagination={printMode ? false : { pageSize: 20, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] }}
+            locale={{
+              emptyText: (
+                <Empty description="No item dispatch or order records match the selected period and division." />
+              ),
+            }}
+            expandable={{
+              expandedRowKeys: expandedKeys,
+              onExpandedRowsChange: (keys) => setExpandedKeys(Array.from(keys)),
+              rowExpandable: (record) => record.customers.length > 0,
+              expandedRowRender: (record) => (
+                <div
+                  style={{
+                    padding: '6px 10px',
+                    backgroundColor: token.colorFillAlter,
+                    borderRadius: 8,
+                  }}
+                >
+                  <Table<MatrixCell>
+                    size="small"
+                    rowKey="key"
+                    dataSource={record.customers}
+                    columns={childCustomerColumns}
+                    pagination={false}
+                    scroll={{ x: 'max-content' }}
+                  />
+                </div>
+              ),
+            }}
+          />
+        )}
+      </Spin>
     </div>
   );
 };

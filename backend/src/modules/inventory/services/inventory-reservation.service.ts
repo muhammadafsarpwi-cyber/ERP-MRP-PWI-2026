@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { InventoryReservation } from '../entities';
 import { CreateInventoryReservationDto, InventoryReservationFilterDto } from '../dto';
 import { InventoryBalanceService } from './inventory-balance.service';
+import { itemOrWarehouseDivisionCondition } from '../../../common/division-scope.util';
 
 @Injectable()
 export class InventoryReservationService {
@@ -87,6 +88,11 @@ export class InventoryReservationService {
     if (warehouseId) qb[companyId || itemId ? 'andWhere' : 'where']('res.warehouseId = :warehouseId', { warehouseId });
     if (status) qb.andWhere('res.status = :status', { status });
     if (reservationType) qb.andWhere('res.reservationType = :reservationType', { reservationType });
+    // Explicit Division filter: the item's division, else the warehouse's.
+    if (filter.divisionIds) {
+      const div = itemOrWarehouseDivisionCondition(filter.divisionIds, 'item', 'warehouse');
+      qb.andWhere(div.sql, div.params);
+    }
 
     const validSortFields = ['createdAt', 'quantity', 'status', 'reservationType'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';

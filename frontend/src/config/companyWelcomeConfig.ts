@@ -1,3 +1,4 @@
+import { hasRawWord } from '../utils/rawMaterialName';
 /**
  * CENTRALIZED COMPANY & WELCOME PORTAL CONFIGURATION
  * ---------------------------------------------------------------------------
@@ -164,7 +165,7 @@ export function inferSceneKeyFromDepartmentName(name: string): DepartmentSceneKe
   if (lower.includes('spoke')) return 'spoke_forming';
   if (lower.includes('flatten') || lower.includes('rolling')) return 'flattening';
   if (lower.includes('spiral') || lower.includes('spring') || lower.includes('coil')) {
-    if (lower.includes('raw')) return 'raw_material';
+    if (hasRawWord(lower)) return 'raw_material';
     return 'spiral_winding';
   }
   if (lower.includes('pvc') || lower.includes('extru') || lower.includes('casing')) {
@@ -201,7 +202,7 @@ export function inferSceneKeyFromDepartmentName(name: string): DepartmentSceneKe
   if (lower.includes('dispatch') || lower.includes('ship') || lower.includes('warehous')) {
     return 'global_earth';
   }
-  if (lower.includes('raw') || lower.includes('rod') || lower.includes('material')) {
+  if (hasRawWord(lower) || /\brods?\b/.test(lower) || lower.includes('material')) {
     return 'raw_material';
   }
   return 'wire_drawing';

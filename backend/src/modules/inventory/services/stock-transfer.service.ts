@@ -216,6 +216,8 @@ export class StockTransferService {
       );
     }
 
+    this.applyDivisionFilter(qb, filter.divisionIds, 'transfer', 'fromWarehouse', 'toWarehouse');
+
     const validSortFields = ['createdAt', 'transferCode', 'status'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';
     const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
@@ -714,7 +716,35 @@ export class StockTransferService {
   /**
    * Live summary counts of transfers by status for tabs and badge indicators.
    */
-  async getCounts(companyId?: string): Promise<{
+  /**
+   * Explicit Division filter: either warehouse belongs to the division; when
+   * neither warehouse has a division, the division of any transferred item.
+   * `[]` matches nothing.
+   */
+  private applyDivisionFilter(
+    qb: any,
+    divisionIds: string[] | undefined,
+    alias: string,
+    fromAlias: string,
+    toAlias: string,
+  ): void {
+    if (!divisionIds) return;
+    if (divisionIds.length === 0) {
+      qb.andWhere('1 = 0');
+      return;
+    }
+    qb.andWhere(
+      `(${fromAlias}.divisionId IN (:...filterDivisionIds)
+        OR ${toAlias}.divisionId IN (:...filterDivisionIds)
+        OR (${fromAlias}.divisionId IS NULL AND ${toAlias}.divisionId IS NULL AND EXISTS (
+          SELECT 1 FROM stock_transfer_lines fdl
+            JOIN items fdi ON fdi.id = fdl.item_id
+           WHERE fdl.transfer_id = ${alias}.id AND fdi.division_id IN (:...filterDivisionIds))))`,
+      { filterDivisionIds: divisionIds },
+    );
+  }
+
+  async getCounts(companyId?: string, divisionIds?: string[]): Promise<{
     all: number;
     total: number;
     draft: number;
@@ -727,6 +757,10 @@ export class StockTransferService {
     const qb = this.repo.createQueryBuilder('trf').select('trf.status', 'status').addSelect('COUNT(trf.id)', 'count');
     if (companyId) {
       qb.where('trf.companyId = :companyId', { companyId });
+    }
+    if (divisionIds) {
+      qb.leftJoin('trf.fromWarehouse', 'fromWarehouse').leftJoin('trf.toWarehouse', 'toWarehouse');
+      this.applyDivisionFilter(qb, divisionIds, 'trf', 'fromWarehouse', 'toWarehouse');
     }
     qb.groupBy('trf.status');
     const rows = await qb.getRawMany();

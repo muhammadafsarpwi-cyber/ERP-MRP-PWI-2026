@@ -509,7 +509,6 @@ export class HrService {
     qb.leftJoin(Section, 'sec', 'sec.id = d.sectionId AND sec.companyId = a.companyId');
     qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
     qb.leftJoin(HrDesignation, 'des', 'des.id = e.designationId AND des.companyId = a.companyId');
-    qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
     this.applyRegisterFilters(qb, companyId, opts);
     qb.orderBy('a.attendanceDate', 'DESC');
     qb.addOrderBy('e.employeeCode', 'ASC');

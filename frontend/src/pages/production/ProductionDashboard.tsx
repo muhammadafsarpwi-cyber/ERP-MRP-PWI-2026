@@ -64,6 +64,7 @@ import {
 } from './entries/analyticsModel';
 import DepartmentProductionLedger from '../../components/dashboard/DepartmentProductionLedger';
 import './productionDashboard.css';
+import { isRawMaterialName } from '../../utils/rawMaterialName';
 
 const { RangePicker } = DatePicker;
 
@@ -1045,7 +1046,7 @@ export const ProductionDashboard: React.FC = () => {
           if (deptLower.includes('plat') && (deptLower.includes('spoke') || !deptLower.includes('nipple'))) {
             reportingUom = 'GRS';
             secondaryUom = 'PCS';
-          } else if (deptLower.includes('raw material') || deptLower.includes('rm')) {
+          } else if (deptLower.includes('raw material') || isRawMaterialName(deptLower)) {
             reportingUom = 'KG';
             secondaryUom = 'NONE';
           }
@@ -1166,7 +1167,7 @@ export const ProductionDashboard: React.FC = () => {
           if (deptLower.includes('plat') && (deptLower.includes('spoke') || !deptLower.includes('nipple'))) {
             reportingUom = 'GRS';
             secondaryUom = 'PCS';
-          } else if (deptLower.includes('raw material') || deptLower.includes('rm')) {
+          } else if (deptLower.includes('raw material') || isRawMaterialName(deptLower)) {
             reportingUom = 'KG';
             secondaryUom = 'NONE';
           }
@@ -3081,7 +3082,7 @@ export const ProductionDashboard: React.FC = () => {
                     </td>
                     <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                       <Space size={6}>
-                        {d.name.toLowerCase().includes('raw') || d.name.toLowerCase().includes('rm') || d.id === 'f8312f0c-ba1e-401a-80cd-43d6b5cc8c05' ? (
+                        {isRawMaterialName(d.name) || d.id === 'f8312f0c-ba1e-401a-80cd-43d6b5cc8c05' ? (
                           <>
                             <span
                               className="pwi-action-badge pwi-action-badge--logs"

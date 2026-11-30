@@ -1,0 +1,394 @@
+/* ==========================================================================
+   Sales Intelligence & Analytics: folder tabs, executive KPI cards,
+   filter strip. Colours come from CSS variables set by
+   useAnalyticsSurfaceVars() so light and dark themes both stay readable.
+   ========================================================================== */
+
+.sa-root {
+  padding: 16px 24px 24px;
+}
+
+/* ---------- Folder tab bar ---------- */
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav {
+  margin: 0;
+}
+
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav::before {
+  border-bottom: 1px solid var(--sa-baseline);
+}
+
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab {
+  background: var(--sa-muted);
+  border: 1px solid var(--sa-baseline);
+  border-top: 3px solid transparent;
+  border-radius: 8px 8px 0 0;
+  padding: 7px 16px 8px;
+  color: var(--sa-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab .ant-tabs-tab-btn {
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover {
+  background: var(--sa-muted-hover);
+  color: var(--sa-text);
+  transform: translateY(-1px);
+  box-shadow: 0 -2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active {
+  background: var(--sa-surface);
+  border-color: var(--sa-baseline);
+  border-top: 3px solid var(--sa-primary);
+  border-bottom-color: var(--sa-surface);
+  color: var(--sa-text);
+  font-weight: 600;
+  z-index: 1;
+}
+
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+  /* !important: the app theme recolours active tab labels globally */
+  color: var(--sa-text) !important;
+  text-shadow: none;
+}
+
+.sa-folder-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active .anticon {
+  color: var(--sa-primary);
+}
+
+.sa-folder-tabs > .ant-tabs-content-holder {
+  background: var(--sa-surface);
+  border: 1px solid var(--sa-baseline);
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  padding: 16px;
+}
+
+/* ---------- Section caption ---------- */
+.sa-section-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sa-text-muted);
+}
+
+/* ---------- KPI grid + executive card ---------- */
+.sa-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.sa-kpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px 14px 12px 17px;
+  background: var(--sa-surface);
+  border: 1px solid var(--sa-card-border);
+  border-radius: 10px;
+  box-shadow: var(--sa-shadow);
+  overflow: hidden;
+  transition: box-shadow 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
+}
+
+.sa-kpi::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--sa-accent);
+}
+
+.sa-kpi--clickable {
+  cursor: pointer;
+}
+
+.sa-kpi--clickable:hover,
+.sa-kpi--clickable:focus-visible {
+  box-shadow: var(--sa-shadow-hover);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.sa-kpi-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sa-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--sa-text-muted);
+  line-height: 1.35;
+}
+
+.sa-kpi-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--sa-accent);
+  background: color-mix(in srgb, var(--sa-accent) 12%, transparent);
+}
+
+.sa-kpi-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 15px;
+  color: var(--sa-accent);
+  background: color-mix(in srgb, var(--sa-accent) 12%, transparent);
+}
+
+.sa-kpi-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--sa-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sa-kpi-affix {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--sa-text-muted);
+}
+
+.sa-kpi-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--sa-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sa-kpi-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sa-accent);
+}
+
+.sa-kpi-action .anticon {
+  font-size: 10px;
+  transition: transform 0.18s ease;
+}
+
+.sa-kpi--clickable:hover .sa-kpi-action .anticon {
+  transform: translateX(2px);
+}
+
+/* ---------- Pipeline stage cards ---------- */
+.sa-pipeline-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+/* ---------- Filter strip (Dispatch Matrix) ---------- */
+.sa-filter-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--sa-muted);
+  border: 1px solid var(--sa-baseline);
+  border-radius: 10px;
+}
+
+.sa-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 150px;
+  min-width: 140px;
+}
+
+.sa-filter--wide {
+  flex: 1.4 1 220px;
+}
+
+.sa-filter-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sa-text-muted);
+}
+
+.sa-filter-strip .sa-view-toggle {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* ---------- Table toolbar ---------- */
+.sa-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.sa-toolbar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sa-text);
+}
+
+.sa-toolbar-title small {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sa-text-muted);
+}
+
+/* ---------- Print ---------- */
+.sa-print-title {
+  display: none;
+}
+
+/* Named page: landscape for this report only (invoice prints stay A4 portrait). */
+@page sa-analytics {
+  size: A4 landscape;
+  margin: 8mm 8mm;
+}
+
+@media print {
+  .sa-root {
+    page: sa-analytics;
+    padding: 0 !important;
+    /* Always print on a light surface, even from dark mode */
+    --sa-surface: #ffffff !important;
+    --sa-muted: #f8fafc !important;
+    --sa-muted-hover: #f8fafc !important;
+    --sa-baseline: #cbd5e1 !important;
+    --sa-card-border: #cbd5e1 !important;
+    --sa-text: #0f172a !important;
+    --sa-text-muted: #475569 !important;
+    --sa-text-subtle: #64748b !important;
+    --sa-shadow: none !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  /* Other pages' print sheets (bundled globally once visited) set
+     `body * { visibility: hidden }`; keep this report visible. Background
+     workspace panes are display:none, so this never leaks into their prints. */
+  .sa-root,
+  .sa-root * {
+    visibility: visible !important;
+  }
+  .sa-print-title {
+    display: block;
+    margin: 0 0 8px;
+    padding-bottom: 4px;
+    border-bottom: 2px solid #0f172a;
+    font: 700 15px/1.3 Arial, 'Helvetica Neue', Helvetica, sans-serif;
+    color: #0f172a;
+  }
+  .sa-print-title small {
+    display: block;
+    font-size: 11px;
+    font-weight: 400;
+    color: #475569;
+  }
+  .sa-folder-tabs > .ant-tabs-nav {
+    display: none !important;
+  }
+  .sa-folder-tabs > .ant-tabs-content-holder {
+    border: none;
+    padding: 0;
+  }
+  .sa-kpi,
+  .sa-root .ant-card {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+  .sa-view-toggle,
+  .sa-no-print,
+  .sa-toolbar .ant-space {
+    display: none !important;
+  }
+  /* Print every column instead of clipping the horizontal scroll area */
+  .sa-root .ant-table-content,
+  .sa-root .ant-table-body,
+  .sa-root .ant-table-container {
+    overflow: visible !important;
+  }
+  .sa-root .ant-table-content > table,
+  .sa-root .ant-table-body > table {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .sa-root .ant-table {
+    font-size: 10px;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .sa-root .ant-table-thead > tr > th {
+    background: #e2e8f0 !important;
+    color: #0f172a !important;
+  }
+  .sa-root .ant-table-tbody > tr > td {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .sa-root .ant-table-cell-fix-left,
+  .sa-root .ant-table-cell-fix-right {
+    position: static !important;
+  }
+}

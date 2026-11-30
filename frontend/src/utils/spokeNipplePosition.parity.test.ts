@@ -3,20 +3,12 @@
  *
  * Same fixture and same expected totals as
  * backend/src/modules/sales/services/spoke-nipple-parity.spec.ts (which also
- * asserts this rules file is byte-identical to the backend copy).
+ * asserts this rules file is byte-identical to the backend copy). See that file
+ * for the full fixture description.
  *
- *   SOC-2026-00101 Processing : SPK-006 ordered 1000, confirmed DN 300, DRAFT DN 200 (ignored)
- *                               SPK-001 ordered  500, confirmed DN 600 (over-delivered)
- *                               SPK-010 not ordered, confirmed DN 100 (off-order)
- *   SOC-2026-00102 Delivered  : SPK-006 ordered  400, confirmed DN 350
- *   SOC-2026-00103 Cancelled  : SPK-006 ordered  900
- *   Packing (SPK-006): 500 -> "SOC-2026-101", 60 shifted from Safety Stock -> 00101,
- *                      380 -> 00102, 90 -> 00103 (cancelled), Safety 200 + 100 converted,
- *                      150 Without Nipple (15 CTN)
- *   Packing (SPK-001): 80 Without Nipple (8 CTN)
- *
- * Expected: Pending 700 · SOC Packed 240 · Safety 300 · Packed w/ Nipple 540 ·
- *           Without Nipple 230 (23 CTN) · 125-S9 balance to pack 160
+ * Expected: Pending 700 · SOC Packed 180 · Safety 300 · Other 70 · Packed w/ Nipple 550
+ *           (= FGDW stock) · record excess 100 · Without Nipple 290 (23 CTN, 3 batches) ·
+ *           125-S9 balance to pack 200
  */
 import {
   classifyPackingBatch,
@@ -27,20 +19,30 @@ import {
   isSocCommitted,
   normalizeSocNo,
   packingSocTag,
-  balanceToPackQty,
+  packedAgainstOrders,
 } from './spokeNipplePosition';
 import { reconcileCustomerSocContracts } from '../pages/customers/safetyStockBufferUtils';
 import { computeNippleDemandRows } from '../components/analytics/NippleDemandStockBalanceCard';
 
 const EXPECTED = {
   pendingTotal: 700,
-  socPackedTotal: 240,
+  socPackedTotal: 180,
   safetyStockTotal: 300,
-  packedWithNippleTotal: 540,
-  withoutNippleTotal: 230,
+  unassignedTotal: 70,
+  packedWithNippleTotal: 550,
+  recordExcessTotal: 100,
+  withoutNippleTotal: 290,
   withoutNippleCartons: 23,
-  s9BalanceToPack: 160,
+  withoutNippleBatches: 3,
+  s9BalanceToPack: 200,
 };
+
+/** FG Dispatch Warehouse full-set balance (stock ledger), GRS. */
+const FGDW_ON_HAND = new Map<string, number>([
+  ['SPI-FG-SPK-006', 500],
+  ['SPI-FG-SPK-001', 50],
+  ['SPI-FG-SPK-010', 0],
+]);
 
 const SOCS = [
   { id: 'A', no: 'SOC-2026-00101', status: 'Processing', lines: [{ item: 'SPI-FG-SPK-006', qty: 1000 }, { item: 'SPI-FG-SPK-001', qty: 500 }] },
@@ -83,6 +85,7 @@ const PACKING = [
     remarks: '[HAND PACKING] SOC: SAFETY_STOCK | Customer: SAFETY STOCK | Cartons: 8 | Without Nipple: FG-NP-001 (80 GRS)',
     qty: 80,
   },
+  { item: 'SPI-FG-SPK-010', packingMode: 'FULL_SET', remarks: '[HAND PACKING] SOC: SAFETY_STOCK | Customer: SAFETY STOCK | Cartons: 10', qty: 100 },
 ];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -141,6 +144,7 @@ function dailyPackingEntryTotals() {
     withoutNippleBatches: held.length,
     safety: round2(safety.reduce((a, p) => a + p.qty, 0)),
     safetyBatches: safety.length,
+    safetyByItem: (item: string) => round2(safety.filter((p) => p.item === item).reduce((a, p) => a + p.qty, 0)),
   };
 }
 
@@ -160,7 +164,7 @@ function nippleCardRows() {
       .filter((b) => classifyPackingBatch(b) === 'SOC')
       .map((b) => ({ socNo: packingSocTag(b.remarks), itemKey: b.itemKey, qty: b.qty })),
   );
-  const packed = computeSpokePackedPositionByItem(batches, ready);
+  const packed = computeSpokePackedPositionByItem(batches, ready, FGDW_ON_HAND);
   const spokeSet = (code: string) => {
     const p = pos.get(code) || { orderedQty: 0, dispatchedQty: 0, pendingQty: 0 };
     const k = packed.get(code);
@@ -172,16 +176,23 @@ function nippleCardRows() {
       packedQuantity: k?.packedWithNippleQty || 0,
       socPackedQuantity: k?.socPackedQty || 0,
       safetyStockQuantity: k?.safetyStockQty || 0,
+      unassignedQuantity: k?.unassignedQty || 0,
+      recordExcessQuantity: k?.recordExcessQty || 0,
       withoutNippleQuantity: k?.withoutNippleQty || 0,
       withoutNippleBatchCount: k?.withoutNippleBatches || 0,
       withoutNippleCartonCount: k?.withoutNippleCartons || 0,
       safetyStockBatchCount: k?.safetyStockBatches || 0,
-      balanceToPackQuantity: balanceToPackQty(p.pendingQty, k?.packedWithNippleQty || 0),
+      balanceToPackQuantity: packedAgainstOrders(p.pendingQty, k?.packedWithNippleQty || 0).balanceToPackQty,
     };
   };
   return computeNippleDemandRows([
     { itemCode: 'FG-NP-005', itemName: '125-S9 Nipple', currentFgStock: 2000, linkedSpokeSets: [spokeSet('SPI-FG-SPK-006')] },
-    { itemCode: 'FG-NP-001', itemName: '225X17 Nipple', currentFgStock: 0, linkedSpokeSets: [spokeSet('SPI-FG-SPK-001')] },
+    {
+      itemCode: 'FG-NP-001',
+      itemName: '225X17 Nipple',
+      currentFgStock: 0,
+      linkedSpokeSets: [spokeSet('SPI-FG-SPK-001'), spokeSet('SPI-FG-SPK-010')],
+    },
   ]);
 }
 
@@ -205,30 +216,48 @@ describe('Spoke / Nipple cross-module parity', () => {
   test('Safety Stock and Without Nipple: Daily Packing Entry == Nipple Demand', () => {
     const dpe = dailyPackingEntryTotals();
     const rows = nippleCardRows();
-    expect(dpe.safety).toBe(EXPECTED.safetyStockTotal);
-    expect(dpe.safetyBatches).toBe(2);
+    // Safety records are fully backed by stock for SPK-006; SPK-010's record has no cartons behind it
+    expect(dpe.safetyByItem('SPI-FG-SPK-006')).toBe(EXPECTED.safetyStockTotal);
+    expect(sumRows(rows, 'safetyStockFullSetFgr')).toBe(EXPECTED.safetyStockTotal);
+    expect(sumRows(rows, 'packingRecordExcessFgr')).toBe(EXPECTED.recordExcessTotal);
     expect(dpe.withoutNipple).toBe(EXPECTED.withoutNippleTotal);
-    expect(dpe.withoutNippleBatches).toBe(2);
-    expect(sumRows(rows, 'safetyStockFullSetFgr')).toBe(dpe.safety);
+    expect(dpe.withoutNippleBatches).toBe(EXPECTED.withoutNippleBatches);
     expect(sumRows(rows, 'withoutNippleCartonsFgr')).toBe(dpe.withoutNipple);
     expect(sumRows(rows, 'withoutNippleCartonCount')).toBe(EXPECTED.withoutNippleCartons);
   });
 
-  test('Packed (w/ Nipple) = SOC Packed + Safety Stock; balance to pack uses it', () => {
+  test('Packed (w/ Nipple) == FGDW stock == SOC + Safety + Other', () => {
     const rows = nippleCardRows();
+    const fgdw = round2(Array.from(FGDW_ON_HAND.values()).reduce((a, v) => a + v, 0));
     expect(sumRows(rows, 'packedWithNipplesFgr')).toBe(EXPECTED.packedWithNippleTotal);
-    expect(sumRows(rows, 'packedWithNipplesFgr')).toBe(round2(sumRows(rows, 'socPackedFgr') + sumRows(rows, 'safetyStockFullSetFgr')));
-    const s9 = rows.find((r: any) => r.itemCode === 'FG-NP-005');
-    expect(s9.remainingToPack).toBe(EXPECTED.s9BalanceToPack);
+    expect(sumRows(rows, 'packedWithNipplesFgr')).toBe(fgdw);
+    expect(sumRows(rows, 'unassignedFullSetFgr')).toBe(EXPECTED.unassignedTotal);
+    for (const r of rows) {
+      expect(round2(r.socPackedFgr + r.safetyStockFullSetFgr + r.unassignedFullSetFgr)).toBe(r.packedWithNipplesFgr);
+    }
   });
 
-  test('a batch shifted from Safety Stock to a SOC is not Without Nipple', () => {
+  test('every row reconciles: Pending - Packed applied = Balance to Pack; Deficit = Balance - Unpacked', () => {
+    const rows = nippleCardRows();
+    for (const r of rows) {
+      expect(round2(r.netPendingOrder - r.packedAppliedFgr)).toBe(r.remainingToPack);
+      expect(round2(r.packedAppliedFgr + r.packedBeyondOrdersFgr)).toBe(r.packedWithNipplesFgr);
+      expect(round2(r.remainingToPack - r.currentUnpackedNippleStock)).toBe(r.finalBalanceShortage);
+    }
+    const s9 = rows.find((r: any) => r.itemCode === 'FG-NP-005');
+    expect(s9.remainingToPack).toBe(EXPECTED.s9BalanceToPack);
+    const n225 = rows.find((r: any) => r.itemCode === 'FG-NP-001');
+    expect(n225.packedBeyondOrdersFgr).toBe(50);
+    expect(n225.remainingToPack).toBe(0);
+  });
+
+  test('a batch shifted to a SOC while still without nipples stays Without Nipple', () => {
     expect(
       isOpenWithoutNipplePacking({
         packingMode: 'WITHOUT_NIPPLE',
         remarks: 'Customer: CROWN FIT PAKISTAN | SOC: SOC-2026-05819 | Allocated from Safety Stock',
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test('empty backend response yields no rows (no hard-coded fallback stock)', () => {

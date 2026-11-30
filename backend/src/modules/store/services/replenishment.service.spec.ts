@@ -114,6 +114,9 @@ describe('ReplenishmentService (PF1 convert-to-PR approval gate)', () => {
   });
 
   it('PF1-OK -- only manager + GM approved requests reach the converter', async () => {
+    // convertToPr() confirms the new PR exists before linking it, so the
+    // replenishment row never points at a missing requisition.
+    dataSource.query.mockResolvedValueOnce([{ id: 'pr-1' }]);
     await service.convertToPr('rep-1', USER, COMPANY);
     expect(storeService.convertRequestToPr).toHaveBeenCalledWith(
       'mr-1', USER, COMPANY, expect.anything(),

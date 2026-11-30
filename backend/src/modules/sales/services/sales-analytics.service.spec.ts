@@ -426,4 +426,21 @@ describe('SalesAnalyticsService', () => {
       expect(matrix[0].outstanding).toBe(2500);
     });
   });
+  describe('division scope', () => {
+    it('keeps a company-wide view unchanged', async () => {
+      const analytics = await service.getCustomerSalesAnalytics(COMPANY_ID, undefined, 'ALL');
+      expect(analytics[0].deliveredQuantity).toBe(40);
+      expect(analytics[0].invoicedAmount).toBe(4000);
+    });
+
+    it('does not count deliveries or invoices that are not tied to an in-scope sales order', async () => {
+      // The mocked delivery and invoice carry no salesOrderId / divisionId, so a
+      // division-scoped view must not attribute them to the in-scope order.
+      const analytics = await service.getCustomerSalesAnalytics(COMPANY_ID, undefined, ['div-1']);
+      expect(analytics).toHaveLength(1);
+      expect(analytics[0].orderedQuantity).toBe(100);
+      expect(analytics[0].deliveredQuantity).toBe(0);
+      expect(analytics[0].invoicedAmount).toBe(0);
+    });
+  });
 });

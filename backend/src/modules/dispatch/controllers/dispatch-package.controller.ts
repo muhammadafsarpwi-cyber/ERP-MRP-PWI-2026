@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Delete,
   Body,
   Param,
@@ -226,6 +227,19 @@ export class DispatchPackageController {
       data: pkg,
       message: `Factory exit confirmed for Package ${pkg.packageNo} on Gate Pass ${pkg.gatePassNo || 'N/A'}`,
     };
+  }
+
+  @Patch(':id')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.dispatch_packages.update')
+  @ApiOperation({ summary: 'Edit package transport / reference details (finalized or dispatched: Administrator override only)' })
+  async updatePackage(@Req() req: any, @Param('id') id: string, @Body() dto: Record<string, any>) {
+    const companyId = req.erpUser?.defaultCompanyId || '00000000-0000-0000-0000-000000000001';
+    const userId = req.user?.id;
+    const userName = req.erpUser?.displayName || req.user?.email || 'Operator';
+    const pkg = await this.service.updatePackage(id, dto || {}, companyId, userId, userName, req);
+    return { success: true, data: pkg, message: `Package ${pkg.packageNo} updated` };
   }
 
   @Post(':id/cancel')

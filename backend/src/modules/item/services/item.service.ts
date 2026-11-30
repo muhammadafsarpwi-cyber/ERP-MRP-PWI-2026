@@ -1974,7 +1974,7 @@ export class ItemService implements OnModuleInit {
     const rows: any[] = await this.itemRepository.query(
       `SELECT id, item_code, name, company_id, COALESCE(is_demo, false) AS is_demo, status
        FROM items
-       WHERE ($1 = '' OR company_id = $1)
+       WHERE ($1 = '' OR company_id::text = $1)
          AND (COALESCE(is_demo, false) = true
            OR name ILIKE '%dummy%' OR name ILIKE '%test%' OR name ILIKE '%demo%'
            OR name ILIKE '%sample%' OR name ILIKE '%mock%' OR name ILIKE '%seed%'

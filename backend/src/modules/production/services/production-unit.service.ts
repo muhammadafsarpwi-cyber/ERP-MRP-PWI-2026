@@ -292,7 +292,9 @@ export class ProductionUnitService {
         { s },
       );
     }
-    applyDivisionScopeFilter(qb, 'pe.divisionId', allowedDivisionIds);
+    // A unit takes its parent entry's division; units generated without an
+    // entry fall back to their item's division.
+    applyDivisionScopeFilter(qb, 'COALESCE(pe.divisionId, item.divisionId)', allowedDivisionIds);
 
     qb.skip((page - 1) * limit).take(limit);
     const [data, total] = await qb.getManyAndCount();
@@ -563,9 +565,12 @@ export class ProductionUnitService {
       .addSelect('COUNT(*)', 'cnt')
       // Units carry no division_id of their own — scope through the parent entry.
       .leftJoin('u.productionEntry', 'pe')
+      .leftJoin('u.item', 'item')
       .where('u.companyId = :companyId', { companyId })
       .groupBy('u.status');
-    applyDivisionScopeFilter(qb, 'pe.divisionId', allowedDivisionIds);
+    // A unit takes its parent entry's division; units generated without an
+    // entry fall back to their item's division.
+    applyDivisionScopeFilter(qb, 'COALESCE(pe.divisionId, item.divisionId)', allowedDivisionIds);
     const rows = await qb.getRawMany();
 
     const stats: Record<string, number> = {

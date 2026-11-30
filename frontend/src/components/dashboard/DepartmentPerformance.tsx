@@ -15,6 +15,7 @@ import {
 import { formatNumber } from '../../utils/numberFormat';
 import type { ProductionSummary } from '../../services/dashboardService';
 import '../../pages/production/productionDashboard.css';
+import { hasRawWord, isRawMaterialName } from '../../utils/rawMaterialName';
 
 interface DepartmentPerformanceProps {
   data: ProductionSummary | null;
@@ -164,7 +165,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
       if (nameLower.includes('plat') && (nameLower.includes('spoke') || !nameLower.includes('nipple'))) {
         reportingUom = 'GRS';
         secondaryUom = 'PCS';
-      } else if (nameLower.includes('raw material') || nameLower.includes('rm') || nameLower.includes('spi stores')) {
+      } else if (nameLower.includes('raw material') || isRawMaterialName(nameLower) || nameLower.includes('spi stores')) {
         reportingUom = 'KG';
         secondaryUom = 'NONE';
       }
@@ -255,7 +256,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
           const dName = (d.departmentName || '').trim().toLowerCase();
           if (d.departmentId === c.id) return true;
           if (dName === cLower) return true;
-          if (cLower.includes('raw') && (dName.includes('raw') || dName.includes('rm') || dName.includes('spi stores') || d.departmentId === 'f8312f0c-ba1e-401a-80cd-43d6b5cc8c05')) return true;
+          if (hasRawWord(cLower) && (isRawMaterialName(dName) || dName.includes('spi stores') || d.departmentId === 'f8312f0c-ba1e-401a-80cd-43d6b5cc8c05')) return true;
           if (cLower === 'swagging' && (dName === 'swaging' || dName.includes('swag'))) return true;
           if (cLower === 'nipple packing' && dName.includes('nipple pack')) return true;
           if (cLower === 'spoke packing' && (dName.includes('spoke pack') || dName === 'packing' || dName === 'hand packing')) return true;
@@ -270,8 +271,8 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
               departmentId: c.id,
               departmentName: c.name,
               divisionId: SPOKE_DIV_ID,
-              reportingUom: c.name.toLowerCase().includes('raw') ? 'KG' : 'GRS',
-              secondaryUom: c.name.toLowerCase().includes('raw') ? 'NONE' : 'PCS',
+              reportingUom: hasRawWord(c.name) ? 'KG' : 'GRS',
+              secondaryUom: hasRawWord(c.name) ? 'NONE' : 'PCS',
               enableConversionBridge: true,
               targetQuantity: 0,
               actualQuantity: 0,
@@ -560,7 +561,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                   {/* QUICK ACTIONS CELL */}
                   <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                     <Space size={6}>
-                      {d.name.toLowerCase().includes('raw') || d.name.toLowerCase().includes('rm') ? (
+                      {isRawMaterialName(d.name) ? (
                         <>
                           <span
                             className="pwi-action-badge pwi-action-badge--logs"

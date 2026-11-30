@@ -43,6 +43,7 @@ import {
   WalletOutlined,
   WarningOutlined,
   WhatsAppOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -57,6 +58,7 @@ import {
 import { matchesTabRefresh, triggerTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { DraggableResizableModal, PageHeader, TableColumnSelector, useColumnVisibility } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
+import { DocumentDetailsEditModal } from '../../components/shared/DocumentDetailsEditModal';
 import './CustomerPayments.css';
 import {
   buildAllocationsPayload,
@@ -99,7 +101,8 @@ const CustomerPayments: React.FC = () => {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
+  const [editReceipt, setEditReceipt] = useState<any | null>(null);
   const canCreateReceipt = can('sales.receipts.create');
   const canApproveReceipt = can('sales.receipts.approve');
   const canExportReceipt = can('sales.receipts.export');
@@ -893,6 +896,15 @@ const CustomerPayments: React.FC = () => {
               />
             </Tooltip>
           )}
+          {(canCreateReceipt || canApproveReceipt) && (() => {
+            const st = String(r.status || '').toUpperCase();
+            const allowed = st === 'DRAFT' || (isAdmin && !['CANCELLED', 'VOID', 'REVERSED'].includes(st));
+            return (
+              <Tooltip title={st !== 'DRAFT' && isAdmin ? 'Admin Override Edit' : 'Edit Receipt'}>
+                <Button size="small" icon={<EditOutlined />} disabled={!allowed} onClick={() => setEditReceipt(r)} />
+              </Tooltip>
+            );
+          })()}
           <Tooltip title="Share Receipt via WhatsApp">
             <Button
               size="small"
@@ -1932,6 +1944,40 @@ const CustomerPayments: React.FC = () => {
       </DraggableResizableModal>
 
       {/* Pre-Post Confirmation Card Modal */}
+      <DocumentDetailsEditModal
+        open={Boolean(editReceipt)}
+        title={`Receipt ${editReceipt?.receiptNumber || ''}`}
+        status={editReceipt?.status}
+        isOverride={Boolean(editReceipt) && String(editReceipt?.status || '').toUpperCase() !== 'DRAFT'}
+        restriction="This receipt is already posted to the GL and the customer ledger and allocated to invoices, so the amount, customer, date, payment mode, deposit account and allocations are locked. Reference, remarks, PO reference and bank name can be changed; cheque number and date only while the cheque is pending clearance. To change money values, bounce or reverse the receipt and record a new one."
+        fields={[
+          { name: 'referenceNo', label: 'Reference No.' },
+          { name: 'poReference', label: 'PO Reference' },
+          { name: 'bankName', label: 'Bank Name' },
+          {
+            name: 'chequeNumber',
+            label: 'Cheque Number',
+            disabled: String(editReceipt?.clearanceStatus || '').toUpperCase() !== 'PENDING_CLEARANCE',
+          },
+          {
+            name: 'chequeDate',
+            label: 'Cheque Date',
+            type: 'date',
+            disabled: String(editReceipt?.clearanceStatus || '').toUpperCase() !== 'PENDING_CLEARANCE',
+          },
+          { name: 'remarks', label: 'Remarks', type: 'textarea' },
+        ]}
+        initialValues={editReceipt || {}}
+        onCancel={() => setEditReceipt(null)}
+        onSubmit={async (values) => {
+          if (!editReceipt) return;
+          await apiService.patch(`/sales/receipts/${editReceipt.id}`, values);
+          message.success(`Receipt ${editReceipt.receiptNumber} updated`);
+          setEditReceipt(null);
+          fetchReceipts();
+        }}
+      />
+
       <Modal
         open={Boolean(prePostConfirm)}
         zIndex={2600}

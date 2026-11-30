@@ -1498,9 +1498,13 @@ export class ProductionOpenStockService {
         const shiftPcs = Math.round(shiftCartons * (totalPcs / effectiveTotalCartons));
         const remainingPcs = Math.max(0, totalPcs - shiftPcs);
         const remainingCartons = effectiveTotalCartons - shiftCartons;
-        const remainingGross = Math.round(remainingCartons * 10 * 100) / 100;
-        const shiftGross = Math.round(shiftCartons * 10 * 100) / 100;
-        const shiftWeightKg = Math.round(shiftCartons * 18.936 * 10) / 10;
+        // GRS and weight come from the batch's own pieces (CS items pack 10.556 GRS/CTN, not 10).
+        const remainingGross = Math.round((remainingPcs / 144) * 100) / 100;
+        const shiftGross = Math.round((shiftPcs / 144) * 100) / 100;
+        const openingWeightKg = Number(String(entry.notes || '').match(/Wt:\s*([\d.]+)\s*Kg/i)?.[1] || 0);
+        const shiftWeightKg = totalPcs > 0 && openingWeightKg > 0
+          ? Math.round((openingWeightKg * shiftPcs / totalPcs) * 10) / 10
+          : 0;
 
         const oldNotes = String(entry.notes || '');
         const batchMatch = oldNotes.match(/Batch:\s*([^|\]]+)/i);
@@ -1619,8 +1623,12 @@ export class ProductionOpenStockService {
           ? String(pe.entry_date).slice(0, 10)
           : new Date(pe.entry_date).toISOString().slice(0, 10))
         : shiftDateFormatted;
-      const shiftGrossCalc = Math.round(shiftCartons * 10 * 100) / 100;
       const shiftPcsCalc = Math.round(shiftCartons * (totalPcs / effectiveTotalCartons));
+      // GRS and weight come from the batch's own pieces and recorded weight (CS items pack
+      // 10.556 GRS/CTN, so "cartons x 10" and a fixed KG per carton were wrong for them).
+      const shiftGrossCalc = Math.round((shiftPcsCalc / 144) * 100) / 100;
+      const batchWeightKg = Number(remarks.match(/Weight:\s*([\d.]+)\s*KG/i)?.[1] || 0);
+      const kgPerPcs = totalPcs > 0 && batchWeightKg > 0 ? batchWeightKg / totalPcs : 0;
 
       const logShiftActivity = async (targetEntryId: string, entryNo: string | null, loggedBatchNo: string) => {
         try {
@@ -1680,10 +1688,10 @@ export class ProductionOpenStockService {
         const shiftPcs = shiftPcsCalc;
         const remainingPcs = Math.max(0, totalPcs - shiftPcs);
         const remainingCartons = effectiveTotalCartons - shiftCartons;
-        const remainingGross = Math.round(remainingCartons * 10 * 100) / 100;
+        const remainingGross = Math.round((remainingPcs / 144) * 100) / 100;
         const shiftGross = shiftGrossCalc;
-        const shiftWeightKg = Math.round(shiftCartons * 18.936 * 10) / 10;
-        const remainingWeightKg = Math.round(remainingCartons * 18.936 * 10) / 10;
+        const shiftWeightKg = Math.round(shiftPcs * kgPerPcs * 10) / 10;
+        const remainingWeightKg = Math.round(remainingPcs * kgPerPcs * 10) / 10;
 
         // 1. Update original production entry to retain remaining cartons in Safety Stock on its original packing date
         let remainingRemarks = remarks

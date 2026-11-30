@@ -18,6 +18,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { formatNumber } from '../../utils/numberFormat';
 import { ERPTable, TableActions, TableToolbar } from '../../components/shared/ERPTable';
 import { usePermission } from '../../hooks/usePermission';
@@ -219,10 +220,14 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
   const canApprove = can('inventory.adjustment.approve');
   const canPost = can('inventory.adjustment.post');
 
+  // Division filter: one division's documents at a time (All Divisions optional).
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready: divisionReady } = divisionFilter;
+
   // Load Counts
   const fetchCounts = useCallback(async () => {
     try {
-      const res = await apiService.get<any>('/inventory/adjustments/counts');
+      const res = await apiService.get<any>('/inventory/adjustments/counts', divisionParam ? { divisionId: divisionParam } : undefined);
       const raw = res?.data || res || {};
       const total = Number(raw.total ?? raw.all ?? 0);
       const mapped: AdjustmentCounts = {
@@ -236,11 +241,14 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
         posted: Number(raw.posted ?? 0),
       };
       setCounts(mapped);
-      useNavBadgeStore.getState().setNavBadge('/inventory/adjustments/pending-approval', mapped.pendingApproval);
+      // The sidebar badge stays company-wide; only update it from an unfiltered count.
+      if (!divisionParam) {
+        useNavBadgeStore.getState().setNavBadge('/inventory/adjustments/pending-approval', mapped.pendingApproval);
+      }
     } catch (err) {
       console.error('Failed to load adjustment counts', err);
     }
-  }, []);
+  }, [divisionParam]);
 
   // Load Adjustments
   const fetchAdjustments = useCallback(async (pageNum: number = 1) => {
@@ -249,6 +257,7 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
       const params: any = { page: pageNum, limit: pageSize };
       if (search) params.search = search;
       if (filterWarehouse) params.warehouseId = filterWarehouse;
+      if (divisionParam) params.divisionId = divisionParam;
 
       if (activeTab !== 'ALL') {
         params.status = activeTab;
@@ -265,7 +274,7 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
     } finally {
       setLoading(false);
     }
-  }, [search, filterWarehouse, activeTab, pageSize, message]);
+  }, [search, filterWarehouse, divisionParam, activeTab, pageSize, message]);
 
   // Load Dropdowns
   const fetchDropdowns = useCallback(async () => {
@@ -286,12 +295,14 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
   }, [fetchDropdowns]);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchCounts();
-  }, [fetchCounts]);
+  }, [fetchCounts, divisionReady]);
 
   useEffect(() => {
+    if (!divisionReady) return;
     fetchAdjustments(page);
-  }, [page, fetchAdjustments]);
+  }, [page, fetchAdjustments, divisionReady]);
 
   // Handle Tab Change
   const handleTabChange = (key: string) => {
@@ -866,6 +877,7 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
           }}
         >
           <TableToolbar
+            left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
             searchPlaceholder="Search adjustment #, item, reason..."
             searchValue={search}
             onSearchChange={(v) => {

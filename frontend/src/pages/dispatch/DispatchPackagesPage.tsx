@@ -36,6 +36,7 @@ import {
   FilterOutlined,
   CloseOutlined,
   ClearOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import {
   DispatchPackage,
@@ -49,13 +50,16 @@ import { DispatchPackagePrintModal } from './DispatchPackagePrint';
 import { GatePassExitModal } from './GatePassExitModal';
 import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { usePermission } from '../../hooks/usePermission';
+import { DocumentDetailsEditModal } from '../../components/shared/DocumentDetailsEditModal';
 
 const { Title, Text } = Typography;
 
 const DISPATCH_PACKAGES_TAB_ID = '/dispatch/packages';
 
 export const DispatchPackagesPage: React.FC = () => {
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
+  const canUpdatePkg = can('sales.dispatch_packages.update');
+  const [editPkg, setEditPkg] = useState<DispatchPackage | null>(null);
   const canCreatePkg = can('sales.dispatch_packages.create');
   const canPrintPkg = can('sales.dispatch_packages.print');
   const canPostPkg = can('sales.dispatch_packages.post');
@@ -320,6 +324,22 @@ export const DispatchPackagesPage: React.FC = () => {
           >
             {r.status === DispatchPackageStatus.OPEN ? 'Scan & Pack' : 'View'}
           </Button>
+
+          {canUpdatePkg && (
+            <Tooltip
+              title={r.status !== DispatchPackageStatus.OPEN && isAdmin ? 'Admin Override Edit' : 'Edit Package Details'}
+            >
+              <Button
+                size="small"
+                icon={<EditOutlined />}
+                disabled={
+                  r.status === DispatchPackageStatus.CANCELLED ||
+                  (r.status !== DispatchPackageStatus.OPEN && !isAdmin)
+                }
+                onClick={() => setEditPkg(r)}
+              />
+            </Tooltip>
+          )}
 
           {canPrintPkg && r.status !== DispatchPackageStatus.OPEN && (
             <Tooltip title="Print Package Document">
@@ -663,6 +683,31 @@ export const DispatchPackagesPage: React.FC = () => {
       />
 
       {/* 8. Start New Package Modal */}
+      <DocumentDetailsEditModal
+        open={Boolean(editPkg)}
+        title={`Dispatch Package ${editPkg?.packageNo || ''}`}
+        status={editPkg?.status}
+        isOverride={Boolean(editPkg) && editPkg?.status !== DispatchPackageStatus.OPEN}
+        restriction="A dispatch package does not move stock or post to a ledger; its delivery note does. Packed units, customer, sales order, warehouse and gate pass are changed through their own actions (Scan & Pack, Link Gate Pass). Transport details, package date and remarks can be edited here."
+        fields={[
+          { name: 'packageDate', label: 'Package Date', type: 'date' },
+          { name: 'vehicleNo', label: 'Vehicle No.' },
+          { name: 'driverName', label: 'Driver Name' },
+          { name: 'driverPhone', label: 'Driver Phone' },
+          { name: 'dispatchLocation', label: 'Dispatch Location' },
+          { name: 'remarks', label: 'Remarks', type: 'textarea' },
+        ]}
+        initialValues={editPkg || {}}
+        onCancel={() => setEditPkg(null)}
+        onSubmit={async (values) => {
+          if (!editPkg) return;
+          await dispatchPackageService.update(editPkg.id, values);
+          notification.success({ message: `Package ${editPkg.packageNo} updated` });
+          setEditPkg(null);
+          loadPackages();
+        }}
+      />
+
       <Modal
         open={newPkgModalOpen}
         onCancel={() => setNewPkgModalOpen(false)}

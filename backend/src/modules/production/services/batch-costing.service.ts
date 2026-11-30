@@ -481,7 +481,20 @@ export class BatchCostingService {
         notes: 'Monthly utility and fixed factory overhead allocation sheet',
       });
 
-      sheet = await this.utilitySheetRepo.save(sheet);
+      try {
+        sheet = await this.utilitySheetRepo.save(sheet);
+      } catch (err: any) {
+        // Two screens opened together (margins + utility sheet) both try to
+        // create this month's sheet; the loser hits uq_monthly_utility_period.
+        // Use the sheet the other request just created instead of failing.
+        if (err?.code !== '23505') throw err;
+        const existing = await this.utilitySheetRepo.findOne({
+          where: { companyId, billingPeriod: period },
+          relations: ['allocations'],
+        });
+        if (!existing) throw err;
+        return { sheet: existing, allocations: existing.allocations || [] };
+      }
       await this.recalculateItemAllocations(sheet);
       sheet = (await this.utilitySheetRepo.findOne({
         where: { id: sheet.id },

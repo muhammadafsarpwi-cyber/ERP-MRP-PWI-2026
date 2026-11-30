@@ -60,6 +60,15 @@ export class ProductionUnitController {
     return divisionFilterFromRequest(req.allowedDivisionIds);
   }
 
+  /** `divisions(req)` narrowed to an explicit `?divisionId=` filter (`[]` when out of scope). */
+  private divisionsFor(req: any, divisionId?: string): string[] | undefined {
+    const base = this.divisions(req);
+    const requested = String(divisionId ?? '').trim();
+    if (!requested || requested.toUpperCase() === 'ALL') return base;
+    if (base && !base.includes(requested)) return [];
+    return [requested];
+  }
+
   // ─── Label templates ─────────────────────────────────────────────────────────
 
   @Get('templates')
@@ -76,9 +85,9 @@ export class ProductionUnitController {
   @UseGuards(PermissionGuard)
   @RequirePermission('manufacturing.units.view', 'manufacturing.production.entries.view', 'sales.dispatch_packages.view')
   @ApiOperation({ summary: 'Production unit status statistics' })
-  async getStats(@Req() req: any) {
+  async getStats(@Req() req: any, @Query('divisionId') divisionId?: string) {
     const companyId = await this.getCompanyId(req);
-    const stats = await this.unitService.getStats(companyId, this.divisions(req));
+    const stats = await this.unitService.getStats(companyId, this.divisionsFor(req, divisionId));
     return { success: true, data: stats };
   }
 
@@ -116,11 +125,12 @@ export class ProductionUnitController {
   @ApiQuery({ name: 'itemId', required: false })
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'divisionId', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'limit', required: false })
   async list(@Req() req: any, @Query() query: ListProductionUnitsQueryDto) {
     const companyId = await this.getCompanyId(req);
-    const result = await this.unitService.listUnits(companyId, query, this.divisions(req));
+    const result = await this.unitService.listUnits(companyId, query, this.divisionsFor(req, query.divisionId));
     return { success: true, ...result };
   }
 

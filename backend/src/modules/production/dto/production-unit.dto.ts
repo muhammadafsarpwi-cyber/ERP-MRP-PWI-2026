@@ -260,6 +260,11 @@ export class ListProductionUnitsQueryDto {
   @IsString()
   search?: string;
 
+  @ApiPropertyOptional({ description: 'Division of the parent production entry' })
+  @IsOptional()
+  @IsString()
+  divisionId?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   page?: number;

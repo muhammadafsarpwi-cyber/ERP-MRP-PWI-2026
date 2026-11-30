@@ -16,6 +16,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { AdminOverrideBanner } from '../../components/shared/AdminOverrideNotice';
 import { formatDecimal, formatNumber, formatSmartCurrency } from '../../utils/numberFormat';
 import { ERPLineItems, ERPLine, DraggableResizableModal, SaveResultDialog, PreConfirmVerificationCard, TableColumnSelector, useColumnVisibility } from '../../components/shared';
 import type { SaveResultData, SaveResultPhase } from '../../components/shared/SaveResultDialog';
@@ -2850,15 +2851,11 @@ const SalesOrderManagement: React.FC = () => {
           </div>
         }
       >
-        {editingItem && String(editingItem.status || 'Draft').toUpperCase() !== 'DRAFT' && (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 14 }}
-            message="Admin Override Mode"
-            description="Editing a confirmed document will recalculate order totals and fulfillment balances. Items with already dispatched quantities cannot be removed or reduced below dispatched volume. This override is recorded in the audit log."
-          />
-        )}
+        <AdminOverrideBanner
+          show={Boolean(editingItem) && String(editingItem?.status || 'Draft').toUpperCase() !== 'DRAFT'}
+          status={editingItem?.status}
+          restriction="Items can be replaced, added or re-priced. An item that has already been dispatched cannot be removed, and its quantity cannot go below the dispatched quantity. Linked production orders stay attached to the line of the same item."
+        />
         <Form form={form} layout="vertical">
           {/* Outer Bordered Container matching Daily Production Entry Wizard */}
           <div

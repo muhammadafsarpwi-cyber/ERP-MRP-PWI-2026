@@ -1,13 +1,14 @@
-import { Injectable, NotFoundException, BadRequestException, Logger, Inject, forwardRef, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, Inject, forwardRef, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import { JournalType } from '../../finance/entities/finance-journal.entity';
 import { SalesInvoice, SalesInvoiceLine, SalesCustomer, SalesOrder, SalesDelivery, SalesQuotation, SalesReturn } from '../entities';
 import { Customer } from '../../customer/entities/customer.entity';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
 import { CustomerLedgerService } from '../../customer/services/customer-ledger.service';
 import { CustomerDocumentType } from '../../customer/entities/customer-ledger.entity';
 import { customerNameMatchKeys } from './customer-match.util';
-import { withTransaction } from '../../../common/transaction.util';
+import { withTransaction, withSavepoint } from '../../../common/transaction.util';
 import {
   extractAuditActor,
   isAdministratorRequest,
@@ -224,8 +225,11 @@ export class SalesInvoiceService implements OnModuleInit {
     const limit = Number(filter.limit) || 20;
     const {
       companyId, status, customerId, search, sortField = 'createdAt', sortOrder = 'DESC',
-      allowedDivisionIds,
+      allowedDivisionIds, divisionId,
     } = filter;
+    // Explicit Division filter: an invoice belongs to its order's division, or
+    // to its own division when it has no order.
+    const filterDivisionId = divisionId && String(divisionId).toUpperCase() !== 'ALL' ? String(divisionId) : null;
     const qb = this.repo.createQueryBuilder('si')
       .leftJoinAndSelect('si.customer', 'customer')
       .leftJoinAndSelect('si.salesOrder', 'salesOrder')
@@ -263,6 +267,9 @@ export class SalesInvoiceService implements OnModuleInit {
     }
     // PROMPT #27 — keep parent order division scope enforcement invariant.
     applyDivisionScopeFilter(qb as any, 'salesOrder.divisionId', allowedDivisionIds);
+    if (filterDivisionId) {
+      qb.andWhere('COALESCE(salesOrder.divisionId, si.divisionId) = :filterDivisionId', { filterDivisionId });
+    }
     const validSortFields = ['createdAt', 'invoiceNo', 'invoiceDate', 'dueDate', 'status', 'totalAmount'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';
     const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
@@ -290,6 +297,9 @@ export class SalesInvoiceService implements OnModuleInit {
         countQb.where('si.companyId = :companyId', { companyId });
       }
       applyDivisionScopeFilter(countQb as any, 'salesOrder.divisionId', allowedDivisionIds);
+      if (filterDivisionId) {
+        countQb.andWhere('COALESCE(salesOrder.divisionId, si.divisionId) = :filterDivisionId', { filterDivisionId });
+      }
       countQb.groupBy("LOWER(COALESCE(si.status, 'pending'))");
       const rawCounts: any[] = typeof (countQb as any).getRawMany === 'function' ? await (countQb as any).getRawMany() : [];
       if (rawCounts.length > 0) {
@@ -570,8 +580,15 @@ export class SalesInvoiceService implements OnModuleInit {
     allowedDivisionIds?: DivisionAccess,
     req?: any,
   ): Promise<SalesInvoice> {
+    // The list page cancels through PATCH { status: 'Cancelled' }; route it to
+    // the guarded cancel path instead of silently ignoring the status.
+    if (dto?.status && String(dto.status).toUpperCase() === 'CANCELLED') {
+      return this.cancel(id, userId, companyId, allowedDivisionIds);
+    }
+
     const invoice = await this.findOne(id, companyId, allowedDivisionIds);
-    const statusUpper = String(invoice.status || 'Pending').toUpperCase();
+    const previousStatus = String(invoice.status || 'Pending');
+    const statusUpper = previousStatus.toUpperCase();
     const isDraftOrPending = statusUpper === 'PENDING' || statusUpper === 'DRAFT';
     const isAdmin = req ? await isAdministratorRequest(req, this.repo.manager) : false;
 
@@ -579,33 +596,214 @@ export class SalesInvoiceService implements OnModuleInit {
       if (!isAdmin) {
         throw new BadRequestException('Can only update invoices in Pending status');
       }
-      if (statusUpper === 'CANCELLED') {
+      if (statusUpper === 'CANCELLED' || statusUpper === 'VOID') {
         throw new BadRequestException('Cancelled invoices cannot be edited.');
       }
     }
 
-    const nextTotal = Number(dto.totalAmount ?? invoice.totalAmount ?? 0);
+    const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+    const previousTotal = round2(Number(invoice.totalAmount || 0));
+    const previousTax = round2(Number(invoice.taxAmount || 0));
+
+    // ---- Lines -----------------------------------------------------------
+    // Pending invoices may change anything. Once an invoice is posted its
+    // quantities mirror the delivered goods, so an override may re-price the
+    // lines (rate, discount, GST) but not change the item or quantity.
+    let computed: { subtotal: number; discount: number; tax: number; total: number } | null = null;
+    let lineEntities: SalesInvoiceLine[] | null = null;
+    if (Array.isArray(dto.lines) && dto.lines.length > 0 && this.lineRepo) {
+      const storedLines: SalesInvoiceLine[] =
+        (await this.lineRepo.find({ where: { invoiceId: invoice.id }, order: { lineNumber: 'ASC' } })) || [];
+
+      if (!isDraftOrPending) {
+        const currentItems: any[] = storedLines.length > 0 ? storedLines : (invoice as any).items || [];
+        const sig = (itemId: any, qty: any) =>
+          `${itemId || ''}|${(Math.round(Number(qty || 0) * 10000) / 10000).toFixed(4)}`;
+        const before = currentItems.map((l: any) => sig(l.itemId, l.quantity)).sort();
+        const after = dto.lines.map((l: any) => sig(isUuid(l.itemId) ? l.itemId : null, l.quantity)).sort();
+        if (before.length !== after.length || before.some((v, i) => v !== after[i])) {
+          throw new BadRequestException(
+            `Invoice ${invoice.invoiceNo} is already ${previousStatus}. An override edit can change prices, discounts, GST and dates, ` +
+              'but not the items or quantities, which must match the delivered goods. ' +
+              'Use a Sales Return (credit note) to change billed quantities.',
+          );
+        }
+      }
+
+      const unclaimed = [...storedLines];
+      const claim = (l: any): SalesInvoiceLine | undefined => {
+        let hit = typeof l?.id === 'string' ? unclaimed.find((x) => x.id === l.id) : undefined;
+        if (!hit) {
+          hit = unclaimed.find(
+            (x) => x.itemId === l.itemId && Math.abs(Number(x.quantity) - Number(l.quantity || 0)) < 0.0001,
+          );
+        }
+        if (hit) unclaimed.splice(unclaimed.indexOf(hit), 1);
+        return hit;
+      };
+
+      let subtotal = 0;
+      let lineDisc = 0;
+      let tax = 0;
+      lineEntities = dto.lines.map((l: any, idx: number) => {
+        const qty = Number(l.quantity || 0);
+        const rate = Number(l.unitPrice ?? l.rate ?? 0);
+        const disc = Number(l.discountAmount ?? l.discount ?? 0);
+        const taxable = Math.max(0, round2(qty * rate - disc));
+        const taxRate = Number(l.taxRate ?? l.gstRate ?? 0);
+        const lineTax = round2((taxable * taxRate) / 100);
+        subtotal += qty * rate;
+        lineDisc += disc;
+        tax += lineTax;
+        const existing = claim(l);
+        return this.lineRepo!.create({
+          ...(existing ? { id: existing.id } : {}),
+          invoiceId: invoice.id,
+          lineNumber: idx + 1,
+          itemId: isUuid(l.itemId) ? l.itemId : existing?.itemId ?? null,
+          itemCode: l.itemCode || existing?.itemCode || null,
+          description: l.description || existing?.description || null,
+          socNumber: l.socNumber || existing?.socNumber || invoice.salesOrder?.orderNumber || null,
+          quantity: qty,
+          uomId: isUuid(l.uomId) ? l.uomId : existing?.uomId ?? null,
+          uomCode: l.uomCode || existing?.uomCode || 'GRS',
+          unitPrice: rate,
+          discountAmount: disc,
+          taxRate,
+          taxAmount: lineTax,
+          lineTotal: round2(taxable + lineTax),
+        });
+      });
+      const headerDiscount = Math.max(round2(lineDisc), round2(Number(dto.discountAmount ?? lineDisc)));
+      computed = {
+        subtotal: round2(subtotal),
+        discount: headerDiscount,
+        tax: round2(tax),
+        total: Math.max(0, round2(subtotal - headerDiscount + tax)),
+      };
+    }
+
+    const nextTotal = computed ? computed.total : round2(Number(dto.totalAmount ?? invoice.totalAmount ?? 0));
     const paidAmt = Number(invoice.paidAmount ?? 0);
     const creditAmt = Number(invoice.creditNoteAmount ?? 0);
-    if (!isDraftOrPending && nextTotal < paidAmt - 0.01) {
+    if (!isDraftOrPending && nextTotal < paidAmt + creditAmt - 0.01) {
       throw new BadRequestException(
-        `Invoice total (${nextTotal}) cannot be reduced below already paid amount (${paidAmt}).`,
+        `Invoice total (${nextTotal}) cannot be reduced below the amount already settled (${round2(paidAmt + creditAmt)}).`,
       );
     }
 
+    const nextBalance = Math.max(0, round2(nextTotal - paidAmt - creditAmt));
     Object.assign(invoice, {
       salesOrderId: dto.salesOrderId ?? invoice.salesOrderId,
-      customerId: dto.customerId ?? invoice.customerId,
+      // The customer of a posted invoice owns its ledger row; it cannot move.
+      customerId: isDraftOrPending ? dto.customerId ?? invoice.customerId : invoice.customerId,
       invoiceDate: dto.invoiceDate ?? invoice.invoiceDate,
       dueDate: dto.dueDate ?? invoice.dueDate,
-      subtotal: dto.subtotal ?? invoice.subtotal,
-      discountAmount: dto.discountAmount ?? invoice.discountAmount,
-      taxAmount: dto.taxAmount ?? invoice.taxAmount,
+      paymentTerms: dto.paymentTerms ?? invoice.paymentTerms,
+      notes: dto.notes !== undefined ? dto.notes || null : invoice.notes,
+      subtotal: computed ? computed.subtotal : dto.subtotal ?? invoice.subtotal,
+      discountAmount: computed ? computed.discount : dto.discountAmount ?? invoice.discountAmount,
+      taxAmount: computed ? computed.tax : dto.taxAmount ?? invoice.taxAmount,
       totalAmount: nextTotal,
-      balance: Math.max(0, Math.round((nextTotal - paidAmt - creditAmt) * 100) / 100),
+      balance: nextBalance,
     });
+    // Re-derive the settlement status from the new balance.
+    if (['POSTED', 'PARTIAL', 'PAID'].includes(statusUpper)) {
+      if (paidAmt + creditAmt <= 0.009) invoice.status = 'Posted';
+      else invoice.status = nextBalance <= 0.009 ? 'Paid' : 'Partial';
+    }
 
-    const saved = await this.repo.save(invoice);
+    // Detach relations / computed helper fields before saving.
+    for (const k of [
+      'items', 'lines', 'customer', 'salesOrder', 'relatedDelivery', 'relatedQuotation', 'relatedReturns',
+      'originalInvoiceAmount', 'creditNoteAmountComputed', 'outstandingAmount',
+    ]) {
+      delete (invoice as any)[k];
+    }
+
+    const totalDelta = round2(nextTotal - previousTotal);
+    const runWork = async (manager?: EntityManager): Promise<SalesInvoice> => {
+      const invRepo = manager ? manager.getRepository(SalesInvoice) : this.repo;
+      if (manager) {
+        // The invoice was read before this transaction. Lock it and refuse the
+        // edit if a payment, credit note or another edit landed in between —
+        // saving the stale copy would overwrite that paid amount and balance.
+        const current = await invRepo
+          .createQueryBuilder('si')
+          .setLock('pessimistic_write')
+          .where('si.id = :id', { id: invoice.id })
+          .getOne();
+        const changed = (a: any, b: any) => Math.abs((Number(a) || 0) - (Number(b) || 0)) > 0.009;
+        if (
+          !current
+          || String(current.status || 'Pending') !== previousStatus
+          || changed(current.paidAmount, paidAmt)
+        ) {
+          throw new ConflictException(
+            `Invoice ${invoice.invoiceNo} was changed by someone else (payment, credit note or another edit). Refresh and edit again.`,
+          );
+        }
+      }
+      if (lineEntities) {
+        const lr = manager ? manager.getRepository(SalesInvoiceLine) : this.lineRepo!;
+        await lr.delete({ invoiceId: invoice.id });
+        await lr.save(lineEntities);
+      }
+      const saved = await invRepo.save(invoice);
+
+      // Posted invoice whose total moved: keep the customer ledger and GL in step.
+      if (!isDraftOrPending && Math.abs(totalDelta) > 0.009) {
+        await this.customerLedgerService.restateInvoiceDebit(
+          invoice.companyId,
+          invoice.id,
+          nextTotal,
+          isUuid(userId) ? userId : null,
+          manager,
+          `Admin override: total ${previousTotal} -> ${nextTotal}`,
+        );
+        try {
+          const taxDelta = round2(Number(saved.taxAmount || 0) - previousTax);
+          const revenueDelta = round2(totalDelta - taxDelta);
+          const abs = Math.abs;
+          const side = (amount: number, increaseIsCredit: boolean) =>
+            (amount > 0) === increaseIsCredit
+              ? { debit: 0, credit: abs(amount) }
+              : { debit: abs(amount), credit: 0 };
+          const lines: any[] = [
+            { accountCode: '1100', ...side(totalDelta, false), description: `AR adjustment - invoice ${invoice.invoiceNo}` },
+          ];
+          if (abs(revenueDelta) > 0.0001) {
+            lines.push({ accountCode: '4000', ...side(revenueDelta, true), description: `Sales revenue adjustment - ${invoice.invoiceNo}` });
+          }
+          if (abs(taxDelta) > 0.0001) {
+            lines.push({ accountCode: '2150', ...side(taxDelta, true), description: `Output GST adjustment - ${invoice.invoiceNo}` });
+          }
+          await withSavepoint(manager, 'invoice_adj_gl', () => this.autoPosting.postAutoJournal({
+            companyId: invoice.companyId,
+            journalType: JournalType.GENERAL,
+            voucherType: 'JV',
+            entryDate: new Date(),
+            description: `Admin override adjustment of sales invoice ${invoice.invoiceNo} (${previousTotal} -> ${nextTotal})`,
+            referenceType: 'SALES_INVOICE_ADJUSTMENT',
+            referenceId: invoice.id,
+            divisionId: invoice.divisionId || null,
+            actorId: isUuid(userId) ? userId : undefined,
+            manager,
+            lines,
+          }));
+        } catch (e: any) {
+          // GL may not be configured (missing accounts / closed period); the
+          // customer sub-ledger above stays authoritative, so log loudly.
+          this.logger.error(`GL adjustment for invoice ${invoice.invoiceNo} failed: ${e?.message || e}`);
+        }
+      }
+      return saved;
+    };
+
+    const saved =
+      typeof (this.dataSource as any)?.createQueryRunner === 'function'
+        ? await withTransaction(this.dataSource!, (manager) => runWork(manager))
+        : await runWork();
 
     if (!isDraftOrPending && isAdmin) {
       await recordAdminOverrideAudit(this.repo.manager, {
@@ -613,12 +811,14 @@ export class SalesInvoiceService implements OnModuleInit {
         targetType: 'SALES_INVOICE',
         targetId: saved.id,
         targetName: saved.invoiceNo,
-        previousStatus: invoice.status,
-        details: `Admin override edited sales invoice ${saved.invoiceNo} (Total: ${saved.totalAmount}, Balance: ${saved.balance})`,
+        previousStatus,
+        details:
+          `Admin override edited sales invoice ${saved.invoiceNo} (Total: ${previousTotal} -> ${nextTotal}, Balance: ${saved.balance}` +
+          `${Math.abs(totalDelta) > 0.009 ? '; customer ledger restated and GL adjustment journal posted' : ''})`,
       });
     }
 
-    return saved;
+    return this.findOne(saved.id, companyId, allowedDivisionIds);
   }
 
   async recordPayment(
@@ -747,11 +947,27 @@ export class SalesInvoiceService implements OnModuleInit {
 
     const runPostWork = async (manager?: any): Promise<SalesInvoice> => {
       const invRepo = manager ? manager.getRepository(SalesInvoice) : this.repo;
+      if (manager) {
+        // Lock the row and re-check: two clicks (or two users) on Post must not
+        // both pass the "Pending" check above and debit the customer twice.
+        const locked = await invRepo
+          .createQueryBuilder('si')
+          .setLock('pessimistic_write')
+          .where('si.id = :id', { id })
+          .getOne();
+        if (!locked || locked.status !== 'Pending') {
+          throw new ConflictException(
+            `Invoice ${invoice.invoiceNo} was already posted by another request. Refresh to see its current status.`,
+          );
+        }
+      }
       invoice.status = 'Posted';
       const saved = await invRepo.save(invoice);
 
       try {
-        await this.autoPosting.postSalesInvoice(
+        // Savepoint: a GL failure is tolerated (logged below) without aborting
+        // the posting transaction.
+        await withSavepoint(manager, 'invoice_gl', () => this.autoPosting.postSalesInvoice(
           invoice.companyId,
           invoice.invoiceNo,
           id,
@@ -765,13 +981,13 @@ export class SalesInvoiceService implements OnModuleInit {
             divisionId: invoice.divisionId || invoice.salesOrder?.divisionId || null,
             customerId: masterCustomerId || invoice.customerId || null,
           },
-        );
+        ));
       } catch (e: any) {
         this.logger.warn(`Auto-posting for sales invoice ${id} failed: ${e.message}`);
       }
 
       try {
-        await this.customerLedgerService.recordEntry(
+        await withSavepoint(manager, 'invoice_ledger', () => this.customerLedgerService.recordEntry(
           invoice.companyId,
           masterCustomerId,
           {
@@ -792,7 +1008,7 @@ export class SalesInvoiceService implements OnModuleInit {
           },
           userId,
           ...(manager ? [manager] : []),
-        );
+        ));
       } catch (e: any) {
         this.logger.error(`Customer ledger invoice posting for invoice ${id} failed: ${e.message}`, e.stack);
       }
@@ -866,6 +1082,26 @@ export class SalesInvoiceService implements OnModuleInit {
     }
     if (invoice.status === 'Paid') {
       throw new BadRequestException('Cannot cancel a fully paid invoice');
+    }
+    if (Number(invoice.paidAmount || 0) > 0.009) {
+      throw new BadRequestException(
+        `Invoice ${invoice.invoiceNo} already has payments recorded against it and cannot be cancelled.`,
+      );
+    }
+    // A posted invoice already sits in the customer ledger and the GL;
+    // flipping its status would leave that debit behind.
+    try {
+      const posted = await this.repo.manager.query(
+        `SELECT 1 FROM customer_ledger WHERE sales_invoice_id = $1 AND document_type = 'SALES_INVOICE' AND debit > 0 LIMIT 1`,
+        [invoice.id],
+      );
+      if (Array.isArray(posted) && posted.length > 0) {
+        throw new BadRequestException(
+          `Invoice ${invoice.invoiceNo} is already posted to the customer ledger. Reverse it with a Sales Return (credit note) instead of cancelling it.`,
+        );
+      }
+    } catch (e) {
+      if (e instanceof BadRequestException) throw e;
     }
     invoice.status = 'Cancelled';
     return this.repo.save(invoice);

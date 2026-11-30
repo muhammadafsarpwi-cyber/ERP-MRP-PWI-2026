@@ -2419,6 +2419,18 @@ addToDept(org, {
     const outputLines: OutputLine[] = requestedItems ?? [];
 
     const saved = await this.entryRepo.manager.transaction(async (manager) => {
+      // Serialize edits of the same entry: the stock delta below is measured
+      // against what is already posted, so two concurrent edits must not both
+      // read the same baseline and post the difference twice.
+      if (typeof (manager as any)?.getRepository === 'function') {
+        const lockRepo: any = manager.getRepository(ProductionEntry);
+        const lockQb: any = typeof lockRepo?.createQueryBuilder === 'function'
+          ? lockRepo.createQueryBuilder('pe_lock')
+          : null;
+        if (typeof lockQb?.setLock === 'function') {
+          await lockQb.setLock('pessimistic_write').where('pe_lock.id = :id', { id: entry.id }).getOne();
+        }
+      }
       let previous: PostedMovements | null = null;
       // Nipples of a batch that went through "Complete Nipple" belong to that
       // flow: this edit must neither reverse nor re-post them.
@@ -2447,7 +2459,7 @@ addToDept(org, {
 
       const updated = await manager.getRepository(ProductionEntry).save(entry);
       (updated as any).nippleOwnedByCompletion = nippleOwnedByCompletion;
-      await this.persistChildren(updated.id, companyId, requestedItems, dto.downtimes, userId, true);
+      await this.persistChildren(updated.id, companyId, requestedItems, dto.downtimes, userId, true, manager);
 
       if (!reconcile || !resolved.warehouseId || !previous) return updated;
 
@@ -2574,14 +2586,21 @@ addToDept(org, {
     downtimes?: Array<{ lineNumber?: number; downtimeReasonId?: string | null; downtimeReason?: string | null; downtimeHours: number; remarks?: string | null }>,
     userId?: string,
     replace = false,
+    manager?: EntityManager,
   ): Promise<void> {
+    // Inside an edit's transaction the child rows must be written with that
+    // transaction, so a failed stock posting also rolls the lines back.
+    const txItemRepo: any = manager?.getRepository?.(this.entryItemRepo.target);
+    const txDowntimeRepo: any = manager?.getRepository?.(this.entryDowntimeRepo.target);
+    const itemRepo = typeof txItemRepo?.delete === 'function' ? txItemRepo : this.entryItemRepo;
+    const downtimeRepo = typeof txDowntimeRepo?.delete === 'function' ? txDowntimeRepo : this.entryDowntimeRepo;
     if (replace) {
       // PATCH semantics (TASK #39 round-trip): only replace a child collection
       // when the request actually carries it. Omitting the array must never wipe
       // persisted child rows — this is what made a remarks-only PATCH silently
       // delete every production item + downtime line of an entry.
-      if (items !== undefined) await this.entryItemRepo.delete({ productionEntryId: entryId });
-      if (downtimes !== undefined) await this.entryDowntimeRepo.delete({ productionEntryId: entryId });
+      if (items !== undefined) await itemRepo.delete({ productionEntryId: entryId });
+      if (downtimes !== undefined) await downtimeRepo.delete({ productionEntryId: entryId });
     }
     if (items && items.length) {
       const rows = items.map((it, idx) =>
@@ -2601,7 +2620,7 @@ addToDept(org, {
           updatedBy: userId ?? null,
         }),
       );
-      await this.entryItemRepo.save(rows);
+      await itemRepo.save(rows);
     }
     if (downtimes && downtimes.length) {
       const rows = downtimes.map((dt, idx) =>
@@ -2617,7 +2636,7 @@ addToDept(org, {
           updatedBy: userId ?? null,
         }),
       );
-      await this.entryDowntimeRepo.save(rows);
+      await downtimeRepo.save(rows);
     }
   }
 
@@ -3780,10 +3799,11 @@ addToDept(org, {
       });
     }
     const result = [...outputs.values()];
-    const isHandPacking = !entry.machineId ||
-      entry.machineNo === 'N/A (Hand Packing)' ||
-      (entry.machineNo && entry.machineNo.toLowerCase().includes('hand packing')) ||
-      (entry.remarks && entry.remarks.includes('[HAND PACKING]'));
+    // Only genuine Hand Packing entries (recognised by machine number or
+    // remarks, the same test used everywhere else) may exceed 4 items. A
+    // missing machine link alone (machine number typed, no Machine Master
+    // record) no longer exempts an entry from the limit.
+    const isHandPacking = this.isHandPackingRef(entry);
 
     if (!isHandPacking && result.length > 4) {
       throw new BadRequestException('A maximum of 4 production items per entry is allowed');
@@ -4760,6 +4780,32 @@ addToDept(org, {
     return (valid.length ? valid : boms)[0];
   }
 
+  /**
+   * Nipple item for a spoke set, from its name ("<spoke>__<nipple spec>") matched against the
+   * company's FG-NP-* items. Throws instead of guessing when no single nipple item matches.
+   */
+  private async resolveNippleCodeForSpokeSet(companyId: string, fgItem: Item | null | undefined): Promise<string> {
+    const norm = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const name = String(fgItem?.name || '');
+    const spec = norm(name.includes('__') ? name.split('__').slice(1).join(' ') : name.split('_').slice(1).join(' '));
+    if (spec) {
+      const nipples = await this.itemRepo
+        .createQueryBuilder('i')
+        .where('i.companyId = :companyId', { companyId })
+        .andWhere("i.itemCode LIKE 'FG-NP-%'")
+        .getMany();
+      const specCore = spec.replace(/nipple$/, '');
+      const hits = nipples.filter((n) => {
+        const nn = norm(n.name).replace(/nipple$/, '').replace(/frontwheel/, '');
+        return nn && specCore && (nn === specCore || nn.includes(specCore) || specCore.includes(nn));
+      });
+      if (hits.length === 1) return hits[0].itemCode;
+    }
+    throw new BadRequestException(
+      `Cannot tell which nipple item ${fgItem?.itemCode || 'this spoke set'} uses. Add "NippleCode: FG-NP-xxx" to the batch remarks, then add nipples again.`,
+    );
+  }
+
   /** True when the entry represents an incomplete Hand Packing batch awaiting nipples (WITHOUT_NIPPLE). */
   private isWithoutNippleEntry(entryRef: any): boolean {
     if (!entryRef) return false;
@@ -5356,9 +5402,18 @@ addToDept(org, {
       } else {
         const qtyMatch = remarks.match(/Cartons:\s*[\d.]+\s*\(\s*([\d.]+)\s*Gross(?:\s*\/\s*([\d.]+)\s*PCS)?\s*\)/i);
         const nipCodeMatch = remarks.match(/NippleCode:\s*([A-Za-z0-9_-]+)/i);
-        nippleItemCode = nipCodeMatch ? nipCodeMatch[1].trim() : 'FG-NP-001';
-        totalPendingGross = qtyMatch ? (parseFloat(qtyMatch[1]) || totalCartons * 10) : totalCartons * 10;
-        totalPendingPcs = qtyMatch && qtyMatch[2] ? parseFloat(qtyMatch[2]) : (Number(entry.actualQuantity) || Math.round(totalPendingGross * 144));
+        // No nipple code on the batch (e.g. remarks rewritten by a Safety Stock shift):
+        // resolve it from the spoke set's own name ("...__125-S9 Nipple" -> FG-NP-005)
+        // instead of assuming FG-NP-001, which deducted the wrong nipple.
+        nippleItemCode = nipCodeMatch
+          ? nipCodeMatch[1].trim()
+          : await this.resolveNippleCodeForSpokeSet(companyId, fgItem);
+        // Quantities come from the batch's own pieces (CS items pack 10.556 GRS/CTN, not 10).
+        const batchPcs = Number(entry.actualQuantity) || 0;
+        totalPendingPcs = qtyMatch && qtyMatch[2] ? parseFloat(qtyMatch[2]) : (batchPcs || Math.round(totalCartons * 10 * 144));
+        totalPendingGross = qtyMatch && parseFloat(qtyMatch[1])
+          ? parseFloat(qtyMatch[1])
+          : Math.round((totalPendingPcs / 144) * 100) / 100;
       }
 
       deductedGross = Math.round((totalPendingGross * ratio) * 100) / 100;

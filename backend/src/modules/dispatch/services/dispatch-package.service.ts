@@ -1,4 +1,9 @@
 import {
+  extractAuditActor,
+  isAdministratorRequest,
+  recordAdminOverrideAudit,
+} from '../../../common/utils/admin-override.util';
+import {
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -181,6 +186,90 @@ export class DispatchPackageService {
     }
 
     return pkg;
+  }
+
+  /**
+   * Edit a package's transport / reference details.
+   *
+   * OPEN packages may be edited by anyone with update permission. FINALIZED
+   * and DISPATCHED packages require an Administrator (Admin Override Edit).
+   * Packed units, customer, sales order, warehouse and gate pass are changed
+   * through their own flows (scan / remove unit, link gate pass), so they are
+   * rejected here. A dispatch package does not move stock or post to any
+   * ledger; the delivery note linked to it does.
+   */
+  async updatePackage(
+    id: string,
+    dto: Record<string, any>,
+    companyId: string,
+    userId?: string,
+    userName?: string,
+    req?: any,
+  ): Promise<DispatchPackage> {
+    const pkg = await this.findOne(id, companyId);
+    const previousStatus = String(pkg.status);
+    const isOpen = pkg.status === DispatchPackageStatus.OPEN;
+    if (pkg.status === DispatchPackageStatus.CANCELLED) {
+      throw new BadRequestException('Cancelled packages cannot be edited.');
+    }
+    const isAdmin = !isOpen && req ? await isAdministratorRequest(req, this.packageRepo.manager) : false;
+    if (!isOpen && !isAdmin) {
+      throw new BadRequestException('Only open packages can be edited. Ask an Administrator for an override edit.');
+    }
+
+    const differs = (a: any, b: any) => a !== undefined && String(a ?? '') !== String(b ?? '');
+    const locked: string[] = [];
+    if (differs(dto.customerId, pkg.customerId)) locked.push('customer');
+    if (differs(dto.salesOrderId, pkg.salesOrderId)) locked.push('sales order');
+    if (differs(dto.warehouseId, pkg.warehouseId)) locked.push('warehouse');
+    if (differs(dto.gatePassNo, pkg.gatePassNo)) locked.push('gate pass (use Link Gate Pass)');
+    if (dto.units !== undefined) locked.push('packed units (scan or remove units instead)');
+    if (locked.length > 0) {
+      throw new BadRequestException(`The ${locked.join(', ')} of package ${pkg.packageNo} cannot be changed by an edit.`);
+    }
+
+    const clean = (v: any) => (v === undefined ? undefined : v === null || String(v).trim() === '' ? null : String(v).trim());
+    const editable = ['vehicleNo', 'driverName', 'driverPhone', 'dispatchLocation', 'remarks', 'packageDate'] as const;
+    const changes: Record<string, { from: any; to: any }> = {};
+    for (const key of editable) {
+      const next = clean(dto[key]);
+      if (next === undefined) continue;
+      if (key === 'packageDate' && next === null) continue;
+      if (String(next ?? '') !== String((pkg as any)[key] ?? '')) {
+        changes[key] = { from: (pkg as any)[key] ?? null, to: next };
+      }
+    }
+    if (Object.keys(changes).length === 0) return pkg;
+
+    const patch: Record<string, any> = {};
+    for (const [k, v] of Object.entries(changes)) patch[k] = v.to;
+    await this.packageRepo.update(pkg.id, patch);
+
+    await this.recordAudit(
+      pkg.id,
+      companyId,
+      DispatchPackageAction.PACKAGE_EDITED,
+      null,
+      null,
+      { changes, adminOverride: !isOpen, previousStatus },
+      userId,
+      userName,
+    );
+    if (!isOpen && isAdmin) {
+      await recordAdminOverrideAudit(this.packageRepo.manager, {
+        actor: extractAuditActor(req),
+        targetType: 'DISPATCH_PACKAGE',
+        targetId: pkg.id,
+        targetName: pkg.packageNo,
+        previousStatus,
+        details:
+          `Admin override edited dispatch package ${pkg.packageNo}: ` +
+          Object.entries(changes)
+            .map(([k, v]) => `${k} "${v.from ?? ''}" -> "${v.to ?? ''}"`)
+            .join('; '),
+      });
+    }
+    return this.findOne(pkg.id, companyId);
   }
 
   // ════════════════════════════════════════════════════════════════════════════

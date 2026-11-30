@@ -3,6 +3,7 @@ import {
   extractAuditActor,
   isAdministratorRequest,
   recordAdminOverrideAudit,
+  describeLineChanges,
 } from '../../../common/utils/admin-override.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
@@ -1131,13 +1132,87 @@ export class SalesDeliveryService implements OnModuleInit {
     let taxAmount = Number(delivery.taxAmount || 0);
     let totalAmount = Number(delivery.totalAmount || 0);
 
+    // Admin Override safety: once a delivery has posted stock (CONFIRMED, or
+    // legacy rows in stock_ledger), the stock ledger, inventory_balances and
+    // the SOC shipped quantities were all derived from its lines. Re-posting a
+    // changed item / quantity / UOM / warehouse would need a full reversal, so
+    // those changes are blocked here; prices, tax, dates, carrier, notes and
+    // other header details remain editable.
+    const existingLines: any[] = (await this.lineRepo.find({ where: { deliveryId: id } })) || [];
+    let stockPosted = statusUpper === 'CONFIRMED';
+    if (!stockPosted && !isDraft) {
+      try {
+        const rows = await this.repo.manager.query(
+          `SELECT 1 FROM stock_ledger WHERE reference_type = 'SALES_DELIVERY' AND reference_id = $1 LIMIT 1`,
+          [id],
+        );
+        stockPosted = Array.isArray(rows) && rows.length > 0;
+      } catch {
+        stockPosted = false;
+      }
+    }
+    if (stockPosted) {
+      const blocked: string[] = [];
+      if (isUuid(dto.warehouseId) && dto.warehouseId !== delivery.warehouseId) blocked.push('warehouse');
+      if (dto.salesOrderId !== undefined && (dto.salesOrderId || null) !== (delivery.salesOrderId || null)) {
+        blocked.push('linked sales order');
+      }
+      if (Array.isArray(dto.lines) && dto.lines.length > 0) {
+        const socTag = (desc: any) => {
+          const m = String(desc || '').match(/\[SOC:\s*([^\]]+)\]/i);
+          if (m) return m[1].trim().toUpperCase();
+          // Untagged lines belong to the header SOC.
+          return String(delivery.salesOrder?.orderNumber || delivery.salesOrderNumber || '').toUpperCase();
+        };
+        const sig = (l: any) =>
+          [
+            l.itemId || '',
+            l.uomId || '',
+            (isUuid(l.warehouseId) ? l.warehouseId : delivery.warehouseId) || '',
+            (Math.round(Number(l.quantity || 0) * 10000) / 10000).toFixed(4),
+            socTag(l.description ?? l.itemName),
+          ].join('|');
+        const before = existingLines.map(sig).sort();
+        const after = dto.lines.map(sig).sort();
+        if (before.length !== after.length || before.some((v, i) => v !== after[i])) {
+          blocked.push('line items, quantities, UOM or SOC allocation');
+        }
+      }
+      if (blocked.length > 0) {
+        throw new BadRequestException(
+          `Delivery ${delivery.deliveryNumber} has already posted stock, so its ${blocked.join(', ')} cannot be changed by an override edit. ` +
+            'Prices, tax, dates, carrier, tracking, gate pass and notes can still be edited. ' +
+            'To change goods or quantities, record a Sales Return for this delivery and issue a new delivery note.',
+        );
+      }
+    }
+
+    let pendingLines: SalesDeliveryLine[] | null = null;
     if (dto.lines && Array.isArray(dto.lines) && dto.lines.length > 0) {
       subtotal = 0;
       taxAmount = 0;
       totalAmount = 0;
 
-      await this.lineRepo.delete({ deliveryId: id });
+      // Reuse existing line ids (sales_return_lines.sales_delivery_line_id
+      // points at them) — match on the id sent by the client first, then on
+      // the first unused line for the same item.
+      const existingIds = new Set(existingLines.map((l) => l.id));
+      const claimed = new Set<string>();
+      const claimId = (l: any): string | undefined => {
+        if (typeof l?.id === 'string' && existingIds.has(l.id) && !claimed.has(l.id)) {
+          claimed.add(l.id);
+          return l.id;
+        }
+        const match = existingLines.find((ex) => ex.itemId && ex.itemId === l?.itemId && !claimed.has(ex.id));
+        if (match) {
+          claimed.add(match.id);
+          return match.id;
+        }
+        return undefined;
+      };
+
       const newLines = dto.lines.map((l: any, idx: number) => {
+        const reusedId = claimId(l);
         const qty = Number(l.quantity || 0);
         const rate = Number(l.unitPrice || l.rate || 0);
         const lSub = qty * rate;
@@ -1148,6 +1223,7 @@ export class SalesDeliveryService implements OnModuleInit {
         totalAmount += lTot;
 
         return this.lineRepo.create({
+          ...(reusedId ? { id: reusedId } : {}),
           deliveryId: id,
           lineNumber: idx + 1,
           itemId: isUuid(l.itemId) ? l.itemId : null,
@@ -1161,25 +1237,50 @@ export class SalesDeliveryService implements OnModuleInit {
         });
       });
 
-      await this.lineRepo.save(newLines);
+      pendingLines = newLines;
     }
 
-    await this.repo.update(id, {
-      salesOrderId: dto.salesOrderId !== undefined ? (dto.salesOrderId || null) : delivery.salesOrderId,
-      customerPo: dto.customerPo !== undefined ? (dto.customerPo || null) : delivery.customerPo,
-      deliveryDate: dto.deliveryDate ? dto.deliveryDate : delivery.deliveryDate,
-      expectedDate: dto.expectedDate ? dto.expectedDate : null,
-      warehouseId: isUuid(dto.warehouseId) ? dto.warehouseId : delivery.warehouseId,
-      shipToAddress: dto.shipToAddress !== undefined ? (dto.shipToAddress || null) : delivery.shipToAddress,
-      carrier: dto.carrier !== undefined ? (dto.carrier || null) : delivery.carrier,
-      trackingNumber: dto.trackingNumber !== undefined ? (dto.trackingNumber || null) : delivery.trackingNumber,
-      gatePassNumber: dto.gatePassNumber !== undefined ? (dto.gatePassNumber ? String(dto.gatePassNumber).trim() : null) : delivery.gatePassNumber,
-      notes: dto.notes !== undefined ? (dto.notes || null) : delivery.notes,
-      subtotal,
-      taxAmount,
-      totalAmount,
-      updatedBy: safeUserId,
-    });
+    const lineChangeSummary =
+      !isDraft && Array.isArray(dto.lines) && dto.lines.length > 0
+        ? await describeLineChanges(this.repo.manager, existingLines, dto.lines)
+        : '';
+
+    // Lines and header are written together: a failure part-way must never
+    // leave the delivery with its old lines deleted and no new ones.
+    const writeDelivery = async (deliveryRepo: Repository<SalesDelivery>, linesRepo: Repository<SalesDeliveryLine>) => {
+      if (pendingLines) {
+        await linesRepo.delete({ deliveryId: id });
+        await linesRepo.save(pendingLines);
+      }
+      await deliveryRepo.update(id, {
+        salesOrderId: dto.salesOrderId !== undefined ? (dto.salesOrderId || null) : delivery.salesOrderId,
+        customerPo: dto.customerPo !== undefined ? (dto.customerPo || null) : delivery.customerPo,
+        deliveryDate: dto.deliveryDate ? dto.deliveryDate : delivery.deliveryDate,
+        expectedDate: dto.expectedDate ? dto.expectedDate : null,
+        warehouseId: isUuid(dto.warehouseId) ? dto.warehouseId : delivery.warehouseId,
+        shipToAddress: dto.shipToAddress !== undefined ? (dto.shipToAddress || null) : delivery.shipToAddress,
+        carrier: dto.carrier !== undefined ? (dto.carrier || null) : delivery.carrier,
+        trackingNumber: dto.trackingNumber !== undefined ? (dto.trackingNumber || null) : delivery.trackingNumber,
+        gatePassNumber: dto.gatePassNumber !== undefined ? (dto.gatePassNumber ? String(dto.gatePassNumber).trim() : null) : delivery.gatePassNumber,
+        notes: dto.notes !== undefined ? (dto.notes || null) : delivery.notes,
+        subtotal,
+        taxAmount,
+        totalAmount,
+        updatedBy: safeUserId,
+      });
+    };
+    if (typeof (this.repo.manager as any)?.transaction === 'function') {
+      await this.repo.manager.transaction((m) => {
+        const txDelivery: any = m?.getRepository?.(SalesDelivery);
+        const txLines: any = m?.getRepository?.(SalesDeliveryLine);
+        return writeDelivery(
+          typeof txDelivery?.update === 'function' ? txDelivery : this.repo,
+          typeof txLines?.delete === 'function' ? txLines : this.lineRepo,
+        );
+      });
+    } else {
+      await writeDelivery(this.repo, this.lineRepo);
+    }
 
     if (!isDraft && isAdmin) {
       await recordAdminOverrideAudit(this.repo.manager, {
@@ -1188,7 +1289,10 @@ export class SalesDeliveryService implements OnModuleInit {
         targetId: delivery.id,
         targetName: delivery.deliveryNumber,
         previousStatus: delivery.status,
-        details: `Admin override edited sales delivery ${delivery.deliveryNumber} (Total: ${totalAmount})`,
+        details:
+          `Admin override edited sales delivery ${delivery.deliveryNumber} ` +
+          `(Total: ${Number(delivery.totalAmount || 0)} -> ${totalAmount}; stock posted: ${stockPosted ? 'yes, stock unchanged' : 'no'})` +
+          (lineChangeSummary ? ` ${lineChangeSummary}` : ''),
       });
     }
 

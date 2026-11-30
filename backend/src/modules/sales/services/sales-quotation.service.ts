@@ -3,6 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SalesQuotation, SalesQuotationItem, SalesCustomer, SalesOrder } from '../entities';
 import { SalesOrderService } from './sales-order.service';
+import {
+  describeLineChanges,
+  extractAuditActor,
+  isAdministratorRequest,
+  recordAdminOverrideAudit,
+} from '../../../common/utils/admin-override.util';
 
 @Injectable()
 export class SalesQuotationService {
@@ -88,6 +94,21 @@ export class SalesQuotationService {
     if (companyId) { qb.where('sq.companyId = :companyId', { companyId }); hasWhere = true; }
     if (status) { qb[hasWhere ? 'andWhere' : 'where']('sq.status = :status', { status }); hasWhere = true; }
     if (search) { qb[hasWhere ? 'andWhere' : 'where']('sq.quotationNumber ILIKE :search', { search: `%${search}%` }); hasWhere = true; }
+    // Quotations carry no division. For an explicit Division filter a
+    // quotation belongs to a division when it was converted into one of that
+    // division's orders, or quotes at least one of that division's items.
+    const filterDivisionId = filter.divisionId && String(filter.divisionId).toUpperCase() !== 'ALL' ? String(filter.divisionId) : null;
+    if (filterDivisionId) {
+      qb[hasWhere ? 'andWhere' : 'where'](
+        `(EXISTS (SELECT 1 FROM erp_sales.sales_orders so
+                   WHERE so.quotation_id = sq.id AND so.deleted_at IS NULL AND so.division_id = :filterDivisionId)
+          OR EXISTS (SELECT 1 FROM erp_sales.quotation_items qi
+                       JOIN public.items qit ON qit.id = qi.item_id
+                      WHERE qi.quotation_id = sq.id AND qit.division_id = :filterDivisionId))`,
+        { filterDivisionId },
+      );
+      hasWhere = true;
+    }
     const validSortFields = ['createdAt', 'quotationNumber', 'quotationDate', 'status', 'totalAmount'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';
     const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
@@ -120,11 +141,23 @@ export class SalesQuotationService {
     }
   }
 
-  async update(id: string, dto: any, userId?: string, companyId?: string): Promise<SalesQuotation> {
+  async update(id: string, dto: any, userId?: string, companyId?: string, req?: any): Promise<SalesQuotation> {
     const quotation = await this.findOne(id, companyId);
-    if (quotation.status !== 'Draft') {
-      throw new BadRequestException('Can only update quotations in Draft status');
+    const previousStatus = String(quotation.status || 'Draft');
+    const statusUpper = previousStatus.toUpperCase();
+    const isDraft = statusUpper === 'DRAFT';
+    const isAdmin = !isDraft && req ? await isAdministratorRequest(req, this.repo.manager) : false;
+    if (!isDraft) {
+      if (!isAdmin) {
+        throw new BadRequestException('Can only update quotations in Draft status');
+      }
+      if (statusUpper === 'CANCELLED') {
+        throw new BadRequestException('Cancelled quotations cannot be edited.');
+      }
     }
+
+    const previousTotal = Number(quotation.totalAmount || 0);
+    const existingItems = (await this.itemRepo.find({ where: { quotationId: quotation.id } })) || [];
 
     Object.assign(quotation, {
       customerId: dto.customerId ?? quotation.customerId,
@@ -137,7 +170,75 @@ export class SalesQuotationService {
       notes: dto.notes ?? quotation.notes,
     });
 
-    return this.repo.save(quotation);
+    let lineChangeSummary = '';
+    const validItems = Array.isArray(dto.items)
+      ? dto.items.filter((it: any) => it && it.itemId && String(it.itemId).trim() !== '')
+      : null;
+    if (validItems && validItems.length > 0) {
+      if (!isDraft) {
+        lineChangeSummary = await describeLineChanges(this.repo.manager, existingItems, validItems);
+      }
+      const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+      const unclaimed = [...existingItems];
+      await this.itemRepo.delete({ quotationId: quotation.id });
+      let subtotal = 0;
+      let tax = 0;
+      let lineNumber = 1;
+      for (const itemDto of validItems) {
+        const base = round2(
+          Number(itemDto.quantity || 0) * Number(itemDto.unitPrice || 0) * (1 - Number(itemDto.discountPercent || 0) / 100),
+        );
+        const lineTax = round2(Number(itemDto.taxAmount || 0));
+        let reuse = typeof itemDto.id === 'string' ? unclaimed.find((x) => x.id === itemDto.id) : undefined;
+        if (!reuse) reuse = unclaimed.find((x) => x.itemId === itemDto.itemId);
+        if (reuse) unclaimed.splice(unclaimed.indexOf(reuse), 1);
+        await this.itemRepo.save(
+          this.itemRepo.create({
+            ...(reuse ? { id: reuse.id } : {}),
+            quotationId: quotation.id,
+            lineNumber: lineNumber++,
+            itemId: itemDto.itemId,
+            description: itemDto.description || null,
+            quantity: itemDto.quantity,
+            uomId: itemDto.uomId,
+            unitPrice: itemDto.unitPrice,
+            discountPercent: itemDto.discountPercent || 0,
+            taxAmount: lineTax,
+            lineTotal: round2(base + lineTax),
+            deliveryDate: itemDto.deliveryDate || null,
+          }),
+        );
+        subtotal += base;
+        tax += lineTax;
+      }
+      quotation.subtotal = round2(subtotal);
+      quotation.taxAmount = round2(tax);
+      quotation.totalAmount = round2(subtotal - Number(quotation.discountAmount || 0) + tax);
+    } else {
+      quotation.totalAmount =
+        Number(quotation.subtotal || 0) - Number(quotation.discountAmount || 0) + Number(quotation.taxAmount || 0);
+    }
+
+    delete (quotation as any).items;
+    delete (quotation as any).customer;
+    delete (quotation as any).relatedSalesOrder;
+    await this.repo.save(quotation);
+
+    if (!isDraft && isAdmin) {
+      await recordAdminOverrideAudit(this.repo.manager, {
+        actor: extractAuditActor(req),
+        targetType: 'SALES_QUOTATION',
+        targetId: quotation.id,
+        targetName: quotation.quotationNumber,
+        previousStatus,
+        details:
+          `Admin override edited quotation ${quotation.quotationNumber} (Total: ${previousTotal} -> ${quotation.totalAmount}). ` +
+          'A sales order already converted from this quotation is not changed.' +
+          (lineChangeSummary ? ` ${lineChangeSummary}` : ''),
+      });
+    }
+
+    return this.findOne(quotation.id, companyId);
   }
 
   async submit(id: string, userId?: string, companyId?: string): Promise<SalesQuotation> {
