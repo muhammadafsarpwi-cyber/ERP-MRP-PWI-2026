@@ -73,7 +73,7 @@ export const fgrUnitOf = (r: Pick<FgrRow, 'uom' | '__unit'>): string => r.uom ||
 export const filterFgrRows = (rows: FgrRow[], search: string): FgrRow[] => {
   const q = search.trim().toLowerCase();
   return rows.filter((r) => {
-    if (!(Number(r.readyQty) > 0)) return false;
+    if (!(Math.round(Number(r.readyQty) || 0) > 0)) return false;
     if (!q) return true;
     return [r.customerName, r.socNo, r.itemCode, r.itemName, r.packingStyle].some((v) => norm(v).includes(q));
   });

@@ -63,6 +63,17 @@ export interface FgrAvailableRow {
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
+/**
+ * Loose nipple stock (FG-NP-… components, or a "Nipple" item that is not a
+ * spoke set "Spoke__Nipple") is not ready finished goods for dispatch; same
+ * rule as the Pipeline Overview nipple analytics.
+ */
+export function isLooseNippleItem(itemCode: unknown, itemName: unknown): boolean {
+  const code = String(itemCode ?? '').toUpperCase();
+  const name = String(itemName ?? '');
+  return code.startsWith('FG-NP-') || (name.toLowerCase().includes('nipple') && !name.includes('_'));
+}
+
 export function packingStyleOf(remarks: unknown): string {
   const m = String(remarks ?? '').match(/Style:\s*([^|\]\n]+)/i);
   const style = m ? m[1].trim() : '';
@@ -143,6 +154,7 @@ export function computeFgrAvailable(input: {
   const groups = new Map<string, Group>();
   for (const b of input.batches) {
     if (!b.itemId || !(Number(b.qty) > 0)) continue;
+    if (isLooseNippleItem(b.itemCode, b.itemName)) continue;
     if (isOpenWithoutNipplePacking({ packingMode: b.packingMode, remarks: b.remarks })) continue;
     let key: string;
     let order: FgrOpenOrder | null = null;
@@ -185,7 +197,7 @@ export function computeFgrAvailable(input: {
     });
     const itemIds = new Set<string>([...Array.from(byItem.keys())]);
     input.warehouseByItem.forEach((w, id) => {
-      if (inScope(w.divisionId) && Number(w.qty) > 0) itemIds.add(id);
+      if (inScope(w.divisionId) && Number(w.qty) > 0 && !isLooseNippleItem(w.itemCode, w.itemName)) itemIds.add(id);
     });
     itemIds.forEach((itemId) => {
       const list = byItem.get(itemId) || [];
@@ -203,7 +215,7 @@ export function computeFgrAvailable(input: {
           p.left -= cut;
           excess -= cut;
         }
-      } else if (onHand > packed + 0.0001 && w) {
+      } else if (onHand - packed >= 0.5 && w) {
         const extra = onHand - packed;
         pieces.push({
           groupKey: `SAFETY__${itemId}`,
@@ -271,7 +283,8 @@ export function computeFgrAvailable(input: {
       readyQty: round2(r.readyQty),
       readyPcs: Math.round(r.readyPcs),
     }))
-    .filter((r) => r.readyQty > 0)
+    // Zero-hide: a row that rounds to 0 in the sales unit is not shown.
+    .filter((r) => Math.round(r.readyQty) > 0)
     .sort(
       (a, b) =>
         Number(a.isSafetyStock) - Number(b.isSafetyStock) ||

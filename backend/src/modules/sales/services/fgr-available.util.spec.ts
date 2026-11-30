@@ -91,4 +91,18 @@ describe('computeFgrAvailable (Sales Intelligence: FGR Available)', () => {
       expect.objectContaining({ customerName: SAFETY_STOCK_CUSTOMER, packingStyle: 'Not recorded', readyQty: 5000, uom: 'M' }),
     ]);
   });
+
+  it('leaves out loose nipple stock and rounding left-overs below one unit', () => {
+    const rows = computeFgrAvailable({
+      openOrders: [],
+      batches: [],
+      dispatchedBySocItem: new Map(),
+      warehouseByItem: new Map<string, FgrWarehouseStock>([
+        ['np', { itemId: 'np', itemCode: 'FG-NP-005', itemName: '125-S9 Nipple', uom: 'GRS', qty: 16824, pcs: 2422656 }],
+        ['spk012', { itemId: 'spk012', itemCode: 'SPI-FG-SPK-012', itemName: 'RM Spoke (CS)__RM-250*17 Nipple', uom: 'GRS', qty: 0.44, pcs: 64 }],
+        ['spk001', { itemId: 'spk001', itemCode: 'SPI-FG-SPK-001', itemName: '250X17 Spoke__225X17 Nipple', uom: 'GRS', qty: 1850, pcs: 266400 }],
+      ]),
+    });
+    expect(rows.map((r) => [r.itemCode, r.readyQty])).toEqual([['SPI-FG-SPK-001', 1850]]);
+  });
 });

@@ -2474,7 +2474,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       label="Total Order Demand"
                       icon={<ShoppingCartOutlined />}
                       accent="#7c3aed"
-                      subLabel={`Open order demand · ${fulfillmentSummary.openOrdersCount} active orders`}
+                      subLabel={`Open order demand · ${fulfillmentSummary.openOrdersCount} active order${fulfillmentSummary.openOrdersCount === 1 ? '' : 's'}`}
                     />
                     <ActionKpiCard
                       {...qtyKpi(fulfillmentSummary.packedInPeriod)}
@@ -2497,7 +2497,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       label="Delivered to Customers"
                       icon={<CheckCircleOutlined />}
                       accent="#16a34a"
-                      subLabel={`Dispatched in selected period (${periodText}) · ${fulfillmentSummary.deliveryNotes} delivery notes`}
+                      subLabel={`Dispatched in selected period (${periodText}) · ${fulfillmentSummary.deliveryNotes} delivery note${fulfillmentSummary.deliveryNotes === 1 ? '' : 's'}`}
                     />
                     <ActionKpiCard
                       {...qtyKpi(fulfillmentSummary.remaining)}
