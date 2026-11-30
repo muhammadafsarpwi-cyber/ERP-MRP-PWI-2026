@@ -53,6 +53,26 @@ export class SalesDeliveryController {
     return { success: true, data };
   }
 
+  @Get('soc-packing-availability')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.deliveries.view', 'sales.deliveries.create')
+  @ApiOperation({ summary: 'SOC Packing Checkpoint: packed, already dispatched and available GRS per SOC and item' })
+  async getSocPackingAvailability(
+    @Req() req: any,
+    @Query('socNos') socNos?: string,
+    @Query('excludeDeliveryId') excludeDeliveryId?: string,
+  ) {
+    const companyId = req.erpUser?.defaultCompanyId;
+    const socs = String(socNos || '')
+      .split(',')
+      .map((s) => s.trim().slice(0, 100))
+      .filter(Boolean)
+      .slice(0, 300);
+    const { bySoc, enabled } = await this.service.getSocPackingAvailability(companyId, socs, { excludeDeliveryId });
+    return { success: true, data: { enabled, bySoc } };
+  }
+
   @Get(':id')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()
@@ -72,7 +92,7 @@ export class SalesDeliveryController {
   async create(@Req() req: any, @Body() dto: CreateSalesDeliveryDto) {
     const userId = req.user?.id;
     dto.companyId = req.erpUser?.defaultCompanyId;
-    const delivery = await this.service.create(dto, userId);
+    const delivery = await this.service.create(dto, userId, req);
     return { success: true, data: delivery, message: 'Sales delivery created successfully' };
   }
 
@@ -123,7 +143,7 @@ export class SalesDeliveryController {
   async confirm(@Req() req: any, @Param('id') id: string, @Body() body?: CreditOverrideDto) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const delivery = await this.service.confirm(id, userId, companyId, this.divisionScope(req), body);
+    const delivery = await this.service.confirm(id, userId, companyId, this.divisionScope(req), body, req);
     return { success: true, data: delivery, message: 'Sales delivery confirmed' };
   }
 

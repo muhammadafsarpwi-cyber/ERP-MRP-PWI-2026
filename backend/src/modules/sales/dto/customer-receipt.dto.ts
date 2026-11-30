@@ -266,4 +266,13 @@ export class CreditOverrideDto {
   @IsString()
   @IsOptional()
   creditOverrideReason?: string;
+
+  /** Sales Delivery confirm: Super Administrator emergency override of the SOC packing check. */
+  @IsBoolean()
+  @IsOptional()
+  packingOverride?: boolean;
+
+  @IsString()
+  @IsOptional()
+  packingOverrideReason?: string;
 }

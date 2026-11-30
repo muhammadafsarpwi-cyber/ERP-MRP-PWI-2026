@@ -67,6 +67,8 @@ export interface ERPLineItemsProps {
   context?: 'sales' | 'purchase' | 'inventory' | 'delivery';
   customerId?: string;
   orderId?: string;
+  /** Extra tags shown under a line's item details (e.g. Sales Delivery's Packed Available for this SOC). */
+  renderLineExtra?: (line: ERPLine) => React.ReactNode;
 }
 
 export interface ItemAvailabilityInfo {
@@ -158,6 +160,7 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
   context,
   customerId,
   orderId,
+  renderLineExtra,
 }) => {
   const isDeliveryContext = context === 'delivery' || Boolean(label && /delivery|dispatch/i.test(label));
 
@@ -713,6 +716,7 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
                   PO: {record.customerPo}
                 </Tag>
               )}
+              {renderLineExtra ? renderLineExtra(record) : null}
             </div>
 
             {/* Stock Availability Breakdown Card */}

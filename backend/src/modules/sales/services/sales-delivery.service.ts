@@ -1,10 +1,36 @@
-import { Injectable, NotFoundException, BadRequestException, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+  OnModuleInit,
+  Optional,
+  Inject,
+  forwardRef,
+} from '@nestjs/common';
 import {
   extractAuditActor,
   isAdministratorRequest,
+  isSuperAdministratorRequest,
   recordAdminOverrideAudit,
   describeLineChanges,
 } from '../../../common/utils/admin-override.util';
+import { ProductionEntryService } from '../../production/services/production-entry.service';
+import {
+  PackingGateLine,
+  PackingShortfall,
+  SocItemPackingPosition,
+  MIN_OVERRIDE_REASON_LENGTH,
+  SOC_PACKING_SHORTFALL,
+  deliveryLineSocTag,
+  findPackingShortfalls,
+  isLooseNippleItem,
+  normalizeSoc,
+  positionFrom,
+  socItemKey,
+  toGrs,
+} from './sales-delivery-packing-gate';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
@@ -71,6 +97,10 @@ export class SalesDeliveryService implements OnModuleInit {
     private readonly customerMasterRepo?: Repository<Customer>,
     @Optional()
     private readonly customerCreditService?: CustomerCreditService,
+    // SOC Packing Checkpoint: packed quantities from Daily Packing Entry.
+    @Optional()
+    @Inject(forwardRef(() => ProductionEntryService))
+    private readonly productionEntryService?: ProductionEntryService,
   ) {}
 
   async onModuleInit() {
@@ -126,7 +156,204 @@ export class SalesDeliveryService implements OnModuleInit {
     }
   }
 
-  async create(dto: any, userId?: string): Promise<SalesDelivery> {
+  /**
+   * SOC Packing Checkpoint: packed, already dispatched and available GRS per
+   * SOC and item, for packing-governed items (see sales-delivery-packing-gate.ts).
+   * Keyed `socItemKey(soc, itemId)`; also returned per SOC -> item id / item code
+   * for the Sales Delivery form. `excludeDeliveryId` leaves that delivery's own
+   * lines out of "Already Dispatched".
+   */
+  async getSocPackingAvailability(
+    companyId: string,
+    socNos: string[],
+    opts: { excludeDeliveryId?: string; itemIds?: string[] } = {},
+  ): Promise<{
+    positions: Map<string, SocItemPackingPosition>;
+    gatedItemIds: Set<string>;
+    bySoc: Record<string, Record<string, SocItemPackingPosition & { gated: boolean }>>;
+    enabled: boolean;
+  }> {
+    const socs = Array.from(new Set(socNos.map((s) => String(s || '').trim()).filter(Boolean))).slice(0, 300);
+    const positions = new Map<string, SocItemPackingPosition>();
+    const gatedItemIds = new Set<string>();
+    const bySoc: Record<string, Record<string, SocItemPackingPosition & { gated: boolean }>> = {};
+    if (!this.productionEntryService) {
+      this.logger.warn('SOC packing checkpoint skipped: ProductionEntryService is not available');
+      return { positions, gatedItemIds, bySoc, enabled: false };
+    }
+    if (socs.length === 0) return { positions, gatedItemIds, bySoc, enabled: true };
+
+    const packed = await this.productionEntryService.findPackingSocSummaries(companyId, socs);
+    const normalizedWanted = new Map(socs.map((s) => [normalizeSoc(s), s] as [string, string]));
+
+    // Already dispatched: confirmed / shipped / delivered lines of these SOCs.
+    const likes = socs.map((s) => `%${s.replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
+    const params: any[] = [companyId, socs, likes];
+    let exclude = '';
+    if (opts.excludeDeliveryId && isUuid(opts.excludeDeliveryId)) {
+      params.push(opts.excludeDeliveryId);
+      exclude = ` AND sd.id <> $${params.length}::uuid`;
+    }
+    const dispatchedRows: any[] = await this.repo.manager.query(
+      `SELECT so.order_number AS header_soc, sdl.item_id, sdl.description, sdl.quantity::float AS qty,
+              u.code AS uom_code, i.packaging_size::float AS pkg_size
+         FROM erp_sales.sales_delivery_lines sdl
+         JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
+         LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
+         LEFT JOIN public.uoms u ON u.id = sdl.uom_id
+         LEFT JOIN public.items i ON i.id = sdl.item_id
+        WHERE sd.company_id = $1 AND sd.deleted_at IS NULL
+          AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+          AND (so.order_number = ANY($2::text[]) OR sdl.description ILIKE ANY($3::text[]))${exclude}`,
+      params,
+    );
+    const dispatched = new Map<string, number>();
+    for (const r of dispatchedRows) {
+      const soc = deliveryLineSocTag(r.description) || r.header_soc;
+      if (!soc || !r.item_id || !normalizedWanted.has(normalizeSoc(soc))) continue;
+      const grs = toGrs(r.qty, r.uom_code || 'GRS', r.pkg_size);
+      if (grs === null) continue;
+      const key = socItemKey(soc, r.item_id);
+      dispatched.set(key, (dispatched.get(key) || 0) + grs);
+    }
+
+    // Packing-governed items: finished goods with Daily Packing Entry (HAND-PACK) history.
+    const itemIds = new Set<string>(opts.itemIds || []);
+    Object.values(packed).forEach((byItem) => Object.keys(byItem).forEach((k) => isUuid(k) && itemIds.add(k)));
+    dispatched.forEach((_v, key) => itemIds.add(key.split('__')[1]));
+    if (itemIds.size > 0) {
+      const rows: any[] = await this.repo.manager.query(
+        `SELECT i.id, i.item_code, i.name,
+                EXISTS (SELECT 1 FROM production_entries pe
+                         WHERE pe.company_id = $1 AND pe.item_id = i.id AND pe.machine_no ILIKE 'HAND-PACK%') AS packed_item
+           FROM public.items i WHERE i.id = ANY($2::uuid[])`,
+        [companyId, Array.from(itemIds)],
+      );
+      rows.forEach((r) => {
+        if (r.packed_item && !isLooseNippleItem(r.item_code, r.name)) gatedItemIds.add(String(r.id));
+      });
+      const codeById = new Map(rows.map((r) => [String(r.id), String(r.item_code || '')] as [string, string]));
+      for (const soc of socs) {
+        const stats = packed[soc] || {};
+        for (const itemId of Array.from(itemIds)) {
+          const code = codeById.get(itemId) || '';
+          const packedGrs = Number((stats[itemId] || (code ? stats[code] : undefined))?.packedGross) || 0;
+          const pos = positionFrom(packedGrs, dispatched.get(socItemKey(soc, itemId)) || 0);
+          positions.set(socItemKey(soc, itemId), pos);
+          if (packedGrs > 0 || pos.dispatchedGrs > 0 || (opts.itemIds || []).includes(itemId)) {
+            const entry = { ...pos, gated: gatedItemIds.has(itemId) };
+            const forSoc = bySoc[soc] || (bySoc[soc] = {});
+            forSoc[itemId] = entry;
+            if (code) forSoc[code] = entry;
+          }
+        }
+      }
+    }
+    return { positions, gatedItemIds, bySoc, enabled: true };
+  }
+
+  /**
+   * Hard gate: blocks a delivery whose SOC lines request more than the SOC's
+   * available packed balance. Only a Super Administrator who sends
+   * `packingOverride: true` with a reason may bypass it (the caller then records
+   * ADMIN_OVERRIDE_DISPATCH). Returns the shortfalls that were overridden.
+   */
+  async assertSocPackingCheckpoint(params: {
+    companyId: string;
+    lines: Array<{ lineNumber?: number; itemId?: string | null; uomId?: string | null; quantity?: any; description?: string | null }>;
+    headerSalesOrderId?: string | null;
+    excludeDeliveryId?: string;
+    packingOverride?: boolean;
+    packingOverrideReason?: string;
+    req?: any;
+  }): Promise<{ overridden: PackingShortfall[] }> {
+    if (!this.productionEntryService) return { overridden: [] };
+    const lines = (params.lines || []).filter((l) => isUuid(l.itemId || undefined) && Number(l.quantity) > 0);
+    if (lines.length === 0) return { overridden: [] };
+
+    let headerSoc = '';
+    if (isUuid(params.headerSalesOrderId || undefined)) {
+      const order = await this.orderRepo.findOne({ where: { id: params.headerSalesOrderId as string, companyId: params.companyId } });
+      headerSoc = String(order?.orderNumber || '');
+    }
+    const itemIds = Array.from(new Set(lines.map((l) => String(l.itemId))));
+    const uomIds = Array.from(new Set(lines.map((l) => l.uomId).filter((u): u is string => isUuid(u || undefined))));
+    const [items, uoms] = await Promise.all([
+      this.itemRepo.find({ where: itemIds.map((id) => ({ id })) as any, relations: ['salesUom', 'baseUom'] }),
+      uomIds.length ? this.uomRepo.find({ where: uomIds.map((id) => ({ id })) as any }) : Promise.resolve([] as Uom[]),
+    ]);
+    const itemById = new Map((items || []).map((i: any) => [String(i.id), i]));
+    const uomCodeById = new Map((uoms || []).map((u: any) => [String(u.id), String(u.code || '')]));
+
+    const gateLines: PackingGateLine[] = [];
+    for (const l of lines) {
+      const soc = deliveryLineSocTag(l.description) || headerSoc;
+      if (!soc) continue;
+      const item: any = itemById.get(String(l.itemId));
+      const unit = (l.uomId && uomCodeById.get(String(l.uomId))) || item?.salesUom?.code || item?.baseUom?.code || 'GRS';
+      const grs = toGrs(l.quantity, unit, item?.packagingSize);
+      if (grs === null) continue;
+      gateLines.push({ lineNumber: l.lineNumber, socNo: soc, itemId: String(l.itemId), itemCode: String(item?.itemCode || l.itemId), requestedGrs: grs });
+    }
+    if (gateLines.length === 0) return { overridden: [] };
+
+    const availability = await this.getSocPackingAvailability(
+      params.companyId,
+      gateLines.map((l) => l.socNo),
+      { excludeDeliveryId: params.excludeDeliveryId, itemIds },
+    );
+    if (!availability.enabled) return { overridden: [] };
+    const shortfalls = findPackingShortfalls(
+      gateLines.filter((l) => availability.gatedItemIds.has(l.itemId)),
+      (soc, itemId) => availability.positions.get(socItemKey(soc, itemId)) || positionFrom(0, 0),
+    );
+    if (shortfalls.length === 0) return { overridden: [] };
+
+    if (params.packingOverride === true) {
+      const isSuperAdmin = await isSuperAdministratorRequest(params.req, this.repo.manager);
+      if (!isSuperAdmin) {
+        throw new ForbiddenException('Only a Super Administrator can override the SOC packing check.');
+      }
+      const reason = String(params.packingOverrideReason || '').trim();
+      if (reason.length < MIN_OVERRIDE_REASON_LENGTH) {
+        throw new BadRequestException(
+          `An emergency override reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters is required to bypass the SOC packing check.`,
+        );
+      }
+      return { overridden: shortfalls };
+    }
+
+    throw new BadRequestException({
+      code: SOC_PACKING_SHORTFALL,
+      message: shortfalls.map((s) => s.message).join(' '),
+      shortfalls: shortfalls.map(({ message, ...s }) => ({ ...s, message })),
+    });
+  }
+
+  /** ADMIN_OVERRIDE_DISPATCH audit entry for a Super Administrator packing override. */
+  private async recordPackingOverride(
+    req: any,
+    delivery: { id: string; deliveryNumber: string; status?: string },
+    reason: string | undefined,
+    shortfalls: PackingShortfall[],
+    stage: 'create' | 'update' | 'confirm',
+  ): Promise<void> {
+    if (shortfalls.length === 0) return;
+    await recordAdminOverrideAudit(this.repo.manager, {
+      actor: extractAuditActor(req),
+      action: 'ADMIN_OVERRIDE_DISPATCH',
+      targetType: 'SALES_DELIVERY',
+      targetId: delivery.id,
+      targetName: delivery.deliveryNumber,
+      previousStatus: delivery.status || 'DRAFT',
+      details:
+        `Super Administrator emergency override of the SOC packing check on ${stage} of ${delivery.deliveryNumber}. ` +
+        `Reason: ${String(reason || '').trim()}. ` +
+        shortfalls.map((s) => s.message).join(' '),
+    });
+  }
+
+  async create(dto: any, userId?: string, req?: any): Promise<SalesDelivery> {
     const customer = await this.customerRepo.findOne({
       where: { id: dto.customerId, companyId: dto.companyId },
     });
@@ -142,6 +369,16 @@ export class SalesDeliveryService implements OnModuleInit {
         throw new BadRequestException('Sales order not found for this company');
       }
     }
+
+    // SOC Packing Checkpoint (hard gate) before anything is saved.
+    const packingGate = await this.assertSocPackingCheckpoint({
+      companyId: dto.companyId,
+      lines: (dto.lines || []).map((l: any, idx: number) => ({ ...l, lineNumber: idx + 1 })),
+      headerSalesOrderId: dto.salesOrderId,
+      packingOverride: dto.packingOverride,
+      packingOverrideReason: dto.packingOverrideReason,
+      req,
+    });
 
     const estimatedTotal = (dto.lines || []).reduce((sum: number, l: any) => {
       const qty = Number(l?.quantity || 0);
@@ -241,6 +478,7 @@ export class SalesDeliveryService implements OnModuleInit {
       await this.repo.save(saved);
     }
 
+    await this.recordPackingOverride(req, saved, dto.packingOverrideReason, packingGate.overridden, 'create');
     return this.findOne(saved.id);
   }
 
@@ -1187,6 +1425,20 @@ export class SalesDeliveryService implements OnModuleInit {
       }
     }
 
+    // SOC Packing Checkpoint on edited lines (stock not yet posted).
+    let packingGate: { overridden: PackingShortfall[] } = { overridden: [] };
+    if (!stockPosted && Array.isArray(dto.lines) && dto.lines.length > 0) {
+      packingGate = await this.assertSocPackingCheckpoint({
+        companyId: delivery.companyId,
+        lines: dto.lines.map((l: any, idx: number) => ({ ...l, description: l.description || l.itemName, lineNumber: idx + 1 })),
+        headerSalesOrderId: dto.salesOrderId !== undefined ? dto.salesOrderId : delivery.salesOrderId,
+        excludeDeliveryId: id,
+        packingOverride: dto.packingOverride,
+        packingOverrideReason: dto.packingOverrideReason,
+        req,
+      });
+    }
+
     let pendingLines: SalesDeliveryLine[] | null = null;
     if (dto.lines && Array.isArray(dto.lines) && dto.lines.length > 0) {
       subtotal = 0;
@@ -1281,6 +1533,8 @@ export class SalesDeliveryService implements OnModuleInit {
     } else {
       await writeDelivery(this.repo, this.lineRepo);
     }
+
+    await this.recordPackingOverride(req, delivery, dto.packingOverrideReason, packingGate.overridden, 'update');
 
     if (!isDraft && isAdmin) {
       await recordAdminOverrideAudit(this.repo.manager, {
@@ -1386,7 +1640,13 @@ export class SalesDeliveryService implements OnModuleInit {
     userId?: string,
     companyId?: string,
     allowedDivisionIds?: DivisionAccess,
-    overrideOptions?: { creditOverride?: boolean; creditOverrideReason?: string },
+    overrideOptions?: {
+      creditOverride?: boolean;
+      creditOverrideReason?: string;
+      packingOverride?: boolean;
+      packingOverrideReason?: string;
+    },
+    req?: any,
   ): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
     if (delivery.status === 'CONFIRMED') {
@@ -1394,6 +1654,28 @@ export class SalesDeliveryService implements OnModuleInit {
     }
     if (delivery.status !== 'DELIVERED' && delivery.status !== 'SHIPPED') {
       throw new BadRequestException('Can only confirm deliveries in DELIVERED or SHIPPED status');
+    }
+
+    // SOC Packing Checkpoint (hard gate), unless an older confirm already posted this stock.
+    let packingGate: { overridden: PackingShortfall[] } = { overridden: [] };
+    const gateEnabled = Boolean(this.productionEntryService) && typeof this.repo.manager?.query === 'function';
+    const alreadyPosted = gateEnabled
+      ? await this.repo.manager
+          .query(`SELECT 1 FROM stock_ledger WHERE reference_type = 'SALES_DELIVERY' AND reference_id = $1 LIMIT 1`, [id])
+          .then((rows: any[]) => Array.isArray(rows) && rows.length > 0)
+          .catch(() => false)
+      : true;
+    if (!alreadyPosted) {
+      const gateLines = await this.lineRepo.find({ where: { deliveryId: id } });
+      packingGate = await this.assertSocPackingCheckpoint({
+        companyId: delivery.companyId,
+        lines: gateLines,
+        headerSalesOrderId: delivery.salesOrderId,
+        excludeDeliveryId: id,
+        packingOverride: overrideOptions?.packingOverride,
+        packingOverrideReason: overrideOptions?.packingOverrideReason,
+        req,
+      });
     }
 
     if (this.customerCreditService) {
@@ -1584,6 +1866,13 @@ export class SalesDeliveryService implements OnModuleInit {
 
     delivery.status = 'CONFIRMED';
     delivery.updatedBy = safeUserId;
+    await this.recordPackingOverride(
+      req,
+      { id: delivery.id, deliveryNumber: delivery.deliveryNumber, status: 'DELIVERED' },
+      overrideOptions?.packingOverrideReason,
+      packingGate.overridden,
+      'confirm',
+    );
 
     // Update parent Sales Order(s) line items shipped quantities (supports multi-SOC lines via [SOC: ...])
     try {

@@ -136,6 +136,15 @@ export class CreateSalesDeliveryDto {
   @IsOptional()
   creditOverrideReason?: string;
 
+  @ApiPropertyOptional({ description: 'Super Administrator emergency override of the SOC packing check' })
+  @IsOptional()
+  packingOverride?: boolean;
+
+  @ApiPropertyOptional({ description: 'Reason for the SOC packing check emergency override' })
+  @IsString()
+  @IsOptional()
+  packingOverrideReason?: string;
+
   @ApiPropertyOptional({ description: 'Delivery lines' })
   @IsArray()
   @IsOptional()

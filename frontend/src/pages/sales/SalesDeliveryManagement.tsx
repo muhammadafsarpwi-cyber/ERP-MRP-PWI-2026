@@ -41,6 +41,16 @@ import {
   withPackingStyleText,
 } from '../../utils/packingStyles';
 import {
+  SOC_PACKING_SHORTFALL,
+  MIN_PACKING_OVERRIDE_REASON,
+  SocPackingAvailability,
+  findLinePackingShortfalls,
+  isSuperAdminUser,
+  lineRequestedGrs,
+  linePackingPosition,
+  loadSocPackingAvailability,
+} from '../../utils/socPackingGate';
+import {
   DEFAULT_COMPANY_NAME,
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
@@ -966,7 +976,9 @@ const SalesDeliveryManagement: React.FC = () => {
   const { message, notification } = App.useApp();
   const { token } = theme.useToken();
   const location = useLocation();
-  const { can, isAdmin } = usePermission();
+  const { can, isAdmin, user: permissionUser } = usePermission();
+  // SOC Packing Checkpoint: only a Super Administrator may use the emergency override.
+  const isSuperAdmin = isSuperAdminUser(permissionUser);
   const canCreate = can('sales.deliveries.create');
   const canUpdate = can('sales.deliveries.update');
   const canConfirm = can('sales.deliveries.confirm');
@@ -1048,11 +1060,37 @@ const SalesDeliveryManagement: React.FC = () => {
     payload?: any;
   } | null>(null);
   const [creditOverrideReason, setCreditOverrideReason] = useState('');
+  // SOC Packing Checkpoint (packed available per SOC + item, and the Super Administrator override)
+  const [draftPackingAvailability, setDraftPackingAvailability] = useState<SocPackingAvailability>({});
+  const [packingOverrideModal, setPackingOverrideModal] = useState<{
+    open: boolean;
+    mode: 'save' | 'confirm';
+    message?: string;
+    payload?: any;
+  } | null>(null);
+  const [packingOverrideReason, setPackingOverrideReason] = useState('');
   const [form] = Form.useForm();
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const draftSocKey = useMemo(
     () => collectDeliverySocs(lineItems.map((l) => ({ ...l, socNumber: l.salesOrderNumber }))).sort().join(','),
     [lineItems],
+  );
+  useEffect(() => {
+    let active = true;
+    if (!draftSocKey) {
+      setDraftPackingAvailability({});
+      return undefined;
+    }
+    loadSocPackingAvailability(draftSocKey.split(','), editingItem?.id).then((r) => {
+      if (active) setDraftPackingAvailability(r.bySoc);
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftSocKey, editingItem?.id]);
+  const draftPackingShortfalls = useMemo(
+    () => findLinePackingShortfalls(lineItems, draftPackingAvailability),
+    [lineItems, draftPackingAvailability],
   );
   useEffect(() => {
     let active = true;
@@ -2444,6 +2482,13 @@ const SalesDeliveryManagement: React.FC = () => {
         });
         return;
       }
+      if (resp?.code === SOC_PACKING_SHORTFALL && isSuperAdmin) {
+        setPreSaveConfirmVisible(false);
+        setWarningModalVisible(false);
+        setPackingOverrideReason('');
+        setPackingOverrideModal({ open: true, mode: 'save', message: resp.message, payload });
+        return;
+      }
       const msg = resp?.message || error?.message;
       message.error(Array.isArray(msg) ? msg[0] : (typeof msg === 'string' ? msg : 'Failed to save delivery'));
     } finally {
@@ -2923,7 +2968,12 @@ const SalesDeliveryManagement: React.FC = () => {
     }
   };
 
-  const executeConfirmedAction = async (overrideOptions?: { creditOverride?: boolean; creditOverrideReason?: string }) => {
+  const executeConfirmedAction = async (overrideOptions?: {
+    creditOverride?: boolean;
+    creditOverrideReason?: string;
+    packingOverride?: boolean;
+    packingOverrideReason?: string;
+  }) => {
     if (!confirmModal.record || !confirmModal.actionKey) return;
     const { actionKey, record } = confirmModal;
 
@@ -2955,9 +3005,17 @@ const SalesDeliveryManagement: React.FC = () => {
             ? `Restoring ${record.deliveryNumber} back to DRAFT...`
             : `Updating delivery note status to ${targetLabel}...`,
         }));
-        const patchBody = actionKey === 'confirm' && overrideOptions?.creditOverride === true
-          ? { creditOverride: true, creditOverrideReason: overrideOptions.creditOverrideReason }
-          : undefined;
+        const patchBody =
+          actionKey === 'confirm' && (overrideOptions?.creditOverride === true || overrideOptions?.packingOverride === true)
+            ? {
+                ...(overrideOptions?.creditOverride === true
+                  ? { creditOverride: true, creditOverrideReason: overrideOptions.creditOverrideReason }
+                  : {}),
+                ...(overrideOptions?.packingOverride === true
+                  ? { packingOverride: true, packingOverrideReason: overrideOptions.packingOverrideReason }
+                  : {}),
+              }
+            : undefined;
         await apiService.patch(`/sales/deliveries/${record.id}/${actionKey}`, patchBody);
         tabSessionCache.remove(SALES_ORDERS_MODAL_CACHE_KEY);
         await fetchData({ forceRefresh: true });
@@ -3035,6 +3093,12 @@ const SalesDeliveryManagement: React.FC = () => {
           message: Array.isArray(resp.message) ? resp.message[0] : resp.message,
           policy: resp.policy,
         });
+        return;
+      }
+      if (resp?.code === SOC_PACKING_SHORTFALL && actionKey === 'confirm' && isSuperAdmin) {
+        setConfirmModal(prev => ({ ...prev, loading: false, completed: false }));
+        setPackingOverrideReason('');
+        setPackingOverrideModal({ open: true, mode: 'confirm', message: resp.message });
         return;
       }
       const msg = resp?.message || error?.message || 'Failed to complete action.';
@@ -4747,7 +4811,12 @@ const SalesDeliveryManagement: React.FC = () => {
                 type="primary"
                 size="large"
                 loading={isSubmitting}
-                disabled={isSubmitting}
+                disabled={isSubmitting || (draftPackingShortfalls.length > 0 && !isSuperAdmin)}
+                title={
+                  draftPackingShortfalls.length > 0 && !isSuperAdmin
+                    ? 'Delivery quantity exceeds the packed stock available for the SOC'
+                    : undefined
+                }
                 onClick={handleSubmitForm}
                 style={{
                   minWidth: 180,
@@ -4977,7 +5046,45 @@ const SalesDeliveryManagement: React.FC = () => {
             customerId={form.getFieldValue('customerId')}
             orderId={form.getFieldValue('salesOrderId')}
             warehouseId={form.getFieldValue('warehouseId')}
+            renderLineExtra={(line) => {
+              const pos = linePackingPosition(draftPackingAvailability, line);
+              if (!pos || !pos.gated) return null;
+              const short = draftPackingShortfalls.some((s) => s.lineIds.includes(line.id));
+              const requested = lineRequestedGrs(line);
+              return (
+                <Tooltip
+                  title={`Packed ${formatQtyClean(pos.packedGrs)} GRS for this SOC in Daily Packing Entry, already dispatched ${formatQtyClean(pos.dispatchedGrs)} GRS${requested !== null ? `, this delivery ${formatQtyClean(requested)} GRS` : ''}.`}
+                >
+                  <Tag
+                    color={short ? 'red' : 'green'}
+                    style={{ fontSize: 10.5, fontWeight: 800, margin: 0, padding: '1px 6px', borderRadius: 4 }}
+                  >
+                    Packed Available for this SOC: {formatQtyClean(pos.availableGrs)} GRS
+                    {short ? ' (exceeded)' : ''}
+                  </Tag>
+                </Tooltip>
+              );
+            }}
           />
+          {draftPackingShortfalls.length > 0 && (
+            <Alert
+              type={isSuperAdmin ? 'warning' : 'error'}
+              showIcon
+              style={{ margin: '8px 0 12px' }}
+              message={
+                isSuperAdmin
+                  ? 'Packed stock is not enough for this delivery. Saving requires a Super Administrator emergency override reason.'
+                  : 'Packed stock is not enough for this delivery. Reduce the quantity or pack the cartons in Daily Packing Entry first.'
+              }
+              description={
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {draftPackingShortfalls.map((s) => (
+                    <li key={`${s.socNo}_${s.itemCode}`}>{s.message}</li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
           {(() => {
             const rows = lineItems
               .map((l) => ({ line: l, styles: lookupLinePackingStyles(draftPackingStyles, { ...l, socNumber: l.salesOrderNumber }) }))
@@ -6140,6 +6247,46 @@ const SalesDeliveryManagement: React.FC = () => {
             </div>
           )}
         </div>
+      </Modal>
+
+      <Modal
+        title="SOC Packing Check: Emergency Override"
+        open={Boolean(packingOverrideModal?.open)}
+        width={640}
+        onCancel={() => setPackingOverrideModal(null)}
+        okText="Override and Proceed"
+        okButtonProps={{ danger: true }}
+        onOk={() => {
+          const reason = packingOverrideReason.trim();
+          if (reason.length < MIN_PACKING_OVERRIDE_REASON) {
+            message.error(`Enter an emergency override reason of at least ${MIN_PACKING_OVERRIDE_REASON} characters`);
+            return;
+          }
+          const ctx = packingOverrideModal;
+          setPackingOverrideModal(null);
+          if (ctx?.mode === 'save' && ctx.payload) {
+            void executeSave({ ...ctx.payload, packingOverride: true, packingOverrideReason: reason });
+          } else if (ctx?.mode === 'confirm') {
+            void executeConfirmedAction({ packingOverride: true, packingOverrideReason: reason });
+          }
+        }}
+      >
+        {packingOverrideModal && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Alert type="error" showIcon message={packingOverrideModal.message || 'Insufficient packed stock for this SOC.'} />
+            <div style={{ fontSize: 12.5 }}>
+              This delivery takes more than Daily Packing Entry has packed for the SOC. Only a Super Administrator can
+              continue, and the override is recorded in the activity log as ADMIN_OVERRIDE_DISPATCH.
+            </div>
+            <Input.TextArea
+              rows={3}
+              value={packingOverrideReason}
+              onChange={(e) => setPackingOverrideReason(e.target.value)}
+              placeholder="Emergency override reason (required)"
+              maxLength={500}
+            />
+          </div>
+        )}
       </Modal>
 
       <Modal

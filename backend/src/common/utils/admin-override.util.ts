@@ -87,6 +87,70 @@ export async function isAdministratorRequest(req: any, manager?: EntityManager):
   }
 }
 
+// Super Administrator only (a plain "Admin" / "Administrator" does NOT qualify).
+// Used for emergency overrides that bypass a hard business control.
+const SUPER_ADMIN_ROLE_NAMES = new Set(['super administrator', 'super admin', 'superadmin']);
+const SUPER_ADMIN_ROLE_CODES = new Set(['SUPER_ADMIN', 'SUPERADMIN']);
+
+export function isSuperAdminRoleIdentifier(nameOrCode: unknown): boolean {
+  const raw = String(nameOrCode ?? '').trim();
+  if (!raw) return false;
+  return SUPER_ADMIN_ROLE_NAMES.has(raw.toLowerCase()) || SUPER_ADMIN_ROLE_CODES.has(raw.toUpperCase());
+}
+
+/**
+ * True only when the request belongs to a Super Administrator: request user
+ * metadata first, then the active user_roles / roles rows (same sources as
+ * `isAdministratorRequest`).
+ */
+export async function isSuperAdministratorRequest(req: any, manager?: EntityManager): Promise<boolean> {
+  if (!req) return false;
+  const names: string[] = [];
+  const collect = (r: any) => {
+    if (!r) return;
+    if (typeof r === 'string') names.push(r);
+    else if (Array.isArray(r)) r.forEach(collect);
+    else if (typeof r === 'object') {
+      if (r.isActive === false || (r.status && String(r.status).toUpperCase() !== 'ACTIVE')) return;
+      for (const src of [r, r.role]) {
+        if (!src) continue;
+        if (src.name) names.push(String(src.name));
+        if (src.code) names.push(String(src.code));
+        if (src.roleCode) names.push(String(src.roleCode));
+        if (src.role_code) names.push(String(src.role_code));
+      }
+    }
+  };
+  collect(req.erpUser?.role);
+  collect(req.erpUser?.roles);
+  collect(req.erpUser?.userRoles);
+  collect(req.user?.role);
+  collect(req.user?.roles);
+  if (names.some(isSuperAdminRoleIdentifier)) return true;
+
+  const erpUserId = req.erpUser?.id;
+  const authUserId = req.user?.id;
+  if (!manager || typeof manager.query !== 'function' || (!erpUserId && !authUserId)) return false;
+  try {
+    const rows = await manager.query(
+      `SELECT r.name, r.role_code
+       FROM user_roles ur
+       JOIN roles r ON r.id = ur.role_id
+       JOIN erp_users u ON u.id = ur.user_id
+       WHERE (u.id::text = $1 OR u.auth_user_id::text = $2)
+         AND u.status = 'ACTIVE'
+         AND COALESCE(ur.status, 'ACTIVE') = 'ACTIVE'
+       LIMIT 20`,
+      [String(erpUserId || ''), String(authUserId || '')],
+    );
+    return (rows || []).some(
+      (row: any) => isSuperAdminRoleIdentifier(row.name) || isSuperAdminRoleIdentifier(row.role_code),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function extractAuditActor(req: any): AdminAuditActor {
   return {
     userId: req?.erpUser?.id || req?.user?.id || null,
