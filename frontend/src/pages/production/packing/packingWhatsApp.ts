@@ -269,10 +269,17 @@ export interface FgrAvailableWhatsAppRow {
 }
 
 /**
- * Sales Intelligence -> FGR Available on WhatsApp, in the same [PKG-FGR]
- * "FGR Finished Goods Warehouse Stock Report" layout the Packing Department
- * Hub sends: customer -> SOC -> item, with the ready cartons of each packing
- * style, then the executive totals.
+ * Sales Intelligence -> FGR Available on WhatsApp, in the [PKG-FGR]
+ * "FGR Finished Goods Warehouse Stock Report" template. Each customer lists its
+ * SOC + packing style groups, then every item in the group on three lines:
+ *
+ *   Customer 1: ALI SHAH AUTOS
+ *   • SOC #: SOC-2026-05805 | Packing Style: MH Packing
+ *   1. SPI-FG-SPK-004
+ *   • 250*17 Inn / Out Spoke Straight__RM-250*17 Nipple
+ *   • 61 CTN / 610 GRS __ Weight: 1,155.1 KG
+ *
+ * (customer header and item code in WhatsApp bold), then the executive totals.
  */
 export function buildFgrAvailableWhatsApp(params: {
   rows: FgrAvailableWhatsAppRow[];
@@ -282,19 +289,21 @@ export function buildFgrAvailableWhatsApp(params: {
   const rows = params.rows.filter((r) => Math.round(Number(r.readyQty) || 0) > 0);
   const qty = (n: number, unit: string) => `${formatNumber(n, 0)} ${unit || 'GRS'}`;
 
-  // customer -> SOC -> item -> styles (first-seen order; rows arrive sorted)
-  const customers = new Map<string, { name: string; socs: Map<string, Map<string, FgrAvailableWhatsAppRow[]>> }>();
+  // Trim and collapse spaces: "*ALI SHAH AUTOS *" (trailing space) is not bold on WhatsApp.
+  const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+  // customer -> (SOC + packing style) group -> items, first-seen order (rows arrive sorted).
+  const customers = new Map<string, { name: string; groups: Map<string, { header: string; items: FgrAvailableWhatsAppRow[] }> }>();
   rows.forEach((r) => {
-    // Trim names: "*ALI SHAH AUTOS *" (trailing space) is not bold on WhatsApp.
-    const custName = String(r.customerName || '').replace(/\s+/g, ' ').trim();
+    const custName = clean(r.customerName);
     const custKey = r.isSafetyStock ? '__safety__' : custName.toUpperCase();
-    const cust = customers.get(custKey) || { name: custName, socs: new Map() };
-    const socKey = r.socNo || '';
-    const items = cust.socs.get(socKey) || new Map<string, FgrAvailableWhatsAppRow[]>();
-    const list = items.get(r.itemId) || [];
-    list.push(r);
-    items.set(r.itemId, list);
-    cust.socs.set(socKey, items);
+    const cust = customers.get(custKey) || { name: custName, groups: new Map() };
+    const soc = clean(r.socNo) || 'Unassigned (Safety Stock)';
+    const style = clean(r.packingStyle) || 'Not recorded';
+    const groupKey = `${soc.toUpperCase()}__${style.toUpperCase()}`;
+    const group = cust.groups.get(groupKey) || { header: `• SOC #: ${soc} | Packing Style: ${style}`, items: [] };
+    group.items.push(r);
+    cust.groups.set(groupKey, group);
     customers.set(custKey, cust);
   });
 
@@ -302,26 +311,17 @@ export function buildFgrAvailableWhatsApp(params: {
   let cIdx = 0;
   customers.forEach((cust) => {
     cIdx += 1;
-    lines.push(`\n*Customer ${cIdx}: ${cust.name}*`);
-    cust.socs.forEach((items, socNo) => {
-      lines.push(`   • SOC #: ${socNo || 'Not tagged'}`);
-      let iIdx = 0;
-      items.forEach((styles) => {
-        iIdx += 1;
-        const first = styles[0];
-        const unit = first.uom || 'GRS';
-        const sum = (f: (r: FgrAvailableWhatsAppRow) => number) => styles.reduce((s, r) => s + (Number(f(r)) || 0), 0);
-        lines.push(`   ${iIdx}. *${String(first.itemCode || '').trim()}* — ${String(first.itemName || '').trim()}`);
-        styles.forEach((st) => {
-          const ctn = Number(st.readyCartons) || 0;
-          lines.push(
-            `      • Packing Style: ${st.packingStyle} — *${ctn > 0 ? `${formatNumber(ctn, 0)} CTN / ` : ''}${qty(st.readyQty, unit)}*`,
-          );
-        });
-        lines.push(`      • Pieces: *${formatNumber(sum((r) => r.readyPcs), 0)} PCS*`);
-        lines.push(`      • Gross: *${qty(sum((r) => r.readyQty), unit)}*`);
-        lines.push(`      • Cartons: *${formatNumber(sum((r) => r.readyCartons), 0)} CTN*`);
-        lines.push(`      • Weight: *${formatNumber(sum((r) => r.readyWeightKg || 0), 1)} KG*`);
+    if (lines.length > 0) lines.push('');
+    lines.push(`*Customer ${cIdx}: ${cust.name}*`);
+    cust.groups.forEach((group) => {
+      lines.push(group.header);
+      group.items.forEach((it, iIdx) => {
+        const ctn = Number(it.readyCartons) || 0;
+        const weight = Number(it.readyWeightKg) || 0;
+        const amount = `${ctn > 0 ? `${formatNumber(ctn, 0)} CTN / ` : ''}${qty(it.readyQty, clean(it.uom) || 'GRS')}`;
+        lines.push(`${iIdx + 1}. *${clean(it.itemCode)}*`);
+        lines.push(`• ${clean(it.itemName)}`);
+        lines.push(`• ${amount}${weight > 0 ? ` __ Weight: ${formatNumber(weight, 1)} KG` : ''}`);
       });
     });
   });
