@@ -3,7 +3,106 @@ import { QmsInProcessInspection } from './types';
 import { loadInProcessInspections } from './qcSpecsStore';
 
 const READ_STATE_PREFIX = 'pwi_qc_read_ids_v1';
+const INBOX_ROLE_GRANTS_KEY = 'pwi_qc_inbox_role_grants_v1';
 export const QC_READ_STATE_EVENT = 'pwi:qc-read-state-changed';
+export const QC_INBOX_PERMISSION_KEY = 'qc.inspection_inbox';
+export const QC_INBOX_SYNTHETIC_PERM_ID = 'fe-perm-qc-inspection-inbox';
+
+/** Enabled by default ONLY for Super Admin / Admin / QC Manager roles (hidden for regular operators/users). */
+export function isDefaultQcInboxRole(roleNameOrCode?: string | null): boolean {
+  const s = String(roleNameOrCode || '').trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s === 'administrator' ||
+    s === 'admin' ||
+    s === 'super admin' ||
+    s === 'superadmin' ||
+    s === 'super_admin' ||
+    s.includes('qc manager') ||
+    s.includes('qc_manager') ||
+    s.includes('quality manager') ||
+    s.includes('quality_manager') ||
+    s.includes('quality control manager')
+  );
+}
+
+export function loadQcInboxRoleOverrides(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(INBOX_ROLE_GRANTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveQcInboxRoleOverrides(overrides: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(INBOX_ROLE_GRANTS_KEY, JSON.stringify(overrides));
+  } catch {
+    // ignore storage quota errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(QC_READ_STATE_EVENT));
+  }
+}
+
+/**
+ * Checks whether the current user is allowed to view the QC Inspection Review Inbox
+ * tab and the Quality Control sidebar unread counter badge.
+ */
+export function canAccessQcInspectionInbox(
+  user: any,
+  permissions: string[],
+  isAdmin: boolean,
+): boolean {
+  if (Array.isArray(permissions) && permissions.includes(QC_INBOX_PERMISSION_KEY)) {
+    return true;
+  }
+
+  const overrides = loadQcInboxRoleOverrides();
+  const roleKeys: string[] = [];
+  const collectRoleKeys = (r: any) => {
+    if (!r) return;
+    if (typeof r === 'string') {
+      roleKeys.push(r);
+    } else if (Array.isArray(r)) {
+      r.forEach(collectRoleKeys);
+    } else if (typeof r === 'object') {
+      if (r.id) roleKeys.push(String(r.id));
+      if (r.roleId) roleKeys.push(String(r.roleId));
+      if (r.code) roleKeys.push(String(r.code));
+      if (r.roleCode) roleKeys.push(String(r.roleCode));
+      if (r.name) roleKeys.push(String(r.name));
+      if (r.role) collectRoleKeys(r.role);
+    }
+  };
+  collectRoleKeys(user?.role);
+  collectRoleKeys(user?.roles);
+  collectRoleKeys(user?.userRoles);
+
+  // If Roles & Permissions matrix has explicit overrides for any of the user's roles, honor them
+  let matchedExplicit = false;
+  for (const rk of roleKeys) {
+    if (rk in overrides) {
+      matchedExplicit = true;
+      if (overrides[rk] === true) return true;
+    }
+    const upper = rk.toUpperCase();
+    if (upper in overrides) {
+      matchedExplicit = true;
+      if (overrides[upper] === true) return true;
+    }
+  }
+  if (matchedExplicit) {
+    return false;
+  }
+
+  // Default: allowed ONLY for Super Admin / Admin / QC Manager
+  if (isAdmin) return true;
+  return roleKeys.some((rk) => isDefaultQcInboxRole(rk));
+}
 
 function getCurrentUserKey(): string {
   try {

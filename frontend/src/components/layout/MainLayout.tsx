@@ -29,7 +29,7 @@ import Breadcrumbs from '../shared/Breadcrumbs';
 import { useNavBadgeStore } from './navBadgeStore';
 import { syncMaintenanceQueueBadges } from './maintenanceQueueBadges';
 import { fetchDbInProcessInspections, loadAllSpecs, loadInProcessInspections } from '../../pages/qc/qcSpecsStore';
-import { syncQcSidebarBadge } from '../../pages/qc/qcReadStateStore';
+import { canAccessQcInspectionInbox, syncQcSidebarBadge } from '../../pages/qc/qcReadStateStore';
 import apiService from '../../services/api';
 import {
   NAV_ENTRIES,
@@ -161,7 +161,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
   const isMobile = !screens.lg;
   const navigate = useNavigate();
   const location = useLocation();
-  const { can, isLoaded, user } = usePermission();
+  const { can, isLoaded, user, permissions, isAdmin } = usePermission();
   const { actions: headerActions, title: headerTitle, subtitle: headerSubtitle, icon: headerIcon, extra: headerExtra } = useHeaderActions();
   const navBadges = useNavBadgeStore((s) => s.badges);
 
@@ -182,7 +182,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
         })
         .catch(() => {});
     }
-    if (can('qc.inspection.view')) {
+    if (can('qc.inspection.view') && canAccessQcInspectionInbox(user, permissions, isAdmin)) {
       syncQcSidebarBadge(loadInProcessInspections());
       fetchDbInProcessInspections(String(cid), loadAllSpecs())
         .then((dbInsps) => {
@@ -191,8 +191,11 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
           }
         })
         .catch(() => {});
+    } else {
+      useNavBadgeStore.getState().setNavBadge('qc', 0);
+      useNavBadgeStore.getState().setNavBadge('/qc/inspections', 0);
     }
-  }, [user?.defaultCompanyId, isLoaded, can]);
+  }, [user, permissions, isAdmin, isLoaded, can]);
 
   // Global top loading bar — brief pulse on every route change (real API
   // traffic is tracked automatically by the ApiService request/response

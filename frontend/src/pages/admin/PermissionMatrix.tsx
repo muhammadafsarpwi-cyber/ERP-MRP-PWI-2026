@@ -18,6 +18,13 @@ import { usePermission } from '../../hooks/usePermission';
 import { PageHeader, SaveResultDialog } from '../../components/shared';
 import { DivisionSelect } from '../../components/shared';
 import type { SaveResultData, SaveResultPhase } from '../../components/shared/SaveResultDialog';
+import {
+  isDefaultQcInboxRole,
+  loadQcInboxRoleOverrides,
+  QC_INBOX_PERMISSION_KEY,
+  QC_INBOX_SYNTHETIC_PERM_ID,
+  saveQcInboxRoleOverrides,
+} from '../qc/qcReadStateStore';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import './permissionMatrix.css';
@@ -651,7 +658,55 @@ const PermissionMatrix: React.FC = () => {
     setLoading(true);
     try {
       const response = await apiService.get<{ data: PermissionMatrixData }>('/admin/permissions-matrix');
-      setMatrix(response.data);
+      const data = response.data;
+      const alreadyHasInbox = data.rows.some(
+        (r) =>
+          r.module === 'qc' &&
+          (r.resource === 'inspection_inbox' ||
+            Object.values(r.permissions).some((p) => p.permissionCode === QC_INBOX_PERMISSION_KEY)),
+      );
+      if (!alreadyHasInbox) {
+        const overrides = loadQcInboxRoleOverrides();
+        const roleGranted: Record<string, boolean> = {};
+        for (const role of data.roles) {
+          if (role.id in overrides) {
+            roleGranted[role.id] = Boolean(overrides[role.id]);
+          } else if (role.roleCode in overrides) {
+            roleGranted[role.id] = Boolean(overrides[role.roleCode]);
+          } else {
+            roleGranted[role.id] = isDefaultQcInboxRole(role.name) || isDefaultQcInboxRole(role.roleCode);
+          }
+        }
+        const inboxRow: PermissionRow = {
+          module: 'qc',
+          resource: 'inspection_inbox',
+          resourceName: 'Review QC Inspection Inbox',
+          permissions: {
+            VIEW: {
+              permissionId: QC_INBOX_SYNTHETIC_PERM_ID,
+              permissionCode: QC_INBOX_PERMISSION_KEY,
+              roleGranted,
+            },
+          },
+        };
+        const lastQcIdx = data.rows.reduce((acc, r, idx) => (r.module === 'qc' ? idx : acc), -1);
+        const nextRows = [...data.rows];
+        if (lastQcIdx >= 0) {
+          nextRows.splice(lastQcIdx + 1, 0, inboxRow);
+        } else {
+          nextRows.push(inboxRow);
+        }
+        setMatrix({
+          ...data,
+          rows: nextRows,
+          resourceLabels: {
+            ...data.resourceLabels,
+            inspection_inbox: 'Review QC Inspection Inbox',
+          },
+        });
+      } else {
+        setMatrix(data);
+      }
       setLocalChanges(new Map());
       setDivisionChanges(new Map());
     } catch (error) {
@@ -808,8 +863,20 @@ const PermissionMatrix: React.FC = () => {
         rolePermMap.set(roleId, list);
       };
 
+      const nextInboxOverrides = { ...loadQcInboxRoleOverrides() };
+      let inboxOverridesChanged = false;
+      const affectedRoleIds = new Set<string>();
+
       for (const [key, granted] of localChanges.entries()) {
         const [roleId, permissionId] = key.split(':');
+        affectedRoleIds.add(roleId);
+        if (permissionId === QC_INBOX_SYNTHETIC_PERM_ID) {
+          nextInboxOverrides[roleId] = granted;
+          const roleObj = matrix.roles.find((r) => r.id === roleId);
+          if (roleObj?.roleCode) nextInboxOverrides[roleObj.roleCode] = granted;
+          inboxOverridesChanged = true;
+          continue;
+        }
         // Only include `divisionIds` when it was actually edited — omitting the
         // field entirely is what tells the backend "leave scope untouched".
         const divisionIds = divisionChanges.has(key) ? divisionChanges.get(key)! : undefined;
@@ -820,8 +887,14 @@ const PermissionMatrix: React.FC = () => {
       for (const [key, divisionIds] of divisionChanges.entries()) {
         if (localChanges.has(key)) continue;
         const [roleId, permissionId] = key.split(':');
+        if (permissionId === QC_INBOX_SYNTHETIC_PERM_ID) continue;
+        affectedRoleIds.add(roleId);
         const cell = cellByPermissionId.get(permissionId);
         pushOrMerge(roleId, permissionId, cell ? cell.roleGranted[roleId] || false : false, divisionIds);
+      }
+
+      if (inboxOverridesChanged) {
+        saveQcInboxRoleOverrides(nextInboxOverrides);
       }
 
       const roleUpdates = Array.from(rolePermMap.entries()).map(([roleId, permissions]) => ({
@@ -829,9 +902,11 @@ const PermissionMatrix: React.FC = () => {
         permissions,
       }));
 
-      await apiService.put('/admin/permissions-matrix', { roles: roleUpdates });
+      if (roleUpdates.length > 0) {
+        await apiService.put('/admin/permissions-matrix', { roles: roleUpdates });
+      }
 
-      const affectedRoles = matrix.roles.filter(r => rolePermMap.has(r.id));
+      const affectedRoles = matrix.roles.filter(r => rolePermMap.has(r.id) || affectedRoleIds.has(r.id));
       const totalToggles = localChanges.size + divisionChanges.size;
 
       setSaveDialogSuccessTitle('Matrix Updated Successfully');

@@ -61,6 +61,7 @@ import { RunningInspectionsHistoryModal } from './RunningInspectionsHistoryModal
 import { RunningInspectionsRegister } from './RunningInspectionsRegister';
 import { InspectionReviewInbox } from './InspectionReviewInbox';
 import {
+  canAccessQcInspectionInbox,
   computeQcUnreadCount,
   loadQcReadIds,
   markInspectionRead,
@@ -70,6 +71,8 @@ import {
   syncQcSidebarBadge,
 } from './qcReadStateStore';
 import { InboxOutlined } from '@ant-design/icons';
+import { usePermission } from '../../hooks/usePermission';
+import { useNavBadgeStore } from '../../components/layout/navBadgeStore';
 import './qcPage.css';
 
 interface LegacyInspection {
@@ -245,16 +248,34 @@ const QcPage: React.FC = () => {
   const [selectedInspectionForSheet, setSelectedInspectionForSheet] = useState<QmsInProcessInspection | null>(null);
   const [batchInspectionsForSheet, setBatchInspectionsForSheet] = useState<QmsInProcessInspection[]>([]);
   const [editingInspection, setEditingInspection] = useState<QmsInProcessInspection | null>(null);
+  const { user, permissions, isAdmin } = usePermission();
   const [activeTabKey, setActiveTabKey] = useState('running');
   const [readIds, setReadIds] = useState<Set<string>>(() => loadQcReadIds());
+  const [permTick, setPermTick] = useState(0);
+
+  const canViewInspectionInbox = useMemo(
+    () => canAccessQcInspectionInbox(user, permissions, isAdmin),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user, permissions, isAdmin, permTick],
+  );
 
   // Keep per-user QC read state & sidebar badge in sync across tabs and reloads
   useEffect(() => {
-    syncQcSidebarBadge(inProcessInspections, readIds);
-  }, [inProcessInspections, readIds]);
+    if (canViewInspectionInbox) {
+      syncQcSidebarBadge(inProcessInspections, readIds);
+    } else {
+      const store = useNavBadgeStore.getState();
+      store.setNavBadge('qc', 0);
+      store.setNavBadge('/qc/inspections', 0);
+      if (activeTabKey === 'inbox') setActiveTabKey('running');
+    }
+  }, [inProcessInspections, readIds, canViewInspectionInbox, activeTabKey]);
 
   useEffect(() => {
-    const onReadChange = () => setReadIds(loadQcReadIds());
+    const onReadChange = () => {
+      setReadIds(loadQcReadIds());
+      setPermTick((t) => t + 1);
+    };
     window.addEventListener(QC_READ_STATE_EVENT, onReadChange);
     return () => window.removeEventListener(QC_READ_STATE_EVENT, onReadChange);
   }, []);
@@ -1093,44 +1114,48 @@ const QcPage: React.FC = () => {
         </div>
       ),
     },
-    {
-      key: 'inbox',
-      label: (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <InboxOutlined />
-          <span>Inspection Inbox</span>
-          {unreadInboxCount > 0 && (
-            <Tag
-              color="error"
-              style={{ margin: 0, fontSize: 10.5, fontWeight: 800, borderRadius: 10, lineHeight: '16px', padding: '0 6px' }}
-            >
-              Unread {unreadInboxCount}
-            </Tag>
-          )}
-        </span>
-      ),
-      children: (
-        <InspectionReviewInbox
-          inspections={inProcessInspections}
-          readIds={readIds}
-          onOpenInspection={(insp) => handleOpenSheet(insp)}
-          onMarkRead={(id) => {
-            const next = markInspectionRead(id, inProcessInspections);
-            setReadIds(new Set(next));
-          }}
-          onMarkUnread={(id) => {
-            const next = markInspectionUnread(id, inProcessInspections);
-            setReadIds(new Set(next));
-          }}
-          onMarkAllRead={(ids, scopeLabel) => {
-            const next = markInspectionsReadBulk(ids, inProcessInspections);
-            setReadIds(new Set(next));
-            message.success(`Marked ${ids.length} report(s) in ${scopeLabel} as Read`);
-          }}
-          onRefresh={() => handleRefreshAll(true)}
-        />
-      ),
-    },
+    ...(canViewInspectionInbox
+      ? [
+          {
+            key: 'inbox',
+            label: (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <InboxOutlined />
+                <span>Inspection Inbox</span>
+                {unreadInboxCount > 0 && (
+                  <Tag
+                    color="error"
+                    style={{ margin: 0, fontSize: 10.5, fontWeight: 800, borderRadius: 10, lineHeight: '16px', padding: '0 6px' }}
+                  >
+                    Unread {unreadInboxCount}
+                  </Tag>
+                )}
+              </span>
+            ),
+            children: (
+              <InspectionReviewInbox
+                inspections={inProcessInspections}
+                readIds={readIds}
+                onOpenInspection={(insp) => handleOpenSheet(insp)}
+                onMarkRead={(id) => {
+                  const next = markInspectionRead(id, inProcessInspections);
+                  setReadIds(new Set(next));
+                }}
+                onMarkUnread={(id) => {
+                  const next = markInspectionUnread(id, inProcessInspections);
+                  setReadIds(new Set(next));
+                }}
+                onMarkAllRead={(ids, scopeLabel) => {
+                  const next = markInspectionsReadBulk(ids, inProcessInspections);
+                  setReadIds(new Set(next));
+                  message.success(`Marked ${ids.length} report(s) in ${scopeLabel} as Read`);
+                }}
+                onRefresh={() => handleRefreshAll(true)}
+              />
+            ),
+          },
+        ]
+      : []),
     {
       key: 'specs',
       label: (
