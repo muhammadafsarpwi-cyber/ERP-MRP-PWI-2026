@@ -257,7 +257,7 @@ function splitExportItemName(rawName: string): { primary: string; secondary: str
   };
 }
 
-/** Computes bordered TOTAL footer sums across PCS rows + Total Weight (KG) across all rows. */
+/** Computes bordered TOTAL footer sums across factory in-house stage rows (strictly excluding DP / Dispatch rows). */
 function computeChainFooterTotals(rows: ProductionLedgerExportRow[]): {
   opBalancePcs: number;
   productionPcs: number;
@@ -265,6 +265,7 @@ function computeChainFooterTotals(rows: ProductionLedgerExportRow[]): {
   issuancePcs: number;
   closingPcs: number;
   totalWeightKg: number;
+  includedStageCount: number;
 } {
   let opBalancePcs = 0;
   let productionPcs = 0;
@@ -272,9 +273,15 @@ function computeChainFooterTotals(rows: ProductionLedgerExportRow[]): {
   let issuancePcs = 0;
   let closingPcs = 0;
   let totalWeightKg = 0;
+  let includedStageCount = 0;
 
   for (const r of rows) {
-    const uom = (r.uomCode || (r.stage === 'RM' ? 'KG' : 'PCS')).trim().toUpperCase();
+    const stageUp = String(r.stage || '').trim().toUpperCase();
+    const codeUp = String(r.itemCode || '').trim().toUpperCase();
+    if (stageUp === 'DP' || codeUp.endsWith('-DISP')) continue;
+
+    includedStageCount += 1;
+    const uom = (r.uomCode || (stageUp === 'RM' ? 'KG' : 'PCS')).trim().toUpperCase();
     if (uom !== 'KG') {
       opBalancePcs += Number(r.opBalance || 0);
       productionPcs += Number(r.production || 0);
@@ -296,6 +303,7 @@ function computeChainFooterTotals(rows: ProductionLedgerExportRow[]): {
     issuancePcs,
     closingPcs,
     totalWeightKg: Math.round(totalWeightKg * 100) / 100,
+    includedStageCount,
   };
 }
 
@@ -543,7 +551,7 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
     const footRows = [
       [
         'TOTAL',
-        `${chain.rows.length} Stages (PCS Totals + All KG)`,
+        `${totals.includedStageCount} In-House Stages (Excl. Dispatch)`,
         fmtNum(totals.opBalancePcs, 'PCS'),
         fmtNum(totals.productionPcs, 'PCS'),
         fmtNum(totals.subTotalPcs, 'PCS'),
@@ -1518,7 +1526,7 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
             <tfoot>
               <tr class="total-row">
                 <td style="text-align:left;">TOTAL</td>
-                <td style="text-align:left;font-weight:600;color:#475569;">${chain.rows.length} Stages (PCS Totals + All KG)</td>
+                <td style="text-align:left;font-weight:600;color:#475569;">${totals.includedStageCount} In-House Stages (Excl. Dispatch)</td>
                 <td class="col-num">${escapeHtml(fmtNum(totals.opBalancePcs, 'PCS'))}</td>
                 <td class="col-num" style="color:#047857;">${escapeHtml(fmtNum(totals.productionPcs, 'PCS'))}</td>
                 <td class="col-num">${escapeHtml(fmtNum(totals.subTotalPcs, 'PCS'))}</td>
