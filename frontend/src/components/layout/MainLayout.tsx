@@ -28,6 +28,8 @@ import { useHeaderActions } from './headerActionsStore';
 import Breadcrumbs from '../shared/Breadcrumbs';
 import { useNavBadgeStore } from './navBadgeStore';
 import { syncMaintenanceQueueBadges } from './maintenanceQueueBadges';
+import { fetchDbInProcessInspections, loadAllSpecs, loadInProcessInspections } from '../../pages/qc/qcSpecsStore';
+import { syncQcSidebarBadge } from '../../pages/qc/qcReadStateStore';
 import apiService from '../../services/api';
 import {
   NAV_ENTRIES,
@@ -95,7 +97,9 @@ export function buildMenuItems(
   const withBadge = (key: string, label: React.ReactNode): React.ReactNode => {
     if (!(key in navBadges)) return label;
     const count = navBadges[key];
-    const isRedAlert = key === '/team-chat' && count > 0;
+    // Hide QC unread pill cleanly when 0 unread
+    if ((key === 'qc' || key === '/qc/inspections') && count <= 0) return label;
+    const isRedAlert = (key === '/team-chat' || key === 'qc' || key === '/qc/inspections') && count > 0;
     return (
       <span className="erp-nav-label">
         <span className="erp-nav-label-text">{label}</span>
@@ -127,7 +131,7 @@ export function buildMenuItems(
         items.push({
           key: entry.key,
           icon: toNavIcon(entry, 'lg'),
-          label: entry.label,
+          label: withBadge(entry.key, entry.label),
           children,
         });
       }
@@ -174,6 +178,16 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
         .then((res) => {
           if (res?.data?.pendingApproval !== undefined) {
             useNavBadgeStore.getState().setNavBadge('/inventory/adjustments/pending-approval', res.data.pendingApproval);
+          }
+        })
+        .catch(() => {});
+    }
+    if (can('qc.inspection.view')) {
+      syncQcSidebarBadge(loadInProcessInspections());
+      fetchDbInProcessInspections(String(cid), loadAllSpecs())
+        .then((dbInsps) => {
+          if (Array.isArray(dbInsps) && dbInsps.length > 0) {
+            syncQcSidebarBadge(dbInsps);
           }
         })
         .catch(() => {});
