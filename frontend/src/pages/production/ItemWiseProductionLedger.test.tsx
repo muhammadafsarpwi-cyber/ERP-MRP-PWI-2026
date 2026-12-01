@@ -8,6 +8,7 @@ import {
   bucketDailyPartRejection,
   mergeChainsByGroups,
   enforceCanonicalPlatingRows,
+  departmentName,
   DEFAULT_MERGED_FG_GROUPS,
   resolveLedgerWindow,
   clearBulkLedgerClientCache,
@@ -1024,5 +1025,61 @@ describe('enforceCanonicalPlatingRows — 300X17 S9 (SPI-FG-SPK-006 & 011) Plati
     expect(enforceCanonicalPlatingRows(spk007)).toBe(spk007);
     const unknown = { ...misroutedChain('CCD-FGR-999') };
     expect(enforceCanonicalPlatingRows(unknown)).toBe(unknown);
+  });
+});
+
+describe('SP stage department label — Spiral Core in Control Cable / Outer Casing', () => {
+  const ccdChain = {
+    key: 'CCD-FGR-001',
+    fgItemCode: 'CCD-FGR-001',
+    label: 'Control Cable Outer 3.75mm 2P — CCD-FGR-001',
+    divisionName: 'Control Cable Division',
+    rows: [
+      { order: 1, stage: 'RM', stageLabel: 'RM Stage', itemCode: 'RM-WIRE-002' },
+      { order: 2, stage: 'FT', stageLabel: 'Flattening Stage', itemCode: 'FLAT-STRIP-001' },
+      { order: 3, stage: 'SP', stageLabel: 'Spiral Core Stage', itemCode: 'WIP-CS-001', itemLabel: 'Spiral Core 3.75 mm 2P' },
+      { order: 4, stage: 'FG', stageLabel: 'FG / Packing', itemCode: 'CCD-FGR-001' },
+    ],
+  } as any;
+
+  it('labels the CCD SP row "Spiral Core", never "Spoke", and uses it in issuance remarks', () => {
+    const grid = buildChainGrid(
+      ccdChain,
+      [
+        reportRow('RM-WIRE-002', 'KG', 100, 0, 10),
+        reportRow('FLAT-STRIP-001', 'KG', 50, 10, 5),
+        { ...reportRow('WIP-CS-001', 'M', 0, 100, 0), itemName: 'Spiral Core 3.75 mm 2P' },
+        reportRow('CCD-FGR-001', 'M', 0, 0, 0),
+      ] as any,
+      {},
+      {},
+    );
+    const sp = grid.rows.find((r) => r.stage === 'SP')!;
+    expect(sp.deptLabel).toBe('Spiral Core');
+    expect(departmentName(sp)).toBe('SP — Spiral Core');
+    const ft = grid.rows.find((r) => r.stage === 'FT')!;
+    expect(ft.remarks).toContain('Spiral Core');
+    expect(ft.remarks).not.toContain('Spoke');
+  });
+
+  it('treats a chain as Control Cable by division name even without a CCD- code', () => {
+    const grid = buildChainGrid(
+      { ...ccdChain, key: 'X-1', fgItemCode: 'X-1', label: 'Casing', divisionName: 'Outer Casing', rows: [
+        { order: 1, stage: 'SP', stageLabel: 'SP Stage', itemCode: 'WIP-X-1' },
+        { order: 2, stage: 'FG', stageLabel: 'FG / Packing', itemCode: 'X-1' },
+      ] },
+      [reportRow('WIP-X-1', 'M', 0, 1, 0), reportRow('X-1', 'M', 0, 0, 0)] as any,
+      {},
+      {},
+    );
+    expect(grid.rows.find((r) => r.stage === 'SP')!.deptLabel).toBe('Spiral Core');
+  });
+
+  it('keeps "Spoke" for Spoke Division SP rows', () => {
+    const spoke = CHAIN_REGISTRY.find((c) => c.fgItemCode === 'SPI-FG-SPK-006')!;
+    const grid = buildChainGrid(spoke, [], {}, {});
+    const sp = grid.rows.filter((r) => r.stage === 'SP');
+    expect(sp.length).toBeGreaterThan(0);
+    sp.forEach((r) => expect(departmentName(r)).toMatch(/^SP — Spoke (Inner|Outer)$/));
   });
 });

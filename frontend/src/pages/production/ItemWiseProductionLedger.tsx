@@ -419,6 +419,8 @@ interface LedgerMetrics {
   itemCode: string;
   itemName: string;
   splitSide?: SplitSide;
+  /** Department name for the stage, resolved per chain (e.g. SP → Spiral Core in Control Cable). */
+  deptLabel?: string;
   uomCode: string | null;
   opBalance: number;
   production: number;
@@ -655,11 +657,44 @@ const DEPARTMENT_NAME: Record<string, string> = {
   DP: 'Dispatch',
 };
 
+const CONTROL_CABLE_RE = /control\s*cable|outer\s*casing/i;
+
+/**
+ * True for Control Cable / Outer Casing chains. In those chains the SP stage is
+ * Spiral Core (WIP-CS-*), never Spoke.
+ */
+export const isControlCableChain = (
+  def: Pick<ChainDef, 'key' | 'label' | 'fgItemCode' | 'mergedFgCodes' | 'divisionName'>,
+): boolean => {
+  const codes = [def.fgItemCode, def.key, ...(def.mergedFgCodes ?? [])];
+  return (
+    codes.some((c) => String(c || '').trim().toUpperCase().startsWith('CCD-')) ||
+    CONTROL_CABLE_RE.test(def.divisionName ?? '') ||
+    CONTROL_CABLE_RE.test(def.label ?? '')
+  );
+};
+
+/** Department name for one stage of a chain; SP is "Spiral Core" for Control Cable / Spiral Core items. */
+export const resolveStageDepartment = (
+  stage: string,
+  stageLabel: string,
+  opts: { controlCable?: boolean; itemCode?: string | null; itemName?: string | null } = {},
+): string => {
+  if (stage === 'SP') {
+    const code = String(opts.itemCode ?? '').toUpperCase();
+    const name = `${opts.itemName ?? ''} ${stageLabel}`;
+    if (opts.controlCable || code.startsWith('WIP-CS-') || /spiral\s*core/i.test(name)) {
+      return 'Spiral Core';
+    }
+  }
+  return DEPARTMENT_NAME[stage] ?? stageLabel.replace(' Stage', '');
+};
+
 /** `RM — Raw Material` / `SP — Spoke Inner` for one ledger row. */
 export const departmentName = (
-  r: Pick<LedgerMetrics, 'stage' | 'stageLabel' | 'splitSide'>,
+  r: Pick<LedgerMetrics, 'stage' | 'stageLabel' | 'splitSide'> & Partial<Pick<LedgerMetrics, 'deptLabel' | 'itemCode' | 'itemName'>>,
 ): string => {
-  const base = DEPARTMENT_NAME[r.stage] ?? r.stageLabel.replace(' Stage', '');
+  const base = r.deptLabel ?? resolveStageDepartment(r.stage, r.stageLabel, { itemCode: r.itemCode, itemName: r.itemName });
   const branch = r.splitSide ? ` ${r.splitSide === 'INNER' ? 'Inner' : 'Outer'}` : '';
   // Operators scan the floor code; directors read the department. Both live
   // in the cell, so nobody has to decode an abbreviation to find a stage.
@@ -1399,6 +1434,7 @@ export const buildChainGrid = (
   const declaredRows = def.rows.filter(
     (r) => typeof r.itemCode === 'string' && r.itemCode.trim() !== '' && !(r as any).isBypassed && !(r as any).isInactive,
   );
+  const controlCable = isControlCableChain(def);
 
   const emptySummary: ChainSummary = {
     found: 0,
@@ -1549,7 +1585,14 @@ export const buildChainGrid = (
     }
 
     const nextStage = successorOf(stage);
-    const targetDept = nextStage ? (DEPARTMENT_NAME[nextStage] || nextStage) : '';
+    const nextDef = nextStage ? declaredRows.find((r) => r.stage === nextStage) : undefined;
+    const targetDept = nextStage
+      ? resolveStageDepartment(nextStage, nextDef?.stageLabel ?? nextStage, {
+          controlCable,
+          itemCode: nextDef?.itemCode,
+          itemName: nextDef?.itemLabel,
+        })
+      : '';
     const isThisKg = stage === 'RM' || (p.src?.uomCode ?? '').trim().toUpperCase() === 'KG';
     let remarks = '—';
     if (recordedOut > 0) {
@@ -1605,6 +1648,11 @@ export const buildChainGrid = (
       order: p.def.order,
       stage: p.def.stage,
       stageLabel: p.def.stageLabel,
+      deptLabel: resolveStageDepartment(p.def.stage, p.def.stageLabel, {
+        controlCable,
+        itemCode: p.def.itemCode,
+        itemName: p.src?.itemName ?? p.def.itemLabel,
+      }),
       itemId: p.src?.itemId ?? null,
       itemCode: p.def.itemCode,
       itemName: p.def.stage === 'DP'
@@ -3038,7 +3086,9 @@ const ItemWiseProductionLedger: React.FC = () => {
         onHeaderCell: () => ({ className: 'iwl-cell-stage-head' }),
         onCell: () => ({ className: 'iwl-cell-stage' }),
         render: (_: unknown, row: LedgerMetrics) => {
-          const base = DEPARTMENT_NAME[row.stage] ?? row.stageLabel.replace(' Stage', '');
+          const base =
+            row.deptLabel ??
+            resolveStageDepartment(row.stage, row.stageLabel, { itemCode: row.itemCode, itemName: row.itemName });
           const branch = row.splitSide ? ` ${row.splitSide === 'INNER' ? 'Inner' : 'Outer'}` : '';
           const fullDept = `${base}${branch}`;
           const color = STAGE_TEXT_COLOR[row.stage] ?? '#475569';
