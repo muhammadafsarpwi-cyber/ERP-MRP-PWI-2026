@@ -1633,8 +1633,11 @@ export const buildChainGrid = (
     const dpParentFgCode = p.def.stage === 'DP' ? (p.def.itemCode.replace(/-DISP$/, '') || fgItemCode) : fgItemCode;
     const dpParentFgSrc = p.def.stage === 'DP' ? (rowByCode.get(dpParentFgCode) ?? fgSrc) : fgSrc;
 
-    const rawScrapToday = round4(num(p.src?.scrapOut));
-    const rawScrapMonth = round4(num(monthScrap[p.def.itemCode] ?? 0));
+    // Plating (PL) does not generate part rejection; prevent downstream Hand Packing / Nipple
+    // rejections recorded against WIP-SPL-* input items from leaking onto Plating rows.
+    const isPlatingStage = p.def.stage === 'PL';
+    const rawScrapToday = isPlatingStage ? 0 : round4(num(p.src?.scrapOut));
+    const rawScrapMonth = isPlatingStage ? 0 : round4(num(monthScrap[p.def.itemCode] ?? 0));
     const isKgStage = p.def.stage === 'RM' || (p.src?.uomCode ?? '').toUpperCase() === 'KG';
     const ppw = p.multiplier ?? (p.def.itemCode ? STANDARD_ITEM_WEIGHTS[p.def.itemCode] : null) ?? 0;
 
