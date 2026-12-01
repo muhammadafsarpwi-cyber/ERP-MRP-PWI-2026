@@ -1303,6 +1303,50 @@ export const mergeChainsByGroups = (rawChains: readonly ChainDef[], groups: read
 };
 
 /**
+ * Pins a chain's Plating (PL) rows to the canonical Inner / Outer items declared
+ * in CHAIN_REGISTRY for its Finished Good.
+ *
+ * Dynamic chains are built from the FG item's DB processes / routing, and a
+ * mis-keyed routing operation can point the PL stage at a sibling family's
+ * plated item — e.g. 300X17 S9 (SPI-FG-SPK-006 / 011) resolving its PL Inner to
+ * WIP-SPL-015 (300*18 Inner, owned by SPI-FG-SPK-007) instead of WIP-SPL-013.
+ * That made the PL row report another family's issuance. Plating items are
+ * family-specific, so for any FG registered in CHAIN_REGISTRY the PL rows are
+ * replaced by the registry's PL rows (same position, orders renumbered).
+ * FGs absent from the registry are returned unchanged.
+ */
+export const enforceCanonicalPlatingRows = (chain: ChainDef): ChainDef => {
+  const registry = CHAIN_REGISTRY.find((c) => c.fgItemCode === chain.fgItemCode);
+  if (!registry) return chain;
+  const canonicalPl = registry.rows.filter((r) => r.stage === 'PL' && r.itemCode.trim());
+  if (canonicalPl.length === 0) return chain;
+
+  const currentPl = chain.rows.filter((r) => r.stage === 'PL');
+  const alreadyCanonical =
+    currentPl.length === canonicalPl.length &&
+    currentPl.every((r, i) => r.itemCode.trim() === canonicalPl[i].itemCode && r.splitSide === canonicalPl[i].splitSide);
+  if (alreadyCanonical) return chain;
+
+  const firstPlIdx = chain.rows.findIndex((r) => r.stage === 'PL');
+  const withoutPl = chain.rows.filter((r) => r.stage !== 'PL');
+  let insertAt: number;
+  if (firstPlIdx >= 0) {
+    insertAt = chain.rows.slice(0, firstPlIdx).filter((r) => r.stage !== 'PL').length;
+  } else {
+    const fgIdx = withoutPl.findIndex((r) => r.stage === 'FG' || r.stage === 'DP');
+    insertAt = fgIdx >= 0 ? fgIdx : withoutPl.length;
+  }
+
+  const rows = [
+    ...withoutPl.slice(0, insertAt),
+    ...canonicalPl.map((r) => ({ ...r })),
+    ...withoutPl.slice(insertAt),
+  ].map((r, i) => ({ ...r, order: i + 1 }));
+
+  return { ...chain, rows };
+};
+
+/**
  * Automatically detects sets of 2+ Finished Good chains that share the exact same Plating (PL)
  * or upstream WIP items so the operator can merge them with a single click.
  */
@@ -2636,7 +2680,7 @@ const ItemWiseProductionLedger: React.FC = () => {
           };
         });
 
-      const unmergedFullChains = [...dynamicChains, ...enrichedRegistry].sort((a, b) =>
+      const unmergedFullChains = [...dynamicChains.map(enforceCanonicalPlatingRows), ...enrichedRegistry].sort((a, b) =>
         a.fgItemCode.localeCompare(b.fgItemCode, undefined, { numeric: true, sensitivity: 'base' }),
       );
       cachedRawChainsList = unmergedFullChains;

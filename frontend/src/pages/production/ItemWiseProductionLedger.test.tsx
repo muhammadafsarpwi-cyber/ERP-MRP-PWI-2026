@@ -7,6 +7,7 @@ import {
   bucketDailyPackingSplit,
   bucketDailyPartRejection,
   mergeChainsByGroups,
+  enforceCanonicalPlatingRows,
   DEFAULT_MERGED_FG_GROUPS,
   resolveLedgerWindow,
   clearBulkLedgerClientCache,
@@ -970,5 +971,58 @@ describe('ItemWiseProductionLedger — Inner-Only / Outer-Only Packing Split & M
       expect(cs.perPieceWeight).toBe(0.082);
       expect(cs.totalWeight).toBe(164.82);
     });
+  });
+});
+
+describe('enforceCanonicalPlatingRows — 300X17 S9 (SPI-FG-SPK-006 & 011) Plating pin', () => {
+  // Mirrors a DB routing whose Plating Inner operation was keyed to the
+  // 300*18 item WIP-SPL-015 (owned by SPI-FG-SPK-007).
+  const misroutedChain = (fgCode: string) => ({
+    key: fgCode,
+    label: `${fgCode} dynamic`,
+    fgItemCode: fgCode,
+    rows: [
+      { order: 1, stage: 'RM', stageLabel: 'RM Stage', itemCode: 'RM-WIRE-012' },
+      { order: 2, stage: 'ST', stageLabel: 'ST Stage', itemCode: 'WIP-ST-003', splitSide: 'INNER' as const },
+      { order: 3, stage: 'ST', stageLabel: 'ST Stage', itemCode: 'WIP-ST-004', splitSide: 'OUTER' as const },
+      { order: 4, stage: 'SP', stageLabel: 'SP Stage', itemCode: 'WIP-SPK-013', splitSide: 'INNER' as const },
+      { order: 5, stage: 'SP', stageLabel: 'SP Stage', itemCode: 'WIP-SPK-014', splitSide: 'OUTER' as const },
+      { order: 6, stage: 'PL', stageLabel: 'PL Stage', itemCode: 'WIP-SPL-015', splitSide: 'INNER' as const },
+      { order: 7, stage: 'PL', stageLabel: 'PL Stage', itemCode: 'WIP-SPL-014', splitSide: 'OUTER' as const },
+      { order: 8, stage: 'FG', stageLabel: 'FG / Packing', itemCode: fgCode },
+      { order: 9, stage: 'DP', stageLabel: 'DP / Dispatch', itemCode: `${fgCode}-DISP` },
+    ],
+  });
+
+  it.each(['SPI-FG-SPK-006', 'SPI-FG-SPK-011'])('%s Plating rows resolve to WIP-SPL-013 / WIP-SPL-014 only', (fg) => {
+    const fixed = enforceCanonicalPlatingRows(misroutedChain(fg));
+    const pl = fixed.rows.filter((r) => r.stage === 'PL');
+    expect(pl.map((r) => [r.itemCode, r.splitSide])).toEqual([
+      ['WIP-SPL-013', 'INNER'],
+      ['WIP-SPL-014', 'OUTER'],
+    ]);
+    expect(fixed.rows.some((r) => r.itemCode === 'WIP-SPL-015')).toBe(false);
+    expect(fixed.rows.map((r) => r.stage)).toEqual(['RM', 'ST', 'ST', 'SP', 'SP', 'PL', 'PL', 'FG', 'DP']);
+    expect(fixed.rows.map((r) => r.order)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it('merged 006 & 011 ledger never pulls WIP-SPL-015', () => {
+    const chains = [
+      enforceCanonicalPlatingRows(misroutedChain('SPI-FG-SPK-006')),
+      enforceCanonicalPlatingRows(misroutedChain('SPI-FG-SPK-011')),
+    ];
+    const merged = mergeChainsByGroups(chains, [['SPI-FG-SPK-006', 'SPI-FG-SPK-011']]);
+    expect(merged).toHaveLength(1);
+    const codes = merged[0].rows.map((r) => r.itemCode);
+    expect(codes).toContain('WIP-SPL-013');
+    expect(codes).toContain('WIP-SPL-014');
+    expect(codes).not.toContain('WIP-SPL-015');
+  });
+
+  it('leaves SPI-FG-SPK-007 on its own WIP-SPL-015 / 016 and unregistered FGs untouched', () => {
+    const spk007 = CHAIN_REGISTRY.find((c) => c.fgItemCode === 'SPI-FG-SPK-007')!;
+    expect(enforceCanonicalPlatingRows(spk007)).toBe(spk007);
+    const unknown = { ...misroutedChain('CCD-FGR-999') };
+    expect(enforceCanonicalPlatingRows(unknown)).toBe(unknown);
   });
 });
