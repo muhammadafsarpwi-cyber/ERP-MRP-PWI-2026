@@ -3,8 +3,8 @@ import { Modal, Form, Input, Select, Row, Col, Table, InputNumber, Tag, Button, 
 import { SaveOutlined, PlusOutlined } from '@ant-design/icons';
 import { QmsInProcessInspection, InspectionSampleRow, AttributeCheckItem } from './types';
 import {
+  getFixedQmsDocRef,
   loadAllSpecs,
-  loadInProcessInspections,
   loadAllOperators,
   saveAllOperators,
   fetchDbOperators,
@@ -15,24 +15,9 @@ import {
   saveDbInspectors,
 } from './qcSpecsStore';
 
-// Calculate next automatic sequential Document Reference (e.g. SPD/QMS/06, SPD/QMS/07...)
-const getNextDocRef = (divisionCode: string): string => {
-  const existing = loadInProcessInspections();
-  const pfx = divisionCode === 'DIV-CCD' ? 'CCD/QMS/' : 'SPD/QMS/';
-  let maxNum = 5; // Initial reference starts at 05
-  existing.forEach((insp) => {
-    const doc = (insp.docRef || '').trim();
-    const regex = new RegExp(`^${pfx.replace('/', '\\/')}(\\d+)`, 'i');
-    const match = doc.match(regex);
-    if (match && match[1]) {
-      const n = parseInt(match[1], 10);
-      if (!isNaN(n) && n > maxNum) {
-        maxNum = n;
-      }
-    }
-  });
-  return `${pfx}${String(maxNum + 1).padStart(2, '0')}`;
-};
+// Fixed ISO/QMS controlled-form Document Reference (never auto-increments per inspection)
+const getControlledDocRef = (divisionCode: string): string =>
+  getFixedQmsDocRef(divisionCode);
 
 // Department-wise machine definitions (Exact 60 Supabase machines)
 const DEPARTMENT_MACHINES: Record<string, Array<{ code: string; name: string }>> = {
@@ -416,7 +401,7 @@ export const InProcessInspectionModal: React.FC<InProcessInspectionModalProps> =
         inspectorName: initialInspection.inspectorName,
         approvedBy: initialInspection.approvedBy,
         remarks: initialInspection.remarks,
-        docRef: initialInspection.docRef,
+        docRef: getFixedQmsDocRef(divisionCode, initialInspection.docRef),
         revNo: nextRev, // Automatically incremented revision!
         issueDate: initialInspection.issueDate,
       });
@@ -427,7 +412,7 @@ export const InProcessInspectionModal: React.FC<InProcessInspectionModalProps> =
     } else {
       // New Inspection defaults - blank operator, inspector, and itemCode
       const today = new Date().toISOString().slice(0, 10);
-      const nextDoc = getNextDocRef(divisionCode);
+      const controlledDocRef = getControlledDocRef(divisionCode);
       const defaultMachine = machinesForDept[0]?.code || '01';
       form.setFieldsValue({
         inspectionDate: today,
@@ -437,7 +422,7 @@ export const InProcessInspectionModal: React.FC<InProcessInspectionModalProps> =
         itemCode: undefined, // Blank part/item selection
         inspectorName: '', // Blank inspector name (user enters own name)
         approvedBy: 'Quality Control Incharge',
-        docRef: nextDoc, // Automatic next sequential doc reference
+        docRef: controlledDocRef, // Fixed ISO/QMS controlled-form Doc Ref
         revNo: '01', // Initial revision starts at 01
         issueDate: '09-Jun-2022',
         remarks: 'Ok',
@@ -634,7 +619,7 @@ export const InProcessInspectionModal: React.FC<InProcessInspectionModalProps> =
       const newInsp: QmsInProcessInspection = {
         id: initialInspection?.id || `insp-${Date.now()}`,
         inspectionNo: initialInspection?.inspectionNo || `INS-${String(Math.floor(100000 + Math.random() * 900000))}`,
-        docRef: values.docRef || 'SPD/QMS/05',
+        docRef: getFixedQmsDocRef(divisionCode, values.docRef),
         revNo: values.revNo || '02',
         issueDate: values.issueDate || '09-Jun-2022',
         inspectionDate: values.inspectionDate,
@@ -687,7 +672,7 @@ export const InProcessInspectionModal: React.FC<InProcessInspectionModalProps> =
             : 'New In-Process Quality Inspection (QMS)'}
         </div>
         <div style={{ fontSize: isMobile ? '11px' : '12px', color: token.colorPrimary, fontWeight: 600, marginTop: '2px' }}>
-          {divisionName} • {departmentName} • {form.getFieldValue('docRef') || 'SPD/QMS/05'} (Rev: {form.getFieldValue('revNo') || '01'})
+          {divisionName} • {departmentName} • {getFixedQmsDocRef(divisionCode, form.getFieldValue('docRef'))} (Rev: {form.getFieldValue('revNo') || '01'})
         </div>
       </div>
       <span
@@ -1004,7 +989,7 @@ export const InProcessInspectionModal: React.FC<InProcessInspectionModalProps> =
             </Col>
             <Col xs={24} sm={6} md={5}>
               <Form.Item name="docRef" label="Doc Ref" rules={[{ required: true }]} style={{ marginBottom: isMobile ? '10px' : '14px' }}>
-                <Input placeholder="e.g. SPD/QMS/06" />
+                <Input readOnly placeholder="e.g. SPD/QMS/01" title="Fixed ISO/QMS controlled-form reference (editable in Template Settings)" />
               </Form.Item>
             </Col>
             <Col xs={24} sm={6} md={4}>

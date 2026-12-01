@@ -6,6 +6,26 @@ const QC_INSPECTIONS_STORAGE_KEY = 'pwi_qc_in_process_inspections_v1';
 const QC_OPERATORS_STORAGE_KEY = 'pwi_qc_operators_master_v1';
 const QC_INSPECTORS_STORAGE_KEY = 'pwi_qc_inspectors_master_v1';
 
+/**
+ * Returns the fixed ISO/QMS controlled-form Document Reference for a division.
+ * Doc Ref NEVER auto-increments per inspection (`CCD/QMS/01` for Control Cable, `SPD/QMS/01` for Spoke).
+ */
+export function getFixedQmsDocRef(divisionHint?: string | null, currentDocRef?: string | null): string {
+  const hint = String(divisionHint || '').toUpperCase();
+  const raw = String(currentDocRef || '').trim();
+  const isCcd =
+    hint.includes('CCD') ||
+    hint.includes('CONTROL CABLE') ||
+    /^CCD\/QMS\//i.test(raw);
+  const fixedDefault = isCcd ? 'CCD/QMS/01' : 'SPD/QMS/01';
+  if (!raw) return fixedDefault;
+  // Normalize any legacy auto-incremented CCD/QMS/<n> or SPD/QMS/<n> back to fixed /01
+  if (/^(CCD|SPD)\/QMS\/\d+$/i.test(raw)) {
+    return fixedDefault;
+  }
+  return raw;
+}
+
 export const DEFAULT_OPERATORS: string[] = [
   'Ashfaq',
   'Ali Asghar',
@@ -438,7 +458,7 @@ export function parseDbInspection(raw: any, specsList: ItemQcSpecification[] = [
   return {
     id: raw.id || p.id || `insp-${Date.now()}`,
     inspectionNo: raw.inspectionNo || p.inspectionNo || 'INS-000000',
-    docRef: p.docRef || 'SPD/QMS/05',
+    docRef: getFixedQmsDocRef(p.divisionName || raw.divisionId, p.docRef),
     revNo: p.revNo || '02',
     issueDate: p.issueDate || '09-Jun-2022',
     inspectionDate: raw.inspectionDate

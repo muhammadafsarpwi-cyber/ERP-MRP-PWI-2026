@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import { QmsInProcessInspection } from './types';
 import { exportQmsToPdf, exportBatchQmsToPdf } from './exportQmsPdf';
+import { getFixedQmsDocRef } from './qcSpecsStore';
 import {
   buildQmsWhatsAppMessage,
   shareQmsOnWhatsApp,
@@ -98,7 +99,7 @@ const SingleInspectionContent: React.FC<{
           }}
         >
           <div style={{ fontSize: '12px', fontWeight: 700, color: token.colorText }}>
-            Doc Ref: <span style={{ color: token.colorPrimary }}>{inspection.docRef}</span>
+            Doc Ref: <span style={{ color: token.colorPrimary }}>{getFixedQmsDocRef(inspection.divisionName, inspection.docRef)}</span>
           </div>
           <div style={{ fontSize: '11px', color: token.colorTextSecondary }}>
             Revision No: <strong>{inspection.revNo}</strong>
@@ -335,7 +336,7 @@ export const QmsPrintableSheet: React.FC<QmsPrintableSheetProps> = ({
 
     const title = isMultiBatch && selectedView === 'ALL'
       ? `QMS-Batch-Inspections-${batchInspections.length}-Records`
-      : `${activeSingleInspection?.docRef || 'QMS'} - ${activeSingleInspection?.inspectionNo || 'Sheet'}`;
+      : `${getFixedQmsDocRef(activeSingleInspection?.divisionName, activeSingleInspection?.docRef)} - ${activeSingleInspection?.inspectionNo || 'Sheet'}`;
 
     const printWindow = window.open('', '_blank', 'width=900,height=750');
     if (!printWindow) {

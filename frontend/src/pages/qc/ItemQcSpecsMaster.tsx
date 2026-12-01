@@ -511,7 +511,7 @@ export const ItemQcSpecsMaster: React.FC<ItemQcSpecsMasterProps> = ({
   const handleOpenAdd = () => {
     setEditingSpec(null);
     form.resetFields();
-    const defaultDoc = divisionCode === 'DIV-CCD' ? 'CCD/QMS/05' : 'SPD/QMS/05';
+    const defaultDoc = divisionCode === 'DIV-CCD' ? 'CCD/QMS/01' : 'SPD/QMS/01';
 
     // Auto-pick the first missing item for this department if available
     let initialItemCode = '';

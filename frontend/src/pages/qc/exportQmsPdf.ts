@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { QmsInProcessInspection } from './types';
+import { getFixedQmsDocRef } from './qcSpecsStore';
 import { PWI_LOGO_BASE64 } from '../../assets/pwiLogoBase64';
 
 export function renderInspectionPage(doc: jsPDF, inspection: QmsInProcessInspection): void {
@@ -28,7 +29,7 @@ export function renderInspectionPage(doc: jsPDF, inspection: QmsInProcessInspect
   doc.setTextColor(15, 23, 42);
   doc.text('Doc Ref:', boxX + 8, 24);
   doc.setTextColor(2, 132, 199); // Blue accent
-  doc.text(inspection.docRef, boxX + 48, 24);
+  doc.text(getFixedQmsDocRef(inspection.divisionName, inspection.docRef), boxX + 48, 24);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);

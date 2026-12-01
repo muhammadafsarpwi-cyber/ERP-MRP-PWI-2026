@@ -1,4 +1,5 @@
 import { QmsInProcessInspection } from './types';
+import { getFixedQmsDocRef } from './qcSpecsStore';
 import {
   DEFAULT_COMPANY_NAME,
   DEFAULT_QMS_BATCH_WHATSAPP_TEMPLATE,
@@ -57,7 +58,7 @@ export function buildQmsWhatsAppMessage(insp: QmsInProcessInspection): string {
 
   return renderWhatsAppTemplate('[QMS-INSP]', {
     company: DEFAULT_COMPANY_NAME.toUpperCase(),
-    doc_ref: insp.docRef || 'SPD/QMS/05',
+    doc_ref: getFixedQmsDocRef(insp.divisionName, insp.docRef),
     rev_no: insp.revNo || '02',
     issue_date: insp.issueDate || '09-Jun-2022',
     inspection_no: insp.inspectionNo || '—',
