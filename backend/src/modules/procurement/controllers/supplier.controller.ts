@@ -1,6 +1,8 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { SupplierService } from '../services/supplier.service';
+import { SupplierLedgerService } from '../services/supplier-ledger.service';
+import { assertCompanyInScope } from '../../../common/company-scope.util';
 import { CreateSupplierDto, CreateSupplierItemDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { resolveScopedCompanyId } from '../../../common/company-scope.util';
@@ -15,7 +17,35 @@ import { PermissionGuard, RequirePermission } from '../../auth/guards/permission
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class SupplierController {
-  constructor(private readonly supplierService: SupplierService) {}
+  constructor(
+    private readonly supplierService: SupplierService,
+    private readonly ledgerService: SupplierLedgerService,
+  ) {}
+
+  @Get('balances')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('procurement.supplier.view')
+  @ApiOperation({ summary: 'Accounts Payable balance and unbilled receipts per supplier (base currency)' })
+  async balances(@Query('companyId') companyId: string | undefined, @Req() req: any) {
+    const data = await this.ledgerService.getBalances(resolveScopedCompanyId(req, companyId));
+    return { success: true, data };
+  }
+
+  @Get(':id/ledger')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('procurement.supplier.view')
+  @ApiOperation({ summary: 'Supplier Ledger (AP subledger): invoices, payments, debit notes, open invoices and POs' })
+  async ledger(
+    @Param('id') id: string,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @Req() req: any,
+  ) {
+    const supplier = await this.supplierService.findOne(id);
+    assertCompanyInScope(req, supplier.companyId);
+    const data = await this.ledgerService.getLedger(id, supplier.companyId, { from, to });
+    return { success: true, data };
+  }
 
   @Post()
   @UseGuards(PermissionGuard)

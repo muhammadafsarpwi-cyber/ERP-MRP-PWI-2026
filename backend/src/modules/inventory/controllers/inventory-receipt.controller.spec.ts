@@ -447,6 +447,8 @@ describe('InventoryReceiptController (return)', () => {
         expect.objectContaining({ divisionId: DIV_CCD }),
         'user-1',
         [DIV_CCD],
+        // Server-derived Super Administrator override context (over-receipt control).
+        expect.objectContaining({ isSuperAdmin: false }),
       );
     });
 

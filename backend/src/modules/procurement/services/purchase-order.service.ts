@@ -5,6 +5,7 @@ import { PurchaseOrder, PurchaseOrderLine, PurchaseOrderImportUpdate } from '../
 import { CreatePurchaseOrderDto, UpdatePurchaseOrderDto, PurchaseOrderFilterDto, AddPoImportUpdateDto } from '../dto';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { Item, Uom } from '../../item/entities';
+import { normalizeCurrency, resolveExchangeRate, isBaseCurrency, BASE_CURRENCY } from '../utils/procurement-fx.util';
 import {
   extractAuditActor,
   isAdministratorRequest,
@@ -59,8 +60,11 @@ export class PurchaseOrderService {
 
     const { lines, purchaseType, divisionId, purchaseOrigin, ...restDto } = dto;
     const origin = (purchaseOrigin || purchaseType || 'LOCAL').toUpperCase();
+    const currencyCode = normalizeCurrency(restDto.currencyCode);
     const po = this.repo.create({
       ...restDto,
+      currencyCode,
+      exchangeRate: resolveExchangeRate(currencyCode, restDto.exchangeRate),
       divisionId: divisionId || null,
       purchaseOrigin: origin,
       // An import PO is not "Order Placed" with the supplier until it is
@@ -144,14 +148,7 @@ export class PurchaseOrderService {
           updatedBy: userId || null,
         });
         await this.lineRepo.save(line);
-        if (lineDto.itemId && Number(lineDto.unitPrice) > 0) {
-          try {
-            await this.repo.manager.query(
-              `UPDATE items SET cost_price = $1, updated_at = NOW() WHERE id = $2`,
-              [Number(lineDto.unitPrice), lineDto.itemId],
-            );
-          } catch { /* ignore */ }
-        }
+        await this.updateItemCostInBase(lineDto.itemId, lineDto.unitPrice, saved.currencyCode, saved.exchangeRate);
         subtotal += totalPrice;
       }
       const totals = computePurchaseOrderTotals(subtotal, dto.taxPercent, dto.discountPercent, dto.shippingCost);
@@ -198,7 +195,13 @@ export class PurchaseOrderService {
     if (dto.expectedDeliveryDate !== undefined) po.expectedDeliveryDate = dto.expectedDeliveryDate;
     if (dto.deliveryAddress !== undefined) po.deliveryAddress = dto.deliveryAddress;
     if (dto.paymentTerms !== undefined) po.paymentTerms = dto.paymentTerms;
-    if (dto.currencyCode !== undefined) po.currencyCode = dto.currencyCode;
+    if (dto.currencyCode !== undefined) po.currencyCode = normalizeCurrency(dto.currencyCode);
+    if (dto.exchangeRate !== undefined || dto.currencyCode !== undefined) {
+      po.exchangeRate = resolveExchangeRate(
+        po.currencyCode,
+        dto.exchangeRate !== undefined ? dto.exchangeRate : po.exchangeRate,
+      );
+    }
     if (dto.taxPercent !== undefined) po.taxPercent = dto.taxPercent;
     if (dto.discountPercent !== undefined) po.discountPercent = dto.discountPercent;
     if (dto.shippingCost !== undefined) po.shippingCost = dto.shippingCost;
@@ -272,14 +275,7 @@ export class PurchaseOrderService {
         }
 
         const savedLine = await this.lineRepo.save(line);
-        if (lineDto.itemId && Number(lineDto.unitPrice) > 0) {
-          try {
-            await this.repo.manager.query(
-              `UPDATE items SET cost_price = $1, updated_at = NOW() WHERE id = $2`,
-              [Number(lineDto.unitPrice), lineDto.itemId],
-            );
-          } catch { /* ignore */ }
-        }
+        await this.updateItemCostInBase(lineDto.itemId, lineDto.unitPrice, po.currencyCode, po.exchangeRate);
         processedLineIds.add(savedLine.id);
         subtotal += totalPrice;
       }
@@ -323,6 +319,32 @@ export class PurchaseOrderService {
     }
 
     return this.findOne(id);
+  }
+
+  /**
+   * Item master cost_price is held in the base currency (PKR). A
+   * foreign-currency price is converted with the PO exchange rate; without a
+   * rate the cost is left untouched rather than overwritten with a raw
+   * CNY / USD figure.
+   */
+  private async updateItemCostInBase(
+    itemId: string | undefined,
+    unitPrice: unknown,
+    currencyCode: string | null | undefined,
+    exchangeRate: unknown,
+  ): Promise<void> {
+    const price = Number(unitPrice);
+    if (!itemId || !(price > 0)) return;
+    const rate = resolveExchangeRate(currencyCode, exchangeRate);
+    if (rate === null) return;
+    try {
+      await this.repo.manager.query(
+        `UPDATE items SET cost_price = $1, updated_at = NOW() WHERE id = $2`,
+        [Math.round(price * rate * 10000) / 10000, itemId],
+      );
+    } catch {
+      /* cost refresh is best-effort */
+    }
   }
 
   async findAll(filter: PurchaseOrderFilterDto): Promise<{ data: PurchaseOrder[]; total: number }> {
@@ -378,6 +400,15 @@ export class PurchaseOrderService {
         relations: ['item', 'uom'],
         order: { lineNumber: 'ASC' },
       });
+      // Real settlement: money actually paid against the PO's supplier invoices.
+      const paidRows: Array<{ po_id: string; paid: string }> = await this.repo.manager.query(
+        `SELECT po_id, COALESCE(SUM(paid_amount), 0) AS paid
+           FROM purchase_invoices
+          WHERE po_id = ANY($1::uuid[]) AND status <> 'CANCELLED'
+          GROUP BY po_id`,
+        [poIds],
+      );
+      const paidByPo = new Map((paidRows || []).map((r) => [r.po_id, Number(r.paid || 0)]));
       const linesByPo = new Map<string, PurchaseOrderLine[]>();
       for (const l of allLines) {
         const list = linesByPo.get(l.poId) || [];
@@ -391,6 +422,7 @@ export class PurchaseOrderService {
         (po as any).receivedQty = a.receivedQty;
         (po as any).lineCount = a.lineCount;
         (po as any).uomCode = a.uomCode;
+        (po as any).paidAmount = paidByPo.get(po.id) || 0;
         po.lines = linesByPo.get(po.id) || [];
       }
     } else {
@@ -497,6 +529,11 @@ export class PurchaseOrderService {
     const po = await this.findOne(id);
     if (po.status !== 'SUBMITTED' && po.status !== 'DRAFT') {
       throw new BadRequestException('Can only approve POs in DRAFT or SUBMITTED status');
+    }
+    if (!isBaseCurrency(po.currencyCode) && resolveExchangeRate(po.currencyCode, po.exchangeRate) === null) {
+      throw new BadRequestException(
+        `Purchase order ${po.poCode} is in ${normalizeCurrency(po.currencyCode)}. Enter the exchange rate to ${BASE_CURRENCY} before approving it.`,
+      );
     }
     po.status = 'APPROVED';
     po.approvedBy = userId || null;

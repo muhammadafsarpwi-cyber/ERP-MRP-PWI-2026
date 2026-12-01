@@ -69,6 +69,12 @@ export class CreatePurchaseInvoiceLineDto {
 }
 
 export class CreatePurchaseInvoiceDto {
+
+  @ApiPropertyOptional({ description: 'Exchange rate from the document currency to PKR (required for foreign-currency documents)' })
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  exchangeRate?: number;
   @ApiProperty({ description: 'Company ID' })
   @IsString()
   @IsNotEmpty()

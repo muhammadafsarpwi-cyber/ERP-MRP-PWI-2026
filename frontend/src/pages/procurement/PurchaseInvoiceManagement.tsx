@@ -404,7 +404,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
         <Space size="small">
           {record.status === 'DRAFT' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'approve')}>Approve</Button>}
           {record.status === 'APPROVED' && <Button size="small" type="primary" onClick={() => handleAction(record.id, 'post')}>Post</Button>}
-          {record.status === 'POSTED' && record.paymentStatus !== 'PAID' && (
+          {['APPROVED', 'POSTED'].includes(record.status) && record.paymentStatus !== 'PAID' && (
             <Button size="small" onClick={() => handlePayment(record)}>Pay</Button>
           )}
         </Space>

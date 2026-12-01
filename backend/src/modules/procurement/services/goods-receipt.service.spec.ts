@@ -546,4 +546,57 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
       expect(autoPostingStub.postGoodsReceiptAccrualAdjustment).not.toHaveBeenCalled();
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Phase 2 - C7: foreign-currency receipts post in PKR; C8: over-receipt guard
+  // ---------------------------------------------------------------------------
+  describe('Phase 2 - FX conversion and over-receipt control on post()', () => {
+    let autoPostingStub: any;
+
+    beforeEach(() => {
+      autoPostingStub = { postGoodsReceiptAccrual: jest.fn().mockResolvedValue({ id: 'j-acc' }) };
+      (service as any).autoPosting = autoPostingStub;
+      poLineRepoInManager.find.mockResolvedValue([{ id: PO_LINE, poId: PO, lineNumber: 1, quantity: 100, receivedQuantity: 0, unitPrice: 10 }]);
+    });
+
+    it('C7 - a CNY receipt is costed and accrued in PKR at the PO exchange rate', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'APPROVED', currencyCode: 'CNY', exchangeRate: 40 });
+      await service.post(RECEIPT, 'user-1', COMPANY);
+
+      expect(stockLedgerService.create).toHaveBeenCalledWith(
+        expect.objectContaining({ quantity: 50, unitCost: 400, totalCost: 20000 }),
+        managerStub,
+      );
+      expect(autoPostingStub.postGoodsReceiptAccrual).toHaveBeenCalledWith(expect.objectContaining({ amount: 20000 }));
+      expect(receiptRepoInManager.update).toHaveBeenCalledWith(
+        RECEIPT, expect.objectContaining({ status: 'POSTED', currencyCode: 'CNY', exchangeRate: 40 }),
+      );
+    });
+
+    it('C7 - a foreign-currency receipt without an exchange rate is refused', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'APPROVED', currencyCode: 'USD', exchangeRate: null });
+      await expect(service.post(RECEIPT, 'user-1', COMPANY)).rejects.toThrow(/exchange rate/);
+      expect(stockLedgerService.create).not.toHaveBeenCalled();
+    });
+
+    it('C8 - blocks an over-receipt beyond the tolerance', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'APPROVED', currencyCode: 'PKR' });
+      mockLockedReceipt({ ...receiptFixture, lines: [lineFixture({ quantityAccepted: 110 })] });
+      await expect(service.post(RECEIPT, 'user-1', COMPANY)).rejects.toThrow(/Over-receipt beyond the 5% tolerance/);
+    });
+
+    it('C8 - a Super Administrator can accept an over-receipt, and it is audited', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'APPROVED', currencyCode: 'PKR' });
+      mockLockedReceipt({ ...receiptFixture, lines: [lineFixture({ quantityAccepted: 110 })] });
+      await service.post(RECEIPT, 'user-1', COMPANY, { isAdmin: true, isSuperAdmin: true, actor: { userId: null } });
+      const audit = managerStub.query.mock.calls.find(([sql]: any[]) => String(sql).includes('INSERT INTO activity_logs'));
+      expect(audit[1][2]).toBe('SUPER_ADMIN_OVERRIDE_OVER_RECEIPT');
+    });
+
+    it('C8 - a receipt within the tolerance posts normally', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'APPROVED', currencyCode: 'PKR' });
+      mockLockedReceipt({ ...receiptFixture, lines: [lineFixture({ quantityAccepted: 104 })] });
+      await expect(service.post(RECEIPT, 'user-1', COMPANY)).resolves.toBeDefined();
+    });
+  });
 });

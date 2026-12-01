@@ -21,8 +21,8 @@ export class PurchaseReturnController {
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.return.create')
   @ApiOperation({ summary: 'Create purchase return' })
-  async create(@Body() dto: CreatePurchaseReturnDto) {
-    const purchaseReturn = await this.service.create(dto);
+  async create(@Body() dto: CreatePurchaseReturnDto, @Req() req: any) {
+    const purchaseReturn = await this.service.create(dto, req?.erpUser?.id);
     return { success: true, data: purchaseReturn, message: 'Purchase return created successfully' };
   }
 
@@ -56,8 +56,8 @@ export class PurchaseReturnController {
   @RequirePermission('procurement.return.approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Approve purchase return' })
-  async approve(@Param('id') id: string) {
-    const purchaseReturn = await this.service.approve(id);
+  async approve(@Param('id') id: string, @Req() req: any) {
+    const purchaseReturn = await this.service.approve(id, req?.erpUser?.id);
     return { success: true, data: purchaseReturn, message: 'Purchase return approved' };
   }
 
@@ -66,8 +66,8 @@ export class PurchaseReturnController {
   @RequirePermission('procurement.return.approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Ship purchase return' })
-  async ship(@Param('id') id: string) {
-    const purchaseReturn = await this.service.ship(id);
+  async ship(@Param('id') id: string, @Req() req: any) {
+    const purchaseReturn = await this.service.ship(id, req?.erpUser?.id);
     return { success: true, data: purchaseReturn, message: 'Purchase return shipped' };
   }
 
@@ -76,8 +76,8 @@ export class PurchaseReturnController {
   @RequirePermission('procurement.return.post')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Complete purchase return' })
-  async complete(@Param('id') id: string) {
-    const purchaseReturn = await this.service.complete(id);
+  async complete(@Param('id') id: string, @Req() req: any) {
+    const purchaseReturn = await this.service.complete(id, req?.erpUser?.id);
     return { success: true, data: purchaseReturn, message: 'Purchase return completed' };
   }
 
@@ -86,8 +86,8 @@ export class PurchaseReturnController {
   @RequirePermission('procurement.return.update', 'procurement.return.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel purchase return' })
-  async cancel(@Param('id') id: string) {
-    const purchaseReturn = await this.service.cancel(id);
+  async cancel(@Param('id') id: string, @Req() req: any) {
+    const purchaseReturn = await this.service.cancel(id, req?.erpUser?.id);
     return { success: true, data: purchaseReturn, message: 'Purchase return cancelled' };
   }
 }

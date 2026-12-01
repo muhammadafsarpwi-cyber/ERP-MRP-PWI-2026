@@ -1,13 +1,17 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { PurchaseReturn, PurchaseReturnLine, PurchaseOrder, PurchaseOrderLine } from '../entities';
+import { EntityManager, Repository } from 'typeorm';
+import { PurchaseReturn, PurchaseReturnLine, PurchaseOrder, PurchaseOrderLine, GoodsReceipt } from '../entities';
 import { CreatePurchaseReturnDto, PurchaseReturnFilterDto } from '../dto';
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
 import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { Item, UomConversion } from '../../item/entities';
+import { normalizeCurrency, requireExchangeRate, round2, round4 } from '../utils/procurement-fx.util';
+import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
 
 const RETURN_REFERENCE_TYPE = 'PURCHASE_RETURN';
+const QTY_EPSILON = 0.000001;
 
 @Injectable()
 export class PurchaseReturnService {
@@ -31,6 +35,11 @@ export class PurchaseReturnService {
     if (existing) {
       throw new ConflictException(`Return code '${dto.returnCode}' already exists`);
     }
+    for (const l of dto.lines || []) {
+      if (!(Number(l.quantity) > 0)) {
+        throw new BadRequestException('Every return line needs a quantity greater than zero.');
+      }
+    }
 
     const totalAmount = Math.round(
       (dto.lines || []).reduce((sum, l) => sum + Number(l.quantity || 0) * Number(l.unitPrice || 0), 0) * 100,
@@ -38,6 +47,8 @@ export class PurchaseReturnService {
 
     const purchaseReturn = this.repo.create({
       ...dto,
+      currencyCode: dto.currencyCode ? normalizeCurrency(dto.currencyCode) : null,
+      exchangeRate: Number(dto.exchangeRate) > 0 ? Number(dto.exchangeRate) : null,
       totalAmount,
       lines: undefined,
       status: 'DRAFT',
@@ -107,91 +118,173 @@ export class PurchaseReturnService {
     return this.repo.save(purchaseReturn);
   }
 
+  /** Convert a quantity in the line UOM (e.g. GRS) into the item's base stock UOM (e.g. PCS). */
+  private async toBaseQty(
+    manager: EntityManager,
+    itemId: string,
+    uomId: string,
+    qty: number,
+  ): Promise<{ qty: number; uomId: string }> {
+    if (itemId && uomId) {
+      const itemRepo = manager.getRepository(Item);
+      const item = itemRepo && typeof itemRepo.findOne === 'function'
+        ? await itemRepo.findOne({ where: { id: itemId } })
+        : null;
+      if (item && item.baseUomId && item.baseUomId !== uomId) {
+        const conv = await manager.getRepository(UomConversion).findOne({
+          where: { fromUomId: uomId, toUomId: item.baseUomId },
+        });
+        if (conv && Number(conv.conversionFactor) > 0) {
+          return { qty: qty * Number(conv.conversionFactor), uomId: item.baseUomId };
+        }
+      }
+    }
+    return { qty, uomId };
+  }
+
+  /**
+   * Complete a shipped return - ONE transaction, row-locked so a double click
+   * can never post it twice:
+   *  - stock leaves the warehouse in the item's BASE unit (GRS -> PCS), with
+   *    base-currency cost, plus the matching inventory-balance reduction;
+   *  - PO line received quantities, PO received value and PO status;
+   *  - debit note: DR 2000 AP for the already-invoiced part (reduces the
+   *    supplier balance) / DR 2010 GRN Clearing for the not-yet-invoiced part,
+   *    CR 1210 Inventory - tagged with the supplier, in base currency (PKR).
+   */
   async complete(id: string, userId?: string): Promise<PurchaseReturn> {
-    const purchaseReturn = await this.findOne(id);
-    if (purchaseReturn.status !== 'SHIPPED') throw new BadRequestException('Can only complete returns in SHIPPED status');
-
-    // Atomic stock reversal: every returned line actually leaves the warehouse.
-    // A goods receipt posts goods IN on acceptance, so a completed purchase
-    // return must post the exact reverse (stock ledger OUT entry + inventory
-    // balance reduction) or the returned quantity would remain in on-hand
-    // stock forever and corrupt inventory reconciliation / MRP. The return is
-    // only marked COMPLETED when every line has been reversed — or nothing is.
     await this.repo.manager.transaction(async (manager) => {
-      let returnTotal = 0;
+      const returnRepo = manager.getRepository(PurchaseReturn);
+      const locked = await returnRepo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!locked) throw new NotFoundException(`Purchase return with ID '${id}' not found`);
+      if (locked.status !== 'SHIPPED') {
+        throw new BadRequestException('Can only complete returns in SHIPPED status');
+      }
+      const lines = await manager.getRepository(PurchaseReturnLine).find({ where: { returnId: id } });
 
-      for (const line of purchaseReturn.lines || []) {
+      const poRepo = manager.getRepository(PurchaseOrder);
+      const poLineRepo = manager.getRepository(PurchaseOrderLine);
+      const po = locked.poId ? await poRepo.findOne({ where: { id: locked.poId } }) : null;
+      const grnRepo = manager.getRepository(GoodsReceipt);
+      const grn = locked.grnId && grnRepo && typeof grnRepo.findOne === 'function'
+        ? await grnRepo.findOne({ where: { id: locked.grnId } })
+        : null;
+      const currency = normalizeCurrency(locked.currencyCode || grn?.currencyCode || po?.currencyCode);
+      const hasValue = lines.some((l) => Number(l.quantity || 0) > 0 && Number(l.unitPrice || 0) > 0);
+      const fxRate = hasValue
+        ? requireExchangeRate(currency, `Purchase return ${locked.returnCode}`, locked.exchangeRate, grn?.exchangeRate, po?.exchangeRate)
+        : 1;
+      const poLines = locked.poId ? await poLineRepo.find({ where: { poId: locked.poId } }) : [];
+      const poLineById = new Map(poLines.map((l) => [l.id, l]));
+
+      let returnTotal = 0; // document currency
+      let clearingBase = 0; // base currency - not yet invoiced portion
+      let totalBase = 0; // base currency
+
+      for (const line of lines) {
         const quantity = Number(line.quantity || 0);
         if (quantity <= 0) continue;
+        const unitPrice = Number(line.unitPrice || 0);
+        const poLine =
+          (line.poLineId ? poLineById.get(line.poLineId) : undefined) ||
+          poLines.find((l) => l.itemId === line.itemId);
 
-        returnTotal += quantity * Number(line.unitPrice || 0);
+        const receivedBefore = Number(poLine?.receivedQuantity || 0);
+        if (poLine && quantity > receivedBefore + QTY_EPSILON) {
+          throw new BadRequestException(
+            `Return quantity ${quantity} exceeds the quantity still received on the purchase order (${receivedBefore}).`,
+          );
+        }
+
+        const base = await this.toBaseQty(manager, line.itemId, line.uomId, quantity);
+        const lineBase = round4(quantity * unitPrice * fxRate);
+        const unitCost = lineBase > 0 && base.qty > 0 ? round4(lineBase / base.qty) : null;
 
         await this.stockLedgerService.create({
-          companyId: purchaseReturn.companyId,
+          companyId: locked.companyId,
           transactionType: 'PURCHASE_RETURN',
-          transactionDate: purchaseReturn.returnDate || undefined,
+          transactionDate: locked.returnDate || undefined,
           itemId: line.itemId,
-          warehouseId: purchaseReturn.warehouseId,
-          quantity,
-          uomId: line.uomId,
+          warehouseId: locked.warehouseId,
+          quantity: base.qty,
+          unitCost,
+          totalCost: unitCost ? round4(base.qty * unitCost) : null,
+          uomId: base.uomId,
           direction: 'OUT',
           referenceType: RETURN_REFERENCE_TYPE,
-          referenceId: purchaseReturn.id,
-          referenceNumber: purchaseReturn.returnCode,
-          notes: `Purchase return ${purchaseReturn.returnCode}`,
+          referenceId: locked.id,
+          referenceNumber: locked.returnCode,
+          notes: `Purchase return ${locked.returnCode}${base.qty !== quantity ? ` (${quantity} converted to ${base.qty})` : ''}`,
           createdBy: userId ?? undefined,
         }, manager);
         await this.inventoryBalanceService.updateBalance(
-          purchaseReturn.companyId, line.itemId, purchaseReturn.warehouseId,
-          null, null, line.uomId, quantity, 'OUT', manager,
+          locked.companyId, line.itemId, locked.warehouseId,
+          null, null, base.uomId, base.qty, 'OUT', manager,
         );
 
-        // Adjust linked PO line received quantity if linked
-        if (line.poLineId) {
-          const poLine = await manager.findOne(PurchaseOrderLine, { where: { id: line.poLineId } });
-          if (poLine) {
-            const nextReceived = Math.max(0, Number(poLine.receivedQuantity || 0) - quantity);
-            await manager.update(PurchaseOrderLine, { id: poLine.id }, { receivedQuantity: nextReceived });
-          }
+        if (poLine) {
+          // Returned goods first reverse what has not been invoiced yet (still in 2010).
+          const invoicedQty = Number(poLine.invoicedQuantity || 0);
+          const uninvoiced = Math.max(0, receivedBefore - invoicedQty);
+          const clearingQty = Math.min(quantity, uninvoiced);
+          clearingBase += clearingQty * unitPrice * fxRate;
+
+          const nextReceived = Math.max(0, receivedBefore - quantity);
+          await poLineRepo.update(poLine.id, { receivedQuantity: nextReceived });
+          poLine.receivedQuantity = nextReceived;
         }
+
+        returnTotal += quantity * unitPrice;
+        totalBase += lineBase;
       }
 
-      returnTotal = Math.round(returnTotal * 100) / 100;
+      returnTotal = round2(returnTotal);
+      totalBase = round2(totalBase);
+      clearingBase = round2(Math.min(clearingBase, totalBase));
 
-      // Reduce linked PO receivedAmount if linked
-      if (purchaseReturn.poId && returnTotal > 0) {
-        const po = await manager.findOne(PurchaseOrder, { where: { id: purchaseReturn.poId } });
-        if (po) {
-          const nextReceivedAmt = Math.max(0, Math.round((Number(po.receivedAmount || 0) - returnTotal) * 100) / 100);
-          await manager.update(PurchaseOrder, { id: po.id }, { receivedAmount: nextReceivedAmt });
+      if (po) {
+        const updates: Partial<PurchaseOrder> = {};
+        if (returnTotal > 0) {
+          updates.receivedAmount = Math.max(0, round2(Number(po.receivedAmount || 0) - returnTotal));
         }
+        const anyReceived = poLines.some((l) => Number(l.receivedQuantity || 0) > QTY_EPSILON);
+        const allReceived =
+          poLines.length > 0 &&
+          poLines.every((l) => Number(l.receivedQuantity || 0) >= Number(l.quantity || 0) - QTY_EPSILON);
+        const nextStatus = derivePoReceiptStatus(po.status, po.approvedAt, anyReceived, allReceived);
+        if (nextStatus !== po.status) updates.status = nextStatus;
+        if (Object.keys(updates).length) await poRepo.update(po.id, updates);
       }
 
-      // Post AP Debit Note journal (DR AP 2000 / CR Purchases 5100)
-      if (this.autoPosting && returnTotal > 0) {
+      if (this.autoPosting && totalBase > 0) {
         await this.autoPosting.postPurchaseReturnDebitNote(
-          purchaseReturn.companyId,
-          purchaseReturn.returnCode,
-          purchaseReturn.id,
-          returnTotal,
+          locked.companyId,
+          locked.returnCode,
+          locked.id,
+          totalBase,
           userId,
           manager,
+          {
+            supplierId: locked.supplierId,
+            useInventoryAsset: true,
+            grnClearingAmount: clearingBase,
+            entryDate: locked.returnDate ? new Date(locked.returnDate) : new Date(),
+          },
         );
       }
 
-      purchaseReturn.totalAmount = returnTotal;
-      purchaseReturn.status = 'COMPLETED';
-      purchaseReturn.postedBy = userId || null;
-      purchaseReturn.postedAt = new Date();
-      purchaseReturn.updatedBy = userId || null;
-      if (typeof (manager as any)?.save === 'function') {
-        await manager.save(PurchaseReturn, purchaseReturn);
-      } else {
-        await this.repo.save(purchaseReturn);
-      }
+      await returnRepo.update(locked.id, {
+        totalAmount: returnTotal,
+        currencyCode: currency,
+        exchangeRate: fxRate,
+        status: 'COMPLETED',
+        postedBy: userId || null,
+        postedAt: new Date(),
+        updatedBy: userId || null,
+      } as any);
     });
 
-    return purchaseReturn;
+    return this.findOne(id);
   }
 
   async cancel(id: string, userId?: string): Promise<PurchaseReturn> {

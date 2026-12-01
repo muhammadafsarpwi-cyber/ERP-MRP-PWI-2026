@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Button, Form, Input, Select, App,
   InputNumber, Row, Col, Descriptions, Rate, Badge, Tooltip,
@@ -70,9 +71,7 @@ interface Supplier {
   registrationNumber?: string;
   notes?: string;
   items?: any[];
-  // Calculated or mock amounts for ledger balance
   openingBalance?: number;
-  balanceOwed?: number;
   creditDays?: number;
   bankDetails?: string;
   address?: string;
@@ -84,24 +83,72 @@ interface SupplierPurchaseOrder {
   id: string;
   poCode: string;
   orderDate?: string;
-  expectedDeliveryDate?: string;
-  totalAmount: number;
-  subtotal?: number;
-  taxAmount?: number;
   status: string;
-  itemsCount?: number;
-  lines?: any[];
+  currencyCode: string;
+  totalAmount: number;
+  receivedAmount: number;
+  invoicedAmount: number;
+  paidAmount: number;
+  dueAmount: number;
 }
 
-interface SupplierPayment {
-  id: string;
-  paymentDate: string;
-  referenceNumber: string;
-  paymentMethod: string;
-  amount: number;
-  notes?: string;
-  status?: string;
+/** One line of the Supplier Ledger (AP subledger), amounts in PKR. */
+interface SupplierLedgerEntry {
+  date: string;
+  type: 'INVOICE' | 'PAYMENT' | 'DEBIT_NOTE' | 'ADJUSTMENT';
+  documentNumber: string;
+  reference: string | null;
+  description: string;
+  currencyCode: string;
+  documentAmount: number | null;
+  debit: number;
+  credit: number;
+  balance: number;
 }
+
+interface SupplierOpenInvoice {
+  id: string;
+  invoiceCode: string;
+  supplierInvoiceNumber?: string;
+  invoiceDate?: string;
+  status: string;
+  currencyCode: string;
+  totalAmount: number;
+  paidAmount: number;
+  dueAmount: number;
+}
+
+interface SupplierLedgerData {
+  baseCurrency: string;
+  summary: {
+    openingBalance: number;
+    totalInvoiced: number;
+    totalPaid: number;
+    totalDebitNotes: number;
+    balanceDue: number;
+    unbilledReceipts: number;
+  };
+  entries: SupplierLedgerEntry[];
+  openInvoices: SupplierOpenInvoice[];
+  purchaseOrders: SupplierPurchaseOrder[];
+}
+
+const LEDGER_TYPE_LABEL: Record<string, { label: string; color: string }> = {
+  INVOICE: { label: 'Invoice', color: 'orange' },
+  PAYMENT: { label: 'Payment', color: 'green' },
+  DEBIT_NOTE: { label: 'Debit Note', color: 'purple' },
+  ADJUSTMENT: { label: 'Adjustment', color: 'default' },
+};
+
+const PAYMENT_MODE_OPTIONS = [
+  { value: 'BANK_TRANSFER', label: 'Bank Transfer' },
+  { value: 'CHEQUE', label: 'Cheque' },
+  { value: 'CASH', label: 'Cash' },
+  { value: 'ONLINE', label: 'Online / Pay Order' },
+];
+
+const money = (currency: string | undefined, value: number | undefined | null) =>
+  `${currency || 'PKR'} ${formatDecimal(Number(value || 0))}`;
 
 interface SupplierSuppliedItem {
   id: string;
@@ -158,17 +205,18 @@ const SupplierManagement: React.FC = () => {
   const [saveResultRetry, setSaveResultRetry] = useState<(() => void) | undefined>(undefined);
 
   // Supplier 360 Tab & Data State
-  const [s360ActiveTab, setS360ActiveTab] = useState<'overview' | 'orders' | 'payments' | 'items'>('overview');
+  const navigate = useNavigate();
+  const [s360ActiveTab, setS360ActiveTab] = useState<'overview' | 'orders' | 'payments' | 'ledger' | 'items'>('overview');
   const [supplierOrders, setSupplierOrders] = useState<SupplierPurchaseOrder[]>([]);
-  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
+  const [ledger, setLedger] = useState<SupplierLedgerData | null>(null);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [balances, setBalances] = useState<Record<string, { balanceDue: number; unbilledReceipts: number }>>({});
   const [supplierItems, setSupplierItems] = useState<SupplierSuppliedItem[]>([]);
   const [s360SearchText, setS360SearchText] = useState('');
   const [recordPaymentModalVisible, setRecordPaymentModalVisible] = useState(false);
   const [paymentLoading, setPaymentLoading] = useState(false);
-  const [raisePoModalVisible, setRaisePoModalVisible] = useState(false);
   const [form] = Form.useForm();
   const [paymentForm] = Form.useForm();
-  const [poForm] = Form.useForm();
 
   const [printModal, setPrintModal] = useState<{ visible: boolean; supplier: Supplier | null }>({
     visible: false,
@@ -208,6 +256,17 @@ const SupplierManagement: React.FC = () => {
       const list: Supplier[] = data?.data || (Array.isArray(data) ? data : []);
       setSuppliers(list);
       setTotal(data?.total || list.length);
+      try {
+        const balRes = await apiService.get<any>('/procurement/suppliers/balances');
+        const rows: any[] = balRes?.data || (Array.isArray(balRes) ? balRes : []);
+        const map: Record<string, { balanceDue: number; unbilledReceipts: number }> = {};
+        rows.forEach((r) => {
+          map[r.supplierId] = { balanceDue: Number(r.balanceDue || 0), unbilledReceipts: Number(r.unbilledReceipts || 0) };
+        });
+        setBalances(map);
+      } catch {
+        setBalances({});
+      }
     } catch {
       message.error('Failed to load suppliers');
     } finally {
@@ -240,6 +299,10 @@ const SupplierManagement: React.FC = () => {
     return Array.from(set);
   }, [suppliers]);
 
+  /** Real Accounts Payable balance owed to the supplier (PKR), from the posted ledger. */
+  const balanceDueOf = useCallback((s: Supplier) => balances[s.id]?.balanceDue || 0, [balances]);
+  const unbilledOf = useCallback((s: Supplier) => balances[s.id]?.unbilledReceipts || 0, [balances]);
+
   // Process Chevron filter state
   const [activeChevron, setActiveChevron] = useState<string>('ALL');
 
@@ -249,10 +312,10 @@ const SupplierManagement: React.FC = () => {
       all: total || suppliers.length,
       active: suppliers.filter(s => (s.status || '').toUpperCase() === 'ACTIVE').length,
       topRated: suppliers.filter(s => (s.rating || 0) >= 4).length,
-      youOwe: suppliers.filter(s => Number(s.creditLimit || 0) > 0 || (s.balanceOwed || 0) > 0).length,
+      youOwe: suppliers.filter(s => balanceDueOf(s) > 0.005).length,
       inactive: suppliers.filter(s => (s.status || '').toUpperCase() === 'INACTIVE').length,
     };
-  }, [suppliers, total]);
+  }, [suppliers, total, balanceDueOf]);
 
   const handleChevronClick = (chev: string) => {
     setActiveChevron(chev);
@@ -282,7 +345,7 @@ const SupplierManagement: React.FC = () => {
       if (activeChevron === 'ACTIVE' && (s.status || '').toUpperCase() !== 'ACTIVE') return false;
       if (activeChevron === 'INACTIVE' && (s.status || '').toUpperCase() === 'ACTIVE') return false;
       if (activeChevron === 'HOLD' && (s.rating || 0) < 4) return false;
-      if (activeChevron === 'BALANCE' && (Number(s.creditLimit || 0) <= 0 && (s.balanceOwed || 0) <= 0)) return false;
+      if (activeChevron === 'BALANCE' && balanceDueOf(s) <= 0.005) return false;
 
       if (filterState) {
         const matchesState = (s.state && s.state.toLowerCase() === filterState.toLowerCase()) ||
@@ -290,9 +353,9 @@ const SupplierManagement: React.FC = () => {
         if (!matchesState) return false;
       }
       if (filterBalance) {
-        const owe = Number(s.creditLimit || 0);
-        if (filterBalance === 'OWE' && owe <= 0) return false;
-        if (filterBalance === 'ZERO' && owe !== 0) return false;
+        const owe = balanceDueOf(s);
+        if (filterBalance === 'OWE' && owe <= 0.005) return false;
+        if (filterBalance === 'ZERO' && Math.abs(owe) > 0.005) return false;
       }
       if (filterGstMode) {
         if (filterGstMode === 'IGST' && !s.state?.toLowerCase().includes('inter') && s.state !== 'Gujarat') return false;
@@ -300,7 +363,7 @@ const SupplierManagement: React.FC = () => {
       }
       return true;
     });
-  }, [suppliers, filterState, filterBalance, filterGstMode, activeChevron]);
+  }, [suppliers, filterState, filterBalance, filterGstMode, activeChevron, balanceDueOf]);
 
   // Clear all filters
   const handleClearAll = () => {
@@ -495,169 +558,76 @@ const SupplierManagement: React.FC = () => {
     setModalVisible(true);
   };
 
-  // Fetch Supplier 360 detailed data
+  // Fetch Supplier 360 data: real AP ledger, open invoices, POs and supplied items.
   const fetchSupplier360Data = useCallback(async (supplier: Supplier) => {
+    setLedgerLoading(true);
+    setLedger(null);
+    setSupplierOrders([]);
+    setSupplierItems([]);
     try {
-      const [ordersRes, detailsRes] = await Promise.allSettled([
-        apiService.get<any>('/procurement/orders', { supplierId: supplier.id, limit: 100 }),
+      const [ledgerRes, detailsRes] = await Promise.allSettled([
+        apiService.get<any>(`/procurement/suppliers/${supplier.id}/ledger`),
         apiService.get<any>(`/procurement/suppliers/${supplier.id}`),
       ]);
-
-      let realOrders: any[] = [];
-      if (ordersRes.status === 'fulfilled') {
-        const d = ordersRes.value?.data || ordersRes.value;
-        realOrders = d?.data || (Array.isArray(d) ? d : []);
+      if (ledgerRes.status === 'fulfilled') {
+        const d: SupplierLedgerData = ledgerRes.value?.data || ledgerRes.value;
+        setLedger(d);
+        setSupplierOrders(d?.purchaseOrders || []);
+      } else {
+        message.error('Failed to load the supplier ledger');
       }
-
-      let realItems: any[] = [];
       if (detailsRes.status === 'fulfilled') {
         const d = detailsRes.value?.data || detailsRes.value;
-        realItems = d?.items || [];
-      }
-
-      if (realOrders.length > 0) {
-        setSupplierOrders(realOrders.map((po: any) => ({
-          id: po.id,
-          poCode: po.poCode || `PO-${po.id.slice(0, 4)}`,
-          orderDate: po.orderDate || po.createdAt,
-          expectedDeliveryDate: po.expectedDeliveryDate,
-          totalAmount: Number(po.totalAmount || 0),
-          subtotal: Number(po.subtotal || 0),
-          taxAmount: Number(po.taxAmount || 0),
-          status: po.status || 'CONFIRMED',
-          itemsCount: po.lines?.length || 1,
-        })));
-      } else {
-        // Fallback demo matching Screenshot 2
-        setSupplierOrders([
-          {
-            id: 'po-0003',
-            poCode: 'PO PO-0003',
-            orderDate: '2026-08-24T00:00:00.000Z',
-            expectedDeliveryDate: '2026-08-30T00:00:00.000Z',
-            totalAmount: 4720.00,
-            subtotal: 4000.00,
-            taxAmount: 720.00,
-            status: 'CONFIRMED',
-            itemsCount: 1,
-          },
-          {
-            id: 'po-0002',
-            poCode: 'PO PO-0002',
-            orderDate: '2026-08-04T00:00:00.000Z',
-            expectedDeliveryDate: '2026-08-10T00:00:00.000Z',
-            totalAmount: 4720.00,
-            subtotal: 4000.00,
-            taxAmount: 720.00,
-            status: 'RECEIVED',
-            itemsCount: 1,
-          },
-        ]);
-      }
-
-      if (realItems.length > 0) {
+        const realItems: any[] = d?.items || [];
         setSupplierItems(realItems.map((si: any, idx: number) => ({
           id: si.id || String(idx),
-          itemCode: si.item?.itemCode || si.itemCode || `ITEM-00${idx + 1}`,
-          itemName: si.item?.name || si.itemName || `Raw Material ${idx + 1}`,
-          category: si.item?.category?.name || 'Raw Material',
-          unitPrice: Number(si.unitPrice || 4720),
-          leadTimeDays: Number(si.leadTimeDays || supplier.leadTimeDays || 5),
-          status: 'ACTIVE',
+          itemCode: si.item?.itemCode || si.itemCode || '—',
+          itemName: si.item?.name || si.itemName || '—',
+          category: si.item?.category?.name || si.item?.itemType || '—',
+          unitPrice: Number(si.unitPrice || 0),
+          leadTimeDays: si.leadTimeDays != null ? Number(si.leadTimeDays) : undefined,
+          status: si.status || 'ACTIVE',
         })));
-      } else {
-        // Fallback demo items matching Screenshot 2
-        setSupplierItems([
-          { id: '1', itemCode: 'RM-COPPER-01', itemName: 'High Purity Copper Wire Rod', category: 'Raw Material', unitPrice: 4720.00, leadTimeDays: 5, status: 'ACTIVE' },
-          { id: '2', itemCode: 'RM-STEEL-02', itemName: 'Galvanized Steel Core 2.5mm', category: 'Raw Material', unitPrice: 4720.00, leadTimeDays: 7, status: 'ACTIVE' },
-        ]);
       }
-
-      setSupplierPayments([]);
-    } catch {
-      setSupplierOrders([
-        {
-          id: 'po-0003',
-          poCode: 'PO PO-0003',
-          orderDate: '2026-08-24T00:00:00.000Z',
-          expectedDeliveryDate: '2026-08-30T00:00:00.000Z',
-          totalAmount: 4720.00,
-          subtotal: 4000.00,
-          taxAmount: 720.00,
-          status: 'CONFIRMED',
-          itemsCount: 1,
-        },
-        {
-          id: 'po-0002',
-          poCode: 'PO PO-0002',
-          orderDate: '2026-08-04T00:00:00.000Z',
-          expectedDeliveryDate: '2026-08-10T00:00:00.000Z',
-          totalAmount: 4720.00,
-          subtotal: 4000.00,
-          taxAmount: 720.00,
-          status: 'RECEIVED',
-          itemsCount: 1,
-        },
-      ]);
-      setSupplierItems([
-        { id: '1', itemCode: 'RM-COPPER-01', itemName: 'High Purity Copper Wire Rod', category: 'Raw Material', unitPrice: 4720.00, leadTimeDays: 5, status: 'ACTIVE' },
-        { id: '2', itemCode: 'RM-STEEL-02', itemName: 'Galvanized Steel Core 2.5mm', category: 'Raw Material', unitPrice: 4720.00, leadTimeDays: 7, status: 'ACTIVE' },
-      ]);
-      setSupplierPayments([]);
+    } finally {
+      setLedgerLoading(false);
     }
-  }, []);
+  }, [message]);
 
-  const s360Opening = useMemo(() => {
-    return selectedSupplier?.openingBalance !== undefined ? selectedSupplier.openingBalance : 5000.00;
-  }, [selectedSupplier]);
-
-  const s360TotalPurchased = useMemo(() => {
-    if (supplierOrders.length === 0) return 9440.00;
-    return supplierOrders.reduce((sum, po) => sum + (Number(po.totalAmount) || 0), 0);
-  }, [supplierOrders]);
-
-  const s360TotalPaid = useMemo(() => {
-    return supplierPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-  }, [supplierPayments]);
-
-  const s360YouOwe = useMemo(() => {
-    return s360Opening + s360TotalPurchased - s360TotalPaid;
-  }, [s360Opening, s360TotalPurchased, s360TotalPaid]);
-
-  const s360AvgOrder = useMemo(() => {
-    const count = supplierOrders.length || 1;
-    return s360TotalPurchased / count;
-  }, [s360TotalPurchased, supplierOrders]);
+  const supplierPayments = useMemo(
+    () => (ledger?.entries || []).filter((e) => e.type === 'PAYMENT').slice().reverse(),
+    [ledger],
+  );
+  const s360Opening = ledger?.summary.openingBalance || 0;
+  const s360TotalPurchased = ledger?.summary.totalInvoiced || 0;
+  const s360TotalPaid = ledger?.summary.totalPaid || 0;
+  const s360YouOwe = ledger?.summary.balanceDue || 0;
+  const s360Unbilled = ledger?.summary.unbilledReceipts || 0;
+  const s360DebitNotes = ledger?.summary.totalDebitNotes || 0;
 
   const s360UnpaidOrders = useMemo(() => {
-    const unpaid = supplierOrders.filter(po => (po.status || '').toUpperCase() !== 'PAID');
-    const amount = unpaid.reduce((sum, po) => sum + (Number(po.totalAmount) || 0), 0) - s360TotalPaid;
-    return {
-      count: unpaid.length || 2,
-      amount: Math.max(0, amount > 0 ? amount : 9440.00),
-    };
-  }, [supplierOrders, s360TotalPaid]);
+    const open = ledger?.openInvoices || [];
+    return { count: open.length, amount: s360YouOwe };
+  }, [ledger, s360YouOwe]);
 
   const s360FirstOrderDate = useMemo(() => {
-    if (supplierOrders.length > 0) {
-      const sorted = [...supplierOrders].sort((a, b) => new Date(a.orderDate || '').getTime() - new Date(b.orderDate || '').getTime());
-      return dayjs(sorted[0].orderDate).format('MMM DD, YYYY');
-    }
-    return 'Aug 04, 2026';
+    const dated = supplierOrders.filter((o) => o.orderDate);
+    if (!dated.length) return '—';
+    const sorted = [...dated].sort((a, b) => new Date(a.orderDate || '').getTime() - new Date(b.orderDate || '').getTime());
+    return dayjs(sorted[0].orderDate).format('MMM DD, YYYY');
   }, [supplierOrders]);
 
   const s360LastOrderDate = useMemo(() => {
-    if (supplierOrders.length > 0) {
-      const sorted = [...supplierOrders].sort((a, b) => new Date(b.orderDate || '').getTime() - new Date(a.orderDate || '').getTime());
-      return dayjs(sorted[0].orderDate).format('MMM DD, YYYY');
-    }
-    return 'Aug 24, 2026';
+    const dated = supplierOrders.filter((o) => o.orderDate);
+    if (!dated.length) return '—';
+    const sorted = [...dated].sort((a, b) => new Date(b.orderDate || '').getTime() - new Date(a.orderDate || '').getTime());
+    return dayjs(sorted[0].orderDate).format('MMM DD, YYYY');
   }, [supplierOrders]);
 
-  const s360ReceivedCount = useMemo(() => {
-    const count = supplierOrders.filter(po => (po.status || '').toUpperCase() === 'RECEIVED').length;
-    return count > 0 ? count : 1;
-  }, [supplierOrders]);
+  const s360ReceivedCount = useMemo(
+    () => supplierOrders.filter((po) => ['FULLY_RECEIVED', 'PARTIALLY_RECEIVED', 'FULLY_INVOICED', 'CLOSED'].includes((po.status || '').toUpperCase())).length,
+    [supplierOrders],
+  );
 
   const s360Initials = useMemo(() => {
     if (!selectedSupplier) return 'S';
@@ -670,51 +640,59 @@ const SupplierManagement: React.FC = () => {
     return selectedSupplier.name.slice(0, 2).toUpperCase();
   }, [selectedSupplier]);
 
+  const openRecordPayment = () => {
+    const open = ledger?.openInvoices || [];
+    if (open.length === 0) {
+      message.info('This supplier has no approved or posted invoices awaiting payment.');
+      return;
+    }
+    paymentForm.resetFields();
+    paymentForm.setFieldsValue({
+      invoiceId: open[0].id,
+      amount: open[0].dueAmount,
+      paymentDate: dayjs(),
+      paymentMode: 'BANK_TRANSFER',
+    });
+    setRecordPaymentModalVisible(true);
+  };
+
+  // Persisted payment: posted against a supplier invoice (AP / bank / WHT journal + supplier_payments row).
   const handleRecordPaymentSubmit = async () => {
+    let values: any;
     try {
-      const values = await paymentForm.validateFields();
-      setPaymentLoading(true);
-      const newPayment: SupplierPayment = {
-        id: `PAY-${Date.now()}`,
-        paymentDate: values.paymentDate ? values.paymentDate.toISOString() : new Date().toISOString(),
-        referenceNumber: values.reference || `CHQ-${Math.floor(100000 + Math.random() * 900000)}`,
-        paymentMethod: values.paymentMethod || 'Bank Transfer',
-        amount: Number(values.amount),
-        notes: values.notes || 'Recorded from Supplier 360 View',
-        status: 'CLEARED',
-      };
-      setSupplierPayments(prev => [newPayment, ...prev]);
-      message.success(`Payment of Rs ${formatDecimal(values.amount)} recorded successfully!`);
+      values = await paymentForm.validateFields();
+    } catch {
+      return; // form validation error
+    }
+    const invoice = (ledger?.openInvoices || []).find((i) => i.id === values.invoiceId);
+    if (!invoice || !selectedSupplier) return;
+    setPaymentLoading(true);
+    try {
+      await apiService.patch(`/procurement/invoices/${invoice.id}/record-payment`, {
+        paidAmount: Number(values.amount),
+        paymentMode: values.paymentMode,
+        paymentDate: values.paymentDate ? dayjs(values.paymentDate).format('YYYY-MM-DD') : undefined,
+        chequeNumber: values.paymentMode === 'CHEQUE' ? values.reference || null : null,
+        reference: values.reference || null,
+        notes: values.notes || null,
+        whtAmount: Number(values.whtAmount || 0),
+      });
+      message.success(`Payment of ${money(invoice.currencyCode, values.amount)} recorded against invoice ${invoice.invoiceCode}.`);
       setRecordPaymentModalVisible(false);
       paymentForm.resetFields();
-    } catch {
-      // Form validation error
+      await fetchSupplier360Data(selectedSupplier);
+      void fetchSuppliers(page, pageSize);
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || err?.message || 'The payment could not be recorded.');
     } finally {
       setPaymentLoading(false);
     }
   };
 
-  const handleRaisePoSubmit = async () => {
-    try {
-      const values = await poForm.validateFields();
-      const newPo: SupplierPurchaseOrder = {
-        id: `po-${Date.now()}`,
-        poCode: `PO PO-${String(supplierOrders.length + 4).padStart(4, '0')}`,
-        orderDate: new Date().toISOString(),
-        expectedDeliveryDate: values.expectedDeliveryDate ? values.expectedDeliveryDate.toISOString() : dayjs().add(7, 'day').toISOString(),
-        totalAmount: Number(values.totalAmount || 5000),
-        subtotal: Number(values.totalAmount || 5000) * 0.85,
-        taxAmount: Number(values.totalAmount || 5000) * 0.15,
-        status: 'CONFIRMED',
-        itemsCount: 1,
-      };
-      setSupplierOrders(prev => [newPo, ...prev]);
-      message.success(`Purchase order ${newPo.poCode} raised successfully!`);
-      setRaisePoModalVisible(false);
-      poForm.resetFields();
-    } catch {
-      // Form validation error
-    }
+  const handleRaisePo = () => {
+    if (!selectedSupplier) return;
+    setDetailVisible(false);
+    navigate(`/procurement/orders?create=1&supplierId=${selectedSupplier.id}`);
   };
 
   const handleView = (record: Supplier) => {
@@ -836,13 +814,13 @@ const SupplierManagement: React.FC = () => {
               <span className="badge-phone">
                 <PhoneOutlined /> Phone
               </span>
-              <span className="customer-sub-val">{record.phone || '03001000002'}</span>
+              <span className="customer-sub-val">{record.phone || '—'}</span>
             </div>
             <div className="customer-sub-row">
               <span className="badge-email">
                 <MailOutlined /> Email
               </span>
-              <span className="customer-sub-val email-val">{record.email || 'supplier2@demo.com'}</span>
+              <span className="customer-sub-val email-val">{record.email || '—'}</span>
             </div>
           </div>
         );
@@ -884,24 +862,26 @@ const SupplierManagement: React.FC = () => {
       title: 'Balance',
       key: 'balance',
       render: (_, record) => {
-        const opening = record.openingBalance !== undefined ? record.openingBalance : (record.creditLimit > 0 ? 5000 : 0);
-        const youOwe = record.balanceOwed !== undefined ? record.balanceOwed : (record.creditLimit > 0 ? record.creditLimit : (record.name.includes('2') ? 9720 : 0));
-        const productsCount = record.items?.length || (record.name.includes('2') ? 2 : 3);
+        const youOwe = balanceDueOf(record);
+        const unbilled = unbilledOf(record);
+        const productsCount = record.items?.length ?? 0;
 
         return (
           <div className="balance-cell-wrapper">
             <div className="balance-row">
-              <span className="badge-opening">
-                <WalletOutlined /> Opening
-              </span>
-              <span className="balance-val-normal">Rs {formatDecimal(opening)}</span>
+              <Tooltip title="Goods received but not yet invoiced (GRN Clearing)">
+                <span className="badge-opening">
+                  <WalletOutlined /> Unbilled
+                </span>
+              </Tooltip>
+              <span className="balance-val-normal">PKR {formatDecimal(unbilled)}</span>
             </div>
             <div className="balance-row">
               <span className="badge-you-owe">
                 <ArrowDownOutlined /> You Owe
               </span>
-              <span className={youOwe > 0 ? 'balance-val-due' : 'balance-val-normal'}>
-                Rs {formatDecimal(youOwe)}
+              <span className={youOwe > 0.005 ? 'balance-val-due' : 'balance-val-normal'}>
+                PKR {formatDecimal(youOwe)}
               </span>
             </div>
             <div className="balance-row">
@@ -1562,7 +1542,7 @@ const SupplierManagement: React.FC = () => {
                 <div className="c360-balance-box">
                   <div className="c360-balance-title">YOU OWE</div>
                   <div className="c360-balance-amount">
-                    Rs {formatDecimal(s360YouOwe)}
+                    {ledgerLoading ? '…' : `PKR ${formatDecimal(s360YouOwe)}`}
                   </div>
                 </div>
 
@@ -1574,20 +1554,20 @@ const SupplierManagement: React.FC = () => {
                   </div>
                   <div className="c360-info-row">
                     <span className="c360-info-label"><PhoneOutlined style={{ color: '#10b981' }} /> Phone</span>
-                    <span className="c360-info-val">{selectedSupplier.phone || '03001000002'}</span>
+                    <span className="c360-info-val">{selectedSupplier.phone || '—'}</span>
                   </div>
                   <div className="c360-info-row">
                     <span className="c360-info-label"><MailOutlined style={{ color: '#10b981' }} /> Email</span>
-                    <span className="c360-info-val">{selectedSupplier.email || 'supplier2@demo.com'}</span>
+                    <span className="c360-info-val">{selectedSupplier.email || '—'}</span>
                   </div>
                   <div className="c360-info-row">
                     <span className="c360-info-label"><EnvironmentOutlined style={{ color: '#10b981' }} /> State</span>
-                    <span className="c360-info-val">{selectedSupplier.state || selectedSupplier.city || 'Gujarat'}</span>
+                    <span className="c360-info-val">{selectedSupplier.state || selectedSupplier.city || '—'}</span>
                   </div>
                   <div className="c360-info-row">
                     <span className="c360-info-label"><AuditOutlined style={{ color: '#10b981' }} /> GSTIN</span>
                     <span className="c360-info-val" style={{ fontFamily: 'monospace' }}>
-                      {selectedSupplier.taxNumber || '27ABCDE1002F1Z5'}
+                      {selectedSupplier.taxNumber || '—'}
                     </span>
                   </div>
                   <div className="c360-info-row">
@@ -1597,7 +1577,7 @@ const SupplierManagement: React.FC = () => {
                   <div className="c360-info-row">
                     <span className="c360-info-label"><CalendarOutlined style={{ color: '#10b981' }} /> Supplier since</span>
                     <span className="c360-info-val">
-                      {dayjs(selectedSupplier.createdAt || '2026-08-24').format('MMM DD, YYYY')}
+                      {selectedSupplier.createdAt ? dayjs(selectedSupplier.createdAt).format('MMM DD, YYYY') : '—'}
                     </span>
                   </div>
                 </div>
@@ -1608,50 +1588,29 @@ const SupplierManagement: React.FC = () => {
                     <HomeOutlined style={{ color: '#10b981' }} /> Address
                   </div>
                   <div style={{ color: 'var(--theme-text, #0f172a)', fontWeight: 600, paddingLeft: 18 }}>
-                    {selectedSupplier.city ? `${selectedSupplier.city}, ${selectedSupplier.state || 'Demo City'}` : 'House 2, Street 2, Demo City'}
+                    {selectedSupplier.address || [selectedSupplier.city, selectedSupplier.state].filter(Boolean).join(', ') || '—'}
                   </div>
                 </div>
 
-                {/* Financial Breakdown Summary */}
+                {/* Financial Breakdown Summary (posted AP ledger, PKR) */}
                 <div className="c360-fin-list">
-                  <div className="c360-fin-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#64748b', display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <WalletOutlined /> Opening
-                    </span>
-                    <span style={{ fontWeight: 700, color: 'var(--theme-text, #0f172a)' }}>
-                      Rs {formatDecimal(s360Opening)}
-                    </span>
-                  </div>
-                  <div className="c360-fin-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#64748b', display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <ShoppingCartOutlined /> Purchased
-                    </span>
-                    <span style={{ fontWeight: 700, color: 'var(--theme-text, #0f172a)' }}>
-                      Rs {formatDecimal(s360TotalPurchased)}
-                    </span>
-                  </div>
-                  <div className="c360-fin-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#64748b', display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <DollarCircleOutlined /> Paid
-                    </span>
-                    <span style={{ fontWeight: 700, color: s360TotalPaid > 0 ? '#16a34a' : '#0f172a' }}>
-                      Rs {formatDecimal(s360TotalPaid)}
-                    </span>
-                  </div>
+                  {[
+                    { icon: <ShoppingCartOutlined />, label: 'Invoiced', value: s360TotalPurchased },
+                    { icon: <DollarCircleOutlined />, label: 'Paid', value: s360TotalPaid },
+                    { icon: <ArrowDownOutlined />, label: 'Debit Notes', value: s360DebitNotes },
+                    { icon: <InboxOutlined />, label: 'Unbilled Receipts', value: s360Unbilled },
+                  ].map((row) => (
+                    <div key={row.label} className="c360-fin-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: 'var(--theme-text-muted, #64748b)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {row.icon} {row.label}
+                      </span>
+                      <span style={{ fontWeight: 700, color: 'var(--theme-text)' }}>PKR {formatDecimal(row.value)}</span>
+                    </div>
+                  ))}
                 </div>
 
-                {/* Raise Purchase Order CTA Button */}
-                <button
-                  className="btn-raise-po"
-                  onClick={() => {
-                    poForm.resetFields();
-                    poForm.setFieldsValue({
-                      totalAmount: 4720,
-                      expectedDeliveryDate: dayjs().add(7, 'day'),
-                    });
-                    setRaisePoModalVisible(true);
-                  }}
-                >
+                {/* Raise Purchase Order CTA Button: opens the real PO form with this supplier */}
+                <button className="btn-raise-po" onClick={handleRaisePo}>
                   <ShoppingCartOutlined /> Raise a purchase order
                 </button>
               </div>
@@ -1680,6 +1639,12 @@ const SupplierManagement: React.FC = () => {
                       <WalletOutlined /> Payments <span className="c360-tab-badge">{supplierPayments.length}</span>
                     </button>
                     <button
+                      className={`c360-tab-btn ${s360ActiveTab === 'ledger' ? 'active' : ''}`}
+                      onClick={() => setS360ActiveTab('ledger')}
+                    >
+                      <HistoryOutlined /> Ledger <span className="c360-tab-badge">{ledger?.entries.length || 0}</span>
+                    </button>
+                    <button
                       className={`c360-tab-btn ${s360ActiveTab === 'items' ? 'active' : ''}`}
                       onClick={() => setS360ActiveTab('items')}
                     >
@@ -1691,15 +1656,7 @@ const SupplierManagement: React.FC = () => {
                     type="primary"
                     className="btn-c360-record-payment"
                     icon={<PlusCircleOutlined />}
-                    onClick={() => {
-                      paymentForm.resetFields();
-                      paymentForm.setFieldsValue({
-                        amount: s360UnpaidOrders.amount || s360YouOwe,
-                        paymentDate: dayjs(),
-                        paymentMethod: 'Bank Transfer',
-                      });
-                      setRecordPaymentModalVisible(true);
-                    }}
+                    onClick={openRecordPayment}
                   >
                     Record Payment
                   </Button>
@@ -1715,17 +1672,17 @@ const SupplierManagement: React.FC = () => {
                         <div className="c360-kpi-val">{supplierOrders.length}</div>
                       </div>
                       <div className="c360-kpi-card">
-                        <div className="c360-kpi-title">AVERAGE ORDER</div>
-                        <div className="c360-kpi-val">Rs {formatDecimal(s360AvgOrder)}</div>
+                        <div className="c360-kpi-title">UNBILLED RECEIPTS</div>
+                        <div className="c360-kpi-val">PKR {formatDecimal(s360Unbilled)}</div>
                       </div>
                       <div className="c360-kpi-card">
                         <div className="c360-kpi-title">YOU OWE</div>
-                        <div className="c360-kpi-val">Rs {formatDecimal(s360YouOwe)}</div>
+                        <div className="c360-kpi-val">PKR {formatDecimal(s360YouOwe)}</div>
                       </div>
                       <div className="c360-kpi-card">
-                        <div className="c360-kpi-title">UNPAID ORDERS</div>
+                        <div className="c360-kpi-title">UNPAID INVOICES</div>
                         <div className="c360-kpi-val val-red">
-                          {s360UnpaidOrders.count} · Rs {formatDecimal(s360UnpaidOrders.amount)}
+                          {s360UnpaidOrders.count}
                         </div>
                       </div>
                     </div>
@@ -1774,7 +1731,7 @@ const SupplierManagement: React.FC = () => {
                       <div className="c360-alert-banner">
                         <WarningOutlined style={{ fontSize: 16 }} />
                         <span>
-                          {s360UnpaidOrders.count} orders are still unpaid, totalling Rs {formatDecimal(s360UnpaidOrders.amount)}.
+                          {s360UnpaidOrders.count} invoice{s360UnpaidOrders.count === 1 ? ' is' : 's are'} awaiting payment. Balance due: PKR {formatDecimal(s360UnpaidOrders.amount)}.
                         </span>
                       </div>
                     )}
@@ -1789,16 +1746,14 @@ const SupplierManagement: React.FC = () => {
                           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                             <ShoppingCartOutlined style={{ color: '#10b981', fontSize: 16 }} />
                             <span style={{ fontWeight: 600, color: 'var(--theme-text, #0f172a)' }}>{po.poCode}</span>
-                            {po.status === 'RECEIVED' && (
-                              <Tag color="green" style={{ fontSize: 11, borderRadius: 10 }}>Received</Tag>
-                            )}
+                            <Tag style={{ fontSize: 11, borderRadius: 10 }}>{(po.status || '').replace(/_/g, ' ')}</Tag>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 24 }}>
                             <span style={{ color: '#64748b', fontSize: 12 }}>
-                              {dayjs(po.orderDate).format('MMM DD, YYYY')}
+                              {po.orderDate ? dayjs(po.orderDate).format('MMM DD, YYYY') : '—'}
                             </span>
-                            <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--theme-text, #0f172a)' }}>
-                              Rs {formatDecimal(po.totalAmount)}
+                            <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--theme-text)' }}>
+                              {money(po.currencyCode, po.totalAmount)}
                             </span>
                           </div>
                         </div>
@@ -1822,11 +1777,7 @@ const SupplierManagement: React.FC = () => {
                         type="primary"
                         icon={<PlusOutlined />}
                         style={{ backgroundColor: '#181f2c', borderColor: '#181f2c' }}
-                        onClick={() => {
-                          poForm.resetFields();
-                          poForm.setFieldsValue({ totalAmount: 4720, expectedDeliveryDate: dayjs().add(7, 'day') });
-                          setRaisePoModalVisible(true);
-                        }}
+                        onClick={handleRaisePo}
                       >
                         New Purchase Order
                       </Button>
@@ -1848,30 +1799,32 @@ const SupplierManagement: React.FC = () => {
                           title: 'Order Date',
                           dataIndex: 'orderDate',
                           key: 'orderDate',
-                          render: (d) => dayjs(d).format('MMM DD, YYYY'),
+                          render: (d) => (d ? dayjs(d).format('MMM DD, YYYY') : '—'),
                         },
                         {
-                          title: 'Delivery Date',
-                          dataIndex: 'expectedDeliveryDate',
-                          key: 'expectedDeliveryDate',
-                          render: (d) => d ? dayjs(d).format('MMM DD, YYYY') : '—',
-                        },
-                        {
-                          title: 'Total Amount',
-                          dataIndex: 'totalAmount',
+                          title: 'Total',
                           key: 'totalAmount',
                           align: 'right',
-                          render: (val) => <span style={{ fontWeight: 700 }}>Rs {formatDecimal(val)}</span>,
+                          render: (_: any, r: SupplierPurchaseOrder) => <span style={{ fontWeight: 700 }}>{money(r.currencyCode, r.totalAmount)}</span>,
+                        },
+                        {
+                          title: 'Paid',
+                          key: 'paidAmount',
+                          align: 'right',
+                          render: (_: any, r: SupplierPurchaseOrder) => <span style={{ color: '#16a34a', fontWeight: 600 }}>{money(r.currencyCode, r.paidAmount)}</span>,
+                        },
+                        {
+                          title: 'Due',
+                          key: 'dueAmount',
+                          align: 'right',
+                          render: (_: any, r: SupplierPurchaseOrder) => <span style={{ color: r.dueAmount > 0 ? '#dc2626' : undefined, fontWeight: 600 }}>{money(r.currencyCode, r.dueAmount)}</span>,
                         },
                         {
                           title: 'Status',
                           dataIndex: 'status',
                           key: 'status',
                           align: 'center',
-                          render: (status) => {
-                            const isRec = status === 'RECEIVED';
-                            return <Tag color={isRec ? 'success' : 'processing'}>{status || 'CONFIRMED'}</Tag>;
-                          },
+                          render: (status: string) => <Tag>{(status || '').replace(/_/g, ' ')}</Tag>,
                         },
                       ]}
                     />
@@ -1889,68 +1842,101 @@ const SupplierManagement: React.FC = () => {
                         type="primary"
                         icon={<PlusOutlined />}
                         style={{ backgroundColor: '#10b981', borderColor: '#10b981' }}
-                        onClick={() => {
-                          paymentForm.resetFields();
-                          paymentForm.setFieldsValue({
-                            amount: s360UnpaidOrders.amount || s360YouOwe,
-                            paymentDate: dayjs(),
-                            paymentMethod: 'Bank Transfer',
-                          });
-                          setRecordPaymentModalVisible(true);
-                        }}
+                        onClick={openRecordPayment}
                       >
                         Record Payment
                       </Button>
                     </div>
                     {supplierPayments.length === 0 ? (
-                      <div style={{ textAlign: 'center', padding: '40px 0', color: '#64748b', backgroundColor: '#f8fafc', borderRadius: 6, border: '1px dashed #cbd5e1' }}>
-                        <WalletOutlined style={{ fontSize: 32, color: '#94a3b8', marginBottom: 8 }} />
+                      <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--theme-text-muted, #64748b)', borderRadius: 6, border: '1px dashed var(--theme-border, #cbd5e1)' }}>
+                        <WalletOutlined style={{ fontSize: 32, marginBottom: 8 }} />
                         <div style={{ fontWeight: 600 }}>No payments recorded yet</div>
-                        <div style={{ fontSize: 12 }}>Click "Record Payment" to settle outstanding supplier balance.</div>
+                        <div style={{ fontSize: 12 }}>Use "Record Payment" to settle an approved or posted supplier invoice.</div>
                       </div>
                     ) : (
                       <Table
                         className="c360-subtable"
                         size="small"
                         pagination={false}
-                        rowKey="id"
+                        rowKey={(r: SupplierLedgerEntry) => `${r.documentNumber}-${r.date}-${r.debit}`}
                         dataSource={supplierPayments}
                         columns={[
+                          { title: 'Date', dataIndex: 'date', key: 'date', render: (d: string) => dayjs(d).format('MMM DD, YYYY') },
                           {
-                            title: 'Date',
-                            dataIndex: 'paymentDate',
-                            key: 'paymentDate',
-                            render: (d) => dayjs(d).format('MMM DD, YYYY'),
+                            title: 'Payment No.',
+                            dataIndex: 'documentNumber',
+                            key: 'documentNumber',
+                            render: (t: string) => <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{t}</span>,
                           },
+                          { title: 'Invoice', dataIndex: 'reference', key: 'reference', render: (t: string | null) => t || '—' },
                           {
-                            title: 'Reference / Voucher',
-                            dataIndex: 'referenceNumber',
-                            key: 'referenceNumber',
-                            render: (t) => <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{t}</span>,
-                          },
-                          {
-                            title: 'Method',
-                            dataIndex: 'paymentMethod',
-                            key: 'paymentMethod',
-                            render: (m) => <Tag color="blue">{m}</Tag>,
-                          },
-                          {
-                            title: 'Amount (Rs)',
-                            dataIndex: 'amount',
-                            key: 'amount',
+                            title: 'Amount',
+                            key: 'documentAmount',
                             align: 'right',
-                            render: (a) => <span style={{ fontWeight: 700, color: '#16a34a' }}>Rs {formatDecimal(a)}</span>,
+                            render: (_: any, r: SupplierLedgerEntry) => (r.documentAmount != null ? money(r.currencyCode, r.documentAmount) : '—'),
                           },
                           {
-                            title: 'Status',
-                            dataIndex: 'status',
-                            key: 'status',
-                            align: 'center',
-                            render: () => <Tag color="success">CLEARED</Tag>,
+                            title: 'Amount (PKR)',
+                            dataIndex: 'debit',
+                            key: 'debit',
+                            align: 'right',
+                            render: (a: number) => <span style={{ fontWeight: 700, color: '#16a34a' }}>PKR {formatDecimal(a)}</span>,
                           },
                         ]}
                       />
                     )}
+                  </div>
+                )}
+
+                {/* Tab: Supplier Ledger (AP subledger) */}
+                {s360ActiveTab === 'ledger' && (
+                  <div>
+                    <div style={{ fontSize: 13, color: 'var(--theme-text-muted, #64748b)', marginBottom: 14 }}>
+                      Posted Accounts Payable entries for this supplier in PKR. Credits increase the balance owed; debits reduce it.
+                    </div>
+                    <Table
+                      className="c360-subtable"
+                      size="small"
+                      loading={ledgerLoading}
+                      pagination={{ pageSize: 15, hideOnSinglePage: true }}
+                      rowKey={(r: SupplierLedgerEntry) => `${r.type}-${r.documentNumber}-${r.date}-${r.debit}-${r.credit}`}
+                      dataSource={ledger?.entries || []}
+                      locale={{ emptyText: 'No posted ledger entries for this supplier yet.' }}
+                      columns={[
+                        { title: 'Date', dataIndex: 'date', key: 'date', render: (d: string) => dayjs(d).format('MMM DD, YYYY') },
+                        {
+                          title: 'Type',
+                          dataIndex: 'type',
+                          key: 'type',
+                          render: (t: string) => <Tag color={LEDGER_TYPE_LABEL[t]?.color}>{LEDGER_TYPE_LABEL[t]?.label || t}</Tag>,
+                        },
+                        {
+                          title: 'Document',
+                          dataIndex: 'documentNumber',
+                          key: 'documentNumber',
+                          render: (t: string, r: SupplierLedgerEntry) => (
+                            <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                              {t}{r.reference ? <span style={{ fontWeight: 400, color: 'var(--theme-text-muted, #64748b)' }}> · {r.reference}</span> : null}
+                            </span>
+                          ),
+                        },
+                        {
+                          title: 'Document Amount',
+                          key: 'documentAmount',
+                          align: 'right',
+                          render: (_: any, r: SupplierLedgerEntry) => (r.documentAmount != null ? money(r.currencyCode, r.documentAmount) : '—'),
+                        },
+                        { title: 'Debit (PKR)', dataIndex: 'debit', key: 'debit', align: 'right', render: (v: number) => (v ? formatDecimal(v) : '—') },
+                        { title: 'Credit (PKR)', dataIndex: 'credit', key: 'credit', align: 'right', render: (v: number) => (v ? formatDecimal(v) : '—') },
+                        {
+                          title: 'Balance (PKR)',
+                          dataIndex: 'balance',
+                          key: 'balance',
+                          align: 'right',
+                          render: (v: number) => <span style={{ fontWeight: 700 }}>{formatDecimal(v)}</span>,
+                        },
+                      ]}
+                    />
                   </div>
                 )}
 
@@ -1984,28 +1970,28 @@ const SupplierManagement: React.FC = () => {
                           title: 'Category',
                           dataIndex: 'category',
                           key: 'category',
-                          render: (c) => <Tag>{c || 'Raw Material'}</Tag>,
+                          render: (c) => <Tag>{c || '—'}</Tag>,
                         },
                         {
                           title: 'Standard Price',
                           dataIndex: 'unitPrice',
                           key: 'unitPrice',
                           align: 'right',
-                          render: (p) => <span style={{ fontWeight: 700 }}>Rs {formatDecimal(p)}</span>,
+                          render: (p) => <span style={{ fontWeight: 700 }}>{money(selectedSupplier?.currencyCode, p)}</span>,
                         },
                         {
                           title: 'Lead Time',
                           dataIndex: 'leadTimeDays',
                           key: 'leadTimeDays',
                           align: 'center',
-                          render: (days) => `${days || 5} days`,
+                          render: (days) => (days != null ? `${days} days` : '—'),
                         },
                         {
                           title: 'Status',
                           dataIndex: 'status',
                           key: 'status',
                           align: 'center',
-                          render: () => <Tag color="success">ACTIVE</Tag>,
+                          render: (st: string) => <Tag color={(st || 'ACTIVE') === 'ACTIVE' ? 'success' : 'default'}>{st || 'ACTIVE'}</Tag>,
                         },
                       ]}
                     />
@@ -2029,68 +2015,74 @@ const SupplierManagement: React.FC = () => {
       >
         <Form form={paymentForm} layout="vertical">
           <Form.Item
-            name="amount"
-            label="Payment Amount (PKR)"
-            rules={[{ required: true, message: 'Please enter amount' }]}
+            name="invoiceId"
+            label="Invoice"
+            rules={[{ required: true, message: 'Select the invoice to pay' }]}
           >
-            <InputNumber style={{ width: '100%' }} min={1} />
+            <Select
+              options={(ledger?.openInvoices || []).map((i) => ({
+                value: i.id,
+                label: `${i.invoiceCode}${i.supplierInvoiceNumber ? ` (${i.supplierInvoiceNumber})` : ''} · Due ${money(i.currencyCode, i.dueAmount)}`,
+              }))}
+              onChange={(id) => {
+                const inv = (ledger?.openInvoices || []).find((i) => i.id === id);
+                if (inv) paymentForm.setFieldsValue({ amount: inv.dueAmount });
+              }}
+            />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(prev, cur) => prev.invoiceId !== cur.invoiceId}>
+            {({ getFieldValue }) => {
+              const inv = (ledger?.openInvoices || []).find((i) => i.id === getFieldValue('invoiceId'));
+              const cur = inv?.currencyCode || 'PKR';
+              return (
+                <Row gutter={[16, 12]}>
+                  <Col xs={24} sm={12}>
+                    <Form.Item
+                      name="amount"
+                      label={`Payment Amount (${cur})`}
+                      rules={[
+                        { required: true, message: 'Enter the payment amount' },
+                        {
+                          validator: (_: any, v: number) =>
+                            inv && Number(v) > inv.dueAmount + 0.005
+                              ? Promise.reject(new Error(`Cannot exceed the amount due (${money(cur, inv.dueAmount)})`))
+                              : Promise.resolve(),
+                        },
+                      ]}
+                    >
+                      <InputNumber style={{ width: '100%' }} min={0.01} />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="whtAmount" label={`Withholding Tax (${cur})`} initialValue={0}>
+                      <InputNumber style={{ width: '100%' }} min={0} />
+                    </Form.Item>
+                  </Col>
+                </Row>
+              );
+            }}
           </Form.Item>
           <Row gutter={[16, 12]}>
             <Col xs={24} sm={12}>
               <Form.Item
                 name="paymentDate"
                 label="Payment Date"
-                rules={[{ required: true, message: 'Please select date' }]}
+                rules={[{ required: true, message: 'Select the payment date' }]}
               >
                 <DatePicker style={{ width: '100%' }} />
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>
-              <Form.Item name="paymentMethod" label="Payment Method" initialValue="Bank Transfer">
-                <Select>
-                  <Select.Option value="Bank Transfer">Bank Transfer</Select.Option>
-                  <Select.Option value="Cheque">Cheque</Select.Option>
-                  <Select.Option value="Cash">Cash</Select.Option>
-                  <Select.Option value="Online / PayOrder">Online / PayOrder</Select.Option>
-                </Select>
+              <Form.Item name="paymentMode" label="Payment Method" initialValue="BANK_TRANSFER">
+                <Select options={PAYMENT_MODE_OPTIONS} />
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item name="reference" label="Cheque # / Transaction Reference">
-            <Input placeholder="e.g. CHQ-889911 or Bank Ref" />
+          <Form.Item name="reference" label="Cheque No. / Transaction Reference">
+            <Input placeholder="e.g. cheque number or bank reference" />
           </Form.Item>
-          <Form.Item name="notes" label="Payment Remarks / Notes">
-            <Input.TextArea rows={2} placeholder="Optional payment description" />
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      {/* Raise Purchase Order Dialog */}
-      <Modal
-        title={`Raise Purchase Order: ${selectedSupplier?.name}`}
-        open={raisePoModalVisible}
-        onCancel={() => setRaisePoModalVisible(false)}
-        onOk={handleRaisePoSubmit}
-        okText="Confirm & Raise Order"
-        destroyOnClose
-      >
-        <Form form={poForm} layout="vertical">
-          <Form.Item
-            name="totalAmount"
-            label="Order Total Amount (PKR)"
-            rules={[{ required: true, message: 'Please enter order amount' }]}
-          >
-            <InputNumber style={{ width: '100%' }} min={1} />
-          </Form.Item>
-          <Form.Item
-            name="expectedDeliveryDate"
-            label="Expected Delivery Date"
-            rules={[{ required: true, message: 'Please select expected delivery date' }]}
-          >
-            <DatePicker style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item name="notes" label="Order Remarks">
-            <Input.TextArea rows={2} placeholder="Order specifications, delivery instructions..." />
+          <Form.Item name="notes" label="Remarks">
+            <Input.TextArea rows={2} placeholder="Optional" />
           </Form.Item>
         </Form>
       </Modal>

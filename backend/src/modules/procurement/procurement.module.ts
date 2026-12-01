@@ -1,4 +1,5 @@
 import { Module, forwardRef } from '@nestjs/common';
+import { SupplierLedgerService } from './services/supplier-ledger.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   Supplier, SupplierItem,
@@ -8,7 +9,7 @@ import {
   PurchaseOrder, PurchaseOrderLine, PurchaseOrderImportUpdate,
   GoodsReceipt, GoodsReceiptLine,
   PurchaseReturn, PurchaseReturnLine,
-  PurchaseInvoice, PurchaseInvoiceLine,
+  PurchaseInvoice, PurchaseInvoiceLine, SupplierPayment,
 } from './entities';
 import { Item } from '../item/entities';
 import { InventoryBalance } from '../inventory/entities/inventory-balance.entity';
@@ -47,7 +48,7 @@ import { InventoryModule } from '../inventory/inventory.module';
       PurchaseOrder, PurchaseOrderLine, PurchaseOrderImportUpdate,
       GoodsReceipt, GoodsReceiptLine,
       PurchaseReturn, PurchaseReturnLine,
-      PurchaseInvoice, PurchaseInvoiceLine,
+      PurchaseInvoice, PurchaseInvoiceLine, SupplierPayment,
       Item,
       InventoryBalance,
       StockLedger,
@@ -79,6 +80,7 @@ import { InventoryModule } from '../inventory/inventory.module';
     PurchaseReturnService,
     PurchaseInvoiceService,
     AutomatedPrEngineService,
+    SupplierLedgerService,
   ],
   exports: [
     SupplierService,

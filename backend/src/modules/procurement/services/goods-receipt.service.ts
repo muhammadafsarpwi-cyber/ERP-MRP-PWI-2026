@@ -10,6 +10,13 @@ import { Warehouse } from '../../organization/entities/warehouse.entity';
 import { StockLedger } from '../../inventory/entities';
 import { Item, UomConversion } from '../../item/entities';
 import {
+  normalizeCurrency,
+  requireExchangeRate,
+  maxReceivableQty,
+  getOverReceiptTolerancePct,
+} from '../utils/procurement-fx.util';
+import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
+import {
   AdminAuditActor,
   extractAuditActor,
   isAdministratorRequest,
@@ -212,13 +219,7 @@ export class GoodsReceiptService {
     const allReceived =
       lines.length > 0 &&
       lines.every((l) => Number(l.receivedQuantity || 0) >= Number(l.quantity || 0) - QTY_EPSILON);
-    const next = allReceived
-      ? 'FULLY_RECEIVED'
-      : anyReceived
-        ? 'PARTIALLY_RECEIVED'
-        : po.approvedAt
-          ? 'APPROVED'
-          : 'DRAFT';
+    const next = derivePoReceiptStatus(status, po.approvedAt, anyReceived, allReceived);
     if (next !== status) await poRepo.update(po.id, { status: next });
   }
 
@@ -247,8 +248,11 @@ export class GoodsReceiptService {
     const cleanPoId = poId && poId.trim().length > 0 ? poId.trim() : null;
     // Fail early: an unapproved PO cannot receive goods (Super Administrator may override).
     await this.assertPoReceivable(cleanPoId, ctx);
+    const { exchangeRate: dtoRate, currencyCode: dtoCurrency } = restDto as any;
     const receipt = this.repo.create({
       ...restDto,
+      currencyCode: dtoCurrency ? normalizeCurrency(dtoCurrency) : null,
+      exchangeRate: dtoRate !== undefined && dtoRate !== null && Number(dtoRate) > 0 ? Number(dtoRate) : null,
       divisionId: divisionId || null,
       poId: cleanPoId as any,
       notes: combinedNotes || dto.notes || null,
@@ -433,6 +437,20 @@ export class GoodsReceiptService {
 
       const poLines = locked.poId ? await poLineRepo.find({ where: { poId: locked.poId } }) : [];
       const byId = new Map(poLines.map((l) => [l.id, l]));
+      const receivedBefore = new Map(poLines.map((l) => [l.id, Number(l.receivedQuantity || 0)]));
+
+      // C7: stock cost, item cost and the GL are all held in the base currency
+      // (PKR). A foreign-currency purchase order therefore needs an exchange rate.
+      const poHeader = locked.poId && typeof poRepo.findOne === 'function'
+        ? await poRepo.findOne({ where: { id: locked.poId } })
+        : null;
+      const docCurrency = normalizeCurrency(locked.currencyCode || poHeader?.currencyCode);
+      const hasValue = (locked.lines || []).some(
+        (l) => Number(l.quantityAccepted || 0) > 0 && (Number(l.unitPrice || 0) > 0 || poLines.length > 0),
+      );
+      const fxRate = hasValue
+        ? requireExchangeRate(docCurrency, `Goods receipt ${locked.receiptCode}`, locked.exchangeRate, poHeader?.exchangeRate)
+        : 1;
       // Money value of the goods physically accepted into stock this receipt —
       // maintained alongside the existing received-quantity tracking so the PO
       // carries BOTH a received quantity and a received value for reconciliation.
@@ -467,12 +485,14 @@ export class GoodsReceiptService {
         const poLineForCost = (line.poLineId ? byId.get(line.poLineId) : undefined)
           || poLines.find((l) => l.itemId === line.itemId);
         const rawUnitPrice = Number(line.unitPrice || poLineForCost?.unitPrice || 0);
-        if (rawUnitPrice > 0 && acceptedQty > 0) {
-          totalAcceptedValue += acceptedQty * rawUnitPrice;
+        // Base-currency (PKR) unit price of the receipt line.
+        const baseUnitPrice = rawUnitPrice * fxRate;
+        if (baseUnitPrice > 0 && acceptedQty > 0) {
+          totalAcceptedValue += acceptedQty * baseUnitPrice;
         }
         const effectiveUnitCost =
-          rawUnitPrice > 0 && postQty > 0
-            ? Number(((acceptedQty * rawUnitPrice) / postQty).toFixed(4))
+          baseUnitPrice > 0 && postQty > 0
+            ? Number(((acceptedQty * baseUnitPrice) / postQty).toFixed(4))
             : 0;
 
         let prevWarehouseOnHand = 0;
@@ -542,6 +562,34 @@ export class GoodsReceiptService {
         }
       }
 
+      // C8: over-receipt guard - a PO line may not exceed its ordered quantity by
+      // more than the configured tolerance unless a Super Administrator overrides.
+      const overReceipts: string[] = [];
+      for (const [lineId, before] of receivedBefore) {
+        const current = byId.get(lineId);
+        if (!current) continue;
+        const after = Number(current.receivedQuantity || 0);
+        if (after > before + 0.000001 && after > maxReceivableQty(Number(current.quantity || 0)) + 0.000001) {
+          overReceipts.push(`line ${current.lineNumber ?? ''}: received ${after} of ${Number(current.quantity || 0)} ordered`);
+        }
+      }
+      if (overReceipts.length > 0) {
+        if (!ctx?.isSuperAdmin) {
+          throw new BadRequestException(
+            `Over-receipt beyond the ${getOverReceiptTolerancePct()}% tolerance: ${overReceipts.join('; ')}. Reduce the accepted quantity, amend the purchase order, or ask a Super Administrator to override.`,
+          );
+        }
+        await recordAdminOverrideAudit(manager, {
+          actor: ctx?.actor,
+          action: 'SUPER_ADMIN_OVERRIDE_OVER_RECEIPT',
+          targetType: 'GOODS_RECEIPT',
+          targetId: locked.id,
+          targetName: locked.grnNumber || locked.receiptCode,
+          previousStatus: locked.status,
+          details: `Super Administrator accepted an over-receipt on goods receipt ${locked.receiptCode}: ${overReceipts.join('; ')}.`,
+        });
+      }
+
       // Advance the Purchase Order towards FULLY_RECEIVED / PARTIALLY_RECEIVED
       // based on received-vs-ordered quantities, making the existing close()
       // step reachable. The received VALUE (money) is also reflected.
@@ -606,7 +654,9 @@ export class GoodsReceiptService {
         postedBy: userId || null,
         postedAt: new Date(),
         updatedBy: userId || null,
-      });
+        currencyCode: docCurrency,
+        exchangeRate: fxRate,
+      } as any);
 
       // Perpetual inventory accrual: DR 1210 Raw Material Inventory / CR 2010 GRN Clearing
       if (this.autoPosting && totalAcceptedValue > 0.005) {
@@ -822,11 +872,13 @@ export class GoodsReceiptService {
 
         const poPrice = Number(poLine?.unitPrice || 0);
         const oldPrice = Number(existingLine.unitPrice || 0) || poPrice;
+        // Posted receipts carry the rate used at posting; legacy ones were posted at 1.
+        const fxRate = Number(receipt.exchangeRate) > 0 ? Number(receipt.exchangeRate) : 1;
         const newLinePrice =
           lineDto.unitPrice !== undefined ? Number(lineDto.unitPrice || 0) : Number(existingLine.unitPrice || 0);
         const newPrice = newLinePrice || poPrice;
         const deltaAccepted = newAccepted - oldAccepted;
-        const valueDelta = round4(newAccepted * newPrice - oldAccepted * oldPrice);
+        const valueDelta = round4((newAccepted * newPrice - oldAccepted * oldPrice) * fxRate);
         const qtyChanged = Math.abs(deltaAccepted) > QTY_EPSILON;
         const valueChanged = Math.abs(valueDelta) > 0.005;
 
@@ -841,7 +893,7 @@ export class GoodsReceiptService {
           if (direction === 'OUT') anyDecrease = true;
           const base = await this.toBaseQty(manager, existingLine.itemId, existingLine.uomId, Math.abs(deltaAccepted));
           const unitCost =
-            newPrice > 0 && base.qty > 0 ? round4((Math.abs(deltaAccepted) * newPrice) / base.qty) : null;
+            newPrice > 0 && base.qty > 0 ? round4((Math.abs(deltaAccepted) * newPrice * fxRate) / base.qty) : null;
           await this.stockLedgerService.create({
             companyId: receipt.companyId,
             transactionType: 'ADJUSTMENT',
@@ -975,6 +1027,8 @@ export class GoodsReceiptService {
       const poLineById = new Map(poLines.map((p) => [p.id, p]));
       let reversalValue = 0;
       let poAmountDelta = 0;
+      // Reverse at the rate the receipt was posted at (legacy receipts: 1).
+      const fxRate = Number(locked.exchangeRate) > 0 ? Number(locked.exchangeRate) : 1;
 
       for (const line of locked.lines || []) {
         const acceptedQty = Number(line.quantityAccepted || 0);
@@ -984,7 +1038,7 @@ export class GoodsReceiptService {
           (line.poLineId ? poLineById.get(line.poLineId) : undefined) ||
           poLines.find((l) => l.itemId === line.itemId);
         const poPrice = Number(poLine?.unitPrice || 0);
-        const unitPrice = Number(line.unitPrice || 0) || poPrice;
+        const unitPrice = (Number(line.unitPrice || 0) || poPrice) * fxRate;
         const base = await this.toBaseQty(manager, line.itemId, line.uomId, acceptedQty);
         const unitCost = unitPrice > 0 && base.qty > 0 ? round4((acceptedQty * unitPrice) / base.qty) : null;
 

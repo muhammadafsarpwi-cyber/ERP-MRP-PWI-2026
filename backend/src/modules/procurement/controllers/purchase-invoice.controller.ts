@@ -132,6 +132,9 @@ export class PurchaseInvoiceController {
       chequeNumber?: string | null;
       chequeDate?: string | null;
       divisionId?: string | null;
+      paymentDate?: string | null;
+      reference?: string | null;
+      notes?: string | null;
     },
     @Request() req: any,
   ) {
@@ -152,6 +155,9 @@ export class PurchaseInvoiceController {
         chequeNumber: body.chequeNumber,
         chequeDate: body.chequeDate,
         divisionId: body.divisionId,
+        paymentDate: body.paymentDate,
+        reference: body.reference,
+        notes: body.notes,
       },
     );
     return { success: true, data: invoice, message: 'Payment recorded successfully' };

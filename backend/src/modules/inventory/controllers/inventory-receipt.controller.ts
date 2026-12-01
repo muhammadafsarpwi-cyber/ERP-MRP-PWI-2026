@@ -13,7 +13,8 @@ import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { divisionScopeFromRequest, narrowWhereByDivision } from '../../../common/division-scope.util';
 import { StockLedgerService } from '../services/stock-ledger.service';
 import { InventoryBalanceService } from '../services/inventory-balance.service';
-import { RawMaterialReceivingService } from '../services/raw-material-receiving.service';
+import { RawMaterialReceivingService, RawMaterialReceiptOverrideContext } from '../services/raw-material-receiving.service';
+import { extractAuditActor, isSuperAdministratorRequest } from '../../../common/utils/admin-override.util';
 import { CreateRawMaterialReceiptDto, CreateRawMaterialReturnDto, UpdateRawMaterialReceiptDto, UpdateRawMaterialReturnDto, RawMaterialReceivingReportQuery, WhatsAppReceiptShareDto } from '../dto/raw-material-receiving.dto';
 import { Division, Section, Department } from '../../organization/entities';
 import { Warehouse } from '../../organization/entities/warehouse.entity';
@@ -217,6 +218,14 @@ export class InventoryReceiptController {
     }
   }
 
+  /** Super Administrator override authority (server-derived) for over-receipts. */
+  private async receiptOverrideContext(req: any): Promise<RawMaterialReceiptOverrideContext> {
+    return {
+      isSuperAdmin: await isSuperAdministratorRequest(req, this.divisionRepo.manager),
+      actor: extractAuditActor(req),
+    };
+  }
+
   private async validateOrg(divisionId: string, sectionId: string, departmentId: string, companyId: string): Promise<void> {
     const division = await this.divisionRepo.findOne({ where: { id: divisionId, companyId } });
     if (!division) throw new NotFoundException(`Division '${divisionId}' not found in this company.`);
@@ -403,7 +412,7 @@ export class InventoryReceiptController {
       // even if the guard chain is ever reordered.
       this.assertDivisionInScope(req, dto.divisionId);
       const data = await this.rawMaterialService.createReceipt(
-        companyId, dto, req.erpUser?.id, this.divisionScope(req),
+        companyId, dto, req.erpUser?.id, this.divisionScope(req), await this.receiptOverrideContext(req),
       );
       const alreadyProcessed = (data as any)?.alreadyProcessed === true;
       return {
@@ -531,7 +540,9 @@ export class InventoryReceiptController {
   @ApiOperation({ summary: 'Update a multi-item receipt (delta-based stock handling)' })
   async updateMultiReceipt(@Param('id') id: string, @Body() dto: UpdateRawMaterialReceiptDto, @Req() req: any) {
     const companyId = this.getCompanyId(req);
-    const data = await this.rawMaterialService.updateReceipt(id, companyId, dto, req.erpUser?.id, this.divisionScope(req));
+    const data = await this.rawMaterialService.updateReceipt(
+      id, companyId, dto, req.erpUser?.id, this.divisionScope(req), await this.receiptOverrideContext(req),
+    );
     return { success: true, data, message: 'Receipt updated successfully.' };
   }
 
@@ -543,7 +554,7 @@ export class InventoryReceiptController {
   @ApiOperation({ summary: 'Delete a multi-item receipt — reverses posted stock atomically' })
   async removeMultiReceipt(@Param('id') id: string, @Req() req: any) {
     const companyId = this.getCompanyId(req);
-    await this.rawMaterialService.removeReceipt(id, companyId, this.divisionScope(req));
+    await this.rawMaterialService.removeReceipt(id, companyId, this.divisionScope(req), req.erpUser?.id);
     return { success: true, message: 'Receipt deleted and inventory balance reversed.' };
   }
 

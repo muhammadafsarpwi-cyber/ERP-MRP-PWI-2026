@@ -28,6 +28,7 @@ import { OpeningStockController } from './controllers/opening-stock.controller';
 import { SerialNumberController } from './controllers/serial-number.controller';
 import { InventoryReceiptController } from './controllers/inventory-receipt.controller';
 import { AuthModule } from '../auth/auth.module';
+import { FinanceModule } from '../finance/finance.module';
 import { PermissionModule } from '../permission/permission.module';
 import { UserModule } from '../user/user.module';
 
@@ -44,6 +45,7 @@ import { UserModule } from '../user/user.module';
     forwardRef(() => AuthModule),
     forwardRef(() => PermissionModule),
     forwardRef(() => UserModule),
+    forwardRef(() => FinanceModule),
   ],
   controllers: [
     InventoryPolicyController, BatchController, InventoryBalanceController,

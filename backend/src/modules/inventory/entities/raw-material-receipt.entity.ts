@@ -67,6 +67,10 @@ export class RawMaterialReceipt extends BaseEntity {
   @Column({ name: 'purchase_order_id', type: 'uuid', nullable: true })
   purchaseOrderId: string | null;
 
+  /** Base-currency GRN accrual (DR 1210 / CR 2010) currently posted for this PO-linked receipt. */
+  @Column({ name: 'accrued_amount', type: 'decimal', precision: 18, scale: 4, default: 0 })
+  accruedAmount: number;
+
   @Column({ name: 'production_order_id', type: 'uuid', nullable: true })
   productionOrderId: string | null;
 

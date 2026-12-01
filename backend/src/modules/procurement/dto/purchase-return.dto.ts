@@ -58,6 +58,18 @@ export class CreatePurchaseReturnLineDto {
 }
 
 export class CreatePurchaseReturnDto {
+
+  @ApiPropertyOptional({ description: 'Exchange rate from the document currency to PKR (required for foreign-currency documents)' })
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  exchangeRate?: number;
+
+  @ApiPropertyOptional({ description: 'Document currency code (defaults to the purchase order currency)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(3)
+  currencyCode?: string;
   @ApiProperty({ description: 'Company ID' })
   @IsString()
   @IsNotEmpty()

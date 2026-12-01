@@ -95,4 +95,30 @@ describe('PurchaseOrderService - totals & import stage', () => {
     await service.approve('po-1', 'user-1');
     expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ status: 'APPROVED', importStage: 'ORDER_PLACED' }));
   });
+
+  it('C7 - approve() refuses a foreign-currency PO without an exchange rate', async () => {
+    const { service } = makeService({});
+    (service.findOne as jest.Mock).mockResolvedValueOnce({
+      id: 'po-1', poCode: 'PO-CNY', status: 'SUBMITTED', purchaseOrigin: 'IMPORT', currencyCode: 'CNY', exchangeRate: null,
+    });
+    await expect(service.approve('po-1', 'user-1')).rejects.toThrow(/exchange rate to PKR/);
+  });
+
+  it('C7 - item cost_price is written in PKR (converted) and never as a raw CNY figure', async () => {
+    const { service, repo } = makeService({});
+    repo.findOne.mockResolvedValueOnce(null);
+    await service.create({
+      companyId: 'c-1', poCode: 'PO-CNY', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'CNY', exchangeRate: 40,
+      lines: [{ itemId: 'item-1', uomId: 'uom-1', quantity: 10, unitPrice: 3 }],
+    } as any);
+    expect(repo.manager.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE items SET cost_price'), [120, 'item-1']);
+
+    repo.manager.query.mockClear();
+    repo.findOne.mockResolvedValueOnce(null);
+    await service.create({
+      companyId: 'c-1', poCode: 'PO-USD', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'USD',
+      lines: [{ itemId: 'item-1', uomId: 'uom-1', quantity: 10, unitPrice: 3 }],
+    } as any);
+    expect(repo.manager.query).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE items SET cost_price'), expect.anything());
+  });
 });

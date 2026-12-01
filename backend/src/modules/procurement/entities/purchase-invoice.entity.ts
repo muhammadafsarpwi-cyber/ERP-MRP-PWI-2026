@@ -69,6 +69,18 @@ export class PurchaseInvoice extends BaseEntity {
   @Column({ name: 'currency_code', type: 'varchar', length: 3, default: 'PKR' })
   currencyCode: string;
 
+  /** Document currency -> company base currency (PKR). 1 for PKR documents; null until set. */
+  @Column({ name: 'exchange_rate', type: 'decimal', precision: 18, scale: 6, nullable: true })
+  exchangeRate: number | null;
+
+  /** Base-currency amount of GRN Clearing (2010) this invoice cleared when posted. */
+  @Column({ name: 'grn_clearing_amount', type: 'decimal', precision: 18, scale: 4, default: 0 })
+  grnClearingAmount: number;
+
+  /** Base-currency purchase price variance (invoice net - accrued GRN value) routed to 5100. */
+  @Column({ name: 'price_variance_amount', type: 'decimal', precision: 18, scale: 4, default: 0 })
+  priceVarianceAmount: number;
+
   @Column({ name: 'payment_status', type: 'varchar', length: 20, default: 'UNPAID' })
   paymentStatus: string;
 

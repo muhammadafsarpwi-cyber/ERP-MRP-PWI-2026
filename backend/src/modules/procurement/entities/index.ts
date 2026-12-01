@@ -16,3 +16,4 @@ export { PurchaseReturn } from './purchase-return.entity';
 export { PurchaseReturnLine } from './purchase-return-line.entity';
 export { PurchaseInvoice } from './purchase-invoice.entity';
 export { PurchaseInvoiceLine } from './purchase-invoice-line.entity';
+export { SupplierPayment } from './supplier-payment.entity';

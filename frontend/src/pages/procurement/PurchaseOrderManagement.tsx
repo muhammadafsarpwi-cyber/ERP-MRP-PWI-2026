@@ -105,6 +105,13 @@ export const getPoStatusMeta = (status?: string | null): { label: string; classN
   );
 };
 
+/** Real settlement: Paid = supplier payments against the PO's invoices; Due = Total - Paid. */
+const getPoSettlement = (po: { totalAmount?: number; paidAmount?: number; currencyCode?: string }) => {
+  const total = Number(po.totalAmount || 0);
+  const paid = Number(po.paidAmount || 0);
+  return { currency: po.currencyCode || 'PKR', total, paid, due: Math.max(0, Math.round((total - paid) * 100) / 100) };
+};
+
 /** Import shipment milestones are only meaningful once the order is approved/placed. */
 const isPoAwaitingApproval = (status?: string | null): boolean =>
   ['DRAFT', 'SUBMITTED', 'PENDING'].includes(String(status || 'DRAFT').toUpperCase());
@@ -132,6 +139,9 @@ interface PurchaseOrder {
   orderedQty?: number;
   receivedQty?: number;
   receivedAmount?: number;
+  /** Money actually paid against this PO's supplier invoices (PO currency). */
+  paidAmount?: number;
+  exchangeRate?: number | null;
   invoicedAmount?: number;
   notes?: string;
   divisionId?: string;
@@ -669,11 +679,11 @@ const PurchaseOrderManagement: React.FC = () => {
       }
       if (filterPayment) {
         if (filterPayment === 'Paid') {
-          loaded = loaded.filter((po) => Number(po.receivedAmount || 0) >= Number(po.totalAmount || 0) && Number(po.totalAmount) > 0);
+          loaded = loaded.filter((po) => getPoSettlement(po).due <= 0.005 && Number(po.totalAmount) > 0);
         } else if (filterPayment === 'Due') {
-          loaded = loaded.filter((po) => Number(po.receivedAmount || 0) < Number(po.totalAmount || 0));
+          loaded = loaded.filter((po) => getPoSettlement(po).due > 0.005);
         } else if (filterPayment === 'Partial') {
-          loaded = loaded.filter((po) => Number(po.receivedAmount || 0) > 0 && Number(po.receivedAmount || 0) < Number(po.totalAmount || 0));
+          loaded = loaded.filter((po) => getPoSettlement(po).paid > 0 && getPoSettlement(po).due > 0.005);
         }
       }
 
@@ -866,12 +876,16 @@ const PurchaseOrderManagement: React.FC = () => {
   useEffect(() => {
     const qId = searchParams.get('quotationId');
     const rId = searchParams.get('requisitionId');
+    const sId = searchParams.get('supplierId');
     if (qId) {
       handleOpenCreateModal();
       handleQuotationSelect(qId);
     } else if (rId) {
       handleOpenCreateModal();
       handleRequisitionSelect(rId);
+    } else if (sId && searchParams.get('create') === '1') {
+      handleOpenCreateModal();
+      form.setFieldsValue({ supplierId: sId });
     }
   }, [searchParams]);
 
@@ -943,6 +957,7 @@ const PurchaseOrderManagement: React.FC = () => {
       containerNumber: (record as any).containerNumber || '',
       lcTtNumber: (record as any).lcTtNumber || '',
       currencyCode: record.currencyCode || 'PKR',
+      exchangeRate: (record as any).exchangeRate != null ? Number((record as any).exchangeRate) : undefined,
       importStage: (record as any).importStage || 'ORDER_PLACED',
       productionReadyDate: (record as any).productionReadyDate ? dayjs((record as any).productionReadyDate) : null,
       etdDate: (record as any).etdDate ? dayjs((record as any).etdDate) : null,
@@ -1331,6 +1346,9 @@ const PurchaseOrderManagement: React.FC = () => {
         discountPercent: formDiscount,
         notes: values.notes || '',
         currencyCode: isImport ? (values.currencyCode || 'USD') : 'PKR',
+        exchangeRate: isImport && (values.currencyCode || 'USD') !== 'PKR' && values.exchangeRate
+          ? Number(values.exchangeRate)
+          : (isImport && (values.currencyCode || 'USD') !== 'PKR' ? undefined : 1),
         purchaseOrigin: originVal,
         importCargoType: isImport ? values.importCargoType : undefined,
         incoterm: isImport ? values.incoterm : undefined,
@@ -1434,16 +1452,17 @@ const PurchaseOrderManagement: React.FC = () => {
       message.warning('No purchase orders to export');
       return;
     }
-    const headers = ['PO Code', 'Supplier', 'Order Date', 'Delivery Date', 'Status', 'Total Amount', 'Paid', 'Due', 'Notes'];
+    const headers = ['PO Code', 'Supplier', 'Order Date', 'Delivery Date', 'Status', 'Currency', 'Total Amount', 'Paid', 'Due', 'Notes'];
     const rows = data.map((po) => [
       po.poCode,
       po.supplier?.name || po.supplierName || 'Supplier',
       po.orderDate || '',
       po.expectedDeliveryDate || '',
       po.status,
+      po.currencyCode || 'PKR',
       po.totalAmount,
-      po.receivedAmount || 0,
-      Math.max(0, po.totalAmount - (po.receivedAmount || 0)),
+      getPoSettlement(po).paid,
+      getPoSettlement(po).due,
       `"${(po.notes || '').replace(/"/g, '""')}"`,
     ]);
 
@@ -1471,9 +1490,9 @@ const PurchaseOrderManagement: React.FC = () => {
       po.orderDate || 'N/A',
       po.expectedDeliveryDate || 'N/A',
       po.status,
-      `Rs ${formatDecimal(po.totalAmount)}`,
-      `Rs ${formatDecimal(po.receivedAmount || 0)}`,
-      `Rs ${formatDecimal(Math.max(0, po.totalAmount - (po.receivedAmount || 0)))}`,
+      `${po.currencyCode || 'PKR'} ${formatDecimal(po.totalAmount)}`,
+      `${po.currencyCode || 'PKR'} ${formatDecimal(getPoSettlement(po).paid)}`,
+      `${po.currencyCode || 'PKR'} ${formatDecimal(getPoSettlement(po).due)}`,
     ]);
     printTableList('Purchase Orders Report', headers, rows);
   };
@@ -1632,24 +1651,28 @@ const PurchaseOrderManagement: React.FC = () => {
       key: 'settlement',
       width: 260,
       render: (_, record) => {
-        const paid = Number(record.receivedAmount || 0);
-        const totalAmt = Number(record.totalAmount || 0);
-        const due = Math.max(0, totalAmt - paid);
-        const noteText = record.notes || `Sample note for ${record.poCode}`;
+        const { currency, paid, due } = getPoSettlement(record);
+        const noteText = record.notes || '';
 
         return (
           <div className="po-settlement-stack">
-            <span className="po-settlement-pill po-settlement-paid">
-              ● Paid Rs {formatDecimal(paid)}
-            </span>
-            <span className="po-settlement-pill po-settlement-due">
-              ⌛ Due Rs {formatDecimal(due)}
-            </span>
-            <Tooltip title={noteText}>
-              <span className="po-settlement-pill po-settlement-note">
-                📝 {noteText}
+            <Tooltip title="Payments recorded against this purchase order's supplier invoices">
+              <span className="po-settlement-pill po-settlement-paid">
+                ● Paid {currency} {formatDecimal(paid)}
               </span>
             </Tooltip>
+            <Tooltip title="Order total less payments made">
+              <span className="po-settlement-pill po-settlement-due">
+                ⌛ Due {currency} {formatDecimal(due)}
+              </span>
+            </Tooltip>
+            {noteText && (
+              <Tooltip title={noteText}>
+                <span className="po-settlement-pill po-settlement-note">
+                  📝 {noteText}
+                </span>
+              </Tooltip>
+            )}
           </div>
         );
       },
@@ -2471,6 +2494,26 @@ const PurchaseOrderManagement: React.FC = () => {
                       />
                     </Form.Item>
                   </Col>
+                  <Col xs={24} sm={12} md={4}>
+                    <Form.Item
+                      noStyle
+                      shouldUpdate={(prev, cur) => prev.currencyCode !== cur.currencyCode}
+                    >
+                      {({ getFieldValue }) => {
+                        const cur = getFieldValue('currencyCode') || 'USD';
+                        return (
+                          <Form.Item
+                            name="exchangeRate"
+                            label={`Exchange Rate (1 ${cur} = PKR)`}
+                            tooltip="Used to convert this order into PKR for stock cost, item cost and accounting. Required before approval."
+                            rules={cur === 'PKR' ? [] : [{ required: true, message: 'Enter the exchange rate to PKR' }]}
+                          >
+                            <InputNumber min={0.000001} step={0.01} style={{ width: '100%' }} disabled={cur === 'PKR'} placeholder="e.g. 39.25" />
+                          </Form.Item>
+                        );
+                      }}
+                    </Form.Item>
+                  </Col>
                   <Col xs={24} sm={12} md={5}>
                     <Form.Item name="importStage" label="Initial Stage" initialValue="ORDER_PLACED">
                       <Select options={IMPORT_STAGES.map((s) => ({ value: s.key, label: s.label }))} />
@@ -2789,9 +2832,12 @@ const PurchaseOrderManagement: React.FC = () => {
               </Col>
               <Col span={12}>
                 <p><strong>Status:</strong> <Tag color="blue">{viewingItem.status}</Tag></p>
-                <p><strong>Total Amount:</strong> Rs {formatDecimal(viewingItem.totalAmount)}</p>
-                <p><strong>Paid Amount:</strong> Rs {formatDecimal(viewingItem.receivedAmount || 0)}</p>
-                <p><strong>Due Amount:</strong> Rs {formatDecimal(Math.max(0, viewingItem.totalAmount - (viewingItem.receivedAmount || 0)))}</p>
+                <p><strong>Total Amount:</strong> {viewingItem.currencyCode || 'PKR'} {formatDecimal(viewingItem.totalAmount)}</p>
+                <p><strong>Paid Amount:</strong> {viewingItem.currencyCode || 'PKR'} {formatDecimal(getPoSettlement(viewingItem).paid)}</p>
+                <p><strong>Due Amount:</strong> {viewingItem.currencyCode || 'PKR'} {formatDecimal(getPoSettlement(viewingItem).due)}</p>
+                {viewingItem.currencyCode && viewingItem.currencyCode !== 'PKR' && (
+                  <p><strong>Exchange Rate:</strong> {viewingItem.exchangeRate ? `1 ${viewingItem.currencyCode} = PKR ${formatDecimal(Number(viewingItem.exchangeRate))}` : 'Not set'}</p>
+                )}
               </Col>
               <Col span={24}>
                 <p><strong>Notes:</strong> {viewingItem.notes || 'None'}</p>

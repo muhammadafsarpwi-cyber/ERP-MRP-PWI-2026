@@ -161,20 +161,27 @@ const PurchaseReturnManagement: React.FC = () => {
         grnId: undefined,
       });
       if (Array.isArray(po.lines) && po.lines.length > 0) {
-        const mapped: any[] = po.lines.map((l: any, idx: number) => ({
+        // Returnable quantity = quantity still received on the PO line (net of earlier returns).
+        const returnable = po.lines.filter((l: any) => Number(l.receivedQuantity || 0) > 0);
+        if (returnable.length === 0) {
+          message.warning(`Nothing has been received on PO ${po.poCode} yet, so there is nothing to return.`);
+          setLineItems([]);
+          return;
+        }
+        const mapped: any[] = returnable.map((l: any, idx: number) => ({
           id: `ret_po_${idx}_${Date.now()}`,
           poLineId: l.id,
           itemId: l.itemId,
           itemCode: l.item?.itemCode || l.itemCode || '',
           itemName: l.item?.name || l.notes || 'Item',
           uomId: l.uomId,
-          uomCode: l.uom?.code || l.uomCode || 'KG',
-          quantity: Number(l.receivedQty || l.quantity || 1),
+          uomCode: l.uom?.code || l.uomCode || '',
+          quantity: Number(l.receivedQuantity || 0),
           rate: Number(l.unitPrice || 0),
           unitPrice: Number(l.unitPrice || 0),
           discountPercent: 0,
           taxPercent: Number(l.taxPercent || 0),
-          lineTotal: Number(l.receivedQty || l.quantity || 1) * Number(l.unitPrice || 0),
+          lineTotal: Number(l.receivedQuantity || 0) * Number(l.unitPrice || 0),
         }));
         setLineItems(mapped);
         message.success(`Loaded ${mapped.length} item(s) from PO ${po.poCode}`);
@@ -199,7 +206,11 @@ const PurchaseReturnManagement: React.FC = () => {
       });
       if (Array.isArray(grn.lines) && grn.lines.length > 0) {
         const mapped: any[] = grn.lines.map((l: any, idx: number) => {
-          const qty = Number(l.acceptedQty ?? l.receivedQty ?? l.quantity ?? 1);
+          // Default to the quantity accepted into stock on this GRN, capped by what is still
+          // received on the PO line (earlier returns already reduced it).
+          const accepted = Number(l.quantityAccepted ?? l.quantityReceived ?? 0);
+          const stillReceived = l.poLine && l.poLine.receivedQuantity != null ? Number(l.poLine.receivedQuantity) : accepted;
+          const qty = Math.max(0, Math.min(accepted, stillReceived));
           const rate = Number(l.unitPrice ?? l.poLine?.unitPrice ?? 0);
           return {
             id: `ret_grn_${idx}_${Date.now()}`,
@@ -209,7 +220,7 @@ const PurchaseReturnManagement: React.FC = () => {
             itemCode: l.item?.itemCode || l.itemCode || '',
             itemName: l.item?.name || l.notes || 'Item',
             uomId: l.uomId,
-            uomCode: l.uom?.code || l.uomCode || 'KG',
+            uomCode: l.uom?.code || l.uomCode || '',
             quantity: qty,
             rate,
             unitPrice: rate,

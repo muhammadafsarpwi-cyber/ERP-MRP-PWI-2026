@@ -56,6 +56,14 @@ export class PurchaseReturn extends BaseEntity {
   @Column({ type: 'varchar', length: 20, default: 'DRAFT' })
   status: string;
 
+  /** Document currency (defaults to the purchase order currency). */
+  @Column({ name: 'currency_code', type: 'varchar', length: 3, nullable: true })
+  currencyCode: string | null;
+
+  /** Document currency -> company base currency (PKR). 1 for PKR documents; null until set. */
+  @Column({ name: 'exchange_rate', type: 'decimal', precision: 18, scale: 6, nullable: true })
+  exchangeRate: number | null;
+
   @Column({ name: 'total_amount', type: 'decimal', precision: 15, scale: 6, default: 0 })
   totalAmount: number;
 

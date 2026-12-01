@@ -142,6 +142,18 @@ export class CreateGoodsReceiptLineDto {
 }
 
 export class CreateGoodsReceiptDto {
+
+  @ApiPropertyOptional({ description: 'Exchange rate from the document currency to PKR (required for foreign-currency documents)' })
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  exchangeRate?: number;
+
+  @ApiPropertyOptional({ description: 'Document currency code (defaults to the purchase order currency)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(3)
+  currencyCode?: string;
   @ApiProperty({ description: 'Company ID' })
   @IsString()
   @IsNotEmpty()
@@ -209,6 +221,18 @@ export class CreateGoodsReceiptDto {
 }
 
 export class UpdateGoodsReceiptDto {
+
+  @ApiPropertyOptional({ description: 'Exchange rate from the document currency to PKR (required for foreign-currency documents)' })
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  exchangeRate?: number;
+
+  @ApiPropertyOptional({ description: 'Document currency code (defaults to the purchase order currency)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(3)
+  currencyCode?: string;
   @ApiPropertyOptional({ description: 'Company ID' })
   @IsString()
   @IsOptional()

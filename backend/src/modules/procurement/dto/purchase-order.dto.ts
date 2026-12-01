@@ -119,6 +119,12 @@ export class CreatePurchaseOrderLineDto {
 }
 
 export class CreatePurchaseOrderDto {
+
+  @ApiPropertyOptional({ description: 'Exchange rate from the document currency to PKR (required for foreign-currency documents)' })
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  exchangeRate?: number;
   @ApiProperty({ description: 'Company ID' })
   @IsString()
   @IsNotEmpty()
@@ -285,6 +291,12 @@ export class CreatePurchaseOrderDto {
 }
 
 export class UpdatePurchaseOrderDto {
+
+  @ApiPropertyOptional({ description: 'Exchange rate from the document currency to PKR (required for foreign-currency documents)' })
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  exchangeRate?: number;
   @ApiPropertyOptional({ description: 'Company ID' })
   @IsString()
   @IsOptional()

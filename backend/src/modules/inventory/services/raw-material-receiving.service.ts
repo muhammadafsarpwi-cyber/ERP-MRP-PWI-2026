@@ -1,5 +1,6 @@
 import {
   Injectable, BadRequestException, NotFoundException, OnModuleInit, Logger,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -22,6 +23,16 @@ import { NotificationDelivery } from '../../notification/entities/notification-d
 import { CommunicationSetting } from '../../notification/entities/communication-setting.entity';
 import { StockLedgerService } from './stock-ledger.service';
 import { InventoryBalanceService } from './inventory-balance.service';
+import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { recomputePoReceipts, findOverReceipts } from '../../procurement/utils/po-receipt-sync.util';
+import { requireExchangeRate, getOverReceiptTolerancePct, round2 } from '../../procurement/utils/procurement-fx.util';
+import { AdminAuditActor, recordAdminOverrideAudit } from '../../../common/utils/admin-override.util';
+
+/** Server-derived caller authority for audited overrides on raw-material receipts. */
+export interface RawMaterialReceiptOverrideContext {
+  isSuperAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
 import {
   CreateRawMaterialReceiptDto, CreateRawMaterialReturnDto,
   UpdateRawMaterialReceiptDto, UpdateRawMaterialReturnDto,
@@ -115,6 +126,8 @@ export class RawMaterialReceivingService implements OnModuleInit {
     private readonly ledgerService: StockLedgerService,
     private readonly balanceService: InventoryBalanceService,
     configService: ConfigService,
+    @Optional()
+    private readonly autoPosting?: FinanceAutoPostingService,
   ) {
     this.storagePath = path.resolve(configService.get<string>('STORAGE_PATH', './storage'));
   }
@@ -645,7 +658,134 @@ export class RawMaterialReceivingService implements OnModuleInit {
   // Create
   // ─────────────────────────────────────────────────────────────────────────
 
-  async createReceipt(companyId: string, dto: CreateRawMaterialReceiptDto, userId?: string, allowedDivisionIds?: DivisionScope) {
+  // ---------------------------------------------------------------------------
+  // Procurement Phase 2 (C8) - keep PO receipts, over-receipt control and the
+  // GRN accrual (DR 1210 / CR 2010) aligned with raw-material receipts.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Recompute the PO's received quantities / value / status from its source
+   * documents and enforce the over-receipt tolerance. Must run inside the
+   * receipt transaction AFTER the receipt lines are written.
+   */
+  private async syncPurchaseOrder(
+    manager: EntityManager,
+    poId: string | null | undefined,
+    receiptCode: string,
+    receiptId: string,
+    ctx?: RawMaterialReceiptOverrideContext,
+    itemIds?: Array<string | null | undefined>,
+  ): Promise<void> {
+    if (!poId) return;
+    const result = await recomputePoReceipts(manager, poId);
+    if (!result) return;
+    // Only the items on THIS receipt are checked: re-syncing older drift on
+    // other lines must never block an unrelated delivery.
+    const scope = new Set((itemIds || []).filter(Boolean) as string[]);
+    const over = findOverReceipts(scope.size ? result.lines.filter((l) => scope.has(l.itemId)) : []);
+    if (over.length === 0) return;
+    if (!ctx?.isSuperAdmin) {
+      throw new BadRequestException(
+        `Over-receipt on purchase order ${result.poCode} beyond the ${getOverReceiptTolerancePct()}% tolerance: ${over.join('; ')}. Correct the received quantity, amend the purchase order, or ask a Super Administrator to override.`,
+      );
+    }
+    await recordAdminOverrideAudit(manager, {
+      actor: ctx.actor,
+      action: 'SUPER_ADMIN_OVERRIDE_OVER_RECEIPT',
+      targetType: 'GOODS_RECEIPT',
+      targetId: receiptId,
+      targetName: receiptCode,
+      previousStatus: 'CONFIRMED',
+      details: `Super Administrator accepted an over-receipt on raw material receipt ${receiptCode} against purchase order ${result.poCode}: ${over.join('; ')}.`,
+    });
+  }
+
+  /** Base-currency (PKR) value of a raw-material receipt at its PO line prices. */
+  private async receiptAccrualValue(
+    manager: EntityManager,
+    poId: string,
+    receiptCode: string,
+    lines: Array<{ itemId: string | null; receivedQuantity?: number | string | null }>,
+  ): Promise<{ amount: number; supplierId: string | null; divisionId: string | null }> {
+    const poRows: any[] = await manager.query(
+      `SELECT supplier_id, currency_code, exchange_rate, division_id FROM purchase_orders WHERE id = $1`,
+      [poId],
+    );
+    const po = poRows?.[0];
+    if (!po) return { amount: 0, supplierId: null, divisionId: null };
+    const priceRows: any[] = await manager.query(
+      `SELECT item_id, unit_price FROM purchase_order_lines WHERE po_id = $1 ORDER BY line_number ASC`,
+      [poId],
+    );
+    const priceByItem = new Map<string, number>();
+    for (const r of priceRows || []) {
+      if (!priceByItem.has(r.item_id)) priceByItem.set(r.item_id, Number(r.unit_price || 0));
+    }
+    let value = 0;
+    for (const l of lines) {
+      if (!l.itemId) continue;
+      value += Number(l.receivedQuantity || 0) * (priceByItem.get(l.itemId) || 0);
+    }
+    if (value <= 0) return { amount: 0, supplierId: po.supplier_id, divisionId: po.division_id || null };
+    const rate = requireExchangeRate(po.currency_code, `Raw material receipt ${receiptCode}`, po.exchange_rate);
+    return { amount: round2(value * rate), supplierId: po.supplier_id, divisionId: po.division_id || null };
+  }
+
+  /**
+   * Bring the receipt's GL accrual to `target` (base currency): the first
+   * accrual posts DR 1210 / CR 2010, later changes post the exact delta as an
+   * adjustment (or a reversal when the receipt is removed).
+   */
+  private async syncReceiptAccrual(
+    manager: EntityManager,
+    header: { id: string; companyId: string; receiptCode: string; receiptDate?: string | null; divisionId?: string | null },
+    previous: number,
+    target: number,
+    meta: { supplierId: string | null; divisionId: string | null },
+    userId: string | undefined,
+    kind: 'POST' | 'REVERSE',
+  ): Promise<void> {
+    if (!this.autoPosting) return;
+    const delta = round2(target - previous);
+    if (Math.abs(delta) <= 0.005) return;
+    const divisionId = header.divisionId || meta.divisionId || null;
+    if (previous <= 0.005 && delta > 0) {
+      await this.autoPosting.postGoodsReceiptAccrual({
+        companyId: header.companyId,
+        grnId: header.id,
+        grnNumber: header.receiptCode,
+        receiptDate: header.receiptDate ? new Date(`${String(header.receiptDate).slice(0, 10)}T00:00:00`) : new Date(),
+        amount: delta,
+        supplierId: meta.supplierId,
+        divisionId,
+        actorId: userId,
+        manager,
+        referenceType: 'MATERIAL_RECEIPT',
+      });
+      return;
+    }
+    await this.autoPosting.postGoodsReceiptAccrualAdjustment({
+      companyId: header.companyId,
+      grnId: header.id,
+      grnNumber: header.receiptCode,
+      amount: delta,
+      kind: kind === 'REVERSE' ? 'REVERSAL' : 'ADJUSTMENT',
+      supplierId: meta.supplierId,
+      divisionId,
+      reason: kind === 'REVERSE' ? 'raw material receipt removed' : 'raw material receipt edited',
+      actorId: userId,
+      manager,
+      sourceType: 'MATERIAL_RECEIPT',
+    });
+  }
+
+  async createReceipt(
+    companyId: string,
+    dto: CreateRawMaterialReceiptDto,
+    userId?: string,
+    allowedDivisionIds?: DivisionScope,
+    ctx?: RawMaterialReceiptOverrideContext,
+  ) {
     // Prompt #26 — refuse to POST into a division outside the caller's scope
     // BEFORE any validation or stock posting happens.
     RawMaterialReceivingService.assertDivisionAllowed(dto.divisionId, allowedDivisionIds);
@@ -736,34 +876,18 @@ export class RawMaterialReceivingService implements OnModuleInit {
         })));
       }
 
-      if (purchaseOrderId) {
-        for (const line of lines) {
-          const received = Number(line.receivedQuantity || 0);
-          if (received > 0 && line.itemId) {
-            await manager.query(
-              `UPDATE purchase_order_lines
-                  SET received_quantity = COALESCE(received_quantity, 0) + $1,
-                      updated_at = NOW()
-                WHERE po_id = $2 AND item_id = $3`,
-              [received, purchaseOrderId, line.itemId],
-            );
-          }
-        }
-        const unfulfilled = await manager.query(
-          `SELECT COUNT(*) AS count
-             FROM purchase_order_lines
-            WHERE po_id = $1 AND (COALESCE(received_quantity, 0) < quantity)`,
-          [purchaseOrderId],
-        );
-        const count = Number(unfulfilled[0]?.count || 0);
-        const newStatus = count === 0 ? 'FULLY_RECEIVED' : 'PARTIALLY_RECEIVED';
-        await manager.query(
-          `UPDATE purchase_orders SET status = $1, updated_at = NOW() WHERE id = $2`,
-          [newStatus, purchaseOrderId],
-        );
-      }
-
       await this.postReceiptStock(manager, savedHeader, lines, userId);
+
+      if (purchaseOrderId) {
+        // PO received qty / value / status recomputed from all source documents,
+        // with the over-receipt tolerance enforced (Super Administrator may override).
+        await this.syncPurchaseOrder(manager, purchaseOrderId, receiptCode, savedHeader.id, ctx, lines.map((l) => l.itemId));
+        const accrual = await this.receiptAccrualValue(manager, purchaseOrderId, receiptCode, lines);
+        await this.syncReceiptAccrual(manager, savedHeader, 0, accrual.amount, accrual, userId, 'POST');
+        if (accrual.amount > 0.005) {
+          await manager.query(`UPDATE raw_material_receipts SET accrued_amount = $1 WHERE id = $2`, [accrual.amount, savedHeader.id]);
+        }
+      }
       return { header: savedHeader, lines };
     });
 
@@ -833,7 +957,14 @@ export class RawMaterialReceivingService implements OnModuleInit {
   // Update (delta-based stock handling; mirrors the inventory adjustment pattern)
   // ─────────────────────────────────────────────────────────────────────────
 
-  async updateReceipt(id: string, companyId: string, dto: UpdateRawMaterialReceiptDto, userId?: string, allowedDivisionIds?: DivisionScope) {
+  async updateReceipt(
+    id: string,
+    companyId: string,
+    dto: UpdateRawMaterialReceiptDto,
+    userId?: string,
+    allowedDivisionIds?: DivisionScope,
+    ctx?: RawMaterialReceiptOverrideContext,
+  ) {
     const existing = await this.receiptRepo.findOne({
       where: { id, companyId },
       relations: ['lines'],
@@ -965,6 +1096,25 @@ export class RawMaterialReceivingService implements OnModuleInit {
         }
         await this.postReceiptStock(manager, updated, lines, userId);
       }
+
+      // Re-sync every PO this receipt touches (old link and new link); the
+      // over-receipt check covers the items on this receipt.
+      const previousPoId = existing.purchaseOrderId ?? null;
+      const currentLines = await lineRepo.find({ where: { receiptId: updated.id } });
+      for (const poId of Array.from(new Set([previousPoId, purchaseOrderId].filter(Boolean)))) {
+        await this.syncPurchaseOrder(
+          manager, poId as string, updated.receiptCode, updated.id, ctx,
+          poId === purchaseOrderId ? currentLines.map((l) => l.itemId) : [],
+        );
+      }
+      const previousAccrual = Number((existing as any).accruedAmount || 0);
+      const accrual = purchaseOrderId
+        ? await this.receiptAccrualValue(manager, purchaseOrderId, updated.receiptCode, currentLines)
+        : { amount: 0, supplierId: null, divisionId: null };
+      await this.syncReceiptAccrual(manager, updated, previousAccrual, accrual.amount, accrual, userId, 'POST');
+      if (Math.abs(accrual.amount - previousAccrual) > 0.005) {
+        await manager.query(`UPDATE raw_material_receipts SET accrued_amount = $1 WHERE id = $2`, [accrual.amount, updated.id]);
+      }
     });
 
     return this.findReceiptById(companyId, id, allowedDivisionIds);
@@ -1062,7 +1212,12 @@ export class RawMaterialReceivingService implements OnModuleInit {
   // Delete (reverses posted stock, atomic)
   // ─────────────────────────────────────────────────────────────────────────
 
-  async removeReceipt(id: string, companyId: string, allowedDivisionIds?: DivisionScope): Promise<void> {
+  async removeReceipt(
+    id: string,
+    companyId: string,
+    allowedDivisionIds?: DivisionScope,
+    userId?: string,
+  ): Promise<void> {
     const existing = await this.receiptRepo.findOne({
       where: { id, companyId },
       relations: ['lines', 'documents'],
@@ -1082,6 +1237,17 @@ export class RawMaterialReceivingService implements OnModuleInit {
         true,
       );
       await manager.getRepository(RawMaterialReceipt).delete({ id });
+
+      // The PO no longer counts this receipt, and its accrual is reversed.
+      if (existing.purchaseOrderId) {
+        await this.syncPurchaseOrder(manager, existing.purchaseOrderId, existing.receiptCode, existing.id);
+      }
+      const previousAccrual = Number((existing as any).accruedAmount || 0);
+      if (previousAccrual > 0.005) {
+        await this.syncReceiptAccrual(
+          manager, existing, previousAccrual, 0, { supplierId: null, divisionId: null }, userId, 'REVERSE',
+        );
+      }
     });
 
     // Header (and its document rows) are gone via ON DELETE CASCADE — clean bytes

@@ -791,15 +791,18 @@ export class FinanceAutoPostingService {
     divisionId?: string | null;
     actorId?: string;
     manager?: EntityManager;
+    /** Source document type; raw-material receipts use MATERIAL_RECEIPT. */
+    referenceType?: string;
   }) {
     const amount = Math.round(Number(input.amount || 0) * 10000) / 10000;
     if (amount <= 0.005) return null;
+    const accrualReferenceType = input.referenceType || 'GOODS_RECEIPT';
 
     const journalRepo = input.manager ? input.manager.getRepository(FinanceJournal) : this.journalRepo;
     const existing = await journalRepo.findOne({
       where: {
         companyId: input.companyId,
-        referenceType: 'GOODS_RECEIPT',
+        referenceType: accrualReferenceType,
         referenceId: input.grnId,
         journalType: JournalType.GRN_ACCRUAL,
       },
@@ -812,7 +815,7 @@ export class FinanceAutoPostingService {
       voucherType: 'JV',
       entryDate: input.receiptDate,
       description: `GRN inventory accrual ${input.grnNumber}${input.supplierName ? ` (${input.supplierName})` : ''}`,
-      referenceType: 'GOODS_RECEIPT',
+      referenceType: accrualReferenceType,
       referenceId: input.grnId,
       divisionId: input.divisionId ?? null,
       partyType: input.supplierId ? 'SUPPLIER' : null,
@@ -857,11 +860,14 @@ export class FinanceAutoPostingService {
     reason?: string;
     actorId?: string;
     manager?: EntityManager;
+    /** Source document type prefix; raw-material receipts use MATERIAL_RECEIPT. */
+    sourceType?: string;
   }) {
     const signed = Math.round(Number(input.amount || 0) * 10000) / 10000;
     const amount = Math.abs(signed);
     if (amount <= 0.005) return null;
-    const referenceType = input.kind === 'REVERSAL' ? 'GOODS_RECEIPT_REVERSAL' : 'GOODS_RECEIPT_ADJUSTMENT';
+    const source = input.sourceType || 'GOODS_RECEIPT';
+    const referenceType = input.kind === 'REVERSAL' ? `${source}_REVERSAL` : `${source}_ADJUSTMENT`;
 
     if (input.kind === 'REVERSAL') {
       const journalRepo = input.manager ? input.manager.getRepository(FinanceJournal) : this.journalRepo;
@@ -912,6 +918,14 @@ export class FinanceAutoPostingService {
       subtotal?: number;
       taxAmount?: number;
       hasGrnAccrual?: boolean;
+      /**
+       * Base-currency GRN Clearing (2010) value matched by this invoice (the
+       * accrued value of the received quantity being billed). When given, only
+       * this amount is debited to 2010 and the difference to the invoice net
+       * is a purchase price variance routed to 5100 (debit if the invoice is
+       * dearer, credit if cheaper). Overrides `hasGrnAccrual`.
+       */
+      grnClearingAmount?: number;
       divisionId?: string | null;
       supplierId?: string | null;
       entryDate?: Date;
@@ -919,22 +933,48 @@ export class FinanceAutoPostingService {
   ) {
     const total = Math.round(Number(amount || 0) * 10000) / 10000;
     const tax = Math.round(Number(opts?.taxAmount || 0) * 10000) / 10000;
-    const netAmount =
-      tax > 0.005
-        ? Math.round((opts?.subtotal !== undefined ? Number(opts.subtotal) : total - tax) * 10000) / 10000
-        : total;
-    const debitAccountCode = opts?.hasGrnAccrual ? '2010' : '5100';
+    // Net = gross - tax, so header discounts never unbalance the journal.
+    const netAmount = Math.round((tax > 0.005 ? total - tax : total) * 10000) / 10000;
 
-    const lines: AutoPostingLine[] = [
-      {
-        accountCode: debitAccountCode,
+    const lines: AutoPostingLine[] = [];
+    if (opts?.grnClearingAmount !== undefined && opts?.grnClearingAmount !== null) {
+      const clearing = Math.max(0, Math.round(Number(opts.grnClearingAmount || 0) * 10000) / 10000);
+      const variance = Math.round((netAmount - clearing) * 10000) / 10000;
+      if (clearing > 0.005) {
+        lines.push({
+          accountCode: '2010',
+          debit: clearing,
+          credit: 0,
+          description: `GRN clearing matched - invoice ${invoiceCode}`,
+        });
+      }
+      if (variance > 0.005) {
+        lines.push({
+          accountCode: '5100',
+          debit: variance,
+          credit: 0,
+          description: clearing > 0.005
+            ? `Purchase price variance - invoice ${invoiceCode}`
+            : `Purchases (not received) - invoice ${invoiceCode}`,
+        });
+      } else if (variance < -0.005) {
+        lines.push({
+          accountCode: '5100',
+          debit: 0,
+          credit: -variance,
+          description: `Purchase price variance (favourable) - invoice ${invoiceCode}`,
+        });
+      }
+    } else {
+      lines.push({
+        accountCode: opts?.hasGrnAccrual ? '2010' : '5100',
         debit: netAmount,
         credit: 0,
         description: opts?.hasGrnAccrual
           ? `GRN clearing matched - invoice ${invoiceCode}`
           : `Purchases - invoice ${invoiceCode}`,
-      },
-    ];
+      });
+    }
     if (tax > 0.005) {
       lines.push({
         accountCode: '1160',
@@ -1042,6 +1082,15 @@ export class FinanceAutoPostingService {
   }
 
   /** Purchase return debit note -> DR AP (2000), CR Purchases (5100) */
+  /**
+   * Purchase return completed (goods sent back to the supplier).
+   *  - DR 2000 Accounts Payable  : value of returned goods that were already
+   *    invoiced (a supplier debit note - reduces the supplier balance);
+   *  - DR 2010 GRN Clearing      : value of returned goods not yet invoiced
+   *    (reverses the open GRN accrual instead of creating a false receivable);
+   *  - CR 1210 Inventory (or 5100 Purchases when useInventoryAsset is false).
+   * `amount` is the total in base currency; `grnClearingAmount` the 2010 part.
+   */
   async postPurchaseReturnDebitNote(
     companyId: string,
     returnCode: string,
@@ -1053,14 +1102,32 @@ export class FinanceAutoPostingService {
       supplierId?: string | null;
       divisionId?: string | null;
       useInventoryAsset?: boolean;
+      grnClearingAmount?: number;
+      entryDate?: Date;
     },
   ) {
+    const total = Math.round(Number(amount || 0) * 10000) / 10000;
+    const clearing = Math.min(total, Math.max(0, Math.round(Number(opts?.grnClearingAmount || 0) * 10000) / 10000));
+    const apAmount = Math.round((total - clearing) * 10000) / 10000;
+    const lines: AutoPostingLine[] = [];
+    if (apAmount > 0.005) {
+      lines.push({ accountCode: '2000', debit: apAmount, credit: 0, description: `AP debit note - return ${returnCode}` });
+    }
+    if (clearing > 0.005) {
+      lines.push({ accountCode: '2010', debit: clearing, credit: 0, description: `GRN clearing reversed (not yet invoiced) - return ${returnCode}` });
+    }
+    lines.push({
+      accountCode: opts?.useInventoryAsset ? '1210' : '5100',
+      debit: 0,
+      credit: total,
+      description: `Purchase return - inventory reduction - ${returnCode}`,
+    });
     return this.postAutoJournal({
       companyId,
       journalType: JournalType.PURCHASE_INVOICE,
       voucherType: 'JV',
-      entryDate: new Date(),
-      description: `Debit note / AP reduction from purchase return ${returnCode}`,
+      entryDate: opts?.entryDate || new Date(),
+      description: `Debit note from purchase return ${returnCode}`,
       referenceType: 'PURCHASE_RETURN',
       referenceId: returnId,
       divisionId: opts?.divisionId ?? null,
@@ -1068,15 +1135,8 @@ export class FinanceAutoPostingService {
       partyId: opts?.supplierId ?? null,
       actorId,
       manager,
-      lines: [
-        { accountCode: '2000', debit: amount, credit: 0, description: `AP debit note - return ${returnCode}` },
-        {
-          accountCode: opts?.useInventoryAsset ? '1210' : '5100',
-          debit: 0,
-          credit: amount,
-          description: `Purchase return reversal - ${returnCode}`,
-        },
-      ],
+      lines,
     });
   }
+
 }

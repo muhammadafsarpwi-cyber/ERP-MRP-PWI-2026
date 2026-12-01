@@ -66,6 +66,10 @@ export class PurchaseOrder extends BaseEntity {
   @Column({ name: 'currency_code', type: 'varchar', length: 3, default: 'PKR' })
   currencyCode: string;
 
+  /** Document currency -> company base currency (PKR). 1 for PKR documents; null until set. */
+  @Column({ name: 'exchange_rate', type: 'decimal', precision: 18, scale: 6, nullable: true })
+  exchangeRate: number | null;
+
   @Column({ name: 'subtotal', type: 'decimal', precision: 15, scale: 6, default: 0 })
   subtotal: number;
 
