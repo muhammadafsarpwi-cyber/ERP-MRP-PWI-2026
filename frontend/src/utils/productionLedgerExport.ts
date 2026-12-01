@@ -185,15 +185,105 @@ function escapeXml(raw: unknown): string {
     .replace(/'/g, '&apos;');
 }
 
-function stageBadgePalette(stage: string): { bg: [number, number, number]; fg: [number, number, number]; hexBg: string; hexFg: string } {
+interface StageBadgePalette {
+  bg: [number, number, number];
+  fg: [number, number, number];
+  border: [number, number, number];
+  hexBg: string;
+  hexFg: string;
+  hexBorder: string;
+}
+
+function stageBadgePalette(stage: string): StageBadgePalette {
   const s = (stage || '').toUpperCase();
-  if (s === 'RM') return { bg: [241, 245, 249], fg: [51, 65, 85], hexBg: '#f1f5f9', hexFg: '#334155' };
-  if (s === 'ST' || s === 'SW') return { bg: [224, 242, 254], fg: [3, 105, 161], hexBg: '#e0f2fe', hexFg: '#0369a1' };
-  if (s === 'SP' || s === 'PL') return { bg: [237, 233, 254], fg: [109, 40, 217], hexBg: '#ede9fe', hexFg: '#6d28d9' };
-  if (s === 'HT') return { bg: [255, 237, 213], fg: [194, 65, 12], hexBg: '#ffedd5', hexFg: '#c2410c' };
-  if (s === 'PK' || s === 'FG') return { bg: [209, 250, 229], fg: [4, 120, 87], hexBg: '#d1fae5', hexFg: '#047857' };
-  if (s === 'DP') return { bg: [254, 243, 199], fg: [180, 83, 9], hexBg: '#fef3c7', hexFg: '#b45309' };
-  return { bg: [241, 245, 249], fg: [30, 41, 59], hexBg: '#f1f5f9', hexFg: '#1e293b' };
+  // Transparent/white fill with crisp colored border + colored text; SP (Indigo) and PL (Teal) are distinct
+  if (s === 'RM') {
+    return { bg: [255, 255, 255], fg: [51, 65, 85], border: [148, 163, 184], hexBg: 'transparent', hexFg: '#334155', hexBorder: '#94a3b8' };
+  }
+  if (s === 'ST') {
+    return { bg: [255, 255, 255], fg: [3, 105, 161], border: [56, 189, 248], hexBg: 'transparent', hexFg: '#0369a1', hexBorder: '#38bdf8' };
+  }
+  if (s === 'SW') {
+    return { bg: [255, 255, 255], fg: [29, 78, 216], border: [96, 165, 250], hexBg: 'transparent', hexFg: '#1d4ed8', hexBorder: '#60a5fa' };
+  }
+  if (s === 'SP') {
+    return { bg: [255, 255, 255], fg: [67, 56, 202], border: [129, 140, 248], hexBg: 'transparent', hexFg: '#4338ca', hexBorder: '#818cf8' };
+  }
+  if (s === 'PL') {
+    return { bg: [255, 255, 255], fg: [15, 118, 110], border: [45, 212, 191], hexBg: 'transparent', hexFg: '#0f766e', hexBorder: '#2dd4bf' };
+  }
+  if (s === 'HT') {
+    return { bg: [255, 255, 255], fg: [194, 65, 12], border: [251, 146, 60], hexBg: 'transparent', hexFg: '#c2410c', hexBorder: '#fb923c' };
+  }
+  if (s === 'PK' || s === 'FG') {
+    return { bg: [255, 255, 255], fg: [4, 120, 87], border: [52, 211, 153], hexBg: 'transparent', hexFg: '#047857', hexBorder: '#34d399' };
+  }
+  if (s === 'DP') {
+    return { bg: [255, 255, 255], fg: [180, 83, 9], border: [245, 158, 11], hexBg: 'transparent', hexFg: '#b45309', hexBorder: '#f59e0b' };
+  }
+  return { bg: [255, 255, 255], fg: [30, 41, 59], border: [148, 163, 184], hexBg: 'transparent', hexFg: '#1e293b', hexBorder: '#94a3b8' };
+}
+
+/** Formats every stage badge uniformly onto 2 clean lines: `<CODE> —` on line 1, `<Stage Name>` on line 2. */
+function formatStageBadgeParts(stage: string, departmentName: string): { codeLine: string; nameLine: string } {
+  const code = (stage || '').trim().toUpperCase();
+  const raw = String(departmentName || '').trim();
+  const stripped = raw.replace(new RegExp(`^${code}\\s*[—–-]\\s*`, 'i'), '').trim();
+  const fallbackNames: Record<string, string> = {
+    RM: 'Raw Material',
+    ST: 'Straightening',
+    SW: 'Swaging',
+    SP: 'Spoke',
+    PL: 'Plating',
+    FG: 'Hand Packing',
+    DP: 'Dispatch',
+  };
+  return {
+    codeLine: code ? `${code} —` : '',
+    nameLine: stripped || fallbackNames[code] || raw || 'Stage',
+  };
+}
+
+/** Computes bordered TOTAL footer sums across PCS rows + Total Weight (KG) across all rows. */
+function computeChainFooterTotals(rows: ProductionLedgerExportRow[]): {
+  opBalancePcs: number;
+  productionPcs: number;
+  subTotalPcs: number;
+  issuancePcs: number;
+  closingPcs: number;
+  totalWeightKg: number;
+} {
+  let opBalancePcs = 0;
+  let productionPcs = 0;
+  let subTotalPcs = 0;
+  let issuancePcs = 0;
+  let closingPcs = 0;
+  let totalWeightKg = 0;
+
+  for (const r of rows) {
+    const uom = (r.uomCode || (r.stage === 'RM' ? 'KG' : 'PCS')).trim().toUpperCase();
+    if (uom !== 'KG') {
+      opBalancePcs += Number(r.opBalance || 0);
+      productionPcs += Number(r.production || 0);
+      subTotalPcs += Number(r.subTotal || 0);
+      if (!r.suppressed) {
+        issuancePcs += Number(r.issuance || 0);
+      }
+      closingPcs += Number(r.closingPieces || 0);
+    }
+    if (r.totalWeight !== null && r.totalWeight !== undefined && Number.isFinite(Number(r.totalWeight))) {
+      totalWeightKg += Number(r.totalWeight);
+    }
+  }
+
+  return {
+    opBalancePcs,
+    productionPcs,
+    subTotalPcs,
+    issuancePcs,
+    closingPcs,
+    totalWeightKg: Math.round(totalWeightKg * 100) / 100,
+  };
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -369,18 +459,18 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
 
   let currentY = drawPage1Header();
 
-  // 11-column width budget summing to contentW (793.89pt)
+  // 11-column width budget summing to contentW (793.89pt) — PRODUCTION wide enough to never wrap 'N'
   const colWidths = [
-    72, // 0: STAGE
-    146, // 1: ITEM (CODE / NAME)
-    54, // 2: OP BALANCE
-    54, // 3: PRODUCTION
-    54, // 4: SUB-TOTAL
-    54, // 5: ISSUANCE
-    66, // 6: CLOSING PIECES
+    78, // 0: STAGE
+    136, // 1: ITEM (CODE / NAME)
+    56, // 2: OP BALANCE
+    62, // 3: PRODUCTION
+    56, // 4: SUB-TOTAL
+    56, // 5: ISSUANCE
+    66, // 6: CLOSING QTY
     30, // 7: UOM
-    54, // 8: TOTAL WEIGHT
-    96, // 9: PART REJECTION (TODAY & TOTAL)
+    56, // 8: TOTAL WEIGHT
+    94, // 9: PART REJECTION (TODAY & TOTAL)
     0, // 10: REMARKS (remainder)
   ];
   colWidths[10] = contentW - colWidths.slice(0, 10).reduce((a, b) => a + b, 0);
@@ -419,8 +509,9 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
       const totalRej = formatRejectionLines(r.scrapMonthPcs, r.scrapMonthKg, isKg, uomText);
       const rejText = `Today: ${todayRej.replace('\n', ' ')}\nTotal: ${totalRej.replace('\n', ' ')}`;
 
+      const stageParts = formatStageBadgeParts(r.stage, r.departmentName);
       return [
-        r.departmentName,
+        `${stageParts.codeLine}\n${stageParts.nameLine}`,
         `${r.itemCode}\n${r.itemName}`,
         formatDualQtyLines(r.opBalance, r.stage, r.uomCode, r.itemCode, false),
         formatDualQtyLines(r.production, r.stage, r.uomCode, r.itemCode, false),
@@ -433,6 +524,23 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         r.remarks || '—',
       ];
     });
+
+    const totals = computeChainFooterTotals(chain.rows);
+    const footRows = [
+      [
+        'TOTAL',
+        `${chain.rows.length} Stages (PCS Totals + All KG)`,
+        fmtNum(totals.opBalancePcs, 'PCS'),
+        fmtNum(totals.productionPcs, 'PCS'),
+        fmtNum(totals.subTotalPcs, 'PCS'),
+        fmtNum(totals.issuancePcs, 'PCS'),
+        fmtNum(totals.closingPcs, 'PCS'),
+        'PCS',
+        `${fmtNum(totals.totalWeightKg, 'KG')} KG`,
+        '—',
+        '—',
+      ],
+    ];
 
     autoTable(doc, {
       startY: currentY + 23,
@@ -455,6 +563,8 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         ],
       ],
       body: bodyRows,
+      foot: footRows,
+      showFoot: 'lastPage',
       styles: {
         fontSize: 7.4,
         cellPadding: 3,
@@ -468,12 +578,23 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         fillColor: [241, 245, 249], // #F1F5F9 ink-saving light slate
         textColor: [15, 23, 42], // #0F172A crisp dark navy
         fontStyle: 'bold',
-        fontSize: 7.2,
+        fontSize: 7.1,
         halign: 'center',
         valign: 'middle',
-        cellPadding: 4,
+        cellPadding: 3.5,
         lineWidth: 0.6,
         lineColor: [203, 213, 225],
+      },
+      footStyles: {
+        fillColor: [241, 245, 249],
+        textColor: [15, 23, 42],
+        fontStyle: 'bold',
+        fontSize: 7.4,
+        halign: 'right',
+        valign: 'middle',
+        cellPadding: 4,
+        lineWidth: 0.75,
+        lineColor: [148, 163, 184],
       },
       alternateRowStyles: {
         fillColor: [248, 250, 252],
@@ -492,15 +613,22 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         10: { cellWidth: colWidths[10], halign: 'left', fontSize: 6.9 },
       },
       didParseCell: (data) => {
+        if (data.section === 'foot') {
+          if (data.column.index === 0 || data.column.index === 1) {
+            data.cell.styles.halign = 'left';
+          } else if (data.column.index === 7 || data.column.index === 9 || data.column.index === 10) {
+            data.cell.styles.halign = 'center';
+          }
+          return;
+        }
         if (data.section !== 'body') return;
         const row = chain.rows[data.row.index];
         if (!row) return;
 
-        // Stage badge coloring
+        // Stage badge: transparent/white cell fill, custom-drawn bordered 2-line pill in didDrawCell
         if (data.column.index === 0) {
-          const pal = stageBadgePalette(row.stage);
-          data.cell.styles.fillColor = pal.bg;
-          data.cell.styles.textColor = pal.fg;
+          data.cell.styles.fillColor = [255, 255, 255];
+          data.cell.text = [''];
         }
         // Negative closing pieces highlight
         if (data.column.index === 6 && row.closingPieces < 0) {
@@ -518,9 +646,38 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         }
       },
       didDrawCell: (data) => {
-        if (data.section !== 'body' || data.column.index !== 1) return;
+        if (data.section !== 'body') return;
         const row = chain.rows[data.row.index];
         if (!row) return;
+
+        // Custom draw transparent-fill bordered 2-line Stage pill
+        if (data.column.index === 0) {
+          const pal = stageBadgePalette(row.stage);
+          const parts = formatStageBadgeParts(row.stage, row.departmentName);
+          const padX = 3;
+          const padY = 3;
+          const bx = data.cell.x + padX;
+          const by = data.cell.y + padY;
+          const bw = Math.max(data.cell.width - padX * 2, 20);
+          const bh = Math.max(data.cell.height - padY * 2, 16);
+
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(...pal.border);
+          doc.setLineWidth(0.75);
+          doc.roundedRect(bx, by, bw, bh, 3, 3, 'FD');
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.1);
+          doc.setTextColor(...pal.fg);
+          const centerY = by + bh / 2;
+          doc.text(parts.codeLine, bx + 4, centerY - 2.2);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.9);
+          doc.text(parts.nameLine, bx + 4, centerY + 6.2);
+          return;
+        }
+
+        if (data.column.index !== 1) return;
         const x = data.cell.x + 4;
         const maxW = Math.max(data.cell.width - 8, 20);
         let y = data.cell.y + 9;
@@ -1278,10 +1435,14 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
           const totalRej = formatRejectionLines(r.scrapMonthPcs, r.scrapMonthKg, isKg, uomText).replace('\n', ' ');
           const hasRej = r.scrapTodayKg > 0 || r.scrapTodayPcs > 0 || r.scrapMonthKg > 0;
 
+          const stageParts = formatStageBadgeParts(r.stage, r.departmentName);
           return `
             <tr>
               <td>
-                <span class="stage-pill" style="background:${pal.hexBg};color:${pal.hexFg};">${escapeHtml(r.departmentName)}</span>
+                <span class="stage-pill" style="background:transparent;border:1px solid ${pal.hexBorder};color:${pal.hexFg};">
+                  <span class="stage-code-line">${escapeHtml(stageParts.codeLine)}</span>
+                  <span class="stage-name-line">${escapeHtml(stageParts.nameLine)}</span>
+                </span>
               </td>
               <td class="col-item">
                 <div class="it-code">${escapeHtml(r.itemCode)}</div>
@@ -1304,6 +1465,7 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
         })
         .join('');
 
+      const totals = computeChainFooterTotals(chain.rows);
       const chainUom = chain.summary.packedUom || 'PCS';
       return `
         <section class="chain-section ${idx > 0 ? 'chain-gap' : ''}">
@@ -1314,20 +1476,35 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
           <table>
             <thead>
               <tr>
-                <th style="width:92px;">STAGE</th>
-                <th style="width:155px;text-align:left;">ITEM (CODE / NAME)</th>
-                <th style="width:68px;">OP BALANCE</th>
-                <th style="width:68px;">PRODUCTION</th>
-                <th style="width:68px;">SUB-TOTAL</th>
-                <th style="width:68px;">ISSUANCE</th>
-                <th style="width:78px;">CLOSING QTY</th>
+                <th style="width:96px;">STAGE</th>
+                <th style="width:145px;text-align:left;">ITEM (CODE / NAME)</th>
+                <th style="width:72px;white-space:nowrap;">OP BALANCE</th>
+                <th style="width:80px;white-space:nowrap;">PRODUCTION</th>
+                <th style="width:72px;white-space:nowrap;">SUB-TOTAL</th>
+                <th style="width:72px;white-space:nowrap;">ISSUANCE</th>
+                <th style="width:80px;white-space:nowrap;">CLOSING QTY</th>
                 <th style="width:36px;">UOM</th>
-                <th style="width:66px;">TOTAL WEIGHT</th>
-                <th style="width:118px;">PART REJECTION (TODAY & TOTAL)</th>
+                <th style="width:70px;">TOTAL WEIGHT</th>
+                <th style="width:116px;">PART REJECTION (TODAY & TOTAL)</th>
                 <th>REMARKS</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
+            <tfoot>
+              <tr class="total-row">
+                <td style="text-align:left;">TOTAL</td>
+                <td style="text-align:left;font-weight:600;color:#475569;">${chain.rows.length} Stages (PCS Totals + All KG)</td>
+                <td class="col-num">${escapeHtml(fmtNum(totals.opBalancePcs, 'PCS'))}</td>
+                <td class="col-num" style="color:#047857;">${escapeHtml(fmtNum(totals.productionPcs, 'PCS'))}</td>
+                <td class="col-num">${escapeHtml(fmtNum(totals.subTotalPcs, 'PCS'))}</td>
+                <td class="col-num">${escapeHtml(fmtNum(totals.issuancePcs, 'PCS'))}</td>
+                <td class="col-num">${escapeHtml(fmtNum(totals.closingPcs, 'PCS'))}</td>
+                <td class="col-uom">PCS</td>
+                <td class="col-num">${escapeHtml(fmtNum(totals.totalWeightKg, 'KG'))} KG</td>
+                <td style="text-align:center;">—</td>
+                <td style="text-align:center;">—</td>
+              </tr>
+            </tfoot>
           </table>
         </section>
       `;
@@ -1425,11 +1602,26 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
     tr { break-inside: avoid; page-break-inside: avoid; }
     tbody tr:nth-child(even) { background: #f8fafc; }
     .stage-pill {
-      display: inline-block;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
       padding: 2px 6px;
       border-radius: 4px;
       font-weight: 700;
-      font-size: 7.2pt;
+      font-size: 7pt;
+      line-height: 1.2;
+      background: transparent;
+    }
+    .stage-code-line { font-weight: 800; white-space: nowrap; }
+    .stage-name-line { font-weight: 700; white-space: nowrap; }
+    tfoot tr.total-row td {
+      background: #f1f5f9 !important;
+      color: #0f172a;
+      font-weight: 800;
+      font-size: 7.8pt;
+      border: 1px solid #94a3b8;
+      border-top: 2px solid #475569;
+      padding: 5px 5px;
     }
     .col-item { text-align: left; }
     .it-code { font-weight: 800; color: #0284c7; font-size: 7.8pt; }
