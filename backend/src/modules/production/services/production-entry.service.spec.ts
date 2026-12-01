@@ -1753,6 +1753,66 @@ describe('ProductionEntryService — automatic BOM consumption', () => {
     expect(consumes[1][0]).toMatchObject({ itemId: 'strip-006', quantity: 47.744, direction: 'OUT', warehouseId: 'wh-ft-022' });
   });
 
+  it('ignores a stale client consumption for PCS → PCS routing inputs and deducts good + scrap (PE-2026-04517)', async () => {
+    makeOrgMocks();
+    bomRepo.find.mockResolvedValue([]);
+    warehouseRepo.findOne.mockResolvedValue({ id: 'wh-st', companyId: COMPANY, status: 'ACTIVE' });
+    productionRoutingService.getEffectiveRouteForItem.mockResolvedValue({
+      id: 'rtg-spk-018',
+      routingCode: 'RTG-SPK-018',
+      operations: [
+        {
+          id: 'op-spoke-050',
+          sequenceNo: 50,
+          operationName: 'Spoke Outer',
+          inputs: [{ itemId: 'st-016', uomId: 'uom-pcs', quantity: 1, sourceWarehouseId: 'wh-st' }],
+          outputs: [{ itemId: 'spk-018', quantity: 1 }],
+        },
+      ],
+    });
+    itemRepo.findOne.mockImplementation(({ where }: any) => {
+      if (where?.id === 'spk-018') {
+        return Promise.resolve({
+          id: 'spk-018', companyId: COMPANY, itemCode: 'WIP-SPK-018', name: 'DS 225*17 Outer Straight',
+          baseUomId: 'uom-pcs', baseUom: { id: 'uom-pcs', code: 'PCS', uomType: 'COUNT' },
+          weightPerPiece: 0.0084, productionInItemId: 'st-016', status: 'ACTIVE',
+        });
+      }
+      if (where?.id === 'st-016') {
+        return Promise.resolve({
+          id: 'st-016', companyId: COMPANY, itemCode: 'WIP-ST-016', name: '225*17 Outer Straight',
+          baseUomId: 'uom-pcs', baseUom: { id: 'uom-pcs', code: 'PCS', uomType: 'COUNT' },
+          weightPerPiece: 0.0084, status: 'ACTIVE',
+        });
+      }
+      return Promise.resolve(null);
+    });
+    balanceService.getAvailableStock.mockResolvedValue(17728.3095);
+
+    await service.create(
+      {
+        ...validDto(),
+        itemId: 'spk-018',
+        uomId: 'uom-pcs',
+        targetQuantity: 20000,
+        actualQuantity: 17662,
+        scrapQuantity: 66,
+        postToInventory: true,
+        warehouseId: 'wh-spk',
+        rawMaterialWarehouseId: 'wh-st',
+        // The entry form's snapshot lagged one keystroke: 1,766 + 66.
+        componentConsumptions: [{ itemId: 'st-016', quantity: 1832, uomId: 'uom-pcs', warehouseId: 'wh-st' }],
+      } as any,
+      COMPANY,
+    );
+
+    const consumes = stockLedgerService.create.mock.calls.filter(
+      (c: any) => c[0].transactionType === 'PRODUCTION_CONSUMPTION',
+    );
+    expect(consumes).toHaveLength(1);
+    expect(consumes[0][0]).toMatchObject({ itemId: 'st-016', quantity: 17728, direction: 'OUT', warehouseId: 'wh-st' });
+  });
+
   it('consumes raw material converted from PCS to KG using weightPerPiece (50,000 PCS @ 0.01049 kg/pc = 524.5 KG)', async () => {
     makeOrgMocks();
     bomRepo.find.mockResolvedValue([]);

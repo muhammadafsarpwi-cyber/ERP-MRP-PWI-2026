@@ -4360,7 +4360,10 @@ addToDept(org, {
         continue;
       }
 
-      const explicitLineOverride = !isHandPacking ? explicitConsumptionMap.get(line.itemId) : undefined;
+      const explicitLineOverride =
+        !isHandPacking && !(this.isCountUomItem(product) && this.isCountUomItem(component))
+          ? explicitConsumptionMap.get(line.itemId)
+          : undefined;
       let required = explicitLineOverride && Number(explicitLineOverride.quantity) > 0
         ? this.round4(Number(explicitLineOverride.quantity))
         : (isHandPacking
@@ -4698,9 +4701,15 @@ addToDept(org, {
         Math.abs(inpQty - prodWpm) < 0.0005 &&
         Math.abs(inpQty - compWpm) > 0.0005;
 
+      // Count → count (PCS / GRS / CTN) consumption is exact on the server, so a
+      // client-computed quantity is never trusted for it: the entry form's
+      // snapshot can lag the typed output (PE-2026-04517 sent 1,832 for 17,662 + 66).
+      const useExplicitQty =
+        !!explicitCons && Number(explicitCons.quantity) > 0 && !(this.isCountUomItem(product) && this.isCountUomItem(component));
+
       let required: number;
-      if (explicitCons && Number(explicitCons.quantity) > 0) {
-        required = this.round4(Number(explicitCons.quantity));
+      if (useExplicitQty) {
+        required = this.round4(Number(explicitCons!.quantity));
       } else if (routingInputs.length > 1 && isProdLength && isCompWeight && compWpm > 0 && (inpQty === 1 || inpQty <= 0 || isStaleCombinedInpQty)) {
         // Authoritative per-component Item Master kg/m (e.g. FLAT-STRIP-005 = 0.037, FLAT-STRIP-006 = 0.045)
         required = this.round4(totalProdQty * compWpm);
@@ -4839,6 +4848,13 @@ addToDept(org, {
   }
 
   /** Factory packing unit factors by UOM code (PCS / GRS / CTN). */
+  /** True when the item is stocked in a count UOM (PCS / GRS / CTN …), where conversions are exact. */
+  private isCountUomItem(item: Item | null | undefined): boolean {
+    if (!item?.baseUom) return false;
+    if ((item.baseUom.uomType || '').toUpperCase() === 'COUNT') return true;
+    return this.packingFactorToPcs(item.baseUom.code || '') !== null;
+  }
+
   private packingFactorToPcs(code: string): number | null {
     const c = (code || '').toUpperCase();
     if (c === 'PCS' || c === 'PC' || c === 'EA' || c === 'NOS') return 1;
