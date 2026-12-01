@@ -244,6 +244,19 @@ function formatStageBadgeParts(stage: string, departmentName: string): { codeLin
   };
 }
 
+/** Splits compound item names on double underscore (`__`) so spoke name & nipple suffix sit cleanly on separate lines. */
+function splitExportItemName(rawName: string): { primary: string; secondary: string | null } {
+  const text = String(rawName || '').trim();
+  const idx = text.indexOf('__');
+  if (idx === -1) return { primary: text, secondary: null };
+  const primary = text.slice(0, idx).trim();
+  const secondary = text.slice(idx + 2).trim();
+  return {
+    primary: primary || text,
+    secondary: secondary || null,
+  };
+}
+
 /** Computes bordered TOTAL footer sums across PCS rows + Total Weight (KG) across all rows. */
 function computeChainFooterTotals(rows: ProductionLedgerExportRow[]): {
   opBalancePcs: number;
@@ -510,9 +523,10 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
       const rejText = `Today: ${todayRej.replace('\n', ' ')}\nTotal: ${totalRej.replace('\n', ' ')}`;
 
       const stageParts = formatStageBadgeParts(r.stage, r.departmentName);
+      const nameParts = splitExportItemName(r.itemName);
       return [
         `${stageParts.codeLine}\n${stageParts.nameLine}`,
-        `${r.itemCode}\n${r.itemName}`,
+        `${r.itemCode}\n${nameParts.primary}${nameParts.secondary ? `\n${nameParts.secondary}` : ''}`,
         formatDualQtyLines(r.opBalance, r.stage, r.uomCode, r.itemCode, false),
         formatDualQtyLines(r.production, r.stage, r.uomCode, r.itemCode, false),
         formatDualQtyLines(r.subTotal, r.stage, r.uomCode, r.itemCode, false),
@@ -686,12 +700,21 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         doc.setTextColor(2, 132, 199);
         doc.text(row.itemCode, x, y);
 
+        const nameParts = splitExportItemName(row.itemName);
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.1);
+        doc.setFontSize(7.0);
         doc.setTextColor(30, 41, 59);
-        const wrapped = doc.splitTextToSize(row.itemName, maxW);
+        const primaryLines: string[] = doc.splitTextToSize(nameParts.primary, maxW);
         y += 9;
-        doc.text(wrapped, x, y);
+        doc.text(primaryLines, x, y);
+        if (nameParts.secondary) {
+          y += primaryLines.length * 8.2;
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.7);
+          doc.setTextColor(71, 85, 105);
+          const secondaryLines: string[] = doc.splitTextToSize(nameParts.secondary, maxW);
+          doc.text(secondaryLines, x, y);
+        }
       },
       didDrawPage: (data) => {
         if (data.pageNumber > 1) {
@@ -1436,6 +1459,7 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
           const hasRej = r.scrapTodayKg > 0 || r.scrapTodayPcs > 0 || r.scrapMonthKg > 0;
 
           const stageParts = formatStageBadgeParts(r.stage, r.departmentName);
+          const nameParts = splitExportItemName(r.itemName);
           return `
             <tr>
               <td>
@@ -1446,7 +1470,8 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
               </td>
               <td class="col-item">
                 <div class="it-code">${escapeHtml(r.itemCode)}</div>
-                <div class="it-name">${escapeHtml(r.itemName)}</div>
+                <div class="it-name">${escapeHtml(nameParts.primary)}</div>
+                ${nameParts.secondary ? `<div class="it-subname">${escapeHtml(nameParts.secondary)}</div>` : ''}
               </td>
               <td class="col-num">${renderUnitCell(r.opBalance, r.stage, r.uomCode, r.itemCode)}</td>
               <td class="col-num col-prod">${renderUnitCell(r.production, r.stage, r.uomCode, r.itemCode)}</td>
@@ -1625,7 +1650,8 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
     }
     .col-item { text-align: left; }
     .it-code { font-weight: 800; color: #0284c7; font-size: 7.8pt; }
-    .it-name { font-size: 7.2pt; color: #1e293b; margin-top: 1px; line-height: 1.15; }
+    .it-name { font-size: 7.1pt; color: #1e293b; margin-top: 1px; line-height: 1.2; word-break: normal; overflow-wrap: break-word; }
+    .it-subname { font-size: 6.7pt; color: #475569; margin-top: 1px; line-height: 1.15; word-break: normal; overflow-wrap: break-word; }
     .col-num { text-align: right; font-variant-numeric: tabular-nums; }
     .col-prod .val-main { color: #047857; }
     .col-close .val-main { color: #0f172a; }
