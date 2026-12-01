@@ -431,6 +431,10 @@ html[data-theme='dark'] .po-badge-user {
 .po-status-partial { background-color: #0284c7; }
 .po-status-cancelled { background-color: #ef4444; }
 .po-status-draft { background-color: #6b7280; }
+.po-status-submitted { background-color: #d97706; }
+.po-status-approved { background-color: #4f46e5; }
+.po-status-invoiced { background-color: #7c3aed; }
+.po-status-closed { background-color: #334155; }
 
 /* Table Column 3: Amounts Mini-Card */
 .po-amounts-box {

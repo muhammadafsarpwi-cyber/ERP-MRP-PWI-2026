@@ -99,11 +99,13 @@ export class PurchaseInvoiceService {
    * Money value of the goods physically received (accepted) against the PO =
    * accepted quantity × the PO line's unit price.
    */
-  private async receivedValue(poId: string): Promise<number> {
-    const receipts = await this.grRepo.find({ where: { poId, status: 'POSTED' } });
+  private async receivedValue(poId: string, manager?: EntityManager): Promise<number> {
+    const grRepo = manager ? manager.getRepository(GoodsReceipt) : this.grRepo;
+    const grLineRepo = manager ? manager.getRepository(GoodsReceiptLine) : this.grLineRepo;
+    const receipts = await grRepo.find({ where: { poId, status: 'POSTED' } });
     if (!receipts.length) return 0;
     const receiptIds = receipts.map((r) => r.id);
-    const lines = await this.grLineRepo.createQueryBuilder('g')
+    const lines = await grLineRepo.createQueryBuilder('g')
       .addSelect('COALESCE(g.quantity_accepted,0) * COALESCE(g.unit_price,0)', 'value')
       .where('g.receipt_id IN (:...ids)', { ids: receiptIds })
       .getRawMany();
@@ -114,14 +116,20 @@ export class PurchaseInvoiceService {
     poId: string,
     lines: Array<{ poLineId?: string | null; grnLineId?: string | null; itemId: string; quantity?: number; invoicedQty?: number }>,
     excludeInvoiceId?: string,
+    manager?: EntityManager,
   ): Promise<void> {
     if (!lines || lines.length === 0) return;
 
-    const postedGrns = await this.grRepo.find({ where: { poId, status: 'POSTED' } });
+    const grRepo = manager ? manager.getRepository(GoodsReceipt) : this.grRepo;
+    const grLineRepo = manager ? manager.getRepository(GoodsReceiptLine) : this.grLineRepo;
+    const runQuery = (sql: string, params: unknown[]) =>
+      manager ? manager.query(sql, params) : this.poRepo.manager.query(sql, params);
+
+    const postedGrns = await grRepo.find({ where: { poId, status: 'POSTED' } });
     if (!postedGrns || postedGrns.length === 0) return;
     const grnIds = postedGrns.map((g) => g.id);
 
-    const grnLines = await this.grLineRepo
+    const grnLines = await grLineRepo
       .createQueryBuilder('gl')
       .where('gl.receipt_id IN (:...grnIds)', { grnIds })
       .getMany();
@@ -130,15 +138,13 @@ export class PurchaseInvoiceService {
 
     // Sum already invoiced quantities on POSTED/APPROVED invoices for this PO
     const existingInvLines: Array<{ po_line_id: string | null; item_id: string; qty: string }> =
-      await this.poRepo.manager.query(
+      await runQuery(
         `
         SELECT pil.po_line_id, pil.item_id, COALESCE(SUM(pil.quantity), 0) AS qty
         FROM purchase_invoice_lines pil
         INNER JOIN purchase_invoices pi ON pi.id = pil.invoice_id
         WHERE pi.po_id = $1
           AND pi.status IN ('APPROVED', 'POSTED')
-          AND pi.deleted_at IS NULL
-          AND pil.deleted_at IS NULL
           ${excludeInvoiceId ? 'AND pi.id != $2' : ''}
         GROUP BY pil.po_line_id, pil.item_id
         `,
@@ -147,15 +153,13 @@ export class PurchaseInvoiceService {
 
     // Sum completed purchase return quantities for this PO
     const returnedLines: Array<{ po_line_id: string | null; item_id: string; qty: string }> =
-      await this.poRepo.manager.query(
+      await runQuery(
         `
         SELECT prl.po_line_id, prl.item_id, COALESCE(SUM(prl.quantity), 0) AS qty
         FROM purchase_return_lines prl
         INNER JOIN purchase_returns pr ON pr.id = prl.return_id
         WHERE pr.po_id = $1
           AND pr.status = 'COMPLETED'
-          AND pr.deleted_at IS NULL
-          AND prl.deleted_at IS NULL
         GROUP BY prl.po_line_id, prl.item_id
         `,
         [poId],
@@ -211,65 +215,78 @@ export class PurchaseInvoiceService {
     const po = await this.poRepo.findOne({ where: { id: dto.poId, companyId } });
     if (!po) throw new NotFoundException(`Purchase order with ID '${dto.poId}' not found in this company`);
 
-    const invoice = this.repo.create({
-      ...dto,
-      companyId,
-      lines: undefined,
-      status: 'DRAFT',
-      createdBy: userId || null,
-      updatedBy: userId || null,
-    });
-    const saved = await this.repo.save(invoice);
+    // Header + lines + matching status are written in ONE transaction. Line
+    // validation runs BEFORE anything is persisted, and any failure rolls the
+    // whole invoice back, so a rejected invoice can never leave an orphan,
+    // line-less DRAFT header behind.
+    const savedId = await this.repo.manager.transaction(async (manager: EntityManager) => {
+      const invRepo = manager.getRepository(PurchaseInvoice);
+      const invLineRepo = manager.getRepository(PurchaseInvoiceLine);
 
-    if (dto.lines && dto.lines.length > 0) {
-      await this.validateLineThreeWayMatch(po.id, dto.lines);
-
-      let subtotal = 0;
-      let totalLineTax = 0;
-      for (const lineDto of dto.lines) {
-        const qty = Number(lineDto.quantity ?? lineDto.invoicedQty ?? 0);
-        const unitPrice = Number(lineDto.unitPrice || 0);
-        const lineTaxPct = Number(lineDto.taxPercent ?? dto.taxPercent ?? 0);
-        const lineNet = Math.round(qty * unitPrice * 100) / 100;
-        const lineTax = Math.round(lineNet * (lineTaxPct / 100) * 100) / 100;
-        const totalPrice =
-          lineDto.lineTotal !== undefined ? Number(lineDto.lineTotal) : lineNet + lineTax;
-        const line = this.lineRepo.create({
-          invoiceId: saved.id,
-          poLineId: lineDto.poLineId || null,
-          grnLineId: lineDto.grnLineId || null,
-          itemId: lineDto.itemId,
-          uomId: lineDto.uomId,
-          quantity: qty,
-          unitPrice,
-          taxPercent: lineTaxPct,
-          totalPrice,
-          notes: lineDto.notes || null,
-          createdBy: userId || null,
-          updatedBy: userId || null,
-        });
-        await this.lineRepo.save(line);
-        subtotal += lineNet;
-        totalLineTax += lineTax;
+      if (dto.lines && dto.lines.length > 0) {
+        await this.validateLineThreeWayMatch(po.id, dto.lines, undefined, manager);
       }
-      saved.subtotal = subtotal;
-      saved.taxAmount =
-        totalLineTax > 0 ? totalLineTax : subtotal * (dto.taxPercent || 0) / 100;
-      saved.totalAmount = subtotal + saved.taxAmount - (dto.discountAmount || 0);
-      await this.repo.save(saved);
-    }
 
-    const totalAmount = Number(saved.totalAmount || dto.totalAmount || 0);
-    const poTotal = Number(po.totalAmount || 0);
-    const currentInvoiced = Number(po.invoicedAmount || 0);
-    const receivedAmount = await this.receivedValue(po.id);
-    const match = computeThreeWayMatch(totalAmount, currentInvoiced, poTotal, receivedAmount);
-    saved.matchingStatus = match.status;
-    saved.varianceAmount = match.variance;
-    saved.varianceNotes = match.notes;
-    await this.repo.save(saved);
+      const invoice = invRepo.create({
+        ...dto,
+        companyId,
+        lines: undefined,
+        status: 'DRAFT',
+        createdBy: userId || null,
+        updatedBy: userId || null,
+      });
+      const saved = await invRepo.save(invoice);
 
-    return this.findOne(saved.id, companyId);
+      if (dto.lines && dto.lines.length > 0) {
+        let subtotal = 0;
+        let totalLineTax = 0;
+        for (const lineDto of dto.lines) {
+          const qty = Number(lineDto.quantity ?? lineDto.invoicedQty ?? 0);
+          const unitPrice = Number(lineDto.unitPrice || 0);
+          const lineTaxPct = Number(lineDto.taxPercent ?? dto.taxPercent ?? 0);
+          const lineNet = Math.round(qty * unitPrice * 100) / 100;
+          const lineTax = Math.round(lineNet * (lineTaxPct / 100) * 100) / 100;
+          const totalPrice =
+            lineDto.lineTotal !== undefined ? Number(lineDto.lineTotal) : lineNet + lineTax;
+          const line = invLineRepo.create({
+            invoiceId: saved.id,
+            poLineId: lineDto.poLineId || null,
+            grnLineId: lineDto.grnLineId || null,
+            itemId: lineDto.itemId,
+            uomId: lineDto.uomId,
+            quantity: qty,
+            unitPrice,
+            taxPercent: lineTaxPct,
+            totalPrice,
+            notes: lineDto.notes || null,
+            createdBy: userId || null,
+            updatedBy: userId || null,
+          });
+          await invLineRepo.save(line);
+          subtotal += lineNet;
+          totalLineTax += lineTax;
+        }
+        const taxAmount =
+          totalLineTax > 0 ? totalLineTax : (subtotal * Number(dto.taxPercent || 0)) / 100;
+        saved.subtotal = Math.round(subtotal * 100) / 100;
+        saved.taxAmount = Math.round(taxAmount * 100) / 100;
+        saved.totalAmount =
+          Math.round((subtotal + taxAmount - Number(dto.discountAmount || 0)) * 100) / 100;
+      }
+
+      const totalAmount = Number(saved.totalAmount || dto.totalAmount || 0);
+      const poTotal = Number(po.totalAmount || 0);
+      const currentInvoiced = Number(po.invoicedAmount || 0);
+      const receivedAmount = await this.receivedValue(po.id, manager);
+      const match = computeThreeWayMatch(totalAmount, currentInvoiced, poTotal, receivedAmount);
+      saved.matchingStatus = match.status;
+      saved.varianceAmount = match.variance;
+      saved.varianceNotes = match.notes;
+      await invRepo.save(saved);
+      return saved.id;
+    });
+
+    return this.findOne(savedId, companyId);
   }
 
   async findAll(filter: PurchaseInvoiceFilterDto): Promise<{ data: PurchaseInvoice[]; total: number }> {

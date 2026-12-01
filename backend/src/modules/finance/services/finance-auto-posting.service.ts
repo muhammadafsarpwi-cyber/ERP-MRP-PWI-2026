@@ -837,6 +837,68 @@ export class FinanceAutoPostingService {
   }
 
   /**
+   * Goods Receipt accrual adjustment / reversal.
+   *  - amount > 0 (more goods accepted on an edited GRN): DR 1210 Inventory / CR 2010 GRN Clearing
+   *  - amount < 0 (GRN quantity reduced, or GRN cancelled): DR 2010 GRN Clearing / CR 1210 Inventory
+   *
+   * A full cancellation uses referenceType GOODS_RECEIPT_REVERSAL and is idempotent
+   * (a GRN can only be reversed once). Partial edits use GOODS_RECEIPT_ADJUSTMENT and
+   * each produces its own audit-traceable journal.
+   */
+  async postGoodsReceiptAccrualAdjustment(input: {
+    companyId: string;
+    grnId: string;
+    grnNumber: string;
+    amount: number;
+    kind: 'ADJUSTMENT' | 'REVERSAL';
+    entryDate?: Date;
+    supplierId?: string | null;
+    divisionId?: string | null;
+    reason?: string;
+    actorId?: string;
+    manager?: EntityManager;
+  }) {
+    const signed = Math.round(Number(input.amount || 0) * 10000) / 10000;
+    const amount = Math.abs(signed);
+    if (amount <= 0.005) return null;
+    const referenceType = input.kind === 'REVERSAL' ? 'GOODS_RECEIPT_REVERSAL' : 'GOODS_RECEIPT_ADJUSTMENT';
+
+    if (input.kind === 'REVERSAL') {
+      const journalRepo = input.manager ? input.manager.getRepository(FinanceJournal) : this.journalRepo;
+      const existing = await journalRepo.findOne({
+        where: { companyId: input.companyId, referenceType, referenceId: input.grnId },
+      });
+      if (existing) return existing;
+    }
+
+    const increase = signed > 0;
+    const label = input.kind === 'REVERSAL' ? 'GRN cancellation reversal' : 'GRN quantity adjustment';
+    return this.postAutoJournal({
+      companyId: input.companyId,
+      journalType: JournalType.GRN_ACCRUAL,
+      voucherType: 'JV',
+      entryDate: input.entryDate || new Date(),
+      description: `${label} ${input.grnNumber}${input.reason ? ` - ${input.reason}` : ''}`,
+      referenceType,
+      referenceId: input.grnId,
+      divisionId: input.divisionId ?? null,
+      partyType: input.supplierId ? 'SUPPLIER' : null,
+      partyId: input.supplierId ?? null,
+      actorId: input.actorId,
+      manager: input.manager,
+      lines: increase
+        ? [
+            { accountCode: '1210', debit: amount, credit: 0, description: `${label} - inventory increase - ${input.grnNumber}` },
+            { accountCode: '2010', debit: 0, credit: amount, description: `${label} - GRN clearing - ${input.grnNumber}` },
+          ]
+        : [
+            { accountCode: '2010', debit: amount, credit: 0, description: `${label} - GRN clearing - ${input.grnNumber}` },
+            { accountCode: '1210', debit: 0, credit: amount, description: `${label} - inventory reduction - ${input.grnNumber}` },
+          ],
+    });
+  }
+
+  /**
    * Purchase Invoice posted -> DR GRN Clearing (2010) or Purchases (5100) + DR Input GST (1160), CR AP (2000)
    */
   async postPurchaseInvoice(

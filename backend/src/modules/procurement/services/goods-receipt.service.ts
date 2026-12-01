@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { GoodsReceipt, GoodsReceiptLine, PurchaseOrder, PurchaseOrderLine } from '../entities';
 import { CreateGoodsReceiptDto, UpdateGoodsReceiptDto, GoodsReceiptFilterDto } from '../dto';
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
@@ -9,8 +9,39 @@ import { FinanceAutoPostingService } from '../../finance/services/finance-auto-p
 import { Warehouse } from '../../organization/entities/warehouse.entity';
 import { StockLedger } from '../../inventory/entities';
 import { Item, UomConversion } from '../../item/entities';
+import {
+  AdminAuditActor,
+  extractAuditActor,
+  isAdministratorRequest,
+  isSuperAdministratorRequest,
+  recordAdminOverrideAudit,
+} from '../../../common/utils/admin-override.util';
 
 const GRN_REFERENCE_TYPE = 'GOODS_RECEIPT';
+
+/** PO statuses that have not been approved yet: goods must not be received against them. */
+const UNAPPROVED_PO_STATUSES = ['DRAFT', 'SUBMITTED'];
+/** PO statuses that are finished: goods can never be received against them. */
+const CLOSED_PO_STATUSES = ['CANCELLED', 'CLOSED'];
+/** PO statuses whose header status must not be rewritten by receipt changes. */
+const FROZEN_PO_STATUSES = ['CANCELLED', 'CLOSED', 'FULLY_INVOICED'];
+const QTY_EPSILON = 0.000001;
+
+const round2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
+const round4 = (v: number): number => Math.round((Number(v) || 0) * 10000) / 10000;
+
+/**
+ * Server-derived authority of the caller, used for audited overrides of
+ * business controls on goods receipts. Built by the controller from the
+ * authenticated request - never from client-supplied flags.
+ */
+export interface GrnOverrideContext {
+  /** Administrator or Super Administrator. */
+  isAdmin?: boolean;
+  /** Super Administrator only. */
+  isSuperAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
 
 @Injectable()
 export class GoodsReceiptService {
@@ -44,7 +75,158 @@ export class GoodsReceiptService {
     }
   }
 
-  async create(dto: CreateGoodsReceiptDto, userId?: string): Promise<GoodsReceipt> {
+  /** Resolve the caller's override authority from the authenticated request. */
+  async buildOverrideContext(req: any): Promise<GrnOverrideContext> {
+    const [isAdmin, isSuperAdmin] = await Promise.all([
+      isAdministratorRequest(req, this.repo.manager),
+      isSuperAdministratorRequest(req, this.repo.manager),
+    ]);
+    return { isAdmin: isAdmin || isSuperAdmin, isSuperAdmin, actor: extractAuditActor(req) };
+  }
+
+  /**
+   * Goods may only be received against an APPROVED (or partially received)
+   * Purchase Order. DRAFT / SUBMITTED orders are blocked unless a Super
+   * Administrator overrides; CANCELLED / CLOSED orders are always blocked.
+   * Returns whether a Super Administrator override was applied.
+   */
+  private async assertPoReceivable(
+    poId: string | null | undefined,
+    ctx: GrnOverrideContext | undefined,
+    manager?: EntityManager,
+  ): Promise<{ overridden: boolean; poCode?: string; poStatus?: string }> {
+    if (!poId) return { overridden: false };
+    const poRepo = manager ? manager.getRepository(PurchaseOrder) : this.poRepo;
+    if (!poRepo || typeof poRepo.findOne !== 'function') return { overridden: false };
+    const po = await poRepo.findOne({ where: { id: poId } });
+    if (!po) return { overridden: false };
+    const status = String(po.status || 'DRAFT').toUpperCase();
+    if (CLOSED_PO_STATUSES.includes(status)) {
+      throw new BadRequestException(
+        `Purchase order ${po.poCode} is ${status.toLowerCase()} and cannot receive goods.`,
+      );
+    }
+    if (UNAPPROVED_PO_STATUSES.includes(status)) {
+      if (!ctx?.isSuperAdmin) {
+        throw new BadRequestException(
+          `Purchase order ${po.poCode} is not approved (status: ${status}). Approve the purchase order before receiving goods, or ask a Super Administrator to override.`,
+        );
+      }
+      return { overridden: true, poCode: po.poCode, poStatus: status };
+    }
+    return { overridden: false, poCode: po.poCode, poStatus: status };
+  }
+
+  /** Convert a quantity in the line's UOM into the item's base UOM (e.g. GRS -> PCS). */
+  private async toBaseQty(
+    manager: EntityManager,
+    itemId: string,
+    uomId: string,
+    qty: number,
+  ): Promise<{ qty: number; uomId: string }> {
+    if (itemId && uomId) {
+      const itemRepo = manager.getRepository(Item);
+      const item = itemRepo && typeof itemRepo.findOne === 'function'
+        ? await itemRepo.findOne({ where: { id: itemId } })
+        : null;
+      if (item && item.baseUomId && item.baseUomId !== uomId) {
+        const conv = await manager.getRepository(UomConversion).findOne({
+          where: { fromUomId: uomId, toUomId: item.baseUomId },
+        });
+        if (conv && Number(conv.conversionFactor) > 0) {
+          return { qty: qty * Number(conv.conversionFactor), uomId: item.baseUomId };
+        }
+      }
+    }
+    return { qty, uomId };
+  }
+
+  /** True when this GRN's inventory accrual journal (DR 1210 / CR 2010) exists. */
+  private async hasAccrualJournal(manager: EntityManager, receipt: GoodsReceipt): Promise<boolean> {
+    if (typeof manager.query !== 'function') return false;
+    const rows = await manager.query(
+      `SELECT 1 FROM finance_journals
+        WHERE company_id = $1 AND reference_type = 'GOODS_RECEIPT' AND reference_id = $2
+        LIMIT 1`,
+      [receipt.companyId, receipt.id],
+    );
+    return Array.isArray(rows) && rows.length > 0;
+  }
+
+  /**
+   * Posted documents that depend on this receipt: POSTED purchase invoices on
+   * the same PO / GRN, and approved-or-later purchase returns against the GRN
+   * (or COMPLETED returns on the same PO). Reversing the receipt underneath
+   * them would break three-way matching and the supplier balance.
+   */
+  private async findPostedDownstream(manager: EntityManager, receipt: GoodsReceipt): Promise<string[]> {
+    if (typeof manager.query !== 'function') return [];
+    const lineIds = (receipt.lines || []).map((l) => l.id).filter(Boolean);
+    const invoices: Array<{ code: string }> = await manager.query(
+      `SELECT DISTINCT pi.invoice_code AS code
+         FROM purchase_invoices pi
+         LEFT JOIN purchase_invoice_lines pil ON pil.invoice_id = pi.id
+        WHERE pi.status = 'POSTED'
+          AND (pi.grn_id = $1
+               OR ($2::uuid IS NOT NULL AND pi.po_id = $2::uuid)
+               OR pil.grn_line_id = ANY($3::uuid[]))`,
+      [receipt.id, receipt.poId || null, lineIds],
+    );
+    const returns: Array<{ code: string }> = await manager.query(
+      `SELECT return_code AS code
+         FROM purchase_returns
+        WHERE (grn_id = $1 AND status IN ('APPROVED', 'SHIPPED', 'COMPLETED'))
+           OR ($2::uuid IS NOT NULL AND po_id = $2::uuid AND status = 'COMPLETED')`,
+      [receipt.id, receipt.poId || null],
+    );
+    return [
+      ...(invoices || []).map((r) => `Invoice ${r.code}`),
+      ...(returns || []).map((r) => `Return ${r.code}`),
+    ];
+  }
+
+  /** Apply a signed money change to the PO's received value (never below zero). */
+  private async adjustPoReceivedAmount(manager: EntityManager, poId: string | null, delta: number): Promise<void> {
+    if (!poId || Math.abs(delta) < 0.005) return;
+    const poRepo = manager.getRepository(PurchaseOrder);
+    const po = await poRepo.findOne({ where: { id: poId } });
+    if (!po) return;
+    const next = Math.max(0, round2(Number(po.receivedAmount || 0) + delta));
+    await poRepo.update(po.id, { receivedAmount: next });
+  }
+
+  /**
+   * Re-derive the PO receipt status from its lines after a receipt is reversed
+   * or edited: FULLY_RECEIVED / PARTIALLY_RECEIVED / back to APPROVED (or DRAFT
+   * when it was never approved). Invoiced, closed or cancelled POs keep their status.
+   */
+  private async recomputePoReceiptStatus(manager: EntityManager, poId: string | null): Promise<void> {
+    if (!poId) return;
+    const poRepo = manager.getRepository(PurchaseOrder);
+    const po = await poRepo.findOne({ where: { id: poId } });
+    if (!po) return;
+    const status = String(po.status || '').toUpperCase();
+    if (FROZEN_PO_STATUSES.includes(status)) return;
+    const lines = await manager.getRepository(PurchaseOrderLine).find({ where: { poId } });
+    const anyReceived = lines.some((l) => Number(l.receivedQuantity || 0) > QTY_EPSILON);
+    const allReceived =
+      lines.length > 0 &&
+      lines.every((l) => Number(l.receivedQuantity || 0) >= Number(l.quantity || 0) - QTY_EPSILON);
+    const next = allReceived
+      ? 'FULLY_RECEIVED'
+      : anyReceived
+        ? 'PARTIALLY_RECEIVED'
+        : po.approvedAt
+          ? 'APPROVED'
+          : 'DRAFT';
+    if (next !== status) await poRepo.update(po.id, { status: next });
+  }
+
+  async create(
+    dto: CreateGoodsReceiptDto,
+    userId?: string,
+    ctx?: GrnOverrideContext,
+  ): Promise<GoodsReceipt> {
     const existing = await this.repo.findOne({
       where: { receiptCode: dto.receiptCode, companyId: dto.companyId },
     });
@@ -63,6 +245,8 @@ export class GoodsReceiptService {
 
     // Clean poId: ensure only valid non-empty string or null is passed
     const cleanPoId = poId && poId.trim().length > 0 ? poId.trim() : null;
+    // Fail early: an unapproved PO cannot receive goods (Super Administrator may override).
+    await this.assertPoReceivable(cleanPoId, ctx);
     const receipt = this.repo.create({
       ...restDto,
       divisionId: divisionId || null,
@@ -192,7 +376,7 @@ export class GoodsReceiptService {
    * client-supplied). A receipt belonging to another company is rejected, and
    * its warehouse must belong to the same company and be ACTIVE.
    */
-  async post(id: string, userId?: string, companyId?: string): Promise<GoodsReceipt> {
+  async post(id: string, userId?: string, companyId?: string, ctx?: GrnOverrideContext): Promise<GoodsReceipt> {
     const receipt = await this.findOne(id);
     this.assertCompanyOwned(receipt, companyId);
     if (receipt.status !== 'ACCEPTED' && receipt.status !== 'PARTIALLY_ACCEPTED') {
@@ -217,6 +401,20 @@ export class GoodsReceiptService {
       }
       locked.lines = await manager.getRepository(GoodsReceiptLine).find({ where: { receiptId: id } });
       this.assertCompanyOwned(locked, companyId);
+
+      // C6: never receive stock against an unapproved / closed Purchase Order.
+      const poCheck = await this.assertPoReceivable(locked.poId, ctx, manager);
+      if (poCheck.overridden) {
+        await recordAdminOverrideAudit(manager, {
+          actor: ctx?.actor,
+          action: 'SUPER_ADMIN_OVERRIDE_RECEIVE',
+          targetType: 'GOODS_RECEIPT',
+          targetId: locked.id,
+          targetName: locked.grnNumber || locked.receiptCode,
+          previousStatus: locked.status,
+          details: `Super Administrator posted goods receipt ${locked.receiptCode} against unapproved purchase order ${poCheck.poCode} (status: ${poCheck.poStatus}).`,
+        });
+      }
 
       // Warehouse must belong to the same company and be ACTIVE. Posting must
       // not silently fall through to a random/default warehouse.
@@ -434,22 +632,38 @@ export class GoodsReceiptService {
     return this.findOne(id);
   }
 
-  async update(id: string, dto: UpdateGoodsReceiptDto, userId?: string, companyId?: string): Promise<GoodsReceipt> {
+  async update(
+    id: string,
+    dto: UpdateGoodsReceiptDto,
+    userId?: string,
+    companyId?: string,
+    ctx?: GrnOverrideContext,
+  ): Promise<GoodsReceipt> {
+    // Destructure first: the POSTED branch reads `lines` (it previously hit a
+    // temporal-dead-zone ReferenceError because this ran after it).
+    const { divisionId, purchaseType, lines, poId, ...restDto } = dto;
     const receipt = await this.findOne(id);
     this.assertCompanyOwned(receipt, companyId);
+    if (receipt.status === 'CANCELLED') {
+      throw new BadRequestException('A cancelled goods receipt cannot be edited.');
+    }
+
+    if (receipt.status === 'POSTED') {
+      return this.updatePosted(receipt, dto, userId, ctx);
+    }
 
     // Apply header fields to receipt
     if (dto.supplierId !== undefined && dto.supplierId.trim().length > 0) {
       receipt.supplierId = dto.supplierId.trim();
     }
-    if (dto.poId !== undefined) {
-      receipt.poId = (dto.poId && dto.poId.trim().length > 0 ? dto.poId.trim() : null) as any;
+    if (poId !== undefined) {
+      receipt.poId = (poId && poId.trim().length > 0 ? poId.trim() : null) as any;
     }
     if (dto.warehouseId !== undefined && dto.warehouseId.trim().length > 0) {
       receipt.warehouseId = dto.warehouseId.trim();
     }
-    if (dto.divisionId !== undefined) {
-      receipt.divisionId = dto.divisionId && dto.divisionId.trim().length > 0 ? dto.divisionId.trim() : null;
+    if (divisionId !== undefined) {
+      receipt.divisionId = divisionId && divisionId.trim().length > 0 ? divisionId.trim() : null;
     }
     if (dto.receiptDate !== undefined) {
       receipt.receiptDate = dto.receiptDate ? new Date(dto.receiptDate) : null;
@@ -457,114 +671,10 @@ export class GoodsReceiptService {
     if (dto.grnNumber !== undefined) receipt.grnNumber = dto.grnNumber;
     if (dto.deliveryNoteNumber !== undefined) receipt.deliveryNoteNumber = dto.deliveryNoteNumber;
 
-    if (dto.divisionId !== undefined || dto.purchaseType !== undefined || dto.notes !== undefined) {
-      const metaParts: string[] = [];
-      const div = dto.divisionId || receipt.divisionId;
-      if (div) metaParts.push(`[Division: ${div}]`);
-      if (dto.purchaseType) metaParts.push(`[Origin: ${dto.purchaseType}]`);
-      const prefix = metaParts.join(' ');
-      const userNotes = dto.notes !== undefined ? dto.notes : receipt.notes?.replace(/\[(Division|Origin):[^\]]+\]\s*/g, '').trim();
-      receipt.notes = [prefix, userNotes].filter(Boolean).join('\n') || userNotes || null;
-    }
+    const notes = this.composeNotes(receipt, divisionId, purchaseType, dto.notes);
 
-    if (receipt.status === 'POSTED') {
-      receipt.updatedBy = userId || null;
-      await this.repo.manager.transaction(async (manager) => {
-        await manager.query("SET LOCAL app.ledger_maintenance = 'on'");
-        await manager.getRepository(GoodsReceipt).save(receipt);
-
-        if (lines && Array.isArray(lines)) {
-          const currentLines = await manager.getRepository(GoodsReceiptLine).find({ where: { receiptId: id } });
-          const poLines = receipt.poId ? await manager.getRepository(PurchaseOrderLine).find({ where: { poId: receipt.poId } }) : [];
-          const poLineMap = new Map(poLines.map((p) => [p.id, p]));
-
-          for (const lineDto of lines) {
-            const lineAny = lineDto as any;
-            const existingLine = currentLines.find(
-              (cl) => (lineAny.id && cl.id === lineAny.id) ||
-                      (lineDto.poLineId && cl.poLineId === lineDto.poLineId) ||
-                      (lineDto.itemId && cl.itemId === lineDto.itemId)
-            );
-
-            if (existingLine) {
-              const oldAccepted = Number(existingLine.quantityAccepted || 0);
-              const newAccepted = Number(lineDto.quantityAccepted !== undefined ? lineDto.quantityAccepted : (lineDto.quantityReceived || oldAccepted));
-              const newReceived = Number(lineDto.quantityReceived !== undefined ? lineDto.quantityReceived : (lineDto.quantityAccepted || oldAccepted));
-
-              if (newAccepted !== oldAccepted) {
-                let oldBaseQty = oldAccepted;
-                let newBaseQty = newAccepted;
-                if (existingLine.itemId) {
-                  const item = await manager.getRepository(Item).findOne({ where: { id: existingLine.itemId } });
-                  if (item && item.baseUomId && existingLine.uomId && item.baseUomId !== existingLine.uomId) {
-                    const conv = await manager.getRepository(UomConversion).findOne({
-                      where: { fromUomId: existingLine.uomId, toUomId: item.baseUomId },
-                    });
-                    if (conv && Number(conv.conversionFactor) > 0) {
-                      oldBaseQty = oldAccepted * Number(conv.conversionFactor);
-                      newBaseQty = newAccepted * Number(conv.conversionFactor);
-                    }
-                  }
-                }
-
-                const deltaBase = newBaseQty - oldBaseQty;
-                const deltaAccepted = newAccepted - oldAccepted;
-
-                // Synchronize stock ledger
-                const ledgerEntries = await manager.getRepository(StockLedger).find({
-                  where: {
-                    referenceId: receipt.id,
-                    itemId: existingLine.itemId,
-                  },
-                });
-
-                if (ledgerEntries.length > 0) {
-                  for (const sl of ledgerEntries) {
-                    sl.quantity = newBaseQty;
-                    sl.notes = `Goods receipt ${receipt.receiptCode}${newBaseQty !== newAccepted ? ` (${newAccepted} converted to ${newBaseQty})` : ''}`;
-                    await manager.getRepository(StockLedger).save(sl);
-                  }
-                }
-
-                // Adjust inventory balance
-                if (deltaBase !== 0 && receipt.warehouseId) {
-                  await manager.query(`
-                    UPDATE inventory_balances
-                    SET on_hand = on_hand + $1,
-                        available = available + $1,
-                        updated_at = NOW()
-                    WHERE item_id = $2 AND warehouse_id = $3
-                  `, [deltaBase, existingLine.itemId, receipt.warehouseId]);
-                }
-
-                // Adjust PO line received quantity if applicable
-                if (existingLine.poLineId && poLineMap.has(existingLine.poLineId)) {
-                  const poLine = poLineMap.get(existingLine.poLineId)!;
-                  const newPolReceived = Math.max(0, Number(poLine.receivedQuantity || 0) + deltaAccepted);
-                  await manager.getRepository(PurchaseOrderLine).update(poLine.id, {
-                    receivedQuantity: newPolReceived,
-                  });
-                }
-              }
-
-              // Update the goods receipt line
-              existingLine.quantityReceived = newReceived;
-              existingLine.quantityAccepted = newAccepted;
-              if (lineDto.quantityOrdered !== undefined) existingLine.quantityOrdered = Number(lineDto.quantityOrdered);
-              if (lineDto.quantityRejected !== undefined) existingLine.quantityRejected = Number(lineDto.quantityRejected);
-              if (lineDto.unitPrice !== undefined) existingLine.unitPrice = Number(lineDto.unitPrice);
-              existingLine.updatedBy = userId || null;
-              await manager.getRepository(GoodsReceiptLine).save(existingLine);
-            }
-          }
-        }
-      });
-
-      return this.findOne(id);
-    }
-
-    const { divisionId, purchaseType, lines, poId, ...restDto } = dto;
     Object.assign(receipt, restDto);
+    if (notes !== undefined) receipt.notes = notes;
     receipt.updatedBy = userId || null;
     await this.repo.save(receipt);
 
@@ -588,92 +698,365 @@ export class GoodsReceiptService {
     return this.findOne(id);
   }
 
-  async cancel(id: string, userId?: string, companyId?: string): Promise<GoodsReceipt> {
+  /** Rebuild the "[Division: x] [Origin: y]" notes prefix; undefined when nothing changed. */
+  private composeNotes(
+    receipt: GoodsReceipt,
+    divisionId: string | undefined,
+    purchaseType: string | undefined,
+    notes: string | undefined,
+  ): string | null | undefined {
+    if (divisionId === undefined && purchaseType === undefined && notes === undefined) return undefined;
+    const metaParts: string[] = [];
+    const div = divisionId || receipt.divisionId;
+    if (div) metaParts.push(`[Division: ${div}]`);
+    if (purchaseType) metaParts.push(`[Origin: ${purchaseType}]`);
+    const prefix = metaParts.join(' ');
+    const userNotes =
+      notes !== undefined ? notes : receipt.notes?.replace(/\[(Division|Origin):[^\]]+\]\s*/g, '').trim();
+    return [prefix, userNotes].filter(Boolean).join('\n') || userNotes || null;
+  }
+
+  /**
+   * Edit a POSTED goods receipt.
+   *
+   * Header metadata (GRN number, delivery note, date, notes, division) may be
+   * changed by any user with update rights. Quantity / price changes are an
+   * Administrator-only, audited operation and are applied as NEW movements -
+   * posted stock-ledger rows are never rewritten:
+   *  - a stock-ledger ADJUSTMENT (IN or OUT) for the accepted-quantity delta,
+   *    converted to the item's base UOM and scoped to company / warehouse /
+   *    location / batch, with the matching inventory-balance change;
+   *  - the PO line received quantity, PO received value and PO status;
+   *  - a GRN accrual adjustment journal (DR 1210 / CR 2010 or the reverse).
+   * Everything commits or rolls back together.
+   */
+  private async updatePosted(
+    receipt: GoodsReceipt,
+    dto: UpdateGoodsReceiptDto,
+    userId?: string,
+    ctx?: GrnOverrideContext,
+  ): Promise<GoodsReceipt> {
+    const { divisionId, purchaseType, lines, poId } = dto;
+    const same = (a: unknown, b: unknown) => String(a ?? '').trim() === String(b ?? '').trim();
+    if (poId !== undefined && !same(poId || '', receipt.poId || '')) {
+      throw new BadRequestException(
+        'The purchase order of a posted goods receipt cannot be changed. Cancel the receipt and enter a new one.',
+      );
+    }
+    if (dto.warehouseId !== undefined && dto.warehouseId.trim().length > 0 && !same(dto.warehouseId, receipt.warehouseId)) {
+      throw new BadRequestException(
+        'The warehouse of a posted goods receipt cannot be changed. Cancel the receipt and enter a new one.',
+      );
+    }
+    if (dto.supplierId !== undefined && dto.supplierId.trim().length > 0 && !same(dto.supplierId, receipt.supplierId)) {
+      throw new BadRequestException(
+        'The supplier of a posted goods receipt cannot be changed. Cancel the receipt and enter a new one.',
+      );
+    }
+
+    const headerPatch: Partial<GoodsReceipt> = { updatedBy: userId || null };
+    if (dto.grnNumber !== undefined) headerPatch.grnNumber = dto.grnNumber;
+    if (dto.deliveryNoteNumber !== undefined) headerPatch.deliveryNoteNumber = dto.deliveryNoteNumber;
+    if (dto.receiptDate !== undefined) headerPatch.receiptDate = dto.receiptDate ? new Date(dto.receiptDate) : null;
+    if (divisionId !== undefined) {
+      headerPatch.divisionId = divisionId && divisionId.trim().length > 0 ? divisionId.trim() : null;
+    }
+    const notes = this.composeNotes(receipt, divisionId, purchaseType, dto.notes);
+    if (notes !== undefined) headerPatch.notes = notes;
+
+    await this.repo.manager.transaction(async (manager) => {
+      const receiptRepo = manager.getRepository(GoodsReceipt);
+      const locked = await receiptRepo.findOne({ where: { id: receipt.id }, lock: { mode: 'pessimistic_write' } });
+      if (!locked || locked.status !== 'POSTED') {
+        throw new BadRequestException('Goods receipt is no longer posted. Refresh and try again.');
+      }
+      await receiptRepo.update(receipt.id, headerPatch as any);
+
+      if (!Array.isArray(lines) || lines.length === 0) return;
+
+      const lineRepo = manager.getRepository(GoodsReceiptLine);
+      const poLineRepo = manager.getRepository(PurchaseOrderLine);
+      const currentLines = await lineRepo.find({ where: { receiptId: receipt.id } });
+      const poLines = receipt.poId ? await poLineRepo.find({ where: { poId: receipt.poId } }) : [];
+      const poLineById = new Map(poLines.map((p) => [p.id, p]));
+      const used = new Set<string>();
+      const changes: string[] = [];
+      let accrualDelta = 0;
+      let poAmountDelta = 0;
+      let anyDecrease = false;
+
+      for (const lineDto of lines) {
+        const lineAny = lineDto as any;
+        const existingLine =
+          currentLines.find((cl) => !used.has(cl.id) && lineAny.id && cl.id === lineAny.id) ||
+          currentLines.find((cl) => !used.has(cl.id) && lineDto.poLineId && cl.poLineId === lineDto.poLineId) ||
+          currentLines.find((cl) => !used.has(cl.id) && lineDto.itemId && cl.itemId === lineDto.itemId);
+        if (!existingLine) {
+          if (Number(lineDto.quantityAccepted ?? lineDto.quantityReceived ?? 0) > 0) {
+            throw new BadRequestException(
+              'New lines cannot be added to a posted goods receipt. Enter a new goods receipt for the additional items.',
+            );
+          }
+          continue;
+        }
+        used.add(existingLine.id);
+
+        const poLine =
+          (existingLine.poLineId ? poLineById.get(existingLine.poLineId) : undefined) ||
+          poLines.find((l) => l.itemId === existingLine.itemId);
+        const oldAccepted = Number(existingLine.quantityAccepted || 0);
+        const newReceived = Number(
+          lineDto.quantityReceived ?? lineDto.quantityAccepted ?? existingLine.quantityReceived ?? oldAccepted,
+        );
+        const newAccepted = Number(lineDto.quantityAccepted ?? newReceived);
+        const newRejected =
+          lineDto.quantityRejected !== undefined
+            ? Number(lineDto.quantityRejected)
+            : Number(existingLine.quantityRejected || 0);
+        if (!Number.isFinite(newAccepted) || !Number.isFinite(newReceived) || newAccepted < 0 || newReceived < 0) {
+          throw new BadRequestException('Received and accepted quantities must be zero or greater.');
+        }
+        if (newAccepted > newReceived + QTY_EPSILON) {
+          throw new BadRequestException('Accepted quantity cannot be greater than the received quantity.');
+        }
+
+        const poPrice = Number(poLine?.unitPrice || 0);
+        const oldPrice = Number(existingLine.unitPrice || 0) || poPrice;
+        const newLinePrice =
+          lineDto.unitPrice !== undefined ? Number(lineDto.unitPrice || 0) : Number(existingLine.unitPrice || 0);
+        const newPrice = newLinePrice || poPrice;
+        const deltaAccepted = newAccepted - oldAccepted;
+        const valueDelta = round4(newAccepted * newPrice - oldAccepted * oldPrice);
+        const qtyChanged = Math.abs(deltaAccepted) > QTY_EPSILON;
+        const valueChanged = Math.abs(valueDelta) > 0.005;
+
+        if ((qtyChanged || valueChanged) && !ctx?.isAdmin) {
+          throw new ForbiddenException(
+            'Only an Administrator can change quantities or prices on a posted goods receipt. Cancel the receipt and enter a new one instead.',
+          );
+        }
+
+        if (qtyChanged) {
+          const direction: 'IN' | 'OUT' = deltaAccepted > 0 ? 'IN' : 'OUT';
+          if (direction === 'OUT') anyDecrease = true;
+          const base = await this.toBaseQty(manager, existingLine.itemId, existingLine.uomId, Math.abs(deltaAccepted));
+          const unitCost =
+            newPrice > 0 && base.qty > 0 ? round4((Math.abs(deltaAccepted) * newPrice) / base.qty) : null;
+          await this.stockLedgerService.create({
+            companyId: receipt.companyId,
+            transactionType: 'ADJUSTMENT',
+            transactionDate: new Date(),
+            itemId: existingLine.itemId,
+            warehouseId: receipt.warehouseId,
+            locationId: existingLine.locationId || undefined,
+            batchId: existingLine.batchId || undefined,
+            quantity: base.qty,
+            unitCost,
+            totalCost: unitCost ? round4(base.qty * unitCost) : null,
+            uomId: base.uomId,
+            direction,
+            referenceType: GRN_REFERENCE_TYPE,
+            referenceId: receipt.id,
+            referenceNumber: receipt.grnNumber || receipt.receiptCode,
+            notes: `Posted goods receipt ${receipt.receiptCode} edited: accepted ${oldAccepted} -> ${newAccepted}`,
+            createdBy: userId ?? undefined,
+          }, manager);
+          await this.inventoryBalanceService.updateBalance(
+            receipt.companyId, existingLine.itemId, receipt.warehouseId,
+            existingLine.locationId || null, existingLine.batchId || null,
+            base.uomId, base.qty, direction, manager,
+          );
+
+          if (poLine) {
+            const nextReceived = Math.max(0, Number(poLine.receivedQuantity || 0) + deltaAccepted);
+            await poLineRepo.update(poLine.id, { receivedQuantity: nextReceived });
+            poLine.receivedQuantity = nextReceived;
+            poAmountDelta += deltaAccepted * poPrice;
+          }
+        }
+        if (valueDelta < 0) anyDecrease = true;
+        accrualDelta += valueDelta;
+
+        if (qtyChanged || valueChanged) {
+          changes.push(
+            `${(existingLine as any).item?.itemCode || existingLine.itemId}: accepted ${oldAccepted} -> ${newAccepted}` +
+              (Math.abs(newPrice - oldPrice) > 0.000001 ? `, unit price ${oldPrice} -> ${newPrice}` : ''),
+          );
+        }
+
+        existingLine.quantityReceived = newReceived;
+        existingLine.quantityAccepted = newAccepted;
+        existingLine.quantityRejected = newRejected;
+        if (lineDto.quantityOrdered !== undefined) existingLine.quantityOrdered = Number(lineDto.quantityOrdered);
+        if (lineDto.unitPrice !== undefined) existingLine.unitPrice = Number(lineDto.unitPrice);
+        existingLine.updatedBy = userId || null;
+        await lineRepo.save(existingLine);
+      }
+
+      if (changes.length === 0) return;
+
+      await this.adjustPoReceivedAmount(manager, receipt.poId, poAmountDelta);
+      await this.recomputePoReceiptStatus(manager, receipt.poId);
+
+      if (this.autoPosting && Math.abs(accrualDelta) > 0.005 && (await this.hasAccrualJournal(manager, receipt))) {
+        await this.autoPosting.postGoodsReceiptAccrualAdjustment({
+          companyId: receipt.companyId,
+          grnId: receipt.id,
+          grnNumber: receipt.grnNumber || receipt.receiptCode,
+          amount: round2(accrualDelta),
+          kind: 'ADJUSTMENT',
+          supplierId: receipt.supplierId || null,
+          divisionId: receipt.divisionId || (receipt as any).warehouse?.divisionId || null,
+          reason: 'posted receipt edited',
+          actorId: userId,
+          manager,
+        });
+      }
+
+      const downstream = anyDecrease ? await this.findPostedDownstream(manager, receipt) : [];
+      await recordAdminOverrideAudit(manager, {
+        actor: ctx?.actor,
+        action: 'ADMIN_OVERRIDE_EDIT',
+        targetType: 'GOODS_RECEIPT',
+        targetId: receipt.id,
+        targetName: receipt.grnNumber || receipt.receiptCode,
+        previousStatus: receipt.status,
+        details:
+          `Administrator edited posted goods receipt ${receipt.receiptCode}. ${changes.join('; ')}.` +
+          (downstream.length ? ` Linked posted documents: ${downstream.join(', ')}.` : ''),
+      });
+    });
+
+    return this.findOne(receipt.id);
+  }
+
+  /**
+   * Cancel a goods receipt. A POSTED receipt is fully reversed in ONE
+   * transaction: stock-ledger OUT movements (base UOM, company / warehouse /
+   * location / batch scoped) with inventory-balance reductions, PO line
+   * received quantities, PO received value and PO status, and the GRN accrual
+   * reversal journal (DR 2010 GRN Clearing / CR 1210 Inventory).
+   *
+   * A receipt that posted invoices or returns depend on is blocked unless an
+   * Administrator overrides; every posted reversal is written to activity_logs.
+   */
+  async cancel(id: string, userId?: string, companyId?: string, ctx?: GrnOverrideContext): Promise<GoodsReceipt> {
     const receipt = await this.findOne(id);
     this.assertCompanyOwned(receipt, companyId);
     if (receipt.status === 'CANCELLED') {
       throw new BadRequestException('Goods receipt is already cancelled');
     }
 
-    if (receipt.status === 'POSTED') {
-      await this.repo.manager.transaction(async (manager) => {
-        const locked = await manager.getRepository(GoodsReceipt).findOne({
-          where: { id },
-          relations: ['lines'],
-        });
-        if (!locked) throw new NotFoundException('Goods receipt not found');
-
-        for (const line of locked.lines || []) {
-          const acceptedQty = Number(line.quantityAccepted || 0);
-          if (acceptedQty <= 0) continue;
-
-          let postQty = acceptedQty;
-          let postUomId = line.uomId;
-
-          if (line.itemId) {
-            const item = await manager.getRepository(Item).findOne({ where: { id: line.itemId } });
-            if (item && item.baseUomId && line.uomId && item.baseUomId !== line.uomId) {
-              const conv = await manager.getRepository(UomConversion).findOne({
-                where: { fromUomId: line.uomId, toUomId: item.baseUomId },
-              });
-              if (conv && Number(conv.conversionFactor) > 0) {
-                postQty = acceptedQty * Number(conv.conversionFactor);
-                postUomId = item.baseUomId;
-              }
-            }
-          }
-
-          // Inverse stock movement: OUT of warehouse
-          await this.stockLedgerService.create({
-            companyId: locked.companyId,
-            transactionType: 'ADJUSTMENT',
-            transactionDate: new Date(),
-            itemId: line.itemId,
-            warehouseId: locked.warehouseId,
-            locationId: line.locationId || undefined,
-            batchId: line.batchId || undefined,
-            quantity: postQty,
-            uomId: postUomId,
-            direction: 'OUT',
-            referenceType: GRN_REFERENCE_TYPE,
-            referenceId: locked.id,
-            referenceNumber: locked.grnNumber || locked.receiptCode,
-            notes: `Cancellation reversal for ${locked.receiptCode}`,
-            createdBy: userId ?? undefined,
-          }, manager);
-
-          await this.inventoryBalanceService.updateBalance(
-            locked.companyId, line.itemId, locked.warehouseId,
-            line.locationId, line.batchId, postUomId, postQty, 'OUT', manager,
-          );
-
-          if (line.poLineId && locked.poId) {
-            const poLine = await manager.getRepository(PurchaseOrderLine).findOne({ where: { id: line.poLineId } });
-            if (poLine) {
-              const newRec = Math.max(0, Number(poLine.receivedQuantity || 0) - acceptedQty);
-              await manager.getRepository(PurchaseOrderLine).update(poLine.id, { receivedQuantity: newRec });
-            }
-          }
-        }
-
-        if (locked.poId) {
-          const poLines = await manager.getRepository(PurchaseOrderLine).find({ where: { poId: locked.poId } });
-          const anyRec = poLines.some(l => Number(l.receivedQuantity || 0) > 0);
-          await manager.getRepository(PurchaseOrder).update(locked.poId, {
-            status: anyRec ? 'PARTIALLY_RECEIVED' : 'APPROVED',
-          });
-        }
-
-        await manager.getRepository(GoodsReceipt).update(locked.id, {
-          status: 'CANCELLED',
-          updatedBy: userId || null,
-        });
-      });
-    } else {
+    if (receipt.status !== 'POSTED') {
       receipt.status = 'CANCELLED';
       receipt.updatedBy = userId || null;
       await this.repo.save(receipt);
+      return this.findOne(id);
     }
+
+    await this.repo.manager.transaction(async (manager) => {
+      const receiptRepo = manager.getRepository(GoodsReceipt);
+      const locked = await receiptRepo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!locked) throw new NotFoundException('Goods receipt not found');
+      if (locked.status !== 'POSTED') {
+        throw new BadRequestException('Goods receipt is no longer posted. Refresh and try again.');
+      }
+      locked.lines = await manager.getRepository(GoodsReceiptLine).find({ where: { receiptId: id } });
+
+      const downstream = await this.findPostedDownstream(manager, locked);
+      if (downstream.length > 0 && !ctx?.isAdmin) {
+        throw new BadRequestException(
+          `Goods receipt ${locked.receiptCode} cannot be cancelled because posted documents depend on it: ${downstream.join(', ')}. Reverse those documents first, or ask an Administrator to override.`,
+        );
+      }
+
+      const poLineRepo = manager.getRepository(PurchaseOrderLine);
+      const poLines = locked.poId ? await poLineRepo.find({ where: { poId: locked.poId } }) : [];
+      const poLineById = new Map(poLines.map((p) => [p.id, p]));
+      let reversalValue = 0;
+      let poAmountDelta = 0;
+
+      for (const line of locked.lines || []) {
+        const acceptedQty = Number(line.quantityAccepted || 0);
+        if (acceptedQty <= 0) continue;
+
+        const poLine =
+          (line.poLineId ? poLineById.get(line.poLineId) : undefined) ||
+          poLines.find((l) => l.itemId === line.itemId);
+        const poPrice = Number(poLine?.unitPrice || 0);
+        const unitPrice = Number(line.unitPrice || 0) || poPrice;
+        const base = await this.toBaseQty(manager, line.itemId, line.uomId, acceptedQty);
+        const unitCost = unitPrice > 0 && base.qty > 0 ? round4((acceptedQty * unitPrice) / base.qty) : null;
+
+        await this.stockLedgerService.create({
+          companyId: locked.companyId,
+          transactionType: 'ADJUSTMENT',
+          transactionDate: new Date(),
+          itemId: line.itemId,
+          warehouseId: locked.warehouseId,
+          locationId: line.locationId || undefined,
+          batchId: line.batchId || undefined,
+          quantity: base.qty,
+          unitCost,
+          totalCost: unitCost ? round4(base.qty * unitCost) : null,
+          uomId: base.uomId,
+          direction: 'OUT',
+          referenceType: GRN_REFERENCE_TYPE,
+          referenceId: locked.id,
+          referenceNumber: locked.grnNumber || locked.receiptCode,
+          notes: `Cancellation reversal for ${locked.receiptCode}`,
+          createdBy: userId ?? undefined,
+        }, manager);
+        await this.inventoryBalanceService.updateBalance(
+          locked.companyId, line.itemId, locked.warehouseId,
+          line.locationId || null, line.batchId || null, base.uomId, base.qty, 'OUT', manager,
+        );
+
+        if (poLine) {
+          const nextReceived = Math.max(0, Number(poLine.receivedQuantity || 0) - acceptedQty);
+          await poLineRepo.update(poLine.id, { receivedQuantity: nextReceived });
+          poLine.receivedQuantity = nextReceived;
+          poAmountDelta -= acceptedQty * poPrice;
+        }
+        reversalValue += acceptedQty * unitPrice;
+      }
+
+      await this.adjustPoReceivedAmount(manager, locked.poId, poAmountDelta);
+      await this.recomputePoReceiptStatus(manager, locked.poId);
+
+      await receiptRepo.update(locked.id, { status: 'CANCELLED', updatedBy: userId || null });
+
+      if (this.autoPosting && reversalValue > 0.005 && (await this.hasAccrualJournal(manager, locked))) {
+        const whRepo = manager.getRepository(Warehouse);
+        const wh = locked.warehouseId && whRepo && typeof whRepo.findOne === 'function'
+          ? await whRepo.findOne({ where: { id: locked.warehouseId } })
+          : null;
+        await this.autoPosting.postGoodsReceiptAccrualAdjustment({
+          companyId: locked.companyId,
+          grnId: locked.id,
+          grnNumber: locked.grnNumber || locked.receiptCode,
+          amount: -round2(reversalValue),
+          kind: 'REVERSAL',
+          supplierId: locked.supplierId || null,
+          divisionId: locked.divisionId || wh?.divisionId || null,
+          reason: 'receipt cancelled',
+          actorId: userId,
+          manager,
+        });
+      }
+
+      await recordAdminOverrideAudit(manager, {
+        actor: ctx?.actor,
+        action: downstream.length > 0 ? 'ADMIN_OVERRIDE_CANCEL' : 'GRN_CANCEL_REVERSAL',
+        targetType: 'GOODS_RECEIPT',
+        targetId: locked.id,
+        targetName: locked.grnNumber || locked.receiptCode,
+        previousStatus: 'POSTED',
+        details:
+          `Posted goods receipt ${locked.receiptCode} cancelled; stock, PO receipt and GRN accrual (${round2(reversalValue)}) reversed.` +
+          (downstream.length ? ` Administrator override - linked posted documents: ${downstream.join(', ')}.` : ''),
+      });
+    });
 
     return this.findOne(id);
   }

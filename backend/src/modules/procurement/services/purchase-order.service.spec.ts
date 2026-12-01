@@ -1,0 +1,98 @@
+import { PurchaseOrderService, computePurchaseOrderTotals } from './purchase-order.service';
+
+/**
+ * C1 - Purchase Order header totals must never string-concatenate.
+ * C4 - Import shipment stage must not read "Order Placed" while the PO is a DRAFT.
+ */
+describe('PurchaseOrderService - totals & import stage', () => {
+  describe('computePurchaseOrderTotals', () => {
+    it('adds numeric-string Postgres values instead of concatenating them (10x bug)', () => {
+      // Exactly the stored shape that inflated PO-2026-1117 to 237,888,000.
+      const t = computePurchaseOrderTotals(20160000, '18.00', '0.00', '0.000000');
+      expect(t.taxAmount).toBe(3628800);
+      expect(t.totalAmount).toBe(23788800);
+      expect(typeof t.totalAmount).toBe('number');
+    });
+
+    it('applies discount and a non-zero string shipping cost arithmetically', () => {
+      const t = computePurchaseOrderTotals('1000.000000', '18', '10', '250.500000');
+      expect(t.subtotal).toBe(1000);
+      expect(t.taxAmount).toBe(180);
+      expect(t.discountAmount).toBe(100);
+      expect(t.totalAmount).toBe(1330.5);
+    });
+
+    it('treats missing values as zero', () => {
+      expect(computePurchaseOrderTotals(500, undefined, null, undefined).totalAmount).toBe(500);
+    });
+  });
+
+  const makeService = (stored: any) => {
+    const saved: any[] = [];
+    const repo: any = {
+      findOne: jest.fn(async () => ({ ...stored })),
+      save: jest.fn(async (po: any) => {
+        saved.push({ ...po });
+        return po;
+      }),
+      create: jest.fn((po: any) => ({ id: 'po-new', ...po })),
+      manager: {
+        query: jest.fn().mockResolvedValue([]),
+        findOne: jest.fn().mockResolvedValue(null),
+      },
+    };
+    const lineRepo: any = {
+      find: jest.fn().mockResolvedValue([
+        { id: 'line-1', lineNumber: 1, itemId: 'item-1', uomId: 'uom-1', quantity: 100, unitPrice: 10, receivedQuantity: 0 },
+      ]),
+      create: jest.fn((l: any) => l),
+      save: jest.fn(async (l: any) => ({ id: l.id || 'line-1', ...l })),
+      delete: jest.fn(),
+    };
+    const importRepo: any = { save: jest.fn(), create: jest.fn((x: any) => x) };
+    const service = new PurchaseOrderService(repo, lineRepo, importRepo);
+    jest.spyOn(service, 'findOne').mockImplementation(async () => (saved[saved.length - 1] || stored) as any);
+    return { service, repo, saved };
+  };
+
+  it('update() with lines stores the true total when DB numerics arrive as strings', async () => {
+    const { service, saved } = makeService({
+      id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT',
+      taxPercent: '18.00', discountPercent: '0.00', shippingCost: '0.000000',
+    });
+    await service.update('po-1', {
+      lines: [{ itemId: 'item-1', uomId: 'uom-1', quantity: 100, unitPrice: 10, lineNumber: 1 }],
+    } as any);
+    const final = saved[saved.length - 1];
+    expect(final.subtotal).toBe(1000);
+    expect(final.taxAmount).toBe(180);
+    expect(final.totalAmount).toBe(1180);
+  });
+
+  it('update() re-derives totals when only shipping changes (no lines sent)', async () => {
+    const { service, saved } = makeService({
+      id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT',
+      subtotal: '1000.000000', taxPercent: '18.00', discountPercent: '0.00', shippingCost: '0.000000',
+    });
+    await service.update('po-1', { shippingCost: 50 } as any);
+    expect(saved[saved.length - 1].totalAmount).toBe(1230);
+  });
+
+  it('create() leaves an IMPORT PO without "Order Placed" while it is a DRAFT', async () => {
+    const { service, repo } = makeService({});
+    repo.findOne.mockResolvedValueOnce(null);
+    await service.create({
+      companyId: 'c-1', poCode: 'PO-NEW', supplierId: 's-1', purchaseOrigin: 'IMPORT', importStage: 'ORDER_PLACED',
+    } as any);
+    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ status: 'DRAFT', importStage: null }));
+  });
+
+  it('approve() starts import tracking at ORDER_PLACED', async () => {
+    const { service, repo } = makeService({});
+    (service.findOne as jest.Mock).mockResolvedValueOnce({
+      id: 'po-1', status: 'SUBMITTED', purchaseOrigin: 'IMPORT', importStage: null,
+    });
+    await service.approve('po-1', 'user-1');
+    expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ status: 'APPROVED', importStage: 'ORDER_PLACED' }));
+  });
+});

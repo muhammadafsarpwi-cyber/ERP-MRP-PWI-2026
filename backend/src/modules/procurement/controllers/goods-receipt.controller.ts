@@ -25,8 +25,9 @@ export class GoodsReceiptController {
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.receipt.create')
   @ApiOperation({ summary: 'Create goods receipt' })
-  async create(@Body() dto: CreateGoodsReceiptDto) {
-    const receipt = await this.service.create(dto);
+  async create(@Body() dto: CreateGoodsReceiptDto, @Req() req: any) {
+    const ctx = await this.service.buildOverrideContext(req);
+    const receipt = await this.service.create(dto, this.getUserId(req), ctx);
     return { success: true, data: receipt, message: 'Goods receipt created successfully' };
   }
 
@@ -59,7 +60,8 @@ export class GoodsReceiptController {
   @RequirePermission('procurement.receipt.update', 'procurement.receipt.create')
   @ApiOperation({ summary: 'Update goods receipt' })
   async update(@Param('id') id: string, @Body() dto: UpdateGoodsReceiptDto, @Req() req: any) {
-    const receipt = await this.service.update(id, dto, this.getUserId(req), this.getCompanyId(req));
+    const ctx = await this.service.buildOverrideContext(req);
+    const receipt = await this.service.update(id, dto, this.getUserId(req), this.getCompanyId(req), ctx);
     return { success: true, data: receipt, message: 'Goods receipt updated successfully' };
   }
 
@@ -69,7 +71,8 @@ export class GoodsReceiptController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel / Reverse goods receipt' })
   async cancel(@Param('id') id: string, @Req() req: any) {
-    const receipt = await this.service.cancel(id, this.getUserId(req), this.getCompanyId(req));
+    const ctx = await this.service.buildOverrideContext(req);
+    const receipt = await this.service.cancel(id, this.getUserId(req), this.getCompanyId(req), ctx);
     return { success: true, data: receipt, message: 'Goods receipt cancelled and stock reversed successfully' };
   }
 
@@ -121,7 +124,8 @@ export class GoodsReceiptController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Post goods receipt' })
   async post(@Param('id') id: string, @Req() req: any) {
-    const receipt = await this.service.post(id, this.getUserId(req), this.getCompanyId(req));
+    const ctx = await this.service.buildOverrideContext(req);
+    const receipt = await this.service.post(id, this.getUserId(req), this.getCompanyId(req), ctx);
     return { success: true, data: receipt, message: 'Goods receipt posted' };
   }
 

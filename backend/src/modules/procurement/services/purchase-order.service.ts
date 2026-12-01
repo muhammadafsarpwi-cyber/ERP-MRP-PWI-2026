@@ -11,6 +11,31 @@ import {
   recordAdminOverrideAudit,
 } from '../../../common/utils/admin-override.util';
 
+/** Round a money value to 2 decimal places (half away from zero). */
+const round2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
+
+/**
+ * Compute Purchase Order header totals from a numeric line subtotal.
+ *
+ * Every input is explicitly coerced with Number(): TypeORM returns Postgres
+ * `numeric` columns as strings (e.g. shipping_cost = "0.000000"), and a bare
+ * `+` on such a value concatenates instead of adding — which previously
+ * inflated stored PO totals exactly 10x ("23788800" + "0.000000").
+ */
+export function computePurchaseOrderTotals(
+  subtotal: unknown,
+  taxPercent: unknown,
+  discountPercent: unknown,
+  shippingCost: unknown,
+): { subtotal: number; taxAmount: number; discountAmount: number; totalAmount: number } {
+  const sub = round2(Number(subtotal) || 0);
+  const taxAmount = round2((sub * (Number(taxPercent) || 0)) / 100);
+  const discountAmount = round2((sub * (Number(discountPercent) || 0)) / 100);
+  const shipping = Number(shippingCost) || 0;
+  const totalAmount = round2(sub + taxAmount - discountAmount + shipping);
+  return { subtotal: sub, taxAmount, discountAmount, totalAmount };
+}
+
 @Injectable()
 export class PurchaseOrderService {
   private readonly logger = new Logger(PurchaseOrderService.name);
@@ -38,7 +63,10 @@ export class PurchaseOrderService {
       ...restDto,
       divisionId: divisionId || null,
       purchaseOrigin: origin,
-      importStage: origin === 'IMPORT' ? (dto.importStage || 'ORDER_PLACED') : null,
+      // An import PO is not "Order Placed" with the supplier until it is
+      // approved. Keep the stage empty while DRAFT unless the user explicitly
+      // chose a later milestone (e.g. back-entering an in-transit shipment).
+      importStage: origin === 'IMPORT' && dto.importStage && dto.importStage !== 'ORDER_PLACED' ? dto.importStage : null,
       status: 'DRAFT',
       createdBy: userId || null,
       updatedBy: userId || null,
@@ -106,7 +134,7 @@ export class PurchaseOrderService {
             uomId = firstUom?.id;
           }
         }
-        const totalPrice = lineDto.quantity * lineDto.unitPrice * (1 - (lineDto.discountPercent || 0) / 100);
+        const totalPrice = round2(Number(lineDto.quantity) * Number(lineDto.unitPrice) * (1 - (Number(lineDto.discountPercent) || 0) / 100));
         const line = this.lineRepo.create({
           poId: saved.id,
           ...lineDto,
@@ -126,12 +154,11 @@ export class PurchaseOrderService {
         }
         subtotal += totalPrice;
       }
-      const taxAmount = subtotal * (dto.taxPercent || 0) / 100;
-      const discountAmount = subtotal * (dto.discountPercent || 0) / 100;
-      saved.subtotal = subtotal;
-      saved.taxAmount = taxAmount;
-      saved.discountAmount = discountAmount;
-      saved.totalAmount = subtotal + taxAmount - discountAmount + (dto.shippingCost || 0);
+      const totals = computePurchaseOrderTotals(subtotal, dto.taxPercent, dto.discountPercent, dto.shippingCost);
+      saved.subtotal = totals.subtotal;
+      saved.taxAmount = totals.taxAmount;
+      saved.discountAmount = totals.discountAmount;
+      saved.totalAmount = totals.totalAmount;
       await this.repo.save(saved);
     }
 
@@ -211,7 +238,7 @@ export class PurchaseOrderService {
           }
         }
 
-        const totalPrice = Number(lineDto.quantity) * Number(lineDto.unitPrice) * (1 - (Number(lineDto.discountPercent) || 0) / 100);
+        const totalPrice = round2(Number(lineDto.quantity) * Number(lineDto.unitPrice) * (1 - (Number(lineDto.discountPercent) || 0) / 100));
         let line = (lineDto.id && existingMap.get(lineDto.id)) || existingByLineNum.get(lineDto.lineNumber || idx + 1);
 
         if (line) {
@@ -267,12 +294,19 @@ export class PurchaseOrderService {
         }
       }
 
-      const taxAmount = (subtotal * (po.taxPercent || 0)) / 100;
-      const discountAmount = (subtotal * (po.discountPercent || 0)) / 100;
-      po.subtotal = subtotal;
-      po.taxAmount = taxAmount;
-      po.discountAmount = discountAmount;
-      po.totalAmount = subtotal + taxAmount - discountAmount + (po.shippingCost || 0);
+      const totals = computePurchaseOrderTotals(subtotal, po.taxPercent, po.discountPercent, po.shippingCost);
+      po.subtotal = totals.subtotal;
+      po.taxAmount = totals.taxAmount;
+      po.discountAmount = totals.discountAmount;
+      po.totalAmount = totals.totalAmount;
+    } else if (dto.taxPercent !== undefined || dto.discountPercent !== undefined || dto.shippingCost !== undefined) {
+      // Header-only change to tax / discount / shipping: re-derive totals from
+      // the stored (numeric-coerced) subtotal so the header never drifts.
+      const totals = computePurchaseOrderTotals(po.subtotal, po.taxPercent, po.discountPercent, po.shippingCost);
+      po.subtotal = totals.subtotal;
+      po.taxAmount = totals.taxAmount;
+      po.discountAmount = totals.discountAmount;
+      po.totalAmount = totals.totalAmount;
     }
 
     await this.repo.save(po);
@@ -295,7 +329,10 @@ export class PurchaseOrderService {
     const { page = 1, limit = 20, companyId, supplierId, status, origin, search, sortField = 'createdAt', sortOrder = 'DESC' } = filter;
     const qb = this.repo.createQueryBuilder('po')
       .leftJoinAndSelect('po.supplier', 'supplier')
-      .leftJoinAndSelect('po.warehouse', 'warehouse');
+      .leftJoinAndSelect('po.warehouse', 'warehouse')
+      // Source PR reference (code + title only) for the list "PR #" badge.
+      .leftJoin('po.requisition', 'requisition')
+      .addSelect(['requisition.id', 'requisition.requisitionCode', 'requisition.title', 'requisition.status']);
     let hasWhere = false;
     if (companyId) { qb.where('po.companyId = :companyId', { companyId }); hasWhere = true; }
     if (supplierId) { qb[hasWhere ? 'andWhere' : 'where']('po.supplierId = :supplierId', { supplierId }); hasWhere = true; }
@@ -464,6 +501,10 @@ export class PurchaseOrderService {
     po.status = 'APPROVED';
     po.approvedBy = userId || null;
     po.approvedAt = new Date();
+    // Import shipment tracking starts only once the PO is approved/placed.
+    if (String(po.purchaseOrigin || '').toUpperCase() === 'IMPORT' && !po.importStage) {
+      po.importStage = 'ORDER_PLACED';
+    }
     po.updatedBy = userId || null;
     return this.repo.save(po);
   }

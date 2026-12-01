@@ -177,7 +177,9 @@ export async function recordAdminOverrideAudit(
       | 'CUSTOMER_RECEIPT'
       | 'SALES_RETURN'
       | 'DISPATCH_PACKAGE'
-      | 'PURCHASE_ORDER';
+      | 'PURCHASE_ORDER'
+      | 'GOODS_RECEIPT'
+      | 'PURCHASE_INVOICE';
     targetId: string;
     targetName: string;
     previousStatus: string;

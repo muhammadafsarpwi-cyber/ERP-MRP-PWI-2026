@@ -78,6 +78,37 @@ interface PurchaseOrderLineForm {
   lineTotal: number;
 }
 
+/**
+ * Single source of truth for Purchase Order status labels and badge colours.
+ * APPROVED is an approved, not-yet-received order - it must never read as "Received".
+ */
+const PO_STATUS_META: Record<string, { label: string; className: string }> = {
+  DRAFT: { label: 'Draft', className: 'po-status-draft' },
+  SUBMITTED: { label: 'Submitted', className: 'po-status-submitted' },
+  APPROVED: { label: 'Approved', className: 'po-status-approved' },
+  PARTIALLY_RECEIVED: { label: 'Partially Received', className: 'po-status-partial' },
+  PARTIAL: { label: 'Partially Received', className: 'po-status-partial' },
+  FULLY_RECEIVED: { label: 'Received', className: 'po-status-received' },
+  RECEIVED: { label: 'Received', className: 'po-status-received' },
+  FULLY_INVOICED: { label: 'Invoiced', className: 'po-status-invoiced' },
+  CLOSED: { label: 'Closed', className: 'po-status-closed' },
+  CANCELLED: { label: 'Cancelled', className: 'po-status-cancelled' },
+};
+
+export const getPoStatusMeta = (status?: string | null): { label: string; className: string } => {
+  const norm = String(status || 'DRAFT').toUpperCase();
+  return (
+    PO_STATUS_META[norm] || {
+      label: norm.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()),
+      className: 'po-status-pending',
+    }
+  );
+};
+
+/** Import shipment milestones are only meaningful once the order is approved/placed. */
+const isPoAwaitingApproval = (status?: string | null): boolean =>
+  ['DRAFT', 'SUBMITTED', 'PENDING'].includes(String(status || 'DRAFT').toUpperCase());
+
 interface PurchaseOrder {
   id: string;
   companyId?: string;
@@ -664,11 +695,11 @@ const PurchaseOrderManagement: React.FC = () => {
     const counts = { ALL: data.length, PENDING: 0, PARTIAL: 0, RECEIVED: 0, CANCELLED: 0 };
     data.forEach((po) => {
       const st = (po.status || '').toUpperCase();
-      if (st === 'PENDING' || st === 'DRAFT' || st === 'SUBMITTED') {
+      if (st === 'PENDING' || st === 'DRAFT' || st === 'SUBMITTED' || st === 'APPROVED') {
         counts.PENDING += 1;
       } else if (st === 'PARTIALLY_RECEIVED' || st === 'PARTIAL') {
         counts.PARTIAL += 1;
-      } else if (st === 'FULLY_RECEIVED' || st === 'APPROVED' || st === 'RECEIVED') {
+      } else if (st === 'FULLY_RECEIVED' || st === 'RECEIVED') {
         counts.RECEIVED += 1;
       } else if (st === 'CANCELLED') {
         counts.CANCELLED += 1;
@@ -1378,19 +1409,19 @@ const PurchaseOrderManagement: React.FC = () => {
   const handleReceiveClick = (record: PurchaseOrder) => {
     setConfirmModal({
       open: true,
-      title: 'Receive Purchase Order',
-      message: `Do you want to approve and mark purchase order ${record.poCode} as received?`,
-      confirmText: 'Confirm Receive',
+      title: 'Approve Purchase Order',
+      message: `Approve purchase order ${record.poCode}? Goods are received separately through a Goods Receipt (GRN).`,
+      confirmText: 'Approve PO',
       cancelText: 'Cancel',
       isDanger: false,
       onConfirm: async () => {
         setConfirmModal((prev) => ({ ...prev, open: false }));
         try {
           await apiService.patch(`/procurement/orders/${record.id}/approve`);
-          message.success(`PO ${record.poCode} approved & marked received`);
+          message.success(`Purchase order ${record.poCode} approved`);
           fetchData(page);
-        } catch {
-          message.info(`PO ${record.poCode} status updated`);
+        } catch (err: any) {
+          message.error(err?.response?.data?.message || err?.message || `Purchase order ${record.poCode} could not be approved`);
           fetchData(page);
         }
       },
@@ -1521,13 +1552,27 @@ const PurchaseOrderManagement: React.FC = () => {
                   ? `IMPORT${(record as any).importCargoType ? ` • ${(record as any).importCargoType}` : ''}`
                   : 'LOCAL'}
               </Tag>
-              {(record as any).purchaseOrigin === 'IMPORT' && (
-                <span className="po-badge-pill" style={{ color: '#f59e0b', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.25)' }}>
+              {(record as any).purchaseOrigin === 'IMPORT' && isPoAwaitingApproval(record.status) && (
+                <Tooltip title="Shipment tracking starts once this purchase order is approved.">
+                  <span className="po-badge-pill" style={{ whiteSpace: 'nowrap', width: 'max-content', color: '#64748b', background: 'rgba(100, 116, 139, 0.1)', border: '1px solid rgba(100, 116, 139, 0.25)' }}>
+                    <GlobalOutlined /> Awaiting Approval
+                  </span>
+                </Tooltip>
+              )}
+              {(record as any).purchaseOrigin === 'IMPORT' && !isPoAwaitingApproval(record.status) && (
+                <span className="po-badge-pill" style={{ whiteSpace: 'nowrap', width: 'max-content', color: '#f59e0b', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.25)' }}>
                   <GlobalOutlined />{' '}
-                  {IMPORT_STAGES.find((s) => s.key === (record as any).importStage)?.label || 'Import'}
+                  {IMPORT_STAGES.find((s) => s.key === (record as any).importStage)?.label || 'Order Placed'}
                   {(record as any).etaDate ? ` • ETA ${dayjs((record as any).etaDate).format('DD MMM')}` : ''}
                   {Number((record as any).etaRevisionCount || 0) > 0 ? ` (Rev ${(record as any).etaRevisionCount}x)` : ''}
                 </span>
+              )}
+              {(record as any).requisition?.requisitionCode && (
+                <Tooltip title={(record as any).requisition?.title || 'Source purchase requisition'}>
+                  <span className="po-badge-pill" style={{ whiteSpace: 'nowrap', width: 'max-content', color: '#6366f1', background: 'rgba(99, 102, 241, 0.1)', border: '1px solid rgba(99, 102, 241, 0.25)' }}>
+                    <FileTextOutlined /> PR # {(record as any).requisition.requisitionCode}
+                  </span>
+                </Tooltip>
               )}
             </div>
           </div>
@@ -1616,23 +1661,7 @@ const PurchaseOrderManagement: React.FC = () => {
       sorter: (a, b) => (a.status || '').localeCompare(b.status || ''),
       width: 150,
       render: (st: string, record: PurchaseOrder) => {
-        const norm = (st || '').toUpperCase();
-        let badgeClass = 'po-status-pending';
-        let label = 'Pending';
-
-        if (norm === 'FULLY_RECEIVED' || norm === 'APPROVED' || norm === 'RECEIVED') {
-          badgeClass = 'po-status-received';
-          label = 'Received';
-        } else if (norm === 'PARTIALLY_RECEIVED' || norm === 'PARTIAL') {
-          badgeClass = 'po-status-partial';
-          label = 'Partial';
-        } else if (norm === 'CANCELLED') {
-          badgeClass = 'po-status-cancelled';
-          label = 'Cancelled';
-        } else if (norm === 'DRAFT') {
-          badgeClass = 'po-status-draft';
-          label = 'Draft';
-        }
+        const { label, className: badgeClass } = getPoStatusMeta(st);
 
         const raisedBy = record.createdByName || 'admin';
         const formattedDate = record.orderDate ? dayjs(record.orderDate).format('MMM DD, YYYY') : 'Aug 04, 2026';
@@ -1729,13 +1758,15 @@ const PurchaseOrderManagement: React.FC = () => {
               </Button>
             </Tooltip>
           )}
-          <Tooltip title="Quick Approve / Mark Received">
-            <Button
-              className="btn-po-action-icon"
-              icon={<CheckCircleOutlined />}
-              onClick={() => handleReceiveClick(record)}
-            />
-          </Tooltip>
+          {['DRAFT', 'SUBMITTED'].includes((record.status || 'DRAFT').toUpperCase()) && (
+            <Tooltip title="Approve Purchase Order">
+              <Button
+                className="btn-po-action-icon"
+                icon={<CheckCircleOutlined />}
+                onClick={() => handleReceiveClick(record)}
+              />
+            </Tooltip>
+          )}
           <Tooltip title="Sync / Refresh">
             <Button
               className="btn-po-action-icon"
@@ -2100,8 +2131,8 @@ const PurchaseOrderManagement: React.FC = () => {
           }}
           rowClassName={(record) => {
             const st = (record.status || '').toUpperCase();
-            if (st === 'PENDING' || st === 'DRAFT' || st === 'SUBMITTED') return 'po-row-pending';
-            if (st === 'FULLY_RECEIVED' || st === 'APPROVED' || st === 'RECEIVED') return 'po-row-received';
+            if (st === 'PENDING' || st === 'DRAFT' || st === 'SUBMITTED' || st === 'APPROVED') return 'po-row-pending';
+            if (st === 'FULLY_RECEIVED' || st === 'RECEIVED') return 'po-row-received';
             if (st === 'PARTIALLY_RECEIVED' || st === 'PARTIAL') return 'po-row-partial';
             if (st === 'CANCELLED') return 'po-row-cancelled';
             return '';

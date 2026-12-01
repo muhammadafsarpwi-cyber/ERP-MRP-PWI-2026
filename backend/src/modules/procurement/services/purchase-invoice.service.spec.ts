@@ -63,9 +63,21 @@ describe('PurchaseInvoiceService — three-way matching & atomic posting', () =>
     const invUpdate = jest.fn().mockResolvedValue({});
 
     managerStub = {
+      // Raw SQL used by line-level three-way matching (already-invoiced / returned qty).
+      query: jest.fn().mockResolvedValue([]),
       getRepository: jest.fn().mockImplementation((entity: any) => {
         if (entity === PurchaseOrder) return { update: poUpdate };
-        if (entity === PurchaseInvoice) return { update: invUpdate };
+        // create() writes header + lines through the transaction manager.
+        if (entity === PurchaseInvoice) {
+          return {
+            update: invUpdate,
+            create: (...a: any[]) => repo.create(...a),
+            save: (...a: any[]) => repo.save(...a),
+          };
+        }
+        if (entity === PurchaseInvoiceLine) return lineRepo;
+        if (entity === GoodsReceipt) return grRepo;
+        if (entity === GoodsReceiptLine) return grLineRepo;
         return {};
       }),
     };
@@ -216,6 +228,55 @@ describe('PurchaseInvoiceService — three-way matching & atomic posting', () =>
     expect(autoPosting.postSupplierPayment).toHaveBeenCalledWith(COMPANY, 'INV-001', INVOICE, 400, 'user-1', managerStub);
 
     await expect(service.recordPayment(INVOICE, 5000, COMPANY, 'user-1')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  describe('C2 - create is atomic and uses only existing columns', () => {
+    const postedGrnWithAcceptedQty = (accepted: number) => {
+      grRepo.find.mockResolvedValue([{ id: 'grn-1', poId: PO, status: 'POSTED' }]);
+      const qb: any = {
+        where: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 'grn-line-1', poLineId: 'po-line-1', itemId: 'item-1', quantityAccepted: accepted },
+        ]),
+        getRawMany: jest.fn().mockResolvedValue([{ value: accepted * 100 }]),
+      };
+      grLineRepo.createQueryBuilder = jest.fn(() => qb);
+    };
+
+    it('never filters on the non-existent deleted_at columns', async () => {
+      postedGrnWithAcceptedQty(10);
+      repo.findOne.mockResolvedValueOnce(null).mockResolvedValue({ id: INVOICE, companyId: COMPANY, poId: PO });
+      repo.create.mockImplementation((r: any) => ({ id: INVOICE, ...r }));
+      lineRepo.create.mockImplementation((r: any) => r);
+      poRepo.findOne.mockResolvedValue(poFixture);
+
+      await service.create({
+        companyId: COMPANY, invoiceCode: 'INV-002', poId: PO, supplierId: 's-1',
+        lines: [{ poLineId: 'po-line-1', itemId: 'item-1', uomId: 'u-1', quantity: 5, unitPrice: 100 }],
+      } as any, COMPANY);
+
+      expect(managerStub.query).toHaveBeenCalled();
+      for (const [sql] of managerStub.query.mock.calls) {
+        expect(String(sql)).not.toMatch(/deleted_at/);
+      }
+      expect(lineRepo.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('a failed line validation persists nothing (no orphan DRAFT header)', async () => {
+      postedGrnWithAcceptedQty(5);
+      repo.findOne.mockResolvedValueOnce(null);
+      poRepo.findOne.mockResolvedValue(poFixture);
+
+      await expect(service.create({
+        companyId: COMPANY, invoiceCode: 'INV-003', poId: PO, supplierId: 's-1',
+        lines: [{ poLineId: 'po-line-1', itemId: 'item-1', uomId: 'u-1', quantity: 10, unitPrice: 100 }],
+      } as any, COMPANY)).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(repo.save).not.toHaveBeenCalled();
+      expect(lineRepo.save).not.toHaveBeenCalled();
+      expect(repo.manager.transaction).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('findOne rejects an invoice outside the company scope', async () => {

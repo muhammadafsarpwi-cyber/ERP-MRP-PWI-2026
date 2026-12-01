@@ -364,4 +364,186 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
     await expect(service.post(RECEIPT)).rejects.toBeInstanceOf(BadRequestException);
     expect(stockLedgerService.create).not.toHaveBeenCalled();
   });
+
+  // ---------------------------------------------------------------------------
+  // Phase 1 - C6: unapproved POs cannot receive goods (Super Administrator override)
+  // ---------------------------------------------------------------------------
+  describe('C6 - receiving against unapproved purchase orders', () => {
+    beforeEach(() => {
+      poLineRepoInManager.find.mockResolvedValue([{ id: PO_LINE, poId: PO, quantity: 100, receivedQuantity: 0, unitPrice: 10 }]);
+    });
+
+    it('blocks posting a GRN against a DRAFT purchase order', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'DRAFT' });
+      await expect(service.post(RECEIPT, 'user-1', COMPANY)).rejects.toThrow(/not approved/);
+      expect(stockLedgerService.create).not.toHaveBeenCalled();
+    });
+
+    it('blocks a plain Administrator too - the override is Super Administrator only', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'SUBMITTED' });
+      await expect(
+        service.post(RECEIPT, 'user-1', COMPANY, { isAdmin: true, isSuperAdmin: false }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('lets a Super Administrator override and writes an activity_logs entry', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'DRAFT' });
+      await service.post(RECEIPT, 'user-1', COMPANY, { isAdmin: true, isSuperAdmin: true, actor: { userId: null } });
+      expect(stockLedgerService.create).toHaveBeenCalled();
+      const auditCall = managerStub.query.mock.calls.find(([sql]: any[]) => String(sql).includes('INSERT INTO activity_logs'));
+      expect(auditCall).toBeDefined();
+      expect(auditCall[1][2]).toBe('SUPER_ADMIN_OVERRIDE_RECEIVE');
+    });
+
+    it('never receives against a CANCELLED purchase order, even for a Super Administrator', async () => {
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, poCode: 'PO-1', status: 'CANCELLED' });
+      await expect(
+        service.post(RECEIPT, 'user-1', COMPANY, { isAdmin: true, isSuperAdmin: true }),
+      ).rejects.toThrow(/cancelled/);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 1 - C3 / C10: editing a POSTED goods receipt
+  // ---------------------------------------------------------------------------
+  describe('C3 / C10 - editing a posted goods receipt', () => {
+    const postedReceipt = () => ({
+      ...cloneReceipt(receiptFixture),
+      status: 'POSTED',
+      supplierId: 'sup-1',
+      lines: [lineFixture({ quantityReceived: 50, quantityAccepted: 50 })],
+    });
+    let autoPostingStub: any;
+
+    beforeEach(() => {
+      repo.findOne.mockImplementation(async () => postedReceipt());
+      receiptRepoInManager.findOne = jest.fn(async () => postedReceipt());
+      receiptLineRepoInManager.find = jest.fn(async () => [lineFixture({ quantityReceived: 50, quantityAccepted: 50 })]);
+      receiptLineRepoInManager.save = jest.fn(async (l: any) => l);
+      poLineRepoInManager.find.mockResolvedValue([
+        { id: PO_LINE, poId: PO, itemId: ITEM, quantity: 100, receivedQuantity: 50, unitPrice: 10 },
+      ]);
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, status: 'PARTIALLY_RECEIVED', receivedAmount: 500, approvedAt: new Date() });
+      managerStub.query.mockImplementation(async (sql: string) =>
+        String(sql).includes('FROM finance_journals') ? [{ found: 1 }] : [],
+      );
+      autoPostingStub = { postGoodsReceiptAccrualAdjustment: jest.fn().mockResolvedValue({ id: 'j-1' }) };
+      (service as any).autoPosting = autoPostingStub;
+    });
+
+    it('C3 - metadata edit with unchanged lines no longer throws a ReferenceError', async () => {
+      await expect(
+        service.update(RECEIPT, {
+          grnNumber: 'GRN-001-A',
+          notes: 'Updated delivery note',
+          lines: [{ poLineId: PO_LINE, itemId: ITEM, uomId: UOM, quantityReceived: 50, quantityAccepted: 50, unitPrice: 10 }],
+        } as any, 'user-1', COMPANY),
+      ).resolves.toBeDefined();
+      expect(receiptRepoInManager.update).toHaveBeenCalledWith(RECEIPT, expect.objectContaining({ grnNumber: 'GRN-001-A' }));
+      expect(stockLedgerService.create).not.toHaveBeenCalled();
+      expect(autoPostingStub.postGoodsReceiptAccrualAdjustment).not.toHaveBeenCalled();
+    });
+
+    it('C10 - a non-Administrator cannot change posted quantities', async () => {
+      await expect(
+        service.update(RECEIPT, {
+          lines: [{ poLineId: PO_LINE, itemId: ITEM, uomId: UOM, quantityReceived: 30, quantityAccepted: 30 }],
+        } as any, 'user-1', COMPANY, { isAdmin: false }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(stockLedgerService.create).not.toHaveBeenCalled();
+    });
+
+    it('C10 - an Administrator quantity decrease posts an OUT adjustment, PO and GL reversal (no ledger rewrite)', async () => {
+      await service.update(RECEIPT, {
+        lines: [{ poLineId: PO_LINE, itemId: ITEM, uomId: UOM, quantityReceived: 30, quantityAccepted: 30, unitPrice: 10 }],
+      } as any, 'user-1', COMPANY, { isAdmin: true, actor: { userId: null } });
+
+      expect(stockLedgerService.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          companyId: COMPANY, transactionType: 'ADJUSTMENT', direction: 'OUT', quantity: 20,
+          warehouseId: WH, referenceType: 'GOODS_RECEIPT', referenceId: RECEIPT,
+        }),
+        managerStub,
+      );
+      expect(balanceService.updateBalance).toHaveBeenCalledWith(COMPANY, ITEM, WH, null, null, UOM, 20, 'OUT', managerStub);
+      expect(poLineRepoInManager.update).toHaveBeenCalledWith(PO_LINE, { receivedQuantity: 30 });
+      expect(poRepoInManager.update).toHaveBeenCalledWith(PO, { receivedAmount: 300 });
+      expect(autoPostingStub.postGoodsReceiptAccrualAdjustment).toHaveBeenCalledWith(
+        expect.objectContaining({ grnId: RECEIPT, amount: -200, kind: 'ADJUSTMENT' }),
+      );
+      const sqls = managerStub.query.mock.calls.map(([sql]: any[]) => String(sql));
+      expect(sqls.some((q: string) => q.includes('ledger_maintenance'))).toBe(false);
+      expect(sqls.some((q: string) => q.includes('INSERT INTO activity_logs'))).toBe(true);
+    });
+
+    it('C10 - the warehouse of a posted receipt cannot be switched', async () => {
+      await expect(
+        service.update(RECEIPT, { warehouseId: 'wh-other' } as any, 'user-1', COMPANY, { isAdmin: true }),
+      ).rejects.toThrow(/warehouse/);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 1 - C9: cancelling a POSTED goods receipt fully reverses it
+  // ---------------------------------------------------------------------------
+  describe('C9 - cancelling a posted goods receipt', () => {
+    let autoPostingStub: any;
+    let downstreamInvoices: any[];
+
+    beforeEach(() => {
+      const posted = { ...cloneReceipt(receiptFixture), status: 'POSTED', supplierId: 'sup-1' };
+      repo.findOne.mockImplementation(async () => ({ ...posted }));
+      receiptRepoInManager.findOne = jest.fn(async () => ({ ...posted, lines: undefined }));
+      receiptLineRepoInManager.find = jest.fn(async () => [lineFixture()]);
+      poLineRepoInManager.find.mockResolvedValue([
+        { id: PO_LINE, poId: PO, itemId: ITEM, quantity: 100, receivedQuantity: 50, unitPrice: 10 },
+      ]);
+      poRepoInManager.findOne.mockResolvedValue({ id: PO, status: 'PARTIALLY_RECEIVED', receivedAmount: 500, approvedAt: new Date() });
+      downstreamInvoices = [];
+      managerStub.query.mockImplementation(async (sql: string) => {
+        const q = String(sql);
+        if (q.includes('FROM finance_journals')) return [{ found: 1 }];
+        if (q.includes('FROM purchase_invoices')) return downstreamInvoices;
+        return [];
+      });
+      autoPostingStub = { postGoodsReceiptAccrualAdjustment: jest.fn().mockResolvedValue({ id: 'j-2' }) };
+      (service as any).autoPosting = autoPostingStub;
+    });
+
+    it('reverses stock, PO receipt, PO status and the GRN accrual (DR 2010 / CR 1210)', async () => {
+      await service.cancel(RECEIPT, 'user-1', COMPANY, { isAdmin: false, actor: { userId: null } });
+
+      expect(stockLedgerService.create).toHaveBeenCalledWith(
+        expect.objectContaining({ direction: 'OUT', quantity: 50, transactionType: 'ADJUSTMENT', referenceId: RECEIPT }),
+        managerStub,
+      );
+      expect(balanceService.updateBalance).toHaveBeenCalledWith(COMPANY, ITEM, WH, null, null, UOM, 50, 'OUT', managerStub);
+      expect(poLineRepoInManager.update).toHaveBeenCalledWith(PO_LINE, { receivedQuantity: 0 });
+      expect(poRepoInManager.update).toHaveBeenCalledWith(PO, { receivedAmount: 0 });
+      expect(poRepoInManager.update).toHaveBeenCalledWith(PO, { status: 'APPROVED' });
+      expect(receiptRepoInManager.update).toHaveBeenCalledWith(RECEIPT, expect.objectContaining({ status: 'CANCELLED' }));
+      expect(autoPostingStub.postGoodsReceiptAccrualAdjustment).toHaveBeenCalledWith(
+        expect.objectContaining({ grnId: RECEIPT, amount: -500, kind: 'REVERSAL' }),
+      );
+    });
+
+    it('is blocked when a posted invoice depends on the receipt', async () => {
+      downstreamInvoices = [{ code: 'PINV-001' }];
+      await expect(service.cancel(RECEIPT, 'user-1', COMPANY, { isAdmin: false })).rejects.toThrow(/Invoice PINV-001/);
+      expect(stockLedgerService.create).not.toHaveBeenCalled();
+    });
+
+    it('an Administrator can override the block, and the override is audited', async () => {
+      downstreamInvoices = [{ code: 'PINV-001' }];
+      await service.cancel(RECEIPT, 'user-1', COMPANY, { isAdmin: true, actor: { userId: null } });
+      const audit = managerStub.query.mock.calls.find(([sql]: any[]) => String(sql).includes('INSERT INTO activity_logs'));
+      expect(audit[1][2]).toBe('ADMIN_OVERRIDE_CANCEL');
+    });
+
+    it('skips the GL reversal when the receipt never produced an accrual journal', async () => {
+      managerStub.query.mockImplementation(async () => []);
+      await service.cancel(RECEIPT, 'user-1', COMPANY, { isAdmin: false });
+      expect(autoPostingStub.postGoodsReceiptAccrualAdjustment).not.toHaveBeenCalled();
+    });
+  });
 });
