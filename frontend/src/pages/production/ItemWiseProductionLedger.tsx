@@ -3021,13 +3021,19 @@ const ItemWiseProductionLedger: React.FC = () => {
     v: number | null | undefined,
     row: LedgerMetrics,
     colorStyle?: React.CSSProperties,
-    className?: string
+    className?: string,
+    prefix?: '+' | '−'
   ) => {
     const sub = getUnitBreakdownSubtext(v, row.stage, row.uomCode, row.itemCode);
+    const formatted = fmtDisplayQty(v, row.uomCode);
+    const displayText =
+      prefix && typeof v === 'number' && Number.isFinite(v) && v > 0
+        ? `${prefix}${formatted}`
+        : formatted;
     return (
       <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
         <span className={className} style={{ fontWeight: 800, fontSize: 14.5, letterSpacing: '0.2px', whiteSpace: 'nowrap', ...colorStyle }}>
-          {fmtDisplayQty(v, row.uomCode)}
+          {displayText}
         </span>
         {sub && (
           sub.isFgOrDp ? (
@@ -3186,7 +3192,11 @@ const ItemWiseProductionLedger: React.FC = () => {
         },
       },
       {
-        title: 'Op Balance',
+        title: (
+          <span className="iwl-col-head-formula">
+            <span>OP BALANCE</span>
+          </span>
+        ),
         dataIndex: 'opBalance',
         key: 'opBalance',
         align: 'center' as const,
@@ -3195,17 +3205,22 @@ const ItemWiseProductionLedger: React.FC = () => {
         onCell: () => ({ className: 'iwl-cell-op iwl-cell-num' }),
         render: (v: number, row: LedgerMetrics) => (
           <Tooltip title="Net closing of every day BEFORE the End Date">
-            {renderQtyWithSubtext(v, row, { color: '#ea580c' }, 'iwl-val-op')}
+            {renderQtyWithSubtext(v, row, undefined, 'iwl-val-op')}
           </Tooltip>
         ),
       },
       {
-        title: 'Production',
+        title: (
+          <span className="iwl-col-head-formula">
+            <span className="iwl-sign-pill iwl-sign-pill--prod">(+)</span>
+            <span>PRODUCTION</span>
+          </span>
+        ),
         dataIndex: 'production',
         key: 'production',
         align: 'center' as const,
         width: 145,
-        onHeaderCell: () => ({ className: 'iwl-cell-num' }),
+        onHeaderCell: () => ({ className: 'iwl-cell-prod-head iwl-cell-num' }),
         onCell: () => ({ className: 'iwl-cell-prod iwl-cell-num' }),
         render: (v: number, row: LedgerMetrics) => (
           <Tooltip
@@ -3215,27 +3230,39 @@ const ItemWiseProductionLedger: React.FC = () => {
                 : 'Additions (IN) recorded on the End Date only'
             }
           >
-            {renderQtyWithSubtext(v, row, { color: '#059669' }, 'iwl-val-prod')}
+            {renderQtyWithSubtext(v, row, undefined, 'iwl-val-prod', '+')}
           </Tooltip>
         ),
       },
       {
-        title: 'Sub-Total',
+        title: (
+          <span className="iwl-col-head-formula">
+            <span className="iwl-sign-pill iwl-sign-pill--sub">(=)</span>
+            <span>SUB-TOTAL</span>
+          </span>
+        ),
         dataIndex: 'subTotal',
         key: 'subTotal',
         align: 'center' as const,
         width: 140,
-        onCell: () => ({ className: 'iwl-cell-num' }),
+        onHeaderCell: () => ({ className: 'iwl-cell-subtotal-head iwl-cell-num' }),
+        onCell: () => ({ className: 'iwl-cell-subtotal iwl-cell-num' }),
         render: (v: number, row: LedgerMetrics) =>
-          renderQtyWithSubtext(v, row, { color: token.colorText }, 'iwl-val-subtotal'),
+          renderQtyWithSubtext(v, row, undefined, 'iwl-val-subtotal'),
       },
       {
-        title: 'Issuance',
+        title: (
+          <span className="iwl-col-head-formula">
+            <span className="iwl-sign-pill iwl-sign-pill--iss">(−)</span>
+            <span>ISSUANCE</span>
+          </span>
+        ),
         dataIndex: 'issuance',
         key: 'issuance',
         align: 'center' as const,
         width: 150,
-        onCell: () => ({ className: 'iwl-cell-num' }),
+        onHeaderCell: () => ({ className: 'iwl-cell-issuance-head iwl-cell-num' }),
+        onCell: () => ({ className: 'iwl-cell-issuance iwl-cell-num' }),
         render: (v: number, row: LedgerMetrics) => (
           <div>
             <div>
@@ -3248,8 +3275,9 @@ const ItemWiseProductionLedger: React.FC = () => {
                   {renderQtyWithSubtext(
                     v,
                     row,
-                    { color: row.returnOutValue > 0 ? '#dc2626' : '#2563eb' },
-                    'iwl-val-issuance'
+                    undefined,
+                    row.returnOutValue > 0 ? 'iwl-val-issuance iwl-val-issuance--return' : 'iwl-val-issuance',
+                    '−'
                   )}
                 </Tooltip>
               )}
@@ -3280,12 +3308,17 @@ const ItemWiseProductionLedger: React.FC = () => {
         ),
       },
       {
-        title: 'Closing Qty',
+        title: (
+          <span className="iwl-col-head-formula">
+            <span className="iwl-sign-pill iwl-sign-pill--close">(=)</span>
+            <span>CLOSING QTY</span>
+          </span>
+        ),
         dataIndex: 'closingPieces',
         key: 'closingPieces',
         align: 'center' as const,
         width: 150,
-        onHeaderCell: () => ({ className: 'iwl-cell-num' }),
+        onHeaderCell: () => ({ className: 'iwl-cell-close-head iwl-cell-num' }),
         onCell: (row: LedgerMetrics) => ({
           className: `${row.closingPieces < 0 ? 'iwl-cell-close--negative' : 'iwl-cell-close'} iwl-cell-num`,
         }),
@@ -3294,7 +3327,7 @@ const ItemWiseProductionLedger: React.FC = () => {
             {renderQtyWithSubtext(
               v,
               row,
-              { color: v < 0 ? '#dc2626' : '#7c3aed' },
+              undefined,
               v < 0 ? 'iwl-val-close--negative' : 'iwl-val-close'
             )}
           </Tooltip>
@@ -4212,19 +4245,166 @@ const ItemWiseProductionLedger: React.FC = () => {
         .iwl-grid .ant-table-tbody > tr {
           border-bottom-color: var(--theme-border, #94a3b8) !important;
         }
-        .iwl-grid .ant-table-tbody > tr > td:not(.iwl-cell-item):not(.iwl-cell-prod):not(.iwl-cell-close):not(.iwl-cell-scrap) {
+        .iwl-grid .ant-table-tbody > tr > td:not(.iwl-cell-item):not(.iwl-cell-op):not(.iwl-cell-prod):not(.iwl-cell-subtotal):not(.iwl-cell-issuance):not(.iwl-cell-close):not(.iwl-cell-close--negative):not(.iwl-cell-scrap) {
           color: var(--theme-text, ${token.colorText}) !important;
         }
-        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td:not(.iwl-cell-item):not(.iwl-cell-prod):not(.iwl-cell-close):not(.iwl-cell-scrap),
-        .dark .iwl-grid .ant-table-tbody > tr > td:not(.iwl-cell-item):not(.iwl-cell-prod):not(.iwl-cell-close):not(.iwl-cell-scrap) {
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td:not(.iwl-cell-item):not(.iwl-cell-op):not(.iwl-cell-prod):not(.iwl-cell-subtotal):not(.iwl-cell-issuance):not(.iwl-cell-close):not(.iwl-cell-close--negative):not(.iwl-cell-scrap),
+        .dark .iwl-grid .ant-table-tbody > tr > td:not(.iwl-cell-item):not(.iwl-cell-op):not(.iwl-cell-prod):not(.iwl-cell-subtotal):not(.iwl-cell-issuance):not(.iwl-cell-close):not(.iwl-cell-close--negative):not(.iwl-cell-scrap) {
           color: #f1f5f9 !important;
+        }
+
+        /* ── Formula Sign Pills in Movement Column Headers ──────────────── */
+        .iwl-col-head-formula {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          white-space: nowrap;
+        }
+        .iwl-sign-pill {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          padding: 0 5px;
+          height: 18px;
+          border-radius: 999px;
+          font-size: 10.5px;
+          font-weight: 800;
+          letter-spacing: 0;
+          line-height: 1;
+        }
+        .iwl-sign-pill--prod {
+          background: rgba(16, 185, 129, 0.22);
+          color: #6ee7b7;
+          border: 1px solid rgba(52, 211, 153, 0.45);
+        }
+        .iwl-sign-pill--sub {
+          background: rgba(148, 163, 184, 0.22);
+          color: #e2e8f0;
+          border: 1px solid rgba(148, 163, 184, 0.45);
+        }
+        .iwl-sign-pill--iss {
+          background: rgba(244, 63, 94, 0.22);
+          color: #fda4af;
+          border: 1px solid rgba(251, 113, 133, 0.45);
+        }
+        .iwl-sign-pill--close {
+          background: rgba(99, 102, 241, 0.30);
+          color: #c7d2fe;
+          border: 1px solid rgba(129, 140, 248, 0.55);
+        }
+
+        /* ── Color-Coded Movement Columns (Light & Dark Mode Adaptive) ─── */
+        /* 1. OP BALANCE — warm subtle amber tint */
+        .iwl-grid .ant-table-tbody > tr > td.iwl-cell-op {
+          background: rgba(254, 243, 199, 0.45) !important;
+        }
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td.iwl-cell-op,
+        .dark .iwl-grid .ant-table-tbody > tr > td.iwl-cell-op {
+          background: rgba(120, 53, 15, 0.22) !important;
+        }
+        .iwl-val-op { color: #b45309 !important; font-variant-numeric: tabular-nums; }
+        [data-theme='dark'] .iwl-val-op,
+        .dark .iwl-val-op { color: #fcd34d !important; }
+
+        /* 2. (+) PRODUCTION — soft emerald tint */
+        .iwl-grid .ant-table-tbody > tr > td.iwl-cell-prod {
+          background: rgba(209, 250, 229, 0.48) !important;
+        }
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td.iwl-cell-prod,
+        .dark .iwl-grid .ant-table-tbody > tr > td.iwl-cell-prod {
+          background: rgba(6, 78, 59, 0.24) !important;
+        }
+        .iwl-val-prod { color: #047857 !important; font-variant-numeric: tabular-nums; }
+        [data-theme='dark'] .iwl-val-prod,
+        .dark .iwl-val-prod { color: #6ee7b7 !important; }
+
+        /* 3. (=) SUB-TOTAL — subtle neutral slate tint + vertical dividers */
+        .iwl-grid .ant-table-tbody > tr > td.iwl-cell-subtotal {
+          background: rgba(241, 245, 249, 0.72) !important;
+          border-left: 1px solid rgba(148, 163, 184, 0.55) !important;
+          border-right: 1px solid rgba(148, 163, 184, 0.55) !important;
+        }
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td.iwl-cell-subtotal,
+        .dark .iwl-grid .ant-table-tbody > tr > td.iwl-cell-subtotal {
+          background: rgba(30, 41, 59, 0.42) !important;
+          border-left: 1px solid rgba(100, 116, 139, 0.45) !important;
+          border-right: 1px solid rgba(100, 116, 139, 0.45) !important;
         }
         .iwl-val-subtotal {
           color: var(--theme-heading, ${token.colorTextHeading}) !important;
+          font-weight: 700 !important;
+          font-variant-numeric: tabular-nums;
         }
         [data-theme='dark'] .iwl-val-subtotal,
         .dark .iwl-val-subtotal {
-          color: #ffffff !important;
+          color: #f8fafc !important;
+        }
+
+        /* 4. (−) ISSUANCE — soft rose/coral tint */
+        .iwl-grid .ant-table-tbody > tr > td.iwl-cell-issuance {
+          background: rgba(255, 228, 230, 0.48) !important;
+        }
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td.iwl-cell-issuance,
+        .dark .iwl-grid .ant-table-tbody > tr > td.iwl-cell-issuance {
+          background: rgba(136, 19, 55, 0.22) !important;
+        }
+        .iwl-val-issuance { color: #be123c !important; font-variant-numeric: tabular-nums; }
+        [data-theme='dark'] .iwl-val-issuance,
+        .dark .iwl-val-issuance { color: #fda4af !important; }
+        .iwl-val-issuance--return { color: #dc2626 !important; }
+        [data-theme='dark'] .iwl-val-issuance--return,
+        .dark .iwl-val-issuance--return { color: #f87171 !important; }
+
+        /* 5. (=) CLOSING QTY — standout primary indigo highlight */
+        .iwl-grid .ant-table-thead > tr > th.iwl-cell-close-head {
+          background: #312e81 !important;
+          border-left: 1px solid rgba(129, 140, 248, 0.45) !important;
+          border-right: 1px solid rgba(129, 140, 248, 0.45) !important;
+        }
+        .iwl-grid .ant-table-tbody > tr > td.iwl-cell-close {
+          background: rgba(224, 231, 255, 0.78) !important;
+          border-left: 1.5px solid rgba(129, 140, 248, 0.55) !important;
+          border-right: 1.5px solid rgba(129, 140, 248, 0.55) !important;
+        }
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td.iwl-cell-close,
+        .dark .iwl-grid .ant-table-tbody > tr > td.iwl-cell-close {
+          background: rgba(49, 46, 129, 0.36) !important;
+          border-left: 1.5px solid rgba(99, 102, 241, 0.50) !important;
+          border-right: 1.5px solid rgba(99, 102, 241, 0.50) !important;
+        }
+        .iwl-grid .ant-table-tbody > tr > td.iwl-cell-close--negative {
+          background: rgba(254, 226, 226, 0.75) !important;
+          border-left: 1.5px solid rgba(239, 68, 68, 0.55) !important;
+          border-right: 1.5px solid rgba(239, 68, 68, 0.55) !important;
+        }
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr > td.iwl-cell-close--negative,
+        .dark .iwl-grid .ant-table-tbody > tr > td.iwl-cell-close--negative {
+          background: rgba(127, 29, 29, 0.35) !important;
+          border-left: 1.5px solid rgba(248, 113, 113, 0.50) !important;
+          border-right: 1.5px solid rgba(248, 113, 113, 0.50) !important;
+        }
+        .iwl-val-close { color: #3730a3 !important; font-weight: 800 !important; font-variant-numeric: tabular-nums; }
+        [data-theme='dark'] .iwl-val-close,
+        .dark .iwl-val-close { color: #a5b4fc !important; }
+        .iwl-val-close--negative { color: #dc2626 !important; font-weight: 800 !important; font-variant-numeric: tabular-nums; }
+        [data-theme='dark'] .iwl-val-close--negative,
+        .dark .iwl-val-close--negative { color: #fca5a5 !important; }
+
+        /* ── Clean Row Separation & Stage Dividers (Inner/Outer Pairs) ──── */
+        .iwl-grid .ant-table-tbody > tr.iwl-row-stage-break > td {
+          border-top: 2px solid var(--theme-border-strong, #64748b) !important;
+        }
+        .iwl-grid .ant-table-tbody > tr.iwl-row-alt > td:not(.iwl-cell-op):not(.iwl-cell-prod):not(.iwl-cell-subtotal):not(.iwl-cell-issuance):not(.iwl-cell-close):not(.iwl-cell-close--negative) {
+          background: rgba(148, 163, 184, 0.06);
+        }
+        .iwl-grid .ant-table-tbody > tr:hover > td {
+          filter: brightness(0.975);
+          transition: filter 0.14s ease;
+        }
+        [data-theme='dark'] .iwl-grid .ant-table-tbody > tr:hover > td,
+        .dark .iwl-grid .ant-table-tbody > tr:hover > td {
+          filter: brightness(1.12);
         }
         .iwl-val-uom {
           color: var(--theme-text-secondary, ${token.colorTextSecondary}) !important;
@@ -5721,6 +5901,16 @@ const ItemWiseProductionLedger: React.FC = () => {
                       columns={columns}
                       dataSource={g.rows}
                       rowKey="key"
+                      rowClassName={(record: LedgerMetrics, index: number) => {
+                        const classes: string[] = [];
+                        if (index > 0 && g.rows[index - 1]?.stage !== record.stage) {
+                          classes.push('iwl-row-stage-break');
+                        }
+                        if (index % 2 === 1) {
+                          classes.push('iwl-row-alt');
+                        }
+                        return classes.join(' ');
+                      }}
                       pagination={false}
                       scroll={{ x: 1400 }}
                       size="small"
