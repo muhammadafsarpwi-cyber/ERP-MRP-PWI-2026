@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, NotFoundException, Optional, forwardRef } f
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { JournalType } from '../../finance/entities/finance-journal.entity';
 import { CustomerLedgerEntry, CustomerDocumentType } from '../entities/customer-ledger.entity';
 import { Customer } from '../entities/customer.entity';
@@ -675,7 +676,18 @@ export class CustomerLedgerService {
           manager,
         );
       }
-      await this.syncOpeningBalanceGl(companyId, customerId, userId, manager);
+      const previous = existing ? `previous ${Number(existing.debit) > 0 ? "DEBIT" : "CREDIT"} Rs ${Math.max(Number(existing.debit) || 0, Number(existing.credit) || 0).toLocaleString()}` : "none";
+      const glDelta = await this.syncOpeningBalanceGl(companyId, customerId, userId, manager);
+      await recordActivityLog(manager, {
+        actorId: userId,
+        action: existing ? "OPENING_BALANCE_UPDATED" : "OPENING_BALANCE_RECORDED",
+        targetType: "CUSTOMER",
+        targetId: customerId,
+        targetName: customer.customerCode,
+        details:
+          `Opening balance ${docNum} for ${customer.name} set to ${type} Rs ${safeAmount.toLocaleString()} (${previous}). ` +
+          `GL opening balance journal posted: Rs ${Number(glDelta || 0).toLocaleString()} (DR 1100 / CR 3900).`,
+      });
       return saved;
     };
 
@@ -908,7 +920,33 @@ export class CustomerLedgerService {
       divisionName: e.divisionId ? divisionMap.get(e.divisionId) || null : null,
     }));
 
+    // Statement header comes from the company's own settings (no hard-coded details).
+    const companyRows: any[] = (await this.ledgerRepo.manager
+      ?.query?.(
+        `SELECT legal_name, trade_name, address_line1, address_line2, city, state_province, country,
+                phone, email, website, tax_registration_number, registration_number, logo_url
+         FROM public.companies WHERE id = $1 LIMIT 1`,
+        [companyId],
+      )
+      ?.catch?.(() => [])) || [];
+    const co = companyRows[0] || null;
+    const company = co
+      ? {
+          name: co.trade_name || co.legal_name || null,
+          legalName: co.legal_name || null,
+          address: [co.address_line1, co.address_line2, co.city, co.state_province, co.country].filter(Boolean).join(', ') || null,
+          phone: co.phone || null,
+          email: co.email || null,
+          website: co.website || null,
+          ntn: co.tax_registration_number || null,
+          registrationNumber: co.registration_number || null,
+          logoUrl: co.logo_url || null,
+        }
+      : null;
+
     return {
+      company,
+      generatedAt: new Date().toISOString(),
       customer: {
         id: customer.id,
         customerCode: customer.customerCode,

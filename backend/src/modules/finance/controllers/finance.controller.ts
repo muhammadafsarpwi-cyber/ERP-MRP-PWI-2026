@@ -279,7 +279,7 @@ export class FinanceController {
   @HttpCode(HttpStatus.OK)
   async reverseJournal(@Param('id') id: string, @Request() req: any) {
     const resolvedCompanyId = this.resolveCompany(req);
-    const data = await this.financeService.reverseJournal(id, req.user?.id, resolvedCompanyId);
+    const data = await this.financeService.reverseJournal(id, req.user?.id, resolvedCompanyId, req.body?.reason);
     return { success: true, data, message: 'Voucher reversed successfully' };
   }
 

@@ -15,6 +15,15 @@ import { InventoryBalanceService } from '../../inventory/services/inventory-bala
 import { CustomerLedgerService } from '../../customer/services/customer-ledger.service';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
 import { CreateSalesReturnDto } from '../dto';
+import {
+  ChequeClearanceStatus,
+  CustomerPaymentMode,
+  CustomerReceipt,
+  CustomerReceiptType,
+} from '../entities/customer-receipt.entity';
+import { JournalType } from '../../finance/entities/finance-journal.entity';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { CREDIT_NOTE_ADVANCE_MARKER, splitCreditNoteAmount } from './ar-reversal.util';
 import { customerNameMatchKeys } from './customer-match.util';
 import { isCommittedReturnStatus } from './sales-return-status.util';
 import {
@@ -729,31 +738,61 @@ export class SalesReturnService {
       // Resolve Master Customer for CustomerLedger foreign key
       const masterCustomerId = await this.resolveMasterCustomerId(locked.customerId, locked.companyId);
 
-      // Authoritative Customer Ledger Entry: CREDIT
-      try {
-        await this.customerLedgerService.recordEntry(
-          locked.companyId,
-          masterCustomerId,
-          {
-            transactionDate: new Date(),
-            documentType: CustomerDocumentType.CREDIT_NOTE,
-            documentNumber: creditNoteNumber,
-            reference: `SR: ${locked.returnNumber} | INV: ${invoiceNo}`,
-            debit: 0,
-            credit: creditAmount,
-            currency: locked.currency || 'PKR',
-            notes: `Credit Note ${creditNoteNumber} for Sales Return ${locked.returnNumber} (Original Invoice: ${invoiceNo})`,
-          },
-          userId,
-          manager,
-        );
-      } catch (e: any) {
-        this.logger.error(`Failed to post Credit Note to Customer Ledger: ${e.message}`, e.stack);
-        throw new BadRequestException(`Failed to post Credit Note to Customer Ledger: ${e.message}`);
+      // Lock the original invoice (FOR UPDATE) before reading its balance, so a
+      // concurrent payment or credit note cannot interleave with this one.
+      let invoice: SalesInvoice | null = null;
+      if (locked.salesInvoiceId) {
+        invoice = await manager
+          .getRepository(SalesInvoice)
+          .createQueryBuilder('si')
+          .setLock('pessimistic_write')
+          .where('si.id = :id', { id: locked.salesInvoiceId })
+          .getOne();
       }
 
+      // Division: invoice first, then its sales order.
+      let divisionId: string | null = invoice?.divisionId || null;
+      const orderId = invoice?.salesOrderId || locked.salesOrderId || null;
+      if (!divisionId && orderId) {
+        const so = await manager.query('SELECT division_id FROM erp_sales.sales_orders WHERE id = $1', [orderId]);
+        divisionId = so?.[0]?.division_id || null;
+      }
+
+      // Credit beyond the invoice's open balance becomes a customer advance.
+      const { applied, excess } = splitCreditNoteAmount(
+        creditAmount,
+        invoice ? Number(invoice.totalAmount) || 0 : null,
+        invoice ? Number(invoice.paidAmount) || 0 : 0,
+        invoice ? await this.sumPostedCreditNotes(invoice.id, manager) : 0,
+      );
+      const creditDate = locked.returnDate ? String(locked.returnDate).slice(0, 10) : new Date().toISOString().slice(0, 10);
+
+      // Authoritative Customer Ledger Entry: CREDIT (dated on the return date,
+      // tagged with its division and original invoice).
+      await this.customerLedgerService.recordEntry(
+        locked.companyId,
+        masterCustomerId,
+        {
+          transactionDate: creditDate,
+          documentType: CustomerDocumentType.CREDIT_NOTE,
+          documentNumber: creditNoteNumber,
+          reference: `SR: ${locked.returnNumber} | INV: ${invoiceNo}`,
+          debit: 0,
+          credit: creditAmount,
+          currency: locked.currency || 'PKR',
+          divisionId,
+          salesOrderId: orderId,
+          salesInvoiceId: locked.salesInvoiceId || null,
+          notes:
+            `Credit Note ${creditNoteNumber} for Sales Return ${locked.returnNumber} (Original Invoice: ${invoiceNo})` +
+            (excess > 0 ? `. Rs ${excess.toLocaleString()} exceeds the invoice open balance and is held as a customer advance.` : ''),
+        },
+        userId,
+        manager,
+      );
+
       locked.creditNoteNumber = creditNoteNumber;
-      locked.creditNoteDate = new Date();
+      locked.creditNoteDate = new Date(`${creditDate}T00:00:00`);
       locked.creditPosted = true;
       locked.status = locked.stockPosted ? 'COMPLETED' : 'CREDITED';
       locked.updatedBy = userId || null;
@@ -761,7 +800,6 @@ export class SalesReturnService {
 
       // Post GL Credit Note entry (DR 4090 Sales Returns + DR 2150 GST / CR 1100 AR)
       if (this.autoPosting && creditAmount > 0) {
-        const divId = locked.salesOrder?.divisionId || null;
         await this.autoPosting.postSalesReturnCreditNote({
           companyId: locked.companyId,
           returnId: locked.id,
@@ -773,39 +811,126 @@ export class SalesReturnService {
           totalAmount: creditAmount,
           customerId: masterCustomerId || locked.customerId,
           customerName: locked.customer?.companyName || undefined,
-          divisionId: divId,
+          divisionId,
           actorId: userId,
           manager,
         });
       }
 
-      // Automatically adjust original Sales Invoice balance if linked.
-      // Balance = max(0, total - paid - all posted credit notes), so credits and
-      // payments can never overwrite each other.
-      if (locked.salesInvoiceId) {
-        try {
-          const invoice = await manager.getRepository(SalesInvoice).findOne({ where: { id: locked.salesInvoiceId } });
-          if (invoice) {
-            const creditApplied = await this.sumPostedCreditNotes(locked.salesInvoiceId, manager);
-            const total = Number(invoice.totalAmount) || 0;
-            const paid = Number(invoice.paidAmount) || 0;
-            invoice.balance = Math.max(0, total - paid - creditApplied);
-            if (invoice.status !== 'Cancelled') {
-              if (invoice.balance <= 0) {
-                invoice.status = 'Paid';
-              } else if (paid > 0) {
-                invoice.status = 'Partial';
-              }
-            }
-            await manager.getRepository(SalesInvoice).save(invoice);
-          }
-        } catch (err: any) {
-          this.logger.warn(`Could not update original invoice balance for return ${id}: ${err.message}`);
-        }
+      // Excess credit: an on-account advance the customer can apply to later
+      // invoices (Apply Advance), with GL reclass DR 1100 / CR 2100.
+      let advanceReceiptNumber: string | null = null;
+      if (excess > 0.005) {
+        advanceReceiptNumber = await this.recordCreditNoteAdvance(manager, {
+          companyId: locked.companyId,
+          customerId: masterCustomerId,
+          divisionId,
+          creditNoteNumber,
+          returnNumber: locked.returnNumber,
+          invoiceNo,
+          amount: excess,
+          date: creditDate,
+          userId,
+        });
       }
+
+      // Original invoice balance = max(0, total - paid - all posted credit notes).
+      if (invoice) {
+        const creditApplied = await this.sumPostedCreditNotes(invoice.id, manager);
+        const total = Number(invoice.totalAmount) || 0;
+        const paid = Number(invoice.paidAmount) || 0;
+        invoice.balance = Math.max(0, Math.round((total - paid - creditApplied) * 100) / 100);
+        if (String(invoice.status || '').toLowerCase() !== 'cancelled') {
+          if (invoice.balance <= 0) invoice.status = 'Paid';
+          else if (paid > 0 || creditApplied > 0) invoice.status = 'Partial';
+        }
+        await manager.getRepository(SalesInvoice).save(invoice);
+      }
+
+      await recordActivityLog(manager, {
+        actorId: userId,
+        action: 'CREDIT_NOTE_POSTED',
+        targetType: 'SALES_RETURN',
+        targetId: locked.id,
+        targetName: creditNoteNumber,
+        details:
+          `Credit note ${creditNoteNumber} (Rs ${creditAmount.toLocaleString()}) posted for sales return ${locked.returnNumber} against invoice ${invoiceNo}. ` +
+          `Applied to invoice: Rs ${applied.toLocaleString()}.` +
+          (advanceReceiptNumber ? ` Excess Rs ${excess.toLocaleString()} recorded as customer advance ${advanceReceiptNumber}.` : ''),
+      });
     });
 
     return this.findOne(id, companyId);
+  }
+
+  /**
+   * Records the part of a credit note that exceeds the invoice's open balance
+   * as an on-account customer receipt (unallocated advance) and posts the GL
+   * reclass DR 1100 Accounts Receivable / CR 2100 Customer Advances.
+   */
+  private async recordCreditNoteAdvance(
+    manager: EntityManager,
+    p: {
+      companyId: string; customerId: string; divisionId: string | null; creditNoteNumber: string;
+      returnNumber: string; invoiceNo: string; amount: number; date: string; userId?: string;
+    },
+  ): Promise<string> {
+    const receiptRepo = manager.getRepository(CustomerReceipt);
+    await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${p.companyId}|CUSTOMER_RECEIPT_NUMBER`]);
+    const prefix = `RCV-${new Date().getFullYear()}-`;
+    const r = await receiptRepo
+      .createQueryBuilder('r')
+      .withDeleted()
+      .select("MAX(CAST(NULLIF(SUBSTRING(r.receipt_number FROM '([0-9]+)$'), '') AS INT))", 'maxNum')
+      .where('r.company_id = :companyId', { companyId: p.companyId })
+      .andWhere('r.receipt_number LIKE :prefix', { prefix: `${prefix}%` })
+      .getRawOne();
+    const receiptNumber = `${prefix}${String((Number(r?.maxNum) || 0) + 1).padStart(5, '0')}`;
+    const actor = p.userId && /^[0-9a-f-]{36}$/i.test(p.userId) ? p.userId : null;
+
+    const receipt = await receiptRepo.save(
+      receiptRepo.create({
+        companyId: p.companyId,
+        divisionId: p.divisionId,
+        customerId: p.customerId,
+        receiptNumber,
+        receiptDate: p.date,
+        receiptType: CustomerReceiptType.ON_ACCOUNT,
+        paymentMode: CustomerPaymentMode.OTHER,
+        clearanceStatus: ChequeClearanceStatus.CLEARED,
+        amount: p.amount,
+        allocatedAmount: 0,
+        unallocatedAdvanceAmount: p.amount,
+        currency: 'PKR',
+        referenceNo: p.creditNoteNumber,
+        remarks: `${CREDIT_NOTE_ADVANCE_MARKER} Excess of credit note ${p.creditNoteNumber} (sales return ${p.returnNumber}) over the open balance of invoice ${p.invoiceNo}`,
+        status: 'POSTED',
+        createdBy: actor,
+        updatedBy: actor,
+      }),
+    );
+
+    if (this.autoPosting) {
+      await this.autoPosting.postAutoJournal({
+        companyId: p.companyId,
+        journalType: JournalType.GENERAL,
+        voucherType: 'JV',
+        entryDate: new Date(`${p.date}T00:00:00`),
+        description: `Excess credit note ${p.creditNoteNumber} held as customer advance ${receiptNumber}`,
+        referenceType: 'CREDIT_NOTE_ADVANCE',
+        referenceId: receipt.id,
+        divisionId: p.divisionId,
+        partyType: 'CUSTOMER',
+        partyId: p.customerId,
+        actorId: actor || undefined,
+        manager,
+        lines: [
+          { accountCode: '1100', debit: p.amount, credit: 0, description: `AR - excess of credit note ${p.creditNoteNumber}` },
+          { accountCode: '2100', accountCodes: ['2100', '2050'], debit: 0, credit: p.amount, description: `Customer advance ${receiptNumber}` },
+        ],
+      });
+    }
+    return receiptNumber;
   }
 
   /** Credit Note is legal before stock receipt (APPROVED), after receipt (RECEIVED), or on legacy CREDITED rows. */
@@ -850,9 +975,21 @@ export class SalesReturnService {
       throw new BadRequestException('Cannot cancel a return that has already been rejected');
     }
 
+    const previousStatus = salesReturn.status;
     salesReturn.status = 'CANCELLED';
     salesReturn.updatedBy = userId || null;
-    return this.repo.save(salesReturn);
+    return this.repo.manager.transaction(async (manager) => {
+      const saved = await manager.getRepository(SalesReturn).save(salesReturn);
+      await recordActivityLog(manager, {
+        actorId: userId,
+        action: 'SALES_RETURN_CANCELLED',
+        targetType: 'SALES_RETURN',
+        targetId: salesReturn.id,
+        targetName: salesReturn.returnNumber,
+        details: `[Status: ${previousStatus}] Unposted sales return ${salesReturn.returnNumber} cancelled.`,
+      });
+      return saved;
+    });
   }
 
   /**

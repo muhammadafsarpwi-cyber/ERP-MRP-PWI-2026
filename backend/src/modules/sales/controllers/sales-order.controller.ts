@@ -134,7 +134,7 @@ export class SalesOrderController {
   async create(@Req() req: any, @Body() dto: CreateSalesOrderDto) {
     const userId = req.user?.id;
     dto.companyId = req.erpUser?.defaultCompanyId;
-    const order = await this.service.create(dto, userId, this.divisionScope(req));
+    const order = await this.service.create(dto, userId, this.divisionScope(req), req);
     return { success: true, data: order, message: 'Sales order created successfully' };
   }
 
@@ -159,7 +159,7 @@ export class SalesOrderController {
   async confirm(@Req() req: any, @Param('id') id: string, @Body() body?: CreditOverrideDto) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const order = await this.service.confirm(id, userId, companyId, this.divisionScope(req), body);
+    const order = await this.service.confirm(id, userId, companyId, this.divisionScope(req), body, req);
     return { success: true, data: order, message: 'Sales order confirmed' };
   }
 

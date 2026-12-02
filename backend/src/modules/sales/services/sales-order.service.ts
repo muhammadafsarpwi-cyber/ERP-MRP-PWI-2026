@@ -78,7 +78,7 @@ export class SalesOrderService implements OnModuleInit {
    * an order attributed to a division they cannot read (and would then be
    * unable to see their own creation).
    */
-  async create(dto: any, userId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesOrder> {
+  async create(dto: any, userId?: string, allowedDivisionIds?: DivisionAccess, req?: any): Promise<SalesOrder> {
     if (dto.divisionId) {
       assertDivisionInScope(dto.divisionId, allowedDivisionIds);
     }
@@ -201,6 +201,8 @@ export class SalesOrderService implements OnModuleInit {
         creditOverrideReason: dto.creditOverrideReason,
         userId,
         enforceCreditLimit: false,
+        req,
+        targetType: 'SALES_ORDER',
       });
       if (overrideAuditNote) {
         notesWithAudit = notesWithAudit ? `${notesWithAudit}\n${overrideAuditNote}` : overrideAuditNote;
@@ -1115,6 +1117,7 @@ export class SalesOrderService implements OnModuleInit {
     companyId?: string,
     allowedDivisionIds?: DivisionAccess,
     overrideOptions?: CreditOverrideDto,
+    req?: any,
   ): Promise<SalesOrder> {
     const order = await this.findOne(id, companyId, allowedDivisionIds);
     if (order.status !== 'Draft') throw new BadRequestException('Can only confirm orders in Draft status');
@@ -1129,6 +1132,9 @@ export class SalesOrderService implements OnModuleInit {
         creditOverrideReason: overrideOptions?.creditOverrideReason,
         userId,
         enforceCreditLimit: false,
+        req,
+        targetType: 'SALES_ORDER',
+        targetId: order.id,
       });
       if (overrideAuditNote) {
         order.notes = order.notes ? `${order.notes}\n${overrideAuditNote}` : overrideAuditNote;

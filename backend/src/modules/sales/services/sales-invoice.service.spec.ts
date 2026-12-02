@@ -236,6 +236,21 @@ describe('SalesInvoiceService', () => {
         UUID_USER,
       );
     });
+
+    it('H1: propagates a GL posting failure instead of reporting the invoice as posted', async () => {
+      repo.findOne.mockResolvedValue({ ...mockInvoice, status: 'Pending' });
+      repo.save.mockResolvedValue({ ...mockInvoice, status: 'Posted' });
+      const autoPosting = (service as any).autoPosting;
+      autoPosting.postSalesInvoice.mockRejectedValueOnce(new Error('Account 4000 is missing'));
+      await expect(service.post(UUID_INV, UUID_USER)).rejects.toThrow('Account 4000 is missing');
+    });
+
+    it('H1: propagates a customer ledger failure', async () => {
+      repo.findOne.mockResolvedValue({ ...mockInvoice, status: 'Pending' });
+      repo.save.mockResolvedValue({ ...mockInvoice, status: 'Posted' });
+      customerLedgerService.recordEntry.mockRejectedValueOnce(new Error('ledger insert failed'));
+      await expect(service.post(UUID_INV, UUID_USER)).rejects.toThrow('ledger insert failed');
+    });
   });
 
   describe('cancel', () => {

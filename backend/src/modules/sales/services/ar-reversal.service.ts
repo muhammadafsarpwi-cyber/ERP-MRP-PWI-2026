@@ -25,7 +25,7 @@ import { InventoryBalanceService } from '../../inventory/services/inventory-bala
 import { extractAuditActor, isAdministratorRequest } from '../../../common/utils/admin-override.util';
 import { assertDivisionInScope, DivisionAccess } from '../../../common/division-scope.util';
 import { withTransaction } from '../../../common/transaction.util';
-import { deriveInvoiceStatus, requireReversalReason } from './ar-reversal.util';
+import { CREDIT_NOTE_ADVANCE_MARKER, deriveInvoiceStatus, requireReversalReason } from './ar-reversal.util';
 import { isUuid } from './sales-invoice.util';
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
@@ -283,6 +283,27 @@ export class ArReversalService {
   private async reverseCreditNoteCore(manager: EntityManager, ctx: ActionContext, ret: SalesReturn): Promise<string[]> {
     const journals = await this.reverseJournals(manager, ctx, ['SALES_RETURN'], ret.id);
     const cn = ret.creditNoteNumber;
+
+    // An excess credit held as a customer advance is voided with the credit note.
+    if (cn) {
+      const receiptRepo = manager.getRepository(CustomerReceipt);
+      const advances = (await receiptRepo.find({ where: { companyId: ctx.companyId, referenceNo: cn, status: 'POSTED' } }))
+        .filter((r) => String(r.remarks || '').startsWith(CREDIT_NOTE_ADVANCE_MARKER));
+      for (const adv of advances) {
+        if ((Number(adv.allocatedAmount) || 0) > 0.009) {
+          throw new ConflictException(
+            `Credit note ${cn} created customer advance ${adv.receiptNumber}, which has already been applied to invoices. ` +
+              `Reverse advance ${adv.receiptNumber} first, then reverse the credit note.`,
+          );
+        }
+        journals.push(...(await this.reverseJournals(manager, ctx, ['CREDIT_NOTE_ADVANCE'], adv.id)));
+        adv.status = 'REVERSED';
+        adv.unallocatedAdvanceAmount = 0;
+        adv.updatedBy = ctx.actorId || null;
+        adv.remarks = `${adv.remarks} | REVERSED with credit note ${cn} (${todayIso()}): ${ctx.reason}`.slice(0, 2000);
+        await receiptRepo.save(adv);
+      }
+    }
     if (cn) {
       const rows = await manager.getRepository(CustomerLedgerEntry).find({
         where: { companyId: ctx.companyId, documentType: CustomerDocumentType.CREDIT_NOTE, documentNumber: In([cn, `REV-${cn}`]) },
@@ -379,6 +400,37 @@ export class ArReversalService {
     return receipt;
   }
 
+  /**
+   * Undo every application of an advance receipt: invoices get their balance
+   * back, ADVANCE_ADJUSTMENT journals (DR 2100 / CR 1100) are mirrored and the
+   * amount returns to the receipt's unallocated advance. Ledger net is unchanged.
+   */
+  private async unapplyAdvanceReceipt(manager: EntityManager, ctx: ActionContext, receipt: CustomerReceipt) {
+    const allocRepo = manager.getRepository(CustomerReceiptAllocation);
+    const allocations = await allocRepo.find({ where: { receiptId: receipt.id, companyId: ctx.companyId, status: 'POSTED' } });
+    const invoices: string[] = [];
+    let amount = 0;
+    for (const invoiceId of [...new Set(allocations.map((a) => a.salesInvoiceId))].sort()) {
+      const inv = await this.lockInvoice(manager, invoiceId, ctx.companyId);
+      const amt = round2(allocations.filter((a) => a.salesInvoiceId === invoiceId).reduce((s, a) => s + (Number(a.allocatedAmount) || 0), 0));
+      inv.paidAmount = Math.max(0, round2((Number(inv.paidAmount) || 0) - amt));
+      await this.refreshInvoice(manager, inv);
+      invoices.push(inv.invoiceNo);
+      amount = round2(amount + amt);
+    }
+    for (const a of allocations) {
+      a.status = 'REVERSED';
+      a.notes = `${a.notes ? `${a.notes} | ` : ''}Application reversed: ${ctx.reason}`.slice(0, 1000);
+      await allocRepo.save(a);
+    }
+    const journals = await this.reverseJournals(manager, ctx, ['ADVANCE_ADJUSTMENT'], receipt.id);
+    receipt.allocatedAmount = 0;
+    receipt.unallocatedAdvanceAmount = round2(Number(receipt.amount) || 0);
+    receipt.updatedBy = ctx.actorId || null;
+    await manager.getRepository(CustomerReceipt).save(receipt);
+    return { amount, invoices, journals };
+  }
+
   /** Reverse (or cancel) a posted cash, bank-transfer or cheque receipt. */
   async reverseReceipt(
     id: string,
@@ -396,6 +448,23 @@ export class ArReversalService {
         throw new BadRequestException(
           `Receipt ${receipt.receiptNumber} is ${previousStatus}. Only posted receipts can be ${mode === 'CANCEL' ? 'cancelled' : 'reversed'}.`,
         );
+      }
+      if (String(receipt.remarks || '').startsWith(CREDIT_NOTE_ADVANCE_MARKER)) {
+        // A credit-note advance is voided by reversing its credit note. Here we
+        // only undo its applications so the money returns to the advance.
+        const undone = await this.unapplyAdvanceReceipt(manager, ctx, receipt);
+        await this.audit(manager, ctx, {
+          action: 'ADVANCE_APPLICATIONS_REVERSED',
+          targetType: 'CUSTOMER_RECEIPT',
+          targetId: receipt.id,
+          targetName: receipt.receiptNumber,
+          previousStatus,
+          details:
+            `Applications of credit-note advance ${receipt.receiptNumber} reversed (Rs ${undone.amount.toLocaleString()}). ` +
+            `Invoices restored: ${undone.invoices.join(', ') || 'none'}. GL journals reversed: ${undone.journals.join(', ') || 'none'}. ` +
+            'The advance stays open; reverse the credit note to void it.',
+        });
+        return { id: receipt.id, receiptNumber: receipt.receiptNumber, status: receipt.status, journals: undone.journals, invoices: undone.invoices, ledgerDebit: 0 };
       }
       const result = await this.reverseReceiptCore(manager, ctx, receipt);
       receipt.status = mode === 'CANCEL' ? 'CANCELLED' : 'REVERSED';
@@ -420,6 +489,11 @@ export class ArReversalService {
     const ctx = await this.begin(req, reason, companyId, allowedDivisionIds);
     return withTransaction(this.dataSource, async (manager) => {
       const receipt = await this.lockReceipt(manager, id, ctx);
+      if (String(receipt.remarks || '').startsWith(CREDIT_NOTE_ADVANCE_MARKER)) {
+        throw new BadRequestException(
+          `Receipt ${receipt.receiptNumber} is an advance created by credit note ${receipt.referenceNo}. Reverse the credit note instead of deleting this receipt.`,
+        );
+      }
       const previousStatus = String(receipt.status || 'POSTED');
       let result = { journals: [] as string[], invoices: [] as string[], ledgerDebit: 0 };
       const isLive = previousStatus.toUpperCase() === 'POSTED' && String(receipt.clearanceStatus).toUpperCase() !== 'BOUNCED';
@@ -454,6 +528,11 @@ export class ArReversalService {
     return withTransaction(this.dataSource, async (manager) => {
       const receipt = await this.lockReceipt(manager, id, ctx);
       const previousStatus = String(receipt.status || '');
+      if (String(receipt.remarks || '').startsWith(CREDIT_NOTE_ADVANCE_MARKER)) {
+        throw new BadRequestException(
+          `Receipt ${receipt.receiptNumber} is an advance created by credit note ${receipt.referenceNo}. It is restored only by reopening and re-posting the credit note.`,
+        );
+      }
       if (!['REVERSED', 'CANCELLED'].includes(previousStatus.toUpperCase())) {
         throw new BadRequestException(`Receipt ${receipt.receiptNumber} is ${previousStatus}. Only reversed or cancelled receipts can be reopened.`);
       }

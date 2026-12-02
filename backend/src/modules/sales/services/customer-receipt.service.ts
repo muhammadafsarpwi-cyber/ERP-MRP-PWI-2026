@@ -12,6 +12,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { withTransaction } from '../../../common/transaction.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import {
   extractAuditActor,
   isAdministratorRequest,
@@ -78,10 +79,10 @@ export class CustomerReceiptService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    await this.ensureSchemaAndBackfill();
+    await this.ensureSchema();
   }
 
-  async ensureSchemaAndBackfill(): Promise<void> {
+  async ensureSchema(): Promise<void> {
     try {
       await ensureSalesInvoiceSchema(this.receiptRepo.manager, this.logger);
       await this.receiptRepo.manager.query(`
@@ -156,100 +157,11 @@ export class CustomerReceiptService implements OnModuleInit {
         await this.autoPosting.ensureSystemArAccounts(co.id).catch(() => undefined);
       }
 
-      // Idempotent backfill of SI-2026-00004 & any Posted/Partial/Paid invoices missing Customer Ledger debits
-      await this.backfillInvoicesToLedgerAndGl();
-      this.logger.log('Customer Receipts & Allocations schema and invoice ledger backfill verified.');
+      // No data mutations on start-up: only schema and chart-of-accounts checks run here.
+      this.logger.log('Customer Receipts & Allocations schema verified.');
     } catch (err: any) {
-      this.logger.warn(`CustomerReceiptService schema/backfill warning: ${err?.message || err}`);
+      this.logger.warn(`CustomerReceiptService schema warning: ${err?.message || err}`);
     }
-  }
-
-  private async backfillInvoicesToLedgerAndGl(): Promise<void> {
-    const invoices: any[] = await this.receiptRepo.manager
-      .query(
-        `SELECT si.*, so.order_number AS soc_number
-         FROM erp_sales.sales_invoices si
-         LEFT JOIN erp_sales.sales_orders so ON so.id = si.sales_order_id
-         WHERE si.deleted_at IS NULL
-           AND LOWER(COALESCE(si.status, 'pending')) <> 'cancelled'
-           AND (
-             LOWER(COALESCE(si.status, 'pending')) IN ('posted', 'partial', 'paid', 'settled')
-             OR si.invoice_no = 'SI-2026-00004'
-           )
-         ORDER BY si.invoice_date ASC, si.created_at ASC`,
-      )
-      .catch(() => []);
-
-    const touchedCustomers = new Set<string>();
-
-    for (const row of invoices || []) {
-      if (row.invoice_no === 'SI-2026-00004' && String(row.status || '').toLowerCase() === 'pending') {
-        await this.receiptRepo.manager.query(
-          `UPDATE erp_sales.sales_invoices SET status = 'Posted', updated_at = now() WHERE id = $1`,
-          [row.id],
-        );
-      }
-
-      const masterCustomer = await this.resolveMasterCustomerRecord(row.customer_id, row.company_id).catch(() => null);
-      if (!masterCustomer) continue;
-
-      const existingLedger = await this.ledgerEntryRepo.findOne({
-        where: {
-          companyId: row.company_id,
-          customerId: masterCustomer.id,
-          documentType: CustomerDocumentType.SALES_INVOICE,
-          documentNumber: row.invoice_no,
-        },
-      });
-
-      if (!existingLedger) {
-        await this.customerLedgerService.recordEntry(
-          row.company_id,
-          masterCustomer.id,
-          {
-            transactionDate: row.invoice_date || new Date(),
-            documentType: CustomerDocumentType.SALES_INVOICE,
-            documentNumber: row.invoice_no,
-            reference: row.soc_number || row.delivery_number || row.invoice_no,
-            debit: Number(row.total_amount) || 0,
-            credit: 0,
-            currency: 'PKR',
-            dueDate: row.due_date || null,
-            paymentTerms: row.payment_terms || masterCustomer.paymentTerms || 'Cash / Immediate',
-            divisionId: row.division_id || null,
-            salesOrderId: row.sales_order_id || null,
-            socNumber: row.soc_number || null,
-            salesInvoiceId: row.id,
-            notes: `Sales invoice ${row.invoice_no} posted`,
-          },
-          row.created_by || undefined,
-        );
-        touchedCustomers.add(`${row.company_id}:${masterCustomer.id}`);
-      }
-
-      await this.autoPosting
-        .postSalesInvoice(
-          row.company_id,
-          row.invoice_no,
-          row.id,
-          Number(row.total_amount) || 0,
-          row.created_by || undefined,
-          undefined,
-          row.invoice_date ? new Date(row.invoice_date) : new Date(),
-        )
-        .catch(() => undefined);
-    }
-
-    // Also recalculate running balance for any customer with ledger entries where running_balance may be 0
-    const ledgerCusts: any[] = await this.receiptRepo.manager
-      .query(`SELECT DISTINCT company_id, customer_id FROM public.customer_ledger`)
-      .catch(() => []);
-    for (const pair of ledgerCusts || []) {
-      await this.customerLedgerService
-        .recalculateRunningBalances(pair.customer_id, pair.company_id)
-        .catch(() => undefined);
-    }
-    void touchedCustomers;
   }
 
   async resolveMasterCustomerRecord(
@@ -971,11 +883,24 @@ export class CustomerReceiptService implements OnModuleInit {
           invoiceNumbers: usage.invoices,
           adjustmentDate: adjDateObj,
           amount: usage.totalUsed,
+          customerId: masterCustomer.id,
           customerName: masterCustomer.name,
+          divisionId: usage.receipt.divisionId || targets[0]?.invoice?.divisionId || null,
           actorId: safeUserId,
           manager,
         });
         journalsPosted.push(j.journalNumber);
+
+        await recordActivityLog(manager, {
+          actorId: safeUserId,
+          action: 'ADVANCE_APPLIED',
+          targetType: 'CUSTOMER_RECEIPT',
+          targetId: usage.receipt.id,
+          targetName: usage.receipt.receiptNumber,
+          details:
+            `Advance Rs ${usage.totalUsed.toLocaleString()} from ${usage.receipt.receiptNumber} applied to ${usage.invoices.join(', ')} ` +
+            `for ${masterCustomer.name}. GL journal ${j.journalNumber} (DR 2100 / CR 1100).`,
+        });
 
         // Record zero-impact audit entry in customer_ledger so statement traces the adjustment with zero double-counting
         await this.customerLedgerService.recordEntry(
@@ -1066,8 +991,21 @@ export class CustomerReceiptService implements OnModuleInit {
         clearanceDate: new Date(`${clearDateStr}T00:00:00Z`),
         amount: Number(receipt.amount) || 0,
         bankAccountId: bankAcct.accountId,
+        customerId: receipt.customerId,
+        divisionId: receipt.divisionId || null,
         actorId: safeUserId,
         manager,
+      });
+
+      await recordActivityLog(manager, {
+        actorId: safeUserId,
+        action: 'CHEQUE_CLEARED',
+        targetType: 'CUSTOMER_RECEIPT',
+        targetId: receipt.id,
+        targetName: receipt.receiptNumber,
+        details:
+          `Cheque ${receipt.chequeNumber || '-'} on receipt ${receipt.receiptNumber} (Rs ${(Number(receipt.amount) || 0).toLocaleString()}) cleared on ${clearDateStr}.` +
+          (dto.remarks?.trim() ? ` Remarks: ${dto.remarks.trim()}` : ''),
       });
     });
 
@@ -1136,6 +1074,8 @@ export class CustomerReceiptService implements OnModuleInit {
           receipt.clearanceStatus === ChequeClearanceStatus.CLEARED ? receipt.bankAccountId : null,
         creditAccountCode:
           receipt.clearanceStatus === ChequeClearanceStatus.CLEARED ? '1010' : '1020',
+        customerId: receipt.customerId,
+        divisionId: receipt.divisionId || null,
         actorId: safeUserId,
         manager,
       });
@@ -1167,6 +1107,17 @@ export class CustomerReceiptService implements OnModuleInit {
       receipt.remarks = `${receipt.remarks ? `${receipt.remarks} | ` : ''}BOUNCED (${bounceDateStr}): ${dto.reason}`;
       receipt.updatedBy = safeUserId || null;
       await receiptRepo.save(receipt);
+
+      await recordActivityLog(manager, {
+        actorId: safeUserId,
+        action: 'CHEQUE_BOUNCED',
+        targetType: 'CUSTOMER_RECEIPT',
+        targetId: receipt.id,
+        targetName: receipt.receiptNumber,
+        details:
+          `Cheque ${receipt.chequeNumber || '-'} on receipt ${receipt.receiptNumber} (Rs ${totalAmt.toLocaleString()}) bounced on ${bounceDateStr}. ` +
+          `Invoice payments reversed: Rs ${reversedInvoiceAmount.toLocaleString()}; advance reversed: Rs ${reversedAdvanceAmount.toLocaleString()}. Reason: ${dto.reason}`,
+      });
     });
 
     return this.getReceipt(id, companyId, allowedDivisionIds);

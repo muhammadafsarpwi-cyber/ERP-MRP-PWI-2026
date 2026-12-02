@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { CustomerReceiptService } from './customer-receipt.service';
 import { CustomerCreditService } from './customer-credit.service';
 import { CustomerLedgerService } from '../../customer/services/customer-ledger.service';
@@ -307,6 +307,7 @@ describe('CustomerReceipt, Advance Allocation, Credit Control & Running Balance'
       ledgerService,
       receiptService,
       autoPosting,
+      manager,
     };
   }
 
@@ -456,7 +457,36 @@ describe('CustomerReceipt, Advance Allocation, Credit Control & Running Balance'
       }),
     ).rejects.toThrow(BadRequestException);
 
-    // With override + reason => allowed + audit note returned
+    // H4: a non-Administrator cannot override, even with a reason
+    await expect(
+      creditService.assertAllowedOrOverride({
+        companyId: COMP_ID,
+        customerId: CUST_ID,
+        proposedAmount: 100000,
+        documentLabel: 'Delivery DN-2026-09999',
+        creditOverride: true,
+        creditOverrideReason: 'Director approved PDC cheque on file',
+        userId: USER_ID,
+        req: { user: { id: USER_ID, role: 'Sales Officer' } },
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    const adminReq = { user: { id: USER_ID, email: 'admin@example.test', role: 'Administrator' } };
+    // Administrator with a too-short reason is rejected
+    await expect(
+      creditService.assertAllowedOrOverride({
+        companyId: COMP_ID,
+        customerId: CUST_ID,
+        proposedAmount: 100000,
+        documentLabel: 'Delivery DN-2026-09999',
+        creditOverride: true,
+        creditOverrideReason: 'ok',
+        userId: USER_ID,
+        req: adminReq,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Administrator + reason => allowed, audit note returned and activity_logs row written
     const res = await creditService.assertAllowedOrOverride({
       companyId: COMP_ID,
       customerId: CUST_ID,
@@ -465,9 +495,12 @@ describe('CustomerReceipt, Advance Allocation, Credit Control & Running Balance'
       creditOverride: true,
       creditOverrideReason: 'Director approved PDC cheque on file',
       userId: USER_ID,
+      req: adminReq,
     });
-    expect(res.overrideAuditNote).toContain('[CREDIT OVERRIDE');
+    expect(res.overrideAuditNote).toContain('[Credit override');
     expect(res.overrideAuditNote).toContain('Director approved PDC cheque on file');
+    const auditCall = suite.customerRepo.manager.query.mock.calls.find((c: any[]) => String(c[0]).includes('INSERT INTO activity_logs'));
+    expect(auditCall?.[1]?.[2]).toBe('CREDIT_OVERRIDE');
 
     // Sales Order / SOC mode (enforceCreditLimit: false): exceeding credit limit is informational only (never blocks)
     suite.customerRepo.findOne.mockResolvedValue({
@@ -513,6 +546,91 @@ describe('CustomerReceipt, Advance Allocation, Credit Control & Running Balance'
         enforceCreditLimit: false,
       }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('H5/H7: cheque clearance and bounce tag the customer on the GL and write activity_logs rows', async () => {
+    const suite = createInMemorySuite();
+    const pdc = await suite.receiptService.createReceipt(
+      {
+        customerId: CUST_ID,
+        divisionId: DIV_ID,
+        receiptDate: '2026-11-20',
+        receiptType: 'ADVANCE_PAYMENT',
+        paymentMode: 'CHEQUE',
+        clearanceStatus: 'PENDING_CLEARANCE',
+        chequeNumber: 'CHQ-1001',
+        chequeDate: '2026-11-25',
+        bankAccountId: BANK_ACCT_ID,
+        amount: 40000,
+      } as any,
+      USER_ID,
+      COMP_ID,
+    );
+
+    suite.manager.query = jest.fn().mockResolvedValue([]);
+    await suite.receiptService.clearCheque(pdc.id, { clearanceDate: '2026-11-26' } as any, USER_ID, COMP_ID);
+    expect(suite.autoPosting.postChequeClearance).toHaveBeenCalledWith(
+      expect.objectContaining({ customerId: CUST_ID, divisionId: DIV_ID, amount: 40000 }),
+    );
+    let audits = suite.manager.query.mock.calls.filter((c: any[]) => String(c[0]).includes('INSERT INTO activity_logs'));
+    expect(audits.map((c: any[]) => c[1][2])).toEqual(['CHEQUE_CLEARED']);
+
+    await suite.receiptService.bounceCheque(pdc.id, { bounceDate: '2026-11-28', reason: 'Insufficient funds' } as any, USER_ID, COMP_ID);
+    expect(suite.autoPosting.postChequeBounce).toHaveBeenCalledWith(
+      expect.objectContaining({ customerId: CUST_ID, divisionId: DIV_ID, totalAmount: 40000 }),
+    );
+    audits = suite.manager.query.mock.calls.filter((c: any[]) => String(c[0]).includes('INSERT INTO activity_logs'));
+    expect(audits.map((c: any[]) => c[1][2])).toEqual(['CHEQUE_CLEARED', 'CHEQUE_BOUNCED']);
+  });
+
+  it('H5/H7: applying an advance tags the customer on the GL and writes an ADVANCE_APPLIED audit row', async () => {
+    const suite = createInMemorySuite();
+    const adv = await suite.receiptService.createReceipt(
+      {
+        customerId: CUST_ID,
+        divisionId: DIV_ID,
+        receiptDate: '2026-11-10',
+        receiptType: 'ADVANCE_PAYMENT',
+        paymentMode: 'ONLINE',
+        bankAccountId: BANK_ACCT_ID,
+        amount: 60000,
+      },
+      USER_ID,
+      COMP_ID,
+    );
+    suite.manager.query = jest.fn().mockResolvedValue([]);
+    await suite.receiptService.applyAdvanceToInvoices(
+      {
+        customerId: CUST_ID,
+        receiptId: adv.id,
+        adjustmentDate: '2026-11-22',
+        invoiceAllocations: [{ salesInvoiceId: INV1_ID, allocatedAmount: 60000 }],
+      },
+      USER_ID,
+      COMP_ID,
+    );
+    expect(suite.autoPosting.postAdvanceAdjustment).toHaveBeenCalledWith(
+      expect.objectContaining({ amount: 60000, customerId: CUST_ID }),
+    );
+    const audits = suite.manager.query.mock.calls.filter((c: any[]) => String(c[0]).includes('INSERT INTO activity_logs'));
+    expect(audits.map((c: any[]) => c[1][2])).toContain('ADVANCE_APPLIED');
+  });
+
+  it('H2: startup schema check only runs DDL / chart-of-accounts seeding and never touches invoices or the ledger', async () => {
+    const query = jest.fn().mockResolvedValue([]);
+    const receiptRepo: any = { manager: { query, getRepository: () => ({ findOne: jest.fn(), save: jest.fn() }) } };
+    const service = new CustomerReceiptService(
+      receiptRepo, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      {} as any, { ensureSystemArAccounts: jest.fn() } as any, {} as any,
+    );
+    await service.onModuleInit();
+    const sqls = query.mock.calls.map((c: any[]) => String(c[0]));
+    expect(sqls.length).toBeGreaterThan(0);
+    for (const sql of sqls) {
+      expect(sql).not.toMatch(/UPDATE\s+(erp_sales\.)?sales_invoices/i);
+      expect(sql).not.toMatch(/(INSERT INTO|UPDATE|DELETE FROM)\s+(public\.)?customer_ledger/i);
+      expect(sql).not.toContain('SI-2026-00004');
+    }
   });
 
   it('validates seeded PostgreSQL division UUIDs and division name/code inputs without divisionId UUID error', async () => {

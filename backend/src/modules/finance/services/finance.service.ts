@@ -7,6 +7,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
 import { withTransaction } from '../../../common/transaction.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import {
   FinanceAccount,
   FinanceAccountGroup,
@@ -367,7 +368,8 @@ export class FinanceService {
       ),
     );
 
-    const [divRows, custRows, suppRows] = await Promise.all([
+    const numbers = journals.map((j) => j.journalNumber).filter(Boolean);
+    const [divRows, custRows, suppRows, revRows] = await Promise.all([
       divIds.length
         ? this.dataSource
             .query(`SELECT id, division_code, name FROM public.divisions WHERE id = ANY($1::uuid[])`, [divIds])
@@ -391,7 +393,19 @@ export class FinanceService {
             )
             .catch(() => [])
         : Promise.resolve([]),
+      numbers.length
+        ? this.dataSource
+            .query(
+              `SELECT journal_number, substring(description from '^Reversal of ([^ ]+)') AS original
+               FROM public.finance_journals
+               WHERE company_id = $1 AND status = 'POSTED' AND description LIKE 'Reversal of %'
+                 AND substring(description from '^Reversal of ([^ ]+)') = ANY($2::text[])`,
+              [companyId, numbers],
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
     ]);
+    const reversedBy = new Map<string, string>((revRows || []).map((r: any) => [r.original, r.journal_number]));
 
     const divMap = new Map((divRows || []).map((d: any) => [d.id, d.name]));
     const partyMap = new Map<string, string>();
@@ -402,6 +416,9 @@ export class FinanceService {
       ...j,
       divisionName: j.divisionId ? divMap.get(j.divisionId) || null : null,
       partyName: j.partyId ? partyMap.get(j.partyId) || null : null,
+      // Original journals stay POSTED when reversed; this flags them for the UI.
+      isReversed: reversedBy.has(j.journalNumber) || j.status === JournalStatus.REVERSED,
+      reversedByJournalNumber: reversedBy.get(j.journalNumber) || null,
     }));
   }
 
@@ -631,57 +648,97 @@ export class FinanceService {
     return this.findJournal(id, journal.companyId);
   }
 
-  async reverseJournal(id: string, actorId?: string, companyId?: string) {
-    const journal = await this.journalRepo.findOne({ where: { id }, relations: ['lines'] });
-    if (!journal) throw new NotFoundException('Journal not found');
-    if (companyId && journal.companyId !== companyId) {
-      throw new ForbiddenException('Journal belongs to another company');
-    }
-    if (journal.status !== JournalStatus.POSTED) {
-      throw new BadRequestException('Only posted journals can be reversed');
-    }
-    const num = await this.nextJournalNumber(journal.companyId, 'GENERAL', 'JV');
-    const revLines = journal.lines.map((l) =>
-      this.lineRepo.create({
-        lineNumber: l.lineNumber,
-        accountId: l.accountId,
-        description: `REVERSAL of ${journal.journalNumber}: ${l.description ?? ''}`,
-        debit: l.credit,
-        credit: l.debit,
-        referenceType: 'REVERSAL',
-        referenceId: journal.id,
-        divisionId: l.divisionId ?? journal.divisionId ?? null,
-        partyType: l.partyType ?? journal.partyType ?? null,
-        partyId: l.partyId ?? journal.partyId ?? null,
-        createdBy: actorId ?? null,
-      }),
-    );
-    const reversal = this.journalRepo.create({
-      companyId: journal.companyId,
-      journalNumber: num,
-      journalType: JournalType.GENERAL,
-      voucherType: 'JV',
-      entryDate: new Date(),
-      periodId: journal.periodId,
-      fiscalYearId: journal.fiscalYearId,
-      divisionId: journal.divisionId ?? null,
-      partyType: journal.partyType ?? null,
-      partyId: journal.partyId ?? null,
-      description: `Reversal of ${journal.journalNumber}`,
-      status: JournalStatus.POSTED,
-      totalDebit: journal.totalCredit,
-      totalCredit: journal.totalDebit,
-      postedAt: new Date(),
-      postedBy: actorId ?? null,
-      createdBy: actorId ?? null,
-      lines: revLines,
-    });
+  /**
+   * Manually reverse a posted journal.
+   *
+   * Convention shared with FinanceAutoPostingService.reverseDocumentJournals:
+   * the ORIGINAL stays POSTED and exactly ONE mirror journal is POSTED under
+   * `<referenceType>_REVERSAL` with the description "Reversal of <number>".
+   * Every report sums POSTED journals only, so the pair nets to zero. (The old
+   * behaviour flipped the original to REVERSED, which dropped it from reports
+   * while the mirror stayed in, double-counting the reversal.)
+   */
+  async reverseJournal(id: string, actorId?: string, companyId?: string, reason?: string) {
+    const isUuidLike = (v: any) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
+    const actor = isUuidLike(actorId) ? actorId! : null;
     await withTransaction(this.dataSource, async (manager) => {
+      const jRepo = manager.getRepository(FinanceJournal);
+      const locked = await jRepo
+        .createQueryBuilder('j')
+        .setLock('pessimistic_write')
+        .where('j.id = :id', { id })
+        .getOne();
+      if (!locked) throw new NotFoundException('Journal not found');
+      if (companyId && locked.companyId !== companyId) {
+        throw new ForbiddenException('Journal belongs to another company');
+      }
+      if (locked.status !== JournalStatus.POSTED) {
+        throw new BadRequestException('Only posted journals can be reversed');
+      }
+      const journal = await jRepo.findOne({ where: { id }, relations: ['lines'] });
+      if (!journal) throw new NotFoundException('Journal not found');
+      if (/^Reversal of /i.test(String(journal.description || '')) || /_REVERSAL$|^REVERSAL$/.test(String(journal.referenceType || ''))) {
+        throw new BadRequestException(`${journal.journalNumber} is itself a reversal journal and cannot be reversed again.`);
+      }
+
+      const revType = journal.referenceType ? `${journal.referenceType}_REVERSAL` : 'REVERSAL';
+      const revRefId = journal.referenceId || journal.id;
+      const existing = await jRepo.find({ where: { companyId: journal.companyId, referenceType: revType, referenceId: revRefId } });
+      const prefix = `Reversal of ${journal.journalNumber}`;
+      if ((existing || []).some((j) => j.status === JournalStatus.POSTED && (String(j.description || '') === prefix || String(j.description || '').startsWith(`${prefix} `)))) {
+        throw new BadRequestException(`Journal ${journal.journalNumber} has already been reversed.`);
+      }
+
+      const num = await this.nextJournalNumber(journal.companyId, 'GENERAL', 'JV');
+      const note = String(reason || '').trim().slice(0, 300);
+      const revLines = journal.lines.map((l) =>
+        this.lineRepo.create({
+          lineNumber: l.lineNumber,
+          accountId: l.accountId,
+          description: `Reversal of ${journal.journalNumber}: ${l.description ?? ''}`.slice(0, 500),
+          debit: l.credit,
+          credit: l.debit,
+          referenceType: revType,
+          referenceId: revRefId,
+          divisionId: l.divisionId ?? journal.divisionId ?? null,
+          partyType: l.partyType ?? journal.partyType ?? null,
+          partyId: l.partyId ?? journal.partyId ?? null,
+          createdBy: actor,
+        }),
+      );
+      const reversal = jRepo.create({
+        companyId: journal.companyId,
+        journalNumber: num,
+        journalType: JournalType.GENERAL,
+        voucherType: 'JV',
+        entryDate: new Date(),
+        periodId: journal.periodId,
+        fiscalYearId: journal.fiscalYearId,
+        referenceType: revType,
+        referenceId: revRefId,
+        divisionId: journal.divisionId ?? null,
+        partyType: journal.partyType ?? null,
+        partyId: journal.partyId ?? null,
+        description: `Reversal of ${journal.journalNumber}${note ? ` - ${note}` : ''}`,
+        status: JournalStatus.POSTED,
+        totalDebit: journal.totalCredit,
+        totalCredit: journal.totalDebit,
+        postedAt: new Date(),
+        postedBy: actor,
+        createdBy: actor,
+        lines: revLines,
+      });
       await manager.save(reversal);
-      journal.status = JournalStatus.REVERSED;
-      await manager.save(journal);
+      await recordActivityLog(manager, {
+        actorId: actor,
+        action: 'JOURNAL_REVERSED',
+        targetType: 'FINANCE_JOURNAL',
+        targetId: journal.id,
+        targetName: journal.journalNumber,
+        details: `Journal ${journal.journalNumber} (Rs ${Number(journal.totalDebit || 0).toLocaleString()}) reversed by mirror journal ${num}. The original stays posted.${note ? ` Reason: ${note}` : ''}`,
+      });
     });
-    return this.findJournal(id, journal.companyId);
+    return this.findJournal(id, companyId);
   }
 
   async deleteJournal(id: string, companyId?: string) {

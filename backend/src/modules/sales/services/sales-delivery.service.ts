@@ -398,6 +398,8 @@ export class SalesDeliveryService implements OnModuleInit {
         creditOverride: dto.creditOverride,
         creditOverrideReason: dto.creditOverrideReason,
         userId,
+        req,
+        targetType: 'SALES_DELIVERY',
       });
       if (overrideAuditNote) {
         deliveryNotes = deliveryNotes ? `${deliveryNotes}\n${overrideAuditNote}` : overrideAuditNote;
@@ -1678,22 +1680,6 @@ export class SalesDeliveryService implements OnModuleInit {
       });
     }
 
-    if (this.customerCreditService) {
-      const { overrideAuditNote } = await this.customerCreditService.assertAllowedOrOverride({
-        companyId: delivery.companyId,
-        customerId: delivery.customerId,
-        proposedAmount: Number(delivery.totalAmount) || 0,
-        documentLabel: `Confirm Delivery ${delivery.deliveryNumber}`,
-        creditOverride: overrideOptions?.creditOverride,
-        creditOverrideReason: overrideOptions?.creditOverrideReason,
-        userId,
-      });
-      if (overrideAuditNote) {
-        delivery.notes = delivery.notes ? `${delivery.notes}\n${overrideAuditNote}` : overrideAuditNote;
-        await this.repo.save(delivery);
-      }
-    }
-
     const lines = await this.lineRepo.find({ where: { deliveryId: id } });
     if (lines.length === 0) {
       throw new BadRequestException('Delivery has no lines to confirm');
@@ -1730,6 +1716,32 @@ export class SalesDeliveryService implements OnModuleInit {
       }
       if (locked.status !== 'DELIVERED' && locked.status !== 'SHIPPED') {
         throw new BadRequestException('Can only confirm deliveries in DELIVERED or SHIPPED status');
+      }
+
+      // H4: credit policy is evaluated INSIDE the confirmation transaction,
+      // serialized per customer, so two concurrent confirmations cannot both
+      // pass the limit; an Administrator override is audited in this transaction.
+      let creditOverrideNote: string | null = null;
+      if (this.customerCreditService) {
+        if (typeof (manager as any).query === 'function') {
+          await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            `${delivery.companyId}|CUSTOMER_CREDIT|${delivery.customerId}`,
+          ]);
+        }
+        const { overrideAuditNote } = await this.customerCreditService.assertAllowedOrOverride({
+          companyId: delivery.companyId,
+          customerId: delivery.customerId,
+          proposedAmount: Number(delivery.totalAmount) || 0,
+          documentLabel: `Confirm Delivery ${delivery.deliveryNumber}`,
+          creditOverride: overrideOptions?.creditOverride,
+          creditOverrideReason: overrideOptions?.creditOverrideReason,
+          userId,
+          req,
+          manager,
+          targetType: 'SALES_DELIVERY',
+          targetId: delivery.id,
+        });
+        creditOverrideNote = overrideAuditNote;
       }
 
       // Legacy guard: stock was already deducted for this delivery by an older
@@ -1851,9 +1863,13 @@ export class SalesDeliveryService implements OnModuleInit {
         this.logger.warn(`Ledger entries already exist for delivery ${delivery.deliveryNumber}. Skipping balance re-deduction.`);
       }
 
+      if (creditOverrideNote) {
+        delivery.notes = delivery.notes ? `${delivery.notes}\n${creditOverrideNote}` : creditOverrideNote;
+      }
       await manager.update(SalesDelivery, delivery.id, {
         status: 'CONFIRMED',
         updatedBy: safeUserId,
+        ...(creditOverrideNote ? { notes: delivery.notes } : {}),
       });
       return true;
     });

@@ -6,7 +6,13 @@ import {
 } from 'antd';
 import { ArReconciliationCard } from '../../components/sales/ArReconciliationCard';
 import {
-  PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined,
+  downloadCustomerStatementPdf,
+  fetchCustomerStatement as fetchStatementForPeriod,
+  printCustomerStatement,
+  shareCustomerStatementWhatsApp,
+} from '../../utils/customerStatementExport';
+import {
+  PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined, FilePdfOutlined,
   UserOutlined, EnvironmentOutlined, PhoneOutlined, MailOutlined, PrinterOutlined,
   ReloadOutlined, FileExcelOutlined, UploadOutlined, DownloadOutlined,
   FilterOutlined, CloseCircleOutlined, WalletOutlined, ArrowDownOutlined, ArrowUpOutlined,
@@ -34,15 +40,10 @@ import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import dayjs from 'dayjs';
 import './CustomerManagement.css';
 import {
-  printCustomerStatementDocument,
   printInvoiceDocument,
   printPaymentReceiptVoucher,
   printTableList,
 } from '../../utils/printTemplates';
-import {
-  DEFAULT_COMPANY_NAME,
-  openWhatsAppWithTemplate,
-} from '../../utils/whatsappTemplateRenderer';
 import { useUserStore } from '../../store/userStore';
 
 const { TabPane } = Tabs;
@@ -583,6 +584,37 @@ const CustomerManagement: React.FC = () => {
       setStatementLoading(false);
     }
   }, []);
+
+  /**
+   * Print / PDF / WhatsApp the official statement for the period currently
+   * selected on the ledger (From - To and division), so the document always
+   * shows the same Opening Balance B/F, running balance and Closing Balance.
+   */
+  const [statementActionBusy, setStatementActionBusy] = useState<string | null>(null);
+  const runStatementAction = async (
+    customer: { id: string; phone?: string | null; mobile?: string | null } | null | undefined,
+    action: 'print' | 'pdf' | 'whatsapp',
+    useLedgerPeriod = true,
+  ) => {
+    if (!customer?.id) return;
+    setStatementActionBusy(`${customer.id}:${action}`);
+    try {
+      const stmt = await fetchStatementForPeriod(customer.id, useLedgerPeriod
+        ? {
+            fromDate: ledgerDateRange?.[0]?.format('YYYY-MM-DD'),
+            toDate: ledgerDateRange?.[1]?.format('YYYY-MM-DD'),
+            divisionId: ledgerDivisionFilter,
+          }
+        : {});
+      if (action === 'print') printCustomerStatement(stmt);
+      else if (action === 'pdf') await downloadCustomerStatementPdf(stmt);
+      else shareCustomerStatementWhatsApp(stmt, customer.mobile || customer.phone);
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Unable to prepare the customer statement. Please try again.');
+    } finally {
+      setStatementActionBusy(null);
+    }
+  };
 
   // Fetch Customer Purchased Products / Items
   const fetchCustomerItems = useCallback(async (customerId: string) => {
@@ -1366,30 +1398,11 @@ const CustomerManagement: React.FC = () => {
               <DeleteOutlined />
             </button>
           </Tooltip>
-          <Tooltip title="Share Account Statement via WhatsApp">
+          <Tooltip title="Share Statement Summary via WhatsApp">
             <button
               className="action-btn-square"
-              onClick={() => {
-                const divName =
-                  record.division?.name ||
-                  record.divisionName ||
-                  divisions.find((d) => d.id === record.divisionId)?.name ||
-                  'All Divisions';
-                openWhatsAppWithTemplate(
-                  '[CUST-STMT]',
-                  {
-                    company: DEFAULT_COMPANY_NAME,
-                    customer: record.name || record.legalName || 'Customer',
-                    customer_code: record.customerCode || '—',
-                    division: divName,
-                    date: dayjs().format('YYYY-MM-DD'),
-                    open_invoices: `${record.openInvoicesCount ?? 0} (Rs ${formatDecimal(Number(record.openInvoicesBalance || 0))})`,
-                    advance_balance: `Rs ${formatDecimal(Number(record.unadjustedAdvanceBalance || 0))}`,
-                    balance: `Rs ${formatDecimal(Number(record.currentBalance || 0))}`,
-                  },
-                  record.mobile || record.phone,
-                );
-              }}
+              disabled={statementActionBusy === `${record.id}:whatsapp`}
+              onClick={() => void runStatementAction(record, 'whatsapp', false)}
             >
               <WhatsAppOutlined />
             </button>
@@ -3089,24 +3102,32 @@ const CustomerManagement: React.FC = () => {
                   <Button
                     block
                     icon={<PrinterOutlined />}
-                    onClick={() => {
-                      printCustomerStatementDocument(
-                        selectedCustomer,
-                        statementData || {
-                          customer: selectedCustomer,
-                          openingBalance: c360OpeningBalance,
-                          periodDebit: ledgerSummary?.totalDebit || 0,
-                          periodCredit: ledgerSummary?.totalCredit || 0,
-                          unadjustedAdvanceBalance: c360UnadjustedAdvance,
-                          closingBalance: c360BalanceDue,
-                          aging: c360Aging,
-                          entries: ledgerEntries,
-                        },
-                      );
-                    }}
+                    loading={statementActionBusy === `${selectedCustomer?.id}:print`}
+                    onClick={() => void runStatementAction(selectedCustomer, 'print')}
                   >
-                    Print Customer Statement
+                    Print Statement
                   </Button>
+                  <Button
+                    block
+                    icon={<FilePdfOutlined />}
+                    loading={statementActionBusy === `${selectedCustomer?.id}:pdf`}
+                    onClick={() => void runStatementAction(selectedCustomer, 'pdf')}
+                  >
+                    Download Statement PDF
+                  </Button>
+                  <Button
+                    block
+                    icon={<WhatsAppOutlined />}
+                    loading={statementActionBusy === `${selectedCustomer?.id}:whatsapp`}
+                    onClick={() => void runStatementAction(selectedCustomer, 'whatsapp')}
+                  >
+                    Share Statement via WhatsApp
+                  </Button>
+                  <div style={{ fontSize: 11, color: token.colorTextSecondary, textAlign: 'center' }}>
+                    {ledgerDateRange
+                      ? `Period: ${ledgerDateRange[0]?.format('DD MMM YYYY')} - ${ledgerDateRange[1]?.format('DD MMM YYYY')}`
+                      : 'Period: all transactions (set a date range on the ledger to limit it)'}
+                  </div>
                   <Button block icon={<FileExcelOutlined />} onClick={handleExportLedgerCsv}>
                     Export CSV
                   </Button>

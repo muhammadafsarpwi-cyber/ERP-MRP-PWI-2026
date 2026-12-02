@@ -276,7 +276,7 @@ const JournalEntries: React.FC = () => {
   const handleAction = async (id: string, action: 'post' | 'reverse') => {
     try {
       await apiService.post(`/finance/journals/${id}/${action}`, undefined);
-      message.success(action === 'post' ? 'Voucher posted successfully' : 'Voucher reversed cleanly');
+      message.success(action === 'post' ? 'Voucher posted successfully' : 'Voucher reversed successfully');
       if (detailVoucher?.id === id) setDetailVoucher(null);
       fetchData();
     } catch (e: any) {
@@ -416,9 +416,9 @@ const JournalEntries: React.FC = () => {
               onClick={() => handleAction(r.id, 'post')}
             />
           )}
-          {canReverse && r.status === 'POSTED' && (
+          {canReverse && r.status === 'POSTED' && !(r as any).isReversed && !/^Reversal of /.test(String((r as any).description || '')) && (
             <Popconfirm
-              title="Create reversing voucher?"
+              title="Post a reversing voucher? The original voucher stays posted and the reversal offsets it."
               onConfirm={() => handleAction(r.id, 'reverse')}
               okText="Reverse"
             >

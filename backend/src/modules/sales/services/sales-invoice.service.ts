@@ -8,7 +8,8 @@ import { FinanceAutoPostingService } from '../../finance/services/finance-auto-p
 import { CustomerLedgerService } from '../../customer/services/customer-ledger.service';
 import { CustomerDocumentType } from '../../customer/entities/customer-ledger.entity';
 import { customerNameMatchKeys } from './customer-match.util';
-import { withTransaction, withSavepoint } from '../../../common/transaction.util';
+import { withTransaction } from '../../../common/transaction.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import {
   extractAuditActor,
   isAdministratorRequest,
@@ -761,7 +762,7 @@ export class SalesInvoiceService implements OnModuleInit {
           manager,
           `Admin override: total ${previousTotal} -> ${nextTotal}`,
         );
-        try {
+        {
           const taxDelta = round2(Number(saved.taxAmount || 0) - previousTax);
           const revenueDelta = round2(totalDelta - taxDelta);
           const abs = Math.abs;
@@ -778,7 +779,9 @@ export class SalesInvoiceService implements OnModuleInit {
           if (abs(taxDelta) > 0.0001) {
             lines.push({ accountCode: '2150', ...side(taxDelta, true), description: `Output GST adjustment - ${invoice.invoiceNo}` });
           }
-          await withSavepoint(manager, 'invoice_adj_gl', () => this.autoPosting.postAutoJournal({
+          // Strict: a GL failure rolls back the edit together with the ledger restatement.
+          const adjCustomerId = await this.resolveMasterCustomerId(invoice.customerId, invoice.companyId);
+          await this.autoPosting.postAutoJournal({
             companyId: invoice.companyId,
             journalType: JournalType.GENERAL,
             voucherType: 'JV',
@@ -787,15 +790,26 @@ export class SalesInvoiceService implements OnModuleInit {
             referenceType: 'SALES_INVOICE_ADJUSTMENT',
             referenceId: invoice.id,
             divisionId: invoice.divisionId || null,
+            partyType: 'CUSTOMER',
+            partyId: adjCustomerId || null,
             actorId: isUuid(userId) ? userId : undefined,
             manager,
             lines,
-          }));
-        } catch (e: any) {
-          // GL may not be configured (missing accounts / closed period); the
-          // customer sub-ledger above stays authoritative, so log loudly.
-          this.logger.error(`GL adjustment for invoice ${invoice.invoiceNo} failed: ${e?.message || e}`);
+          });
         }
+      }
+      if (!isDraftOrPending && isAdmin) {
+        // Audit row inside the edit transaction: the edit and its audit commit together.
+        await recordActivityLog(manager, {
+          actor: extractAuditActor(req),
+          action: 'ADMIN_OVERRIDE_EDIT',
+          targetType: 'SALES_INVOICE',
+          targetId: saved.id,
+          targetName: saved.invoiceNo,
+          details:
+            `[Status: ${previousStatus}] Admin override edited sales invoice ${saved.invoiceNo} (Total: ${previousTotal} -> ${nextTotal}, Balance: ${saved.balance}` +
+            `${Math.abs(totalDelta) > 0.009 ? '; customer ledger restated and GL adjustment journal posted' : ''})`,
+        });
       }
       return saved;
     };
@@ -805,7 +819,7 @@ export class SalesInvoiceService implements OnModuleInit {
         ? await withTransaction(this.dataSource!, (manager) => runWork(manager))
         : await runWork();
 
-    if (!isDraftOrPending && isAdmin) {
+    if (!isDraftOrPending && isAdmin && typeof (this.dataSource as any)?.createQueryRunner !== 'function') {
       await recordAdminOverrideAudit(this.repo.manager, {
         actor: extractAuditActor(req),
         targetType: 'SALES_INVOICE',
@@ -964,10 +978,10 @@ export class SalesInvoiceService implements OnModuleInit {
       invoice.status = 'Posted';
       const saved = await invRepo.save(invoice);
 
-      try {
-        // Savepoint: a GL failure is tolerated (logged below) without aborting
-        // the posting transaction.
-        await withSavepoint(manager, 'invoice_gl', () => this.autoPosting.postSalesInvoice(
+      // GL and customer ledger post in the SAME transaction as the status
+      // change. Any failure rolls everything back: an invoice is never left
+      // Posted without its GL journal and customer ledger debit.
+      await this.autoPosting.postSalesInvoice(
           invoice.companyId,
           invoice.invoiceNo,
           id,
@@ -981,13 +995,9 @@ export class SalesInvoiceService implements OnModuleInit {
             divisionId: invoice.divisionId || invoice.salesOrder?.divisionId || null,
             customerId: masterCustomerId || invoice.customerId || null,
           },
-        ));
-      } catch (e: any) {
-        this.logger.warn(`Auto-posting for sales invoice ${id} failed: ${e.message}`);
-      }
+        );
 
-      try {
-        await withSavepoint(manager, 'invoice_ledger', () => this.customerLedgerService.recordEntry(
+      await this.customerLedgerService.recordEntry(
           invoice.companyId,
           masterCustomerId,
           {
@@ -1008,10 +1018,7 @@ export class SalesInvoiceService implements OnModuleInit {
           },
           userId,
           ...(manager ? [manager] : []),
-        ));
-      } catch (e: any) {
-        this.logger.error(`Customer ledger invoice posting for invoice ${id} failed: ${e.message}`, e.stack);
-      }
+        );
 
       return saved;
     };
@@ -1103,8 +1110,29 @@ export class SalesInvoiceService implements OnModuleInit {
     } catch (e) {
       if (e instanceof BadRequestException) throw e;
     }
+    const previousStatus = String(invoice.status || 'Pending');
     invoice.status = 'Cancelled';
-    return this.repo.save(invoice);
+    return this.saveWithAudit(invoice, {
+      actorId: userId,
+      action: 'INVOICE_CANCELLED',
+      targetType: 'SALES_INVOICE',
+      targetId: invoice.id,
+      targetName: invoice.invoiceNo,
+      details: `[Status: ${previousStatus}] Unposted sales invoice ${invoice.invoiceNo} (Rs ${Number(invoice.totalAmount || 0).toLocaleString()}) cancelled.`,
+    });
+  }
+
+  /** Saves the invoice and its activity_logs row in one transaction (plain save in unit tests). */
+  private async saveWithAudit(invoice: SalesInvoice, entry: Parameters<typeof recordActivityLog>[1]): Promise<SalesInvoice> {
+    const work = async (manager?: EntityManager) => {
+      const saved = await (manager ? manager.getRepository(SalesInvoice) : this.repo).save(invoice);
+      await recordActivityLog(manager, entry);
+      return saved;
+    };
+    if (typeof (this.dataSource as any)?.createQueryRunner === 'function') {
+      return withTransaction(this.dataSource!, (manager) => work(manager));
+    }
+    return work();
   }
 
   /**
@@ -1136,7 +1164,14 @@ export class SalesInvoiceService implements OnModuleInit {
 
     invoice.deletedAt = new Date();
     invoice.deletedBy = userId || null;
-    return this.repo.save(invoice);
+    return this.saveWithAudit(invoice, {
+      actorId: userId,
+      action: 'INVOICE_DELETED',
+      targetType: 'SALES_INVOICE',
+      targetId: invoice.id,
+      targetName: invoice.invoiceNo,
+      details: `[Status: ${invoice.status}] Unposted sales invoice ${invoice.invoiceNo} moved to the Recycle Bin.`,
+    });
   }
 
   private async generateInvoiceNumber(_companyId?: string): Promise<string> {

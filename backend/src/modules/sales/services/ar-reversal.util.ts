@@ -29,3 +29,24 @@ export function deriveInvoiceStatus(total: number, paid: number, creditNotes: nu
   if (settled <= 0.009) return { balance, status: 'Posted' };
   return { balance, status: balance <= 0.009 ? 'Paid' : 'Partial' };
 }
+
+/** Remarks prefix of the on-account receipt created for an excess credit note. */
+export const CREDIT_NOTE_ADVANCE_MARKER = '[Credit note advance]';
+
+/**
+ * Splits a credit note between the invoice it reverses and a customer advance.
+ * `invoiceTotal` null = no linked invoice: the whole credit stays on the
+ * customer ledger (no advance record). `otherCreditNotes` excludes this note.
+ */
+export function splitCreditNoteAmount(
+  creditAmount: number,
+  invoiceTotal: number | null,
+  invoicePaid: number,
+  otherCreditNotes: number,
+): { applied: number; excess: number; openBefore: number } {
+  const amount = round2(creditAmount);
+  if (invoiceTotal === null) return { applied: amount, excess: 0, openBefore: 0 };
+  const openBefore = Math.max(0, round2(invoiceTotal - (Number(invoicePaid) || 0) - (Number(otherCreditNotes) || 0)));
+  const applied = Math.min(amount, openBefore);
+  return { applied, excess: round2(amount - applied), openBefore };
+}

@@ -104,7 +104,8 @@ describe('SalesReturnService', () => {
     ],
   };
 
-  const makeMockRepo = () => ({
+  const makeMockRepo = () => {
+    const r: any = {
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(null),
     create: jest.fn((dto) => ({ ...dto, id: UUID_SR })),
@@ -121,8 +122,14 @@ describe('SalesReturnService', () => {
       getManyAndCount: jest.fn().mockResolvedValue([[], 0]),
       getRawOne: jest.fn().mockResolvedValue({ maxNum: null }),
       select: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      withDeleted: jest.fn().mockReturnThis(),
+      // Locked single-row reads resolve like findOne on the same repository.
+      getOne: jest.fn(() => r.findOne()),
     })),
-  });
+    };
+    return r;
+  };
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -649,6 +656,76 @@ describe('SalesReturnService', () => {
       expect(invoiceRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({ balance: 4450, status: 'Partial' }),
       );
+    });
+
+    it('H3: credit note ledger row carries division, invoice link and the real return date; invoice is locked; audit row written', async () => {
+      repo.findOne.mockResolvedValue({
+        ...mockReturn,
+        returnDate: '2026-11-15',
+        status: 'RECEIVED',
+        stockPosted: true,
+        creditPosted: false,
+        salesInvoice: { id: UUID_INV, invoiceNo: 'SI-2026-00001' },
+      });
+      customerMasterRepo.findOne.mockResolvedValue(mockMasterCustomer);
+      invoiceRepo.findOne.mockResolvedValue({
+        id: UUID_INV, invoiceNo: 'SI-2026-00001', status: 'Posted', totalAmount: 5000, paidAmount: 0, balance: 5000,
+        divisionId: 'div-0001',
+      } as any);
+
+      await service.generateCreditNote(UUID_SR, UUID_USER);
+
+      const qb = (invoiceRepo.createQueryBuilder as jest.Mock).mock.results[0]?.value;
+      expect(qb.setLock).toHaveBeenCalledWith('pessimistic_write');
+      expect(customerLedgerService.recordEntry).toHaveBeenCalledWith(
+        UUID_COMPANY,
+        UUID_CUST,
+        expect.objectContaining({
+          documentType: 'CREDIT_NOTE',
+          transactionDate: '2026-11-15',
+          divisionId: 'div-0001',
+          salesInvoiceId: UUID_INV,
+        }),
+        UUID_USER,
+        expect.anything(),
+      );
+      const audit = mockManager.query.mock.calls.find((c: any[]) => String(c[0]).includes('INSERT INTO activity_logs'));
+      expect(audit?.[1]?.[2]).toBe('CREDIT_NOTE_POSTED');
+    });
+
+    it('H3: credit beyond the invoice open balance is recorded as a customer advance', async () => {
+      const receiptRepo = makeMockRepo();
+      const { CustomerReceipt } = await import('../entities/customer-receipt.entity');
+      entityRegistry.set(CustomerReceipt, receiptRepo);
+      repo.findOne.mockResolvedValue({
+        ...mockReturn,
+        returnDate: '2026-11-15',
+        status: 'RECEIVED',
+        stockPosted: true,
+        creditPosted: false,
+        salesInvoice: { id: UUID_INV, invoiceNo: 'SI-2026-00001' },
+      });
+      customerMasterRepo.findOne.mockResolvedValue(mockMasterCustomer);
+      // Invoice already fully paid: the whole credit (550) is excess.
+      invoiceRepo.findOne.mockResolvedValue({
+        id: UUID_INV, invoiceNo: 'SI-2026-00001', status: 'Paid', totalAmount: 5000, paidAmount: 5000, balance: 0,
+      } as any);
+
+      await service.generateCreditNote(UUID_SR, UUID_USER);
+
+      expect(receiptRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customerId: UUID_CUST,
+          receiptType: 'ON_ACCOUNT',
+          amount: 550,
+          unallocatedAdvanceAmount: 550,
+          status: 'POSTED',
+          remarks: expect.stringContaining('[Credit note advance]'),
+        }),
+      );
+      const audit = mockManager.query.mock.calls.find((c: any[]) => String(c[0]).includes('INSERT INTO activity_logs'));
+      expect(audit?.[1]?.[6]).toContain('recorded as customer advance');
+      entityRegistry.delete(CustomerReceipt);
     });
   });
 });

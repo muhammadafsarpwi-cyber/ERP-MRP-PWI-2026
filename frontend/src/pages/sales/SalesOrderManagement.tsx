@@ -4455,10 +4455,12 @@ const SalesOrderManagement: React.FC = () => {
         zIndex={2600}
         onCancel={() => setCreditOverrideModal(null)}
         okText="Proceed with Authorized Override"
-        okButtonProps={{ danger: true }}
+        cancelText={isAdmin ? 'Cancel' : 'Close'}
+        okButtonProps={{ danger: true, style: isAdmin ? undefined : { display: 'none' } }}
         onOk={() => {
-          if (!creditOverrideReason.trim() || creditOverrideReason.trim().length < 3) {
-            message.error('Please enter an explicit override authorization reason (min 3 characters)');
+          if (!isAdmin) return;
+          if (creditOverrideReason.trim().length < 5) {
+            message.error('Please enter an override reason of at least 5 characters. It is recorded in the audit trail.');
             return;
           }
           const ctx = creditOverrideModal;
@@ -4507,12 +4509,30 @@ const SalesOrderManagement: React.FC = () => {
                 </Descriptions.Item>
               </Descriptions>
             )}
-            <Input.TextArea
-              rows={3}
-              placeholder="Enter authorized finance/director approval note (recorded permanently in Order Audit Notes)..."
-              value={creditOverrideReason}
-              onChange={(e) => setCreditOverrideReason(e.target.value)}
-            />
+            {creditOverrideModal.policy && (
+              <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                <div>Un-invoiced confirmed deliveries: <strong>Rs {formatSmartCurrency(creditOverrideModal.policy.uninvoicedDeliveriesExposure || 0)}</strong></div>
+                <div>Open sales orders (undelivered): <strong>Rs {formatSmartCurrency(creditOverrideModal.policy.openOrdersExposure || 0)}</strong></div>
+                <div>Overdue invoices: <strong>{creditOverrideModal.policy.overdueCount || 0}</strong> (Rs {formatSmartCurrency(creditOverrideModal.policy.overdueAmount || 0)})</div>
+                {creditOverrideModal.policy.billToBill && <div>Payment terms are Bill-to-Bill: previous invoices must be settled first.</div>}
+              </div>
+            )}
+            {!isAdmin && (
+              <Alert
+                type="warning"
+                showIcon
+                message="Administrator approval required"
+                description="Only a Super Administrator or Administrator can override the customer credit policy. Please ask an Administrator to complete this action."
+              />
+            )}
+            {isAdmin && (
+              <Input.TextArea
+                rows={3}
+                placeholder="Enter authorized finance/director approval note (recorded permanently in Order Audit Notes)..."
+                value={creditOverrideReason}
+                onChange={(e) => setCreditOverrideReason(e.target.value)}
+              />
+            )}
           </div>
         )}
       </Modal>

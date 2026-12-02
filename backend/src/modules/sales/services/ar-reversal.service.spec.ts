@@ -188,4 +188,47 @@ describe('ArReversalService', () => {
     const audit = queries.find((q) => q.sql.includes('INSERT INTO activity_logs'));
     expect(audit?.params[2]).toBe('INVOICE_CANCELLED');
   });
+
+  describe('H3 credit note advances', () => {
+    const RETURN_ID = '55555555-5555-4555-8555-555555555555';
+    const ADV_ID = '66666666-6666-4666-8666-666666666666';
+    const seedCreditNote = (allocatedAmount: number) => {
+      const ret: any = {
+        id: RETURN_ID, companyId: COMPANY, returnNumber: 'SR-0001', creditNoteNumber: 'CN-0001',
+        status: 'CREDITED', creditPosted: true, stockPosted: true, salesInvoiceId: null, salesOrderId: null,
+      };
+      const adv: any = {
+        id: ADV_ID, companyId: COMPANY, customerId: 'cust-1', receiptNumber: 'RCV-2026-00009', referenceNo: 'CN-0001',
+        status: 'POSTED', amount: 550, allocatedAmount, unallocatedAdvanceAmount: 550 - allocatedAmount,
+        remarks: '[Credit note advance] Excess credit from CN-0001',
+      };
+      tables.set(SalesReturn, [ret]);
+      tables.set(CustomerReceipt, [adv]);
+      tables.set(CustomerLedgerEntry, []);
+      return { ret, adv };
+    };
+
+    it('refuses to reverse a credit note whose advance was already applied to invoices', async () => {
+      const { ret, adv } = seedCreditNote(200);
+      await expect(service.reverseCreditNote(RETURN_ID, 'Wrong quantity returned', ADMIN_REQ, COMPANY)).rejects.toThrow(ConflictException);
+      expect(adv.status).toBe('POSTED');
+      expect(ret.creditPosted).toBe(true);
+    });
+
+    it('voids an unapplied credit-note advance together with the credit note', async () => {
+      const { ret, adv } = seedCreditNote(0);
+      await service.reverseCreditNote(RETURN_ID, 'Wrong quantity returned', ADMIN_REQ, COMPANY);
+      const types = autoPosting.reverseDocumentJournals.mock.calls.map((c: any[]) => c[0].referenceType);
+      expect(types).toEqual(['SALES_RETURN', 'CREDIT_NOTE_ADVANCE']);
+      expect(adv).toMatchObject({ status: 'REVERSED', unallocatedAdvanceAmount: 0 });
+      expect(ret.creditPosted).toBe(false);
+      const audit = queries.find((q) => q.sql.includes('INSERT INTO activity_logs'));
+      expect(audit?.params[2]).toBe('CREDIT_NOTE_REVERSED');
+    });
+
+    it('does not allow a credit-note advance receipt to be deleted directly', async () => {
+      seedCreditNote(0);
+      await expect(service.deleteReceipt(ADV_ID, 'Remove duplicate advance', ADMIN_REQ, COMPANY)).rejects.toThrow(/Reverse the credit note instead/);
+    });
+  });
 });
