@@ -1,7 +1,19 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Space, Select, DatePicker, Button, Spin, Alert, Row, Col, Card, Badge, Tag, Grid, theme } from 'antd';
-import { DashboardOutlined, ReloadOutlined, FilterOutlined, CloseOutlined, ClearOutlined } from '@ant-design/icons';
+import { Space, Button, Spin, Alert, Row, Col, Card, Grid, theme } from 'antd';
+import {
+  DashboardOutlined,
+  ReloadOutlined,
+  ApartmentOutlined,
+  BranchesOutlined,
+  BuildOutlined,
+  ShopOutlined,
+  TagsOutlined,
+} from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
+import StoreFilterBar, {
+  resolveStoreDateRange,
+  type StoreDatePreset,
+} from './components/StoreFilterBar';
 
 import { useNavigate } from 'react-router-dom';
 import PageHeader from '../../components/shared/PageHeader';
@@ -76,9 +88,11 @@ const StoreDashboard: React.FC = () => {
 
   const [draft, setDraft] = useState<DraftFilters>({});
   const [applied, setApplied] = useState<DashboardFilters>({});
+  const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
+  const [customDateRange, setCustomDateRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const [searchText, setSearchText] = useState<string>('');
   // Client-side only store filter for StoreStockSummary (separate from server-side applied filters)
   const [stockSummaryStoreId, setStockSummaryStoreId] = useState<string | undefined>();
-  const [showFilters, setShowFilters] = useState(false);
 
   useEffect(() => {
     fetchStores().then(setStores).catch(() => setStores([]));
@@ -193,19 +207,27 @@ const StoreDashboard: React.FC = () => {
     setApplied(filters);
   };
 
-  const clearFilters = () => {
-    setDraft({});
-    setApplied({});
-    setStockSummaryStoreId(undefined);
+  const handleDatePresetChange = (preset: StoreDatePreset, custom: [Dayjs, Dayjs] | null) => {
+    setDatePreset(preset);
+    setCustomDateRange(custom);
+    const range = resolveStoreDateRange(preset, custom);
+    if (range) {
+      setDraft((prev) => ({ ...prev, range }));
+      setApplied((prev) => ({
+        ...prev,
+        dateFrom: range[0].format('YYYY-MM-DD'),
+        dateTo: range[1].format('YYYY-MM-DD'),
+      }));
+    } else {
+      setDraft((prev) => ({ ...prev, range: undefined }));
+      setApplied((prev) => {
+        const next = { ...prev };
+        delete next.dateFrom;
+        delete next.dateTo;
+        return next;
+      });
+    }
   };
-
-  const hasFilters = useMemo(
-    () =>
-      Object.values(applied).some((value) => value !== undefined && value !== null && value !== ''),
-    [applied],
-  );
-
-  const selectStyle: React.CSSProperties = { width: 200 };
 
   return (
     <div style={{ padding: '16px 24px 32px' }}>
@@ -213,244 +235,105 @@ const StoreDashboard: React.FC = () => {
 
       <NippleImportAlertBanner marginBottom={14} />
 
-      <div
-        style={{
-          background: 'var(--theme-surface)',
-          border: '1px solid var(--theme-border)',
-          borderRadius: 8,
-          padding: '10px 14px',
-          marginBottom: 14,
+      <StoreFilterBar
+        loading={loading}
+        dateRange={{
+          preset: datePreset,
+          custom: customDateRange,
+          allowAll: true,
+          onChange: handleDatePresetChange,
         }}
-      >
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Button
-              icon={<FilterOutlined />}
-              onClick={() => setShowFilters((prev) => !prev)}
-              type={showFilters ? 'primary' : 'default'}
-              style={{ fontWeight: 600, borderRadius: 6, display: 'inline-flex', alignItems: 'center' }}
-            >
-              <span>Filters</span>
-              {hasFilters && (
-                <Badge
-                  count={Object.values(applied).filter((v) => v !== undefined && v !== null && v !== '').length}
-                  style={{
-                    marginLeft: 6,
-                    backgroundColor: showFilters ? token.colorBgContainer : token.colorPrimary,
-                    color: showFilters ? token.colorPrimary : token.colorTextLightSolid,
-                  }}
-                />
-              )}
-            </Button>
-
-            {hasFilters && (
-              <Button
-                type="link"
-                size="small"
-                onClick={clearFilters}
-                style={{ fontSize: 12, padding: '0 4px', color: 'var(--theme-danger, #ef4444)' }}
-              >
-                Clear Filters
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Collapsible Panel */}
-        {showFilters && (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-              padding: '12px 14px',
-              background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
-              border: `1px solid ${token.colorBorderSecondary}`,
-              borderRadius: 8,
-              marginTop: 12,
-            }}
-          >
-            {/* Header */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
-                <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
-                  Filter Store Dashboard
-                </span>
-                {hasFilters && (
-                  <Tag color="blue" style={{ margin: 0, borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
-                    {Object.values(applied).filter((v) => v !== undefined && v !== null && v !== '').length} Active
-                  </Tag>
-                )}
-              </div>
-              <Button
-                type="text"
-                size="small"
-                icon={<CloseOutlined />}
-                onClick={() => setShowFilters(false)}
-                style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 12 }}
-                title="Close Filters"
-              >
-                Close
-              </Button>
-            </div>
-
-            {/* Grid of ALL 6 Filters */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: screens.lg
-                  ? 'repeat(3, 1fr)'
-                  : screens.md
-                  ? 'repeat(2, 1fr)'
-                  : '1fr',
-                gap: 10,
-              }}
-            >
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 4 }}>
-                  Division
-                </label>
-                <Select
-                  placeholder="All Divisions"
-                  allowClear
-                  style={{ width: '100%' }}
-                  value={draft.divisionId}
-                  onChange={(value?: string) => handleDivisionChange(value)}
-                  options={divisions.map((division) => ({
-                    value: division.id,
-                    label: division.name,
-                  }))}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 4 }}>
-                  Section
-                </label>
-                <Select
-                  placeholder="All Sections"
-                  allowClear
-                  style={{ width: '100%' }}
-                  value={draft.sectionId}
-                  onChange={(value?: string) => handleSectionChange(value)}
-                  options={sections.map((section) => ({
-                    value: section.id,
-                    label: section.name,
-                  }))}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 4 }}>
-                  Department
-                </label>
-                <Select
-                  placeholder="All Departments"
-                  allowClear
-                  style={{ width: '100%' }}
-                  value={draft.departmentId}
-                  onChange={(value?: string) => handleDepartmentChange(value)}
-                  options={departments.map((department) => ({
-                    value: department.id,
-                    label: department.name,
-                  }))}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 4 }}>
-                  Store
-                </label>
-                <Select
-                  placeholder="All Stores"
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  style={{ width: '100%' }}
-                  value={draft.storeId}
-                  onChange={(value?: string) => setDraft((prev) => ({ ...prev, storeId: value }))}
-                  options={filteredStores.map((store) => ({
-                    value: store.id,
-                    label: `${store.storeName} (${store.storeCode})`,
-                  }))}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 4 }}>
-                  Item Type
-                </label>
-                <Select
-                  placeholder="All Item Types"
-                  allowClear
-                  style={{ width: '100%' }}
-                  value={draft.itemType}
-                  onChange={(value?: string) => handleItemTypeChange(value)}
-                  options={ITEM_TYPES.map((t) => ({
-                    value: t.value === 'ALL' ? undefined : t.value,
-                    label: t.label,
-                  }))}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 4 }}>
-                  Date Range
-                </label>
-                <DatePicker.RangePicker
-                  style={{ width: '100%' }}
-                  value={draft.range ?? null}
-                  onChange={(range) =>
-                    setDraft((prev) => ({ ...prev, range: (range ?? undefined) as [Dayjs, Dayjs] | undefined }))
-                  }
-                  placeholder={['From', 'To']}
-                />
-              </div>
-            </div>
-
-            {/* Footer */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-                paddingTop: 8,
-                borderTop: '1px solid var(--theme-border, #e2e8f0)',
-              }}
-            >
-              <Button
-                icon={<ClearOutlined />}
-                onClick={clearFilters}
-                disabled={!hasFilters}
-                danger={hasFilters}
-              >
-                Clear Filters
-              </Button>
-
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Button onClick={() => setShowFilters(false)}>
-                  Close
-                </Button>
-                <Button
-                  type="primary"
-                  icon={<FilterOutlined />}
-                  onClick={() => {
-                    applyFilters();
-                    setShowFilters(false);
-                  }}
-                  loading={loading}
-                  style={{ fontWeight: 600 }}
-                >
-                  Apply Filters
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+        fields={[
+          {
+            key: 'divisionId',
+            label: 'Division',
+            icon: <ApartmentOutlined />,
+            allLabel: 'All Divisions',
+            options: divisions.map((d) => ({ value: d.id, label: d.name })),
+            value: applied.divisionId,
+            clears: ['sectionId', 'departmentId', 'storeId'],
+          },
+          {
+            key: 'sectionId',
+            label: 'Section',
+            icon: <BranchesOutlined />,
+            allLabel: 'All Sections',
+            options: sections.map((s) => ({ value: s.id, label: s.name })),
+            value: applied.sectionId,
+            clears: ['departmentId', 'storeId'],
+          },
+          {
+            key: 'departmentId',
+            label: 'Department',
+            icon: <BuildOutlined />,
+            allLabel: 'All Departments',
+            options: departments.map((dp) => ({ value: dp.id, label: dp.name })),
+            value: applied.departmentId,
+            clears: ['storeId'],
+          },
+          {
+            key: 'storeId',
+            label: 'Warehouse',
+            icon: <ShopOutlined />,
+            allLabel: 'All Stores',
+            options: (d) =>
+              stores
+                .filter((s) => {
+                  if (d.divisionId && s.divisionId && s.divisionId !== d.divisionId) return false;
+                  if (d.sectionId && s.sectionId && s.sectionId !== d.sectionId) return false;
+                  if (d.departmentId && s.departmentId && s.departmentId !== d.departmentId) return false;
+                  return true;
+                })
+                .map((s) => ({ value: s.id, label: `${s.storeCode} - ${s.storeName}` })),
+            value: applied.storeId,
+          },
+          {
+            key: 'itemType',
+            label: 'Item Type',
+            icon: <TagsOutlined />,
+            allLabel: 'All Item Types',
+            options: ITEM_TYPES.filter((t) => t.value !== 'ALL').map((t) => ({ value: t.value, label: t.label })),
+            value: applied.itemType,
+          },
+        ]}
+        onDraftChange={(nextDraft) => {
+          if (nextDraft.divisionId !== draft.divisionId) {
+            void handleDivisionChange(nextDraft.divisionId);
+          } else if (nextDraft.sectionId !== draft.sectionId) {
+            void handleSectionChange(nextDraft.sectionId);
+          } else if (nextDraft.departmentId !== draft.departmentId) {
+            handleDepartmentChange(nextDraft.departmentId);
+          }
+        }}
+        search={{
+          label: 'Search',
+          placeholder: 'Quick filter dashboard stores or items...',
+          value: searchText,
+        }}
+        onApply={(values, text) => {
+          setSearchText(text);
+          const nextApplied: DashboardFilters = {};
+          if (values.divisionId) nextApplied.divisionId = values.divisionId;
+          if (values.sectionId) nextApplied.sectionId = values.sectionId;
+          if (values.departmentId) nextApplied.departmentId = values.departmentId;
+          if (values.storeId) nextApplied.storeId = values.storeId;
+          if (values.itemType) nextApplied.itemType = values.itemType;
+          const range = resolveStoreDateRange(datePreset, customDateRange);
+          if (range) {
+            nextApplied.dateFrom = range[0].format('YYYY-MM-DD');
+            nextApplied.dateTo = range[1].format('YYYY-MM-DD');
+          }
+          setDraft({
+            divisionId: values.divisionId,
+            sectionId: values.sectionId,
+            departmentId: values.departmentId,
+            storeId: values.storeId,
+            itemType: values.itemType,
+            range: range ?? undefined,
+          });
+          setApplied(nextApplied);
+        }}
+      />
 
       {error ? (
         <Alert

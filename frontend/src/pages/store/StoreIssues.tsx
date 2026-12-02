@@ -57,6 +57,7 @@ import { isValidUUID } from '../../utils/uuid';
 import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
 import PageHeader from '../../components/shared/PageHeader';
+import StoreFilterBar, { resolveStoreDateRange, type StoreDatePreset } from './components/StoreFilterBar';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import TableColumnSelector, { useColumnVisibility } from '../../components/shared/TableColumnSelector';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
@@ -167,6 +168,10 @@ const StoreIssues: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterStoreId, setFilterStoreId] = useState<string | undefined>(undefined);
+  const [filterDivisionId, setFilterDivisionId] = useState<string | undefined>(undefined);
+  const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
+  const [customDateRange, setCustomDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
 
   // Dialog & Form states
   const [modalOpen, setModalOpen] = useState(false);
@@ -1027,8 +1032,21 @@ const StoreIssues: React.FC = () => {
   }, [stores]);
 
   const filteredData = useMemo(() => {
+    const activeRange = resolveStoreDateRange(datePreset, customDateRange);
     return data.filter((item) => {
       if (activeTab !== 'ALL' && item.status !== activeTab) return false;
+      if (filterStoreId && item.storeId !== filterStoreId) return false;
+      if (filterDivisionId) {
+        const stDivId = storeObjMap[item.storeId]?.divisionId;
+        const itemDivId = item.divisionId || stDivId;
+        if (itemDivId !== filterDivisionId) return false;
+      }
+      if (activeRange && item.issueDate) {
+        const d = dayjs(item.issueDate);
+        if (d.isValid() && (d.isBefore(activeRange[0], 'day') || d.isAfter(activeRange[1], 'day'))) {
+          return false;
+        }
+      }
       if (!searchQuery) return true;
       const q = searchQuery.toLowerCase();
       const matchNum = item.issueNumber?.toLowerCase().includes(q);
@@ -1056,7 +1074,7 @@ const StoreIssues: React.FC = () => {
         matchLines
       );
     });
-  }, [data, activeTab, searchQuery, storeMap]);
+  }, [data, activeTab, filterStoreId, filterDivisionId, datePreset, customDateRange, searchQuery, storeMap, storeObjMap]);
 
   // Statistics
   const draftCount = data.filter((d) => d.status === 'DRAFT').length;
@@ -1682,18 +1700,74 @@ const StoreIssues: React.FC = () => {
           </Col>
         </Row>
 
+        <StoreFilterBar
+          loading={loading}
+          dateRange={{
+            preset: datePreset,
+            custom: customDateRange,
+            allowAll: true,
+            onChange: (preset, custom) => {
+              setDatePreset(preset);
+              setCustomDateRange(custom);
+            },
+          }}
+          fields={[
+            {
+              key: 'divisionId',
+              label: 'Division',
+              icon: <ApartmentOutlined />,
+              allLabel: 'All Divisions',
+              options: divisions.map((d) => ({
+                value: d.id,
+                label: d.divisionCode ? `${d.divisionCode} - ${d.name || ''}`.trim() : (d.name || d.id),
+              })),
+              value: filterDivisionId,
+              clears: ['storeId'],
+            },
+            {
+              key: 'storeId',
+              label: 'Warehouse',
+              icon: <ShopOutlined />,
+              allLabel: 'All Stores',
+              options: (d) =>
+                stores
+                  .filter((s) => !d.divisionId || !s.divisionId || s.divisionId === d.divisionId)
+                  .map((s) => ({
+                    value: s.id,
+                    label: `${s.storeCode} - ${s.storeName}`,
+                  })),
+              value: filterStoreId,
+            },
+            {
+              key: 'status',
+              label: 'Status',
+              icon: <CheckOutlined />,
+              allLabel: 'All Statuses',
+              options: [
+                { value: 'DRAFT', label: 'Draft' },
+                { value: 'POSTED', label: 'Posted' },
+                { value: 'CANCELLED', label: 'Cancelled' },
+              ],
+              value: activeTab === 'ALL' ? undefined : activeTab,
+            },
+          ]}
+          search={{
+            label: 'Search',
+            placeholder: 'SIN #, item code, item name, machine, operator...',
+            value: searchQuery,
+          }}
+          onApply={(values, text) => {
+            setFilterDivisionId(values.divisionId);
+            setFilterStoreId(values.storeId);
+            setActiveTab(values.status || 'ALL');
+            setSearchQuery(text);
+          }}
+        />
+
         <Card styles={{ body: { padding: 16 } }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
             <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} style={{ marginBottom: 0 }} />
             <Space wrap>
-              <Input
-                placeholder="Search SIN #, Item Code, Item Name, Machine..."
-                prefix={<SearchOutlined />}
-                allowClear
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{ width: 300 }}
-              />
               <TableColumnSelector {...selectorProps} />
             </Space>
           </div>

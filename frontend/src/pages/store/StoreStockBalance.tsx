@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, Table, Select, Tag, Spin, Row, Col, Statistic, Button, Space, Tooltip, Input } from 'antd';
-import { DatabaseOutlined, WarningOutlined, HistoryOutlined, BookOutlined, SearchOutlined } from '@ant-design/icons';
+import { DatabaseOutlined, WarningOutlined, HistoryOutlined, BookOutlined, ShopOutlined, TagsOutlined } from '@ant-design/icons';
+import StoreFilterBar from './components/StoreFilterBar';
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
@@ -346,38 +347,56 @@ const StoreStockBalance: React.FC = () => {
         }
       />
       <div style={{ padding: '0 24px' }}>
-        <Card style={{ marginBottom: 16 }} styles={{ body: { padding: '12px 16px' } }}>
-          <div style={{ marginBottom: 8 }}>
-            <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--theme-text)' }}>
-              Organizational & Store Hierarchy Filter:
-            </span>
-          </div>
-          <OrgStoreCascadingFilter
-            value={cascadeFilter}
-            onChange={handleCascadeChange}
-            size="middle"
-          />
-          <Row gutter={[12, 8]} style={{ marginTop: 10 }}>
-            <Col xs={24} sm={12} md={8}>
-              <Input
-                allowClear
-                prefix={<SearchOutlined />}
-                placeholder="Search item code or name..."
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-              />
-            </Col>
-            <Col xs={24} sm={12} md={8}>
-              <Select
-                style={{ width: '100%' }}
-                value={itemTypeFilter}
-                onChange={setItemTypeFilter}
-                options={itemTypeOptions}
-                placeholder="Filter by Item Category"
-              />
-            </Col>
-          </Row>
-        </Card>
+        <StoreFilterBar
+          loading={loading || storesLoading}
+          fields={[
+            {
+              key: 'storeId',
+              label: 'Warehouse',
+              icon: <ShopOutlined />,
+              allLabel: 'All Stores',
+              options: stores.map((s) => ({
+                value: s.id,
+                label: `${s.storeCode} - ${s.storeName}`,
+              })),
+              value: selectedStoreId,
+              loading: storesLoading,
+            },
+            {
+              key: 'itemType',
+              label: 'Item Type',
+              icon: <TagsOutlined />,
+              allLabel: 'All Item Types',
+              options: itemTypeOptions
+                .filter((o) => o.value !== 'ALL')
+                .map((o) => ({ value: o.value, label: o.label })),
+              value: itemTypeFilter === 'ALL' ? undefined : itemTypeFilter,
+            },
+          ]}
+          search={{
+            label: 'Search',
+            placeholder: 'Search item code or name...',
+            value: searchText,
+          }}
+          onApply={(values, text) => {
+            const st = stores.find((s) => s.id === values.storeId);
+            setSelectedStoreId(values.storeId);
+            setCascadeFilter(
+              st
+                ? {
+                    divisionId: st.divisionId || undefined,
+                    sectionId: st.sectionId || undefined,
+                    departmentId: st.departmentId || undefined,
+                    storeId: st.id,
+                    warehouseId: st.warehouseId || undefined,
+                  }
+                : {},
+            );
+            setItemTypeFilter(values.itemType || 'ALL');
+            setSearchText(text);
+            loadStock(st?.warehouseId, values.storeId);
+          }}
+        />
 
         <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
           <Col xs={24} sm={8}>

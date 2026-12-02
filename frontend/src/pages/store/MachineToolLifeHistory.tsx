@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App,
   Button,
@@ -19,6 +19,7 @@ import {
   Typography,
 } from 'antd';
 import {
+  CheckCircleOutlined,
   DeleteOutlined,
   EditOutlined,
   ReloadOutlined,
@@ -27,6 +28,7 @@ import {
   StopOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
+import StoreFilterBar, { resolveStoreDateRange, type StoreDatePreset } from './components/StoreFilterBar';
 import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
 import { usePermission } from '../../hooks/usePermission';
 import type { ColumnsType } from 'antd/es/table';
@@ -78,8 +80,11 @@ const MachineToolLifeHistory: React.FC = () => {
   const [status, setStatus] = useState<string | undefined>();
   const [machineId, setMachineId] = useState<string | undefined>();
   const [search, setSearch] = useState('');
-  const [searchInput, setSearchInput] = useState('');
-  const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
+  const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
+  const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const range = useMemo(() => resolveStoreDateRange(datePreset, customRange), [datePreset, customRange]);
+  // Every machine seen so far, so the Machine filter keeps its options after filtering.
+  const seenMachines = useRef(new Map<string, string>());
   const { isAdmin } = usePermission();
   const { message } = App.useApp();
   const [editRun, setEditRun] = useState<ToolRunRow | null>(null);
@@ -124,7 +129,7 @@ const MachineToolLifeHistory: React.FC = () => {
   }, [load]);
 
   const machineOptions = useMemo(() => {
-    const seen = new Map<string, string>();
+    const seen = seenMachines.current;
     rows.forEach((r) => {
       if (!seen.has(r.machineId)) {
         seen.set(r.machineId, [r.machineCode, r.machineName].filter(Boolean).join(' - ') || r.machineId);
@@ -355,48 +360,47 @@ const MachineToolLifeHistory: React.FC = () => {
         </Col>
       </Row>
 
-      <Card size="small">
-        <Space wrap style={{ marginBottom: 12 }}>
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="Search machine, item, slot or SIN"
-            style={{ width: 280 }}
-            value={searchInput}
-            onChange={(e) => {
-              setSearchInput(e.target.value);
-              if (!e.target.value) setSearch('');
-            }}
-            onPressEnter={() => setSearch(searchInput.trim())}
-          />
-          <Select
-            allowClear
-            placeholder="All machines"
-            style={{ width: 240 }}
-            value={machineId}
-            onChange={setMachineId}
-            options={machineOptions}
-            showSearch
-            optionFilterProp="label"
-          />
-          <Select
-            allowClear
-            placeholder="All statuses"
-            style={{ width: 150 }}
-            value={status}
-            onChange={setStatus}
-            options={[
+      <StoreFilterBar
+        loading={loading}
+        fields={[
+          {
+            key: 'machineId',
+            label: 'Machine',
+            icon: <ToolOutlined />,
+            allLabel: 'All Machines',
+            options: machineOptions,
+            value: machineId,
+          },
+          {
+            key: 'status',
+            label: 'Status',
+            icon: <CheckCircleOutlined />,
+            allLabel: 'All Statuses',
+            options: [
               { value: 'ACTIVE', label: 'Active' },
               { value: 'CLOSED', label: 'Closed' },
-            ]}
-          />
-          <DatePicker.RangePicker
-            value={range as any}
-            onChange={(v) => setRange(v as any)}
-            format="DD-MMM-YYYY"
-            placeholder={['Issued from', 'Issued to']}
-          />
-        </Space>
+            ],
+            value: status,
+          },
+        ]}
+        search={{ label: 'Search', placeholder: 'Machine, item, slot or SIN', value: search }}
+        onApply={(values, text) => {
+          setMachineId(values.machineId);
+          setStatus(values.status);
+          setSearch(text);
+        }}
+        dateRange={{
+          preset: datePreset,
+          custom: customRange,
+          allowAll: true,
+          onChange: (preset, custom) => {
+            setDatePreset(preset);
+            setCustomRange(custom);
+          },
+        }}
+      />
+
+      <Card size="small">
         {failed && (
           <Typography.Paragraph type="danger">The life history could not be loaded. Please try again.</Typography.Paragraph>
         )}

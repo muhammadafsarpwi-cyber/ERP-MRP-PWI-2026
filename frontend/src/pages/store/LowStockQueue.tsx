@@ -27,6 +27,8 @@ import {
   StopOutlined,
   UndoOutlined,
   MoreOutlined,
+  ShopOutlined,
+  ApartmentOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -34,6 +36,7 @@ import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreExportButtons from './components/StoreExportButtons';
+import StoreFilterBar from './components/StoreFilterBar';
 
 interface Kpi {
   key: string;
@@ -555,47 +558,47 @@ const LowStockQueue: React.FC = () => {
           {kpis.map(renderKpi)}
         </Row>
 
-        <Card style={{ marginBottom: 16 }}>
-          <Space wrap>
-            <Input.Search
-              placeholder="Search item / store"
-              allowClear
-              style={{ width: 240 }}
-              onSearch={(v) => { setSearch(v); }}
-            />
-            <Select
-              placeholder="Status"
-              allowClear
-              style={{ width: 200 }}
-              value={status}
-              onChange={setStatus}
-              options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.label }))}
-            />
-            <Select
-              placeholder="Store"
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              style={{ width: 200 }}
-              value={storeId}
-              onChange={setStoreId}
-              options={stores.map((s) => ({ value: s.id, label: `${s.storeCode} - ${s.storeName}` }))}
-            />
-            <Select
-              placeholder="Division"
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              style={{ width: 200 }}
-              value={divisionId}
-              onChange={setDivisionId}
-              options={divisions.map((d) => ({ value: d.id, label: d.name }))}
-            />
+        <StoreFilterBar
+          loading={loading}
+          fields={[
+            {
+              key: 'status',
+              label: 'Status',
+              icon: <ClockCircleOutlined />,
+              allLabel: 'All Statuses',
+              options: Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.label })),
+              value: status,
+            },
+            {
+              key: 'storeId',
+              label: 'Store',
+              icon: <ShopOutlined />,
+              allLabel: 'All Stores',
+              options: stores.map((st) => ({ value: st.id, label: `${st.storeCode} - ${st.storeName}` })),
+              value: storeId,
+            },
+            {
+              key: 'divisionId',
+              label: 'Division',
+              icon: <ApartmentOutlined />,
+              allLabel: 'All Divisions',
+              options: divisions.map((d) => ({ value: d.id, label: d.name })),
+              value: divisionId,
+            },
+          ]}
+          search={{ label: 'Search', placeholder: 'Item or store', value: search }}
+          onApply={(values, text) => {
+            setStatus(values.status);
+            setStoreId(values.storeId);
+            setDivisionId(values.divisionId);
+            setSearch(text);
+          }}
+          extraRight={
             <Button type="primary" icon={<ReloadOutlined />} loading={running} onClick={runCheck}>
               Run Replenishment Check
             </Button>
-          </Space>
-        </Card>
+          }
+        />
 
         <Card>
           <Table

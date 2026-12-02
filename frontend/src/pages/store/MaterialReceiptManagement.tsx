@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Card, Table, Button, Space, Modal, Form, Input, Select, Tag, App, DatePicker, Row, Col, Drawer, Descriptions, Spin, Popconfirm,
 } from 'antd';
-import { PlusOutlined, ArrowDownOutlined, SearchOutlined, CheckOutlined, EyeOutlined, DeleteOutlined, PrinterOutlined } from '@ant-design/icons';
+import { PlusOutlined, ArrowDownOutlined, CheckCircleOutlined, CheckOutlined, EyeOutlined, DeleteOutlined, PrinterOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
@@ -11,6 +11,7 @@ import ArAdminActions from '../../components/sales/ArAdminActions';
 import PageHeader from '../../components/shared/PageHeader';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
+import StoreFilterBar from './components/StoreFilterBar';
 import StoreVoucherPrintModal, { StoreVoucherData } from './components/StoreVoucherPrintModal';
 
 interface GoodsReceipt {
@@ -364,20 +365,26 @@ const MaterialReceiptManagement: React.FC = () => {
         extra={canCreate ? <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>New Receipt</Button> : undefined}
       />
       <div style={{ padding: '0 16px' }}>
+        <StoreFilterBar
+          loading={loading}
+          fields={[
+            {
+              key: 'status',
+              label: 'Status',
+              icon: <CheckCircleOutlined />,
+              allLabel: 'All Statuses',
+              options: STATUS_OPTIONS.map((st) => ({ value: st, label: st.charAt(0) + st.slice(1).toLowerCase() })),
+              value: filterStatus,
+            },
+          ]}
+          search={{ label: 'Search', placeholder: 'Receipt, GRN, PO or supplier', value: search }}
+          onApply={(values, text) => {
+            setFilterStatus(values.status);
+            setSearch(text);
+            setPage(1);
+          }}
+        />
         <Card>
-          <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-            <Col xs={24} sm={12} md={8}>
-              <Input placeholder="Search receipts..." prefix={<SearchOutlined />} value={search} onChange={(e) => setSearch(e.target.value)} onPressEnter={() => fetchData(1)} />
-            </Col>
-            <Col xs={24} sm={8} md={6}>
-              <Select placeholder="Filter by status" allowClear style={{ width: '100%' }} value={filterStatus} onChange={setFilterStatus}>
-                {STATUS_OPTIONS.map((s) => <Select.Option key={s} value={s}>{s}</Select.Option>)}
-              </Select>
-            </Col>
-            <Col xs={24} sm={4} md={4}>
-              <Button onClick={() => fetchData(1)}>Search</Button>
-            </Col>
-          </Row>
           <Table columns={columns} dataSource={data} rowKey="id" loading={loading} scroll={{ x: 'max-content' }}
             pagination={{ current: page, total, pageSize, showSizeChanger: false, onChange: setPage }} />
         </Card>

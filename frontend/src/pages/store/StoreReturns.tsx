@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, Table, Button, Tag, Tabs, App, Popconfirm, Modal, Form, Input, Select, DatePicker, Row, Col, Space } from 'antd';
-import { PlusOutlined, CheckOutlined, RollbackOutlined } from '@ant-design/icons';
+import { PlusOutlined, CheckOutlined, RollbackOutlined, ShopOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
@@ -10,6 +10,8 @@ import { askQuantityOverride, isQuantityOverrideError } from './components/quant
 import ArAdminActions from '../../components/sales/ArAdminActions';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreExportButtons from './components/StoreExportButtons';
+import StoreFilterBar, { resolveStoreDateRange, type StoreDatePreset } from './components/StoreFilterBar';
+import type { Dayjs } from 'dayjs';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
 
@@ -45,6 +47,11 @@ const StoreReturns: React.FC = () => {
   const [data, setData] = useState<MaterialReturn[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('ALL');
+  const [filterStoreId, setFilterStoreId] = useState<string | undefined>();
+  const [filterCondition, setFilterCondition] = useState<string | undefined>();
+  const [searchText, setSearchText] = useState('');
+  const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
+  const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
@@ -87,7 +94,26 @@ const StoreReturns: React.FC = () => {
     fetchData();
   }, [fetchData]);
 
-  const filteredData = activeTab === 'ALL' ? data : data.filter(d => d.status === activeTab);
+  // Store, condition, search and date filters; the status tabs narrow this further.
+  const baseData = useMemo(() => {
+    const range = resolveStoreDateRange(datePreset, customRange);
+    const q = searchText.trim().toLowerCase();
+    return data.filter((d) => {
+      if (filterStoreId && d.storeId !== filterStoreId) return false;
+      if (filterCondition && String(d.conditionCode || '').toUpperCase() !== filterCondition) return false;
+      if (range && d.returnDate) {
+        const day = dayjs(d.returnDate);
+        if (day.isBefore(range[0], 'day') || day.isAfter(range[1], 'day')) return false;
+      }
+      if (q) {
+        const hay = [d.returnNumber, d.issueNumber, d.reason, storeMap[d.storeId], d.storeName].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [data, filterStoreId, filterCondition, searchText, datePreset, customRange, storeMap]);
+
+  const filteredData = activeTab === 'ALL' ? baseData : baseData.filter((d) => d.status === activeTab);
 
   const handleCreate = () => {
     form.resetFields();
@@ -319,10 +345,10 @@ const StoreReturns: React.FC = () => {
   ];
 
   const tabItems = [
-    { key: 'ALL', label: `All (${data.length})` },
-    { key: 'DRAFT', label: `Draft (${data.filter(d => d.status === 'DRAFT').length})` },
-    { key: 'POSTED', label: `Posted (${data.filter(d => d.status === 'POSTED').length})` },
-    { key: 'CANCELLED', label: `Cancelled (${data.filter(d => d.status === 'CANCELLED').length})` },
+    { key: 'ALL', label: `All (${baseData.length})` },
+    { key: 'DRAFT', label: `Draft (${baseData.filter(d => d.status === 'DRAFT').length})` },
+    { key: 'POSTED', label: `Posted (${baseData.filter(d => d.status === 'POSTED').length})` },
+    { key: 'CANCELLED', label: `Cancelled (${baseData.filter(d => d.status === 'CANCELLED').length})` },
   ];
 
   return (
@@ -337,7 +363,11 @@ const StoreReturns: React.FC = () => {
               disabled={filteredData.length === 0}
               getSpec={() => ({
                 title: 'Material Returns',
-                filters: [`Status: ${activeTab === 'ALL' ? 'All' : activeTab}`],
+                filters: [
+                  `Status: ${activeTab === 'ALL' ? 'All' : activeTab}`,
+                  ...(filterStoreId ? [`Store: ${storeMap[filterStoreId] || '-'}`] : []),
+                  ...(filterCondition ? [`Condition: ${filterCondition}`] : []),
+                ],
                 rows: filteredData,
                 columns: [
                   { header: 'Return #', value: (r) => r.returnNumber },
@@ -365,6 +395,47 @@ const StoreReturns: React.FC = () => {
         }
       />
       <div style={{ padding: '0 24px' }}>
+        <StoreFilterBar
+          loading={loading}
+          fields={[
+            {
+              key: 'storeId',
+              label: 'Store',
+              icon: <ShopOutlined />,
+              allLabel: 'All Stores',
+              options: stores.map((st) => ({ value: st.id, label: `${st.storeCode} - ${st.storeName}` })),
+              value: filterStoreId,
+            },
+            {
+              key: 'condition',
+              label: 'Condition',
+              icon: <SafetyCertificateOutlined />,
+              allLabel: 'All Conditions',
+              options: [
+                { value: 'GOOD', label: 'Good' },
+                { value: 'DAMAGED', label: 'Damaged' },
+                { value: 'DEFECTIVE', label: 'Defective' },
+                { value: 'EXPIRED', label: 'Expired' },
+              ],
+              value: filterCondition,
+            },
+          ]}
+          search={{ label: 'Search', placeholder: 'Return, issue note, store or reason', value: searchText }}
+          onApply={(values, text) => {
+            setFilterStoreId(values.storeId);
+            setFilterCondition(values.condition);
+            setSearchText(text);
+          }}
+          dateRange={{
+            preset: datePreset,
+            custom: customRange,
+            allowAll: true,
+            onChange: (preset, custom) => {
+              setDatePreset(preset);
+              setCustomRange(custom);
+            },
+          }}
+        />
         <Card>
           <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
           <Table

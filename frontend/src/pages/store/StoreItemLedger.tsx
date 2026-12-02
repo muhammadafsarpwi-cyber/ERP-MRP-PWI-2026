@@ -1,15 +1,15 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import dayjs from 'dayjs';
-import { Card, Table, Select, DatePicker, Tag, Empty, Space } from 'antd';
-import { DatabaseOutlined } from '@ant-design/icons';
+import { Card, Table, Tag, Empty } from 'antd';
+import { DatabaseOutlined, ShopOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
 import { isStoreScopedItem } from '../../utils/storeItemScope';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreExportButtons from './components/StoreExportButtons';
-
-const { RangePicker } = DatePicker;
+import StoreFilterBar, { resolveStoreDateRange, type StoreDatePreset } from './components/StoreFilterBar';
+import type { Dayjs } from 'dayjs';
 
 interface Store {
   id: string;
@@ -56,10 +56,9 @@ const StoreItemLedger: React.FC = () => {
   const [ledgerData, setLedgerData] = useState<LedgerEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [storesLoading, setStoresLoading] = useState(true);
-  const [dateRange, setDateRange] = useState<[any, any] | null>(() => [
-    dayjs().subtract(6, 'day'),
-    dayjs(),
-  ]);
+  const [datePreset, setDatePreset] = useState<StoreDatePreset>('THIS_MONTH');
+  const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const dateRange = useMemo(() => resolveStoreDateRange(datePreset, customRange), [datePreset, customRange]);
 
   useEffect(() => {
     loadStores();
@@ -217,24 +216,29 @@ const StoreItemLedger: React.FC = () => {
         }
       />
       <div style={{ padding: '0 24px' }}>
-        <Card style={{ marginBottom: 16 }}>
-          <Space wrap>
-            <span style={{ fontWeight: 500 }}>Store:</span>
-            <Select
-              placeholder="Select store"
-              style={{ width: 300 }}
-              loading={storesLoading}
-              value={selectedStoreId}
-              onChange={setSelectedStoreId}
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              options={stores.map(s => ({ value: s.id, label: `${s.storeCode} - ${s.storeName}` }))}
-            />
-            <span style={{ fontWeight: 500 }}>Date Range:</span>
-            <RangePicker value={dateRange} onChange={(dates) => setDateRange(dates as [any, any])} />
-          </Space>
-        </Card>
+        <StoreFilterBar
+          loading={loading}
+          fields={[
+            {
+              key: 'storeId',
+              label: 'Store',
+              icon: <ShopOutlined />,
+              allLabel: 'Select Store',
+              options: stores.map((st) => ({ value: st.id, label: `${st.storeCode} - ${st.storeName}` })),
+              value: selectedStoreId,
+              loading: storesLoading,
+            },
+          ]}
+          onApply={(values) => setSelectedStoreId(values.storeId)}
+          dateRange={{
+            preset: datePreset,
+            custom: customRange,
+            onChange: (preset, custom) => {
+              setDatePreset(preset);
+              setCustomRange(custom);
+            },
+          }}
+        />
 
         <Card>
           {!selectedStoreId ? (

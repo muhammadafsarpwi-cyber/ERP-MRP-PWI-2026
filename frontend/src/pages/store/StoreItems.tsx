@@ -41,6 +41,7 @@ import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
 import { NON_STORE_ITEM_TYPES } from '../../utils/storeItemScope';
 import PageHeader from '../../components/shared/PageHeader';
+import StoreFilterBar from './components/StoreFilterBar';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 
 const { Text } = Typography;
@@ -945,156 +946,147 @@ const StoreItems: React.FC = () => {
       />
 
       <div style={{ padding: '0 24px' }}>
-        {/* Organizational Cascading Filter Header */}
-        <Card
-          style={{
-            marginBottom: 16,
-            borderRadius: 8,
-            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.03)',
+        <StoreFilterBar
+          loading={loading || lookupsLoading}
+          fields={[
+            {
+              key: 'divisionId',
+              label: 'Division',
+              icon: <ApartmentOutlined />,
+              allLabel: 'All Divisions',
+              options: divisions.map((d) => ({
+                value: d.id,
+                label: `${d.divisionCode ? `${d.divisionCode} - ` : ''}${d.name}`,
+              })),
+              value: selectedDivisionId,
+              clears: ['sectionId', 'departmentId'],
+              loading: lookupsLoading,
+            },
+            {
+              key: 'sectionId',
+              label: 'Section',
+              icon: <BranchesOutlined />,
+              allLabel: 'All Store Sections',
+              options: (d) =>
+                sections
+                  .filter((s) => {
+                    if (d.divisionId && s.divisionId && s.divisionId !== d.divisionId) return false;
+                    return availableSections.some((a) => a.id === s.id);
+                  })
+                  .map((s) => ({
+                    value: s.id,
+                    label: `${s.sectionCode ? `${s.sectionCode} - ` : ''}${s.name}`,
+                  })),
+              value: selectedSectionId,
+              clears: ['departmentId'],
+              loading: lookupsLoading,
+            },
+            {
+              key: 'departmentId',
+              label: 'Department',
+              icon: <BuildOutlined />,
+              allLabel: 'All Store Departments',
+              options: (d) =>
+                departments
+                  .filter((dp) => {
+                    if (d.divisionId && dp.divisionId && dp.divisionId !== d.divisionId) return false;
+                    if (d.sectionId && dp.sectionId && dp.sectionId !== d.sectionId) return false;
+                    return availableDepartments.some((a) => a.id === dp.id);
+                  })
+                  .map((dp) => ({
+                    value: dp.id,
+                    label: `${dp.departmentCode ? `${dp.departmentCode} - ` : ''}${dp.name}`,
+                  })),
+              value: selectedDepartmentId,
+              loading: lookupsLoading,
+            },
+            {
+              key: 'category',
+              label: 'Item Type',
+              icon: <ShopOutlined />,
+              allLabel: 'All Item Types',
+              options: availableCategories.map((cat) => ({
+                value: cat,
+                label: cat.replace(/_/g, ' '),
+              })),
+              value: categoryFilter === 'ALL' ? undefined : categoryFilter,
+            },
+            {
+              key: 'status',
+              label: 'Status',
+              icon: <CheckCircleOutlined />,
+              allLabel: 'All Statuses',
+              options: [
+                { value: 'ACTIVE', label: 'Active' },
+                { value: 'INACTIVE', label: 'Inactive' },
+              ],
+              value: statusFilter === 'ALL' ? undefined : statusFilter,
+            },
+          ]}
+          search={{
+            label: 'Search',
+            placeholder: 'Item code, description, category, bin, rack, or shelf...',
+            value: searchText,
           }}
-          styles={{ body: { padding: '16px 20px' } }}
-        >
-          <div style={{ marginBottom: 12 }}>
-            <Text strong style={{ fontSize: 13, textTransform: 'uppercase', letterSpacing: '0.5px', color: token.colorTextSecondary }}>
-              Hierarchy & Store Selection
+          onApply={(values, text) => {
+            setSelectedDivisionId(values.divisionId);
+            setSelectedSectionId(values.sectionId);
+            setSelectedDepartmentId(values.departmentId);
+            setCategoryFilter(values.category || 'ALL');
+            setStatusFilter(values.status || 'ALL');
+            setSearchText(text);
+          }}
+        />
+
+        {/* Active Auto-Detection Banner */}
+        {currentStore && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: '8px 14px',
+              borderRadius: 8,
+              background: token.colorFillAlter,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+            }}
+          >
+            <Space size={8} wrap>
+              <Badge status="success" />
+              <ShopOutlined style={{ color: token.colorPrimary, fontSize: 15 }} />
+              <Text strong style={{ fontSize: 13 }}>
+                Active Store: {currentStore.storeCode} — {currentStore.storeName}
+              </Text>
+              <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                {currentStore.storeType || 'GENERAL'}
+              </Tag>
+              {selectedDepartmentId && (
+                <Tag color="cyan" icon={<CheckCircleOutlined />} style={{ margin: 0, fontSize: 11 }}>
+                  Auto-Determined from Department
+                </Tag>
+              )}
+            </Space>
+
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              Showing <strong>{filteredItems.length}</strong> items in this store
             </Text>
           </div>
+        )}
 
-          <Row gutter={[16, 16]} align="middle">
-            {/* 1. Division Selector */}
-            <Col xs={24} sm={12} md={8}>
-              <div style={{ marginBottom: 4 }}>
-                <Space size={4}>
-                  <ApartmentOutlined style={{ color: '#2563eb' }} />
-                  <Text style={{ fontSize: 12, fontWeight: 600 }}>Division</Text>
-                </Space>
-              </div>
-              <Select
-                placeholder="All Divisions"
-                style={{ width: '100%' }}
-                loading={lookupsLoading}
-                value={selectedDivisionId}
-                onChange={handleDivisionChange}
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                options={divisions.map((d) => ({
-                  value: d.id,
-                  label: `${d.divisionCode ? `${d.divisionCode} - ` : ''}${d.name}`,
-                }))}
-              />
-            </Col>
-
-            {/* 2. Section Selector */}
-            <Col xs={24} sm={12} md={8}>
-              <div style={{ marginBottom: 4 }}>
-                <Space size={4}>
-                  <BranchesOutlined style={{ color: '#0891b2' }} />
-                  <Text style={{ fontSize: 12, fontWeight: 600 }}>Section</Text>
-                </Space>
-              </div>
-              <Select
-                placeholder="All Store Sections"
-                style={{ width: '100%' }}
-                loading={lookupsLoading}
-                value={selectedSectionId}
-                onChange={handleSectionChange}
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                options={availableSections.map((s) => ({
-                  value: s.id,
-                  label: `${s.sectionCode ? `${s.sectionCode} - ` : ''}${s.name}`,
-                }))}
-              />
-            </Col>
-
-            {/* 3. Department Selector */}
-            <Col xs={24} sm={24} md={8}>
-              <div style={{ marginBottom: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Space size={4}>
-                  <BuildOutlined style={{ color: '#059669' }} />
-                  <Text style={{ fontSize: 12, fontWeight: 600 }}>Department</Text>
-                </Space>
-                {(selectedDivisionId || selectedSectionId || selectedDepartmentId) && (
-                  <Button
-                    type="link"
-                    size="small"
-                    icon={<ClearOutlined />}
-                    onClick={handleResetFilters}
-                    style={{ padding: 0, height: 'auto', fontSize: 11 }}
-                  >
-                    Clear All
-                  </Button>
-                )}
-              </div>
-              <Select
-                placeholder="All Store Departments"
-                style={{ width: '100%' }}
-                loading={lookupsLoading}
-                value={selectedDepartmentId}
-                onChange={handleDepartmentChange}
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                options={availableDepartments.map((dp) => ({
-                  value: dp.id,
-                  label: `${dp.departmentCode ? `${dp.departmentCode} - ` : ''}${dp.name}`,
-                }))}
-              />
-            </Col>
-          </Row>
-
-          {/* Active Auto-Detection Banner */}
-          {currentStore && (
-            <div
-              style={{
-                marginTop: 14,
-                padding: '8px 14px',
-                borderRadius: 6,
-                background: token.colorFillAlter,
-                border: `1px solid ${token.colorBorderSecondary}`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 8,
-              }}
-            >
-              <Space size={8} wrap>
-                <Badge status="success" />
-                <ShopOutlined style={{ color: token.colorPrimary, fontSize: 15 }} />
-                <Text strong style={{ fontSize: 13 }}>
-                  Active Store: {currentStore.storeCode} — {currentStore.storeName}
-                </Text>
-                <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                  {currentStore.storeType || 'GENERAL'}
-                </Tag>
-                {selectedDepartmentId && (
-                  <Tag color="cyan" icon={<CheckCircleOutlined />} style={{ margin: 0, fontSize: 11 }}>
-                    Auto-Determined from Department
-                  </Tag>
-                )}
-              </Space>
-
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                Showing <strong>{filteredItems.length}</strong> items in this store
-              </Text>
-            </div>
-          )}
-
-          {/* Notice when Department is selected but no store matches */}
-          {selectedDepartmentId && matchingStores.length === 0 && (
-            <Alert
-              type="warning"
-              showIcon
-              icon={<InfoCircleOutlined />}
-              style={{ marginTop: 14 }}
-              message="No Store Configured for this Department"
-              description="There is currently no active store mapped to this department. You can clear the department filter or link a store in Store Master."
-            />
-          )}
-        </Card>
+        {/* Notice when Department is selected but no store matches */}
+        {selectedDepartmentId && matchingStores.length === 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            icon={<InfoCircleOutlined />}
+            style={{ marginBottom: 14 }}
+            message="No Store Configured for this Department"
+            description="There is currently no active store mapped to this department. You can clear the department filter or link a store in Store Master."
+          />
+        )}
 
         {/* Store Items List Card */}
         <Card
@@ -1104,48 +1096,6 @@ const StoreItems: React.FC = () => {
           }}
           styles={{ body: { padding: '16px 20px' } }}
         >
-          {/* Table Search, Category & Status Filters */}
-          <Row gutter={[16, 12]} justify="space-between" align="middle" style={{ marginBottom: 16 }}>
-            <Col xs={24} sm={12} md={10}>
-              <Input
-                placeholder="Search item code, description, category, bin, rack, or shelf..."
-                prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                allowClear
-              />
-            </Col>
-            <Col xs={24} sm={12} md={14} style={{ textAlign: 'right' }}>
-              <Space wrap>
-                <Text style={{ fontSize: 12 }}>Category:</Text>
-                <Select
-                  value={categoryFilter}
-                  onChange={setCategoryFilter}
-                  style={{ width: 190, textAlign: 'left' }}
-                  showSearch
-                  optionFilterProp="label"
-                  options={[
-                    { value: 'ALL', label: 'All General Categories' },
-                    ...availableCategories.map((cat) => ({
-                      value: cat,
-                      label: cat.replace(/_/g, ' '),
-                    })),
-                  ]}
-                />
-                <Text style={{ fontSize: 12 }}>Status:</Text>
-                <Select
-                  value={statusFilter}
-                  onChange={setStatusFilter}
-                  style={{ width: 110, textAlign: 'left' }}
-                  options={[
-                    { value: 'ALL', label: 'All' },
-                    { value: 'ACTIVE', label: 'Active' },
-                    { value: 'INACTIVE', label: 'Inactive' },
-                  ]}
-                />
-              </Space>
-            </Col>
-          </Row>
 
           <Table
             columns={columns}
