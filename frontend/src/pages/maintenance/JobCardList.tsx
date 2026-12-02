@@ -8,7 +8,7 @@ import {
   FilePdfOutlined, PrinterOutlined, FilterOutlined, ClearOutlined, CaretDownOutlined, ImportOutlined,
   EyeOutlined, DeleteOutlined, PlayCircleOutlined, CheckCircleOutlined, TeamOutlined,
   AppstoreOutlined, ToolOutlined, AuditOutlined, RollbackOutlined,
-  EditOutlined, StopOutlined, CloseCircleOutlined, ClockCircleOutlined, UnorderedListOutlined, TableOutlined,
+  EditOutlined, StopOutlined, CloseCircleOutlined, UndoOutlined, ClockCircleOutlined, UnorderedListOutlined, TableOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
@@ -19,6 +19,9 @@ import dayjs from 'dayjs';
 import { StatusBadge, PriorityBadge, MaintenanceTypeBadge, ERPTable, GlobalLoading } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
+import { confirmJobCardCost } from './jobCardCost';
+import { TimeMetricsInline } from './JobCardTimeBreakdown';
+import { JobCardViewModal } from './JobCardViewModal';
 import {
   JOB_CARD_BASE, JOB_CARD_STATUSES, JOB_CARD_PRIORITIES, MAINTENANCE_TYPES,
   JobCard, OrgOption,
@@ -340,6 +343,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     job: true,
     machine: true,
     downtime: true,
+    timeBreakdown: true,
     complaint: true,
     type: true,
     priority: true,
@@ -396,6 +400,8 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
   }, []);
 
   // Unified Draggable Workflow Modal State
+  // Read-only detail pop-up (time breakdown, remarks, spare parts, cost) opened by clicking a row.
+  const [detailCard, setDetailCard] = useState<JobCard | null>(null);
   const [workflowModal, setWorkflowModal] = useState<{
     open: boolean;
     mode: WorkflowModalMode;
@@ -692,6 +698,31 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     }
   };
 
+  /** Administrator: reopen a closed (to In Progress) or cancelled (to Open) job card, reason required. */
+  const confirmReopen = async (r: JobCard) => {
+    const st = String((r as any).currentStatus || '').toUpperCase();
+    const reason = await askReason({
+      title: `Reopen Job Card ${r.jobCardNo || ''}?`,
+      warning: `This job card is ${st.replace(/_/g, ' ')}. This is an Administrator override.`,
+      description:
+        st === 'CANCELLED'
+          ? 'The job card returns to Open. Spare parts reversed when it was cancelled stay reversed; issue them again if they are still needed. The reason is recorded in the activity log.'
+          : 'The job card returns to In Progress and its cost confirmation is cleared. A breakdown job card puts the machine back into Maintenance. The reason is recorded in the activity log.',
+      okText: 'Reopen Job Card',
+    });
+    if (!reason) return;
+    try {
+      await apiService.post(`${JOB_CARD_BASE}/${r.id}/reopen`, { reason });
+      message.success(`Job Card ${r.jobCardNo || ''} reopened`);
+      clearJobCardCache();
+      load(true);
+      loadQueue();
+      if (companyId) void syncMaintenanceQueueBadges(companyId);
+    } catch (e) {
+      message.error(errorText(e));
+    }
+  };
+
   const canCancelCard = (r: JobCard) => {
     if (!can(USER_PERMISSIONS.update) || isCardLocked(r)) return false;
     const st = String((r as any).currentStatus || '').toUpperCase();
@@ -806,6 +837,19 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       setWorkflowModal({ open: true, mode: 'rework', card: r });
       return;
     }
+    if (action.endpoint === 'close') {
+      const cost = await confirmJobCardCost(r.id, r.jobCardNo, action.label);
+      if (!cost) return;
+      try {
+        await apiService.post(`${JOB_CARD_BASE}/${r.id}/close`, cost);
+        message.success(`Job Card ${r.jobCardNo || ''} closed`);
+        clearJobCardCache();
+        load(true);
+        loadQueue();
+        if (companyId) void syncMaintenanceQueueBadges(companyId);
+      } catch (e) { message.error(errorText(e)); }
+      return;
+    }
     const modalEndpoints = ['assign'];
     if (modalEndpoints.includes(action.endpoint)) {
       navigate(`/maintenance/job-cards/${r.id}?action=${action.endpoint}`);
@@ -901,6 +945,21 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       </Tooltip>
     );
 
+    const reopenBtn = isAdmin && isCardLocked(r) && can(USER_PERMISSIONS.update) && (
+      <Tooltip title="Reopen Job Card (Administrator)" placement="top">
+        <Button
+          size="small"
+          className="erp-action-btn act-reopen"
+          icon={<UndoOutlined style={{ fontSize: 13 }} />}
+          aria-label={`Reopen Job Card ${r.jobCardNo || ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            void confirmReopen(r);
+          }}
+        />
+      </Tooltip>
+    );
+
     const deleteBtn = can(USER_PERMISSIONS.delete) && (
       <Tooltip title="Delete Job Card" placement="top">
         <Button
@@ -924,6 +983,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
           {viewActionBtn(r)}
           {editBtn}
           {cancelBtn}
+          {reopenBtn}
           {deleteBtn}
         </div>
       );
@@ -978,6 +1038,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
         {viewActionBtn(r)}
         {editBtn}
         {cancelBtn}
+        {reopenBtn}
         {deleteBtn}
       </div>
     );
@@ -1175,6 +1236,10 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
         return aTime - bTime;
       },
       render: (_: any, r: JobCard) => <JobCardDowntimeCell card={r} />,
+    },
+    {
+      title: 'Time Breakdown', key: 'timeBreakdown', width: isMobile ? 160 : 180,
+      render: (_: any, r: JobCard) => <TimeMetricsInline metrics={(r as any).timeMetrics} />,
     },
     {
       title: 'Complaint', dataIndex: 'complaint', key: 'complaint', width: isMobile ? 180 : 240, ellipsis: true,
@@ -1773,6 +1838,14 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                     </Tooltip>
                   </div>
 
+                  {/* Time breakdown: waiting, parts hold, working, total */}
+                  {(r as any).timeMetrics && (
+                    <div style={{ padding: '6px 10px', margin: '6px 0', borderRadius: 6, border: '1px solid var(--theme-border)', background: 'var(--theme-surface-alt)' }}>
+                      <span className="jc-card-micro-label">Time Breakdown</span>
+                      <TimeMetricsInline metrics={(r as any).timeMetrics} />
+                    </div>
+                  )}
+
                   {/* 4. Live Telemetry Strip: Downtime & Technician */}
                   <div className="jc-card-telemetry-grid">
                     <div className="jc-card-telemetry-cell">
@@ -2182,15 +2255,11 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                     setWorkflowModal({ open: true, mode: 'review', card: record });
                   } else if (isReturnedQueue && record.currentStatus === 'REJECTED') {
                     setWorkflowModal({ open: true, mode: 'rework', card: record });
+                  } else {
+                    setDetailCard(record);
                   }
                 },
-                style: {
-                  cursor: (isStartedQueue && ['OPEN', 'ASSIGNED'].includes(record.currentStatus)) ||
-                          (isClosedQueue && ['IN_PROGRESS', 'ON_HOLD', 'WAITING_FOR_PARTS'].includes(record.currentStatus)) ||
-                          (isReviewQueue && record.currentStatus === 'PENDING_VERIFICATION') ||
-                          (isReturnedQueue && record.currentStatus === 'REJECTED')
-                            ? 'pointer' : 'default',
-                },
+                style: { cursor: 'pointer' },
               })}
               rowSelection={(isStartedQueue || isClosedQueue) ? {
                 selectedRowKeys,
@@ -2258,6 +2327,20 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
         )}
       </Modal>
     )}
+
+    {/* Job Card Detail Pop-Up: time breakdown, remarks, spare parts and cost */}
+    <JobCardViewModal
+      open={!!detailCard}
+      jobCardId={detailCard?.id || null}
+      initialCard={detailCard}
+      onClose={() => setDetailCard(null)}
+      onActionTrigger={(endpoint, card) => {
+        setDetailCard(null);
+        const action = (ACTION_MAP[card.currentStatus] || []).find(a => a.endpoint === endpoint)
+          || { label: label(endpoint), endpoint, permission: 'maintenance.job_card.update' };
+        void runQuick(card, action);
+      }}
+    />
 
     {/* Unified Draggable Master Workflow Modal */}
     <JobCardWorkflowModal

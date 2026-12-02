@@ -12,7 +12,7 @@ import { CurrentUser, CurrentUserId } from '../../../common/decorators/user.deco
 import { MaintenanceJobCardService } from '../services';
 import {
   CreateJobCardDto, UpdateJobCardDto, AssignJobCardDto, StartJobCardDto,
-  AddJobCardPartDto, AddWorkLogDto, RejectJobCardDto, JobCardQueryDto, JobCardReasonDto,
+  AddJobCardPartDto, AddWorkLogDto, RejectJobCardDto, JobCardQueryDto, JobCardReasonDto, JobCardCostConfirmationDto,
 } from '../dto';
 import { MaintenanceActorContext } from '../services/maintenance-job-card.service';
 import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
@@ -66,8 +66,8 @@ export class MaintenanceJobCardController {
   @Post()
   @RequirePermission('maintenance.job_card.create')
   @ApiOperation({ summary: 'Create a new job card' })
-  create(@Body() dto: CreateJobCardDto, @CurrentUser() user: any) {
-    return this.jobCardService.create(dto, user.id);
+  async create(@Body() dto: CreateJobCardDto, @CurrentUser() user: any, @Req() req: any) {
+    return this.jobCardService.create(dto, user.id, await this.actor(req));
   }
 
   @Get()
@@ -174,7 +174,7 @@ export class MaintenanceJobCardController {
   @ApiOperation({ summary: 'Get job card by ID' })
   @ApiParam({ name: 'id', type: String })
   async findOne(@Param('id') id: string) {
-    const jobCard = await this.jobCardService.findOne(id);
+    const jobCard = await this.jobCardService.findOneWithMetrics(id);
     return { success: true, data: jobCard };
   }
 
@@ -215,6 +215,22 @@ export class MaintenanceJobCardController {
   @ApiParam({ name: 'id', type: String })
   getPartSources(@Param('id') id: string) {
     return this.jobCardService.getPartSources(id);
+  }
+
+  @Get(':id/time-metrics')
+  @RequirePermission('maintenance.job_card.view')
+  @ApiOperation({ summary: 'Time breakdown: reported, waiting / response, parts hold, on hold, active working, total closure' })
+  @ApiParam({ name: 'id', type: String })
+  getTimeMetrics(@Param('id') id: string) {
+    return this.jobCardService.getTimeMetrics(id);
+  }
+
+  @Post(':id/reopen')
+  @RequirePermission('maintenance.job_card.update')
+  @ApiOperation({ summary: 'Administrator: reopen a closed (to In Progress) or cancelled (to Open) job card, reason required' })
+  @ApiParam({ name: 'id', type: String })
+  async reopen(@Param('id') id: string, @Body() body: JobCardReasonDto, @CurrentUser() user: any, @Req() req: any) {
+    return this.jobCardService.reopen(id, user.id, body?.reason || '', await this.actor(req));
   }
 
   @Get(':id/cost-summary')
@@ -269,7 +285,7 @@ export class MaintenanceJobCardController {
   @RequirePermission('maintenance.job_card.complete')
   @ApiOperation({ summary: 'Complete job card' })
   @ApiParam({ name: 'id', type: String })
-  complete(@Param('id') id: string, @Body() dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[] }, @CurrentUser() user: any) {
+  complete(@Param('id') id: string, @Body() dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[]; costConfirmed?: boolean; confirmedTotalCost?: number }, @CurrentUser() user: any) {
     return this.jobCardService.complete(id, dto, user.id);
   }
 
@@ -277,8 +293,8 @@ export class MaintenanceJobCardController {
   @RequirePermission('maintenance.job_card.close')
   @ApiOperation({ summary: 'Close job card' })
   @ApiParam({ name: 'id', type: String })
-  close(@Param('id') id: string, @CurrentUser() user: any, @Body('remarks') remarks?: string) {
-    return this.jobCardService.close(id, user.id, remarks);
+  close(@Param('id') id: string, @CurrentUser() user: any, @Body() body?: JobCardCostConfirmationDto) {
+    return this.jobCardService.close(id, user.id, body?.remarks, body);
   }
 
   @Post(':id/submit-for-verification')
@@ -294,16 +310,16 @@ export class MaintenanceJobCardController {
   @RequirePermission('maintenance.job_card.verify')
   @ApiOperation({ summary: 'Verify job card' })
   @ApiParam({ name: 'id', type: String })
-  verify(@Param('id') id: string, @CurrentUser() user: any, @Body('remarks') remarks?: string) {
-    return this.jobCardService.verify(id, user.id, remarks);
+  verify(@Param('id') id: string, @CurrentUser() user: any, @Body() body?: JobCardCostConfirmationDto) {
+    return this.jobCardService.verify(id, user.id, body?.remarks, body);
   }
 
   @Post(':id/approve')
   @RequirePermission('maintenance.job_card.approve')
   @ApiOperation({ summary: 'Approve job card' })
   @ApiParam({ name: 'id', type: String })
-  approve(@Param('id') id: string, @CurrentUser() user: any, @Body('remarks') remarks?: string) {
-    return this.jobCardService.approve(id, user.id, remarks);
+  approve(@Param('id') id: string, @CurrentUser() user: any, @Body() body?: JobCardCostConfirmationDto) {
+    return this.jobCardService.approve(id, user.id, body?.remarks, body);
   }
 
   @Post(':id/reject')

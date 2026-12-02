@@ -6,6 +6,12 @@ import { MaintenancePriority, MaintenanceType } from '../enums';
 import { IsUUID } from '../../../common/uuid-loose.validator';
 
 export class CreateJobCardDto {
+  @ApiPropertyOptional({ description: 'Administrator override reason to open a second active job card on the same machine' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminReason?: string;
+
   @ApiProperty({ description: 'Company ID' })
   @IsUuid()
   @IsNotEmpty()
@@ -263,6 +269,22 @@ export class AddJobCardPartDto {
   @IsString()
   @MaxLength(500)
   adminReason?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  remarks?: string;
+}
+
+/** Pre-close cost confirmation sent with Close Job / Review / Close actions. */
+export class JobCardCostConfirmationDto {
+  @ApiPropertyOptional({ description: 'The user reviewed the cost breakdown (Parts + Labour = Total)' })
+  @IsOptional()
+  costConfirmed?: boolean;
+
+  @ApiPropertyOptional({ description: 'Total cost (Rs) shown to the user when confirming; must match the current total' })
+  @IsOptional()
+  confirmedTotalCost?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

@@ -66,3 +66,38 @@ export async function dropMaintenanceStoreLinkSchema(runner: Runner): Promise<vo
       DROP COLUMN IF EXISTS holds_machine_status;
   `);
 }
+
+/**
+ * Phase 1b: pre-close cost confirmation and Administrator reopen details on
+ * job cards. Idempotent: applied at start-up and by migration 1824000000000.
+ */
+export async function ensureJobCardCloseoutSchema(runner: Runner): Promise<void> {
+  await runner.query(`
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS cost_confirmed_at TIMESTAMPTZ;
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS cost_confirmed_by UUID;
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS confirmed_parts_cost NUMERIC(15,2);
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS confirmed_labour_cost NUMERIC(15,2);
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS confirmed_total_cost NUMERIC(15,2);
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopened_at TIMESTAMPTZ;
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopened_by UUID;
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopen_reason TEXT;
+    CREATE INDEX IF NOT EXISTS idx_mjc_machine_active_status
+      ON maintenance_job_cards (machine_id, current_status)
+      WHERE deleted_at IS NULL;
+  `);
+}
+
+export async function dropJobCardCloseoutSchema(runner: Runner): Promise<void> {
+  await runner.query(`
+    DROP INDEX IF EXISTS idx_mjc_machine_active_status;
+    ALTER TABLE maintenance_job_cards
+      DROP COLUMN IF EXISTS cost_confirmed_at,
+      DROP COLUMN IF EXISTS cost_confirmed_by,
+      DROP COLUMN IF EXISTS confirmed_parts_cost,
+      DROP COLUMN IF EXISTS confirmed_labour_cost,
+      DROP COLUMN IF EXISTS confirmed_total_cost,
+      DROP COLUMN IF EXISTS reopened_at,
+      DROP COLUMN IF EXISTS reopened_by,
+      DROP COLUMN IF EXISTS reopen_reason;
+  `);
+}

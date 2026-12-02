@@ -72,6 +72,7 @@ import './maintTheme.css';
 import { maintenanceCache } from './maintenanceCache';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
+import { confirmJobCardCost } from './jobCardCost';
 import { isStoreScopedItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
 
@@ -2225,7 +2226,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           parts: compiledParts,
         };
 
-        await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/complete`, closePayload);
+        const cost = await confirmJobCardCost(selectedCardId, jobCardNo, 'Close Job');
+        if (!cost) return;
+        await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/complete`, { ...closePayload, ...cost });
         message.success(`Job Card ${jobCardNo} completed! Transitioned to Pending Verification.`);
         onSuccess('close', selectedCardId);
         onClose();
@@ -2250,7 +2253,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           remarks: p.remarks || undefined,
         }));
 
+        const reworkCost = await confirmJobCardCost(selectedCardId, jobCardNo, 'Resubmit');
+        if (!reworkCost) return;
         await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/submit-for-verification`, {
+          ...reworkCost,
           diagnosis: closeDiagnosis.trim(),
           correctiveAction: closeCorrectiveAction.trim(),
           preventiveAction: closePreventiveAction.trim() || undefined,
@@ -2283,7 +2289,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         onClose();
       } else if (currentMode === 'review') {
         if (reviewAction === 'verify') {
+          const reviewCost = await confirmJobCardCost(selectedCardId, jobCardNo, 'Approve and Close');
+          if (!reviewCost) return;
           await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/verify`, {
+            ...reviewCost,
             remarks: reviewRemarks.trim() || 'Verified and approved by supervisor.',
           });
           message.success(`Job Card ${jobCardNo} verified and approved!`);

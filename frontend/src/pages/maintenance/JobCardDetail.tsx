@@ -11,6 +11,7 @@ import { JOB_CARD_BASE, JOB_CARD_FLOW, NEXT_ACTION_LABEL, STATUS_DESCRIPTION,
   JobCard, OrgOption, uuidRowsOf, rowsOf, errorText, label, categoryLabel, ACTION_MAP } from './jobCards.types';
 import { MachineProfilePanel } from './MachineProfilePanel';
 import { SparePartsPanel } from './SparePartsPanel';
+import { confirmJobCardCost } from './jobCardCost';
 
 const uName = (u: any) => (u && (u.displayName || u.fullName || u.firstName || u.email || u.userName)) || '—';
 const companyName = (c: any) => (c && (c.legalName || c.tradeName || c.companyCode || c.name)) || 'Company unavailable';
@@ -144,6 +145,12 @@ export const JobCardDetail: React.FC = () => {
 
   const run = async (action: { label: string; endpoint: string; permission: string }, body: any = {}) => {
     if (!id) return;
+    // Close Job / Review / Close need the reviewed cost breakdown (Parts + Labour = Total).
+    if (['complete', 'submit-for-verification', 'verify', 'approve', 'close'].includes(action.endpoint) && action.endpoint !== 'reject') {
+      const cost = await confirmJobCardCost(id, card?.jobCardNo, action.label);
+      if (!cost) return;
+      body = { ...body, ...cost };
+    }
     setBusy(true);
     try { await apiService.post(`${JOB_CARD_BASE}/${id}/${action.endpoint}`, body); message.success(`${action.label} completed`); await load(); }
     catch (e) { message.error(errorText(e)); }

@@ -3,6 +3,7 @@ import { Modal, Input, Button, Tag } from 'antd';
 import { AuditOutlined, CheckCircleOutlined, RollbackOutlined, ToolOutlined } from '@ant-design/icons';
 import apiService from '../../services/api';
 import { JobCard, JOB_CARD_BASE, errorText } from './jobCards.types';
+import { confirmJobCardCost } from './jobCardCost';
 import './maintTheme.css';
 
 interface ReviewJobCardModalProps {
@@ -30,9 +31,12 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
   const machineCode = m?.machineCode || m?.machineNumber || '—';
 
   const handleVerify = async () => {
+    const cost = await confirmJobCardCost(card.id, card.jobCardNo, 'Approve and Close');
+    if (!cost) return;
     setSubmitting(true);
     try {
       await apiService.post(`${JOB_CARD_BASE}/${card.id}/verify`, {
+        ...cost,
         remarks: remarks.trim() || 'Verified and approved by supervisor.',
       });
       onSuccess('verify', card.id);
@@ -40,7 +44,7 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
       setRemarks('');
       setShowRejectForm(false);
     } catch (e) {
-      alert(errorText(e));
+      Modal.error({ title: 'Request failed', content: errorText(e) });
     } finally {
       setSubmitting(false);
     }
@@ -58,7 +62,7 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
       setRejectionReason('');
       setShowRejectForm(false);
     } catch (e) {
-      alert(errorText(e));
+      Modal.error({ title: 'Request failed', content: errorText(e) });
     } finally {
       setSubmitting(false);
     }

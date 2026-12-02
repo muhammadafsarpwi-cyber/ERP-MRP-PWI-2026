@@ -51,6 +51,7 @@ import {
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
+import { askReason } from '../../utils/askReason';
 import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import {
   JOB_CARD_BASE,
@@ -151,7 +152,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
   const context = propContext !== undefined
     ? propContext
     : (location.state as { context?: JobCardContext } | null)?.context;
-  const { user, can } = usePermission();
+  const { user, can, isAdmin } = usePermission();
 
   const [form] = Form.useForm();
   const [categoryForm] = Form.useForm();
@@ -1146,8 +1147,38 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
     if (!pendingPayload) return;
     setLoading(true);
     setSubmitError(null);
+    const ACTIVE_CARD_MARKER = 'An Administrator can open another job card with an override reason.';
     try {
-      const created = await apiService.post<JobCard>(JOB_CARD_BASE, pendingPayload);
+      let created: JobCard;
+      try {
+        created = await apiService.post<JobCard>(JOB_CARD_BASE, pendingPayload);
+      } catch (first: any) {
+        // One active job card per machine: guide to the existing card, or an Administrator override.
+        const data = first?.response?.data || {};
+        if (first?.response?.status !== 409 || data.code !== 'ACTIVE_JOB_CARD_EXISTS') throw first;
+        const text = String(data.message || '').replace(ACTIVE_CARD_MARKER, '').trim();
+        const existingId: string | undefined = data.existingJobCardId;
+        if (!isAdmin) {
+          setConfirmModalOpen(false);
+          Modal.confirm({
+            title: 'This machine already has an active job card',
+            content: `${text} Only an Administrator can open a second job card for this machine.`,
+            okText: existingId ? 'Open Existing Job Card' : 'OK',
+            cancelText: 'Close',
+            onOk: () => { if (existingId) navigate(`/maintenance/job-cards/${existingId}`); },
+          });
+          setSubmitError(text);
+          return;
+        }
+        const reason = await askReason({
+          title: 'Open a second active job card for this machine?',
+          warning: text,
+          description: 'As an Administrator you can open another job card for this machine. The override and your reason are recorded in the activity log.',
+          okText: 'Create with Override',
+        });
+        if (!reason) return;
+        created = await apiService.post<JobCard>(JOB_CARD_BASE, { ...pendingPayload, adminReason: reason });
+      }
       setCreatedTicket(created);
       setConfirmModalOpen(false);
       setSuccessModalOpen(true);

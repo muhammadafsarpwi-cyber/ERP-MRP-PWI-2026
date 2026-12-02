@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Optional, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, ConflictException, OnModuleInit, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isLooseUuid as isUUID } from '../../../common/uuid-loose.validator';
 import { Repository, DataSource, EntityManager, MoreThanOrEqual } from 'typeorm';
@@ -33,7 +33,8 @@ import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
 import { StoreService } from '../../store/services/store.service';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
-import { ensureMaintenanceStoreLinkSchema } from './maintenance-store-link.schema';
+import { ensureJobCardCloseoutSchema, ensureMaintenanceStoreLinkSchema } from './maintenance-store-link.schema';
+import { computeJobCardTimeMetrics, JobCardTimeMetrics } from './job-card-time-metrics.util';
 import { syncMachineMaintenanceStatus } from './machine-breakdown.util';
 import {
   CreateJobCardDto,
@@ -59,6 +60,18 @@ export const LOCKED_JOB_CARD_STATUSES: JobCardStatus[] = [JobCardStatus.CLOSED, 
 /** Minimum length of a reason for an Administrator override, a cancel or a delete. */
 export const MAINTENANCE_REASON_MIN = 5;
 
+/** A machine may have only one job card in these statuses at a time. */
+export const ACTIVE_JOB_CARD_STATUSES: string[] = [
+  JobCardStatus.OPEN,
+  JobCardStatus.ASSIGNED,
+  JobCardStatus.IN_PROGRESS,
+  JobCardStatus.ON_HOLD,
+  JobCardStatus.WAITING_FOR_PARTS,
+];
+
+/** Marker the frontend uses to offer an Administrator override for a second active job card. */
+export const ACTIVE_JOB_CARD_OVERRIDE_MARKER = 'An Administrator can open another job card with an override reason.';
+
 /** Part stock statuses that record a demand only (nothing is issued from Store yet). */
 const REQUEST_ONLY_STOCK_STATUSES = ['OUT_OF_STOCK', 'PENDING_PROCUREMENT'];
 
@@ -69,6 +82,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
   async onModuleInit(): Promise<void> {
     try {
       await ensureMaintenanceStoreLinkSchema(this.dataSource);
+      await ensureJobCardCloseoutSchema(this.dataSource);
     } catch (err) {
       this.logger.warn(`Could not auto-migrate maintenance_job_card_parts columns: ${err}`);
     }
@@ -118,7 +132,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     private readonly storeService?: StoreService,
   ) {}
 
-  async create(dto: CreateJobCardDto, userId: string): Promise<MaintenanceJobCard> {
+  async create(dto: CreateJobCardDto, userId: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCard> {
     const erpUserId = await this.userResolver.resolve(userId);
     const machine = await this.machineRepo.findOne({ where: { id: dto.machineId, isActive: true } });
     if (!machine) {
@@ -169,6 +183,10 @@ export class MaintenanceJobCardService implements OnModuleInit {
       if (rootCause.companyId && rootCause.companyId !== dto.companyId) throw new BadRequestException('Selected root cause category does not belong to the selected company');
     }
 
+    // One active job card per machine: fail fast before a number is taken.
+    // The same check re-runs under a machine row lock inside the transaction.
+    const preOverride = await this.assertNoActiveJobCardTx(this.dataSource.manager, machine, null, ctx, dto.adminReason, false);
+
     const jobCardNo = await this.generateJobCardNo(dto.companyId);
 
     const jobCard = this.jobCardRepo.create({
@@ -194,7 +212,17 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     // C3: card, its history and the machine status change commit together.
     const saved = await withTransaction(this.dataSource, async (manager) => {
+      const override = (await this.assertNoActiveJobCardTx(manager, machine, null, ctx, dto.adminReason, true)) ?? preOverride;
       const row = await manager.getRepository(MaintenanceJobCard).save(jobCard);
+      if (override) {
+        await this.auditTx(manager, erpUserId, ctx, {
+          action: 'ADMIN_OVERRIDE_SECOND_ACTIVE_JOB_CARD',
+          jobCard: row,
+          previousStatus: JobCardStatus.OPEN,
+          details: `Job card ${row.jobCardNo} opened on machine ${override.machineCode} while ${override.existing} is still active.`,
+          reason: override.reason,
+        });
+      }
       await manager.save(
         manager.create(MaintenanceJobCardStatusHistory, {
           jobCardId: row.id,
@@ -575,7 +603,42 @@ export class MaintenanceJobCardService implements OnModuleInit {
     qb.take(limit);
 
     const [data, total] = await qb.getManyAndCount();
+    await this.attachTimeMetrics(data);
     return { data, total };
+  }
+
+  /** Job card with its time breakdown (detail pop-up). */
+  async findOneWithMetrics(id: string): Promise<MaintenanceJobCard & { timeMetrics?: JobCardTimeMetrics }> {
+    const card = await this.findOne(id);
+    await this.attachTimeMetrics([card]);
+    return card;
+  }
+
+  /** Time breakdown of one job card: reported, waiting, parts hold, on hold, working, total. */
+  async getTimeMetrics(id: string): Promise<JobCardTimeMetrics> {
+    const card = await this.findOneWithMetrics(id);
+    return (card as any).timeMetrics;
+  }
+
+  /** Adds `timeMetrics` to each card from one batched status-history query. */
+  private async attachTimeMetrics(cards: MaintenanceJobCard[]): Promise<void> {
+    if (!cards.length) return;
+    const ids = cards.map((c) => c.id);
+    const rows: Array<{ job_card_id: string; to_status: string; created_at: Date }> = await this.dataSource.query(
+      `SELECT job_card_id, to_status, created_at FROM maintenance_job_card_status_history
+        WHERE job_card_id = ANY($1::uuid[]) ORDER BY created_at ASC`,
+      [ids],
+    );
+    const byCard = new Map<string, Array<{ toStatus: string; createdAt: Date }>>();
+    for (const r of rows || []) {
+      const list = byCard.get(r.job_card_id) ?? [];
+      list.push({ toStatus: r.to_status, createdAt: r.created_at });
+      byCard.set(r.job_card_id, list);
+    }
+    const now = new Date();
+    for (const card of cards) {
+      (card as any).timeMetrics = computeJobCardTimeMetrics(card as any, byCard.get(card.id) ?? [], now);
+    }
   }
 
   async findOne(id: string): Promise<MaintenanceJobCard> {
@@ -660,7 +723,21 @@ export class MaintenanceJobCardService implements OnModuleInit {
     this.detachRelations(jobCard);
     Object.assign(jobCard, changes, { updatedBy: erpUserId });
     await withTransaction(this.dataSource, async (manager) => {
+      let moveOverride: { reason: string; existing: string; machineCode: string } | null = null;
+      if (previousMachineId !== jobCard.machineId && ACTIVE_JOB_CARD_STATUSES.includes(jobCard.currentStatus)) {
+        const target = await this.machineRepo.findOne({ where: { id: jobCard.machineId } });
+        if (target) moveOverride = await this.assertNoActiveJobCardTx(manager, target, jobCard.id, ctx, adminReason, true);
+      }
       await manager.getRepository(MaintenanceJobCard).save(jobCard);
+      if (moveOverride) {
+        await this.auditTx(manager, erpUserId, ctx, {
+          action: 'ADMIN_OVERRIDE_SECOND_ACTIVE_JOB_CARD',
+          jobCard,
+          previousStatus,
+          details: `Job card ${jobCard.jobCardNo} moved to machine ${moveOverride.machineCode} while ${moveOverride.existing} is still active.`,
+          reason: moveOverride.reason,
+        });
+      }
       if (previousMachineId !== jobCard.machineId) {
         await syncMachineMaintenanceStatus(manager, previousMachineId, { actorId: erpUserId, actor: ctx?.actor, source: `job card ${jobCard.jobCardNo} moved to another machine` });
         await syncMachineMaintenanceStatus(manager, jobCard.machineId, { actorId: erpUserId, actor: ctx?.actor, source: `job card ${jobCard.jobCardNo} edited` });
@@ -763,6 +840,170 @@ export class MaintenanceJobCardService implements OnModuleInit {
   // ---------------------------------------------------------------------------
   // Locking, audit and reversal helpers (C2)
   // ---------------------------------------------------------------------------
+
+  /**
+   * One active job card per machine. Throws 409 when the machine already has an
+   * OPEN / ASSIGNED / IN PROGRESS / ON HOLD / WAITING FOR PARTS card, unless an
+   * Administrator gives an override reason (returned for the audit row).
+   * With `lockMachine` the machine row is locked first so two users cannot
+   * open cards on the same machine at the same moment.
+   */
+  private async assertNoActiveJobCardTx(
+    manager: EntityManager,
+    machine: { id: string; machineCode?: string | null; name?: string | null },
+    excludeJobCardId: string | null,
+    ctx: MaintenanceActorContext | undefined,
+    reasonInput: string | null | undefined,
+    lockMachine: boolean,
+  ): Promise<{ reason: string; existing: string; machineCode: string } | null> {
+    if (lockMachine) {
+      await manager.query(`SELECT id FROM machines WHERE id = $1 FOR UPDATE`, [machine.id]);
+    }
+    const active: Array<{ id: string; job_card_no: string; current_status: string }> = await manager.query(
+      `SELECT id, job_card_no, current_status FROM maintenance_job_cards
+        WHERE machine_id = $1 AND deleted_at IS NULL AND is_active = true
+          AND current_status = ANY($2::text[])
+          AND ($3::uuid IS NULL OR id <> $3::uuid)
+        ORDER BY requested_at DESC`,
+      [machine.id, ACTIVE_JOB_CARD_STATUSES, excludeJobCardId],
+    );
+    if (!active?.length) return null;
+    const first = active[0];
+    const machineCode = machine.machineCode || machine.name || 'this machine';
+    const existing = `${first.job_card_no} (${String(first.current_status).replace(/_/g, ' ')})`;
+    if (!ctx?.isAdmin) {
+      throw new ConflictException({
+        statusCode: 409,
+        error: 'Conflict',
+        code: 'ACTIVE_JOB_CARD_EXISTS',
+        existingJobCardId: first.id,
+        existingJobCardNo: first.job_card_no,
+        message:
+          `Machine ${machineCode} already has an active job card ${existing}. ` +
+          `Add remarks, work logs or spare parts to that job card instead. ${ACTIVE_JOB_CARD_OVERRIDE_MARKER}`,
+      });
+    }
+    const reason = String(reasonInput ?? '').trim();
+    if (reason.length < MAINTENANCE_REASON_MIN) {
+      throw new ConflictException({
+        statusCode: 409,
+        error: 'Conflict',
+        code: 'ACTIVE_JOB_CARD_EXISTS',
+        existingJobCardId: first.id,
+        existingJobCardNo: first.job_card_no,
+        message:
+          `Machine ${machineCode} already has an active job card ${existing}. ${ACTIVE_JOB_CARD_OVERRIDE_MARKER} ` +
+          `Enter an override reason of at least ${MAINTENANCE_REASON_MIN} characters.`,
+      });
+    }
+    return { reason: reason.slice(0, 500), existing, machineCode };
+  }
+
+  /**
+   * Pre-close cost confirmation. The user must have reviewed Parts Cost +
+   * Labour Cost = Total Cost (even Rs 0.00) and the confirmed total must match
+   * the current total. Stamps the confirmation on the card (saved by the
+   * caller) and returns a note for the status history.
+   */
+  private async confirmCostForClose(
+    jobCard: MaintenanceJobCard,
+    input: { costConfirmed?: boolean | string; confirmedTotalCost?: number | string | null } | undefined,
+    erpUserId: string,
+    action: string,
+  ): Promise<string> {
+    const summary = await this.getCostSummary(jobCard.id);
+    const fmt = (n: number) => `Rs ${Number(n || 0).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const confirmed = input?.costConfirmed === true || input?.costConfirmed === 'true';
+    const raw = input?.confirmedTotalCost;
+    if (!confirmed || raw === undefined || raw === null || raw === '') {
+      throw new BadRequestException(
+        `Review and confirm the cost breakdown (Parts Cost ${fmt(summary.partsCost)} + Labour Cost ${fmt(summary.labourCost)} = Total Cost ${fmt(summary.totalCost)}) before you ${action} Job Card ${jobCard.jobCardNo}.`,
+      );
+    }
+    const total = Number(raw);
+    if (!Number.isFinite(total) || Math.abs(total - summary.totalCost) > 0.01) {
+      throw new BadRequestException(
+        `The cost of Job Card ${jobCard.jobCardNo} has changed since it was reviewed (Total Cost is now ${fmt(summary.totalCost)}). Review the cost breakdown again.`,
+      );
+    }
+    jobCard.costConfirmedAt = new Date();
+    jobCard.costConfirmedBy = erpUserId;
+    jobCard.confirmedPartsCost = summary.partsCost;
+    jobCard.confirmedLabourCost = summary.labourCost;
+    jobCard.confirmedTotalCost = summary.totalCost;
+    return `Cost confirmed: Parts ${fmt(summary.partsCost)} + Labour ${fmt(summary.labourCost)} = Total ${fmt(summary.totalCost)}.`;
+  }
+
+  /**
+   * Administrator reopen of a CLOSED / APPROVED (back to IN PROGRESS) or
+   * CANCELLED (back to OPEN) job card. Reason required; history, machine
+   * status and the activity_logs row commit together. Spare parts reversed by
+   * an earlier cancel stay reversed - issue them again if still needed.
+   */
+  async reopen(id: string, userId: string, reasonInput: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCard> {
+    if (!ctx?.isAdmin) {
+      throw new ForbiddenException('Only an Administrator can reopen a closed or cancelled job card.');
+    }
+    const reason = this.requireReason(reasonInput, 'Enter a reason for reopening this job card');
+    const jobCard = await this.findOne(id);
+    if (!LOCKED_JOB_CARD_STATUSES.includes(jobCard.currentStatus)) {
+      throw new BadRequestException(`Job card ${jobCard.jobCardNo} is not closed or cancelled, so it does not need to be reopened.`);
+    }
+    const erpUserId = await this.userResolver.resolve(userId);
+    const previousStatus = jobCard.currentStatus;
+    const nextStatus = previousStatus === JobCardStatus.CANCELLED ? JobCardStatus.OPEN : JobCardStatus.IN_PROGRESS;
+    await withTransaction(this.dataSource, async (manager) => {
+      const locked = await this.lockJobCard(manager, id);
+      const others = await this.assertNoActiveJobCardTx(
+        manager,
+        { id: locked.machineId, machineCode: (jobCard as any).machine?.machineCode, name: (jobCard as any).machine?.name },
+        id,
+        ctx,
+        reason,
+        true,
+      );
+      await manager.getRepository(MaintenanceJobCard).update(id, {
+        currentStatus: nextStatus,
+        closedAt: null,
+        closedBy: null,
+        approvedAt: null,
+        approvedBy: null,
+        verifiedAt: null,
+        verifiedBy: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        costConfirmedAt: null,
+        costConfirmedBy: null,
+        confirmedPartsCost: null,
+        confirmedLabourCost: null,
+        confirmedTotalCost: null,
+        reopenedAt: new Date(),
+        reopenedBy: erpUserId,
+        reopenReason: reason,
+        updatedBy: erpUserId,
+      } as any);
+      await manager.save(
+        manager.create(MaintenanceJobCardStatusHistory, {
+          jobCardId: id,
+          fromStatus: previousStatus,
+          toStatus: nextStatus,
+          changedBy: erpUserId,
+          remarks: `Reopened by Administrator: ${reason}`,
+        }),
+      );
+      await syncMachineMaintenanceStatus(manager, locked.machineId, { actorId: erpUserId, actor: ctx?.actor, source: `job card ${locked.jobCardNo} reopened` });
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN',
+        jobCard: locked,
+        previousStatus,
+        details:
+          `Job card ${locked.jobCardNo} reopened to ${nextStatus.replace(/_/g, ' ')}.` +
+          (others ? ` Machine ${others.machineCode} also has active job card ${others.existing}.` : ''),
+        reason,
+      });
+    });
+    return this.findOne(id);
+  }
 
   /** A trimmed reason of at least MAINTENANCE_REASON_MIN characters, or a 400. */
   private requireReason(reason: string | null | undefined, prompt = 'Enter a reason'): string {
@@ -1171,11 +1412,12 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
   }
 
-  async complete(id: string, dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[] }, userId: string): Promise<MaintenanceJobCard> {
+  async complete(id: string, dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[]; costConfirmed?: boolean; confirmedTotalCost?: number }, userId: string): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.PENDING_VERIFICATION);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const costNote = await this.confirmCostForClose(jobCard, dto, erpUserId, 'close');
 
     await withTransaction(this.dataSource, async (manager) => {
       const now = new Date();
@@ -1216,7 +1458,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         fromStatus: previousStatus,
         toStatus: JobCardStatus.PENDING_VERIFICATION,
         changedBy: erpUserId,
-        remarks: dto.remarks || 'Job completed, submitted for review',
+        remarks: `${dto.remarks || 'Job completed, submitted for review'} ${costNote}`,
       });
       await manager.save(history);
     });
@@ -1226,11 +1468,12 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return this.findOne(id);
   }
 
-  async close(id: string, userId: string, remarks?: string): Promise<MaintenanceJobCard> {
+  async close(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'close');
 
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.CLOSED;
@@ -1238,17 +1481,18 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, remarks || 'Job closed');
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job closed'} ${costNote}`);
     await this.logActivity(erpUserId, 'JOB_CARD_CLOSED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_CLOSED', id, userId);
     return this.findOne(id);
   }
 
-  async verify(id: string, userId: string, remarks?: string): Promise<MaintenanceJobCard> {
+  async verify(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'approve and close');
 
     const now = new Date();
     this.detachRelations(jobCard);
@@ -1261,17 +1505,18 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, remarks || 'Job verified and approved (Closed)');
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job verified and approved (Closed)'} ${costNote}`);
     await this.logActivity(erpUserId, 'JOB_CARD_VERIFIED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_VERIFIED', id, userId);
     return this.findOne(id);
   }
 
-  async approve(id: string, userId: string, remarks?: string): Promise<MaintenanceJobCard> {
+  async approve(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'approve and close');
 
     const now = new Date();
     this.detachRelations(jobCard);
@@ -1282,7 +1527,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, remarks || 'Job approved');
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job approved'} ${costNote}`);
     await this.logActivity(erpUserId, 'JOB_CARD_APPROVED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_APPROVED', id, userId);
     return this.findOne(id);
@@ -1309,6 +1554,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     this.validateTransition(jobCard.currentStatus, JobCardStatus.PENDING_VERIFICATION);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const costNote = await this.confirmCostForClose(jobCard, dto, erpUserId, 'submit');
 
     await withTransaction(this.dataSource, async (manager) => {
       this.detachRelations(jobCard);
@@ -1331,7 +1577,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       }
     });
 
-    await this.recordHistory(id, previousStatus, JobCardStatus.PENDING_VERIFICATION, erpUserId, remarks || 'Submitted for verification');
+    await this.recordHistory(id, previousStatus, JobCardStatus.PENDING_VERIFICATION, erpUserId, `${remarks || 'Submitted for verification'} ${costNote}`);
     await this.logActivity(erpUserId, 'JOB_CARD_SUBMITTED_FOR_VERIFICATION', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_SUBMITTED', id, userId);
     return this.findOne(id);

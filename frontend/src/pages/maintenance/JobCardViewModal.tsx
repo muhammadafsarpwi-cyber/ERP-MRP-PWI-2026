@@ -11,6 +11,8 @@ import apiService from '../../services/api';
 import { StatusBadge } from '../../components/shared';
 import { JobCard, JOB_CARD_BASE, label, errorText, rowsOf } from './jobCards.types';
 import './maintTheme.css';
+import { TimeMetricsPanel, JobCardTimeMetrics } from './JobCardTimeBreakdown';
+import { fetchJobCardCost, formatRs, formatMinutes, JobCardCostSummary } from './jobCardCost';
 
 const { Text } = Typography;
 
@@ -37,6 +39,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
   const [parts, setParts] = useState<any[]>([]);
   const [history, setHistory] = useState<any[]>([]);
   const [technicians, setTechnicians] = useState<any[]>([]);
+  const [cost, setCost] = useState<JobCardCostSummary | null>(null);
 
   useEffect(() => {
     if (!open || !jobCardId) {
@@ -44,6 +47,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
       setParts([]);
       setHistory([]);
       setTechnicians([]);
+      setCost(null);
       setError('');
       return;
     }
@@ -60,8 +64,10 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
       apiService.get<any>(`${JOB_CARD_BASE}/${jobCardId}/parts`).catch(() => []),
       apiService.get<any>(`${JOB_CARD_BASE}/${jobCardId}/history`).catch(() => []),
       apiService.get<any>(`${JOB_CARD_BASE}/${jobCardId}/technicians`).catch(() => []),
+      fetchJobCardCost(jobCardId).catch(() => null),
     ])
-      .then(([jobRes, partsRes, histRes, techRes]) => {
+      .then(([jobRes, partsRes, histRes, techRes, costRes]) => {
+        setCost(costRes);
         const c = jobRes?.data || jobRes;
         setCard(c);
         setParts(rowsOf(partsRes) || []);
@@ -102,8 +108,9 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
     <Modal
       open={open}
       onCancel={onClose}
-      width={900}
-      style={{ top: 20 }}
+      width="min(920px, calc(100vw - 16px))"
+      style={{ top: 12, maxWidth: '100vw', paddingBottom: 0 }}
+      styles={{ body: { maxHeight: 'calc(100vh - 170px)', overflowY: 'auto', overflowX: 'hidden' } }}
       footer={[
         <Button key="close" onClick={onClose}>
           Close
@@ -175,8 +182,8 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
         ) : null,
       ].filter(Boolean)}
       title={(
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 24 }}>
-          <Space size={8}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingRight: 24 }}>
+          <Space size={8} wrap>
             <ToolOutlined style={{ color: 'var(--maint-info-fg)', fontSize: 20 }} />
             <span style={{ fontSize: 16, fontWeight: 700 }}>
               Job Card: {card?.jobCardNo || jobCardId}
@@ -226,6 +233,33 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
             </Row>
           </div>
 
+          {/* Time Breakdown */}
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text)', marginBottom: 6 }}>Time Breakdown</div>
+            <TimeMetricsPanel metrics={(card as any).timeMetrics as JobCardTimeMetrics | undefined} />
+          </div>
+
+          {/* Cost Summary */}
+          {cost && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, marginBottom: 14 }}>
+              {[
+                { label: 'Spare Parts Cost', value: formatRs(cost.partsCost) },
+                { label: `Labour Cost (${formatMinutes(cost.labourMinutes)})`, value: formatRs(cost.labourCost) },
+                { label: 'Total Cost', value: formatRs(cost.totalCost), strong: true },
+              ].map((t) => (
+                <div key={t.label} style={{ background: 'var(--theme-surface-alt)', border: '1px solid var(--theme-border)', borderRadius: 8, padding: '8px 10px' }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', color: 'var(--theme-text-muted)' }}>{t.label}</div>
+                  <div style={{ fontSize: t.strong ? 16 : 14, fontWeight: 700, color: t.strong ? 'var(--maint-success-fg, #059669)' : 'var(--theme-text)' }}>{t.value}</div>
+                </div>
+              ))}
+              {(card as any).costConfirmedAt && (
+                <div style={{ gridColumn: '1 / -1', fontSize: 11.5, color: 'var(--theme-text-muted)' }}>
+                  Cost confirmed on {dayjs((card as any).costConfirmedAt).format('DD MMM YYYY, hh:mm A')}: {formatRs((card as any).confirmedTotalCost)}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Stepper Progress Bar */}
           <div style={{ padding: '8px 12px 16px 12px', borderBottom: '1px solid var(--theme-border)', marginBottom: 14 }}>
             <Steps
@@ -266,8 +300,13 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                       )}
                     </div>
 
+                    {card.remarks && (
+                      <div style={{ background: 'var(--theme-surface-alt)', border: '1px solid var(--theme-border)', borderRadius: 8, padding: '10px 14px', marginBottom: 14, fontSize: 13 }}>
+                        <strong>Remarks:</strong> {card.remarks}
+                      </div>
+                    )}
                     <Row gutter={[16, 12]}>
-                      <Col span={12}>
+                      <Col xs={24} md={12}>
                         <div style={{ background: 'var(--theme-surface-alt)', padding: 12, borderRadius: 6, border: '1px solid var(--theme-border)' }}>
                           <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--theme-text)', marginBottom: 6 }}>Assignment &amp; Team:</div>
                           <div style={{ fontSize: 12, color: 'var(--theme-text-secondary)', marginBottom: 4 }}>
@@ -285,7 +324,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                         </div>
                       </Col>
 
-                      <Col span={12}>
+                      <Col xs={24} md={12}>
                         <div style={{ background: 'var(--theme-surface-alt)', padding: 12, borderRadius: 6, border: '1px solid var(--theme-border)' }}>
                           <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--theme-text)', marginBottom: 6 }}>Timestamps &amp; Actors:</div>
                           <div style={{ fontSize: 12, color: 'var(--theme-text-secondary)', marginBottom: 4 }}>
@@ -319,11 +358,22 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                         rowKey="id"
                         dataSource={parts}
                         pagination={false}
+                        scroll={{ x: 640 }}
                         columns={[
-                          { title: 'Item Code', dataIndex: ['item', 'itemCode'], key: 'code', render: (v, r) => v || r.itemCode || '—' },
+                          { title: 'Item Code', dataIndex: ['item', 'itemCode'], key: 'code', render: (v, r) => v || r.partCode || r.itemCode || '—' },
                           { title: 'Part Description', dataIndex: ['item', 'name'], key: 'name', render: (v, r) => v || r.partName || r.description || '—' },
-                          { title: 'Quantity', dataIndex: 'quantity', key: 'qty', width: 90, render: (v, r) => `${v} ${r.uom || ''}` },
-                          { title: 'Warehouse', dataIndex: ['warehouse', 'name'], key: 'wh', render: v => v || 'Main Store' },
+                          { title: 'Quantity', dataIndex: 'quantity', key: 'qty', width: 100, render: (v, r) => `${Number(v)} ${r.uom?.code || r.uomCode || ''}` },
+                          { title: 'Total Cost', dataIndex: 'totalCost', key: 'cost', width: 120, render: (v) => formatRs(v) },
+                          {
+                            title: 'Source', key: 'src', width: 130,
+                            render: (_, r) => {
+                              const src = String(r.issueSource || '').toUpperCase();
+                              if (src === 'SIN') return <Tag color="blue">Store Issue Note</Tag>;
+                              if (src === 'LINKED_SIN') return <Tag color="purple">Linked SIN</Tag>;
+                              if (src === 'REQUESTED') return <Tag color="orange">Requested</Tag>;
+                              return <Tag>Legacy</Tag>;
+                            },
+                          },
                           { title: 'Remarks', dataIndex: 'remarks', key: 'remarks', render: v => v || '—' },
                         ]}
                       />
@@ -391,6 +441,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                         rowKey="id"
                         dataSource={technicians}
                         pagination={false}
+                        scroll={{ x: 640 }}
                         columns={[
                           { title: 'Technician Name', key: 'name', render: (_, r) => r.technician?.technicianName || r.technicianName || '—' },
                           { title: 'Employee ID', key: 'emp', render: (_, r) => r.technician?.employeeId || '—' },
@@ -416,6 +467,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                         rowKey="id"
                         dataSource={history}
                         pagination={false}
+                        scroll={{ x: 640 }}
                         columns={[
                           { title: 'Date & Time', dataIndex: 'createdAt', key: 'date', width: 170, render: v => v ? dayjs(v).format('DD MMM YYYY, hh:mm A') : '—' },
                           {

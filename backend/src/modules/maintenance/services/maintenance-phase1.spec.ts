@@ -6,6 +6,7 @@ import { MaintenanceJobCardWorkLog } from '../entities/maintenance-job-card-work
 import { MaintenanceJobCardStatusHistory } from '../entities/maintenance-job-card-status-history.entity';
 import { JobCardStatus } from '../enums';
 import { syncMachineMaintenanceStatus, getMachineBreakdownState } from './machine-breakdown.util';
+import { computeJobCardTimeMetrics } from './job-card-time-metrics.util';
 
 /**
  * Maintenance Phase 1:
@@ -343,7 +344,7 @@ describe('MaintenanceJobCardService - Phase 1 (C1 / C2 / C3)', () => {
 
     it('closing a breakdown card syncs the machine status in the same transaction', async () => {
       card.currentStatus = JobCardStatus.PENDING_VERIFICATION;
-      await service.approve('jc-1', 'u', 'Repair verified');
+      await service.approve('jc-1', 'u', 'Repair verified', { costConfirmed: true, confirmedTotalCost: 0 });
       expect(repos.get(MaintenanceJobCard).save).toHaveBeenCalled();
       expect(manager.save).toHaveBeenCalledWith(expect.objectContaining({ toStatus: JobCardStatus.CLOSED }));
       expect(queries.some((q) => q.sql.startsWith('SELECT id, status, machine_code FROM machines'))).toBe(true);
@@ -377,4 +378,170 @@ describe('MaintenanceJobCardService - Phase 1 (C1 / C2 / C3)', () => {
     expect(MaintenanceJobCardWorkLog).toBeDefined();
     expect(MaintenanceJobCardStatusHistory).toBeDefined();
   });
+  // ---------------------------------------------------------------- Phase 1b
+  describe('One active job card per machine', () => {
+    const machine = { id: 'm-1', machineCode: 'SP-01', companyId: 'co-1', divisionId: 'd-1', sectionId: 's-1', departmentId: 'dep-1' };
+    const activeRow = [{ id: 'jc-0', job_card_no: 'JC-202612-0000', current_status: 'IN_PROGRESS' }];
+
+    const prepareCreate = () => {
+      (service as any).machineRepo.findOne = jest.fn().mockResolvedValue(machine);
+      (service as any).divisionRepo.findOne = jest.fn().mockResolvedValue({ id: 'd-1', companyId: 'co-1' });
+      (service as any).sectionRepo.findOne = jest.fn().mockResolvedValue({ id: 's-1', divisionId: 'd-1' });
+      (service as any).departmentRepo.findOne = jest.fn().mockResolvedValue({ id: 'dep-1', companyId: 'co-1' });
+      (service as any).generateJobCardNo = jest.fn().mockResolvedValue('JC-202612-0002');
+      (service as any).logActivity = jest.fn();
+      (service as any).emitJobCardEvent = jest.fn();
+      (service as any).barcodeService = { ensureBarcodeForEntity: jest.fn() };
+    };
+    const dto: any = { companyId: 'co-1', divisionId: 'd-1', sectionId: 's-1', machineId: 'm-1', complaint: 'Motor noise' };
+
+    it('blocks a second active job card for a regular user and points to the existing one', async () => {
+      prepareCreate();
+      queryHandler = (sql) => (sql.includes('current_status = ANY') ? activeRow : []);
+      const err: any = await service.create(dto, 'u', USER).catch((e) => e);
+      expect(err.getStatus()).toBe(409);
+      expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'ACTIVE_JOB_CARD_EXISTS', existingJobCardNo: 'JC-202612-0000' }));
+      expect(err.message).toContain('Add remarks, work logs or spare parts to that job card instead');
+      expect((service as any).generateJobCardNo).not.toHaveBeenCalled();
+    });
+
+    it('checks only active statuses and excludes deleted cards', async () => {
+      prepareCreate();
+      await service.create(dto, 'u', USER);
+      const check = queries.find((q) => q.sql.includes('current_status = ANY'))!;
+      expect(check.params[1]).toEqual(['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'WAITING_FOR_PARTS']);
+      expect(check.sql).toContain('deleted_at IS NULL');
+      // re-checked under a machine row lock inside the transaction
+      expect(queries.some((q) => q.sql.includes('FROM machines WHERE id = $1 FOR UPDATE'))).toBe(true);
+    });
+
+    it('an Administrator needs a reason, and the override is audited', async () => {
+      prepareCreate();
+      queryHandler = (sql) => (sql.includes('current_status = ANY') ? activeRow : []);
+      await expect(service.create(dto, 'u', ADMIN)).rejects.toThrow('override reason of at least 5 characters');
+      await service.create({ ...dto, adminReason: 'Second fault on the gearbox' }, 'u', ADMIN);
+      expect(audits()).toContain('ADMIN_OVERRIDE_SECOND_ACTIVE_JOB_CARD');
+    });
+  });
+
+  describe('Pre-close cost confirmation', () => {
+    const costs = (parts: number, labour: number) => {
+      queryHandler = (sql) => {
+        if (sql.includes('SUM(total_cost)')) return [{ total: parts }];
+        if (sql.includes('SUM(labour_cost)')) return [{ cost: labour, minutes: 90 }];
+        return [];
+      };
+    };
+
+    it('refuses to close without a reviewed cost breakdown, even at Rs 0.00', async () => {
+      card.currentStatus = JobCardStatus.PENDING_VERIFICATION;
+      costs(0, 0);
+      await expect(service.verify('jc-1', 'u')).rejects.toThrow('Review and confirm the cost breakdown');
+      await expect(service.verify('jc-1', 'u', undefined, { costConfirmed: true, confirmedTotalCost: 0 })).resolves.toBeDefined();
+    });
+
+    it('rejects a confirmation whose total no longer matches Parts + Labour', async () => {
+      card.currentStatus = JobCardStatus.PENDING_VERIFICATION;
+      costs(2500, 750);
+      await expect(
+        service.approve('jc-1', 'u', undefined, { costConfirmed: true, confirmedTotalCost: 2500 }),
+      ).rejects.toThrow('has changed since it was reviewed');
+    });
+
+    it('stamps the confirmed amounts and writes them to the status history', async () => {
+      card.currentStatus = JobCardStatus.PENDING_VERIFICATION;
+      costs(2500, 750);
+      await service.approve('jc-1', 'u', 'Done', { costConfirmed: true, confirmedTotalCost: 3250 });
+      const saved = repos.get(MaintenanceJobCard).save.mock.calls[0][0];
+      expect(saved).toEqual(expect.objectContaining({ confirmedPartsCost: 2500, confirmedLabourCost: 750, confirmedTotalCost: 3250, costConfirmedBy: 'erp-user' }));
+      const history = manager.save.mock.calls.map((c: any[]) => c[0]).find((r: any) => r.toStatus === JobCardStatus.CLOSED);
+      expect(history.remarks).toContain('Parts Rs 2,500.00 + Labour Rs 750.00 = Total Rs 3,250.00');
+    });
+
+    it('the technician Close Job (complete) also requires the cost review', async () => {
+      card.currentStatus = JobCardStatus.IN_PROGRESS;
+      costs(0, 0);
+      await expect(service.complete('jc-1', {} as any, 'u')).rejects.toThrow('before you close');
+    });
+  });
+
+  describe('Administrator reopen', () => {
+    it('is refused for a regular user', async () => {
+      card.currentStatus = JobCardStatus.CLOSED;
+      await expect(service.reopen('jc-1', 'u', 'Fault came back', USER)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('reopens a closed card to In Progress with history, machine sync and audit', async () => {
+      card.currentStatus = JobCardStatus.CLOSED;
+      await service.reopen('jc-1', 'u', 'Fault came back after one hour', ADMIN);
+      const update = repos.get(MaintenanceJobCard).update.mock.calls[0][1];
+      expect(update).toEqual(expect.objectContaining({ currentStatus: JobCardStatus.IN_PROGRESS, closedAt: null, reopenReason: 'Fault came back after one hour' }));
+      expect(manager.save).toHaveBeenCalledWith(expect.objectContaining({ fromStatus: JobCardStatus.CLOSED, toStatus: JobCardStatus.IN_PROGRESS }));
+      expect(queries.some((q) => q.sql.startsWith('SELECT id, status, machine_code FROM machines'))).toBe(true);
+      expect(audits()).toContain('ADMIN_OVERRIDE_REOPEN');
+    });
+
+    it('reopens a cancelled card to Open and requires a reason', async () => {
+      card.currentStatus = JobCardStatus.CANCELLED;
+      await expect(service.reopen('jc-1', 'u', 'no', ADMIN)).rejects.toThrow(BadRequestException);
+      await service.reopen('jc-1', 'u', 'Cancelled by mistake', ADMIN);
+      expect(repos.get(MaintenanceJobCard).update.mock.calls[0][1].currentStatus).toBe(JobCardStatus.OPEN);
+    });
+
+    it('refuses to reopen a card that is still open', async () => {
+      card.currentStatus = JobCardStatus.IN_PROGRESS;
+      await expect(service.reopen('jc-1', 'u', 'Nothing to reopen', ADMIN)).rejects.toThrow('does not need to be reopened');
+    });
+  });
+
+  describe('Time metrics', () => {
+    const t = (hhmm: string) => new Date(`2026-12-01T${hhmm}:00Z`);
+    const history = [
+      { toStatus: 'OPEN', createdAt: t('08:00') },
+      { toStatus: 'IN_PROGRESS', createdAt: t('08:30') },
+      { toStatus: 'WAITING_FOR_PARTS', createdAt: t('09:30') },
+      { toStatus: 'IN_PROGRESS', createdAt: t('11:00') },
+      { toStatus: 'ON_HOLD', createdAt: t('12:00') },
+      { toStatus: 'IN_PROGRESS', createdAt: t('12:15') },
+      { toStatus: 'PENDING_VERIFICATION', createdAt: t('13:15') },
+      { toStatus: 'CLOSED', createdAt: t('14:00') },
+    ];
+
+    it('splits a closed card into waiting, parts hold, on hold, working and total time', () => {
+      const m = computeJobCardTimeMetrics(
+        { requestedAt: t('08:00'), closedAt: t('14:00'), currentStatus: 'CLOSED' },
+        history,
+        t('20:00'),
+      );
+      expect(m).toEqual(
+        expect.objectContaining({
+          ongoing: false,
+          waitingMinutes: 30,
+          partsHoldMinutes: 90,
+          onHoldMinutes: 15,
+          activeWorkMinutes: 180,
+          totalClosureMinutes: 360,
+        }),
+      );
+    });
+
+    it('runs the clock until now while the card is open', () => {
+      const m = computeJobCardTimeMetrics(
+        { requestedAt: t('08:00'), currentStatus: 'WAITING_FOR_PARTS' },
+        history.slice(0, 3),
+        t('10:30'),
+      );
+      expect(m.ongoing).toBe(true);
+      expect(m.partsHoldMinutes).toBe(60);
+      expect(m.activeWorkMinutes).toBe(60);
+      expect(m.totalClosureMinutes).toBe(150);
+    });
+
+    it('treats an unstarted card as still waiting', () => {
+      const m = computeJobCardTimeMetrics({ requestedAt: t('08:00'), currentStatus: 'OPEN' }, [], t('09:00'));
+      expect(m.waitingMinutes).toBe(60);
+      expect(m.activeWorkMinutes).toBe(0);
+    });
+  });
+
 });

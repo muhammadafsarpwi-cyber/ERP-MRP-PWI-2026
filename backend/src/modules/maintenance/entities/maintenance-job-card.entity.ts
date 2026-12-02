@@ -196,6 +196,32 @@ export class MaintenanceJobCard extends SoftDeletableEntity {
   @Column({ name: 'cancel_reason', type: 'text', nullable: true })
   cancelReason: string | null;
 
+  /** Pre-close cost confirmation: who confirmed Parts + Labour = Total, and the amounts. */
+  @Column({ name: 'cost_confirmed_at', type: 'timestamp with time zone', nullable: true })
+  costConfirmedAt: Date | null;
+
+  @Column({ name: 'cost_confirmed_by', type: 'uuid', nullable: true })
+  costConfirmedBy: string | null;
+
+  @Column({ name: 'confirmed_parts_cost', type: 'decimal', precision: 15, scale: 2, nullable: true })
+  confirmedPartsCost: number | null;
+
+  @Column({ name: 'confirmed_labour_cost', type: 'decimal', precision: 15, scale: 2, nullable: true })
+  confirmedLabourCost: number | null;
+
+  @Column({ name: 'confirmed_total_cost', type: 'decimal', precision: 15, scale: 2, nullable: true })
+  confirmedTotalCost: number | null;
+
+  /** Administrator reopen of a closed / cancelled card. */
+  @Column({ name: 'reopened_at', type: 'timestamp with time zone', nullable: true })
+  reopenedAt: Date | null;
+
+  @Column({ name: 'reopened_by', type: 'uuid', nullable: true })
+  reopenedBy: string | null;
+
+  @Column({ name: 'reopen_reason', type: 'text', nullable: true })
+  reopenReason: string | null;
+
   /** True when this breakdown / emergency card placed the machine into MAINTENANCE status. */
   @Column({ name: 'holds_machine_status', type: 'boolean', default: false })
   holdsMachineStatus: boolean;
