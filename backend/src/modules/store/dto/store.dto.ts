@@ -610,6 +610,14 @@ export class StoreAdminActionDto {
   reason!: string;
 }
 
+/** Optional Administrator override reason when posting beyond a quantity limit (M2 / M3). */
+export class StorePostOverrideDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  overrideReason?: string;
+}
+
 export class AdminEditMaterialRequestDto extends UpdateMaterialRequestDto {
   /** Administrator override reason (the request's own `reason` field is a business field). */
   @IsString()

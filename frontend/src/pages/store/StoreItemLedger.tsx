@@ -7,6 +7,7 @@ import apiService from '../../services/api';
 import { isStoreScopedItem } from '../../utils/storeItemScope';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
+import StoreExportButtons from './components/StoreExportButtons';
 
 const { RangePicker } = DatePicker;
 
@@ -173,7 +174,48 @@ const StoreItemLedger: React.FC = () => {
 
   return (
     <div>
-      <PageHeader icon={<DatabaseOutlined />} title="Store Item Ledger" />
+      <PageHeader
+        icon={<DatabaseOutlined />}
+        title="Store Item Ledger"
+        extra={
+          <StoreExportButtons<LedgerEntry>
+            disabled={ledgerData.length === 0}
+            getSpec={() => {
+              const store = stores.find((s) => s.id === selectedStoreId);
+              const fmt = (d: any) => (d ? dayjs(d).format('DD-MMM-YYYY') : '');
+              return {
+                title: 'Store Item Ledger',
+                filters: [
+                  `Store: ${store?.storeName || '-'}`,
+                  ...(dateRange?.[0] && dateRange?.[1] ? [`Period: ${fmt(dateRange[0])} to ${fmt(dateRange[1])}`] : []),
+                ],
+                rows: ledgerData,
+                columns: [
+                  { header: 'Document Date', value: (r) => fmt(r.createdAt) },
+                  { header: 'Item Code', value: (r) => r.itemCode },
+                  { header: 'Item Name', value: (r) => r.itemName },
+                  { header: 'Transaction', value: (r) => String(r.transactionType || '').replace(/_/g, ' ') },
+                  { header: 'Direction', value: (r) => r.direction },
+                  {
+                    header: 'Quantity',
+                    value: (r) => Number(r.quantity || 0).toLocaleString(undefined, { maximumFractionDigits: 2 }),
+                    numeric: true,
+                  },
+                  { header: 'UOM', value: (r) => r.uomCode },
+                  { header: 'Reference', value: (r) => r.referenceNumber },
+                ],
+                summary: [
+                  `Movements: ${ledgerData.length}`,
+                  `In: ${ledgerData.filter((r) => r.direction === 'IN').length}`,
+                  `Out: ${ledgerData.filter((r) => r.direction === 'OUT').length}`,
+                ],
+                whatsappLine: (r) =>
+                  `${fmt(r.createdAt)} | ${r.itemCode} | ${r.direction === 'IN' ? '+' : '-'}${Number(r.quantity || 0)} ${r.uomCode || ''} | ${r.referenceNumber || '-'}`,
+              };
+            }}
+          />
+        }
+      />
       <div style={{ padding: '0 24px' }}>
         <Card style={{ marginBottom: 16 }}>
           <Space wrap>

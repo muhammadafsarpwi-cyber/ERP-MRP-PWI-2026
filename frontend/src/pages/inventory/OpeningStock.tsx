@@ -1089,7 +1089,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             boxShadow: token.boxShadowSecondary,
           }}>
-            <DatabaseOutlined style={{ fontSize: 20, color: '#fff' }} />
+            <DatabaseOutlined style={{ fontSize: 20, color: token.colorTextLightSolid }} />
           </div>
           <div>
             <div style={{ fontSize: 20, fontWeight: 700, color: token.colorText, lineHeight: 1.2 }}>

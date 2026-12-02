@@ -93,7 +93,7 @@ export const StoreMaterialLifecycleModal: React.FC<StoreMaterialLifecycleModalPr
                 height: 40,
                 borderRadius: 12,
                 background: `linear-gradient(135deg, ${token.colorPrimary} 0%, #0891b2 100%)`,
-                color: '#fff',
+                color: token.colorTextLightSolid,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',

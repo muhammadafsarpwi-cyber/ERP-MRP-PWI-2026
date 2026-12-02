@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Space, Select, DatePicker, Button, Spin, Alert, Row, Col, Card, Badge, Tag, Grid } from 'antd';
+import { Space, Select, DatePicker, Button, Spin, Alert, Row, Col, Card, Badge, Tag, Grid, theme } from 'antd';
 import { DashboardOutlined, ReloadOutlined, FilterOutlined, CloseOutlined, ClearOutlined } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 
@@ -60,6 +60,7 @@ interface DraftFilters {
 }
 
 const StoreDashboard: React.FC = () => {
+  const { token } = theme.useToken();
   const screens = useBreakpoint();
   const navigate = useNavigate();
   const { can } = usePermission();
@@ -235,8 +236,8 @@ const StoreDashboard: React.FC = () => {
                   count={Object.values(applied).filter((v) => v !== undefined && v !== null && v !== '').length}
                   style={{
                     marginLeft: 6,
-                    backgroundColor: showFilters ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                    color: showFilters ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
+                    backgroundColor: showFilters ? token.colorBgContainer : token.colorPrimary,
+                    color: showFilters ? token.colorPrimary : token.colorTextLightSolid,
                   }}
                 />
               )}
@@ -264,7 +265,7 @@ const StoreDashboard: React.FC = () => {
               gap: 12,
               padding: '12px 14px',
               background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
-              border: '1px solid var(--theme-border, #e2e8f0)',
+              border: `1px solid ${token.colorBorderSecondary}`,
               borderRadius: 8,
               marginTop: 12,
             }}

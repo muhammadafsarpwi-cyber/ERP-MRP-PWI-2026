@@ -1208,6 +1208,9 @@ export class OpeningStockService implements OnModuleInit {
       }
 
       const batch = found[0];
+      // M5: a restored batch is re-posted on its original document date, not today.
+      const originalDate = batch.transaction_date ? new Date(batch.transaction_date) : null;
+      const restoreDate = originalDate && !Number.isNaN(originalDate.getTime()) ? originalDate : new Date();
       if (batch.status !== 'REVERSED') {
         throw new BadRequestException(
           `Opening stock batch '${referenceNumber}' is currently '${batch.status}', not REVERSED.`,
@@ -1286,7 +1289,7 @@ export class OpeningStockService implements OnModuleInit {
           {
             companyId,
             transactionType: 'OPENING',
-            transactionDate: new Date(),
+            transactionDate: restoreDate,
             itemId: ln.item_id,
             warehouseId: batch.warehouse_id,
             quantity: qty,

@@ -7,6 +7,9 @@ import apiService from '../../services/api';
 import { isStoreItemType, isStoreScopedItem } from '../../utils/storeItemScope';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
+import StoreExportButtons from './components/StoreExportButtons';
+
+const formatQty = (n: number) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
 
 import OrgStoreCascadingFilter, { OrgStoreFilterValue, OrgStoreFilterMeta } from '../../components/shared/OrgStoreCascadingFilter';
 import StockItemLedgerDrawer from './components/StockItemLedgerDrawer';
@@ -313,8 +316,32 @@ const StoreStockBalance: React.FC = () => {
         icon={<DatabaseOutlined />}
         title="Store Stock Balance"
         extra={
-          <Space size={4}>
+          <Space size={4} wrap>
             <StockLedgerReconciliationBadge storeId={selectedStoreId} refreshKey={stockData.length} />
+            <StoreExportButtons<StockItem>
+              disabled={filteredStockData.length === 0}
+              getSpec={() => ({
+                title: 'Store Stock Balance',
+                filters: [
+                  `Store: ${selectedStore?.storeName || 'All Stores'}`,
+                  ...(itemTypeFilter !== 'ALL' ? [`Type: ${itemTypeFilter.replace(/_/g, ' ')}`] : []),
+                  ...(searchText.trim() ? [`Search: ${searchText.trim()}`] : []),
+                ],
+                rows: filteredStockData,
+                columns: [
+                  { header: 'Item Code', value: (r) => r.itemCode },
+                  { header: 'Item Name', value: (r) => r.itemName },
+                  { header: 'Type', value: (r) => (r.itemType || '').replace(/_/g, ' ') },
+                  { header: 'UOM', value: (r) => r.uomCode },
+                  { header: 'On Hand', value: (r) => formatQty(r.onHand), numeric: true },
+                  { header: 'Available', value: (r) => formatQty(r.available), numeric: true },
+                  { header: 'Reorder Level', value: (r) => formatQty(r.reorderLevel), numeric: true },
+                  { header: 'Shortage', value: (r) => formatQty(r.shortage), numeric: true },
+                ],
+                summary: [`Items: ${totalItems}`, `Low stock: ${lowStockItems}`, `Out of stock: ${outOfStockItems}`],
+                whatsappLine: (r) => `${r.itemCode} - ${r.itemName}: ${formatQty(r.available)} ${r.uomCode}${r.shortage > 0 ? ` (short ${formatQty(r.shortage)})` : ''}`,
+              })}
+            />
           </Space>
         }
       />

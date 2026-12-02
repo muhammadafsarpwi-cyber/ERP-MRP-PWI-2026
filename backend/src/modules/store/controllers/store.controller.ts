@@ -23,6 +23,7 @@ import {
   UpdateMaterialReturnLinesDto,
   StoreAdminActionDto,
   AdminEditMaterialRequestDto,
+  StorePostOverrideDto,
   AdminEditToolRunDto,
 } from '../dto/store.dto';
 import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
@@ -217,6 +218,12 @@ export class StoreController {
     return this.storeService.rejectMaterialRequest(id, this.getUserId(req), body?.remarks, this.getCompanyId(req), this.divisionScope(req));
   }
 
+  @Post('material-requests/:id/gm-reject')
+  @RequirePermission('store.request.gm_approve')
+  async gmRejectMaterialRequest(@Param('id') id: string, @Req() req: any, @Body() body: ApproveRejectDto) {
+    return this.storeService.gmRejectMaterialRequest(id, this.getUserId(req), body?.remarks, this.getCompanyId(req), this.divisionScope(req));
+  }
+
   @Post('material-requests/:id/cancel')
   @RequirePermission('store.request.update', 'store.request.delete')
   async cancelMaterialRequest(@Param('id') id: string, @Req() req: any) {
@@ -329,7 +336,7 @@ export class StoreController {
   @Post('material-issues')
   @RequirePermission('store.issue.create')
   async createMaterialIssue(@Body() dto: CreateMaterialIssueDto, @Req() req: any) {
-    return this.storeService.createMaterialIssue({ ...dto, companyId: this.getCompanyId(req) } as any, this.getUserId(req));
+    return this.storeService.createMaterialIssue({ ...dto, companyId: this.getCompanyId(req) } as any, this.getUserId(req), await this.actor(req));
   }
 
   @Put('material-issues/:id')
@@ -349,8 +356,15 @@ export class StoreController {
 
   @Post('material-issues/:id/post')
   @RequirePermission('store.issue.post')
-  async postMaterialIssue(@Param('id') id: string, @Req() req: any) {
-    return this.storeService.postMaterialIssue(id, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
+  async postMaterialIssue(@Param('id') id: string, @Req() req: any, @Body() body?: StorePostOverrideDto) {
+    return this.storeService.postMaterialIssue(
+      id,
+      this.getUserId(req),
+      this.getCompanyId(req),
+      this.divisionScope(req),
+      await this.actor(req),
+      body?.overrideReason,
+    );
   }
 
   @Post('material-issues/:id/cancel')
@@ -402,7 +416,7 @@ export class StoreController {
   @Post('material-returns')
   @RequirePermission('store.return.create')
   async createMaterialReturn(@Body() dto: CreateMaterialReturnDto, @Req() req: any) {
-    return this.storeService.createMaterialReturn({ ...dto, companyId: this.getCompanyId(req) } as any, this.getUserId(req));
+    return this.storeService.createMaterialReturn({ ...dto, companyId: this.getCompanyId(req) } as any, this.getUserId(req), await this.actor(req));
   }
 
   @Put('material-returns/:id')
@@ -421,8 +435,15 @@ export class StoreController {
 
   @Post('material-returns/:id/post')
   @RequirePermission('store.return.post')
-  async postMaterialReturn(@Param('id') id: string, @Req() req: any) {
-    return this.storeService.postMaterialReturn(id, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
+  async postMaterialReturn(@Param('id') id: string, @Req() req: any, @Body() body?: StorePostOverrideDto) {
+    return this.storeService.postMaterialReturn(
+      id,
+      this.getUserId(req),
+      this.getCompanyId(req),
+      this.divisionScope(req),
+      await this.actor(req),
+      body?.overrideReason,
+    );
   }
 
   @Post('material-returns/:id/cancel')

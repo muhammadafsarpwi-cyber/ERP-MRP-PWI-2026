@@ -33,6 +33,7 @@ import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
+import StoreExportButtons from './components/StoreExportButtons';
 
 interface Kpi {
   key: string;
@@ -498,7 +499,57 @@ const LowStockQueue: React.FC = () => {
 
   return (
     <div>
-      <PageHeader icon={<StockOutlined />} title="Store Replenishment Queue" />
+      <PageHeader
+        icon={<StockOutlined />}
+        title="Store Replenishment Queue"
+        extra={
+          <StoreExportButtons<ReplenishmentRow>
+            disabled={total === 0}
+            getSpec={async () => {
+              // Export every row that matches the filters, not only the current page.
+              const params: Record<string, any> = { page: 1, limit: 5000 };
+              if (search) params.search = search;
+              if (status) {
+                if (['LOW_STOCK', 'REORDER_REQUIRED', 'OVERDUE', 'PARTIALLY_RECEIVED'].includes(status)) {
+                  params.statuses = status === 'PARTIALLY_RECEIVED' ? 'PARTIALLY_RECEIVED,RECEIVED' : status;
+                } else {
+                  params.status = status;
+                }
+              }
+              if (storeId) params.storeId = storeId;
+              if (divisionId) params.divisionId = divisionId;
+              const res = await apiService.get<{ data: ReplenishmentRow[]; total: number }>('/store/replenishment', params);
+              const all = res?.data || [];
+              const qty = (n: number | null | undefined) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+              const store = stores.find((s) => s.id === storeId);
+              return {
+                title: 'Low Stock / Reorder',
+                filters: [
+                  `Store: ${store?.storeName || 'All Stores'}`,
+                  ...(status ? [`Status: ${status.replace(/_/g, ' ')}`] : []),
+                  ...(search ? [`Search: ${search}`] : []),
+                ],
+                rows: all,
+                columns: [
+                  { header: 'Item Code', value: (r) => r.itemCode },
+                  { header: 'Item Name', value: (r) => r.itemName },
+                  { header: 'Store', value: (r) => r.storeName },
+                  { header: 'UOM', value: (r) => r.uomCode },
+                  { header: 'Available', value: (r) => qty(r.available), numeric: true },
+                  { header: 'Reorder Level', value: (r) => qty(r.reorderLevel), numeric: true },
+                  { header: 'Required', value: (r) => qty(r.requiredQuantity), numeric: true },
+                  { header: 'In Procurement', value: (r) => qty(r.alreadyInProcurement), numeric: true },
+                  { header: 'Status', value: (r) => String(r.status || '').replace(/_/g, ' ') },
+                  { header: 'MR / PR / PO', value: (r) => [r.materialRequestNumber, r.prNumber, r.poNumber].filter(Boolean).join(' / ') },
+                ],
+                summary: [`Items: ${all.length}`],
+                whatsappLine: (r) =>
+                  `${r.itemCode} - ${r.itemName}: available ${qty(r.available)} ${r.uomCode || ''}, required ${qty(r.requiredQuantity)} (${String(r.status || '').replace(/_/g, ' ')})`,
+              };
+            }}
+          />
+        }
+      />
       <div style={{ padding: '0 24px' }}>
         <Row gutter={16} style={{ marginBottom: 4 }}>
           {kpis.map(renderKpi)}

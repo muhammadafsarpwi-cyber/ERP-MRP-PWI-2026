@@ -292,6 +292,39 @@ describe('OpeningStockService — bulk posting, safe reversal & restore', () => 
     );
   });
 
+  it('M5 restoreBatch: re-posts on the original document date, needs a reason and writes an audit row', async () => {
+    const batchRow = {
+      id: 'batch-row-2',
+      company_id: COMPANY,
+      reference_number: 'OPN-20260701-001',
+      warehouse_id: WH,
+      division_id: 'div-ccd',
+      status: 'REVERSED',
+      transaction_date: '2026-07-01T07:00:00.000Z',
+      total_quantity: 5,
+      total_value: 500,
+    };
+    mockManager.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM erp_users')) return [{ id: USER_ID }];
+      if (sql.includes('FROM opening_stock_batches')) return [batchRow];
+      if (sql.includes('FROM opening_stock_batch_lines')) {
+        return [{ id: 'bl-9', item_id: ITEM_1, uom_id: UOM_KG, quantity: '5', unit_cost: '100', total_cost: '500', batch_id: null, batch_number: null, serial_number: null, notes: null }];
+      }
+      if (sql.includes('FROM inventory_balances')) return [];
+      return [];
+    });
+
+    await expect(service.restoreBatch(COMPANY, 'OPN-20260701-001', WH, USER_ID, ADMIN, 'no')).rejects.toThrow(/at least/);
+
+    await service.restoreBatch(COMPANY, 'OPN-20260701-001', WH, USER_ID, ADMIN, REASON);
+    const entry = ledgerService.create.mock.calls.find((c: any[]) => c[0].referenceType === 'OPENING_RESTORE')[0];
+    expect(new Date(entry.transactionDate).toISOString()).toBe('2026-07-01T07:00:00.000Z');
+    const auditCall = mockManager.query.mock.calls.find((c: any[]) => String(c[0]).includes('INSERT INTO activity_logs'));
+    expect(auditCall).toBeDefined();
+    expect(auditCall[1]).toEqual(expect.arrayContaining(['ADMIN_OVERRIDE_REOPEN']));
+    expect(String(auditCall[1][6])).toContain(`Reason: ${REASON}`);
+  });
+
   it('restoreBatch: throws NotFoundException when batch does not exist and BadRequestException when already POSTED', async () => {
     mockManager.query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM erp_users')) return [{ id: USER_ID }];

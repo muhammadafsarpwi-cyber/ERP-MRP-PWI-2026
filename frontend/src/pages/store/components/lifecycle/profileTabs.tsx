@@ -275,7 +275,7 @@ export const TimelineSteps: React.FC<{ stages: TimelineStage[] }> = ({ stages })
                       fontSize: 11,
                       fontWeight: 700,
                       background: isReached ? token.colorSuccess : token.colorFillSecondary,
-                      color: isReached ? '#fff' : token.colorTextSecondary,
+                      color: isReached ? token.colorTextLightSolid : token.colorTextSecondary,
                     }}
                   >
                     {idx + 1}

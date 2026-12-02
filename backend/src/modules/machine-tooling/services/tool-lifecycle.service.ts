@@ -39,6 +39,7 @@ import {
   resolveComponentLifeSpec,
 } from './tool-life-calc.helper';
 import { ensureToolRunSlotSchema } from './tool-run-schema';
+import { classifyComponentType } from './component-type-classifier';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { expandToolSlots, localDateKey, slotKey } from '../../store/services/store-posting.util';
@@ -126,7 +127,9 @@ export class ToolLifecycleService implements OnModuleInit {
         `);
       }
       this.logger.log('Verified component_changes lifecycle changeover & standby schema.');
-      await this.recalculateLinkedToolRuns();
+      // M8: no bulk tool-run recalculation at boot. Live totals are computed on read
+      // and refreshed by production entries; a full recalculation is available on
+      // demand (POST machine-tooling/recalculate-life).
     } catch (err: any) {
       this.logger.warn(`Tool lifecycle schema verification skipped: ${err?.message || err}`);
     }
@@ -171,37 +174,6 @@ export class ToolLifecycleService implements OnModuleInit {
 
   // ─── Closed-Loop Automation: Store Material Issue → Active Tools ───────────
 
-  private inferComponentType(nameOrCode: string): ComponentType {
-    const upper = String(nameOrCode || '').toUpperCase();
-    if (
-      upper.includes('DIE') ||
-      upper.includes('MOULD') ||
-      upper.includes('MOLD') ||
-      upper.includes('FIXTURE') ||
-      upper.includes('PUNCH') ||
-      upper.includes('TOOL') ||
-      upper.includes('BLADE') ||
-      upper.includes('ROLLER') ||
-      upper.includes('CUTTER') ||
-      upper.includes('DRILL') ||
-      upper.includes('GUIDE')
-    ) {
-      return ComponentType.TOOLING;
-    }
-    if (
-      upper.includes('CHAIN') ||
-      upper.includes('BEARING') ||
-      upper.includes('BELT') ||
-      upper.includes('SENSOR') ||
-      upper.includes('SPARE') ||
-      upper.includes('CONSUMABLE')
-    ) {
-      return ComponentType.SPARE_CONSUMABLE;
-    }
-    return ComponentType.TOOLING;
-  }
-
-  /** Dated machine counter read inside `manager` (the caller's transaction). */
   private async counterAtWith(manager: EntityManager, companyId: string, machineId: string, date: string): Promise<number> {
     const rows = await manager.query(
       `SELECT COALESCE(SUM(actual_quantity), 0)::numeric(19,4) AS counter_value
@@ -501,13 +473,17 @@ export class ToolLifecycleService implements OnModuleInit {
       }
       return component;
     }
-    const inferredType = this.inferComponentType(`${item.name || ''} ${item.itemCode}`);
+    // M9: type from the Item Master (item type, then category), never from name keywords.
+    const categoryRows: Array<{ name: string | null; code: string | null }> = item.categoryId
+      ? (await componentRepo.manager.query(`SELECT name, category_code AS code FROM item_categories WHERE id = $1 LIMIT 1`, [item.categoryId])) || []
+      : [];
+    const inferredType = classifyComponentType(item.itemType, categoryRows[0]?.name, categoryRows[0]?.code);
     const created = componentRepo.create({
       companyId,
       machineId: machine.id,
       machineIds: [machine.id],
       itemId: item.id,
-      componentType: normalizeComponentType(inferredType),
+      componentType: inferredType,
       componentName: item.name || item.itemCode,
       componentCode: item.itemCode,
       uomId: uomId || item.baseUomId || null,

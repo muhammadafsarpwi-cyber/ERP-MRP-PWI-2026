@@ -74,7 +74,7 @@ const toLinePayload = (lines: StoreLineItem[]) =>
   }));
 
 const MaterialRequestManagement: React.FC = () => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { can, isAdmin } = usePermission();
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<MaterialRequest[]>([]);
@@ -273,12 +273,49 @@ const MaterialRequestManagement: React.FC = () => {
   const handleAction = async (id: string, action: string, body: Record<string, any> = {}) => {
     try {
       await apiService.post(`/store/material-requests/${id}/${action}`, body);
-      message.success(`Request ${action.replace('-', ' ')}d`);
+      const done: Record<string, string> = {
+        submit: 'submitted',
+        approve: 'approved',
+        'gm-approve': 'approved by the General Manager',
+        reject: 'rejected',
+        'gm-reject': 'rejected by the General Manager',
+        'convert-pr': 'converted to a purchase requisition',
+        cancel: 'cancelled',
+      };
+      message.success(`Request ${done[action] || 'updated'}`);
       fetchData(page);
       if (detailRequestId === id) setDetailRequestId(null);
     } catch (err: any) {
       message.error(err?.response?.data?.message || `Failed to ${action} request`);
     }
+  };
+
+  /** Rejection always carries a note; it is stored as an approver note, never over the requester's remarks. */
+  const rejectWithNote = (record: MaterialRequest, action: 'reject' | 'gm-reject') => {
+    let note = '';
+    modal.confirm({
+      title: `${action === 'gm-reject' ? 'GM Reject' : 'Reject'} Material Request ${record.requestNumber}?`,
+      okText: 'Reject',
+      cancelText: 'Cancel',
+      okButtonProps: { danger: true },
+      content: (
+        <Input.TextArea
+          rows={3}
+          maxLength={500}
+          placeholder="Rejection note (required)"
+          onChange={(e) => {
+            note = e.target.value;
+          }}
+        />
+      ),
+      onOk: async () => {
+        if (!note.trim()) {
+          message.warning('Enter a rejection note.');
+          return Promise.reject(new Error('Rejection note required'));
+        }
+        await handleAction(record.id, action, { remarks: note.trim() });
+      },
+    });
   };
 
   const openDetail = (id: string) => {
@@ -327,8 +364,11 @@ const MaterialRequestManagement: React.FC = () => {
           {record.status === 'APPROVED' && record.gmApprovedAt && can('store.request.convert') && (
             <Button size="small" type="primary" onClick={() => handleAction(record.id, 'convert-pr', { useShortageOnly: true })}>Convert to PR</Button>
           )}
-          {(record.status === 'SUBMITTED' || record.status === 'APPROVED') && can('store.request.reject') && (
-            <Button size="small" danger onClick={() => handleAction(record.id, 'reject')}>Reject</Button>
+          {record.status === 'SUBMITTED' && can('store.request.reject') && (
+            <Button size="small" danger onClick={() => rejectWithNote(record, 'reject')}>Reject</Button>
+          )}
+          {(record.status === 'SUBMITTED' || record.status === 'APPROVED') && can('store.request.gm_approve') && (
+            <Button size="small" danger onClick={() => rejectWithNote(record, 'gm-reject')}>GM Reject</Button>
           )}
           {(record.status === 'DRAFT' || record.status === 'SUBMITTED' || record.status === 'APPROVED') && can('store.request.create') && (
             <Button size="small" danger className="erp-action-btn act-delete" icon={<DeleteOutlined />} aria-label="Cancel" onClick={() => handleAction(record.id, 'cancel')} />

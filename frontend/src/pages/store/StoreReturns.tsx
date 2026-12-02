@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Card, Table, Button, Tag, Tabs, App, Popconfirm, Modal, Form, Input, Select, DatePicker, Row, Col } from 'antd';
+import { Card, Table, Button, Tag, Tabs, App, Popconfirm, Modal, Form, Input, Select, DatePicker, Row, Col, Space } from 'antd';
 import { PlusOutlined, CheckOutlined, RollbackOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { isValidUUID } from '../../utils/uuid';
 import { usePermission } from '../../hooks/usePermission';
+import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
 import ArAdminActions from '../../components/sales/ArAdminActions';
 import PageHeader from '../../components/shared/PageHeader';
+import StoreExportButtons from './components/StoreExportButtons';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
 
@@ -35,8 +37,8 @@ interface StoreOption {
 }
 
 const StoreReturns: React.FC = () => {
-  const { message } = App.useApp();
-  const { can } = usePermission();
+  const { message, modal } = App.useApp();
+  const { can, isAdmin } = usePermission();
   const canCreate = can('store.return.create');
   const canPost = can('store.return.post');
 
@@ -208,7 +210,17 @@ const StoreReturns: React.FC = () => {
     if (!rec) return;
     setPostReturnState((prev) => ({ ...prev, phase: 'saving', errorMessage: undefined }));
     try {
-      await apiService.post(`/store/material-returns/${rec.id}/post`);
+      try {
+        await apiService.post(`/store/material-returns/${rec.id}/post`);
+      } catch (postErr: any) {
+        // M2: an Administrator may return more than the returnable quantity with a reason.
+        const raw: any = postErr?.response?.data?.message;
+        const text = Array.isArray(raw) ? raw.join(' ') : String(raw || '');
+        if (!isAdmin || !isQuantityOverrideError(text)) throw postErr;
+        const overrideReason = await askQuantityOverride(modal, `Material Return ${rec.returnNumber}`, text);
+        if (!overrideReason) throw postErr;
+        await apiService.post(`/store/material-returns/${rec.id}/post`, { overrideReason });
+      }
       setPostReturnState((prev) => ({ ...prev, phase: 'success' }));
       fetchData();
     } catch (err: any) {
@@ -319,7 +331,38 @@ const StoreReturns: React.FC = () => {
         icon={<RollbackOutlined />}
         title="Material Returns"
         subtitle="Return unused or damaged material back into store stock"
-        extra={canCreate ? <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>New Return</Button> : undefined}
+        extra={
+          <Space size={6} wrap>
+            <StoreExportButtons<MaterialReturn>
+              disabled={filteredData.length === 0}
+              getSpec={() => ({
+                title: 'Material Returns',
+                filters: [`Status: ${activeTab === 'ALL' ? 'All' : activeTab}`],
+                rows: filteredData,
+                columns: [
+                  { header: 'Return #', value: (r) => r.returnNumber },
+                  { header: 'Date', value: (r) => r.returnDate },
+                  { header: 'Store', value: (r) => storeMap[r.storeId] || r.storeName },
+                  { header: 'Issue #', value: (r) => r.issueNumber },
+                  { header: 'Condition', value: (r) => r.conditionCode },
+                  { header: 'Reason', value: (r) => r.reason },
+                  { header: 'Status', value: (r) => r.status },
+                ],
+                summary: [
+                  `Returns: ${filteredData.length}`,
+                  `Posted: ${filteredData.filter((r) => r.status === 'POSTED').length}`,
+                  `Scrap / damaged: ${filteredData.filter((r) => !['GOOD', 'REUSABLE'].includes(String(r.conditionCode || '').toUpperCase())).length}`,
+                ],
+                whatsappLine: (r) => `${r.returnNumber} | ${r.returnDate} | ${r.issueNumber || '-'} | ${r.conditionCode} | ${r.status}`,
+              })}
+            />
+            {canCreate ? (
+              <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+                New Return
+              </Button>
+            ) : null}
+          </Space>
+        }
       />
       <div style={{ padding: '0 24px' }}>
         <Card>

@@ -41,11 +41,14 @@ import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../ser
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { handleValidationErrors } from '../../utils/formValidationHelper';
 
-const COMPONENT_TYPES = ['TOOLING', 'SPARE_CONSUMABLE'] as const;
+const COMPONENT_TYPES = ['TOOLING', 'DIE', 'BELT', 'BOBBIN', 'BEARING', 'SPARE_CONSUMABLE'] as const;
 const COMPONENT_TYPE_LABELS: Record<string, string> = {
   TOOLING: 'Tooling',
   TOOL: 'Tooling',
-  DIE: 'Tooling',
+  DIE: 'Die',
+  BELT: 'Belt',
+  BOBBIN: 'Bobbin',
+  BEARING: 'Bearing',
   MOULD: 'Tooling',
   FIXTURE: 'Tooling',
   SPARE_CONSUMABLE: 'Spare / Consumable',
@@ -53,8 +56,11 @@ const COMPONENT_TYPE_LABELS: Record<string, string> = {
   CHAIN: 'Spare / Consumable',
   OTHER: 'Spare / Consumable',
 };
-const normalizeComponentTypeClient = (raw?: string | null): 'TOOLING' | 'SPARE_CONSUMABLE' => {
+type ComponentTypeValue = (typeof COMPONENT_TYPES)[number];
+const normalizeComponentTypeClient = (raw?: string | null): ComponentTypeValue => {
   const upper = String(raw || '').trim().toUpperCase();
+  // Wear-part classes classified from the Item Master are kept as they are.
+  if (upper === 'DIE' || upper === 'BELT' || upper === 'BOBBIN' || upper === 'BEARING') return upper;
   if (
     upper === 'SPARE_CONSUMABLE' ||
     upper === 'COMPONENT' ||
@@ -73,6 +79,10 @@ const formatComponentTypeLabel = (raw?: string | null): string => {
 };
 const COMPONENT_TYPE_OPTIONS = [
   { value: 'TOOLING', label: 'Tooling' },
+  { value: 'DIE', label: 'Die' },
+  { value: 'BELT', label: 'Belt' },
+  { value: 'BOBBIN', label: 'Bobbin' },
+  { value: 'BEARING', label: 'Bearing' },
   { value: 'SPARE_CONSUMABLE', label: 'Spare / Consumable' },
 ];
 const CONDITION_STATUSES = ['NEW', 'USED', 'DAMAGED', 'REWORKED', 'OTHER'];
@@ -81,6 +91,9 @@ const COMPONENT_TYPE_COLORS: Record<string, string> = {
   TOOLING: 'geekblue',
   SPARE_CONSUMABLE: 'cyan',
   DIE: 'geekblue',
+  BELT: 'purple',
+  BOBBIN: 'magenta',
+  BEARING: 'gold',
   MOULD: 'geekblue',
   CHAIN: 'cyan',
   TOOL: 'geekblue',

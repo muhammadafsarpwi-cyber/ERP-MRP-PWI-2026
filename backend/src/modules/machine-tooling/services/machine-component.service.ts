@@ -44,6 +44,10 @@ export const numOrNull = (v: unknown): number | null => {
 
 export function normalizeComponentType(raw?: string | null): ComponentType {
   const upper = String(raw || '').trim().toUpperCase();
+  // M9: specific wear-part classes are kept as they are.
+  if (upper === 'BELT' || upper === 'BOBBIN' || upper === 'BEARING' || upper === 'DIE') {
+    return upper as ComponentType;
+  }
   if (
     upper === 'SPARE_CONSUMABLE' ||
     upper === 'COMPONENT' ||
@@ -106,17 +110,9 @@ export class MachineComponentService implements OnModuleInit {
            AND (machine_ids IS NULL OR jsonb_array_length(machine_ids) = 0)
       `);
 
-      // 2. Standardize legacy types -> TOOLING & SPARE_CONSUMABLE
-      await mgr.query(`
-        UPDATE machine_components
-           SET component_type = 'TOOLING'
-         WHERE UPPER(COALESCE(component_type, '')) IN ('TOOL', 'DIE', 'MOULD', 'FIXTURE')
-      `);
-      await mgr.query(`
-        UPDATE machine_components
-           SET component_type = 'SPARE_CONSUMABLE'
-         WHERE UPPER(COALESCE(component_type, '')) IN ('COMPONENT', 'CHAIN', 'OTHER', 'SPARE_PART', 'CONSUMABLE')
-      `);
+      // 2. (M8 / M9) Legacy type rewriting removed: component types are classified
+      //    from the Item Master (BELT, BOBBIN, BEARING, DIE, TOOLING, SPARE_CONSUMABLE)
+      //    and are no longer collapsed by a bulk UPDATE on every boot.
 
       // 3. Backfill missing or zero Expected Life & Life Window defaults
       await mgr.query(`
@@ -376,7 +372,9 @@ export class MachineComponentService implements OnModuleInit {
     }
     if (componentType) {
       const normalized = normalizeComponentType(componentType);
-      if (normalized === ComponentType.TOOLING) {
+      if ([ComponentType.BELT, ComponentType.BOBBIN, ComponentType.BEARING, ComponentType.DIE].includes(normalized)) {
+        qb.andWhere('UPPER(c.componentType) = :exactType', { exactType: normalized });
+      } else if (normalized === ComponentType.TOOLING) {
         qb.andWhere("UPPER(c.componentType) IN ('TOOLING', 'TOOL', 'DIE', 'MOULD', 'FIXTURE')");
       } else {
         qb.andWhere("UPPER(c.componentType) IN ('SPARE_CONSUMABLE', 'COMPONENT', 'CHAIN', 'OTHER')");

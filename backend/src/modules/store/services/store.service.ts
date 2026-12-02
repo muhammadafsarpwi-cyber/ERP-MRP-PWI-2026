@@ -127,30 +127,16 @@ export class StoreService implements OnModuleInit {
              ADD COLUMN IF NOT EXISTS shift_incharge_name VARCHAR(150)`,
         );
       }
-      // Standardize legacy MI- Store Issue prefixes to SIN- across material_issues, stock_ledger, and component_changes
-      await this.materialIssueRepo.manager.query(
-        `UPDATE material_issues mi
-            SET issue_number = REGEXP_REPLACE(mi.issue_number, '^MI-', 'SIN-')
-          WHERE mi.issue_number LIKE 'MI-%'
-            AND NOT EXISTS (
-              SELECT 1 FROM material_issues m2
-               WHERE m2.company_id = mi.company_id
-                 AND m2.issue_number = REGEXP_REPLACE(mi.issue_number, '^MI-', 'SIN-')
-            )`,
+      // M7: approver notes are kept apart from the requester's remarks.
+      const mrCols = await this.materialIssueRepo.manager.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = 'material_requests' AND column_name = 'approval_remarks'`,
       );
-      await this.materialIssueRepo.manager.query(
-        `UPDATE stock_ledger
-            SET reference_number = CASE WHEN reference_number LIKE 'MI-%' THEN REGEXP_REPLACE(reference_number, '^MI-', 'SIN-') ELSE reference_number END,
-                notes = CASE WHEN notes LIKE '%MI-%' THEN REGEXP_REPLACE(notes, 'MI-(\\d{8}-\\d+)', 'SIN-\\1', 'g') ELSE notes END
-          WHERE reference_number LIKE 'MI-%' OR notes ~ 'MI-\\d{8}-\\d+'`,
-      );
-      await this.materialIssueRepo.manager.query(
-        `UPDATE component_changes
-            SET reason = CASE WHEN reason ~ 'MI-\\d{8}-\\d+' THEN REGEXP_REPLACE(reason, 'MI-(\\d{8}-\\d+)', 'SIN-\\1', 'g') ELSE reason END,
-                remarks = CASE WHEN remarks ~ 'MI-\\d{8}-\\d+' THEN REGEXP_REPLACE(remarks, 'MI-(\\d{8}-\\d+)', 'SIN-\\1', 'g') ELSE remarks END,
-                mounting_sessions = CASE WHEN mounting_sessions::text ~ 'MI-\\d{8}-\\d+' THEN REGEXP_REPLACE(mounting_sessions::text, 'MI-(\\d{8}-\\d+)', 'SIN-\\1', 'g')::jsonb ELSE mounting_sessions END
-          WHERE reason ~ 'MI-\\d{8}-\\d+' OR remarks ~ 'MI-\\d{8}-\\d+' OR mounting_sessions::text ~ 'MI-\\d{8}-\\d+'`,
-      );
+      if (!mrCols?.length) {
+        await this.materialIssueRepo.manager.query(`ALTER TABLE material_requests ADD COLUMN IF NOT EXISTS approval_remarks TEXT`);
+      }
+      // M8: startup only verifies schema (cheap, idempotent DDL). The one-off
+      // MI- -> SIN- renumbering UPDATEs were removed: no legacy rows remain and
+      // bulk regex updates must not run on every server boot.
 
       this.logger.log('Verified stock_ledger transaction_type constraint and material_issues schema.');
     } catch (err: any) {
@@ -868,7 +854,7 @@ export class StoreService implements OnModuleInit {
     request.status = 'APPROVED';
     request.approvedBy = userId;
     request.approvedAt = new Date();
-    if (remarks) request.remarks = remarks;
+    request.approvalRemarks = StoreService.appendApprovalNote(request.approvalRemarks, 'Manager approval', remarks);
     return this.materialRequestRepo.save(request);
   }
 
@@ -886,7 +872,7 @@ export class StoreService implements OnModuleInit {
 
     request.gmApprovedBy = userId;
     request.gmApprovedAt = new Date();
-    if (remarks) request.remarks = remarks;
+    request.approvalRemarks = StoreService.appendApprovalNote(request.approvalRemarks, 'GM approval', remarks);
     return this.materialRequestRepo.save(request);
   }
 
@@ -901,8 +887,43 @@ export class StoreService implements OnModuleInit {
     request.status = 'REJECTED';
     request.rejectedBy = userId;
     request.rejectedAt = new Date();
-    if (remarks) request.remarks = remarks;
+    request.approvalRemarks = StoreService.appendApprovalNote(request.approvalRemarks, 'Manager rejection', remarks);
     return this.materialRequestRepo.save(request);
+  }
+
+  /**
+   * M7: the General Manager can reject a request that is SUBMITTED or
+   * manager-APPROVED (before it is converted to a purchase requisition).
+   */
+  async gmRejectMaterialRequest(id: string, userId: string, remarks?: string, companyId?: string, allowedDivisionIds?: DivisionAccess) {
+    const request = await this.findMaterialRequestById(id, companyId, allowedDivisionIds);
+    if (!['SUBMITTED', 'APPROVED'].includes(request.status)) {
+      throw new BadRequestException('The General Manager can reject only a submitted or approved request.');
+    }
+    if (request.prId || request.poId) {
+      throw new BadRequestException('This request was converted to a purchase requisition and can no longer be rejected.');
+    }
+    if (request.createdBy && request.createdBy === userId) {
+      throw new BadRequestException('You cannot reject your own request (segregation of duties)');
+    }
+    if (!String(remarks || '').trim()) {
+      throw new BadRequestException('A rejection note is required.');
+    }
+    request.status = 'REJECTED';
+    request.rejectedBy = userId;
+    request.rejectedAt = new Date();
+    request.gmApprovedBy = null;
+    request.gmApprovedAt = null;
+    request.approvalRemarks = StoreService.appendApprovalNote(request.approvalRemarks, 'GM rejection', remarks);
+    return this.materialRequestRepo.save(request);
+  }
+
+  /** Approver notes, one line per decision, oldest first. The requester's own remarks are never overwritten. */
+  static appendApprovalNote(existing: string | null | undefined, label: string, note?: string | null): string | null {
+    const text = String(note ?? '').trim();
+    if (!text) return existing ?? null;
+    const line = `${label} (${new Date().toISOString().slice(0, 10)}): ${text}`;
+    return existing ? `${existing}\n${line}` : line;
   }
 
   async cancelMaterialRequest(id: string, userId: string, companyId?: string, allowedDivisionIds?: DivisionAccess) {
@@ -2135,8 +2156,16 @@ export class StoreService implements OnModuleInit {
     return issue;
   }
 
-  async createMaterialIssue(dto: CreateMaterialIssueDto, userId: string) {
+  async createMaterialIssue(dto: CreateMaterialIssueDto, userId: string, ctx?: StoreActorContext) {
     await this.assertStoreItems(this.materialIssueRepo.manager, (dto.lines || []).map((l) => l.itemId));
+    if (dto.requestId) {
+      // M3: block a regular user early; an Administrator's override is decided at posting.
+      await this.enforceQuantityLimits(
+        await this.requestIssueViolations(this.materialIssueRepo.manager, dto.requestId, (dto.lines || []) as any),
+        ctx ?? { isAdmin: false },
+        null,
+      );
+    }
     const generatedSin = `SIN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
     const issue = this.materialIssueRepo.create({
       ...dto,
@@ -2761,7 +2790,14 @@ export class StoreService implements OnModuleInit {
     await balRepo.save(balance);
   }
 
-  async postMaterialIssue(id: string, userId: string, companyId?: string, allowedDivisionIds?: DivisionAccess) {
+  async postMaterialIssue(
+    id: string,
+    userId: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    ctx?: StoreActorContext,
+    overrideReason?: string | null,
+  ) {
     const issue = await this.findMaterialIssueById(id, companyId, allowedDivisionIds);
     if (issue.status !== 'DRAFT') throw new BadRequestException('Only DRAFT issues can be posted');
     if (!issue.lines || issue.lines.length === 0) {
@@ -2793,6 +2829,13 @@ export class StoreService implements OnModuleInit {
           throw new BadRequestException('Cannot post an issue with no line items');
         }
         await this.assertStoreItems(manager, lockedLines.map((l) => l.itemId));
+        // M3: never issue more than the linked Material Request still has open.
+        await this.enforceQuantityLimits(
+          await this.requestIssueViolations(manager, locked.requestId, lockedLines),
+          ctx ?? { userId, isAdmin: false },
+          overrideReason,
+          { manager, targetType: 'STORE_ISSUE_NOTE', targetId: locked.id, targetName: locked.issueNumber, previousStatus: locked.status },
+        );
         // H3: every movement carries the Issue Date, not the posting moment.
         const issueTxnDate = documentTransactionDate(locked.issueDate);
 
@@ -2947,6 +2990,166 @@ export class StoreService implements OnModuleInit {
    * Material Request, converted from the issue line UOM into the request line
    * UOM. Several issue lines for the same item accumulate correctly.
    */
+  // ==================== M2 / M3 QUANTITY LIMITS ====================
+
+  private async itemLabels(manager: EntityManager, itemIds: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (!itemIds.length || typeof manager?.query !== 'function') return out;
+    const rows: Array<{ id: string; item_code: string | null; name: string | null }> =
+      (await manager.query(`SELECT id, item_code, name FROM items WHERE id = ANY($1::uuid[])`, [itemIds])) || [];
+    for (const r of rows) out.set(r.id, [r.item_code, r.name].filter(Boolean).join(' - ') || r.id);
+    return out;
+  }
+
+  private static fmtQty(n: number): string {
+    return String(Number(Number(n || 0).toFixed(4)));
+  }
+
+  /**
+   * M3: a Store Issue Note linked to a Material Request may issue at most
+   * (approved quantity - already issued) per item, in the request line's unit,
+   * and only against an approved request. Returns the violations (empty = OK).
+   */
+  async requestIssueViolations(
+    manager: EntityManager,
+    requestId: string | null | undefined,
+    lines: Array<{ itemId: string; uomId: string; quantity: number | string }>,
+  ): Promise<string[]> {
+    if (!requestId || !lines?.length) return [];
+    const request = await manager.getRepository(MaterialRequest).findOne({ where: { id: requestId } });
+    if (!request) return [`The linked Material Request was not found.`];
+    const violations: string[] = [];
+    if (['DRAFT', 'SUBMITTED', 'REJECTED', 'CANCELLED'].includes(String(request.status || '').toUpperCase())) {
+      violations.push(`Material Request ${request.requestNumber} is ${request.status}; only an approved request can be issued against.`);
+    }
+    const mrLines = await manager.getRepository(MaterialRequestLine).find({ where: { requestId } });
+    const labels = await this.itemLabels(manager, Array.from(new Set(lines.map((l) => l.itemId))));
+    const wanted = new Map<string, number>();
+    for (const line of lines) {
+      const qty = Number(line.quantity || 0);
+      if (!(qty > 0)) continue;
+      const mrLine = mrLines.find((l) => l.itemId === line.itemId);
+      if (!mrLine) {
+        violations.push(`${labels.get(line.itemId) || 'An item'} is not on Material Request ${request.requestNumber}.`);
+        continue;
+      }
+      const converted = await this.convertBetweenUoms(manager, line.itemId, line.uomId, mrLine.uomId || line.uomId, qty);
+      wanted.set(mrLine.id, (wanted.get(mrLine.id) || 0) + converted);
+    }
+    for (const mrLine of mrLines) {
+      const qty = wanted.get(mrLine.id);
+      if (qty === undefined) continue;
+      const approved = Number(mrLine.requestedQuantity || 0);
+      const issued = Number(mrLine.issuedQuantity || 0);
+      const open = Math.max(0, approved - issued);
+      if (qty > open + 0.00005) {
+        violations.push(
+          `${labels.get(mrLine.itemId) || 'An item'}: issuing ${StoreService.fmtQty(qty)} exceeds the open quantity ${StoreService.fmtQty(open)} ` +
+            `on Material Request ${request.requestNumber} (approved ${StoreService.fmtQty(approved)}, already issued ${StoreService.fmtQty(issued)}).`,
+        );
+      }
+    }
+    return violations;
+  }
+
+  /**
+   * M2: a Material Return linked to a Store Issue Note may return at most
+   * (issued - already returned by other posted returns) per item, in base units.
+   * Scrap and damaged returns count too. Returns the violations (empty = OK).
+   */
+  async returnIssueViolations(
+    manager: EntityManager,
+    issueId: string | null | undefined,
+    returnId: string | null | undefined,
+    lines: Array<{ itemId: string; uomId: string; quantity: number | string }>,
+  ): Promise<string[]> {
+    if (!issueId || !lines?.length) return [];
+    const issue = await manager.getRepository(MaterialIssue).findOne({ where: { id: issueId } });
+    if (!issue) return ['The linked Store Issue Note was not found.'];
+    const violations: string[] = [];
+    if (issue.status !== 'POSTED') {
+      violations.push(`Store Issue Note ${issue.issueNumber} is ${issue.status}; only a posted note can be returned against.`);
+    }
+    const toBase = async (itemId: string, uomId: string, qty: number) =>
+      (await this.convertToBaseUom(manager, itemId, uomId, qty)).postQty;
+
+    const issued = new Map<string, number>();
+    const issueLines = await manager.getRepository(MaterialIssueLine).find({ where: { issueId } });
+    for (const l of issueLines) {
+      const q = Number(l.quantity || 0);
+      if (q > 0) issued.set(l.itemId, (issued.get(l.itemId) || 0) + (await toBase(l.itemId, l.uomId, q)));
+    }
+
+    const returned = new Map<string, number>();
+    const others: Array<{ id: string }> = await manager.query(
+      `SELECT id FROM material_returns
+        WHERE issue_id = $1 AND status = 'POSTED' AND deleted_at IS NULL AND ($2::uuid IS NULL OR id <> $2::uuid)`,
+      [issueId, returnId || null],
+    );
+    if (others?.length) {
+      const otherLines = await manager.getRepository(MaterialReturnLine).find({
+        where: others.map((o) => ({ returnId: o.id })),
+      });
+      for (const l of otherLines) {
+        const q = Number(l.quantity || 0);
+        if (q > 0) returned.set(l.itemId, (returned.get(l.itemId) || 0) + (await toBase(l.itemId, l.uomId, q)));
+      }
+    }
+
+    const wanted = new Map<string, number>();
+    for (const l of lines) {
+      const q = Number(l.quantity || 0);
+      if (q > 0) wanted.set(l.itemId, (wanted.get(l.itemId) || 0) + (await toBase(l.itemId, l.uomId, q)));
+    }
+    const labels = await this.itemLabels(manager, Array.from(wanted.keys()));
+    for (const [itemId, qty] of wanted) {
+      const iss = issued.get(itemId) || 0;
+      const ret = returned.get(itemId) || 0;
+      if (!(iss > 0)) {
+        violations.push(`${labels.get(itemId) || 'An item'} was not issued on Store Issue Note ${issue.issueNumber}.`);
+        continue;
+      }
+      const open = Math.max(0, iss - ret);
+      if (qty > open + 0.00005) {
+        violations.push(
+          `${labels.get(itemId) || 'An item'}: returning ${StoreService.fmtQty(qty)} exceeds the returnable quantity ${StoreService.fmtQty(open)} ` +
+            `on Store Issue Note ${issue.issueNumber} (issued ${StoreService.fmtQty(iss)}, already returned ${StoreService.fmtQty(ret)}).`,
+        );
+      }
+    }
+    return violations;
+  }
+
+  /**
+   * Regular users are blocked by any quantity-limit violation. An Administrator
+   * may proceed with a reason; the override is written to activity_logs in the
+   * caller's transaction. Without `manager` (draft save) an Administrator is
+   * allowed through and the limit is enforced again when posting.
+   */
+  private async enforceQuantityLimits(
+    violations: string[],
+    ctx: StoreActorContext | undefined,
+    overrideReason: string | null | undefined,
+    audit?: { manager: EntityManager; targetType: string; targetId: string; targetName: string; previousStatus: string },
+  ): Promise<void> {
+    if (!violations.length) return;
+    if (!ctx?.isAdmin) throw new BadRequestException(violations.join(' '));
+    if (!audit) return;
+    if (!String(overrideReason ?? '').trim()) {
+      throw new BadRequestException(`${violations.join(' ')} An Administrator can post it with an override reason.`);
+    }
+    const reason = this.requireReason(overrideReason);
+    await this.auditStore(audit.manager, ctx, {
+      action: 'ADMIN_OVERRIDE_QTY_LIMIT',
+      targetType: audit.targetType,
+      targetId: audit.targetId,
+      targetName: audit.targetName,
+      previousStatus: audit.previousStatus,
+      details: `Administrator posted ${audit.targetName} beyond the quantity limit: ${violations.join(' ')}`,
+      reason,
+    });
+  }
+
   private async applyRequestIssuedQuantity(
     manager: EntityManager,
     requestId: string | null | undefined,
@@ -3082,8 +3285,16 @@ export class StoreService implements OnModuleInit {
     return returnRecord;
   }
 
-  async createMaterialReturn(dto: CreateMaterialReturnDto, userId: string) {
+  async createMaterialReturn(dto: CreateMaterialReturnDto, userId: string, ctx?: StoreActorContext) {
     await this.assertStoreItems(this.materialReturnRepo.manager, (dto.lines || []).map((l) => l.itemId));
+    if ((dto as any).issueId) {
+      // M2: block a regular user early; an Administrator's override is decided at posting.
+      await this.enforceQuantityLimits(
+        await this.returnIssueViolations(this.materialReturnRepo.manager, (dto as any).issueId, null, (dto.lines || []) as any),
+        ctx ?? { isAdmin: false },
+        null,
+      );
+    }
     const returnRecord = this.materialReturnRepo.create({
       ...dto,
       lines: undefined,
@@ -3243,7 +3454,14 @@ export class StoreService implements OnModuleInit {
     return this.findMaterialReturnById(id);
   }
 
-  async postMaterialReturn(id: string, userId: string, companyId?: string, allowedDivisionIds?: DivisionAccess) {
+  async postMaterialReturn(
+    id: string,
+    userId: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    ctx?: StoreActorContext,
+    overrideReason?: string | null,
+  ) {
     const returnRecord = await this.findMaterialReturnById(id, companyId, allowedDivisionIds);
     if (returnRecord.status !== 'DRAFT') throw new BadRequestException('Only DRAFT returns can be posted');
     if (!returnRecord.lines || returnRecord.lines.length === 0) {
@@ -3275,6 +3493,15 @@ export class StoreService implements OnModuleInit {
         }
 
         await this.assertStoreItems(manager, lockedLines.map((l) => l.itemId));
+        // M2: never return more than was issued on the linked note, less earlier returns.
+        await this.enforceQuantityLimits(
+          await this.returnIssueViolations(manager, locked.issueId, locked.id, lockedLines),
+          ctx ?? { userId, isAdmin: false },
+          overrideReason,
+          { manager, targetType: 'MATERIAL_RETURN', targetId: locked.id, targetName: locked.returnNumber, previousStatus: locked.status },
+        );
+        // M1: usable (GOOD / REUSABLE) lines go back to available stock with a ledger row;
+        // scrap / damaged lines go to the scrap or quarantine pool only, never to available stock.
         await this.applyReturnLines(manager, locked, lockedLines, store.warehouseId!, userId);
 
         // C1: DR Raw Material Inventory (1210) / CR Store Consumption (5210), same transaction as the stock.

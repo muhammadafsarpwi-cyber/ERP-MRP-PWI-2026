@@ -9,6 +9,10 @@ import { Uom } from '../../item/entities/uom.entity';
 export enum ComponentType {
   TOOLING = 'TOOLING',
   SPARE_CONSUMABLE = 'SPARE_CONSUMABLE',
+  // M9: wear-part classes taken from the Item Master item type / category.
+  BELT = 'BELT',
+  BOBBIN = 'BOBBIN',
+  BEARING = 'BEARING',
   // Legacy values retained strictly for backward API / test compatibility
   DIE = 'DIE',
   MOULD = 'MOULD',

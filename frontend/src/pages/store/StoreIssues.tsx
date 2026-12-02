@@ -77,6 +77,7 @@ import {
 } from '../../utils/storeIssueExport';
 import './storeResponsive.css';
 import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
+import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
 
 interface MaterialIssue {
   id: string;
@@ -149,7 +150,7 @@ interface MachineOption {
 
 const StoreIssues: React.FC = () => {
   const { token } = theme.useToken();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { can, isAdmin } = usePermission();
   const currentUser = useUserStore((s) => s.user);
   const currentUserDisplayName = useMemo(() => {
@@ -793,7 +794,17 @@ const StoreIssues: React.FC = () => {
     setRowActionState((prev) => ({ ...prev, phase: 'saving', errorMessage: undefined }));
     try {
       if (action === 'post') {
-        await apiService.post(`/store/material-issues/${record.id}/post`);
+        try {
+          await apiService.post(`/store/material-issues/${record.id}/post`);
+        } catch (postErr: any) {
+          // M3: an Administrator may post beyond the Material Request quantity with a reason.
+          const raw: any = postErr?.response?.data?.message;
+          const text = Array.isArray(raw) ? raw.join(' ') : String(raw || '');
+          if (!isAdmin || !isQuantityOverrideError(text)) throw postErr;
+          const overrideReason = await askQuantityOverride(modal, `Store Issue Note ${record.issueNumber}`, text);
+          if (!overrideReason) throw postErr;
+          await apiService.post(`/store/material-issues/${record.id}/post`, { overrideReason });
+        }
       } else if (action === 'cancel') {
         await apiService.post(`/store/material-issues/${record.id}/cancel`);
       } else if (action === 'delete') {
@@ -1070,9 +1081,9 @@ const StoreIssues: React.FC = () => {
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                color: '#EA580C',
-                background: '#FFF7ED',
-                border: '1px solid #FED7AA',
+                color: token.colorWarningText,
+                background: token.colorWarningBg,
+                border: `1px solid ${token.colorWarningBorder}`,
                 fontWeight: 700,
                 fontSize: 12,
                 lineHeight: '18px',
@@ -1772,7 +1783,7 @@ const StoreIssues: React.FC = () => {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    color: '#fff',
+                    color: token.colorTextLightSolid,
                     fontSize: 20,
                     boxShadow: '0 6px 16px rgba(234, 88, 12, 0.28)',
                   }}

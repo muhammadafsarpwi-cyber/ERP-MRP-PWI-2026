@@ -37,6 +37,7 @@ interface MaterialRequestDetail {
   purpose?: string | null;
   reason?: string | null;
   remarks?: string | null;
+  approvalRemarks?: string | null;
   priority?: string;
   status: string;
   createdBy?: string | null;
@@ -264,7 +265,17 @@ const RequestDetailDrawer: React.FC<RequestDetailDrawerProps> = ({ requestId, op
               { key: 'po', label: 'PO Number', children: detail.poNumber || '—' },
               { key: 'purpose', label: 'Purpose', children: detail.purpose || '—', span: 3 },
               { key: 'reason', label: 'Reason', children: detail.reason || '—', span: 3 },
-              { key: 'remarks', label: 'Remarks', children: detail.remarks || '—', span: 3 },
+              { key: 'remarks', label: 'Requester Remarks', children: detail.remarks || '—', span: 3 },
+              {
+                key: 'approvalRemarks',
+                label: 'Approver Notes',
+                children: detail.approvalRemarks ? (
+                  <span style={{ whiteSpace: 'pre-line' }}>{detail.approvalRemarks}</span>
+                ) : (
+                  '—'
+                ),
+                span: 3,
+              },
             ]}
           />
 

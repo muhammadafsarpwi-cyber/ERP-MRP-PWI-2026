@@ -59,6 +59,10 @@ export class MaterialRequest {
   @Column({ type: 'text', nullable: true })
   remarks!: string | null;
 
+  /** M7: approver / GM notes (one line per decision); the requester's remarks stay untouched. */
+  @Column({ name: 'approval_remarks', type: 'text', nullable: true })
+  approvalRemarks!: string | null;
+
   @Column({ type: 'varchar', length: 20, default: 'NORMAL' })
   priority!: string;
 
