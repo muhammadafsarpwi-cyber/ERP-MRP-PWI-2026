@@ -107,4 +107,10 @@ export class OpeningStockBatchActionDto {
   @IsUUID()
   @IsOptional()
   warehouseId?: string;
+
+  @ApiPropertyOptional({ description: 'Mandatory Administrator reason, stored in the audit trail' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(500)
+  reason?: string;
 }

@@ -14,6 +14,8 @@ export enum JournalType {
   CONTRA = 'CONTRA',
   SALES_RETURN = 'SALES_RETURN',
   GRN_ACCRUAL = 'GRN_ACCRUAL',
+  /** Store inventory movements: issues, returns and opening stock. */
+  INVENTORY = 'INVENTORY',
 }
 
 export enum JournalStatus {

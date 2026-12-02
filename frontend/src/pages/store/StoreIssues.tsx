@@ -76,6 +76,7 @@ import {
   type StoreIssueExportRow,
 } from '../../utils/storeIssueExport';
 import './storeResponsive.css';
+import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
 
 interface MaterialIssue {
   id: string;
@@ -149,7 +150,7 @@ interface MachineOption {
 const StoreIssues: React.FC = () => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
   const currentUser = useUserStore((s) => s.user);
   const currentUserDisplayName = useMemo(() => {
     if (!currentUser) return 'Store Keeper';
@@ -169,6 +170,8 @@ const StoreIssues: React.FC = () => {
   // Dialog & Form states
   const [modalOpen, setModalOpen] = useState(false);
   const [editingIssueId, setEditingIssueId] = useState<string | null>(null);
+  // Mandatory Administrator reason when saving changes to a POSTED note (audited).
+  const [postedEditReason, setPostedEditReason] = useState('');
   const [editingIssueStatus, setEditingIssueStatus] = useState<string | null>(null);
   const [editingOriginalLineQtyMap, setEditingOriginalLineQtyMap] = useState<Record<string, number>>({});
   const [viewRecord, setViewRecord] = useState<MaterialIssue | null>(null);
@@ -725,11 +728,19 @@ const StoreIssues: React.FC = () => {
 
   const executeIssueSave = async () => {
     if (!pendingIssuePayload) return;
+    const isPostedEdit = Boolean(editingIssueId) && editingIssueStatus === 'POSTED';
+    if (isPostedEdit && postedEditReason.trim().length < MIN_AR_REASON_LENGTH) {
+      message.error(`Please enter a reason of at least ${MIN_AR_REASON_LENGTH} characters.`);
+      return;
+    }
     setIssueConfirmPhase('saving');
     setSubmitting(true);
     try {
       const res = editingIssueId
-        ? await apiService.put<any>(`/store/material-issues/${editingIssueId}`, pendingIssuePayload)
+        ? await apiService.put<any>(
+            `/store/material-issues/${editingIssueId}`,
+            isPostedEdit ? { ...pendingIssuePayload, reason: postedEditReason.trim() } : pendingIssuePayload,
+          )
         : await apiService.post<any>('/store/material-issues', pendingIssuePayload);
       const savedObj: MaterialIssue | undefined = res?.data || res;
       const savedRef = savedObj?.issueNumber || issueFeedbackMeta.refNum;
@@ -743,6 +754,7 @@ const StoreIssues: React.FC = () => {
       setModalOpen(false);
       setEditingIssueId(null);
       setPendingIssuePayload(null);
+      setPostedEditReason('');
       fetchData(true);
     } catch (err: any) {
       const msg: any =
@@ -1433,8 +1445,8 @@ const StoreIssues: React.FC = () => {
               onClick={() => handleViewDetails(record)}
             />
           </Tooltip>
-          {canUpdate && record.status !== 'CANCELLED' && (
-            <Tooltip title="Edit SIN">
+          {canUpdate && (record.status === 'DRAFT' || (record.status === 'POSTED' && isAdmin)) && (
+            <Tooltip title={record.status === 'POSTED' ? 'Edit Posted SIN (Administrator)' : 'Edit SIN'}>
               <Button
                 size="small"
                 icon={<EditOutlined />}
@@ -1501,6 +1513,65 @@ const StoreIssues: React.FC = () => {
               />
             </Tooltip>
           )}
+          <ArAdminActions
+            documentLabel="Store Issue Note"
+            code={record.issueNumber}
+            onDone={() => {
+              storeIssuesCache.invalidateIssues();
+              fetchData(true);
+            }}
+            actions={[
+              ...(record.status === 'POSTED'
+                ? [
+                    {
+                      key: 'cancel',
+                      label: 'Cancel & Reverse SIN',
+                      icon: <RollbackOutlined />,
+                      title: `Cancel posted Store Issue Note ${record.issueNumber}?`,
+                      description:
+                        'The issued stock is returned to the store, the GL consumption journal is reversed and any machine tool run started by this note is voided, all in one transaction.',
+                      okText: 'Cancel & Reverse',
+                      danger: true,
+                      method: 'patch' as const,
+                      path: `/store/material-issues/${record.id}/admin-cancel`,
+                      success: `Store Issue Note ${record.issueNumber} cancelled and reversed.`,
+                    },
+                  ]
+                : []),
+              ...(record.status === 'CANCELLED'
+                ? [
+                    {
+                      key: 'reopen',
+                      label: 'Reopen as Draft',
+                      icon: <EditOutlined />,
+                      title: `Reopen Store Issue Note ${record.issueNumber}?`,
+                      description: 'The note returns to DRAFT so it can be corrected and posted again.',
+                      okText: 'Reopen',
+                      method: 'patch' as const,
+                      path: `/store/material-issues/${record.id}/admin-reopen`,
+                      success: `Store Issue Note ${record.issueNumber} reopened as draft.`,
+                    },
+                  ]
+                : []),
+              ...(record.status === 'POSTED'
+                ? [
+                    {
+                      key: 'delete',
+                      label: 'Delete SIN',
+                      icon: <DeleteOutlined />,
+                      title: `Delete posted Store Issue Note ${record.issueNumber}?`,
+                      description:
+                        'The stock and GL journal are reversed first, then the note is moved to the Recycle Bin.',
+                      okText: 'Delete',
+                      danger: true,
+                      method: 'delete' as const,
+                      path: `/store/material-issues/${record.id}/admin`,
+                      success: `Store Issue Note ${record.issueNumber} reversed and deleted.`,
+                    },
+                  ]
+                : []),
+            ]}
+          />
         </Space>
       ),
     },
@@ -2349,7 +2420,7 @@ const StoreIssues: React.FC = () => {
         confirmDescription={
           editingIssueId
             ? editingIssueStatus === 'POSTED'
-              ? 'Saving changes to a Posted Store Issue Note will atomically reverse previous stock deductions and re-post the updated quantities.'
+              ? 'Saving changes to a Posted Store Issue Note will atomically reverse previous stock deductions and GL journal, then re-post the updated quantities.'
               : 'Please verify the updated header details and line items before saving draft changes.'
             : 'Please verify the store, personnel, and line items before creating this Store Issue Note.'
         }
@@ -2365,6 +2436,21 @@ const StoreIssues: React.FC = () => {
         referenceNumber={issueFeedbackMeta.refNum}
         successMessage={`Store Issue Note saved (${issueFeedbackMeta.lineCount} ${issueFeedbackMeta.lineCount === 1 ? 'item' : 'items'}).`}
         errorMessage={issueFeedbackMeta.errorMessage}
+        confirmAlert={
+          editingIssueId && editingIssueStatus === 'POSTED' ? (
+            <div>
+              <Typography.Text strong>Reason for editing a posted note (required)</Typography.Text>
+              <Input.TextArea
+                rows={3}
+                maxLength={500}
+                style={{ marginTop: 4 }}
+                value={postedEditReason}
+                placeholder={`Enter at least ${MIN_AR_REASON_LENGTH} characters. The reason is recorded in the audit trail.`}
+                onChange={(e) => setPostedEditReason(e.target.value)}
+              />
+            </div>
+          ) : undefined
+        }
         summaryRows={[
           { label: 'SIN #', value: issueFeedbackMeta.refNum || 'Auto' },
           { label: 'Source Store', value: issueFeedbackMeta.storeName },

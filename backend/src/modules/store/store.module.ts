@@ -31,6 +31,7 @@ import { UserModule } from '../user/user.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { ProcurementModule } from '../procurement/procurement.module';
 import { MachineToolingModule } from '../machine-tooling/machine-tooling.module';
+import { FinanceModule } from '../finance/finance.module';
 
 @Module({
   imports: [
@@ -57,6 +58,7 @@ import { MachineToolingModule } from '../machine-tooling/machine-tooling.module'
     forwardRef(() => InventoryModule),
     forwardRef(() => ProcurementModule),
     forwardRef(() => MachineToolingModule),
+    forwardRef(() => FinanceModule),
   ],
   controllers: [StoreController, StoreLogisticsController, ReplenishmentController, StoreReceiptController],
   providers: [StoreService, StoreLogisticsService, ReplenishmentService, ReplenishmentProcessorService, StoreDashboardService, StoreMaterialTraceService],

@@ -9,6 +9,7 @@ import PageHeader from '../../components/shared/PageHeader';
 
 import OrgStoreCascadingFilter, { OrgStoreFilterValue, OrgStoreFilterMeta } from '../../components/shared/OrgStoreCascadingFilter';
 import StockItemLedgerDrawer from './components/StockItemLedgerDrawer';
+import StockLedgerReconciliationBadge from './components/StockLedgerReconciliationBadge';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 
 interface Store {
@@ -308,7 +309,15 @@ const StoreStockBalance: React.FC = () => {
 
   return (
     <div>
-      <PageHeader icon={<DatabaseOutlined />} title="Store Stock Balance" />
+      <PageHeader
+        icon={<DatabaseOutlined />}
+        title="Store Stock Balance"
+        extra={
+          <Space size={4}>
+            <StockLedgerReconciliationBadge storeId={selectedStoreId} refreshKey={stockData.length} />
+          </Space>
+        }
+      />
       <div style={{ padding: '0 24px' }}>
         <Card style={{ marginBottom: 16 }} styles={{ body: { padding: '12px 16px' } }}>
           <div style={{ marginBottom: 8 }}>

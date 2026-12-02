@@ -19,6 +19,7 @@ jest.mock('../../hooks/usePermission', () => ({
     canModule: () => true,
     isLoaded: true,
     isError: false,
+    isAdmin: true,
   }),
 }));
 
@@ -257,24 +258,26 @@ describe('Store Opening Stock — Template Generator, Wizard & Batch History Rev
     // Reverse POSTED batch
     fireEvent.click(screen.getByText('Undo / Reverse'));
     expect(await screen.findByText('Undo / Reverse Opening Stock Batch?')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/The reason is recorded in the audit trail/), { target: { value: 'Physical count correction' } });
     fireEvent.click(screen.getByText('Confirm Safe Reversal'));
 
     await waitFor(() => {
       expect(apiMock.post).toHaveBeenCalledWith(
         '/inventory/opening-stock/batches/OPN-20261127-101/reverse',
-        { warehouseId: 'wh-ccd' },
+        { warehouseId: 'wh-ccd', reason: 'Physical count correction' },
       );
     });
 
     // Restore REVERSED batch
     fireEvent.click(screen.getByText('Restore / Re-Post'));
     expect(await screen.findByText('Restore / Re-Post Opening Stock Batch?')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/The reason is recorded in the audit trail/), { target: { value: 'Physical count correction' } });
     fireEvent.click(screen.getByText('Confirm Restore & Re-Post'));
 
     await waitFor(() => {
       expect(apiMock.post).toHaveBeenCalledWith(
         '/inventory/opening-stock/batches/OPN-20261127-102/restore',
-        { warehouseId: 'wh-ccd' },
+        { warehouseId: 'wh-ccd', reason: 'Physical count correction' },
       );
     });
   });

@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, NotFoundException, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, ForbiddenException, Logger, OnModuleInit, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { randomUUID } from 'crypto';
@@ -6,6 +6,27 @@ import { StockLedgerService } from './stock-ledger.service';
 import { InventoryBalanceService } from './inventory-balance.service';
 import { BatchService } from './batch.service';
 import { PostOpeningStockDto } from '../dto';
+import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { AdminAuditActor } from '../../../common/utils/admin-override.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+
+/** GL reference type of an Opening Stock batch journal (DR 1210 / CR 3900). */
+export const OPENING_STOCK_GL_REFERENCE = 'OPENING_STOCK';
+export const OPENING_BALANCE_EQUITY_ACCOUNT = '3900';
+const OPENING_REASON_MIN = 5;
+
+/** Ledger reference types that belong to an Opening Stock batch. */
+const OPENING_BATCH_REF_TYPES = ['OPENING_STOCK', 'OPENING_REVERSAL', 'OPENING_RESTORE'];
+
+/**
+ * Who is changing posted opening stock. Built only from the authenticated
+ * request; `isAdmin` covers Administrator and Super Administrator.
+ */
+export interface OpeningStockActorContext {
+  userId?: string | null;
+  isAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
 
 const DEFAULT_COMPANY_ID = '7725aa04-a270-4314-9e82-90949cbe7791';
 
@@ -18,7 +39,90 @@ export class OpeningStockService implements OnModuleInit {
     private readonly ledgerService: StockLedgerService,
     private readonly balanceService: InventoryBalanceService,
     private readonly batchService: BatchService,
+    @Optional()
+    @Inject(forwardRef(() => FinanceAutoPostingService))
+    private readonly autoPosting?: FinanceAutoPostingService,
   ) {}
+
+  /**
+   * C3: posted opening stock has moved stock and GL. Only an Administrator may
+   * change it, always with a reason. Returns the trimmed reason.
+   */
+  private assertAdminWithReason(ctx: OpeningStockActorContext | undefined, reason: string | null | undefined, action: string): string {
+    if (!ctx?.isAdmin) {
+      throw new ForbiddenException(`Only an Administrator can ${action} posted opening stock.`);
+    }
+    const text = String(reason ?? '').trim();
+    if (text.length < OPENING_REASON_MIN) {
+      throw new BadRequestException(`A reason of at least ${OPENING_REASON_MIN} characters is required for this action.`);
+    }
+    return text.slice(0, 500);
+  }
+
+  private async auditOpening(
+    manager: EntityManager,
+    ctx: OpeningStockActorContext | undefined,
+    entry: { action: string; targetId: string; targetName: string; previousStatus: string; details: string; reason: string },
+  ): Promise<void> {
+    await recordActivityLog(manager, {
+      actor: ctx?.actor || null,
+      actorId: ctx?.userId || null,
+      action: entry.action,
+      targetType: 'OPENING_STOCK_BATCH',
+      targetId: entry.targetId,
+      targetName: entry.targetName,
+      details: `[Status: ${entry.previousStatus}] ${entry.details} Reason: ${entry.reason}`,
+    });
+  }
+
+  /**
+   * C1: bring the GL of an Opening Stock batch in line with its stock ledger
+   * value: DR Raw Material Inventory (1210) / CR Opening Balance Equity (3900)
+   * on posting, the exact difference on an edit, and the full reversal on a
+   * reverse or delete. Runs inside the caller's transaction.
+   */
+  private async syncOpeningGl(
+    manager: EntityManager,
+    batch: { id: string; company_id: string; reference_number: string; warehouse_id: string; division_id?: string | null; transaction_date?: string | Date | null },
+    actorId?: string | null,
+    reason?: string | null,
+  ): Promise<void> {
+    if (!this.autoPosting || typeof this.autoPosting.syncInventoryDocumentJournal !== 'function') return;
+    const valueRows: Array<{ value: string | number | null }> = await manager.query(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'IN' THEN COALESCE(total_cost, 0) ELSE -COALESCE(total_cost, 0) END), 0) AS value
+         FROM stock_ledger
+        WHERE company_id = $1 AND reference_id = $2 AND reference_type = ANY($3::text[])`,
+      [batch.company_id, batch.id, OPENING_BATCH_REF_TYPES],
+    );
+    const whRows: Array<{ name: string; code: string | null }> = await manager.query(
+      `SELECT name, warehouse_code AS code FROM warehouses WHERE id = $1 LIMIT 1`,
+      [batch.warehouse_id],
+    );
+    const wh = whRows?.[0];
+    const memo = wh ? `Warehouse: ${wh.code ? `${wh.code} ` : ''}${wh.name}`.trim() : '';
+    const rawDate = batch.transaction_date instanceof Date ? batch.transaction_date.toISOString() : String(batch.transaction_date || '');
+    await this.autoPosting.syncInventoryDocumentJournal({
+      manager,
+      companyId: batch.company_id,
+      referenceType: OPENING_STOCK_GL_REFERENCE,
+      referenceId: batch.id,
+      documentNumber: batch.reference_number,
+      documentLabel: 'Opening Stock',
+      entryDate: rawDate ? new Date(`${rawDate.slice(0, 10)}T00:00:00`) : new Date(),
+      targetInventoryChange: Number(valueRows?.[0]?.value || 0),
+      offsetAccountCode: OPENING_BALANCE_EQUITY_ACCOUNT,
+      divisionId: batch.division_id ?? null,
+      memo,
+      reason: reason ?? null,
+      actorId: actorId ?? null,
+    });
+  }
+
+  private async batchById(manager: EntityManager, batchRowId: string | null | undefined): Promise<any | null> {
+    if (!batchRowId) return null;
+    const rows = await manager.query(`SELECT * FROM opening_stock_batches WHERE id = $1 LIMIT 1`, [batchRowId]);
+    return rows?.[0] || null;
+  }
 
   private async runInTransaction<T>(fn: (manager: EntityManager) => Promise<T>): Promise<T> {
     if (typeof this.dataSource?.transaction === 'function') {
@@ -427,6 +531,20 @@ export class OpeningStockService implements OnModuleInit {
                 updated_at = NOW()
           WHERE id = $4`,
         [nextLineCount, nextTotalQty, nextTotalVal, batchRowId],
+      );
+
+      // C1: DR 1210 Raw Material Inventory / CR 3900 Opening Balance Equity (same transaction).
+      await this.syncOpeningGl(
+        manager,
+        {
+          id: batchRowId,
+          company_id: companyId,
+          reference_number: dto.referenceNumber,
+          warehouse_id: dto.warehouseId,
+          division_id: divisionId,
+          transaction_date: txDate,
+        },
+        resolvedUserId,
       );
 
       this.logger.log(
@@ -890,7 +1008,10 @@ export class OpeningStockService implements OnModuleInit {
     referenceNumber: string,
     warehouseId?: string,
     userId?: string,
+    ctx?: OpeningStockActorContext,
+    reasonInput?: string | null,
   ) {
+    const reason = this.assertAdminWithReason(ctx, reasonInput, 'reverse');
     return this.runInTransaction(async (manager) => {
       const resolvedUserId = await this.resolveErpUserId(manager, userId);
       const batch = await this.resolveOrSnapshotBatch(manager, companyId, referenceNumber, warehouseId);
@@ -1025,6 +1146,16 @@ export class OpeningStockService implements OnModuleInit {
         [resolvedUserId, batch.id],
       );
 
+      await this.syncOpeningGl(manager, batch, resolvedUserId, reason);
+      await this.auditOpening(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_CANCEL',
+        targetId: batch.id,
+        targetName: batch.reference_number,
+        previousStatus: batch.status || 'POSTED',
+        details: `Administrator reversed Opening Stock batch ${batch.reference_number} (${lines.length} lines); stock and opening GL journal reversed.`,
+        reason,
+      });
+
       this.logger.log(`Reversed Opening Stock batch ${referenceNumber} (${lines.length} lines)`);
 
       return {
@@ -1048,7 +1179,10 @@ export class OpeningStockService implements OnModuleInit {
     referenceNumber: string,
     warehouseId?: string,
     userId?: string,
+    ctx?: OpeningStockActorContext,
+    reasonInput?: string | null,
   ) {
+    const reason = this.assertAdminWithReason(ctx, reasonInput, 'restore');
     return this.runInTransaction(async (manager) => {
       const resolvedUserId = await this.resolveErpUserId(manager, userId);
       const params: any[] = [companyId, referenceNumber];
@@ -1214,6 +1348,16 @@ export class OpeningStockService implements OnModuleInit {
         [resolvedUserId, batch.id],
       );
 
+      await this.syncOpeningGl(manager, batch, resolvedUserId, reason);
+      await this.auditOpening(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN',
+        targetId: batch.id,
+        targetName: batch.reference_number,
+        previousStatus: 'REVERSED',
+        details: `Administrator restored Opening Stock batch ${batch.reference_number} (${lines.length} lines); stock and opening GL journal re-posted.`,
+        reason,
+      });
+
       this.logger.log(`Restored Opening Stock batch ${referenceNumber} (${lines.length} lines)`);
 
       return {
@@ -1255,8 +1399,10 @@ export class OpeningStockService implements OnModuleInit {
   async updateLine(
     companyId: string,
     ledgerId: string,
-    body: { quantity: number; unitCost?: number; notes?: string },
+    body: { quantity: number; unitCost?: number; notes?: string; reason?: string },
+    ctx?: OpeningStockActorContext,
   ) {
+    const reason = this.assertAdminWithReason(ctx, body?.reason, 'edit');
     const newQty = Number(body.quantity);
     if (!Number.isFinite(newQty) || newQty < 0) {
       throw new BadRequestException('Quantity must be zero or greater');
@@ -1351,6 +1497,18 @@ export class OpeningStockService implements OnModuleInit {
       if (batchLineRows?.[0]?.batch_row_id) {
         await this.recalculateBatchTotals(manager, batchLineRows[0].batch_row_id);
       }
+      const editedBatch = await this.batchById(manager, batchLineRows?.[0]?.batch_row_id);
+      if (editedBatch) await this.syncOpeningGl(manager, editedBatch, ctx?.userId, reason);
+      await this.auditOpening(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_EDIT',
+        targetId: editedBatch?.id || ledgerId,
+        targetName: editedBatch?.reference_number || existing.reference_number || ledgerId,
+        previousStatus: editedBatch?.status || 'POSTED',
+        details: `Administrator edited an opening stock line: quantity ${oldQty} -> ${newQty}${
+          nextUnitCost !== null ? `, unit cost ${nextUnitCost}` : ''
+        }.`,
+        reason,
+      });
 
       if (nextUnitCost !== null && nextUnitCost > 0) {
         await manager.query(
@@ -1388,7 +1546,8 @@ export class OpeningStockService implements OnModuleInit {
     });
   }
 
-  async deleteLine(companyId: string, ledgerId: string) {
+  async deleteLine(companyId: string, ledgerId: string, ctx?: OpeningStockActorContext, reasonInput?: string | null) {
+    const reason = this.assertAdminWithReason(ctx, reasonInput, 'delete');
     return this.runInTransaction(async (manager) => {
       const reversedCheck = await manager.query(
         `SELECT osb.status, osb.reference_number
@@ -1439,6 +1598,8 @@ export class OpeningStockService implements OnModuleInit {
         `DELETE FROM opening_stock_batch_lines WHERE ledger_id = $1 RETURNING batch_row_id`,
         [ledgerId],
       );
+      const lineBatch = await this.batchById(manager, deletedBatchLine?.[0]?.batch_row_id);
+      if (lineBatch) await this.syncOpeningGl(manager, lineBatch, ctx?.userId, reason);
       if (deletedBatchLine?.[0]?.batch_row_id) {
         const batchRowId = deletedBatchLine[0].batch_row_id;
         await this.recalculateBatchTotals(manager, batchRowId);
@@ -1447,53 +1608,95 @@ export class OpeningStockService implements OnModuleInit {
           [batchRowId],
         );
       }
+      await this.auditOpening(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_DELETE',
+        targetId: lineBatch?.id || ledgerId,
+        targetName: lineBatch?.reference_number || existing.reference_number || ledgerId,
+        previousStatus: lineBatch?.status || 'POSTED',
+        details: `Administrator deleted an opening stock line (quantity ${qty}); stock and opening GL journal reduced.`,
+        reason,
+      });
 
       return { deleted: true, ledgerId };
     });
   }
 
-  async deleteBatch(companyId: string, referenceNumber: string) {
+  /**
+   * Delete an entire opening stock batch (all warehouses sharing the reference).
+   *
+   * C2: stock is reversed by the NET of the batch's ledger rows per item /
+   * warehouse / location / batch / UOM, so a batch that was already REVERSED
+   * (IN + OUT rows) nets to zero and is not taken out of stock a second time,
+   * and the rows selected for reversal are exactly the rows deleted.
+   */
+  async deleteBatch(companyId: string, referenceNumber: string, ctx?: OpeningStockActorContext, reasonInput?: string | null) {
+    const reason = this.assertAdminWithReason(ctx, reasonInput, 'delete');
+    const ledgerFilter = `company_id = $1 AND reference_number = $2
+           AND (UPPER(transaction_type) = 'OPENING'
+                OR UPPER(COALESCE(reference_type, '')) IN ('OPENING', 'OPENING_STOCK', 'OPENING_REVERSAL', 'OPENING_RESTORE', 'PRODUCTION_ITEM_OPEN_STOCK'))`;
     return this.runInTransaction(async (manager) => {
-      const rows = await manager.query(
-        `SELECT * FROM stock_ledger
-         WHERE company_id = $1 AND reference_number = $2
-           AND direction = 'IN'
-           AND (UPPER(transaction_type) = 'OPENING' OR UPPER(COALESCE(reference_type, '')) IN ('OPENING', 'OPENING_STOCK', 'PRODUCTION_ITEM_OPEN_STOCK', 'OPENING_RESTORE'))`,
+      const batches: any[] = await manager.query(
+        `SELECT * FROM opening_stock_batches WHERE company_id = $1 AND reference_number = $2`,
         [companyId, referenceNumber],
       );
-      if (!rows.length) {
+      const nets: Array<{
+        item_id: string;
+        warehouse_id: string;
+        location_id: string | null;
+        batch_id: string | null;
+        uom_id: string;
+        net_qty: string | number;
+        row_count: string | number;
+      }> = await manager.query(
+        `SELECT item_id, warehouse_id, location_id, batch_id, uom_id,
+                SUM(CASE WHEN direction = 'IN' THEN quantity ELSE -quantity END) AS net_qty,
+                COUNT(*) AS row_count
+           FROM stock_ledger
+          WHERE ${ledgerFilter}
+          GROUP BY item_id, warehouse_id, location_id, batch_id, uom_id`,
+        [companyId, referenceNumber],
+      );
+      if (!nets.length && !batches.length) {
         throw new NotFoundException(`Opening stock batch '${referenceNumber}' not found`);
       }
 
-      for (const existing of rows) {
-        const qty = Number(existing.quantity || 0);
-        if (qty > 0) {
-          await this.balanceService.updateBalance(
-            companyId,
-            existing.item_id,
-            existing.warehouse_id,
-            existing.location_id || null,
-            existing.batch_id || null,
-            existing.uom_id,
-            qty,
-            'OUT',
-            manager,
-          );
-        }
+      let deletedLines = 0;
+      for (const n of nets) {
+        deletedLines += Number(n.row_count || 0);
+        const net = Number(n.net_qty || 0);
+        if (Math.abs(net) < 0.00005) continue;
+        await this.balanceService.updateBalance(
+          companyId,
+          n.item_id,
+          n.warehouse_id,
+          n.location_id || null,
+          n.batch_id || null,
+          n.uom_id,
+          Math.abs(net),
+          net > 0 ? 'OUT' : 'IN',
+          manager,
+        );
       }
 
-      await manager.query(
-        `DELETE FROM stock_ledger
-         WHERE company_id = $1 AND reference_number = $2
-           AND (UPPER(transaction_type) = 'OPENING' OR UPPER(COALESCE(reference_type, '')) IN ('OPENING', 'OPENING_STOCK', 'OPENING_REVERSAL', 'OPENING_RESTORE'))`,
-        [companyId, referenceNumber],
-      );
+      await manager.query(`DELETE FROM stock_ledger WHERE ${ledgerFilter}`, [companyId, referenceNumber]);
+
+      for (const b of batches) {
+        await this.syncOpeningGl(manager, b, ctx?.userId, reason);
+        await this.auditOpening(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_DELETE',
+          targetId: b.id,
+          targetName: b.reference_number,
+          previousStatus: b.status || 'POSTED',
+          details: `Administrator deleted Opening Stock batch ${b.reference_number}; remaining stock and opening GL journal reversed.`,
+          reason,
+        });
+      }
       await manager.query(
         `DELETE FROM opening_stock_batches WHERE company_id = $1 AND reference_number = $2`,
         [companyId, referenceNumber],
       );
 
-      return { deleted: true, referenceNumber, deletedLines: rows.length };
+      return { deleted: true, referenceNumber, deletedLines };
     });
   }
 }

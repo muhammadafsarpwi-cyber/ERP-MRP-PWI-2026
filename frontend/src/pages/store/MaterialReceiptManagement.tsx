@@ -7,6 +7,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
+import ArAdminActions from '../../components/sales/ArAdminActions';
 import PageHeader from '../../components/shared/PageHeader';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
@@ -301,9 +302,54 @@ const MaterialReceiptManagement: React.FC = () => {
           {record.status === 'INSPECTION' && canInspect && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => openRowAction('accept', record)}>Accept</Button>}
           {record.status === 'INSPECTION' && canInspect && <Button size="small" danger onClick={() => openRowAction('reject', record)}>Reject</Button>}
           {record.status === 'ACCEPTED' && canPost && <Button size="small" type="primary" onClick={() => openRowAction('post', record)}>Post to Stock</Button>}
-          {record.status !== 'POSTED' && canDelete && (
+          {record.status !== 'POSTED' && record.status !== 'CANCELLED' && canDelete && (
             <Button size="small" danger icon={<DeleteOutlined />} onClick={() => openRowAction('delete', record)}>Delete</Button>
           )}
+          <ArAdminActions
+            documentLabel="Material Receipt"
+            code={record.receiptCode}
+            onDone={() => fetchData(page)}
+            actions={[
+              ...(record.status === 'POSTED'
+                ? [{
+                    key: 'cancel',
+                    label: 'Cancel & Reverse Receipt',
+                    icon: <DeleteOutlined />,
+                    title: `Cancel posted receipt ${record.receiptCode}?`,
+                    description: 'The received stock, purchase order receipt and GRN accrual journal are reversed in one transaction.',
+                    okText: 'Cancel & Reverse',
+                    danger: true,
+                    method: 'patch' as const,
+                    path: `/store/receipts/${record.id}/cancel`,
+                    success: `Receipt ${record.receiptCode} cancelled and reversed.`,
+                  }, {
+                    key: 'delete',
+                    label: 'Delete Receipt',
+                    icon: <DeleteOutlined />,
+                    title: `Delete posted receipt ${record.receiptCode}?`,
+                    description: 'The stock and GRN accrual are reversed first, then the receipt is deleted.',
+                    okText: 'Delete',
+                    danger: true,
+                    method: 'delete' as const,
+                    path: `/store/receipts/${record.id}`,
+                    success: `Receipt ${record.receiptCode} reversed and deleted.`,
+                  }]
+                : []),
+              ...(record.status === 'CANCELLED' || record.status === 'REJECTED'
+                ? [{
+                    key: 'reopen',
+                    label: 'Reopen as Draft',
+                    icon: <CheckOutlined />,
+                    title: `Reopen receipt ${record.receiptCode}?`,
+                    description: 'The receipt returns to DRAFT so it can be corrected and posted again.',
+                    okText: 'Reopen',
+                    method: 'patch' as const,
+                    path: `/store/receipts/${record.id}/reopen`,
+                    success: `Receipt ${record.receiptCode} reopened as draft.`,
+                  }]
+                : []),
+            ]}
+          />
         </Space>
       ),
     },

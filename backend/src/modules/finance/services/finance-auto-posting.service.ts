@@ -61,6 +61,7 @@ export const CORPORATE_COA_SEED: CorporateCoaSeedItem[] = [
   { code: '4200', name: 'Other Income', type: AccountType.REVENUE, nb: NormalBalance.CREDIT, groupClass: 'REVENUE' },
   { code: '5000', name: 'Cost of Goods Sold (COGS)', type: AccountType.EXPENSE, nb: NormalBalance.DEBIT, groupClass: 'EXPENSE' },
   { code: '5100', name: 'Raw Material Purchases', type: AccountType.EXPENSE, nb: NormalBalance.DEBIT, groupClass: 'EXPENSE' },
+  { code: '5210', name: 'Store Consumption Expense', type: AccountType.EXPENSE, nb: NormalBalance.DEBIT, groupClass: 'EXPENSE' },
   { code: '5200', name: 'Factory Overheads', type: AccountType.EXPENSE, nb: NormalBalance.DEBIT, groupClass: 'EXPENSE' },
   { code: '5300', name: 'Salaries & Wages', type: AccountType.EXPENSE, nb: NormalBalance.DEBIT, groupClass: 'EXPENSE' },
   { code: '5350', name: 'Factory & Office Rent', type: AccountType.EXPENSE, nb: NormalBalance.DEBIT, groupClass: 'EXPENSE' },
@@ -86,6 +87,9 @@ export const CORPORATE_COA_SEED: CorporateCoaSeedItem[] = [
  *   GRN posted                -> DR Raw Material Inventory (1210), CR GRN Clearing (2010)
  *   Purchase Invoice posted   -> DR GRN Clearing (2010) / Purchases (5100) + DR Input GST (1160), CR AP (2000)
  *   Supplier payment          -> DR AP (2000), CR Cash/Bank + CR WHT Payable (2160)
+ *   Store Issue Note posted   -> DR Store Consumption Expense (5210), CR Raw Material Inventory (1210)
+ *   Store Material Return     -> DR Raw Material Inventory (1210), CR Store Consumption Expense (5210)
+ *   Opening Stock posted      -> DR Raw Material Inventory (1210), CR Opening Balance Equity (3900)
  */
 @Injectable()
 export class FinanceAutoPostingService {
@@ -991,6 +995,103 @@ export class FinanceAutoPostingService {
       reversed.push(j.journalNumber);
     }
     return reversed;
+  }
+
+  /**
+   * Bring the GL value of a store inventory document (Store Issue Note,
+   * Material Return, Opening Stock batch) to `targetInventoryChange`.
+   *
+   * `targetInventoryChange` is the document's current signed effect on the
+   * inventory account, computed by the caller from its own `stock_ledger`
+   * rows (positive = inventory increased, negative = inventory consumed).
+   * The method compares it with the net amount already booked to the
+   * inventory account by every POSTED journal of the document
+   * (`referenceType`, `${referenceType}_ADJUSTMENT`, `${referenceType}_REVERSAL`)
+   * and posts only the difference:
+   *   delta > 0 -> DR inventory / CR offset
+   *   delta < 0 -> DR offset / CR inventory
+   * The first journal of a document uses `referenceType`; later corrections
+   * (admin edit, cancel, delete) use `${referenceType}_ADJUSTMENT`, so a
+   * cancelled document nets to exactly zero in the GL and every step stays
+   * traceable. Must run inside the caller's transaction.
+   */
+  async syncInventoryDocumentJournal(input: {
+    manager: EntityManager;
+    companyId: string;
+    referenceType: string;
+    referenceId: string;
+    documentNumber: string;
+    documentLabel: string;
+    entryDate: Date;
+    targetInventoryChange: number;
+    offsetAccountCode: string;
+    inventoryAccountCode?: string;
+    divisionId?: string | null;
+    memo?: string | null;
+    reason?: string | null;
+    actorId?: string | null;
+  }): Promise<FinanceJournal | null> {
+    const inventoryCode = input.inventoryAccountCode || '1210';
+    const target = Math.round(Number(input.targetInventoryChange || 0) * 100) / 100;
+
+    const bookedRows: Array<{ net: string | number | null; cnt: string | number }> = await input.manager.query(
+      `SELECT COALESCE(SUM(l.debit - l.credit), 0) AS net, COUNT(DISTINCT j.id) AS cnt
+         FROM finance_journals j
+         JOIN finance_journal_lines l ON l.journal_id = j.id
+         JOIN finance_accounts a ON a.id = l.account_id
+        WHERE j.company_id = $1
+          AND j.reference_id = $2
+          AND j.reference_type IN ($3, $4, $5)
+          AND j.status = 'POSTED'
+          AND a.account_code = $6`,
+      [
+        input.companyId,
+        input.referenceId,
+        input.referenceType,
+        `${input.referenceType}_ADJUSTMENT`,
+        `${input.referenceType}_REVERSAL`,
+        inventoryCode,
+      ],
+    );
+    const booked = Math.round(Number(bookedRows?.[0]?.net || 0) * 100) / 100;
+    const priorJournals = Number(bookedRows?.[0]?.cnt || 0);
+    const delta = Math.round((target - booked) * 100) / 100;
+    if (Math.abs(delta) < 0.01) return null;
+
+    const amount = Math.abs(delta);
+    const isFirst = priorJournals === 0;
+    const memo = input.memo ? ` | ${input.memo}` : '';
+    const reasonText = input.reason ? ` - Reason: ${input.reason}` : '';
+    const description = isFirst
+      ? `${input.documentLabel} ${input.documentNumber}${memo}`
+      : `${input.documentLabel} ${input.documentNumber} adjustment${reasonText}${memo}`;
+
+    const inventoryLine = {
+      accountCode: inventoryCode,
+      debit: delta > 0 ? amount : 0,
+      credit: delta > 0 ? 0 : amount,
+      description: `${delta > 0 ? 'Inventory increase' : 'Inventory reduction'} - ${input.documentNumber}${memo}`.slice(0, 255),
+    };
+    const offsetLine = {
+      accountCode: input.offsetAccountCode,
+      debit: delta > 0 ? 0 : amount,
+      credit: delta > 0 ? amount : 0,
+      description: `${input.documentLabel} ${input.documentNumber}${memo}`.slice(0, 255),
+    };
+
+    return this.postAutoJournal({
+      companyId: input.companyId,
+      journalType: JournalType.INVENTORY,
+      voucherType: 'JV',
+      entryDate: input.entryDate,
+      description: description.slice(0, 500),
+      referenceType: isFirst ? input.referenceType : `${input.referenceType}_ADJUSTMENT`,
+      referenceId: input.referenceId,
+      divisionId: input.divisionId ?? null,
+      actorId: input.actorId || undefined,
+      manager: input.manager,
+      lines: delta > 0 ? [inventoryLine, offsetLine] : [offsetLine, inventoryLine],
+    });
   }
 
   /**

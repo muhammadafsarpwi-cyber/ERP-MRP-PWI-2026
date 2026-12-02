@@ -6,6 +6,7 @@ import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { isValidUUID } from '../../utils/uuid';
 import { usePermission } from '../../hooks/usePermission';
+import ArAdminActions from '../../components/sales/ArAdminActions';
 import PageHeader from '../../components/shared/PageHeader';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
@@ -240,18 +241,67 @@ const StoreReturns: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 150,
+      width: 170,
       render: (_: any, record: MaterialReturn) => (
-        record.status === 'DRAFT' && canPost ? (
-          <Button
-            type="primary"
-            size="small"
-            icon={<CheckOutlined />}
-            onClick={() => setPostReturnState({ phase: 'confirm', record })}
-          >
-            Post
-          </Button>
-        ) : null
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {record.status === 'DRAFT' && canPost && (
+            <Button
+              type="primary"
+              size="small"
+              icon={<CheckOutlined />}
+              onClick={() => setPostReturnState({ phase: 'confirm', record })}
+            >
+              Post
+            </Button>
+          )}
+          <ArAdminActions
+            documentLabel="Material Return"
+            code={record.returnNumber}
+            onDone={() => fetchData()}
+            actions={[
+              ...(record.status !== 'CANCELLED'
+                ? [{
+                    key: 'cancel',
+                    label: record.status === 'POSTED' ? 'Cancel & Reverse Return' : 'Cancel Return',
+                    icon: <RollbackOutlined />,
+                    title: `Cancel Material Return ${record.returnNumber}?`,
+                    description: record.status === 'POSTED'
+                      ? 'The returned stock is taken back out of the store and the GL journal is reversed in one transaction.'
+                      : 'The draft return is cancelled.',
+                    okText: 'Cancel Return',
+                    danger: true,
+                    method: 'patch' as const,
+                    path: `/store/material-returns/${record.id}/admin-cancel`,
+                    success: `Material Return ${record.returnNumber} cancelled.`,
+                  }]
+                : [{
+                    key: 'reopen',
+                    label: 'Reopen as Draft',
+                    icon: <RollbackOutlined />,
+                    title: `Reopen Material Return ${record.returnNumber}?`,
+                    description: 'The return goes back to DRAFT so it can be corrected and posted again.',
+                    okText: 'Reopen',
+                    method: 'patch' as const,
+                    path: `/store/material-returns/${record.id}/admin-reopen`,
+                    success: `Material Return ${record.returnNumber} reopened as draft.`,
+                  }]),
+              {
+                key: 'delete',
+                label: 'Delete Return',
+                icon: <RollbackOutlined />,
+                title: `Delete Material Return ${record.returnNumber}?`,
+                description: record.status === 'POSTED'
+                  ? 'The stock and GL journal are reversed first, then the return is moved to the Recycle Bin.'
+                  : 'The return is moved to the Recycle Bin.',
+                okText: 'Delete',
+                danger: true,
+                method: 'delete' as const,
+                path: `/store/material-returns/${record.id}/admin`,
+                success: `Material Return ${record.returnNumber} deleted.`,
+              },
+            ]}
+          />
+        </div>
       ),
     },
   ];
@@ -260,6 +310,7 @@ const StoreReturns: React.FC = () => {
     { key: 'ALL', label: `All (${data.length})` },
     { key: 'DRAFT', label: `Draft (${data.filter(d => d.status === 'DRAFT').length})` },
     { key: 'POSTED', label: `Posted (${data.filter(d => d.status === 'POSTED').length})` },
+    { key: 'CANCELLED', label: `Cancelled (${data.filter(d => d.status === 'CANCELLED').length})` },
   ];
 
   return (

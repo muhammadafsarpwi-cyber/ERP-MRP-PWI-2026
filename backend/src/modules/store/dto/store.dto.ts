@@ -592,7 +592,20 @@ export class CancelReplenishmentDto {
   reason!: string;
 }
 
+/** Mandatory reason for an Administrator override of a posted Store document. */
+export class StoreAdminActionDto {
+  @IsString()
+  @MaxLength(500)
+  reason!: string;
+}
+
 export class UpdateMaterialIssuelinesDto {
+  /** Required (and Administrator-only) when the note is already POSTED. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
   @IsOptional()
   @IsDateString()
   issueDate?: string;
@@ -651,6 +664,12 @@ export class UpdateMaterialIssuelinesDto {
 }
 
 export class UpdateMaterialReturnLinesDto {
+  /** Required (and Administrator-only) when the return is already POSTED. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => CreateMaterialReturnLineDto)

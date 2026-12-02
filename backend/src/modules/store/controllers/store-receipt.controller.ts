@@ -1,11 +1,16 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { InjectEntityManager } from '@nestjs/typeorm';
+import { EntityManager } from 'typeorm';
 import { GoodsReceiptService } from '../../procurement/services/goods-receipt.service';
 import { CreateGoodsReceiptDto } from '../../procurement/dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
+import { extractAuditActor } from '../../../common/utils/admin-override.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { STORE_ADMIN_REASON_MIN } from '../services/store.service';
 
 /**
  * Store-facing goods-receipt surface.
@@ -43,7 +48,10 @@ import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 @RequireOrgScope()
 @ApiBearerAuth()
 export class StoreReceiptController {
-  constructor(private readonly service: GoodsReceiptService) {}
+  constructor(
+    private readonly service: GoodsReceiptService,
+    @InjectEntityManager() private readonly entityManager: EntityManager,
+  ) {}
 
   private getCompanyId(req: any): string | undefined {
     return req.erpUser?.defaultCompanyId || req.orgScopes?.[0]?.companyId;
@@ -74,7 +82,8 @@ export class StoreReceiptController {
     const defaultCompanyId = this.getCompanyId(req);
     const result = await this.service.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20, search,
-      companyId: companyId || defaultCompanyId, poId, status, sortField, sortOrder,
+      // H1: always the caller's own company; a client-supplied companyId can only match it.
+      companyId: defaultCompanyId || companyId, poId, status, sortField, sortOrder,
     });
     return { success: true, ...result };
   }
@@ -132,12 +141,98 @@ export class StoreReceiptController {
     return { success: true, data: receipt, message: 'Goods receipt posted' };
   }
 
+  /**
+   * Administrator / Super Administrator context from the authenticated request
+   * only (never from client flags).
+   */
+  private async actor(req: any) {
+    const ctx = await this.service.buildOverrideContext(req);
+    return { ...ctx, userId: this.getUserId(req) };
+  }
+
+  private requireReason(reason?: string | null): string {
+    const text = String(reason ?? '').trim();
+    if (text.length < STORE_ADMIN_REASON_MIN) {
+      throw new BadRequestException(`A reason of at least ${STORE_ADMIN_REASON_MIN} characters is required for this action.`);
+    }
+    return text.slice(0, 500);
+  }
+
+  /** Store-level audit row carrying the operator's reason (the GRN engine writes its own reversal audit). */
+  private async auditReason(req: any, action: string, receipt: any, previousStatus: string, details: string, reason: string) {
+    await recordActivityLog(this.entityManager, {
+      actor: extractAuditActor(req),
+      actorId: this.getUserId(req),
+      action,
+      targetType: 'STORE_MATERIAL_RECEIPT',
+      targetId: receipt.id,
+      targetName: receipt.grnNumber || receipt.receiptCode || receipt.id,
+      details: `[Status: ${previousStatus}] ${details} Reason: ${reason}`,
+    });
+  }
+
+  @Patch(':id/cancel')
+  @RequirePermission('store.receive.update', 'store.receive.delete')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Cancel goods receipt (store). A posted receipt is reversed by an Administrator only, with a reason.' })
+  async cancel(@Param('id') id: string, @Body() body: { reason?: string }, @Req() req: any) {
+    const companyId = this.getCompanyId(req);
+    const existing = await this.service.findOne(id, companyId);
+    const wasPosted = existing.status === 'POSTED' || Boolean((existing as any).postedAt);
+    const ctx = await this.actor(req);
+    let reason = String(body?.reason ?? '').trim();
+    if (wasPosted) {
+      if (!ctx.isAdmin) {
+        throw new ForbiddenException('This receipt is posted to stock. Only an Administrator can cancel it.');
+      }
+      reason = this.requireReason(reason);
+    }
+    const receipt = await this.service.cancel(id, this.getUserId(req), companyId, ctx);
+    if (wasPosted) {
+      await this.auditReason(req, 'ADMIN_OVERRIDE_CANCEL', existing, existing.status,
+        `Administrator cancelled posted receipt ${existing.receiptCode}; stock and GRN accrual reversed.`, reason);
+    }
+    return { success: true, data: receipt, message: 'Goods receipt cancelled and stock reversed successfully' };
+  }
+
+  @Patch(':id/reopen')
+  @RequirePermission('store.receive.update', 'store.receive.delete')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reopen a cancelled or rejected goods receipt as DRAFT (Administrator only, with a reason)' })
+  async reopen(@Param('id') id: string, @Body() body: { reason?: string }, @Req() req: any) {
+    const reason = this.requireReason(body?.reason);
+    const companyId = this.getCompanyId(req);
+    const ctx = await this.actor(req);
+    if (!ctx.isAdmin) throw new ForbiddenException('Only an Administrator can reopen a goods receipt.');
+    const existing = await this.service.findOne(id, companyId);
+    const receipt = await this.service.reopen(id, ctx, companyId, reason);
+    await this.auditReason(req, 'ADMIN_OVERRIDE_REOPEN', existing, existing.status,
+      `Administrator reopened receipt ${existing.receiptCode} as DRAFT.`, reason);
+    return { success: true, data: receipt, message: 'Goods receipt reopened as draft' };
+  }
+
   @Delete(':id')
   @RequirePermission('store.receive.delete')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Delete goods receipt (store)' })
-  async remove(@Param('id') id: string) {
-    await this.service.remove(id);
+  @ApiOperation({ summary: 'Delete goods receipt (store). A posted receipt is reversed and deleted by an Administrator only, with a reason.' })
+  async remove(@Param('id') id: string, @Query('reason') reasonQuery: string | undefined, @Req() req: any) {
+    // H1: company-scoped lookup first - a receipt of another company is refused, never deleted.
+    const companyId = this.getCompanyId(req);
+    const existing = await this.service.findOne(id, companyId);
+    const wasPosted = existing.status === 'POSTED' || Boolean((existing as any).postedAt);
+    const ctx = await this.actor(req);
+    let reason = String(reasonQuery ?? '').trim();
+    if (wasPosted) {
+      if (!ctx.isAdmin) {
+        throw new ForbiddenException('This receipt reached stock. Only an Administrator can delete it; cancel it instead.');
+      }
+      reason = this.requireReason(reason);
+    }
+    await this.service.remove(id, ctx, companyId);
+    if (wasPosted) {
+      await this.auditReason(req, 'ADMIN_OVERRIDE_DELETE', existing, existing.status,
+        `Administrator deleted receipt ${existing.receiptCode} after reversing its stock and GRN accrual.`, reason);
+    }
     return { success: true, message: 'Goods receipt deleted successfully' };
   }
 }

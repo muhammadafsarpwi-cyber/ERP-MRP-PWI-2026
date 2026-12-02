@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
+import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
@@ -21,7 +21,10 @@ import {
   CreateMaterialReturnDto,
   UpdateMaterialIssuelinesDto,
   UpdateMaterialReturnLinesDto,
+  StoreAdminActionDto,
 } from '../dto/store.dto';
+import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
+import { StoreActorContext } from '../services/store.service';
 
 // PROMPT #27 — every store document here (stores, store_items, material
 // requests / issues / returns) is division-scoped. The guard refuses an
@@ -53,6 +56,15 @@ export class StoreController {
    */
   private divisionScope(req: any): string[] | undefined {
     return divisionScopeFromRequest(req);
+  }
+
+  /**
+   * Administrator / Super Administrator context, resolved from the
+   * authenticated request only (never from client flags).
+   */
+  private async actor(req: any): Promise<StoreActorContext> {
+    const ctx = await buildActorContext(req);
+    return { ...ctx, userId: this.getUserId(req) };
   }
 
   // ==================== STORE MASTER ====================
@@ -277,7 +289,16 @@ export class StoreController {
   @Put('material-issues/:id')
   @RequirePermission('store.issue.update')
   async updateMaterialIssue(@Param('id') id: string, @Body() body: UpdateMaterialIssuelinesDto, @Req() req: any) {
-    return this.storeService.updateMaterialIssue(id, body, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
+    const { reason, ...payload } = body;
+    return this.storeService.updateMaterialIssue(
+      id,
+      payload,
+      this.getUserId(req),
+      this.getCompanyId(req),
+      this.divisionScope(req),
+      await this.actor(req),
+      reason,
+    );
   }
 
   @Post('material-issues/:id/post')
@@ -296,6 +317,26 @@ export class StoreController {
   @RequirePermission('store.issue.delete', 'store.issue.cancel')
   async removeMaterialIssue(@Param('id') id: string, @Req() req: any) {
     return this.storeService.removeMaterialIssue(id, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  // Administrator overrides (C3): any status, mandatory reason, atomic stock + GL reversal, activity_logs audit.
+
+  @Patch('material-issues/:id/admin-cancel')
+  @RequirePermission('store.issue.cancel')
+  async adminCancelMaterialIssue(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminCancelMaterialIssue(id, body?.reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Patch('material-issues/:id/admin-reopen')
+  @RequirePermission('store.issue.cancel')
+  async adminReopenMaterialIssue(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminReopenMaterialIssue(id, body?.reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Delete('material-issues/:id/admin')
+  @RequirePermission('store.issue.delete', 'store.issue.cancel')
+  async adminDeleteMaterialIssue(@Param('id') id: string, @Query('reason') reason: string, @Req() req: any) {
+    return this.storeService.adminDeleteMaterialIssue(id, reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
   }
 
   // ==================== MATERIAL RETURNS ====================
@@ -321,7 +362,15 @@ export class StoreController {
   @Put('material-returns/:id')
   @RequirePermission('store.return.update')
   async updateMaterialReturn(@Param('id') id: string, @Body() body: UpdateMaterialReturnLinesDto, @Req() req: any) {
-    return this.storeService.updateMaterialReturn(id, body.lines, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
+    return this.storeService.updateMaterialReturn(
+      id,
+      body.lines,
+      this.getUserId(req),
+      this.getCompanyId(req),
+      this.divisionScope(req),
+      await this.actor(req),
+      body.reason,
+    );
   }
 
   @Post('material-returns/:id/post')
@@ -340,6 +389,32 @@ export class StoreController {
   @RequirePermission('store.return.delete')
   async removeMaterialReturn(@Param('id') id: string, @Req() req: any) {
     return this.storeService.removeMaterialReturn(id, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Patch('material-returns/:id/admin-cancel')
+  @RequirePermission('store.return.update', 'store.return.delete')
+  async adminCancelMaterialReturn(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminCancelMaterialReturn(id, body?.reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Patch('material-returns/:id/admin-reopen')
+  @RequirePermission('store.return.update', 'store.return.delete')
+  async adminReopenMaterialReturn(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminReopenMaterialReturn(id, body?.reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Delete('material-returns/:id/admin')
+  @RequirePermission('store.return.delete')
+  async adminDeleteMaterialReturn(@Param('id') id: string, @Query('reason') reason: string, @Req() req: any) {
+    return this.storeService.adminDeleteMaterialReturn(id, reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  // ==================== STOCK VS LEDGER RECONCILIATION ====================
+
+  @Get('stock-reconciliation')
+  @RequirePermission('store.view')
+  async getStockReconciliation(@Req() req: any, @Query('storeId') storeId?: string) {
+    return this.storeService.getStockReconciliation(this.getCompanyId(req), { storeId }, this.divisionScope(req));
   }
 
   // ==================== DASHBOARD ====================

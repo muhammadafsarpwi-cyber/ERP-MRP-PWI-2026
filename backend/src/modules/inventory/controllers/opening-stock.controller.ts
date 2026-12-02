@@ -6,6 +6,8 @@ import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
 import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
+import { OpeningStockActorContext } from '../services/opening-stock.service';
 
 const DEFAULT_COMPANY_ID = '7725aa04-a270-4314-9e82-90949cbe7791';
 
@@ -31,6 +33,12 @@ export class OpeningStockController {
 
   private resolveErpUserId(req: any): string | undefined {
     return req?.erpUser?.id || req?.user?.id;
+  }
+
+  /** Administrator / Super Administrator context from the authenticated request only. */
+  private async actor(req: any): Promise<OpeningStockActorContext> {
+    const ctx = await buildActorContext(req);
+    return { ...ctx, userId: this.resolveErpUserId(req) };
   }
 
   @Get('history')
@@ -98,6 +106,8 @@ export class OpeningStockController {
       decodeURIComponent(referenceNumber),
       body?.warehouseId || warehouseIdQuery,
       this.resolveErpUserId(req),
+      await this.actor(req),
+      body?.reason,
     );
     return { success: true, data, message: `Opening stock batch ${data.referenceNumber} reversed safely` };
   }
@@ -119,6 +129,8 @@ export class OpeningStockController {
       decodeURIComponent(referenceNumber),
       body?.warehouseId || warehouseIdQuery,
       this.resolveErpUserId(req),
+      await this.actor(req),
+      body?.reason,
     );
     return { success: true, data, message: `Opening stock batch ${data.referenceNumber} restored and posted` };
   }
@@ -130,10 +142,10 @@ export class OpeningStockController {
   async updateLine(
     @Req() req: any,
     @Param('ledgerId') ledgerId: string,
-    @Body() body: { quantity: number; unitCost?: number; notes?: string },
+    @Body() body: { quantity: number; unitCost?: number; notes?: string; reason?: string },
   ) {
     const companyId = this.resolveCompanyId(req);
-    const data = await this.openingStockService.updateLine(companyId, ledgerId, body);
+    const data = await this.openingStockService.updateLine(companyId, ledgerId, body, await this.actor(req));
     return { success: true, data, message: 'Opening stock line updated and stock balance synced' };
   }
 
@@ -141,9 +153,9 @@ export class OpeningStockController {
   @UseGuards(PermissionGuard)
   @RequirePermission('inventory.opening_stock.delete')
   @ApiOperation({ summary: 'Reverse and delete a posted opening stock line' })
-  async deleteLine(@Req() req: any, @Param('ledgerId') ledgerId: string) {
+  async deleteLine(@Req() req: any, @Param('ledgerId') ledgerId: string, @Query('reason') reason?: string) {
     const companyId = this.resolveCompanyId(req);
-    const data = await this.openingStockService.deleteLine(companyId, ledgerId);
+    const data = await this.openingStockService.deleteLine(companyId, ledgerId, await this.actor(req), reason);
     return { success: true, data, message: 'Opening stock line reversed and deleted' };
   }
 
@@ -151,9 +163,14 @@ export class OpeningStockController {
   @UseGuards(PermissionGuard)
   @RequirePermission('inventory.opening_stock.delete')
   @ApiOperation({ summary: 'Reverse and delete an entire posted opening stock batch by reference number' })
-  async deleteBatch(@Req() req: any, @Param('referenceNumber') referenceNumber: string) {
+  async deleteBatch(@Req() req: any, @Param('referenceNumber') referenceNumber: string, @Query('reason') reason?: string) {
     const companyId = this.resolveCompanyId(req);
-    const data = await this.openingStockService.deleteBatch(companyId, decodeURIComponent(referenceNumber));
+    const data = await this.openingStockService.deleteBatch(
+      companyId,
+      decodeURIComponent(referenceNumber),
+      await this.actor(req),
+      reason,
+    );
     return { success: true, data, message: 'Opening stock batch reversed and deleted' };
   }
 }

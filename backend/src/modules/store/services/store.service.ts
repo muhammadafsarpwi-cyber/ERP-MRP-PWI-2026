@@ -30,6 +30,34 @@ import { Department } from '../../organization/entities/department.entity';
 import { Item, UomConversion } from '../../item/entities';
 import { InventoryBalance, InventoryPolicy } from '../../inventory/entities';
 import { ToolLifecycleService } from '../../machine-tooling/services/tool-lifecycle.service';
+import { ComponentChange, ToolLifecycleStatus } from '../../machine-tooling/entities/component-change.entity';
+import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { AdminAuditActor } from '../../../common/utils/admin-override.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+
+/** Minimum length of the mandatory reason for an Administrator override. */
+export const STORE_ADMIN_REASON_MIN = 5;
+
+/**
+ * Who is acting on a Store document. Built ONLY from the authenticated request
+ * (never from client flags). `isAdmin` covers Administrator and Super
+ * Administrator; it unlocks audited overrides of posted documents.
+ */
+export interface StoreActorContext {
+  userId?: string | null;
+  isAdmin?: boolean;
+  isSuperAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
+
+/** GL reference types for store inventory journals (kept distinct from procurement types). */
+export const STORE_GL_REFERENCE = {
+  ISSUE: 'STORE_ISSUE_NOTE',
+  RETURN: 'STORE_MATERIAL_RETURN',
+} as const;
+
+/** Debit side of a Store Issue Note (and credit side of a Material Return). */
+export const STORE_CONSUMPTION_ACCOUNT = '5210';
 
 @Injectable()
 export class StoreService implements OnModuleInit {
@@ -60,6 +88,9 @@ export class StoreService implements OnModuleInit {
     @Optional()
     @Inject(forwardRef(() => ToolLifecycleService))
     private readonly toolLifecycleService?: ToolLifecycleService,
+    @Optional()
+    @Inject(forwardRef(() => FinanceAutoPostingService))
+    private readonly autoPosting?: FinanceAutoPostingService,
   ) {}
 
   async onModuleInit() {
@@ -1804,6 +1835,8 @@ export class StoreService implements OnModuleInit {
     userId: string,
     companyId?: string,
     allowedDivisionIds?: DivisionAccess,
+    ctx?: StoreActorContext,
+    reasonInput?: string | null,
   ) {
     const issue = await this.findMaterialIssueById(id, companyId, allowedDivisionIds);
     if (issue.status === 'CANCELLED') {
@@ -1811,6 +1844,15 @@ export class StoreService implements OnModuleInit {
     }
     if (!['DRAFT', 'POSTED'].includes(issue.status)) {
       throw new BadRequestException(`Store Issue Note with status ${issue.status} cannot be edited`);
+    }
+    // C3: a POSTED note has moved stock and GL - only an Administrator may change it, with a reason.
+    let editReason = '';
+    if (issue.status === 'POSTED') {
+      this.assertStoreAdmin(
+        ctx,
+        'This Store Issue Note is posted. Only an Administrator can edit it; ask an Administrator or raise a Material Return.',
+      );
+      editReason = this.requireReason(reasonInput);
     }
 
     const lines = Array.isArray(payload) ? payload : payload.lines;
@@ -1887,87 +1929,21 @@ export class StoreService implements OnModuleInit {
         });
 
         if (needsStockReconciliation) {
-          // 1. Reverse previous stock deductions & scrap returns
-          for (const oldLine of oldLines) {
-            const oldQty = Number(oldLine.quantity || 0);
-            if (oldQty > 0) {
-              const { postQty, postUomId } = await this.convertToBaseUom(
-                manager,
-                oldLine.itemId,
-                oldLine.uomId,
-                oldQty,
-              );
-              const revUnitCost = Number(oldLine.unitCost || 0) > 0 ? Number(oldLine.unitCost) : null;
-              await this.stockLedgerService.create(
-                {
-                  companyId: locked.companyId,
-                  transactionType: 'ADJUSTMENT_IN',
-                  transactionDate: new Date(),
-                  itemId: oldLine.itemId,
-                  warehouseId: oldStore.warehouseId!,
-                  batchId: oldLine.batchId || undefined,
-                  quantity: postQty,
-                  unitCost: revUnitCost,
-                  totalCost: revUnitCost ? Number((postQty * revUnitCost).toFixed(4)) : null,
-                  uomId: postUomId,
-                  direction: 'IN',
-                  referenceType: 'MATERIAL_ISSUE',
-                  referenceId: locked.id,
-                  referenceNumber: locked.issueNumber,
-                  notes: `Reversal for edit of Store Issue Note ${locked.issueNumber}`,
-                  createdBy: userId,
-                  divisionId: locked.divisionId,
-                  sectionId: locked.sectionId,
-                  departmentId: locked.departmentId || locked.issuedToDepartmentId,
-                },
-                manager,
-              );
-              await this.inventoryBalanceService.updateBalance(
-                locked.companyId,
-                oldLine.itemId,
-                oldStore.warehouseId!,
-                null,
-                oldLine.batchId,
-                postUomId,
-                postQty,
-                'IN',
-                manager,
-              );
-            }
-
-            const oldScrap = Number(oldLine.oldItemReturnedQty || 0);
-            if (oldScrap > 0) {
-              const oldScrapConv = await this.convertToBaseUom(
-                manager,
-                oldLine.itemId,
-                oldLine.uomId,
-                oldScrap,
-              );
-              const balRepo = manager.getRepository(InventoryBalance);
-              const bal = await balRepo.findOne({
-                where: { companyId: locked.companyId, itemId: oldLine.itemId, warehouseId: oldStore.warehouseId! },
-                lock: { mode: 'pessimistic_write' },
-              });
-              if (bal) {
-                bal.scrapQty = Math.max(0, Number(bal.scrapQty || 0) - oldScrapConv.postQty);
-                await balRepo.save(bal);
-              }
-            }
-          }
-
-          // Reverse linked material request issued quantities if present
-          if (locked.requestId && oldLines.length > 0) {
-            const mrLineRepo = manager.getRepository(MaterialRequestLine);
-            const mrLines = await mrLineRepo.find({ where: { requestId: locked.requestId } });
-            for (const oldLine of oldLines) {
-              const mrLine = mrLines.find((l) => l.itemId === oldLine.itemId);
-              if (mrLine) {
-                await mrLineRepo.update(mrLine.id, {
-                  issuedQuantity: Math.max(0, Number(mrLine.issuedQuantity || 0) - Number(oldLine.quantity || 0)),
-                });
-              }
-            }
-          }
+          // 1. Reverse every previous movement of this note exactly (quantity and value),
+          //    plus the scrap-drum and material-request side effects.
+          await this.reverseDocumentStock(manager, {
+            companyId: locked.companyId,
+            referenceType: 'MATERIAL_ISSUE',
+            documentId: locked.id,
+            documentNumber: locked.issueNumber,
+            userId,
+            note: `Reversal for edit of Store Issue Note ${locked.issueNumber}: ${editReason}`,
+            divisionId: locked.divisionId,
+            sectionId: locked.sectionId,
+            departmentId: locked.departmentId || locked.issuedToDepartmentId,
+          });
+          await this.reverseIssueScrapPool(manager, locked.companyId, oldStore.warehouseId!, oldLines);
+          await this.reverseRequestIssuedQuantity(manager, locked.requestId, oldLines);
 
           // 2. Replace line items if provided
           let activeLines: MaterialIssueLine[] = oldLines;
@@ -2115,6 +2091,35 @@ export class StoreService implements OnModuleInit {
         }
 
         await repo.update(locked.id, headerUpdates);
+
+        // C1: re-book the GL to the edited value (posts only the difference).
+        await this.syncStoreDocumentGl(
+          manager,
+          'ISSUE',
+          {
+            id: locked.id,
+            companyId: locked.companyId,
+            number: locked.issueNumber,
+            date: headerUpdates.issueDate ?? locked.issueDate,
+            divisionId: headerUpdates.divisionId !== undefined ? headerUpdates.divisionId : locked.divisionId,
+            departmentId:
+              headerUpdates.departmentId || headerUpdates.issuedToDepartmentId || locked.departmentId || locked.issuedToDepartmentId,
+            warehouseId: targetStore.warehouseId,
+          },
+          userId,
+          editReason,
+        );
+        await this.auditStore(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_EDIT',
+          targetType: 'STORE_ISSUE_NOTE',
+          targetId: locked.id,
+          targetName: locked.issueNumber,
+          previousStatus: 'POSTED',
+          details: `Administrator edited posted Store Issue Note ${locked.issueNumber}${
+            needsStockReconciliation ? '; stock and GL consumption re-posted for the new lines' : ' (header details only)'
+          }.`,
+          reason: editReason,
+        });
       });
     }
 
@@ -2344,6 +2349,22 @@ export class StoreService implements OnModuleInit {
           await this.updateRequestIssuedQuantity(locked.requestId, lockedLines, manager);
         }
 
+        // C1: DR Store Consumption (5210) / CR Raw Material Inventory (1210), same transaction as the stock.
+        await this.syncStoreDocumentGl(
+          manager,
+          'ISSUE',
+          {
+            id: locked.id,
+            companyId: locked.companyId,
+            number: locked.issueNumber,
+            date: locked.issueDate,
+            divisionId: locked.divisionId,
+            departmentId: locked.departmentId || locked.issuedToDepartmentId,
+            warehouseId: store.warehouseId,
+          },
+          userId,
+        );
+
         await repo.update(locked.id, {
           status: 'POSTED',
           postedBy: userId,
@@ -2541,8 +2562,19 @@ export class StoreService implements OnModuleInit {
     return this.findMaterialReturnById(saved.id);
   }
 
-  async updateMaterialReturn(id: string, lines: CreateMaterialReturnDto['lines'], userId: string, companyId?: string, allowedDivisionIds?: DivisionAccess) {
+  async updateMaterialReturn(
+    id: string,
+    lines: CreateMaterialReturnDto['lines'],
+    userId: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    ctx?: StoreActorContext,
+    reasonInput?: string | null,
+  ) {
     const returnRecord = await this.findMaterialReturnById(id, companyId, allowedDivisionIds);
+    if (returnRecord.status === 'POSTED') {
+      return this.adminEditPostedReturn(returnRecord, lines, userId, ctx, reasonInput);
+    }
     if (returnRecord.status !== 'DRAFT') throw new BadRequestException('Only DRAFT returns can be edited');
 
     if (lines && lines.length > 0) {
@@ -2564,6 +2596,97 @@ export class StoreService implements OnModuleInit {
     }
 
     await this.materialReturnRepo.update(id, { updatedBy: userId });
+    return this.findMaterialReturnById(id);
+  }
+
+  /**
+   * C3: Administrator edit of a POSTED Material Return - the old movements are
+   * reversed exactly, the new lines are posted and the GL is re-booked to the
+   * new value, all in one transaction with an audit row.
+   */
+  private async adminEditPostedReturn(
+    returnRecord: MaterialReturn,
+    lines: CreateMaterialReturnDto['lines'],
+    userId: string,
+    ctx?: StoreActorContext,
+    reasonInput?: string | null,
+  ) {
+    this.assertStoreAdmin(ctx, 'This Material Return is posted. Only an Administrator can edit it.');
+    const reason = this.requireReason(reasonInput);
+    if (!lines || lines.length === 0) {
+      throw new BadRequestException('A posted Material Return must keep at least one line.');
+    }
+    const id = returnRecord.id;
+    await this.materialReturnRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(MaterialReturn);
+      const lineRepo = manager.getRepository(MaterialReturnLine);
+      const locked = await repo.createQueryBuilder('mr').setLock('pessimistic_write').where('mr.id = :id', { id }).getOne();
+      if (!locked) throw new NotFoundException(`Material return ${id} not found`);
+      if (locked.status !== 'POSTED') {
+        throw new BadRequestException('Material Return status changed concurrently; please refresh and retry');
+      }
+      const warehouseId = await this.returnWarehouseId(manager, locked.storeId);
+      const oldLines = await lineRepo.find({ where: { returnId: id }, order: { lineNumber: 'ASC' } });
+
+      await this.reverseDocumentStock(manager, {
+        companyId: locked.companyId,
+        referenceType: 'MATERIAL_RETURN',
+        documentId: locked.id,
+        documentNumber: locked.returnNumber,
+        userId,
+        note: `Reversal for edit of Material Return ${locked.returnNumber}: ${reason}`,
+        divisionId: locked.divisionId,
+        sectionId: locked.sectionId,
+        departmentId: locked.departmentId || locked.fromDepartmentId,
+      });
+      await this.reverseReturnPools(manager, locked, oldLines, warehouseId);
+
+      await lineRepo.delete({ returnId: id });
+      const newLines: MaterialReturnLine[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        newLines.push(
+          await lineRepo.save(
+            lineRepo.create({
+              returnId: id,
+              lineNumber: i + 1,
+              itemId: lines[i].itemId,
+              quantity: lines[i].quantity,
+              uomId: lines[i].uomId,
+              batchId: lines[i].batchId || null,
+              serialNumber: lines[i].serialNumber || null,
+              conditionCode: lines[i].conditionCode || 'GOOD',
+              remarks: lines[i].remarks || null,
+            }),
+          ),
+        );
+      }
+      await this.applyReturnLines(manager, locked, newLines, warehouseId, userId, ' (updated)');
+      await repo.update(id, { updatedBy: userId });
+      await this.syncStoreDocumentGl(
+        manager,
+        'RETURN',
+        {
+          id: locked.id,
+          companyId: locked.companyId,
+          number: locked.returnNumber,
+          date: locked.returnDate,
+          divisionId: locked.divisionId,
+          departmentId: locked.departmentId || locked.fromDepartmentId,
+          warehouseId,
+        },
+        userId,
+        reason,
+      );
+      await this.auditStore(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_EDIT',
+        targetType: 'STORE_MATERIAL_RETURN',
+        targetId: locked.id,
+        targetName: locked.returnNumber,
+        previousStatus: 'POSTED',
+        details: `Administrator edited posted Material Return ${locked.returnNumber}; stock and GL re-posted for the new lines.`,
+        reason,
+      });
+    });
     return this.findMaterialReturnById(id);
   }
 
@@ -2598,80 +2721,23 @@ export class StoreService implements OnModuleInit {
           throw new BadRequestException('Cannot post a return with no line items');
         }
 
-        for (const line of lockedLines) {
-        const qty = Number(line.quantity || 0);
-        if (qty <= 0) continue;
+        await this.applyReturnLines(manager, locked, lockedLines, store.warehouseId!, userId);
 
-        const { postQty, postUomId } = await this.convertToBaseUom(
+        // C1: DR Raw Material Inventory (1210) / CR Store Consumption (5210), same transaction as the stock.
+        await this.syncStoreDocumentGl(
           manager,
-          line.itemId,
-          line.uomId,
-          qty,
+          'RETURN',
+          {
+            id: locked.id,
+            companyId: locked.companyId,
+            number: locked.returnNumber,
+            date: locked.returnDate,
+            divisionId: locked.divisionId,
+            departmentId: locked.departmentId || locked.fromDepartmentId,
+            warehouseId: store.warehouseId,
+          },
+          userId,
         );
-
-        const cond = (line.conditionCode || locked.conditionCode || 'GOOD').toUpperCase();
-        const isUsable = cond === 'GOOD' || cond === 'REUSABLE';
-
-        if (isUsable) {
-          await this.stockLedgerService.create({
-            companyId: locked.companyId,
-            transactionType: 'MATERIAL_RETURN',
-            transactionDate: new Date(),
-            itemId: line.itemId,
-            warehouseId: store.warehouseId!,
-            batchId: line.batchId || undefined,
-            quantity: postQty,
-            uomId: postUomId,
-            direction: 'IN',
-            referenceType: 'MATERIAL_RETURN',
-            referenceId: locked.id,
-            referenceNumber: locked.returnNumber,
-            notes: `Material return ${locked.returnNumber} [${cond}]${postQty !== qty ? ` (${qty} converted to ${postQty})` : ''}`,
-            createdBy: userId,
-            divisionId: locked.divisionId,
-            sectionId: locked.sectionId,
-            departmentId: locked.departmentId || locked.fromDepartmentId,
-          }, manager);
-
-          await this.inventoryBalanceService.updateBalance(
-            locked.companyId, line.itemId, store.warehouseId!,
-            null, line.batchId, postUomId, postQty, 'IN', manager,
-          );
-        } else {
-          const pool: 'scrap' | 'quarantine' =
-            cond === 'DAMAGED' || cond === 'QUARANTINE' ? 'quarantine' : 'scrap';
-
-          await this.addToScrapOrQuarantinePool(
-            manager,
-            locked.companyId,
-            line.itemId,
-            store.warehouseId!,
-            postUomId,
-            postQty,
-            pool,
-          );
-
-          await this.stockLedgerService.create({
-            companyId: locked.companyId,
-            transactionType: 'MATERIAL_RETURN_SCRAP',
-            transactionDate: new Date(),
-            itemId: line.itemId,
-            warehouseId: store.warehouseId!,
-            batchId: line.batchId || undefined,
-            quantity: postQty,
-            uomId: postUomId,
-            direction: 'IN',
-            referenceType: 'MATERIAL_RETURN',
-            referenceId: locked.id,
-            referenceNumber: locked.returnNumber,
-            notes: `Material return ${locked.returnNumber} routed to ${pool.toUpperCase()} pool [${cond}]`,
-            createdBy: userId,
-            divisionId: locked.divisionId,
-            sectionId: locked.sectionId,
-            departmentId: locked.departmentId || locked.fromDepartmentId,
-          }, manager);
-        }
-      }
 
         await repo.update(locked.id, {
           status: 'POSTED',
@@ -2717,6 +2783,854 @@ export class StoreService implements OnModuleInit {
     returnRecord.deletedAt = new Date();
     returnRecord.deletedBy = userId ?? null;
     return this.materialReturnRepo.save(returnRecord);
+  }
+
+  // ==================== POSTED-DOCUMENT ACCOUNTING & ADMIN OVERRIDES ====================
+
+  /** Throw unless the caller is an Administrator / Super Administrator. */
+  private assertStoreAdmin(ctx: StoreActorContext | undefined, message: string): void {
+    if (!ctx?.isAdmin) throw new ForbiddenException(message);
+  }
+
+  /** A trimmed reason of at least STORE_ADMIN_REASON_MIN characters, or a 400. */
+  private requireReason(reason: string | null | undefined): string {
+    const text = String(reason ?? '').trim();
+    if (text.length < STORE_ADMIN_REASON_MIN) {
+      throw new BadRequestException(
+        `A reason of at least ${STORE_ADMIN_REASON_MIN} characters is required for this action.`,
+      );
+    }
+    return text.slice(0, 500);
+  }
+
+  /**
+   * Signed inventory value of a store document, read from its own
+   * `stock_ledger` rows: IN rows add, OUT rows subtract. Scrap / quarantine
+   * pool entries never reach usable stock, so they carry no inventory value.
+   */
+  private async documentInventoryValue(
+    manager: EntityManager,
+    companyId: string,
+    referenceType: 'MATERIAL_ISSUE' | 'MATERIAL_RETURN',
+    documentId: string,
+  ): Promise<number> {
+    const rows: Array<{ value: string | number | null }> = await manager.query(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'IN' THEN COALESCE(total_cost, 0) ELSE -COALESCE(total_cost, 0) END), 0) AS value
+         FROM stock_ledger
+        WHERE company_id = $1 AND reference_type = $2 AND reference_id = $3
+          AND transaction_type <> 'MATERIAL_RETURN_SCRAP'`,
+      [companyId, referenceType, documentId],
+    );
+    return Number(rows?.[0]?.value || 0);
+  }
+
+  /** "Warehouse: X | Department: Y" tag written on the GL lines of a store journal. */
+  private async storeJournalMemo(
+    manager: EntityManager,
+    warehouseId: string | null | undefined,
+    departmentId: string | null | undefined,
+  ): Promise<string> {
+    const parts: string[] = [];
+    if (warehouseId) {
+      const wh: Array<{ name: string; code: string | null }> = await manager.query(
+        `SELECT name, warehouse_code AS code FROM warehouses WHERE id = $1 LIMIT 1`,
+        [warehouseId],
+      );
+      if (wh?.[0]) parts.push(`Warehouse: ${wh[0].code ? `${wh[0].code} ` : ''}${wh[0].name}`.trim());
+    }
+    if (departmentId) {
+      const dept: Array<{ name: string }> = await manager.query(
+        `SELECT name FROM departments WHERE id = $1 LIMIT 1`,
+        [departmentId],
+      );
+      if (dept?.[0]?.name) parts.push(`Department: ${dept[0].name}`);
+    }
+    return parts.join(' | ');
+  }
+
+  /**
+   * Bring the GL of a Store Issue Note / Material Return in line with its
+   * current stock value (C1). Posting books the first journal, an admin edit
+   * books the difference, and a cancel or delete books the exact reversal.
+   * Runs inside the caller's transaction so stock and GL commit together.
+   */
+  private async syncStoreDocumentGl(
+    manager: EntityManager,
+    kind: 'ISSUE' | 'RETURN',
+    doc: {
+      id: string;
+      companyId: string;
+      number: string;
+      date?: string | Date | null;
+      divisionId?: string | null;
+      departmentId?: string | null;
+      warehouseId?: string | null;
+    },
+    actorId?: string | null,
+    reason?: string | null,
+  ): Promise<void> {
+    if (!this.autoPosting || typeof this.autoPosting.syncInventoryDocumentJournal !== 'function') return;
+    const referenceType = kind === 'ISSUE' ? 'MATERIAL_ISSUE' : 'MATERIAL_RETURN';
+    const target = await this.documentInventoryValue(manager, doc.companyId, referenceType, doc.id);
+    const memo = await this.storeJournalMemo(manager, doc.warehouseId, doc.departmentId);
+    const entryDate = doc.date ? new Date(`${String(doc.date instanceof Date ? doc.date.toISOString() : doc.date).slice(0, 10)}T00:00:00`) : new Date();
+    await this.autoPosting.syncInventoryDocumentJournal({
+      manager,
+      companyId: doc.companyId,
+      referenceType: kind === 'ISSUE' ? STORE_GL_REFERENCE.ISSUE : STORE_GL_REFERENCE.RETURN,
+      referenceId: doc.id,
+      documentNumber: doc.number,
+      documentLabel: kind === 'ISSUE' ? 'Store Issue Note' : 'Material Return',
+      entryDate,
+      targetInventoryChange: target,
+      offsetAccountCode: STORE_CONSUMPTION_ACCOUNT,
+      divisionId: doc.divisionId ?? null,
+      memo,
+      reason: reason ?? null,
+      actorId: actorId ?? null,
+    });
+  }
+
+  /**
+   * Reverse every stock movement a store document has made so far, using its
+   * own `stock_ledger` rows as the source of truth: the net quantity and value
+   * per item / warehouse / batch / UOM are mirrored with one opposite movement
+   * and `inventory_balances` is updated in the same transaction. After this
+   * the document's ledger nets to exactly zero (quantity and value), so the
+   * GL sync books the exact reversal. Reversing a return takes stock back OUT
+   * and therefore respects the negative-stock guard.
+   */
+  private async reverseDocumentStock(
+    manager: EntityManager,
+    params: {
+      companyId: string;
+      referenceType: 'MATERIAL_ISSUE' | 'MATERIAL_RETURN';
+      documentId: string;
+      documentNumber: string;
+      userId?: string | null;
+      note: string;
+      divisionId?: string | null;
+      sectionId?: string | null;
+      departmentId?: string | null;
+    },
+  ): Promise<number> {
+    const nets: Array<{
+      item_id: string;
+      warehouse_id: string;
+      batch_id: string | null;
+      uom_id: string;
+      net_qty: string | number;
+      net_cost: string | number | null;
+      has_cost: boolean;
+    }> = await manager.query(
+      `SELECT item_id, warehouse_id, batch_id, uom_id,
+              SUM(CASE WHEN direction = 'IN' THEN quantity ELSE -quantity END) AS net_qty,
+              SUM(CASE WHEN direction = 'IN' THEN COALESCE(total_cost, 0) ELSE -COALESCE(total_cost, 0) END) AS net_cost,
+              BOOL_OR(total_cost IS NOT NULL) AS has_cost
+         FROM stock_ledger
+        WHERE company_id = $1 AND reference_type = $2 AND reference_id = $3
+          AND transaction_type <> 'MATERIAL_RETURN_SCRAP'
+        GROUP BY item_id, warehouse_id, batch_id, uom_id`,
+      [params.companyId, params.referenceType, params.documentId],
+    );
+
+    let reversed = 0;
+    for (const row of nets || []) {
+      const netQty = Number(row.net_qty || 0);
+      if (Math.abs(netQty) < 0.00005) continue;
+      const direction: 'IN' | 'OUT' = netQty > 0 ? 'OUT' : 'IN';
+      const qty = Number(Math.abs(netQty).toFixed(4));
+      const netCost = Number(row.net_cost || 0);
+      const totalCost = row.has_cost ? Number(Math.abs(netCost).toFixed(4)) : null;
+      const unitCost = totalCost !== null && qty > 0 ? Number((totalCost / qty).toFixed(4)) : null;
+
+      await this.stockLedgerService.create(
+        {
+          companyId: params.companyId,
+          transactionType: direction === 'IN' ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
+          transactionDate: new Date(),
+          itemId: row.item_id,
+          warehouseId: row.warehouse_id,
+          batchId: row.batch_id || undefined,
+          quantity: qty,
+          unitCost,
+          totalCost,
+          uomId: row.uom_id,
+          direction,
+          referenceType: params.referenceType,
+          referenceId: params.documentId,
+          referenceNumber: params.documentNumber,
+          notes: params.note.slice(0, 500),
+          createdBy: params.userId || undefined,
+          divisionId: params.divisionId ?? null,
+          sectionId: params.sectionId ?? null,
+          departmentId: params.departmentId ?? null,
+        },
+        manager,
+      );
+      await this.inventoryBalanceService.updateBalance(
+        params.companyId,
+        row.item_id,
+        row.warehouse_id,
+        null,
+        row.batch_id,
+        row.uom_id,
+        qty,
+        direction,
+        manager,
+      );
+      reversed++;
+    }
+    return reversed;
+  }
+
+  /** Undo the scrap-drum entries a posted issue added for returned old items. */
+  private async reverseIssueScrapPool(
+    manager: EntityManager,
+    companyId: string,
+    warehouseId: string,
+    lines: MaterialIssueLine[],
+  ): Promise<void> {
+    for (const line of lines) {
+      const oldScrap = Number(line.oldItemReturnedQty || 0);
+      if (oldScrap <= 0) continue;
+      const conv = await this.convertToBaseUom(manager, line.itemId, line.uomId, oldScrap);
+      const balRepo = manager.getRepository(InventoryBalance);
+      const bal = await balRepo.findOne({
+        where: { companyId, itemId: line.itemId, warehouseId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (bal) {
+        bal.scrapQty = Math.max(0, Number(bal.scrapQty || 0) - conv.postQty);
+        await balRepo.save(bal);
+      }
+    }
+  }
+
+  /** Undo the issued quantities a posted issue added to its material request. */
+  private async reverseRequestIssuedQuantity(
+    manager: EntityManager,
+    requestId: string | null | undefined,
+    lines: MaterialIssueLine[],
+  ): Promise<void> {
+    if (!requestId || lines.length === 0) return;
+    const mrLineRepo = manager.getRepository(MaterialRequestLine);
+    const mrLines = await mrLineRepo.find({ where: { requestId } });
+    for (const line of lines) {
+      const mrLine = mrLines.find((l) => l.itemId === line.itemId);
+      if (mrLine) {
+        await mrLineRepo.update(mrLine.id, {
+          issuedQuantity: Math.max(0, Number(mrLine.issuedQuantity || 0) - Number(line.quantity || 0)),
+        });
+      }
+    }
+  }
+
+  /**
+   * Void the machine tool runs a cancelled issue started, and re-open the run
+   * it had closed on the same machine + component, so tool life history stays
+   * consistent with the stock that is now back in the store.
+   */
+  private async voidToolRunsForIssue(
+    manager: EntityManager,
+    companyId: string,
+    issueId: string,
+    issueNumber: string,
+    reason: string,
+  ): Promise<number> {
+    const repo = manager.getRepository(ComponentChange);
+    if (!repo || typeof repo.find !== 'function') return 0;
+    const started = await repo.find({ where: { companyId, storeIssueId: issueId, isActive: true } as any });
+    for (const run of started) {
+      run.isActive = false;
+      run.lifecycleStatus = ToolLifecycleStatus.CLOSED;
+      run.closedAt = run.closedAt || new Date();
+      run.reason = `Voided: ${issueNumber} cancelled - ${reason}`.slice(0, 500);
+      await repo.save(run);
+
+      const closedBefore = await repo
+        .createQueryBuilder('cc')
+        .where('cc.company_id = :companyId', { companyId })
+        .andWhere('cc.machine_id = :machineId', { machineId: run.machineId })
+        .andWhere('cc.component_id = :componentId', { componentId: run.componentId })
+        .andWhere('cc.is_active = true')
+        .andWhere('cc.closed_at IS NOT NULL')
+        .andWhere('cc.reason LIKE :prefix', { prefix: `Replaced by new issue ${issueNumber}%` })
+        .getMany();
+      for (const prev of closedBefore) {
+        const sessions = Array.isArray(prev.mountingSessions) ? [...prev.mountingSessions] : [];
+        const last = sessions.length ? sessions[sessions.length - 1] : null;
+        const lastProduction = Number(last?.sessionProduction || 0);
+        if (last) {
+          sessions[sessions.length - 1] = {
+            ...last,
+            unmountedAt: null,
+            endCounter: null,
+            sessionProduction: 0,
+            action: 'MOUNTED',
+            reason: `Re-opened: ${issueNumber} cancelled`,
+          };
+        }
+        prev.mountingSessions = sessions;
+        prev.accumulatedLifeBeforeCurrentSession = String(
+          Math.max(0, Number(prev.accumulatedLifeBeforeCurrentSession || 0) - lastProduction),
+        );
+        prev.productionCounterBefore = null;
+        prev.lifecycleStatus = ToolLifecycleStatus.ACTIVE;
+        prev.closedAt = null;
+        prev.reason = `Re-opened: ${issueNumber} cancelled - ${reason}`.slice(0, 500);
+        await repo.save(prev);
+      }
+    }
+    return started.length;
+  }
+
+  /** Writes the audit row inside the caller's transaction (an action that cannot be audited does not commit). */
+  private async auditStore(
+    manager: EntityManager,
+    ctx: StoreActorContext | undefined,
+    entry: { action: string; targetType: string; targetId: string; targetName: string; previousStatus: string; details: string; reason: string },
+  ): Promise<void> {
+    await recordActivityLog(manager, {
+      actor: ctx?.actor || null,
+      actorId: ctx?.userId || null,
+      action: entry.action,
+      targetType: entry.targetType,
+      targetId: entry.targetId,
+      targetName: entry.targetName,
+      details: `[Status: ${entry.previousStatus}] ${entry.details} Reason: ${entry.reason}`,
+    });
+  }
+
+  /**
+   * Full reversal of a POSTED Store Issue Note inside `manager`'s transaction:
+   * stock back into the store, scrap-drum and material-request quantities
+   * undone, tool runs voided and the GL journal reversed.
+   */
+  private async reversePostedIssue(
+    manager: EntityManager,
+    locked: MaterialIssue,
+    userId: string | null | undefined,
+    reason: string,
+  ): Promise<void> {
+    const lines = await manager.getRepository(MaterialIssueLine).find({
+      where: { issueId: locked.id },
+      order: { lineNumber: 'ASC' },
+    });
+    const store = locked.storeId ? await manager.getRepository(Store).findOne({ where: { id: locked.storeId } }) : null;
+
+    await this.reverseDocumentStock(manager, {
+      companyId: locked.companyId,
+      referenceType: 'MATERIAL_ISSUE',
+      documentId: locked.id,
+      documentNumber: locked.issueNumber,
+      userId,
+      note: `Reversal of Store Issue Note ${locked.issueNumber}: ${reason}`,
+      divisionId: locked.divisionId,
+      sectionId: locked.sectionId,
+      departmentId: locked.departmentId || locked.issuedToDepartmentId,
+    });
+    if (store?.warehouseId) {
+      await this.reverseIssueScrapPool(manager, locked.companyId, store.warehouseId, lines);
+    }
+    await this.reverseRequestIssuedQuantity(manager, locked.requestId, lines);
+    await this.voidToolRunsForIssue(manager, locked.companyId, locked.id, locked.issueNumber, reason);
+    await this.syncStoreDocumentGl(
+      manager,
+      'ISSUE',
+      {
+        id: locked.id,
+        companyId: locked.companyId,
+        number: locked.issueNumber,
+        date: locked.issueDate,
+        divisionId: locked.divisionId,
+        departmentId: locked.departmentId || locked.issuedToDepartmentId,
+        warehouseId: store?.warehouseId,
+      },
+      userId,
+      reason,
+    );
+  }
+
+  /** Administrator: cancel any Store Issue Note. A POSTED note is fully reversed (stock + GL) first. */
+  async adminCancelMaterialIssue(
+    id: string,
+    reasonInput: string,
+    ctx: StoreActorContext,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    this.assertStoreAdmin(ctx, 'Only an Administrator can cancel a posted Store Issue Note.');
+    const reason = this.requireReason(reasonInput);
+    const issue = await this.findMaterialIssueById(id, companyId, allowedDivisionIds);
+    if (issue.status === 'CANCELLED') throw new BadRequestException('This Store Issue Note is already cancelled.');
+
+    await this.materialIssueRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(MaterialIssue);
+      const locked = await repo.createQueryBuilder('mi').setLock('pessimistic_write').where('mi.id = :id', { id }).getOne();
+      if (!locked) throw new NotFoundException(`Material issue ${id} not found`);
+      const previousStatus = locked.status;
+      if (previousStatus === 'CANCELLED') throw new BadRequestException('This Store Issue Note is already cancelled.');
+      if (previousStatus === 'POSTED') {
+        await this.reversePostedIssue(manager, locked, ctx.userId, reason);
+      }
+      await repo.update(locked.id, {
+        status: 'CANCELLED',
+        cancelledBy: ctx.userId || null,
+        cancelledAt: new Date(),
+        updatedBy: ctx.userId || null,
+      } as any);
+      await this.auditStore(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_CANCEL',
+        targetType: 'STORE_ISSUE_NOTE',
+        targetId: locked.id,
+        targetName: locked.issueNumber,
+        previousStatus,
+        details:
+          previousStatus === 'POSTED'
+            ? `Administrator cancelled posted Store Issue Note ${locked.issueNumber}; stock returned to store and GL consumption journal reversed.`
+            : `Administrator cancelled Store Issue Note ${locked.issueNumber}.`,
+        reason,
+      });
+    });
+    return this.findMaterialIssueById(id);
+  }
+
+  /** Administrator: reopen a CANCELLED Store Issue Note as DRAFT so it can be corrected and posted again. */
+  async adminReopenMaterialIssue(
+    id: string,
+    reasonInput: string,
+    ctx: StoreActorContext,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    this.assertStoreAdmin(ctx, 'Only an Administrator can reopen a Store Issue Note.');
+    const reason = this.requireReason(reasonInput);
+    const issue = await this.findMaterialIssueById(id, companyId, allowedDivisionIds);
+    if (issue.status !== 'CANCELLED') {
+      throw new BadRequestException('Only a cancelled Store Issue Note can be reopened.');
+    }
+    await this.materialIssueRepo.manager.transaction(async (manager) => {
+      await manager.getRepository(MaterialIssue).update(id, {
+        status: 'DRAFT',
+        cancelledBy: null,
+        cancelledAt: null,
+        postedBy: null,
+        postedAt: null,
+        updatedBy: ctx.userId || null,
+      } as any);
+      await this.auditStore(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN',
+        targetType: 'STORE_ISSUE_NOTE',
+        targetId: issue.id,
+        targetName: issue.issueNumber,
+        previousStatus: 'CANCELLED',
+        details: `Administrator reopened Store Issue Note ${issue.issueNumber} as DRAFT.`,
+        reason,
+      });
+    });
+    return this.findMaterialIssueById(id);
+  }
+
+  /** Administrator: delete any Store Issue Note (moved to the Recycle Bin). A POSTED note is fully reversed first. */
+  async adminDeleteMaterialIssue(
+    id: string,
+    reasonInput: string,
+    ctx: StoreActorContext,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    this.assertStoreAdmin(ctx, 'Only an Administrator can delete a posted Store Issue Note.');
+    const reason = this.requireReason(reasonInput);
+    const issue = await this.findMaterialIssueById(id, companyId, allowedDivisionIds);
+
+    await this.materialIssueRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(MaterialIssue);
+      const locked = await repo.createQueryBuilder('mi').setLock('pessimistic_write').where('mi.id = :id', { id }).getOne();
+      if (!locked) throw new NotFoundException(`Material issue ${id} not found`);
+      const previousStatus = locked.status;
+      if (previousStatus === 'POSTED') {
+        await this.reversePostedIssue(manager, locked, ctx.userId, reason);
+      }
+      await repo.update(locked.id, {
+        status: previousStatus === 'POSTED' ? 'CANCELLED' : locked.status,
+        ...(previousStatus === 'POSTED' ? { cancelledBy: ctx.userId || null, cancelledAt: new Date() } : {}),
+        deletedAt: new Date(),
+        deletedBy: ctx.userId || null,
+        updatedBy: ctx.userId || null,
+      } as any);
+      await this.auditStore(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_DELETE',
+        targetType: 'STORE_ISSUE_NOTE',
+        targetId: locked.id,
+        targetName: locked.issueNumber,
+        previousStatus,
+        details:
+          previousStatus === 'POSTED'
+            ? `Administrator deleted posted Store Issue Note ${locked.issueNumber} after reversing its stock and GL consumption journal.`
+            : `Administrator deleted Store Issue Note ${locked.issueNumber}.`,
+        reason,
+      });
+    });
+    return { id: issue.id, issueNumber: issue.issueNumber, deleted: true };
+  }
+
+  /**
+   * Apply the stock movements of a Material Return's lines (usable stock back
+   * into the store at cost; scrap / damaged items into the scrap or quarantine
+   * pool only). Shared by first posting and by an Administrator's posted edit.
+   */
+  private async applyReturnLines(
+    manager: EntityManager,
+    locked: MaterialReturn,
+    lines: MaterialReturnLine[],
+    warehouseId: string,
+    userId: string | null | undefined,
+    noteSuffix = '',
+  ): Promise<void> {
+    for (const line of lines) {
+      const qty = Number(line.quantity || 0);
+      if (qty <= 0) continue;
+
+      const { postQty, postUomId } = await this.convertToBaseUom(manager, line.itemId, line.uomId, qty);
+      const cond = (line.conditionCode || locked.conditionCode || 'GOOD').toUpperCase();
+      const isUsable = cond === 'GOOD' || cond === 'REUSABLE';
+
+      if (!isUsable) {
+        // Scrap / damaged items never re-enter usable stock: they go to the
+        // scrap or quarantine pool only and carry no stock_ledger movement,
+        // so the ledger always equals on-hand (C2).
+        const pool: 'scrap' | 'quarantine' = cond === 'DAMAGED' || cond === 'QUARANTINE' ? 'quarantine' : 'scrap';
+        await this.addToScrapOrQuarantinePool(manager, locked.companyId, line.itemId, warehouseId, postUomId, postQty, pool);
+        continue;
+      }
+
+      // Value the return at the cost it was issued at (when linked to a SIN),
+      // otherwise at the store's current weighted average cost.
+      let baseUnitCost = 0;
+      if (locked.issueId) {
+        const issued: Array<{ unit_cost: string | number | null }> = await manager.query(
+          `SELECT unit_cost FROM stock_ledger
+            WHERE company_id = $1 AND reference_type = 'MATERIAL_ISSUE' AND reference_id = $2
+              AND item_id = $3 AND direction = 'OUT' AND COALESCE(unit_cost, 0) > 0
+            ORDER BY created_at DESC LIMIT 1`,
+          [locked.companyId, locked.issueId, line.itemId],
+        );
+        baseUnitCost = Number(issued?.[0]?.unit_cost || 0);
+      }
+      if (!(baseUnitCost > 0)) {
+        baseUnitCost =
+          Number(
+            (await this.inventoryBalanceService.getEffectiveUnitCost?.(locked.companyId, line.itemId, warehouseId, manager)) || 0,
+          ) || 0;
+      }
+
+      await this.stockLedgerService.create(
+        {
+          companyId: locked.companyId,
+          transactionType: 'MATERIAL_RETURN',
+          transactionDate: new Date(),
+          itemId: line.itemId,
+          warehouseId,
+          batchId: line.batchId || undefined,
+          quantity: postQty,
+          unitCost: baseUnitCost > 0 ? baseUnitCost : null,
+          totalCost: baseUnitCost > 0 ? Number((postQty * baseUnitCost).toFixed(4)) : null,
+          uomId: postUomId,
+          direction: 'IN',
+          referenceType: 'MATERIAL_RETURN',
+          referenceId: locked.id,
+          referenceNumber: locked.returnNumber,
+          notes: `Material return ${locked.returnNumber} [${cond}]${postQty !== qty ? ` (${qty} converted to ${postQty})` : ''}${noteSuffix}`,
+          createdBy: userId || undefined,
+          divisionId: locked.divisionId,
+          sectionId: locked.sectionId,
+          departmentId: locked.departmentId || locked.fromDepartmentId,
+        },
+        manager,
+      );
+      await this.inventoryBalanceService.updateBalance(
+        locked.companyId, line.itemId, warehouseId, null, line.batchId, postUomId, postQty, 'IN', manager,
+      );
+    }
+  }
+
+  /** Undo the scrap / quarantine pool entries a posted return added. */
+  private async reverseReturnPools(
+    manager: EntityManager,
+    locked: MaterialReturn,
+    lines: MaterialReturnLine[],
+    warehouseId: string,
+  ): Promise<void> {
+    for (const line of lines) {
+      const qty = Number(line.quantity || 0);
+      if (qty <= 0) continue;
+      const cond = (line.conditionCode || locked.conditionCode || 'GOOD').toUpperCase();
+      if (cond === 'GOOD' || cond === 'REUSABLE') continue;
+      const pool = cond === 'DAMAGED' || cond === 'QUARANTINE' ? 'quarantineQty' : 'scrapQty';
+      const conv = await this.convertToBaseUom(manager, line.itemId, line.uomId, qty);
+      const balRepo = manager.getRepository(InventoryBalance);
+      const bal = await balRepo.findOne({
+        where: { companyId: locked.companyId, itemId: line.itemId, warehouseId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (bal) {
+        (bal as any)[pool] = Math.max(0, Number((bal as any)[pool] || 0) - conv.postQty);
+        await balRepo.save(bal);
+      }
+    }
+  }
+
+  private async returnWarehouseId(manager: EntityManager, storeId: string | null | undefined): Promise<string> {
+    const store = storeId ? await manager.getRepository(Store).findOne({ where: { id: storeId } }) : null;
+    if (!store?.warehouseId) {
+      throw new BadRequestException('Return store has no linked warehouse; cannot post inventory');
+    }
+    return store.warehouseId;
+  }
+
+  /** Full reversal of a POSTED Material Return (stock, pools and GL) inside `manager`'s transaction. */
+  private async reversePostedReturn(
+    manager: EntityManager,
+    locked: MaterialReturn,
+    userId: string | null | undefined,
+    reason: string,
+  ): Promise<void> {
+    const warehouseId = await this.returnWarehouseId(manager, locked.storeId);
+    const lines = await manager.getRepository(MaterialReturnLine).find({
+      where: { returnId: locked.id },
+      order: { lineNumber: 'ASC' },
+    });
+    await this.reverseDocumentStock(manager, {
+      companyId: locked.companyId,
+      referenceType: 'MATERIAL_RETURN',
+      documentId: locked.id,
+      documentNumber: locked.returnNumber,
+      userId,
+      note: `Reversal of Material Return ${locked.returnNumber}: ${reason}`,
+      divisionId: locked.divisionId,
+      sectionId: locked.sectionId,
+      departmentId: locked.departmentId || locked.fromDepartmentId,
+    });
+    await this.reverseReturnPools(manager, locked, lines, warehouseId);
+    await this.syncStoreDocumentGl(
+      manager,
+      'RETURN',
+      {
+        id: locked.id,
+        companyId: locked.companyId,
+        number: locked.returnNumber,
+        date: locked.returnDate,
+        divisionId: locked.divisionId,
+        departmentId: locked.departmentId || locked.fromDepartmentId,
+        warehouseId,
+      },
+      userId,
+      reason,
+    );
+  }
+
+  /** Administrator: cancel any Material Return. A POSTED return is fully reversed (stock + GL) first. */
+  async adminCancelMaterialReturn(
+    id: string,
+    reasonInput: string,
+    ctx: StoreActorContext,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    this.assertStoreAdmin(ctx, 'Only an Administrator can cancel a posted Material Return.');
+    const reason = this.requireReason(reasonInput);
+    const record = await this.findMaterialReturnById(id, companyId, allowedDivisionIds);
+    if (record.status === 'CANCELLED') throw new BadRequestException('This Material Return is already cancelled.');
+
+    await this.materialReturnRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(MaterialReturn);
+      const locked = await repo.createQueryBuilder('mr').setLock('pessimistic_write').where('mr.id = :id', { id }).getOne();
+      if (!locked) throw new NotFoundException(`Material return ${id} not found`);
+      const previousStatus = locked.status;
+      if (previousStatus === 'CANCELLED') throw new BadRequestException('This Material Return is already cancelled.');
+      if (previousStatus === 'POSTED') {
+        await this.reversePostedReturn(manager, locked, ctx.userId, reason);
+      }
+      await repo.update(locked.id, {
+        status: 'CANCELLED',
+        cancelledBy: ctx.userId || null,
+        cancelledAt: new Date(),
+        updatedBy: ctx.userId || null,
+      } as any);
+      await this.auditStore(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_CANCEL',
+        targetType: 'STORE_MATERIAL_RETURN',
+        targetId: locked.id,
+        targetName: locked.returnNumber,
+        previousStatus,
+        details:
+          previousStatus === 'POSTED'
+            ? `Administrator cancelled posted Material Return ${locked.returnNumber}; returned stock taken back out and GL journal reversed.`
+            : `Administrator cancelled Material Return ${locked.returnNumber}.`,
+        reason,
+      });
+    });
+    return this.findMaterialReturnById(id);
+  }
+
+  /** Administrator: reopen a CANCELLED Material Return as DRAFT. */
+  async adminReopenMaterialReturn(
+    id: string,
+    reasonInput: string,
+    ctx: StoreActorContext,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    this.assertStoreAdmin(ctx, 'Only an Administrator can reopen a Material Return.');
+    const reason = this.requireReason(reasonInput);
+    const record = await this.findMaterialReturnById(id, companyId, allowedDivisionIds);
+    if (record.status !== 'CANCELLED') {
+      throw new BadRequestException('Only a cancelled Material Return can be reopened.');
+    }
+    await this.materialReturnRepo.manager.transaction(async (manager) => {
+      await manager.getRepository(MaterialReturn).update(id, {
+        status: 'DRAFT',
+        cancelledBy: null,
+        cancelledAt: null,
+        postedBy: null,
+        postedAt: null,
+        updatedBy: ctx.userId || null,
+      } as any);
+      await this.auditStore(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN',
+        targetType: 'STORE_MATERIAL_RETURN',
+        targetId: record.id,
+        targetName: record.returnNumber,
+        previousStatus: 'CANCELLED',
+        details: `Administrator reopened Material Return ${record.returnNumber} as DRAFT.`,
+        reason,
+      });
+    });
+    return this.findMaterialReturnById(id);
+  }
+
+  /** Administrator: delete any Material Return (moved to the Recycle Bin). A POSTED return is fully reversed first. */
+  async adminDeleteMaterialReturn(
+    id: string,
+    reasonInput: string,
+    ctx: StoreActorContext,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    this.assertStoreAdmin(ctx, 'Only an Administrator can delete a posted Material Return.');
+    const reason = this.requireReason(reasonInput);
+    const record = await this.findMaterialReturnById(id, companyId, allowedDivisionIds);
+
+    await this.materialReturnRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(MaterialReturn);
+      const locked = await repo.createQueryBuilder('mr').setLock('pessimistic_write').where('mr.id = :id', { id }).getOne();
+      if (!locked) throw new NotFoundException(`Material return ${id} not found`);
+      const previousStatus = locked.status;
+      if (previousStatus === 'POSTED') {
+        await this.reversePostedReturn(manager, locked, ctx.userId, reason);
+      }
+      await repo.update(locked.id, {
+        status: previousStatus === 'POSTED' ? 'CANCELLED' : locked.status,
+        ...(previousStatus === 'POSTED' ? { cancelledBy: ctx.userId || null, cancelledAt: new Date() } : {}),
+        deletedAt: new Date(),
+        deletedBy: ctx.userId || null,
+        updatedBy: ctx.userId || null,
+      } as any);
+      await this.auditStore(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_DELETE',
+        targetType: 'STORE_MATERIAL_RETURN',
+        targetId: locked.id,
+        targetName: locked.returnNumber,
+        previousStatus,
+        details:
+          previousStatus === 'POSTED'
+            ? `Administrator deleted posted Material Return ${locked.returnNumber} after reversing its stock and GL journal.`
+            : `Administrator deleted Material Return ${locked.returnNumber}.`,
+        reason,
+      });
+    });
+    return { id: record.id, returnNumber: record.returnNumber, deleted: true };
+  }
+
+  /**
+   * Stock vs Ledger reconciliation for the stores the caller can see (C2):
+   * per item and store warehouse, the net of `stock_ledger` against
+   * `inventory_balances.on_hand`. `drifted` lists every pair that differs.
+   */
+  async getStockReconciliation(
+    companyId: string,
+    query?: { storeId?: string },
+    allowedDivisionIds?: DivisionAccess,
+  ) {
+    const storeQb = this.storeRepo.createQueryBuilder('s').where('s.company_id = :companyId', { companyId });
+    if (query?.storeId) storeQb.andWhere('s.id = :storeId', { storeId: query.storeId });
+    applyDivisionScopeFilter(storeQb as any, 's.division_id', allowedDivisionIds);
+    const stores = await storeQb.getMany();
+    const warehouseIds = Array.from(new Set(stores.map((s) => s.warehouseId).filter(Boolean))) as string[];
+    if (warehouseIds.length === 0) {
+      return { checkedAt: new Date().toISOString(), pairs: 0, inSync: 0, driftCount: 0, drifted: [] };
+    }
+
+    const rows: Array<{
+      item_id: string;
+      warehouse_id: string;
+      item_code: string | null;
+      item_name: string | null;
+      warehouse_name: string | null;
+      ledger_qty: string | number;
+      on_hand: string | number;
+    }> = await this.storeRepo.manager.query(
+      `WITH l AS (
+         SELECT item_id, warehouse_id, SUM(CASE WHEN direction = 'IN' THEN quantity ELSE -quantity END) AS ledger_qty
+           FROM stock_ledger
+          WHERE company_id = $1 AND warehouse_id = ANY($2::uuid[])
+            AND transaction_type NOT IN ('MATERIAL_RETURN_SCRAP', 'PRODUCTION_SCRAP')
+          GROUP BY item_id, warehouse_id
+       ), b AS (
+         SELECT item_id, warehouse_id, SUM(on_hand) AS on_hand
+           FROM inventory_balances
+          WHERE company_id = $1 AND warehouse_id = ANY($2::uuid[])
+          GROUP BY item_id, warehouse_id
+       )
+       SELECT COALESCE(l.item_id, b.item_id) AS item_id,
+              COALESCE(l.warehouse_id, b.warehouse_id) AS warehouse_id,
+              i.item_code, i.name AS item_name, w.name AS warehouse_name,
+              COALESCE(l.ledger_qty, 0) AS ledger_qty,
+              COALESCE(b.on_hand, 0) AS on_hand
+         FROM l
+         FULL JOIN b ON b.item_id = l.item_id AND b.warehouse_id = l.warehouse_id
+         LEFT JOIN items i ON i.id = COALESCE(l.item_id, b.item_id)
+         LEFT JOIN warehouses w ON w.id = COALESCE(l.warehouse_id, b.warehouse_id)`,
+      [companyId, warehouseIds],
+    );
+
+    const drifted = (rows || [])
+      .map((r) => {
+        const ledgerQty = Number(Number(r.ledger_qty || 0).toFixed(4));
+        const onHand = Number(Number(r.on_hand || 0).toFixed(4));
+        return {
+          itemId: r.item_id,
+          itemCode: r.item_code,
+          itemName: r.item_name,
+          warehouseId: r.warehouse_id,
+          warehouseName: r.warehouse_name,
+          ledgerQty,
+          onHand,
+          difference: Number((onHand - ledgerQty).toFixed(4)),
+        };
+      })
+      .filter((r) => Math.abs(r.difference) > 0.0001)
+      .sort((a, b) => Math.abs(b.difference) - Math.abs(a.difference));
+
+    const pairs = rows?.length || 0;
+    return {
+      checkedAt: new Date().toISOString(),
+      pairs,
+      inSync: pairs - drifted.length,
+      driftCount: drifted.length,
+      drifted,
+    };
   }
 
   // ==================== DASHBOARD ====================

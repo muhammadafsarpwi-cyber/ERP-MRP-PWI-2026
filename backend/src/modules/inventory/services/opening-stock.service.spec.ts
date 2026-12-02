@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { OpeningStockService } from './opening-stock.service';
 
 describe('OpeningStockService — bulk posting, safe reversal & restore', () => {
@@ -8,6 +8,8 @@ describe('OpeningStockService — bulk posting, safe reversal & restore', () => 
   const ITEM_2 = 'item-2';
   const UOM_KG = 'uom-kg';
   const USER_ID = 'user-admin-1';
+  const ADMIN = { userId: USER_ID, isAdmin: true };
+  const REASON = 'Physical count correction';
 
   let mockManager: any;
   let dataSource: any;
@@ -141,7 +143,7 @@ describe('OpeningStockService — bulk posting, safe reversal & restore', () => 
     });
 
     await expect(
-      service.reverseBatch(COMPANY, 'OPN-20261127-200', WH, USER_ID),
+      service.reverseBatch(COMPANY, 'OPN-20261127-200', WH, USER_ID, ADMIN, REASON),
     ).rejects.toThrow(BadRequestException);
 
     expect(balanceService.updateBalance).not.toHaveBeenCalled();
@@ -184,7 +186,7 @@ describe('OpeningStockService — bulk posting, safe reversal & restore', () => 
       return [];
     });
 
-    const res = await service.reverseBatch(COMPANY, 'OPN-20261127-201', WH, USER_ID);
+    const res = await service.reverseBatch(COMPANY, 'OPN-20261127-201', WH, USER_ID, ADMIN, REASON);
 
     expect(res).toMatchObject({
       reversed: true,
@@ -255,7 +257,7 @@ describe('OpeningStockService — bulk posting, safe reversal & restore', () => 
       return [];
     });
 
-    const res = await service.restoreBatch(COMPANY, 'OPN-20261127-201', WH, USER_ID);
+    const res = await service.restoreBatch(COMPANY, 'OPN-20261127-201', WH, USER_ID, ADMIN, REASON);
 
     expect(res).toMatchObject({
       restored: true,
@@ -296,13 +298,96 @@ describe('OpeningStockService — bulk posting, safe reversal & restore', () => 
       if (sql.includes('FROM opening_stock_batches')) return [];
       return [];
     });
-    await expect(service.restoreBatch(COMPANY, 'OPN-MISSING', WH, USER_ID)).rejects.toThrow(NotFoundException);
+    await expect(service.restoreBatch(COMPANY, 'OPN-MISSING', WH, USER_ID, ADMIN, REASON)).rejects.toThrow(NotFoundException);
 
     mockManager.query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM erp_users')) return [{ id: USER_ID }];
       if (sql.includes('FROM opening_stock_batches')) return [{ id: 'b1', status: 'POSTED' }];
       return [];
     });
-    await expect(service.restoreBatch(COMPANY, 'OPN-ACTIVE', WH, USER_ID)).rejects.toThrow(BadRequestException);
+    await expect(service.restoreBatch(COMPANY, 'OPN-ACTIVE', WH, USER_ID, ADMIN, REASON)).rejects.toThrow(BadRequestException);
+  });
+
+  describe('C3 - Administrator authority over posted opening stock', () => {
+    it('refuses reverse, restore, edit and delete for a regular user', async () => {
+      const user = { userId: 'u-2', isAdmin: false };
+      await expect(service.reverseBatch(COMPANY, 'OPN-1', WH, 'u-2', user, REASON)).rejects.toThrow(ForbiddenException);
+      await expect(service.restoreBatch(COMPANY, 'OPN-1', WH, 'u-2', user, REASON)).rejects.toThrow(ForbiddenException);
+      await expect(service.updateLine(COMPANY, 'l-1', { quantity: 5, reason: REASON }, user)).rejects.toThrow(ForbiddenException);
+      await expect(service.deleteLine(COMPANY, 'l-1', user, REASON)).rejects.toThrow(ForbiddenException);
+      await expect(service.deleteBatch(COMPANY, 'OPN-1', user, REASON)).rejects.toThrow(ForbiddenException);
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('requires a reason of at least 5 characters even for an Administrator', async () => {
+      await expect(service.reverseBatch(COMPANY, 'OPN-1', WH, USER_ID, ADMIN, '  ')).rejects.toThrow(BadRequestException);
+      await expect(service.deleteBatch(COMPANY, 'OPN-1', ADMIN, 'abc')).rejects.toThrow(BadRequestException);
+    });
+
+    it('writes an activity_logs row with the reason inside the reversal transaction', async () => {
+      mockManager.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM erp_users')) return [{ id: USER_ID }];
+        if (sql.includes('SELECT * FROM opening_stock_batches'))
+          return [{ id: 'b-9', company_id: COMPANY, reference_number: 'OPN-9', warehouse_id: WH, status: 'POSTED', total_quantity: 5, total_value: 500 }];
+        if (sql.includes('FROM opening_stock_batch_lines'))
+          return [{ id: 'bl-1', item_id: ITEM_1, uom_id: UOM_KG, quantity: '5', unit_cost: '100', batch_id: null }];
+        if (sql.includes('FROM inventory_balances')) return [{ on_hand: '50' }];
+        return [];
+      });
+      (service as any).resolveOrSnapshotBatch = jest.fn().mockResolvedValue({
+        id: 'b-9', company_id: COMPANY, reference_number: 'OPN-9', warehouse_id: WH, status: 'POSTED', total_quantity: 5, total_value: 500,
+      });
+      await service.reverseBatch(COMPANY, 'OPN-9', WH, USER_ID, ADMIN, REASON);
+      const audit = mockManager.query.mock.calls.find(([sql]: [string]) => sql.includes('INSERT INTO activity_logs'));
+      expect(audit).toBeDefined();
+      expect(audit[1][2]).toBe('ADMIN_OVERRIDE_CANCEL');
+      expect(audit[1][3]).toBe('OPENING_STOCK_BATCH');
+      expect(audit[1][6]).toContain(REASON);
+    });
+  });
+
+  describe('C1 - Opening Stock GL journal', () => {
+    it('books DR 1210 / CR 3900 for the batch value inside the posting transaction', async () => {
+      const autoPosting = { syncInventoryDocumentJournal: jest.fn().mockResolvedValue(null) };
+      service = new OpeningStockService(dataSource, ledgerService, balanceService, batchService, autoPosting as any);
+      mockManager.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM erp_users')) return [{ id: USER_ID }];
+        if (sql.includes('FROM warehouses')) return [{ id: WH, name: 'Main Warehouse', code: 'WH-01', division_id: 'div-1' }];
+        if (sql.includes('FROM opening_stock_batches')) return [];
+        if (sql.includes('AS value')) return [{ value: '1500' }];
+        return [];
+      });
+      await service.postOpeningStock(
+        { companyId: COMPANY, warehouseId: WH, referenceNumber: 'OPN-GL-1', lines: [{ itemId: ITEM_1, uomId: UOM_KG, quantity: 15, unitCost: 100 }] } as any,
+        USER_ID,
+      );
+      expect(autoPosting.syncInventoryDocumentJournal).toHaveBeenCalledTimes(1);
+      const call = autoPosting.syncInventoryDocumentJournal.mock.calls[0][0];
+      expect(call.manager).toBe(mockManager);
+      expect(call.referenceType).toBe('OPENING_STOCK');
+      expect(call.offsetAccountCode).toBe('3900');
+      expect(call.targetInventoryChange).toBe(1500);
+      expect(call.divisionId).toBe('div-1');
+      expect(call.memo).toContain('Main Warehouse');
+    });
+  });
+
+  describe('C2 - deleteBatch reverses only the net stock of the batch', () => {
+    it('does not take an already REVERSED batch out of stock a second time', async () => {
+      mockManager.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('SELECT * FROM opening_stock_batches'))
+          return [{ id: 'b-1', company_id: COMPANY, reference_number: 'OPN-R', warehouse_id: WH, status: 'REVERSED' }];
+        if (sql.includes('GROUP BY item_id, warehouse_id, location_id, batch_id, uom_id'))
+          return [
+            { item_id: ITEM_1, warehouse_id: WH, location_id: null, batch_id: null, uom_id: UOM_KG, net_qty: '0', row_count: '2' },
+            { item_id: ITEM_2, warehouse_id: WH, location_id: null, batch_id: null, uom_id: UOM_KG, net_qty: '30', row_count: '1' },
+          ];
+        return [];
+      });
+      const res = await service.deleteBatch(COMPANY, 'OPN-R', ADMIN, REASON);
+      expect(balanceService.updateBalance).toHaveBeenCalledTimes(1);
+      expect(balanceService.updateBalance).toHaveBeenCalledWith(COMPANY, ITEM_2, WH, null, null, UOM_KG, 30, 'OUT', mockManager);
+      expect(res.deletedLines).toBe(3);
+    });
   });
 });

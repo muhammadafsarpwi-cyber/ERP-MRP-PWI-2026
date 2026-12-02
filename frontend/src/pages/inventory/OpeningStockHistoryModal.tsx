@@ -90,10 +90,12 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
   onHistoryChanged,
 }) => {
   const { token } = theme.useToken();
-  const { message } = App.useApp();
-  const { can } = usePermission();
-  const canReverseRestore = can('inventory.opening_stock.reverse');
-  const canUpdateLine = can('inventory.opening_stock.update');
+  const { message, modal } = App.useApp();
+  const { can, isAdmin } = usePermission();
+  // Posted opening stock has moved stock and GL: only an Administrator may change it, with a reason.
+  const canReverseRestore = isAdmin && can('inventory.opening_stock.reverse');
+  const canUpdateLine = isAdmin && can('inventory.opening_stock.update');
+  const [actionReason, setActionReason] = useState('');
 
   const [batches, setBatches] = useState<OpeningStockHistoryBatch[]>([]);
   const [loading, setLoading] = useState(false);
@@ -149,13 +151,53 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
     }
   }, [open, fetchHistory]);
 
+  const askLineEditReason = () =>
+    new Promise<string | null>((resolve) => {
+      let reason = '';
+      modal.confirm({
+        title: 'Confirm change to posted opening stock',
+        okText: 'Save Change',
+        cancelText: 'Cancel',
+        width: 500,
+        content: (
+          <div>
+            <div style={{ marginBottom: 10 }}>
+              Stock balance and the opening GL journal are adjusted by the difference in one transaction.
+            </div>
+            <Text strong>Reason (required)</Text>
+            <Input.TextArea
+              rows={3}
+              maxLength={500}
+              style={{ marginTop: 4 }}
+              placeholder="Enter at least 5 characters. The reason is recorded in the audit trail."
+              onChange={(e) => {
+                reason = e.target.value;
+              }}
+            />
+          </div>
+        ),
+        onOk: () => {
+          if (reason.trim().length < 5) {
+            message.error('Please enter a reason of at least 5 characters.');
+            return Promise.reject(new Error('reason required'));
+          }
+          resolve(reason.trim());
+          return undefined;
+        },
+        onCancel: () => resolve(null),
+      });
+    });
+
   const handleSaveLineEdit = async (ledgerId: string) => {
+    const reason = await askLineEditReason();
+    if (!reason) return;
     setSavingLine(true);
     try {
       await apiService.put(`/inventory/opening-stock/lines/${ledgerId}`, {
         quantity: editQty,
         unitCost: editUnitCost,
         notes: editNotes,
+        reason,
       });
       message.success('Opening stock line updated and stock balance synced');
       setEditingLedgerId(null);
@@ -170,21 +212,28 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
 
   const handleConfirmBatchAction = async () => {
     if (!actionTarget) return;
+    if (actionReason.trim().length < 5) {
+      message.error('Please enter a reason of at least 5 characters.');
+      return;
+    }
     setActing(true);
     try {
       const encodedRef = encodeURIComponent(actionTarget.referenceNumber);
       if (actionTarget.kind === 'reverse') {
         await apiService.post(`/inventory/opening-stock/batches/${encodedRef}/reverse`, {
           warehouseId: actionTarget.warehouseId,
+          reason: actionReason.trim(),
         });
         message.success(`Batch ${actionTarget.referenceNumber} safely reversed and stock deducted`);
       } else {
         await apiService.post(`/inventory/opening-stock/batches/${encodedRef}/restore`, {
           warehouseId: actionTarget.warehouseId,
+          reason: actionReason.trim(),
         });
         message.success(`Batch ${actionTarget.referenceNumber} restored and re-posted to stock`);
       }
       setActionTarget(null);
+      setActionReason('');
       await fetchHistory();
       onHistoryChanged?.();
     } catch (err: any) {
@@ -741,7 +790,7 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
             </span>
           </Space>
         }
-        onCancel={() => !acting && setActionTarget(null)}
+        onCancel={() => { if (!acting) { setActionTarget(null); setActionReason(''); } }}
         onOk={handleConfirmBatchAction}
         confirmLoading={acting}
         okText={actionTarget?.kind === 'reverse' ? 'Confirm Safe Reversal' : 'Confirm Restore & Re-Post'}
@@ -752,7 +801,19 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
           {actionTarget?.kind === 'reverse'
             ? `This will post exact reversing OUT ledger entries for all ${actionTarget.lineCount} item(s) (${actionTarget.totalQuantity.toLocaleString()} total qty) under ${actionTarget.referenceNumber} and deduct stock from ${actionTarget.warehouseName}. Reversal will be blocked automatically if any quantity has already been consumed.`
             : `This will re-post all ${actionTarget?.lineCount || 0} preserved item(s) (${actionTarget?.totalQuantity.toLocaleString() || 0} total qty) under ${actionTarget?.referenceNumber} back into ${actionTarget?.warehouseName} and set the batch status back to POSTED.`}
+          {' '}The opening GL journal (Raw Material Inventory / Opening Balance Equity) is adjusted in the same transaction.
         </Text>
+        <div style={{ marginTop: 12 }}>
+          <Text strong>Reason (required)</Text>
+          <Input.TextArea
+            rows={3}
+            maxLength={500}
+            style={{ marginTop: 4 }}
+            value={actionReason}
+            placeholder="Enter at least 5 characters. The reason is recorded in the audit trail."
+            onChange={(e) => setActionReason(e.target.value)}
+          />
+        </div>
       </Modal>
     </>
   );
