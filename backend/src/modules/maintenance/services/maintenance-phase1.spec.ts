@@ -191,25 +191,40 @@ describe('MaintenanceJobCardService - Phase 1 (C1 / C2 / C3)', () => {
       ).rejects.toThrow('has not been saved on this job card');
     });
 
-    it('costs technician labour from the duration and hourly rate', async () => {
+    it('records work logs as time only - no labour cost', async () => {
       const log: any = await service.addWorkLog(
         'jc-1',
-        { workDescription: 'Replaced bearing', startedAt: '2026-12-02T08:00:00Z', endedAt: '2026-12-02T09:30:00Z', hourlyRate: 600 } as any,
+        { workDescription: 'Replaced bearing', startedAt: '2026-12-02T08:00:00Z', endedAt: '2026-12-02T09:30:00Z' } as any,
         'u',
         USER,
       );
-      expect(log).toEqual(expect.objectContaining({ durationMinutes: 90, hourlyRate: 600, labourCost: 900 }));
+      expect(log.durationMinutes).toBe(90);
+      expect(log).not.toHaveProperty('labourCost');
+      expect(log).not.toHaveProperty('hourlyRate');
     });
 
-    it('falls back to the technician master hourly rate', async () => {
-      (service as any).maintenanceTechnicianRepo.findOne = jest.fn().mockResolvedValue({ hourlyRate: '400' });
-      const log: any = await service.addWorkLog(
-        'jc-1',
-        { workDescription: 'Alignment', startedAt: '2026-12-02T08:00:00Z', endedAt: '2026-12-02T08:30:00Z' } as any,
-        'u',
-        USER,
-      );
-      expect(log.labourCost).toBe(200);
+    it('accepts raw material / fabricated material for a repair, and checks it with the material rule', async () => {
+      await service.addPart('jc-1', { quantity: 1.5, itemId: ITEM, storeId: STORE } as any, 'u', USER);
+      const check = queries.find((q) => q.sql.includes('FROM items'))!;
+      expect(check.sql).toContain("'RAW_MATERIAL'");
+      expect(check.sql).toContain("'SEMI_FINISHED'");
+      expect(storeService.issueForMaintenanceTx).toHaveBeenCalled();
+    });
+
+    it('lists every part issued to the machine, including reversed lines, with SIN numbers', async () => {
+      queryHandler = (sql) =>
+        sql.includes('WHERE jc.machine_id = $1')
+          ? [
+              { id: 'p-1', jobCardNo: 'JC-1', partName: 'Bolt M12', quantity: '4', totalCost: '120', issueNumber: 'SIN-20261202-1001', reversedAt: null },
+              { id: 'p-2', jobCardNo: 'JC-0', partName: 'Bearing', quantity: '1', totalCost: '1250', issueNumber: 'SIN-20261201-1002', reversedAt: new Date(), reversalReason: 'Wrong size' },
+            ]
+          : [];
+      const history = await service.getMachinePartsHistory('m-1');
+      expect(history).toHaveLength(2);
+      expect(history[0]).toEqual(expect.objectContaining({ quantity: 4, totalCost: 120, issueNumber: 'SIN-20261202-1001', reversed: false }));
+      expect(history[1].reversed).toBe(true);
+      const sql = queries.find((q) => q.sql.includes('WHERE jc.machine_id = $1'))!.sql;
+      expect(sql).not.toContain('p.deleted_at IS NULL');
     });
 
     it('rejects a work log that ends before it starts', async () => {
@@ -425,22 +440,22 @@ describe('MaintenanceJobCardService - Phase 1 (C1 / C2 / C3)', () => {
   });
 
   describe('Pre-close cost confirmation', () => {
-    const costs = (parts: number, labour: number) => {
-      queryHandler = (sql) => {
-        if (sql.includes('SUM(total_cost)')) return [{ total: parts }];
-        if (sql.includes('SUM(labour_cost)')) return [{ cost: labour, minutes: 90 }];
-        return [];
-      };
+    // Parts / material lines on the job card (no labour cost).
+    const costs = (...lineCosts: number[]) => {
+      queryHandler = (sql) =>
+        sql.includes('FROM maintenance_job_card_parts p') && sql.includes('WHERE p.job_card_id = $1')
+          ? lineCosts.map((c, i) => ({ id: `p-${i}`, partName: `Part ${i}`, quantity: '1', totalCost: String(c), issueSource: 'SIN', issueNumber: `SIN-${i}` }))
+          : [];
     };
 
     it('refuses to close without a reviewed cost breakdown, even at Rs 0.00', async () => {
       card.currentStatus = JobCardStatus.PENDING_VERIFICATION;
-      costs(0, 0);
-      await expect(service.verify('jc-1', 'u')).rejects.toThrow('Review and confirm the cost breakdown');
+      costs();
+      await expect(service.verify('jc-1', 'u')).rejects.toThrow('Review and confirm the spare parts and material cost');
       await expect(service.verify('jc-1', 'u', undefined, { costConfirmed: true, confirmedTotalCost: 0 })).resolves.toBeDefined();
     });
 
-    it('rejects a confirmation whose total no longer matches Parts + Labour', async () => {
+    it('rejects a confirmation whose total no longer matches the parts / material lines', async () => {
       card.currentStatus = JobCardStatus.PENDING_VERIFICATION;
       costs(2500, 750);
       await expect(
@@ -453,14 +468,15 @@ describe('MaintenanceJobCardService - Phase 1 (C1 / C2 / C3)', () => {
       costs(2500, 750);
       await service.approve('jc-1', 'u', 'Done', { costConfirmed: true, confirmedTotalCost: 3250 });
       const saved = repos.get(MaintenanceJobCard).save.mock.calls[0][0];
-      expect(saved).toEqual(expect.objectContaining({ confirmedPartsCost: 2500, confirmedLabourCost: 750, confirmedTotalCost: 3250, costConfirmedBy: 'erp-user' }));
+      expect(saved).toEqual(expect.objectContaining({ confirmedPartsCost: 3250, confirmedTotalCost: 3250, costConfirmedBy: 'erp-user' }));
+      expect(saved).not.toHaveProperty('confirmedLabourCost');
       const history = manager.save.mock.calls.map((c: any[]) => c[0]).find((r: any) => r.toStatus === JobCardStatus.CLOSED);
-      expect(history.remarks).toContain('Parts Rs 2,500.00 + Labour Rs 750.00 = Total Rs 3,250.00');
+      expect(history.remarks).toContain('Parts / material cost confirmed: Rs 3,250.00 (2 issued line(s))');
     });
 
     it('the technician Close Job (complete) also requires the cost review', async () => {
       card.currentStatus = JobCardStatus.IN_PROGRESS;
-      costs(0, 0);
+      costs();
       await expect(service.complete('jc-1', {} as any, 'u')).rejects.toThrow('before you close');
     });
   });

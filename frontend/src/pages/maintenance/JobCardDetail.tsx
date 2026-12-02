@@ -145,7 +145,7 @@ export const JobCardDetail: React.FC = () => {
 
   const run = async (action: { label: string; endpoint: string; permission: string }, body: any = {}) => {
     if (!id) return;
-    // Close Job / Review / Close need the reviewed cost breakdown (Parts + Labour = Total).
+    // Close Job / Review / Close need the reviewed parts and material cost.
     if (['complete', 'submit-for-verification', 'verify', 'approve', 'close'].includes(action.endpoint) && action.endpoint !== 'reject') {
       const cost = await confirmJobCardCost(id, card?.jobCardNo, action.label);
       if (!cost) return;

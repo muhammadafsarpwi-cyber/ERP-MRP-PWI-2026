@@ -36,3 +36,16 @@ export function isStoreItemRecord(item: { isStoreItem?: boolean | null; is_store
   const type = String(item.itemType ?? item.item_type ?? '').trim().toUpperCase().replace(/[-\s]+/g, '_');
   return flag && !NON_STORE_ITEM_TYPES.includes(type);
 }
+
+/**
+ * Item types a Maintenance job card may draw from a Store besides Store Items:
+ * raw material and semi-finished stock used to fabricate a repair part
+ * (plates, rods, pipes, fabricated brackets).
+ */
+export const MAINTENANCE_MATERIAL_ITEM_TYPES: readonly string[] = ['RAW_MATERIAL', 'RM', 'SEMI_FINISHED', 'SFG'];
+
+/** SQL condition: a Store Item, or raw material / fabricated material a job card may consume. */
+export function maintenanceMaterialCondition(flagExpr = 'i.is_store_item', typeExpr = 'i.item_type'): string {
+  const materials = MAINTENANCE_MATERIAL_ITEM_TYPES.map((t) => `'${t}'`).join(', ');
+  return `(${storeItemCondition(flagExpr, typeExpr)} OR UPPER(REPLACE(COALESCE(${typeExpr}, ''), ' ', '_')) IN (${materials}))`;
+}

@@ -73,7 +73,7 @@ import { maintenanceCache } from './maintenanceCache';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
 import { confirmJobCardCost } from './jobCardCost';
-import { isStoreScopedItem } from '../../utils/storeItemScope';
+import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
 
 const uName = (u: any) => (u && (u.displayName || u.fullName || u.firstName || u.email || u.userName)) || '—';
@@ -465,8 +465,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     maintenanceCache.getDepartments().then((depts) => setDepartmentsList(depts || [])).catch(() => {});
   }, [open]);
 
-  // Only Store Items (is_store_item = true, non-production types) can be issued to a job card.
-  const storeItemsList = useMemo(() => (itemsList || []).filter((i: any) => isStoreScopedItem(i)), [itemsList]);
+  // Store Items, plus raw material and fabricated (semi-finished) material, can be issued to a job card.
+  const storeItemsList = useMemo(() => (itemsList || []).filter((i: any) => isMaintenanceMaterialItem(i)), [itemsList]);
 
   const loadPartSources = useCallback(async () => {
     if (!selectedCardId) {
@@ -794,7 +794,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       return;
     }
     if (!selectedItem) {
-      message.error('Select a Store Item. Only items marked as Store Items can be issued to a job card.');
+      message.error('Select a Store Item or material. Only Store Items, raw material and fabricated material can be issued to a job card.');
       return;
     }
     if (newPartQty <= 0) {
@@ -908,7 +908,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   const handleAddPartFromGrid = async () => {
     const selectedItem = storeItemsList.find((i) => i.id === gridItemId);
     if (!selectedItem) {
-      message.warning('Select a Store Item. Only items marked as Store Items can be added to a job card.');
+      message.warning('Select a Store Item or material. Only Store Items, raw material and fabricated material can be added to a job card.');
       return;
     }
     if (!gridQty || gridQty <= 0) {
@@ -1051,13 +1051,13 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
             <Col xs={24} sm={8} md={7}>
               <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Store Item <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+                Store Item / Material <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
               </div>
               <Select
                 showSearch
                 allowClear
                 size="small"
-                placeholder="Search Store Items..."
+                placeholder="Search Store Items and materials..."
                 style={{ width: '100%' }}
                 value={gridItemId || undefined}
                 onChange={handleSelectGridItem}
@@ -1172,7 +1172,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           locale={{
             emptyText: (
               <div style={{ padding: '12px 0', color: 'var(--theme-text-muted, #94a3b8)', textAlign: 'center' }}>
-                No spare parts recorded yet. Select a Store and a Store Item above and click <strong>Add</strong>, or link an existing Store Issue Note.
+                No spare parts recorded yet. Select a Store and a Store Item or material above and click <strong>Add</strong>, or link an existing Store Issue Note.
               </div>
             ),
           }}
@@ -1255,7 +1255,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 const src = String(r.issueSource || '').toUpperCase();
                 return (
                   <span className="erp-pill-badge erp-pill-badge--success" style={{ fontSize: 10 }}>
-                    {src === 'LINKED_SIN' ? 'Linked SIN' : src === 'SIN' ? 'Issued (SIN)' : 'In Stock (Store)'}
+                    {src === 'LINKED_SIN' ? 'Linked SIN' : src === 'SIN' ? 'Issued (SIN)' : 'In Stock (Store)'}{r.issueNumber ? ` ${r.issueNumber}` : ''}
                   </span>
                 );
               },

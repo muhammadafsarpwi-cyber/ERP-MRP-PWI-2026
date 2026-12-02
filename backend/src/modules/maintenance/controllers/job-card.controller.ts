@@ -217,6 +217,14 @@ export class MaintenanceJobCardController {
     return this.jobCardService.getPartSources(id);
   }
 
+  @Get('machine/:machineId/parts-history')
+  @RequirePermission('maintenance.job_card.view')
+  @ApiOperation({ summary: 'Every spare part / material line issued to a machine across its job cards, with Store Issue Note numbers (reversed lines included)' })
+  @ApiParam({ name: 'machineId', type: String })
+  getMachinePartsHistory(@Param('machineId') machineId: string) {
+    return this.jobCardService.getMachinePartsHistory(machineId);
+  }
+
   @Get(':id/time-metrics')
   @RequirePermission('maintenance.job_card.view')
   @ApiOperation({ summary: 'Time breakdown: reported, waiting / response, parts hold, on hold, active working, total closure' })
@@ -235,7 +243,7 @@ export class MaintenanceJobCardController {
 
   @Get(':id/cost-summary')
   @RequirePermission('maintenance.job_card.view')
-  @ApiOperation({ summary: 'Spare parts and technician labour cost of a job card' })
+  @ApiOperation({ summary: 'Spare parts and material cost of a job card, with every issued line' })
   @ApiParam({ name: 'id', type: String })
   getCostSummary(@Param('id') id: string) {
     return this.jobCardService.getCostSummary(id);

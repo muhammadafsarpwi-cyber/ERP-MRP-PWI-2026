@@ -196,7 +196,7 @@ export class MaintenanceJobCard extends SoftDeletableEntity {
   @Column({ name: 'cancel_reason', type: 'text', nullable: true })
   cancelReason: string | null;
 
-  /** Pre-close cost confirmation: who confirmed Parts + Labour = Total, and the amounts. */
+  /** Pre-close parts / material cost confirmation: who confirmed it, and the amounts. */
   @Column({ name: 'cost_confirmed_at', type: 'timestamp with time zone', nullable: true })
   costConfirmedAt: Date | null;
 
@@ -205,9 +205,6 @@ export class MaintenanceJobCard extends SoftDeletableEntity {
 
   @Column({ name: 'confirmed_parts_cost', type: 'decimal', precision: 15, scale: 2, nullable: true })
   confirmedPartsCost: number | null;
-
-  @Column({ name: 'confirmed_labour_cost', type: 'decimal', precision: 15, scale: 2, nullable: true })
-  confirmedLabourCost: number | null;
 
   @Column({ name: 'confirmed_total_cost', type: 'decimal', precision: 15, scale: 2, nullable: true })
   confirmedTotalCost: number | null;

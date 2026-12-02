@@ -53,3 +53,10 @@ export const STORE_ITEM_TYPE_OPTIONS = [
   { value: 'STATIONERY', label: 'Stationery' },
   { value: 'OTHER', label: 'Other' },
 ] as const;
+
+/** Item types a Maintenance job card may draw from a Store besides Store Items (raw / fabricated material). */
+export const MAINTENANCE_MATERIAL_ITEM_TYPES: ReadonlySet<string> = new Set(['RAW_MATERIAL', 'RM', 'SEMI_FINISHED', 'SFG']);
+
+/** Store Items plus raw material and semi-finished (fabricated) material - what a job card may consume. */
+export const isMaintenanceMaterialItem = (item: any): boolean =>
+  isStoreScopedItem(item) || MAINTENANCE_MATERIAL_ITEM_TYPES.has(normalizeItemType(item?.itemType ?? item?.item_type));

@@ -40,12 +40,4 @@ export class MaintenanceJobCardWorkLog {
 
   @Column({ name: 'remarks', type: 'text', nullable: true })
   remarks: string | null;
-
-  /** Technician hourly rate (PKR) applied to this log. */
-  @Column({ name: 'hourly_rate', type: 'decimal', precision: 15, scale: 4, nullable: true })
-  hourlyRate: number | null;
-
-  /** durationMinutes / 60 x hourlyRate. */
-  @Column({ name: 'labour_cost', type: 'decimal', precision: 15, scale: 4, nullable: true })
-  labourCost: number | null;
 }

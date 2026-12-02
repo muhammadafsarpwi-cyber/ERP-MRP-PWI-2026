@@ -35,7 +35,7 @@ import { FinanceAutoPostingService } from '../../finance/services/finance-auto-p
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { documentTransactionDate } from './store-posting.util';
-import { storeItemCondition } from '../../../common/store-item-scope.util';
+import { maintenanceMaterialCondition, storeItemCondition } from '../../../common/store-item-scope.util';
 
 /** Minimum length of the mandatory reason for an Administrator override. */
 export const STORE_ADMIN_REASON_MIN = 5;
@@ -2698,6 +2698,22 @@ export class StoreService implements OnModuleInit {
    * Store Department documents may only carry Item Master Store Items
    * (is_store_item = true). Raw materials, WIP and finished goods are rejected.
    */
+  /** Maintenance job card issues: Store Items, or raw material / fabricated material for a repair. */
+  private async assertMaintenanceMaterials(manager: EntityManager, itemIds: Array<string | null | undefined>): Promise<void> {
+    const ids = Array.from(new Set(itemIds.filter((x): x is string => Boolean(x))));
+    if (ids.length === 0 || typeof manager?.query !== 'function') return;
+    const rows: Array<{ item_code: string | null; name: string | null }> = await manager.query(
+      `SELECT item_code, name FROM items WHERE id = ANY($1::uuid[]) AND NOT ${maintenanceMaterialCondition('is_store_item', 'item_type')}`,
+      [ids],
+    );
+    if (rows && rows.length > 0) {
+      const names = rows.map((r) => r.item_code || r.name).join(', ');
+      throw new BadRequestException(
+        `Only Store Items, raw material or fabricated material can be issued to a job card: ${names}.`,
+      );
+    }
+  }
+
   private async assertStoreItems(manager: EntityManager, itemIds: Array<string | null | undefined>): Promise<void> {
     const ids = Array.from(new Set(itemIds.filter((x): x is string => Boolean(x))));
     if (ids.length === 0 || typeof manager?.query !== 'function') return;
@@ -2870,6 +2886,7 @@ export class StoreService implements OnModuleInit {
     userId: string,
     ctx?: StoreActorContext,
     overrideReason?: string | null,
+    maintenanceMaterial = false,
   ): Promise<void> {
     const repo = manager.getRepository(MaterialIssue);
     // Lock ONLY the material_issues header row (PostgreSQL forbids FOR UPDATE on the nullable side of a LEFT JOIN)
@@ -2888,7 +2905,11 @@ export class StoreService implements OnModuleInit {
     if (lockedLines.length === 0) {
       throw new BadRequestException('Cannot post an issue with no line items');
     }
-    await this.assertStoreItems(manager, lockedLines.map((l) => l.itemId));
+    if (maintenanceMaterial) {
+      await this.assertMaintenanceMaterials(manager, lockedLines.map((l) => l.itemId));
+    } else {
+      await this.assertStoreItems(manager, lockedLines.map((l) => l.itemId));
+    }
     // M3: never issue more than the linked Material Request still has open.
     await this.enforceQuantityLimits(
       await this.requestIssueViolations(manager, locked.requestId, lockedLines),
@@ -4412,7 +4433,7 @@ export class StoreService implements OnModuleInit {
   async issueForMaintenanceTx(manager: EntityManager, p: MaintenanceIssueParams): Promise<MaintenanceIssueResult> {
     const qty = Number(p.quantity || 0);
     if (!(qty > 0)) throw new BadRequestException('Quantity must be greater than zero.');
-    await this.assertStoreItems(manager, [p.itemId]);
+    await this.assertMaintenanceMaterials(manager, [p.itemId]);
 
     const store = await manager.getRepository(Store).findOne({ where: { id: p.storeId } });
     if (!store) throw new NotFoundException('The selected Store was not found.');
@@ -4460,7 +4481,7 @@ export class StoreService implements OnModuleInit {
       } as any) as unknown as MaterialIssueLine,
     );
 
-    await this.postIssueInTx(manager, header.id, store.warehouseId, p.userId, { userId: p.userId, isAdmin: false }, null);
+    await this.postIssueInTx(manager, header.id, store.warehouseId, p.userId, { userId: p.userId, isAdmin: false }, null, true);
 
     const posted = await lineRepo.findOne({ where: { id: line.id } });
     const unitCost = Number(posted?.unitCost || 0) > 0 ? Number(posted!.unitCost) : null;

@@ -5,7 +5,7 @@ import {
 } from '../../modules/maintenance/services/maintenance-store-link.schema';
 
 /**
- * Maintenance Phase 1b: pre-close cost confirmation (parts + labour = total)
+ * Maintenance Phase 1b: pre-close parts / material cost confirmation
  * and Administrator reopen details on job cards, plus an index for the
  * one-active-job-card-per-machine check. MaintenanceJobCardService.onModuleInit
  * applies the same idempotent change at start-up; this migration records it.

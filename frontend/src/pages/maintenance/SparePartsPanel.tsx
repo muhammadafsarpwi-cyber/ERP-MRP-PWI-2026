@@ -4,6 +4,7 @@ import { PlusOutlined, DeleteOutlined, ShoppingCartOutlined } from '@ant-design/
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
+import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import { errorText } from './jobCards.types';
 
 type SparePart = Record<string, any>;
@@ -72,8 +73,8 @@ export const SparePartsPanel: React.FC<{
     await loadSources();
     if (!storeItems.length) {
       try {
-        const res = await apiService.get<any>('/master-data/items', { limit: 1000, status: 'ACTIVE', isStoreItem: true });
-        setStoreItems(rows(res));
+        const res = await apiService.get<any>('/master-data/items', { limit: 1000, status: 'ACTIVE' });
+        setStoreItems(rows(res).filter((i: any) => isMaintenanceMaterialItem(i)));
       } catch {
         setStoreItems([]);
       }
@@ -207,8 +208,8 @@ export const SparePartsPanel: React.FC<{
       title: 'Source',
       render: (_: any, r: SparePart) => {
         const src = String(r.issueSource || '').toUpperCase();
-        if (src === 'SIN') return <Tag color="blue">Store Issue Note</Tag>;
-        if (src === 'LINKED_SIN') return <Tag color="purple">Linked SIN</Tag>;
+        if (src === 'SIN') return <Tag color="blue">{r.issueNumber || 'Store Issue Note'}</Tag>;
+        if (src === 'LINKED_SIN') return <Tag color="purple">{r.issueNumber ? `Linked ${r.issueNumber}` : 'Linked SIN'}</Tag>;
         if (src === 'REQUESTED') return <Tag color="orange">Requested</Tag>;
         return <Tag>{r.issuedFromWarehouse?.name || 'Legacy'}</Tag>;
       },
@@ -302,11 +303,11 @@ export const SparePartsPanel: React.FC<{
                   }))}
                 />
               </Form.Item>
-              <Form.Item name="itemId" label="Store Item" rules={[{ required: true, message: 'Select a Store Item' }]}>
+              <Form.Item name="itemId" label="Store Item / Material" rules={[{ required: true, message: 'Select a Store Item or material' }]}>
                 <Select
                   showSearch
                   optionFilterProp="label"
-                  placeholder="Search Store Items"
+                  placeholder="Search Store Items and materials"
                   onChange={(v: string) => checkStock(v)}
                   options={storeItems.map((i: any) => ({
                     value: i.id,

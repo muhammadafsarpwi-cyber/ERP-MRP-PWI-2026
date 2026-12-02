@@ -12,7 +12,7 @@ import { StatusBadge } from '../../components/shared';
 import { JobCard, JOB_CARD_BASE, label, errorText, rowsOf } from './jobCards.types';
 import './maintTheme.css';
 import { TimeMetricsPanel, JobCardTimeMetrics } from './JobCardTimeBreakdown';
-import { fetchJobCardCost, formatRs, formatMinutes, JobCardCostSummary } from './jobCardCost';
+import { fetchJobCardCost, formatRs, sourceTag, JobCardCostSummary } from './jobCardCost';
 
 const { Text } = Typography;
 
@@ -40,6 +40,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
   const [history, setHistory] = useState<any[]>([]);
   const [technicians, setTechnicians] = useState<any[]>([]);
   const [cost, setCost] = useState<JobCardCostSummary | null>(null);
+  const [machineParts, setMachineParts] = useState<any[] | null>(null);
 
   useEffect(() => {
     if (!open || !jobCardId) {
@@ -48,6 +49,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
       setHistory([]);
       setTechnicians([]);
       setCost(null);
+      setMachineParts(null);
       setError('');
       return;
     }
@@ -68,6 +70,14 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
     ])
       .then(([jobRes, partsRes, histRes, techRes, costRes]) => {
         setCost(costRes);
+        const job = jobRes?.data || jobRes;
+        const machineId = job?.machineId || job?.machine?.id;
+        if (machineId) {
+          apiService
+            .get<any>(`${JOB_CARD_BASE}/machine/${machineId}/parts-history`)
+            .then((h) => setMachineParts(rowsOf(h) || []))
+            .catch(() => setMachineParts([]));
+        }
         const c = jobRes?.data || jobRes;
         setCard(c);
         setParts(rowsOf(partsRes) || []);
@@ -243,9 +253,8 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
           {cost && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, marginBottom: 14 }}>
               {[
-                { label: 'Spare Parts Cost', value: formatRs(cost.partsCost) },
-                { label: `Labour Cost (${formatMinutes(cost.labourMinutes)})`, value: formatRs(cost.labourCost) },
-                { label: 'Total Cost', value: formatRs(cost.totalCost), strong: true },
+                { label: 'Parts & Materials Issued', value: `${cost.issuedLines} line(s)${cost.requestedLines ? ` + ${cost.requestedLines} requested` : ''}` },
+                { label: 'Total Material / Parts Cost', value: formatRs(cost.totalCost), strong: true },
               ].map((t) => (
                 <div key={t.label} style={{ background: 'var(--theme-surface-alt)', border: '1px solid var(--theme-border)', borderRadius: 8, padding: '8px 10px' }}>
                   <div style={{ fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', color: 'var(--theme-text-muted)' }}>{t.label}</div>
@@ -344,13 +353,13 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
               },
               {
                 key: 'parts',
-                label: `Spare Parts (${parts.length})`,
+                label: `Parts & Materials (${parts.length})`,
                 children: (
                   <div>
                     {parts.length === 0 ? (
                       <Empty
                         image={Empty.PRESENTED_IMAGE_SIMPLE}
-                        description="No spare parts have been logged or charged to this job card yet."
+                        description="No spare parts or materials have been issued to this job card yet."
                       />
                     ) : (
                       <Table
@@ -363,18 +372,69 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                           { title: 'Item Code', dataIndex: ['item', 'itemCode'], key: 'code', render: (v, r) => v || r.partCode || r.itemCode || '—' },
                           { title: 'Part Description', dataIndex: ['item', 'name'], key: 'name', render: (v, r) => v || r.partName || r.description || '—' },
                           { title: 'Quantity', dataIndex: 'quantity', key: 'qty', width: 100, render: (v, r) => `${Number(v)} ${r.uom?.code || r.uomCode || ''}` },
+                          { title: 'Unit Cost', dataIndex: 'unitCost', key: 'unit', width: 110, render: (v) => (v == null ? '—' : formatRs(v)) },
                           { title: 'Total Cost', dataIndex: 'totalCost', key: 'cost', width: 120, render: (v) => formatRs(v) },
-                          {
-                            title: 'Source', key: 'src', width: 130,
-                            render: (_, r) => {
-                              const src = String(r.issueSource || '').toUpperCase();
-                              if (src === 'SIN') return <Tag color="blue">Store Issue Note</Tag>;
-                              if (src === 'LINKED_SIN') return <Tag color="purple">Linked SIN</Tag>;
-                              if (src === 'REQUESTED') return <Tag color="orange">Requested</Tag>;
-                              return <Tag>Legacy</Tag>;
-                            },
-                          },
+                          { title: 'Source', key: 'src', width: 120, render: (_, r) => sourceTag(r.issueSource) },
+                          { title: 'SIN No.', dataIndex: 'issueNumber', key: 'sin', width: 150, render: (v) => v || '—' },
                           { title: 'Remarks', dataIndex: 'remarks', key: 'remarks', render: v => v || '—' },
+                        ]}
+                        summary={() => (
+                          <Table.Summary.Row>
+                            <Table.Summary.Cell index={0} colSpan={4}><strong>Total Material / Parts Cost</strong></Table.Summary.Cell>
+                            <Table.Summary.Cell index={4}><strong>{formatRs(cost?.totalCost ?? parts.reduce((sum, p) => sum + Number(p.totalCost || 0), 0))}</strong></Table.Summary.Cell>
+                            <Table.Summary.Cell index={5} colSpan={3} />
+                          </Table.Summary.Row>
+                        )}
+                      />
+                    )}
+                  </div>
+                ),
+              },
+              {
+                key: 'machineParts',
+                label: `Machine Parts History${machineParts ? ` (${machineParts.length})` : ''}`,
+                children: (
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--theme-text-muted)', marginBottom: 8 }}>
+                      Every spare part and material issued to {machineName} across all its job cards, newest first. Reversed lines are kept for the record.
+                    </div>
+                    {machineParts === null ? (
+                      <div style={{ textAlign: 'center', padding: 20 }}><Spin /></div>
+                    ) : machineParts.length === 0 ? (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No parts or materials have been issued to this machine." />
+                    ) : (
+                      <Table
+                        size="small"
+                        rowKey="id"
+                        dataSource={machineParts}
+                        pagination={{ pageSize: 10, size: 'small', showSizeChanger: false }}
+                        scroll={{ x: 760 }}
+                        columns={[
+                          { title: 'Date', dataIndex: 'issuedAt', key: 'date', width: 120, render: (v) => (v ? dayjs(v).format('DD MMM YYYY') : '—') },
+                          { title: 'Job Card', dataIndex: 'jobCardNo', key: 'jc', width: 140 },
+                          {
+                            title: 'Part / Material', key: 'part',
+                            render: (_, r: any) => (
+                              <span style={{ opacity: r.reversed || r.jobCardDeleted ? 0.6 : 1 }}>
+                                {r.partName || '—'}
+                                {r.partCode ? <span style={{ color: 'var(--theme-text-muted)' }}> · {r.partCode}</span> : null}
+                              </span>
+                            ),
+                          },
+                          { title: 'Quantity', key: 'qty', width: 100, render: (_, r: any) => `${Number(r.quantity)} ${r.uomCode || ''}` },
+                          { title: 'Cost', dataIndex: 'totalCost', key: 'cost', width: 120, render: (v) => formatRs(v) },
+                          { title: 'SIN No.', dataIndex: 'issueNumber', key: 'sin', width: 150, render: (v) => v || '—' },
+                          {
+                            title: 'Status', key: 'st', width: 140,
+                            render: (_, r: any) =>
+                              r.reversed ? (
+                                <Tag color="red" title={r.reversalReason || ''}>Reversed</Tag>
+                              ) : r.jobCardDeleted ? (
+                                <Tag>Job Card Deleted</Tag>
+                              ) : (
+                                sourceTag(r.issueSource)
+                              ),
+                          },
                         ]}
                       />
                     )}

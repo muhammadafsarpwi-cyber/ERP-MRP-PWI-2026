@@ -4,8 +4,6 @@
  * - Job card spare parts carry the Store Issue Note (SIN) they were issued
  *   through (or the existing SIN line they were linked to), plus who reversed
  *   them and why.
- * - Work logs carry an hourly rate and the resulting labour cost; technicians
- *   carry a default hourly rate.
  * - Job cards carry cancel details and whether they placed the machine into
  *   MAINTENANCE status (so only those cards restore it).
  *
@@ -34,9 +32,6 @@ export async function ensureMaintenanceStoreLinkSchema(runner: Runner): Promise<
       ON maintenance_job_card_parts (store_issue_line_id)
       WHERE store_issue_line_id IS NOT NULL AND deleted_at IS NULL;
 
-    ALTER TABLE maintenance_job_card_work_logs ADD COLUMN IF NOT EXISTS hourly_rate NUMERIC(15,4);
-    ALTER TABLE maintenance_job_card_work_logs ADD COLUMN IF NOT EXISTS labour_cost NUMERIC(15,4);
-    ALTER TABLE maintenance_technicians ADD COLUMN IF NOT EXISTS hourly_rate NUMERIC(15,4);
 
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS cancelled_by UUID;
@@ -68,7 +63,7 @@ export async function dropMaintenanceStoreLinkSchema(runner: Runner): Promise<vo
 }
 
 /**
- * Phase 1b: pre-close cost confirmation and Administrator reopen details on
+ * Phase 1b: pre-close parts / material cost confirmation and Administrator reopen details on
  * job cards. Idempotent: applied at start-up and by migration 1824000000000.
  */
 export async function ensureJobCardCloseoutSchema(runner: Runner): Promise<void> {
@@ -76,7 +71,6 @@ export async function ensureJobCardCloseoutSchema(runner: Runner): Promise<void>
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS cost_confirmed_at TIMESTAMPTZ;
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS cost_confirmed_by UUID;
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS confirmed_parts_cost NUMERIC(15,2);
-    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS confirmed_labour_cost NUMERIC(15,2);
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS confirmed_total_cost NUMERIC(15,2);
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopened_at TIMESTAMPTZ;
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopened_by UUID;
@@ -94,7 +88,6 @@ export async function dropJobCardCloseoutSchema(runner: Runner): Promise<void> {
       DROP COLUMN IF EXISTS cost_confirmed_at,
       DROP COLUMN IF EXISTS cost_confirmed_by,
       DROP COLUMN IF EXISTS confirmed_parts_cost,
-      DROP COLUMN IF EXISTS confirmed_labour_cost,
       DROP COLUMN IF EXISTS confirmed_total_cost,
       DROP COLUMN IF EXISTS reopened_at,
       DROP COLUMN IF EXISTS reopened_by,

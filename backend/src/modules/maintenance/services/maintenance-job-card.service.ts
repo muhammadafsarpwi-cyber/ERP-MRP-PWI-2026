@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { isLooseUuid as isUUID } from '../../../common/uuid-loose.validator';
 import { Repository, DataSource, EntityManager, MoreThanOrEqual } from 'typeorm';
 import { withTransaction } from '../../../common/transaction.util';
-import { storeItemCondition } from '../../../common/store-item-scope.util';
+import { maintenanceMaterialCondition } from '../../../common/store-item-scope.util';
 import { MaintenanceJobCard } from '../entities/maintenance-job-card.entity';
 import { MaintenanceJobCardTechnician } from '../entities/maintenance-job-card-technician.entity';
 import { MaintenanceJobCardPart } from '../entities/maintenance-job-card-part.entity';
@@ -900,9 +900,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
   }
 
   /**
-   * Pre-close cost confirmation. The user must have reviewed Parts Cost +
-   * Labour Cost = Total Cost (even Rs 0.00) and the confirmed total must match
-   * the current total. Stamps the confirmation on the card (saved by the
+   * Pre-close cost confirmation. The user must have reviewed the spare parts and
+   * material cost (even Rs 0.00) and the confirmed total must match the current
+   * total. Stamps the confirmation on the card (saved by the
    * caller) and returns a note for the status history.
    */
   private async confirmCostForClose(
@@ -917,7 +917,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     const raw = input?.confirmedTotalCost;
     if (!confirmed || raw === undefined || raw === null || raw === '') {
       throw new BadRequestException(
-        `Review and confirm the cost breakdown (Parts Cost ${fmt(summary.partsCost)} + Labour Cost ${fmt(summary.labourCost)} = Total Cost ${fmt(summary.totalCost)}) before you ${action} Job Card ${jobCard.jobCardNo}.`,
+        `Review and confirm the spare parts and material cost (Total ${fmt(summary.totalCost)}, ${summary.issuedLines} issued line(s)) before you ${action} Job Card ${jobCard.jobCardNo}.`,
       );
     }
     const total = Number(raw);
@@ -929,9 +929,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.costConfirmedAt = new Date();
     jobCard.costConfirmedBy = erpUserId;
     jobCard.confirmedPartsCost = summary.partsCost;
-    jobCard.confirmedLabourCost = summary.labourCost;
     jobCard.confirmedTotalCost = summary.totalCost;
-    return `Cost confirmed: Parts ${fmt(summary.partsCost)} + Labour ${fmt(summary.labourCost)} = Total ${fmt(summary.totalCost)}.`;
+    return `Parts / material cost confirmed: ${fmt(summary.totalCost)} (${summary.issuedLines} issued line(s)${summary.requestedLines ? `, ${summary.requestedLines} requested` : ''}).`;
   }
 
   /**
@@ -975,7 +974,6 @@ export class MaintenanceJobCardService implements OnModuleInit {
         costConfirmedAt: null,
         costConfirmedBy: null,
         confirmedPartsCost: null,
-        confirmedLabourCost: null,
         confirmedTotalCost: null,
         reopenedAt: new Date(),
         reopenedBy: erpUserId,
@@ -1781,13 +1779,13 @@ export class MaintenanceJobCardService implements OnModuleInit {
   /** Throws unless the item is an active Item Master Store Item. */
   private async assertStoreItem(itemId: string): Promise<void> {
     const rows: Array<{ ok: boolean; label: string }> = await this.dataSource.query(
-      `SELECT ${storeItemCondition('is_store_item', 'item_type')} AS ok, COALESCE(item_code, name) AS label FROM items WHERE id = $1`,
+      `SELECT ${maintenanceMaterialCondition('is_store_item', 'item_type')} AS ok, COALESCE(item_code, name) AS label FROM items WHERE id = $1`,
       [itemId],
     );
-    if (!rows?.[0]) throw new NotFoundException('The selected Store Item was not found in the Item Master.');
+    if (!rows?.[0]) throw new NotFoundException('The selected item was not found in the Item Master.');
     if (!rows[0].ok) {
       throw new BadRequestException(
-        `${rows[0].label} is not a Store Item. Only Store Items can be issued to a job card; mark it as a Store Item in Products & Items first.`,
+        `${rows[0].label} is not a Store Item or a raw / fabricated material. Only Store Items and materials can be issued to a job card.`,
       );
     }
   }
@@ -1814,28 +1812,95 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return { stores: stores || [], linkableIssueLines };
   }
 
-  /** Spare parts + technician labour cost of one job card. */
-  async getCostSummary(jobCardId: string): Promise<{ partsCost: number; labourCost: number; labourMinutes: number; totalCost: number }> {
-    const [parts]: Array<{ total: string | number | null }> = await this.dataSource.query(
-      `SELECT COALESCE(SUM(total_cost), 0) AS total FROM maintenance_job_card_parts WHERE job_card_id = $1 AND deleted_at IS NULL`,
+  /**
+   * Spare parts and material cost of one job card: every active line with its
+   * Store Issue Note, and the total (labour is not costed - technicians are salaried).
+   */
+  async getCostSummary(jobCardId: string): Promise<{
+    partsCost: number;
+    totalCost: number;
+    issuedLines: number;
+    requestedLines: number;
+    lines: Array<Record<string, any>>;
+  }> {
+    const lines: Array<Record<string, any>> = await this.dataSource.query(
+      `SELECT p.id, COALESCE(i.name, p.part_name) AS "partName", COALESCE(i.item_code, p.part_code) AS "partCode",
+              i.item_type AS "itemType", p.quantity, COALESCE(u.code, p.uom_code) AS "uomCode",
+              p.unit_cost AS "unitCost", p.total_cost AS "totalCost", p.issue_source AS "issueSource",
+              p.stock_status AS "stockStatus", mi.issue_number AS "issueNumber", s.store_name AS "storeName"
+         FROM maintenance_job_card_parts p
+         LEFT JOIN items i ON i.id = p.item_id
+         LEFT JOIN uoms u ON u.id = p.uom_id
+         LEFT JOIN material_issues mi ON mi.id = p.store_issue_id
+         LEFT JOIN stores s ON s.id = p.store_id
+        WHERE p.job_card_id = $1 AND p.deleted_at IS NULL
+        ORDER BY p.created_at ASC`,
       [jobCardId],
     );
-    const [labour]: Array<{ cost: string | number | null; minutes: string | number | null }> = await this.dataSource.query(
-      `SELECT COALESCE(SUM(labour_cost), 0) AS cost, COALESCE(SUM(duration_minutes), 0) AS minutes
-         FROM maintenance_job_card_work_logs WHERE job_card_id = $1`,
-      [jobCardId],
+    const rows = (lines || []).map((l) => ({
+      ...l,
+      quantity: Number(l.quantity || 0),
+      unitCost: l.unitCost == null ? null : Number(l.unitCost),
+      totalCost: Math.round(Number(l.totalCost || 0) * 100) / 100,
+    }));
+    const partsCost = Math.round(rows.reduce((s, l) => s + l.totalCost, 0) * 100) / 100;
+    const requestedLines = rows.filter((l) => String((l as any).issueSource || '').toUpperCase() === 'REQUESTED').length;
+    return { partsCost, totalCost: partsCost, issuedLines: rows.length - requestedLines, requestedLines, lines: rows };
+  }
+
+  /**
+   * Complete history of every spare part / material line issued to a machine
+   * across all its job cards, newest first - including lines later reversed
+   * (with who / why) and lines on deleted job cards.
+   */
+  async getMachinePartsHistory(machineId: string): Promise<Array<Record<string, any>>> {
+    const rows: Array<Record<string, any>> = await this.dataSource.query(
+      `SELECT p.id, p.job_card_id AS "jobCardId", jc.job_card_no AS "jobCardNo", jc.current_status AS "jobCardStatus",
+              (jc.deleted_at IS NOT NULL OR jc.is_active = false) AS "jobCardDeleted",
+              COALESCE(i.name, p.part_name) AS "partName", COALESCE(i.item_code, p.part_code) AS "partCode",
+              i.item_type AS "itemType", p.quantity, COALESCE(u.code, p.uom_code) AS "uomCode",
+              p.unit_cost AS "unitCost", p.total_cost AS "totalCost", p.issue_source AS "issueSource",
+              p.stock_status AS "stockStatus", mi.issue_number AS "issueNumber", mi.issue_date AS "issueDate",
+              mi.status AS "issueStatus", s.store_name AS "storeName",
+              COALESCE(p.issued_at, p.created_at) AS "issuedAt", p.reversed_at AS "reversedAt", p.reversal_reason AS "reversalReason"
+         FROM maintenance_job_card_parts p
+         JOIN maintenance_job_cards jc ON jc.id = p.job_card_id
+         LEFT JOIN items i ON i.id = p.item_id
+         LEFT JOIN uoms u ON u.id = p.uom_id
+         LEFT JOIN material_issues mi ON mi.id = p.store_issue_id
+         LEFT JOIN stores s ON s.id = p.store_id
+        WHERE jc.machine_id = $1
+        ORDER BY COALESCE(p.issued_at, p.created_at) DESC`,
+      [machineId],
     );
-    const partsCost = Math.round(Number(parts?.total || 0) * 100) / 100;
-    const labourCost = Math.round(Number(labour?.cost || 0) * 100) / 100;
-    return { partsCost, labourCost, labourMinutes: Number(labour?.minutes || 0), totalCost: Math.round((partsCost + labourCost) * 100) / 100 };
+    return (rows || []).map((r) => ({
+      ...r,
+      quantity: Number(r.quantity || 0),
+      unitCost: r.unitCost == null ? null : Number(r.unitCost),
+      totalCost: Math.round(Number(r.totalCost || 0) * 100) / 100,
+      reversed: !!r.reversedAt,
+    }));
   }
 
   async getParts(jobCardId: string): Promise<MaintenanceJobCardPart[]> {
-    return this.partRepo.find({
+    const parts = await this.partRepo.find({
       where: { jobCardId },
       relations: ['item', 'uom', 'issuedFromWarehouse'],
       order: { createdAt: 'ASC' },
     });
+    // Show the Store Issue Note number on each issued / linked line.
+    const issueIds = Array.from(new Set(parts.map((p: any) => p.storeIssueId).filter(Boolean)));
+    if (issueIds.length) {
+      const sins: Array<{ id: string; issue_number: string }> = await this.dataSource.query(
+        `SELECT id, issue_number FROM material_issues WHERE id = ANY($1::uuid[])`,
+        [issueIds],
+      );
+      const byId = new Map((sins || []).map((r) => [r.id, r.issue_number]));
+      for (const p of parts as any[]) {
+        if (p.storeIssueId) p.issueNumber = byId.get(p.storeIssueId) ?? null;
+      }
+    }
+    return parts;
   }
 
   private async writeStockMovementTx(
@@ -1927,11 +1992,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     await balanceRepo.save(balance);
   }
 
-  /**
-   * Technician work log. Labour cost = duration (hours) x hourly rate, where the
-   * rate is the one entered on the log or, when omitted, the technician's
-   * default hourly rate from the Technician master.
-   */
+  /** Technician work log (time only; technicians are salaried, so labour is not costed). */
   async addWorkLog(id: string, dto: AddWorkLogDto, userId: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCardWorkLog> {
     const jobCard = await this.findOne(id);
     const override = this.assertEditable(jobCard, ctx, dto.adminReason, 'add work logs to');
@@ -1946,14 +2007,6 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
     const durationMinutes = startedAt && endedAt ? Math.round((endedAt.getTime() - startedAt.getTime()) / 60000) : null;
 
-    let hourlyRate: number | null = dto.hourlyRate != null && Number(dto.hourlyRate) >= 0 ? Number(dto.hourlyRate) : null;
-    if (hourlyRate === null) {
-      const tech = await this.maintenanceTechnicianRepo.findOne({ where: { userId: technicianUserId } as any });
-      const rate = Number((tech as any)?.hourlyRate || 0);
-      hourlyRate = rate > 0 ? rate : null;
-    }
-    const labourCost = hourlyRate !== null && durationMinutes !== null ? Math.round((durationMinutes / 60) * hourlyRate * 100) / 100 : null;
-
     return withTransaction(this.dataSource, async (manager) => {
       const repo = manager.getRepository(MaintenanceJobCardWorkLog);
       const saved = await repo.save(
@@ -1963,8 +2016,6 @@ export class MaintenanceJobCardService implements OnModuleInit {
           startedAt,
           endedAt,
           durationMinutes,
-          hourlyRate,
-          labourCost,
           workDescription: dto.workDescription,
           remarks: dto.remarks || null,
         }),
@@ -1973,7 +2024,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         action: override ? 'ADMIN_OVERRIDE_WORK_LOG_ADD' : 'JOB_CARD_WORK_LOG_ADDED',
         jobCard,
         previousStatus: jobCard.currentStatus,
-        details: `Work log added (${durationMinutes ?? 0} min${labourCost !== null ? `, labour cost ${labourCost}` : ''}).`,
+        details: `Work log added (${durationMinutes ?? 0} min).`,
         reason: override,
       });
       return saved;
@@ -2158,7 +2209,6 @@ export class MaintenanceJobCardService implements OnModuleInit {
       order: { requestedAt: 'DESC' },
     });
 
-    const labourByCard = await this.labourCostByCard(allMachineCards.map((c) => c.id));
     for (const c of allMachineCards) {
       const d = c.requestedAt ? new Date(c.requestedAt) : null;
       const cardYear = d ? d.getFullYear() : 0;
@@ -2168,7 +2218,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       const cardSpend = (c.parts || []).reduce((sum, p) => {
         const tc = p.totalCost != null ? Number(p.totalCost) : (p.unitCost != null ? Number(p.unitCost) * Number(p.quantity || 1) : 0);
         return sum + (Number.isNaN(tc) ? 0 : tc);
-      }, 0) + (labourByCard.get(c.id) || 0);
+      }, 0);
 
       totalCost += cardSpend;
       if (cardYear === curYear && cardMonth === curMonth) {
@@ -2554,8 +2604,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         .where('p.jobCardId IN (:...cardIds)', { cardIds })
         .select('COALESCE(SUM(p.totalCost), 0)', 'total');
       const costRow = await costQb.getRawOne<{ total: string }>();
-      const labour = Array.from((await this.labourCostByCard(cardIds)).values()).reduce((a, b) => a + b, 0);
-      const total = parseFloat(costRow?.total || '0') + labour;
+      const total = parseFloat(costRow?.total || '0');
       maintenanceCost = total > 0 ? Math.round(total) : null;
     }
 
@@ -2757,9 +2806,6 @@ export class MaintenanceJobCardService implements OnModuleInit {
         .groupBy('p.jobCardId')
         .getRawMany<{ jobCardId: string; total: string }>();
       for (const r of costRows) costByCard.set(r.jobCardId, parseFloat(r.total || '0'));
-      for (const [cardId, labour] of await this.labourCostByCard(cardIds)) {
-        costByCard.set(cardId, (costByCard.get(cardId) || 0) + labour);
-      }
     }
 
     for (const card of cards) {
@@ -3004,19 +3050,6 @@ export class MaintenanceJobCardService implements OnModuleInit {
     if (f.sql) {
       qb.andWhere(f.sql.replace(/^ AND /, ''), f.params);
     }
-  }
-
-  /** Technician labour cost per job card (work logs). */
-  private async labourCostByCard(cardIds: string[]): Promise<Map<string, number>> {
-    const out = new Map<string, number>();
-    if (!cardIds.length) return out;
-    const rows: Array<{ job_card_id: string; cost: string | number | null }> = await this.dataSource.query(
-      `SELECT job_card_id, COALESCE(SUM(labour_cost), 0) AS cost
-         FROM maintenance_job_card_work_logs WHERE job_card_id = ANY($1::uuid[]) GROUP BY job_card_id`,
-      [cardIds],
-    );
-    for (const r of rows || []) out.set(r.job_card_id, Number(r.cost || 0));
-    return out;
   }
 
   private validateTransition(current: JobCardStatus, target: JobCardStatus): void {

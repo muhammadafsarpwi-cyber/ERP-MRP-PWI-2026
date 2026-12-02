@@ -278,11 +278,11 @@ export class AddJobCardPartDto {
 
 /** Pre-close cost confirmation sent with Close Job / Review / Close actions. */
 export class JobCardCostConfirmationDto {
-  @ApiPropertyOptional({ description: 'The user reviewed the cost breakdown (Parts + Labour = Total)' })
+  @ApiPropertyOptional({ description: 'The user reviewed the spare parts and material cost of the job card' })
   @IsOptional()
   costConfirmed?: boolean;
 
-  @ApiPropertyOptional({ description: 'Total cost (Rs) shown to the user when confirming; must match the current total' })
+  @ApiPropertyOptional({ description: 'Total parts / material cost (Rs) shown to the user when confirming; must match the current total' })
   @IsOptional()
   confirmedTotalCost?: number;
 
@@ -325,13 +325,6 @@ export class AddWorkLogDto {
   @IsOptional()
   @IsString()
   remarks?: string;
-
-  @ApiPropertyOptional({ description: 'Hourly labour rate (PKR); defaults to the technician master rate' })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 4 })
-  @Min(0)
-  hourlyRate?: number;
 
   @ApiPropertyOptional({ description: 'Administrator override reason (required on a closed or cancelled job card)' })
   @IsOptional()
