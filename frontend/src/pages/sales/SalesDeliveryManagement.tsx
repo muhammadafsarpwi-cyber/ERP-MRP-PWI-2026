@@ -5,7 +5,7 @@ import {
   Row, Col, Tooltip, Tag, Badge, Popover, Progress, Spin, theme,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, SearchOutlined, EyeOutlined, CheckOutlined,
+  PlusOutlined, EditOutlined, SearchOutlined, EyeOutlined, EyeInvisibleOutlined, CheckOutlined,
   CarOutlined, InboxOutlined, StopOutlined, ReloadOutlined, FileExcelOutlined,
   PrinterOutlined, FilterOutlined, CloseCircleOutlined, UserOutlined,
   CalendarOutlined, NumberOutlined, ShopOutlined, FileTextOutlined,
@@ -979,6 +979,45 @@ const SalesDeliveryManagement: React.FC = () => {
   const { can, isAdmin, user: permissionUser } = usePermission();
   // SOC Packing Checkpoint: only a Super Administrator may use the emergency override.
   const isSuperAdmin = isSuperAdminUser(permissionUser);
+  // Management-only financial KPI reveal toggle (Super Admin, Admin, Sales Manager, Finance Manager, Director)
+  const canRevealFinancialValue = useMemo(() => {
+    if (isAdmin || isSuperAdmin) return true;
+    const u = permissionUser as any;
+    const roleStrings: string[] = [];
+    if (u?.roleName) roleStrings.push(String(u.roleName));
+    if (u?.roleCode) roleStrings.push(String(u.roleCode));
+    if (typeof u?.role === 'string') {
+      roleStrings.push(u.role);
+    } else if (u?.role) {
+      if (u.role.name) roleStrings.push(String(u.role.name));
+      if (u.role.roleCode) roleStrings.push(String(u.role.roleCode));
+    }
+    if (Array.isArray(u?.roles)) {
+      for (const r of u.roles) {
+        if (typeof r === 'string') roleStrings.push(r);
+        else if (r) {
+          if (r.name) roleStrings.push(String(r.name));
+          if (r.roleCode) roleStrings.push(String(r.roleCode));
+        }
+      }
+    }
+    const allowedTokens = [
+      'super admin',
+      'super_admin',
+      'superadmin',
+      'administrator',
+      'admin',
+      'sales manager',
+      'sales_manager',
+      'finance manager',
+      'finance_manager',
+      'director',
+    ];
+    return roleStrings
+      .map((s) => s.trim().toLowerCase())
+      .some((r) => allowedTokens.some((tok) => r === tok || r.includes(tok)));
+  }, [isAdmin, isSuperAdmin, permissionUser]);
+  const [showFinancialValue, setShowFinancialValue] = useState(false);
   const canCreate = can('sales.deliveries.create');
   const canUpdate = can('sales.deliveries.update');
   const canConfirm = can('sales.deliveries.confirm');
@@ -1018,9 +1057,59 @@ const SalesDeliveryManagement: React.FC = () => {
   const [filterCarrier, setFilterCarrier] = useState<string | undefined>(undefined);
   const [filterCustomer, setFilterCustomer] = useState<string | undefined>(undefined);
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
+  const [filterQuickPeriod, setFilterQuickPeriod] = useState<string>('ALL');
   const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(undefined);
   const [filterDateTo, setFilterDateTo] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState('');
+
+  const handleQuickPeriodChange = useCallback((preset: string) => {
+    setFilterQuickPeriod(preset);
+    const now = dayjs();
+    const curQuarterStartMonth = Math.floor(now.month() / 3) * 3;
+    const fmt = (d: dayjs.Dayjs) => d.format('YYYY-MM-DD');
+
+    switch (preset) {
+      case 'THIS_WEEK':
+        setFilterDateFrom(fmt(now.startOf('week')));
+        setFilterDateTo(fmt(now.endOf('week')));
+        break;
+      case 'THIS_MONTH':
+        setFilterDateFrom(fmt(now.startOf('month')));
+        setFilterDateTo(fmt(now.endOf('month')));
+        break;
+      case 'THIS_QUARTER': {
+        const qStart = now.month(curQuarterStartMonth).startOf('month');
+        const qEnd = qStart.add(2, 'month').endOf('month');
+        setFilterDateFrom(fmt(qStart));
+        setFilterDateTo(fmt(qEnd));
+        break;
+      }
+      case 'LAST_WEEK': {
+        const lastWk = now.subtract(1, 'week');
+        setFilterDateFrom(fmt(lastWk.startOf('week')));
+        setFilterDateTo(fmt(lastWk.endOf('week')));
+        break;
+      }
+      case 'LAST_MONTH': {
+        const lastMo = now.subtract(1, 'month');
+        setFilterDateFrom(fmt(lastMo.startOf('month')));
+        setFilterDateTo(fmt(lastMo.endOf('month')));
+        break;
+      }
+      case 'LAST_QUARTER': {
+        const prevQStart = now.month(curQuarterStartMonth).startOf('month').subtract(3, 'month');
+        const prevQEnd = prevQStart.add(2, 'month').endOf('month');
+        setFilterDateFrom(fmt(prevQStart));
+        setFilterDateTo(fmt(prevQEnd));
+        break;
+      }
+      default:
+        setFilterDateFrom(undefined);
+        setFilterDateTo(undefined);
+        break;
+    }
+    setPage(1);
+  }, []);
 
   // Active filter count for badge
   const activeFilterCount = useMemo(() => {
@@ -1493,6 +1582,7 @@ const SalesDeliveryManagement: React.FC = () => {
     setFilterCarrier(undefined);
     setFilterCustomer(undefined);
     setFilterStatus(undefined);
+    setFilterQuickPeriod('ALL');
     setFilterDateFrom(undefined);
     setFilterDateTo(undefined);
     setSearch('');
@@ -3992,11 +4082,28 @@ const SalesDeliveryManagement: React.FC = () => {
   }, [displayedDeliveries, divisions]);
 
   const currentSheetConfig = useMemo(() => {
+    const formatCompactKpi = (val: number, fallback: string): string => {
+      const abs = Math.abs(val);
+      const sign = val < 0 ? '-' : '';
+      if (abs >= 1_000_000) {
+        return `${sign}${(abs / 1_000_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Mn`;
+      }
+      if (abs >= 1_000) {
+        return `${sign}${(abs / 1_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} K`;
+      }
+      return fallback;
+    };
+
     const qtyValStr = formatQtyClean(activeSheetMetrics.totalGross);
+    const qtyCompactStr = formatCompactKpi(activeSheetMetrics.totalGross, qtyValStr);
     const pkgValStr = formatQtyClean(activeSheetMetrics.totalCartons);
     const uomUnit = activeSheetMetrics.primaryUomLabel;
     const pkgUnit = activeSheetMetrics.primaryPkgLabel;
     const pkgNoun = activeSheetMetrics.pkgNoun;
+    const fullValStr = `Rs ${formatDecimal(activeSheetMetrics.totalValue)}`;
+    const compactValStr = `Rs ${formatCompactKpi(activeSheetMetrics.totalValue, formatDecimal(activeSheetMetrics.totalValue))}`;
+    const qtyFullTitle = `${qtyValStr} ${uomUnit}`;
+    const valFullTitle = `${fullValStr} PKR`;
 
     switch (activeChevron) {
       case 'DRAFT':
@@ -4016,7 +4123,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card2: {
             title: `Draft Dispatched Qty (${uomUnit})`,
-            value: qtyValStr,
+            value: qtyCompactStr,
+            fullTitle: qtyFullTitle,
             unit: uomUnit,
             sub: activeSheetMetrics.uomBreakdownSub || 'Packaged quantity ready in store',
             bg: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(6, 95, 70, 0.32) 100%)',
@@ -4036,7 +4144,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card4: {
             title: 'Draft Financial Value',
-            value: `Rs ${formatDecimal(activeSheetMetrics.totalValue)}`,
+            value: compactValStr,
+            fullTitle: valFullTitle,
             unit: 'PKR',
             sub: 'Pending dispatch balance',
             bg: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2) 0%, rgba(91, 33, 182, 0.32) 100%)',
@@ -4062,7 +4171,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card2: {
             title: `Dispatched Qty en Route (${uomUnit})`,
-            value: qtyValStr,
+            value: qtyCompactStr,
+            fullTitle: qtyFullTitle,
             unit: uomUnit,
             sub: activeSheetMetrics.uomBreakdownSub || 'Consignments currently in transit',
             bg: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(6, 95, 70, 0.32) 100%)',
@@ -4082,7 +4192,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card4: {
             title: 'In-Transit Valuation',
-            value: `Rs ${formatDecimal(activeSheetMetrics.totalValue)}`,
+            value: compactValStr,
+            fullTitle: valFullTitle,
             unit: 'PKR',
             sub: 'Active cargo goods valuation',
             bg: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2) 0%, rgba(91, 33, 182, 0.32) 100%)',
@@ -4108,7 +4219,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card2: {
             title: `Delivered Volume (${uomUnit})`,
-            value: qtyValStr,
+            value: qtyCompactStr,
+            fullTitle: qtyFullTitle,
             unit: uomUnit,
             sub: activeSheetMetrics.uomBreakdownSub || 'Physical volume delivered to clients',
             bg: 'linear-gradient(135deg, rgba(14, 165, 233, 0.2) 0%, rgba(3, 105, 161, 0.32) 100%)',
@@ -4128,7 +4240,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card4: {
             title: 'Delivered Net Value',
-            value: `Rs ${formatDecimal(activeSheetMetrics.totalValue)}`,
+            value: compactValStr,
+            fullTitle: valFullTitle,
             unit: 'PKR',
             sub: 'Ready for official sales billing',
             bg: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2) 0%, rgba(91, 33, 182, 0.32) 100%)',
@@ -4154,7 +4267,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card2: {
             title: `Cancelled Volume (${uomUnit})`,
-            value: qtyValStr,
+            value: qtyCompactStr,
+            fullTitle: qtyFullTitle,
             unit: uomUnit,
             sub: activeSheetMetrics.uomBreakdownSub || 'Restored back to finished stock',
             bg: 'linear-gradient(135deg, rgba(232, 154, 36, 0.2) 0%, rgba(180, 83, 9, 0.32) 100%)',
@@ -4172,7 +4286,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card4: {
             title: 'Cancelled Value Amount',
-            value: `Rs ${formatDecimal(activeSheetMetrics.totalValue)}`,
+            value: compactValStr,
+            fullTitle: valFullTitle,
             unit: 'PKR',
             sub: 'Voided transaction amount',
             bg: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2) 0%, rgba(91, 33, 182, 0.32) 100%)',
@@ -4198,7 +4313,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card2: {
             title: `Dispatched Quantity (${uomUnit})`,
-            value: qtyValStr,
+            value: qtyCompactStr,
+            fullTitle: qtyFullTitle,
             unit: uomUnit,
             sub: activeSheetMetrics.uomBreakdownSub || 'Total quantity dispatched in pipeline',
             bg: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(6, 95, 70, 0.32) 100%)',
@@ -4218,7 +4334,8 @@ const SalesDeliveryManagement: React.FC = () => {
           },
           card4: {
             title: 'Stage Financial Value',
-            value: `Rs ${formatDecimal(activeSheetMetrics.totalValue)}`,
+            value: compactValStr,
+            fullTitle: valFullTitle,
             unit: 'PKR',
             sub: 'Total pipeline dispatch value',
             bg: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2) 0%, rgba(91, 33, 182, 0.32) 100%)',
@@ -4320,7 +4437,9 @@ const SalesDeliveryManagement: React.FC = () => {
               <div className="delivery-kpi-title">{currentSheetConfig.card2.title}</div>
             </div>
             <div className="delivery-kpi-value-row">
-              <span className="delivery-kpi-value">{currentSheetConfig.card2.value}</span>
+              <span className="delivery-kpi-value" title={currentSheetConfig.card2.fullTitle}>
+                {currentSheetConfig.card2.value}
+              </span>
               <span className="delivery-kpi-unit">{currentSheetConfig.card2.unit}</span>
             </div>
             <div className="delivery-kpi-sub">{currentSheetConfig.card2.sub}</div>
@@ -4347,12 +4466,41 @@ const SalesDeliveryManagement: React.FC = () => {
             <div className="delivery-kpi-watermark-icon" style={{ color: currentSheetConfig.card4.glow }}>
               {currentSheetConfig.card4.icon}
             </div>
-            <div className="delivery-kpi-header">
-              <div className="delivery-kpi-pill" style={{ background: currentSheetConfig.card4.glow }} />
-              <div className="delivery-kpi-title">{currentSheetConfig.card4.title}</div>
+            <div className="delivery-kpi-header" style={{ justifyContent: 'space-between', width: '100%' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="delivery-kpi-pill" style={{ background: currentSheetConfig.card4.glow }} />
+                <div className="delivery-kpi-title">{currentSheetConfig.card4.title}</div>
+              </div>
+              {canRevealFinancialValue && (
+                <Tooltip title={showFinancialValue ? 'Hide financial value' : 'Reveal financial value'}>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={showFinancialValue ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                    onClick={() => setShowFinancialValue((prev) => !prev)}
+                    aria-label={showFinancialValue ? 'Hide financial value' : 'Reveal financial value'}
+                    style={{
+                      color: token.colorTextSecondary,
+                      width: 24,
+                      height: 24,
+                      minWidth: 24,
+                      padding: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      zIndex: 2,
+                    }}
+                  />
+                </Tooltip>
+              )}
             </div>
             <div className="delivery-kpi-value-row">
-              <span className="delivery-kpi-value">{currentSheetConfig.card4.value}</span>
+              <span
+                className="delivery-kpi-value"
+                title={canRevealFinancialValue && showFinancialValue ? currentSheetConfig.card4.fullTitle : undefined}
+              >
+                {canRevealFinancialValue && showFinancialValue ? currentSheetConfig.card4.value : 'Rs •••••••'}
+              </span>
               <span className="delivery-kpi-unit">{currentSheetConfig.card4.unit}</span>
             </div>
             <div className="delivery-kpi-sub">{currentSheetConfig.card4.sub}</div>
@@ -4468,7 +4616,7 @@ const SalesDeliveryManagement: React.FC = () => {
               marginBottom: 14,
             }}
           >
-            {/* Header: Title + Active Count + Close */}
+            {/* Header: Title + Active Count */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
@@ -4481,16 +4629,6 @@ const SalesDeliveryManagement: React.FC = () => {
                   </Tag>
                 )}
               </div>
-              <Button
-                type="text"
-                size="small"
-                icon={<CloseOutlined />}
-                onClick={() => setFiltersCollapsed(true)}
-                style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 12 }}
-                title="Close Filters"
-              >
-                Close
-              </Button>
             </div>
 
             {/* Grid of the 6 Filter Boxes */}
@@ -4571,7 +4709,27 @@ const SalesDeliveryManagement: React.FC = () => {
                 </Select>
               </div>
 
-              {/* Box 5: DATE FROM */}
+              {/* Box 5: QUICK PERIOD */}
+              <div className="inv-filter-box-item">
+                <div className="inv-filter-box-label">
+                  <CalendarOutlined /> QUICK PERIOD
+                </div>
+                <Select
+                  className="inv-filter-box-select"
+                  value={filterQuickPeriod}
+                  onChange={handleQuickPeriodChange}
+                >
+                  <Select.Option value="ALL">Custom / All Dates</Select.Option>
+                  <Select.Option value="THIS_WEEK">This Week</Select.Option>
+                  <Select.Option value="THIS_MONTH">This Month</Select.Option>
+                  <Select.Option value="THIS_QUARTER">This Quarter</Select.Option>
+                  <Select.Option value="LAST_WEEK">Last Week</Select.Option>
+                  <Select.Option value="LAST_MONTH">Last Month</Select.Option>
+                  <Select.Option value="LAST_QUARTER">Last Quarter</Select.Option>
+                </Select>
+              </div>
+
+              {/* Box 6: DATE FROM */}
               <div className="inv-filter-box-item">
                 <div className="inv-filter-box-label">
                   <CalendarOutlined /> DATE FROM
@@ -4580,11 +4738,14 @@ const SalesDeliveryManagement: React.FC = () => {
                   type="date"
                   className="inv-filter-date"
                   value={filterDateFrom || ''}
-                  onChange={(e) => setFilterDateFrom(e.target.value || undefined)}
+                  onChange={(e) => {
+                    setFilterQuickPeriod('ALL');
+                    setFilterDateFrom(e.target.value || undefined);
+                  }}
                 />
               </div>
 
-              {/* Box 6: DATE TO */}
+              {/* Box 7: DATE TO */}
               <div className="inv-filter-box-item">
                 <div className="inv-filter-box-label">
                   <CalendarOutlined /> DATE TO
@@ -4593,7 +4754,10 @@ const SalesDeliveryManagement: React.FC = () => {
                   type="date"
                   className="inv-filter-date"
                   value={filterDateTo || ''}
-                  onChange={(e) => setFilterDateTo(e.target.value || undefined)}
+                  onChange={(e) => {
+                    setFilterQuickPeriod('ALL');
+                    setFilterDateTo(e.target.value || undefined);
+                  }}
                 />
               </div>
             </div>
