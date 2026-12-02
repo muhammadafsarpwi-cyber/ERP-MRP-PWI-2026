@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Alert, Descriptions, Table, Button, Form, Input, Select, App, Modal,
@@ -973,10 +973,17 @@ const reconcileDeliveriesPointInTime = (
 };
 
 const SalesDeliveryManagement: React.FC = () => {
-  const { message, notification } = App.useApp();
+  const { message } = App.useApp();
   const { token } = theme.useToken();
   const location = useLocation();
-  const { can, isAdmin, user: permissionUser } = usePermission();
+  const {
+    can,
+    isAdmin,
+    user: permissionUser,
+    allowedDivisions,
+    allowedDivisionIds,
+    divisionsUnrestricted,
+  } = usePermission();
   // SOC Packing Checkpoint: only a Super Administrator may use the emergency override.
   const isSuperAdmin = isSuperAdminUser(permissionUser);
   // Management-only financial KPI reveal toggle (Super Admin, Admin, Sales Manager, Finance Manager, Director)
@@ -1057,10 +1064,60 @@ const SalesDeliveryManagement: React.FC = () => {
   const [filterCarrier, setFilterCarrier] = useState<string | undefined>(undefined);
   const [filterCustomer, setFilterCustomer] = useState<string | undefined>(undefined);
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
-  const [filterQuickPeriod, setFilterQuickPeriod] = useState<string>('ALL');
-  const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(undefined);
-  const [filterDateTo, setFilterDateTo] = useState<string | undefined>(undefined);
+  const [filterSoc, setFilterSoc] = useState<string | undefined>(undefined);
+  const [filterQuickPeriod, setFilterQuickPeriod] = useState<string>('THIS_WEEK');
+  const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(() =>
+    dayjs().startOf('week').format('YYYY-MM-DD'),
+  );
+  const [filterDateTo, setFilterDateTo] = useState<string | undefined>(() =>
+    dayjs().endOf('week').format('YYYY-MM-DD'),
+  );
   const [search, setSearch] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<{
+    open: boolean;
+    title: string;
+    dnNumber: string;
+    gpNumber: string;
+    customerDisplay: string;
+    creditPolicyWarning?: string;
+  } | null>(null);
+  const divisionDefaultAppliedRef = useRef(false);
+
+  // Authorized divisions list (respecting user division restrictions)
+  const selectableDivisions = useMemo(() => {
+    if (!divisionsUnrestricted && allowedDivisionIds.length > 0) {
+      const allowedSet = new Set(allowedDivisionIds);
+      const filtered = divisions.filter((d) => allowedSet.has(d.id));
+      return filtered.length > 0 ? filtered : allowedDivisions;
+    }
+    return divisions;
+  }, [divisions, divisionsUnrestricted, allowedDivisionIds, allowedDivisions]);
+
+  const isDivisionRestricted = !divisionsUnrestricted && selectableDivisions.length > 0;
+  const isDivisionLocked = isDivisionRestricted && selectableDivisions.length === 1;
+
+  // Auto-select allowed division for restricted users, or default to Spoke Division (DIV-001-SPI) on initial load
+  useEffect(() => {
+    if (selectableDivisions.length === 0) return;
+
+    if (isDivisionRestricted) {
+      if (!filterDivision || !selectableDivisions.some((d) => d.id === filterDivision)) {
+        setFilterDivision(selectableDivisions[0].id);
+      }
+      divisionDefaultAppliedRef.current = true;
+      return;
+    }
+
+    if (!divisionDefaultAppliedRef.current) {
+      const spokeDiv =
+        selectableDivisions.find((d) => (d.divisionCode || '').toUpperCase() === 'DIV-001-SPI') ||
+        selectableDivisions.find((d) => (d.name || '').toLowerCase().includes('spoke'));
+      if (spokeDiv) {
+        setFilterDivision(spokeDiv.id);
+      }
+      divisionDefaultAppliedRef.current = true;
+    }
+  }, [selectableDivisions, isDivisionRestricted, filterDivision]);
 
   const handleQuickPeriodChange = useCallback((preset: string) => {
     setFilterQuickPeriod(preset);
@@ -1118,10 +1175,11 @@ const SalesDeliveryManagement: React.FC = () => {
     if (filterCarrier) count++;
     if (filterCustomer) count++;
     if (filterStatus && filterStatus !== 'All statuses') count++;
+    if (filterSoc) count++;
     if (filterDateFrom) count++;
     if (filterDateTo) count++;
     return count;
-  }, [filterDivision, filterCarrier, filterCustomer, filterStatus, filterDateFrom, filterDateTo]);
+  }, [filterDivision, filterCarrier, filterCustomer, filterStatus, filterSoc, filterDateFrom, filterDateTo]);
 
   // Modals
   const [modalVisible, setModalVisible] = useState(false);
@@ -1513,6 +1571,26 @@ const SalesDeliveryManagement: React.FC = () => {
     return Array.from(set);
   }, [reconciledData]);
 
+  // Available SOC numbers from data (sorted descending so newest SOCs appear first)
+  const availableSocs = useMemo(() => {
+    const set = new Set<string>();
+    const addSoc = (v?: string | null) => {
+      const cleaned = String(v || '').trim();
+      if (cleaned && cleaned !== '—') set.add(cleaned);
+    };
+    reconciledData.forEach((d) => {
+      addSoc(d.salesOrderNumber);
+      addSoc(d.salesOrder?.orderNumber);
+      if (Array.isArray(d.salesOrderNumbers)) {
+        d.salesOrderNumbers.forEach((s) => addSoc(s));
+      }
+      if (Array.isArray(d.itemsSummary)) {
+        d.itemsSummary.forEach((it) => addSoc(it.socNumber));
+      }
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  }, [reconciledData]);
+
   // Instantaneous 0ms client-side filtering (no keystroke server refetches)
   const displayedDeliveries = useMemo(() => {
     const searchTerm = search.trim().toLowerCase();
@@ -1540,6 +1618,19 @@ const SalesDeliveryManagement: React.FC = () => {
 
       // Status filter
       if (filterStatus && filterStatus !== 'All statuses' && status !== filterStatus.toUpperCase()) return false;
+
+      // SOC # filter
+      if (filterSoc) {
+        const targetSoc = filterSoc.toLowerCase();
+        const socCandidates: string[] = [];
+        if (d.salesOrderNumber) socCandidates.push(d.salesOrderNumber);
+        if (d.salesOrder?.orderNumber) socCandidates.push(d.salesOrder.orderNumber);
+        if (Array.isArray(d.salesOrderNumbers)) socCandidates.push(...d.salesOrderNumbers);
+        if (Array.isArray(d.itemsSummary)) {
+          d.itemsSummary.forEach((it) => { if (it.socNumber) socCandidates.push(it.socNumber); });
+        }
+        if (!socCandidates.some((s) => String(s).trim().toLowerCase() === targetSoc)) return false;
+      }
 
       // Date Range filter
       if (filterDateFrom && d.deliveryDate && dayjs(d.deliveryDate).isBefore(dayjs(filterDateFrom), 'day')) return false;
@@ -1573,15 +1664,16 @@ const SalesDeliveryManagement: React.FC = () => {
 
       return true;
     });
-  }, [reconciledData, activeChevron, filterDivision, filterCarrier, filterCustomer, filterStatus, filterDateFrom, filterDateTo, search, getCustomerDisplayName]);
+  }, [reconciledData, activeChevron, filterDivision, filterCarrier, filterCustomer, filterStatus, filterSoc, filterDateFrom, filterDateTo, search, getCustomerDisplayName]);
 
   // Clear all filters handler (zero network traffic)
   const handleClearAll = () => {
     setActiveChevron('ALL');
-    setFilterDivision(undefined);
+    setFilterDivision(isDivisionRestricted ? selectableDivisions[0]?.id : undefined);
     setFilterCarrier(undefined);
     setFilterCustomer(undefined);
     setFilterStatus(undefined);
+    setFilterSoc(undefined);
     setFilterQuickPeriod('ALL');
     setFilterDateFrom(undefined);
     setFilterDateTo(undefined);
@@ -2532,30 +2624,21 @@ const SalesDeliveryManagement: React.FC = () => {
         (editingItem as any)?.customerName ||
         'Customer';
 
-      notification.success({
-        message: editingItem ? 'Sales Delivery Updated' : 'Sales Delivery Created',
-        description: (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12.5 }}>
-            <div>
-              <strong>Delivery Note:</strong> {dnNumber} &nbsp;|&nbsp; <strong>Gate Pass:</strong> {gpNumber}
-            </div>
-            <div>
-              <strong>Customer:</strong> {custName}
-              {custObj?.customerCode ? ` (${custObj.customerCode})` : ''}
-            </div>
-          </div>
-        ),
-        placement: 'topRight',
-        duration: 5,
+      const customerDisplay = `${custName}${custObj?.customerCode ? ` (${custObj.customerCode})` : ''}`;
+      const isConfirmed = String(saved.status || payload.status || '').toUpperCase() === 'CONFIRMED';
+
+      setSaveSuccessModal({
+        open: true,
+        title: editingItem
+          ? 'Delivery Updated Successfully'
+          : isConfirmed
+            ? 'Delivery Confirmed Successfully'
+            : 'Delivery Saved Successfully',
+        dnNumber,
+        gpNumber,
+        customerDisplay,
+        creditPolicyWarning: !editingItem && saved.creditPolicyWarning ? String(saved.creditPolicyWarning) : undefined,
       });
-      if (!editingItem && saved.creditPolicyWarning) {
-        notification.warning({
-          message: 'Credit Policy Notice',
-          description: String(saved.creditPolicyWarning),
-          placement: 'topRight',
-          duration: 12,
-        });
-      }
 
       setPreSaveConfirmVisible(false);
       setWarningModalVisible(false);
@@ -4573,32 +4656,27 @@ const SalesDeliveryManagement: React.FC = () => {
 
             <TableColumnSelector {...selectorProps} size="small" />
 
-            {canExport && (
-              <Button
-                icon={<FileExcelOutlined />}
-                onClick={handleExportCsv}
-                className="delivery-tool-action-btn"
-                title="Export to CSV"
+            <div className="delivery-toolbar-divider" />
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <CalendarOutlined style={{ color: token.colorTextSecondary, fontSize: 13 }} />
+              <Select
+                size="small"
+                value={filterQuickPeriod}
+                onChange={handleQuickPeriodChange}
+                style={{ minWidth: 152 }}
+                popupMatchSelectWidth={false}
+                aria-label="Quick Period"
               >
-                CSV
-              </Button>
-            )}
-            {canPrint && (
-              <Button
-                icon={<PrinterOutlined />}
-                onClick={handlePrint}
-                className="delivery-tool-action-btn"
-                title="Print Table View"
-              >
-                Print
-              </Button>
-            )}
-            <Button
-              icon={<ReloadOutlined spin={loading} />}
-              onClick={() => void fetchData({ forceRefresh: true })}
-              className="delivery-tool-action-btn"
-              title="Refresh Data"
-            />
+                <Select.Option value="THIS_WEEK">This Week</Select.Option>
+                <Select.Option value="THIS_MONTH">This Month</Select.Option>
+                <Select.Option value="THIS_QUARTER">This Quarter</Select.Option>
+                <Select.Option value="LAST_WEEK">Last Week</Select.Option>
+                <Select.Option value="LAST_MONTH">Last Month</Select.Option>
+                <Select.Option value="LAST_QUARTER">Last Quarter</Select.Option>
+                <Select.Option value="ALL">Custom / All Dates</Select.Option>
+              </Select>
+            </div>
           </div>
         </div>
 
@@ -4640,12 +4718,13 @@ const SalesDeliveryManagement: React.FC = () => {
                 </div>
                 <Select
                   placeholder="All divisions"
-                  allowClear
+                  allowClear={!isDivisionRestricted}
+                  disabled={isDivisionLocked}
                   className="inv-filter-box-select"
                   value={filterDivision}
                   onChange={(val) => setFilterDivision(val)}
                 >
-                  {divisions.map(d => (
+                  {selectableDivisions.map(d => (
                     <Select.Option key={d.id} value={d.id}>{d.name} ({d.divisionCode})</Select.Option>
                   ))}
                 </Select>
@@ -4709,23 +4788,26 @@ const SalesDeliveryManagement: React.FC = () => {
                 </Select>
               </div>
 
-              {/* Box 5: QUICK PERIOD */}
+              {/* Box 5: SOC # */}
               <div className="inv-filter-box-item">
                 <div className="inv-filter-box-label">
-                  <CalendarOutlined /> QUICK PERIOD
+                  <NumberOutlined /> SOC #
                 </div>
                 <Select
+                  placeholder="All SOCs"
+                  allowClear
+                  showSearch
+                  optionFilterProp="children"
                   className="inv-filter-box-select"
-                  value={filterQuickPeriod}
-                  onChange={handleQuickPeriodChange}
+                  value={filterSoc}
+                  onChange={(val) => {
+                    setFilterSoc(val);
+                    setPage(1);
+                  }}
                 >
-                  <Select.Option value="ALL">Custom / All Dates</Select.Option>
-                  <Select.Option value="THIS_WEEK">This Week</Select.Option>
-                  <Select.Option value="THIS_MONTH">This Month</Select.Option>
-                  <Select.Option value="THIS_QUARTER">This Quarter</Select.Option>
-                  <Select.Option value="LAST_WEEK">Last Week</Select.Option>
-                  <Select.Option value="LAST_MONTH">Last Month</Select.Option>
-                  <Select.Option value="LAST_QUARTER">Last Quarter</Select.Option>
+                  {availableSocs.map(soc => (
+                    <Select.Option key={soc} value={soc}>{soc}</Select.Option>
+                  ))}
                 </Select>
               </div>
 
@@ -6550,6 +6632,67 @@ const SalesDeliveryManagement: React.FC = () => {
                 placeholder="Reason for the Administrator override (at least 5 characters, recorded in the audit trail)"
                 value={creditOverrideReason}
                 onChange={(e) => setCreditOverrideReason(e.target.value)}
+              />
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Single Centered Delivery Save / Confirm Result Modal */}
+      <Modal
+        centered
+        open={Boolean(saveSuccessModal?.open)}
+        onCancel={() => setSaveSuccessModal(null)}
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 20 }} />
+            <span style={{ fontWeight: 700, color: token.colorText }}>
+              {saveSuccessModal?.title || 'Delivery Saved Successfully'}
+            </span>
+          </div>
+        }
+        footer={[
+          <Button
+            key="ok"
+            type="primary"
+            onClick={() => setSaveSuccessModal(null)}
+            style={{ minWidth: 96, fontWeight: 600 }}
+          >
+            OK
+          </Button>,
+        ]}
+        width={480}
+      >
+        {saveSuccessModal && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                background: token.colorFillAlter,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 13,
+                color: token.colorText,
+              }}
+            >
+              <div>
+                <strong>Delivery Note:</strong> {saveSuccessModal.dnNumber}
+                &nbsp;&nbsp;|&nbsp;&nbsp;
+                <strong>Gate Pass:</strong> {saveSuccessModal.gpNumber}
+              </div>
+              <div>
+                <strong>Customer:</strong> {saveSuccessModal.customerDisplay}
+              </div>
+            </div>
+            {saveSuccessModal.creditPolicyWarning && (
+              <Alert
+                type="warning"
+                showIcon
+                message="Credit Policy Notice"
+                description={saveSuccessModal.creditPolicyWarning}
               />
             )}
           </div>
