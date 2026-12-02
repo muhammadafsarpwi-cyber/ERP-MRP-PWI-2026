@@ -70,6 +70,9 @@ import {
 } from './jobCards.types';
 import './maintTheme.css';
 import { maintenanceCache } from './maintenanceCache';
+import { usePermission } from '../../hooks/usePermission';
+import { askReason } from '../../utils/askReason';
+import { isStoreScopedItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
 
 const uName = (u: any) => (u && (u.displayName || u.fullName || u.firstName || u.email || u.userName)) || '—';
@@ -172,6 +175,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   const departmentName = activeCard?.assignedDepartment?.name || machine.department?.name || '—';
   const jobCardNo = activeCard?.jobCardNo || activeCard?.id?.substring(0, 8) || 'DRAFT';
   const currentStatus = activeCard?.currentStatus || 'OPEN';
+  const { isAdmin } = usePermission();
+  // CLOSED / CANCELLED (and legacy APPROVED) job cards are locked; only an Administrator may change them.
+  const cardLocked = ['CLOSED', 'CANCELLED', 'APPROVED'].includes(String(currentStatus).toUpperCase());
   const priority = (activeCard?.priority || 'MEDIUM').toUpperCase();
   const maintenanceType = activeCard?.maintenanceType || 'BREAKDOWN';
   const complaint = activeCard?.complaint || activeCard?.description || 'No complaint details recorded.';
@@ -287,6 +293,11 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   const [gridStockStatus, setGridStockStatus] = useState<'IN_STOCK' | 'OUT_OF_STOCK' | 'PENDING_PROCUREMENT'>('IN_STOCK');
   const [gridRemarks, setGridRemarks] = useState<string>('');
   const [gridAdding, setGridAdding] = useState<boolean>(false);
+  // Spare parts are issued from a Store (Store Issue Note) or linked to an existing SIN line.
+  const [partStores, setPartStores] = useState<any[]>([]);
+  const [linkableIssueLines, setLinkableIssueLines] = useState<any[]>([]);
+  const [partStoreId, setPartStoreId] = useState<string>('');
+  const [gridLinkLineId, setGridLinkLineId] = useState<string>('');
 
   // Dual Independent Vertical Blue Slider Refs & State (for Form Pane & Right Preview Pane)
   const formPaneRef = useRef<HTMLDivElement | null>(null);
@@ -453,6 +464,32 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     maintenanceCache.getDepartments().then((depts) => setDepartmentsList(depts || [])).catch(() => {});
   }, [open]);
 
+  // Only Store Items (is_store_item = true, non-production types) can be issued to a job card.
+  const storeItemsList = useMemo(() => (itemsList || []).filter((i: any) => isStoreScopedItem(i)), [itemsList]);
+
+  const loadPartSources = useCallback(async () => {
+    if (!selectedCardId) {
+      setPartStores([]);
+      setLinkableIssueLines([]);
+      return;
+    }
+    try {
+      const res: any = await apiService.get<any>(`${JOB_CARD_BASE}/${selectedCardId}/part-sources`);
+      const d = res?.data && !Array.isArray(res.data) ? res.data : res;
+      const stores = Array.isArray(d?.stores) ? d.stores : [];
+      setPartStores(stores);
+      setLinkableIssueLines(Array.isArray(d?.linkableIssueLines) ? d.linkableIssueLines : []);
+      setPartStoreId((prev) => (prev && stores.some((st: any) => st.id === prev) ? prev : stores.length === 1 ? stores[0].id : ''));
+    } catch {
+      setPartStores([]);
+      setLinkableIssueLines([]);
+    }
+  }, [selectedCardId]);
+
+  useEffect(() => {
+    if (open) loadPartSources();
+  }, [open, loadPartSources]);
+
   // Synchronize hierarchy filters whenever activeCard changes
   useEffect(() => {
     if (activeCard) {
@@ -467,7 +504,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
   // Smart filter pipeline for spare items
   const filteredItems = useMemo(() => {
-    return itemsList.filter((item) => {
+    return storeItemsList.filter((item) => {
       // 1. Item Type Filter
       if (partItemType === 'SPARE_PART') {
         const type = (item.itemType || '').toUpperCase();
@@ -513,7 +550,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
       return true;
     });
-  }, [itemsList, partItemType, partDivisionId, partSectionId, partDepartmentId]);
+  }, [storeItemsList, partItemType, partDivisionId, partSectionId, partDepartmentId]);
 
   // Handle selecting an item: auto-fills OEM code, UOM, cost, and checks live store stock
   const handleItemSelect = useCallback(async (val?: string) => {
@@ -683,12 +720,80 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     );
   }, [cardParts, currentStatus]);
 
+  /** Asks an Administrator for an override reason when the job card is locked. Returns undefined to abort. */
+  const lockedCardReason = async (actionLabel: string): Promise<string | null | undefined> => {
+    if (!cardLocked) return null;
+    if (!isAdmin) {
+      message.error(`Job Card #${jobCardNo} is ${String(currentStatus).replace(/_/g, ' ')} and locked. Only an Administrator can change it.`);
+      return undefined;
+    }
+    const reason = await askReason({
+      title: `${actionLabel} on a locked job card?`,
+      warning: `Job Card #${jobCardNo} is ${String(currentStatus).replace(/_/g, ' ')}.`,
+      description: 'As an Administrator you can make this change. The override and your reason are recorded in the activity log.',
+      okText: 'Confirm Override',
+    });
+    return reason ?? undefined;
+  };
+
+  const reloadCardParts = async () => {
+    if (!selectedCardId) return;
+    const updatedParts = await apiService.get<any>(`${JOB_CARD_BASE}/${selectedCardId}/parts`).catch(() => null);
+    if (updatedParts) setCardParts(rowsOf(updatedParts) || []);
+    await loadPartSources();
+  };
+
+  /** Posts a spare part to the job card (issues a SIN, links a SIN line, or records a request line). */
+  const postJobCardPart = async (body: Record<string, any>, actionLabel = 'Add a spare part'): Promise<boolean> => {
+    if (!selectedCardId) {
+      message.error('Save the job card before adding spare parts.');
+      return false;
+    }
+    const adminReason = await lockedCardReason(actionLabel);
+    if (adminReason === undefined) return false;
+    await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/parts`, { ...body, ...(adminReason ? { adminReason } : {}) });
+    await reloadCardParts();
+    return true;
+  };
+
+  const handleLinkIssueLine = async () => {
+    const line = linkableIssueLines.find((l: any) => l.lineId === gridLinkLineId);
+    if (!line) {
+      message.warning('Select a Store Issue Note line to link.');
+      return;
+    }
+    setGridAdding(true);
+    try {
+      const ok = await postJobCardPart({
+        storeIssueLineId: line.lineId,
+        itemId: line.itemId,
+        partName: line.itemName,
+        partCode: line.itemCode || undefined,
+        quantity: Number(line.quantity),
+        uom: line.uomCode || undefined,
+        remarks: gridRemarks.trim() || `Linked to ${line.issueNumber}`,
+      }, 'Link a Store Issue Note');
+      if (ok) {
+        message.success(`${line.issueNumber} (${line.itemName}) linked to Job Card #${jobCardNo}. No additional stock was deducted.`);
+        setGridLinkLineId('');
+      }
+    } catch (err) {
+      message.error(errorText(err));
+    } finally {
+      setGridAdding(false);
+    }
+  };
+
   const handleAddConsumedPart = () => {
     if (!selectedCardId) return;
-    const selectedItem = itemsList.find((i) => i.id === newPartItemId);
-    const resolvedName = selectedItem?.name || selectedItem?.itemName || newPartName.trim();
-    if (!resolvedName) {
-      message.error('Please select an item or enter the spare part name.');
+    const selectedItem = storeItemsList.find((i) => i.id === newPartItemId);
+    const resolvedName = selectedItem?.name || selectedItem?.itemName || '';
+    if (!partStoreId) {
+      message.error('Select the Store the spare part is issued from.');
+      return;
+    }
+    if (!selectedItem) {
+      message.error('Select a Store Item. Only items marked as Store Items can be issued to a job card.');
       return;
     }
     if (newPartQty <= 0) {
@@ -697,9 +802,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     }
 
     Modal.confirm({
-      title: 'Log Consumed Spare Part?',
-      content: `Are you sure you want to add "${resolvedName}" (Qty: ${newPartQty} ${newPartUom || 'Pcs'}) to Job Card #${jobCardNo}?`,
-      okText: 'Yes, Save Part',
+      title: 'Issue Spare Part from Store?',
+      content: `Issue "${resolvedName}" (Qty: ${newPartQty} ${newPartUom || 'Pcs'}) from the selected Store to Job Card #${jobCardNo}? A Store Issue Note is posted and stock is deducted at valuation cost.`,
+      okText: 'Yes, Issue Part',
       okButtonProps: { style: { backgroundColor: '#2563eb', borderColor: '#2563eb', color: '#ffffff', fontWeight: 600 } },
       cancelText: 'Cancel',
       onOk: async () => {
@@ -707,21 +812,19 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         try {
           const resolvedCode = selectedItem?.itemCode || selectedItem?.code || newPartCode.trim() || undefined;
           const payload: any = {
-            itemId: newPartItemId || undefined,
+            itemId: newPartItemId,
+            storeId: partStoreId,
             partName: resolvedName,
             partCode: resolvedCode,
             quantity: newPartQty,
             uom: newPartUom || selectedItem?.uom?.code || 'Pcs',
-            unitCost: newPartUnitCost ? Number(newPartUnitCost) : undefined,
+            stockStatus: 'IN_STOCK',
             remarks: newPartRemarks.trim() || 'Consumed during maintenance repair',
           };
 
-          await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/parts`, payload);
-          message.success(`Spare part "${resolvedName}" logged to job card!`);
-
-          // Refresh parts list
-          const updatedParts = await apiService.get<any>(`${JOB_CARD_BASE}/${selectedCardId}/parts`).catch(() => []);
-          setCardParts(rowsOf(updatedParts) || []);
+          const ok = await postJobCardPart(payload);
+          if (!ok) return;
+          message.success(`Spare part "${resolvedName}" issued from Store to Job Card #${jobCardNo}.`);
 
           // Reset form
           setNewPartItemId('');
@@ -743,33 +846,44 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
   const handleRemovePart = (partId?: string) => {
     if (!selectedCardId || !partId) return;
-    const part = cardParts.find(p => p.id === partId);
+    const part: any = cardParts.find(p => p.id === partId);
     const pName = part?.partName || 'this spare part';
-
-    Modal.confirm({
-      title: 'Remove Spare Part?',
-      content: `Are you sure you want to delete "${pName}" from Job Card #${jobCardNo}?`,
-      okText: 'Yes, Delete',
-      okType: 'danger',
-      cancelText: 'Cancel',
-      onOk: async () => {
-        try {
-          if (!String(partId).startsWith('temp-')) {
-            await apiService.delete(`${JOB_CARD_BASE}/${selectedCardId}/parts/${partId}`);
-          }
-          message.success('Spare part removed');
-          setCardParts((prev) => prev.filter((p) => p.id !== partId));
-        } catch (err) {
-          message.error(errorText(err));
-        }
-      },
+    if (String(partId).startsWith('temp-')) {
+      setCardParts((prev) => prev.filter((p) => p.id !== partId));
+      return;
+    }
+    if (cardLocked && !isAdmin) {
+      message.error(`Job Card #${jobCardNo} is ${String(currentStatus).replace(/_/g, ' ')} and locked. Only an Administrator can change it.`);
+      return;
+    }
+    const source = String(part?.issueSource || '').toUpperCase();
+    const effect =
+      source === 'LINKED_SIN'
+        ? 'The part is unlinked from the Store Issue Note. The Store Issue Note itself is not changed.'
+        : source === 'SIN' || part?.storeIssueId
+        ? 'Its Store Issue Note is cancelled and the stock and GL entry are reversed.'
+        : 'Any stock issued for this part is returned to the store.';
+    askReason({
+      title: `Remove "${pName}" from Job Card #${jobCardNo}?`,
+      warning: cardLocked ? `Job Card #${jobCardNo} is ${String(currentStatus).replace(/_/g, ' ')}. This is an Administrator override.` : undefined,
+      description: `${effect} The reason is recorded in the activity log.`,
+      okText: 'Remove Part',
+    }).then(async (reason) => {
+      if (!reason) return;
+      try {
+        await apiService.delete(`${JOB_CARD_BASE}/${selectedCardId}/parts/${partId}?reason=${encodeURIComponent(reason)}`);
+        message.success(`"${pName}" removed from Job Card #${jobCardNo}.`);
+        await reloadCardParts();
+      } catch (err) {
+        message.error(errorText(err));
+      }
     });
   };
 
   // Fast Selection & Stock Check for Embedded Parts Grid
   const handleSelectGridItem = (itemId: string) => {
     setGridItemId(itemId || '');
-    const item = itemsList.find((i) => i.id === itemId);
+    const item = storeItemsList.find((i) => i.id === itemId);
     if (item) {
       setGridCustomPartName(item.name || item.itemName || '');
       const defaultCost = Number(item.standardCost ?? item.costPrice ?? item.unitCost ?? item.purchasePrice ?? 0);
@@ -791,83 +905,51 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
   // Embedded Parts / Items Request Grid Handlers
   const handleAddPartFromGrid = async () => {
-    const selectedItem = itemsList.find((i) => i.id === gridItemId);
-    const resolvedName = (selectedItem?.name || selectedItem?.itemName || gridCustomPartName || '').trim();
-    if (!gridItemId && !resolvedName) {
-      message.warning('Please select a master item or type a custom spare part name (e.g. Bearing, Shaft).');
+    const selectedItem = storeItemsList.find((i) => i.id === gridItemId);
+    if (!selectedItem) {
+      message.warning('Select a Store Item. Only items marked as Store Items can be added to a job card.');
       return;
     }
     if (!gridQty || gridQty <= 0) {
       message.warning('Quantity must be greater than zero.');
       return;
     }
+    const isRequest = gridStockStatus === 'OUT_OF_STOCK' || gridStockStatus === 'PENDING_PROCUREMENT';
+    if (!isRequest && !partStoreId) {
+      message.warning('Select the Store the spare part is issued from.');
+      return;
+    }
 
-    const pName = resolvedName || 'Selected Part';
-    const pCode = selectedItem?.itemCode || selectedItem?.code || '';
-    const pUom = selectedItem?.uom?.code || selectedItem?.uom || 'Pcs';
-    const pCost =
-      gridUnitCost !== undefined && gridUnitCost !== null
-        ? Number(gridUnitCost)
-        : selectedItem?.standardCost
-        ? Number(selectedItem.standardCost)
-        : 0;
-    const isOut = gridStockStatus === 'OUT_OF_STOCK' || gridStockStatus === 'PENDING_PROCUREMENT';
-    const delayMins = isOut ? 60 : 0;
-
-    const newPart: JobCardPartRequest = {
-      id: `temp-${Date.now()}`,
-      itemId: gridItemId || undefined,
-      partName: pName,
-      partCode: pCode,
-      quantity: Number(gridQty),
-      uom: pUom,
-      unitCost: pCost,
-      totalCost: pCost * Number(gridQty),
-      stockStatus: gridStockStatus,
-      isProcurementHold: isOut,
-      delayMinutes: delayMins,
-      remarks: gridRemarks.trim() || (isOut ? 'Awaiting procurement hold' : 'Fitted during maintenance repair'),
-      requestedAt: new Date().toISOString(),
-    };
+    const pName = (selectedItem.name || selectedItem.itemName || 'Selected Part').trim();
+    const pCode = selectedItem.itemCode || selectedItem.code || '';
+    const pUom = selectedItem.uom?.code || selectedItem.baseUom?.code || (typeof selectedItem.uom === 'string' ? selectedItem.uom : '') || 'Pcs';
 
     setGridAdding(true);
     try {
-      if (selectedCardId) {
-        try {
-          const res: any = await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/parts`, {
-            itemId: gridItemId || undefined,
-            partName: pName,
-            partCode: pCode || undefined,
-            quantity: Number(gridQty),
-            uom: pUom,
-            unitCost: pCost,
-            totalCost: pCost * Number(gridQty),
-            stockStatus: gridStockStatus,
-            remarks: newPart.remarks,
-          });
-          if (res && res.data && res.data.id) {
-            newPart.id = res.data.id;
-          } else if (res && res.id) {
-            newPart.id = res.id;
-          }
-        } catch {
-          // Queued in local parts list for complete payload submission
-        }
-      }
-
-      setCardParts((prev) => [...prev, newPart]);
-      if (isOut) {
-        message.warning(`"${pName}" added as ${gridStockStatus.replace(/_/g, ' ')}. Parts Delay counter incremented & Procurement Hold active.`);
+      const ok = await postJobCardPart({
+        itemId: selectedItem.id,
+        storeId: isRequest ? undefined : partStoreId,
+        partName: pName,
+        partCode: pCode || undefined,
+        quantity: Number(gridQty),
+        uom: pUom,
+        stockStatus: gridStockStatus,
+        remarks: gridRemarks.trim() || (isRequest ? 'Awaiting procurement' : 'Fitted during maintenance repair'),
+      });
+      if (!ok) return;
+      if (isRequest) {
+        message.warning(`"${pName}" recorded as ${gridStockStatus.replace(/_/g, ' ').toLowerCase()}. No stock was issued; the job card is on procurement hold.`);
       } else {
-        message.success(`"${pName}" (Qty: ${gridQty} ${pUom} • Rs. ${(pCost * Number(gridQty)).toLocaleString('en-PK')}) added to Job Card!`);
+        message.success(`"${pName}" (Qty: ${gridQty} ${pUom}) issued from Store to Job Card #${jobCardNo} at valuation cost.`);
       }
-
       setGridItemId('');
       setGridCustomPartName('');
       setGridQty(1);
       setGridUnitCost(undefined);
       setGridStockStatus('IN_STOCK');
       setGridRemarks('');
+    } catch (err) {
+      message.error(errorText(err));
     } finally {
       setGridAdding(false);
     }
@@ -947,22 +1029,41 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           }}
         >
           <Row gutter={[8, 8]} align="middle">
+            <Col xs={24} sm={8} md={6}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
+                Issue From Store <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+              </div>
+              <Select
+                showSearch
+                size="small"
+                placeholder={partStores.length ? 'Select store...' : 'No active store with a warehouse'}
+                style={{ width: '100%' }}
+                value={partStoreId || undefined}
+                onChange={(v) => setPartStoreId(v || '')}
+                optionFilterProp="label"
+                options={partStores.map((st: any) => ({
+                  value: st.id,
+                  label: `${st.code ? `[${st.code}] ` : ''}${st.name || 'Store'}${st.warehouseName ? ` (${st.warehouseName})` : ''}`,
+                }))}
+              />
+            </Col>
+
             <Col xs={24} sm={8} md={7}>
               <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Select Store Item (Optional):
+                Store Item <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
               </div>
               <Select
                 showSearch
                 allowClear
                 size="small"
-                placeholder="Search store inventory..."
+                placeholder="Search Store Items..."
                 style={{ width: '100%' }}
                 value={gridItemId || undefined}
                 onChange={handleSelectGridItem}
                 filterOption={(input, option) =>
                   String(option?.label || '').toLowerCase().includes(input.toLowerCase())
                 }
-                options={itemsList.map((i: any) => {
+                options={storeItemsList.map((i: any) => {
                   const code = i.itemCode || i.code || '';
                   const name = i.name || i.itemName || '';
                   const uom = i.uom?.code || i.uom || '';
@@ -973,18 +1074,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                     label: `${code ? `[${code}] ` : ''}${name} (${uom || 'Pcs'})${isOut ? ' — OUT OF STOCK' : ` — Avail: ${onHand}`}`,
                   };
                 })}
-              />
-            </Col>
-
-            <Col xs={24} sm={8} md={6}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Or Type Custom Part Name:
-              </div>
-              <Input
-                size="small"
-                placeholder="e.g. Bearing 6205, Main Shaft..."
-                value={gridCustomPartName}
-                onChange={(e) => setGridCustomPartName(e.target.value)}
               />
             </Col>
 
@@ -1002,21 +1091,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               />
             </Col>
 
-            <Col xs={16} sm={6} md={4}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Unit Cost (Rs.):
-              </div>
-              <InputNumber
-                size="small"
-                min={0}
-                step={100}
-                placeholder="e.g. 2500"
-                value={gridUnitCost}
-                onChange={(v) => setGridUnitCost(v !== null && v !== undefined ? Number(v) : undefined)}
-                style={{ width: '100%' }}
-              />
-            </Col>
-
             <Col xs={12} sm={6} md={3}>
               <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
                 Stock Status:
@@ -1027,9 +1101,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 value={gridStockStatus}
                 onChange={(v) => setGridStockStatus(v)}
                 options={[
-                  { value: 'IN_STOCK', label: '🟢 In Stock' },
-                  { value: 'OUT_OF_STOCK', label: '🔴 Out (+Hold)' },
-                  { value: 'PENDING_PROCUREMENT', label: '🟡 Order (+Hold)' },
+                  { value: 'IN_STOCK', label: 'Issue from Store' },
+                  { value: 'OUT_OF_STOCK', label: 'Out of Stock (Hold)' },
+                  { value: 'PENDING_PROCUREMENT', label: 'To Be Purchased (Hold)' },
                 ]}
               />
             </Col>
@@ -1056,6 +1130,36 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               </Button>
             </Col>
           </Row>
+          <Row gutter={[8, 8]} align="middle" style={{ marginTop: 8 }}>
+            <Col xs={24} sm={18} md={20}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
+                Or Link an Existing Store Issue Note for this Machine ({linkableIssueLines.length} available):
+              </div>
+              <Select
+                showSearch
+                allowClear
+                size="small"
+                style={{ width: '100%' }}
+                placeholder={linkableIssueLines.length ? 'Select a posted SIN line issued to this machine...' : 'No unlinked Store Issue Note lines for this machine'}
+                disabled={!linkableIssueLines.length}
+                value={gridLinkLineId || undefined}
+                onChange={(v) => setGridLinkLineId(v || '')}
+                optionFilterProp="label"
+                options={linkableIssueLines.map((l: any) => ({
+                  value: l.lineId,
+                  label: `${l.issueNumber} • ${l.issueDate ? dayjs(l.issueDate).format('DD-MMM-YYYY') : ''} • ${l.itemCode ? `[${l.itemCode}] ` : ''}${l.itemName} • Qty ${Number(l.quantity)} ${l.uomCode || ''} • Rs. ${Number(l.totalCost || 0).toLocaleString('en-PK')}`,
+                }))}
+              />
+            </Col>
+            <Col xs={24} sm={6} md={4} style={{ display: 'flex', alignItems: 'flex-end', marginTop: 17 }}>
+              <Button size="small" block loading={gridAdding} disabled={!gridLinkLineId} onClick={handleLinkIssueLine}>
+                Link SIN
+              </Button>
+            </Col>
+          </Row>
+          <div style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginTop: 6 }}>
+            Issued parts post a Store Issue Note at valuation cost (Dr Repairs &amp; Maintenance, Cr Inventory). Linking an existing Store Issue Note does not deduct stock again.
+          </div>
         </div>
 
         {/* High-Density Row List Table of Requested / Fitted Parts */}
@@ -1067,7 +1171,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           locale={{
             emptyText: (
               <div style={{ padding: '12px 0', color: 'var(--theme-text-muted, #94a3b8)', textAlign: 'center' }}>
-                No spare parts recorded yet. Select or type a part above, enter Unit Cost (Rs.), and click <strong>[Add]</strong>.
+                No spare parts recorded yet. Select a Store and a Store Item above and click <strong>Add</strong>, or link an existing Store Issue Note.
               </div>
             ),
           }}
@@ -1147,9 +1251,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                     </span>
                   );
                 }
+                const src = String(r.issueSource || '').toUpperCase();
                 return (
                   <span className="erp-pill-badge erp-pill-badge--success" style={{ fontSize: 10 }}>
-                    In Stock (Store)
+                    {src === 'LINKED_SIN' ? 'Linked SIN' : src === 'SIN' ? 'Issued (SIN)' : 'In Stock (Store)'}
                   </span>
                 );
               },
@@ -1350,14 +1455,21 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               };
             })}
           />
-          {!newPartItemId && (
-            <Input
-              style={{ marginTop: 6 }}
-              placeholder="Or type custom part name if not catalogued..."
-              value={newPartName}
-              onChange={(e) => setNewPartName(e.target.value)}
-            />
-          )}
+          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, margin: '8px 0 4px' }}>
+            Issue From Store <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+          </label>
+          <Select
+            showSearch
+            style={{ width: '100%' }}
+            placeholder={partStores.length ? 'Select store...' : 'No active store with a warehouse'}
+            value={partStoreId || undefined}
+            onChange={(v) => setPartStoreId(v || '')}
+            optionFilterProp="label"
+            options={partStores.map((st: any) => ({
+              value: st.id,
+              label: `${st.code ? `[${st.code}] ` : ''}${st.name || 'Store'}${st.warehouseName ? ` (${st.warehouseName})` : ''}`,
+            }))}
+          />
 
           {/* Live Store Inventory Stock Display */}
           {loadingItemStock && (
@@ -4438,14 +4550,25 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                           value={newPartItemId || undefined}
                                           onChange={(val) => {
                                             setNewPartItemId(val || '');
-                                            const f = itemsList.find((i) => i.id === val);
+                                            const f = storeItemsList.find((i) => i.id === val);
                                             if (f) {
                                               setNewPartName(f.name || f.itemName || '');
                                               setNewPartCode(f.itemCode || f.code || '');
                                               if (f.uom?.code || f.uom) setNewPartUom(f.uom?.code || f.uom);
                                             }
                                           }}
-                                          options={itemsList.map((i) => ({ value: i.id, label: `${i.itemCode ? `[${i.itemCode}] ` : ''}${i.name || i.itemName}` }))}
+                                          options={storeItemsList.map((i) => ({ value: i.id, label: `${i.itemCode ? `[${i.itemCode}] ` : ''}${i.name || i.itemName}` }))}
+                                        />
+                                      </Col>
+                                      <Col xs={24}>
+                                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 2 }}>Issue From Store *:</label>
+                                        <Select
+                                          size="small"
+                                          style={{ width: '100%' }}
+                                          placeholder="Select store..."
+                                          value={partStoreId || undefined}
+                                          onChange={(v) => setPartStoreId(v || '')}
+                                          options={partStores.map((st: any) => ({ value: st.id, label: `${st.code ? `[${st.code}] ` : ''}${st.name || 'Store'}` }))}
                                         />
                                       </Col>
                                       <Col xs={12} sm={4}>
@@ -4456,11 +4579,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                         <label style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 2 }}>UOM:</label>
                                         <Select size="small" style={{ width: '100%' }} value={newPartUom} onChange={(v) => setNewPartUom(v)} options={[{ value: 'Pcs', label: 'Pcs' }, { value: 'Mtr', label: 'Mtr' }, { value: 'Kg', label: 'Kg' }, { value: 'Set', label: 'Set' }, { value: 'Ltr', label: 'Ltr' }]} />
                                       </Col>
-                                      {!newPartItemId && (
-                                        <Col xs={24}>
-                                          <Input size="small" placeholder="Or custom part name..." value={newPartName} onChange={(e) => setNewPartName(e.target.value)} />
-                                        </Col>
-                                      )}
                                       <Col xs={24}>
                                         <Input size="small" placeholder="Remarks..." value={newPartRemarks} onChange={(e) => setNewPartRemarks(e.target.value)} />
                                       </Col>

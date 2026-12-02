@@ -74,4 +74,32 @@ export class MaintenanceJobCardPart extends SoftDeletableEntity {
 
   @Column({ name: 'remarks', type: 'text', nullable: true })
   remarks: string | null;
+
+  /**
+   * How the part reached the machine:
+   *  - SIN:        issued from Store on this job card (a Store Issue Note was posted)
+   *  - LINKED_SIN: an existing posted Store Issue Note line already issued to the machine
+   *  - REQUESTED:  not yet available in Store (out of stock / pending procurement); no stock moved
+   *  - LEGACY:     recorded before the Store integration
+   */
+  @Column({ name: 'issue_source', type: 'varchar', length: 20, nullable: true })
+  issueSource: string | null;
+
+  @Column({ name: 'store_id', type: 'uuid', nullable: true })
+  storeId: string | null;
+
+  @Column({ name: 'store_issue_id', type: 'uuid', nullable: true })
+  storeIssueId: string | null;
+
+  @Column({ name: 'store_issue_line_id', type: 'uuid', nullable: true })
+  storeIssueLineId: string | null;
+
+  @Column({ name: 'reversed_at', type: 'timestamp with time zone', nullable: true })
+  reversedAt: Date | null;
+
+  @Column({ name: 'reversed_by', type: 'uuid', nullable: true })
+  reversedBy: string | null;
+
+  @Column({ name: 'reversal_reason', type: 'text', nullable: true })
+  reversalReason: string | null;
 }

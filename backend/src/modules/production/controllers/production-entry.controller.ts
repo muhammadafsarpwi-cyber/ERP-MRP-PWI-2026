@@ -1,3 +1,5 @@
+import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
+import { ProductionEntryActor } from '../services/production-entry.service';
 import {
   Controller,
   Get,
@@ -38,6 +40,12 @@ export class ProductionEntryController {
   constructor(
     private readonly entryService: ProductionEntryService,
   ) {}
+
+  /** Administrator / Super Administrator context, from the authenticated request only. */
+  private async entryActor(req: any): Promise<ProductionEntryActor> {
+    const ctx = await buildActorContext(req);
+    return { isAdmin: ctx.isAdmin, actor: ctx.actor };
+  }
 
   private getCompanyId(req: any): string {
     const companyId = req.erpUser?.defaultCompanyId || req.orgScopes?.[0]?.companyId;
@@ -188,6 +196,19 @@ export class ProductionEntryController {
       shiftId,
     });
     return { success: true, ...result };
+  }
+
+  @Get('entries/machine-breakdown')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.production.entries.view')
+  @ApiQuery({ name: 'machineId', required: true })
+  @ApiQuery({ name: 'entryDate', required: true, description: 'Production date (YYYY-MM-DD)' })
+  @ApiOperation({ summary: 'Is the machine under breakdown maintenance on the entry date (open breakdown job card / MAINTENANCE status)?' })
+  async machineBreakdown(@Req() req: any, @Query('machineId') machineId: string, @Query('entryDate') entryDate: string) {
+    const companyId = this.getCompanyId(req);
+    const data = await this.entryService.getMachineBreakdownStatus(companyId, machineId, entryDate);
+    return { success: true, data };
   }
 
   @Get('entries/machine-status')
@@ -452,7 +473,7 @@ export class ProductionEntryController {
   @ApiOperation({ summary: 'Create a daily production entry' })
   async create(@Body() dto: CreateProductionEntryDto, @Req() req: any) {
     const companyId = this.getCompanyId(req);
-    const entry = await this.entryService.create(dto, companyId, this.getUserId(req), this.divisions(req));
+    const entry = await this.entryService.create(dto, companyId, this.getUserId(req), this.divisions(req), await this.entryActor(req));
     return { success: true, data: entry, message: 'Production entry saved' };
   }
 
@@ -463,7 +484,7 @@ export class ProductionEntryController {
   @ApiOperation({ summary: 'Update a daily production entry' })
   async update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateProductionEntryDto, @Req() req: any) {
     const companyId = this.getCompanyId(req);
-    const entry = await this.entryService.update(id, dto, companyId, this.getUserId(req), this.divisions(req));
+    const entry = await this.entryService.update(id, dto, companyId, this.getUserId(req), this.divisions(req), await this.entryActor(req));
     return { success: true, data: entry, message: 'Production entry updated' };
   }
 

@@ -35,4 +35,8 @@ export class MaintenanceTechnician extends BaseEntity {
 
   @Column({ type: 'text', nullable: true })
   remarks: string | null;
+
+  /** Default hourly labour rate (PKR) used to cost this technician's work logs. */
+  @Column({ name: 'hourly_rate', type: 'decimal', precision: 15, scale: 4, nullable: true })
+  hourlyRate: number | null;
 }

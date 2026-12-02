@@ -7,6 +7,7 @@ import { AuditModule } from '../audit/audit.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { NotificationsModule } from '../notification/notification.module';
 import { BarcodeModule } from '../barcode/barcode.module';
+import { StoreModule } from '../store/store.module';
 import {
   MaintenanceJobCard,
   MaintenanceJobCardTechnician,
@@ -49,6 +50,7 @@ import { MaintenanceTechnicianController } from './controllers/technician.contro
     forwardRef(() => InventoryModule),
     forwardRef(() => NotificationsModule),
     forwardRef(() => BarcodeModule),
+    forwardRef(() => StoreModule),
     TypeOrmModule.forFeature([
       MaintenanceJobCard,
       MaintenanceJobCardTechnician,

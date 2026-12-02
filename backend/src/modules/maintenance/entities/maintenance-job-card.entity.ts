@@ -187,6 +187,19 @@ export class MaintenanceJobCard extends SoftDeletableEntity {
   @Column({ name: 'remarks', type: 'text', nullable: true })
   remarks: string | null;
 
+  @Column({ name: 'cancelled_at', type: 'timestamp with time zone', nullable: true })
+  cancelledAt: Date | null;
+
+  @Column({ name: 'cancelled_by', type: 'uuid', nullable: true })
+  cancelledBy: string | null;
+
+  @Column({ name: 'cancel_reason', type: 'text', nullable: true })
+  cancelReason: string | null;
+
+  /** True when this breakdown / emergency card placed the machine into MAINTENANCE status. */
+  @Column({ name: 'holds_machine_status', type: 'boolean', default: false })
+  holdsMachineStatus: boolean;
+
   @OneToMany(() => MaintenanceJobCardTechnician, (technician) => technician.jobCard, { persistence: false })
   technicians: MaintenanceJobCardTechnician[];
 

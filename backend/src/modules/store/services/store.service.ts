@@ -61,6 +61,40 @@ export const STORE_GL_REFERENCE = {
 /** Debit side of a Store Issue Note (and credit side of a Material Return). */
 export const STORE_CONSUMPTION_ACCOUNT = '5210';
 
+/** Debit side of a Store Issue Note raised for a Maintenance job card (Repairs & Maintenance). */
+export const MAINTENANCE_CONSUMPTION_ACCOUNT = '5600';
+
+/** `reference_document` prefix of a Store Issue Note raised from a Maintenance job card. */
+export const MAINTENANCE_SIN_REFERENCE_PREFIX = 'Job Card:';
+
+/** Parameters of a spare part issued from Store on a Maintenance job card. */
+export interface MaintenanceIssueParams {
+  companyId: string;
+  storeId: string;
+  itemId: string;
+  quantity: number;
+  uomId?: string | null;
+  machineId: string;
+  jobCardId: string;
+  jobCardNo: string;
+  divisionId?: string | null;
+  sectionId?: string | null;
+  departmentId?: string | null;
+  userId: string;
+  remarks?: string | null;
+}
+
+/** Result of a maintenance spare-part issue: the posted SIN and its valuation. */
+export interface MaintenanceIssueResult {
+  issueId: string;
+  issueNumber: string;
+  lineId: string;
+  warehouseId: string;
+  uomId: string;
+  unitCost: number | null;
+  totalCost: number | null;
+}
+
 @Injectable()
 export class StoreService implements OnModuleInit {
   private readonly logger = new Logger(StoreService.name);
@@ -2810,167 +2844,9 @@ export class StoreService implements OnModuleInit {
     }
 
     try {
-      await this.materialIssueRepo.manager.transaction(async (manager) => {
-        const repo = manager.getRepository(MaterialIssue);
-        // Lock ONLY the material_issues header row (PostgreSQL forbids FOR UPDATE on the nullable side of a LEFT JOIN)
-        const locked = await repo
-          .createQueryBuilder('mi')
-          .setLock('pessimistic_write')
-          .where('mi.id = :id', { id })
-          .getOne();
-        if (!locked) throw new NotFoundException(`Material issue ${id} not found`);
-        if (locked.status !== 'DRAFT') throw new BadRequestException('Issue has already been posted');
-
-        const lockedLines = await manager.getRepository(MaterialIssueLine).find({
-          where: { issueId: locked.id },
-          order: { lineNumber: 'ASC' },
-        });
-        if (lockedLines.length === 0) {
-          throw new BadRequestException('Cannot post an issue with no line items');
-        }
-        await this.assertStoreItems(manager, lockedLines.map((l) => l.itemId));
-        // M3: never issue more than the linked Material Request still has open.
-        await this.enforceQuantityLimits(
-          await this.requestIssueViolations(manager, locked.requestId, lockedLines),
-          ctx ?? { userId, isAdmin: false },
-          overrideReason,
-          { manager, targetType: 'STORE_ISSUE_NOTE', targetId: locked.id, targetName: locked.issueNumber, previousStatus: locked.status },
-        );
-        // H3: every movement carries the Issue Date, not the posting moment.
-        const issueTxnDate = documentTransactionDate(locked.issueDate);
-
-        const policy = await manager.getRepository(InventoryPolicy).findOne({
-          where: { companyId: locked.companyId },
-        });
-        const allowNegative = Boolean(policy?.allowNegativeStock);
-
-        for (const line of lockedLines) {
-          const qty = Number(line.quantity || 0);
-          if (qty <= 0) continue;
-
-          const { postQty, postUomId, itemName } = await this.convertToBaseUom(
-            manager,
-            line.itemId,
-            line.uomId,
-            qty,
-          );
-
-          // Lock inventory balance rows for this item+warehouse to prevent concurrent negative stock race
-          const balRows = await manager
-            .getRepository(InventoryBalance)
-            .createQueryBuilder('ib')
-            .setLock('pessimistic_write')
-            .where('ib.company_id = :companyId AND ib.item_id = :itemId AND ib.warehouse_id = :warehouseId', {
-              companyId: locked.companyId,
-              itemId: line.itemId,
-              warehouseId: store.warehouseId!,
-            })
-            .getMany();
-
-          const availableBaseQty = balRows.reduce((sum, r) => sum + Number(r.available || 0), 0);
-          if (!allowNegative && availableBaseQty < postQty) {
-            throw new BadRequestException(
-              `Insufficient stock for ${itemName}: available ${availableBaseQty}, requested ${postQty}`,
-            );
-          }
-
-          // H4: warehouse weighted average -> ledger valuation -> Item Master cost.
-          const baseUnitCost = await this.resolveStoreUnitCost(
-            manager,
-            locked.companyId,
-            line.itemId,
-            store.warehouseId!,
-            balRows,
-          );
-          const lineUnitCost =
-            baseUnitCost > 0 && qty > 0
-              ? Number(((baseUnitCost * postQty) / qty).toFixed(4))
-              : 0;
-          const lineTotalCost =
-            lineUnitCost > 0 ? Number((qty * lineUnitCost).toFixed(4)) : null;
-
-          if (lineUnitCost > 0) {
-            await manager.getRepository(MaterialIssueLine).update(line.id, {
-              unitCost: lineUnitCost,
-              totalCost: lineTotalCost,
-            });
-            (line as any).unitCost = lineUnitCost;
-            (line as any).totalCost = lineTotalCost;
-          }
-
-          await this.stockLedgerService.create({
-            companyId: locked.companyId,
-            transactionType: 'MATERIAL_ISSUE',
-            transactionDate: issueTxnDate,
-            itemId: line.itemId,
-            warehouseId: store.warehouseId!,
-            batchId: line.batchId || undefined,
-            quantity: postQty,
-            unitCost: baseUnitCost > 0 ? baseUnitCost : null,
-            totalCost: baseUnitCost > 0 ? Number((postQty * baseUnitCost).toFixed(4)) : null,
-            uomId: postUomId,
-            direction: 'OUT',
-            referenceType: 'MATERIAL_ISSUE',
-            referenceId: locked.id,
-            referenceNumber: locked.issueNumber,
-            notes: `Store Issue Note ${locked.issueNumber}${postQty !== qty ? ` (${qty} converted to ${postQty})` : ''}`,
-            createdBy: userId,
-            divisionId: locked.divisionId,
-            sectionId: locked.sectionId,
-            departmentId: locked.departmentId || locked.issuedToDepartmentId,
-          }, manager);
-
-          await this.inventoryBalanceService.updateBalance(
-            locked.companyId, line.itemId, store.warehouseId!,
-            null, line.batchId, postUomId, postQty, 'OUT', manager,
-          );
-
-          // Old consumable / tool exchange: log returned old item into Scrap Drum pool
-          const oldReturned = Number(line.oldItemReturnedQty || 0);
-          if (oldReturned > 0) {
-            const oldConv = await this.convertToBaseUom(manager, line.itemId, line.uomId, oldReturned);
-            await this.addToScrapOrQuarantinePool(
-              manager,
-              locked.companyId,
-              line.itemId,
-              store.warehouseId!,
-              oldConv.postUomId,
-              oldConv.postQty,
-              'scrap',
-            );
-          }
-        }
-
-        if (locked.requestId) {
-          await this.updateRequestIssuedQuantity(locked.requestId, lockedLines, manager);
-        }
-
-        // H2: close the previous run and start Run #N+1 per machine + item + slot in the SAME transaction.
-        await this.syncIssueToolRuns(manager, locked, lockedLines, userId);
-
-        // C1: DR Store Consumption (5210) / CR Raw Material Inventory (1210), same transaction as the stock.
-        await this.syncStoreDocumentGl(
-          manager,
-          'ISSUE',
-          {
-            id: locked.id,
-            companyId: locked.companyId,
-            number: locked.issueNumber,
-            date: locked.issueDate,
-            divisionId: locked.divisionId,
-            departmentId: locked.departmentId || locked.issuedToDepartmentId,
-            warehouseId: store.warehouseId,
-          },
-          userId,
-        );
-
-        await repo.update(locked.id, {
-          status: 'POSTED',
-          postedBy: userId,
-          postedAt: new Date(),
-          updatedBy: userId,
-        });
-      });
+      await this.materialIssueRepo.manager.transaction((manager) =>
+        this.postIssueInTx(manager, id, store.warehouseId!, userId, ctx, overrideReason),
+      );
     } catch (err: any) {
       if (err instanceof HttpException) throw err;
       const detail = err?.driverError?.message || err?.message || 'Unexpected database error while posting Store Issue Note';
@@ -2979,6 +2855,181 @@ export class StoreService implements OnModuleInit {
     }
 
     return this.findMaterialIssueById(id);
+  }
+
+  /**
+   * Posting body of a DRAFT Store Issue Note, run inside `manager`'s transaction:
+   * stock OUT at valuation cost, inventory balance, material request issued
+   * quantities, machine tool runs and the GL consumption journal.
+   * Shared by postMaterialIssue and by Maintenance job card spare-part issues.
+   */
+  private async postIssueInTx(
+    manager: EntityManager,
+    id: string,
+    warehouseId: string,
+    userId: string,
+    ctx?: StoreActorContext,
+    overrideReason?: string | null,
+  ): Promise<void> {
+    const repo = manager.getRepository(MaterialIssue);
+    // Lock ONLY the material_issues header row (PostgreSQL forbids FOR UPDATE on the nullable side of a LEFT JOIN)
+    const locked = await repo
+      .createQueryBuilder('mi')
+      .setLock('pessimistic_write')
+      .where('mi.id = :id', { id })
+      .getOne();
+    if (!locked) throw new NotFoundException(`Material issue ${id} not found`);
+    if (locked.status !== 'DRAFT') throw new BadRequestException('Issue has already been posted');
+
+    const lockedLines = await manager.getRepository(MaterialIssueLine).find({
+      where: { issueId: locked.id },
+      order: { lineNumber: 'ASC' },
+    });
+    if (lockedLines.length === 0) {
+      throw new BadRequestException('Cannot post an issue with no line items');
+    }
+    await this.assertStoreItems(manager, lockedLines.map((l) => l.itemId));
+    // M3: never issue more than the linked Material Request still has open.
+    await this.enforceQuantityLimits(
+      await this.requestIssueViolations(manager, locked.requestId, lockedLines),
+      ctx ?? { userId, isAdmin: false },
+      overrideReason,
+      { manager, targetType: 'STORE_ISSUE_NOTE', targetId: locked.id, targetName: locked.issueNumber, previousStatus: locked.status },
+    );
+    // H3: every movement carries the Issue Date, not the posting moment.
+    const issueTxnDate = documentTransactionDate(locked.issueDate);
+
+    const policy = await manager.getRepository(InventoryPolicy).findOne({
+      where: { companyId: locked.companyId },
+    });
+    const allowNegative = Boolean(policy?.allowNegativeStock);
+
+    for (const line of lockedLines) {
+      const qty = Number(line.quantity || 0);
+      if (qty <= 0) continue;
+
+      const { postQty, postUomId, itemName } = await this.convertToBaseUom(
+        manager,
+        line.itemId,
+        line.uomId,
+        qty,
+      );
+
+      // Lock inventory balance rows for this item+warehouse to prevent concurrent negative stock race
+      const balRows = await manager
+        .getRepository(InventoryBalance)
+        .createQueryBuilder('ib')
+        .setLock('pessimistic_write')
+        .where('ib.company_id = :companyId AND ib.item_id = :itemId AND ib.warehouse_id = :warehouseId', {
+          companyId: locked.companyId,
+          itemId: line.itemId,
+          warehouseId: warehouseId,
+        })
+        .getMany();
+
+      const availableBaseQty = balRows.reduce((sum, r) => sum + Number(r.available || 0), 0);
+      if (!allowNegative && availableBaseQty < postQty) {
+        throw new BadRequestException(
+          `Insufficient stock for ${itemName}: available ${availableBaseQty}, requested ${postQty}`,
+        );
+      }
+
+      // H4: warehouse weighted average -> ledger valuation -> Item Master cost.
+      const baseUnitCost = await this.resolveStoreUnitCost(
+        manager,
+        locked.companyId,
+        line.itemId,
+        warehouseId,
+        balRows,
+      );
+      const lineUnitCost =
+        baseUnitCost > 0 && qty > 0
+          ? Number(((baseUnitCost * postQty) / qty).toFixed(4))
+          : 0;
+      const lineTotalCost =
+        lineUnitCost > 0 ? Number((qty * lineUnitCost).toFixed(4)) : null;
+
+      if (lineUnitCost > 0) {
+        await manager.getRepository(MaterialIssueLine).update(line.id, {
+          unitCost: lineUnitCost,
+          totalCost: lineTotalCost,
+        });
+        (line as any).unitCost = lineUnitCost;
+        (line as any).totalCost = lineTotalCost;
+      }
+
+      await this.stockLedgerService.create({
+        companyId: locked.companyId,
+        transactionType: 'MATERIAL_ISSUE',
+        transactionDate: issueTxnDate,
+        itemId: line.itemId,
+        warehouseId: warehouseId,
+        batchId: line.batchId || undefined,
+        quantity: postQty,
+        unitCost: baseUnitCost > 0 ? baseUnitCost : null,
+        totalCost: baseUnitCost > 0 ? Number((postQty * baseUnitCost).toFixed(4)) : null,
+        uomId: postUomId,
+        direction: 'OUT',
+        referenceType: 'MATERIAL_ISSUE',
+        referenceId: locked.id,
+        referenceNumber: locked.issueNumber,
+        notes: `Store Issue Note ${locked.issueNumber}${postQty !== qty ? ` (${qty} converted to ${postQty})` : ''}`,
+        createdBy: userId,
+        divisionId: locked.divisionId,
+        sectionId: locked.sectionId,
+        departmentId: locked.departmentId || locked.issuedToDepartmentId,
+      }, manager);
+
+      await this.inventoryBalanceService.updateBalance(
+        locked.companyId, line.itemId, warehouseId,
+        null, line.batchId, postUomId, postQty, 'OUT', manager,
+      );
+
+      // Old consumable / tool exchange: log returned old item into Scrap Drum pool
+      const oldReturned = Number(line.oldItemReturnedQty || 0);
+      if (oldReturned > 0) {
+        const oldConv = await this.convertToBaseUom(manager, line.itemId, line.uomId, oldReturned);
+        await this.addToScrapOrQuarantinePool(
+          manager,
+          locked.companyId,
+          line.itemId,
+          warehouseId,
+          oldConv.postUomId,
+          oldConv.postQty,
+          'scrap',
+        );
+      }
+    }
+
+    if (locked.requestId) {
+      await this.updateRequestIssuedQuantity(locked.requestId, lockedLines, manager);
+    }
+
+    // H2: close the previous run and start Run #N+1 per machine + item + slot in the SAME transaction.
+    await this.syncIssueToolRuns(manager, locked, lockedLines, userId);
+
+    // C1: DR Store Consumption (5210) / CR Raw Material Inventory (1210), same transaction as the stock.
+    await this.syncStoreDocumentGl(
+      manager,
+      'ISSUE',
+      {
+        id: locked.id,
+        companyId: locked.companyId,
+        number: locked.issueNumber,
+        date: locked.issueDate,
+        divisionId: locked.divisionId,
+        departmentId: locked.departmentId || locked.issuedToDepartmentId,
+        warehouseId,
+      },
+      userId,
+    );
+
+    await repo.update(locked.id, {
+      status: 'POSTED',
+      postedBy: userId,
+      postedAt: new Date(),
+      updatedBy: userId,
+    });
   }
 
   private async updateRequestIssuedQuantity(requestId: string, lines: MaterialIssueLine[], manager: EntityManager) {
@@ -3630,6 +3681,20 @@ export class StoreService implements OnModuleInit {
   }
 
   /**
+   * Expense account debited by a Store Issue Note. A note raised from a
+   * Maintenance job card books Repairs & Maintenance (5600); every other note
+   * books Store Consumption (5210). Derived from the document itself so the
+   * first posting, an admin edit and a reversal always hit the same account.
+   */
+  private async issueOffsetAccount(manager: EntityManager, issueId: string): Promise<string> {
+    if (typeof manager?.query !== 'function') return STORE_CONSUMPTION_ACCOUNT;
+    const rows: Array<{ reference_document: string | null }> =
+      (await manager.query(`SELECT reference_document FROM material_issues WHERE id = $1`, [issueId])) || [];
+    const ref = String(rows?.[0]?.reference_document || '');
+    return ref.startsWith(MAINTENANCE_SIN_REFERENCE_PREFIX) ? MAINTENANCE_CONSUMPTION_ACCOUNT : STORE_CONSUMPTION_ACCOUNT;
+  }
+
+  /**
    * Bring the GL of a Store Issue Note / Material Return in line with its
    * current stock value (C1). Posting books the first journal, an admin edit
    * books the difference, and a cancel or delete books the exact reversal.
@@ -3654,6 +3719,7 @@ export class StoreService implements OnModuleInit {
     const referenceType = kind === 'ISSUE' ? 'MATERIAL_ISSUE' : 'MATERIAL_RETURN';
     const target = await this.documentInventoryValue(manager, doc.companyId, referenceType, doc.id);
     const memo = await this.storeJournalMemo(manager, doc.warehouseId, doc.departmentId);
+    const offsetAccountCode = kind === 'ISSUE' ? await this.issueOffsetAccount(manager, doc.id) : STORE_CONSUMPTION_ACCOUNT;
     const entryDate = doc.date ? new Date(`${String(doc.date instanceof Date ? doc.date.toISOString() : doc.date).slice(0, 10)}T00:00:00`) : new Date();
     await this.autoPosting.syncInventoryDocumentJournal({
       manager,
@@ -3664,7 +3730,7 @@ export class StoreService implements OnModuleInit {
       documentLabel: kind === 'ISSUE' ? 'Store Issue Note' : 'Material Return',
       entryDate,
       targetInventoryChange: target,
-      offsetAccountCode: STORE_CONSUMPTION_ACCOUNT,
+      offsetAccountCode,
       divisionId: doc.divisionId ?? null,
       memo,
       reason: reason ?? null,
@@ -4333,6 +4399,172 @@ export class StoreService implements OnModuleInit {
    * per item and store warehouse, the net of `stock_ledger` against
    * `inventory_balances.on_hand`. `drifted` lists every pair that differs.
    */
+  // ==================== MAINTENANCE JOB CARD INTEGRATION ====================
+
+  /**
+   * C1: issue a spare part from Store for a Maintenance job card, inside the
+   * caller's transaction. Creates a Store Issue Note (one line, linked to the
+   * machine) and posts it exactly like a Store user would: stock OUT at
+   * valuation cost, inventory balance, machine tool runs and the GL journal
+   * (DR 5600 Repairs & Maintenance / CR 1210 Inventory). Any failure (not a
+   * Store Item, no stock, no warehouse) rolls the whole job card change back.
+   */
+  async issueForMaintenanceTx(manager: EntityManager, p: MaintenanceIssueParams): Promise<MaintenanceIssueResult> {
+    const qty = Number(p.quantity || 0);
+    if (!(qty > 0)) throw new BadRequestException('Quantity must be greater than zero.');
+    await this.assertStoreItems(manager, [p.itemId]);
+
+    const store = await manager.getRepository(Store).findOne({ where: { id: p.storeId } });
+    if (!store) throw new NotFoundException('The selected Store was not found.');
+    if ((store as any).companyId && (store as any).companyId !== p.companyId) {
+      throw new BadRequestException('The selected Store does not belong to this company.');
+    }
+    if (!store.warehouseId) {
+      throw new BadRequestException('The selected Store has no linked warehouse, so stock cannot be issued from it.');
+    }
+    const item = await manager.getRepository(Item).findOne({ where: { id: p.itemId } });
+    if (!item) throw new NotFoundException('The selected Store Item was not found in the Item Master.');
+    const uomId = p.uomId || (item as any).baseUomId || (item as any).uomId;
+    if (!uomId) throw new BadRequestException('The selected Store Item has no unit of measure.');
+
+    const issueDate = new Date().toISOString().slice(0, 10);
+    const issueNumber = `SIN-${issueDate.replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const issueRepo = manager.getRepository(MaterialIssue);
+    const header = await issueRepo.save(
+      issueRepo.create({
+        companyId: p.companyId,
+        divisionId: p.divisionId ?? null,
+        sectionId: p.sectionId ?? null,
+        departmentId: p.departmentId ?? null,
+        issueNumber,
+        issueDate,
+        storeId: store.id,
+        issuedToDepartmentId: p.departmentId ?? null,
+        issuedBy: p.userId || null,
+        referenceDocument: `${MAINTENANCE_SIN_REFERENCE_PREFIX} ${p.jobCardNo}`.slice(0, 200),
+        remarks: (p.remarks || `Spare part issued for Maintenance job card ${p.jobCardNo}`).slice(0, 1000),
+        status: 'DRAFT',
+        createdBy: p.userId,
+      } as any) as unknown as MaterialIssue,
+    );
+    const lineRepo = manager.getRepository(MaterialIssueLine);
+    const line = await lineRepo.save(
+      lineRepo.create({
+        issueId: header.id,
+        lineNumber: 1,
+        itemId: p.itemId,
+        quantity: qty,
+        uomId,
+        machineId: p.machineId,
+        remarks: `Job Card ${p.jobCardNo}`,
+      } as any) as unknown as MaterialIssueLine,
+    );
+
+    await this.postIssueInTx(manager, header.id, store.warehouseId, p.userId, { userId: p.userId, isAdmin: false }, null);
+
+    const posted = await lineRepo.findOne({ where: { id: line.id } });
+    const unitCost = Number(posted?.unitCost || 0) > 0 ? Number(posted!.unitCost) : null;
+    const totalCost =
+      Number(posted?.totalCost || 0) > 0
+        ? Number(posted!.totalCost)
+        : unitCost !== null
+        ? Number((unitCost * qty).toFixed(4))
+        : null;
+    return {
+      issueId: header.id,
+      issueNumber,
+      lineId: line.id,
+      warehouseId: store.warehouseId,
+      uomId,
+      unitCost,
+      totalCost,
+    };
+  }
+
+  /**
+   * C2: fully reverse a Store Issue Note raised from a Maintenance job card,
+   * inside the caller's transaction: stock back into the store at the same
+   * value, tool runs voided, GL journal reversed, the note CANCELLED and an
+   * activity_logs row written. A note that is already cancelled is left as is.
+   */
+  async reverseMaintenanceIssueTx(
+    manager: EntityManager,
+    issueId: string,
+    reason: string,
+    ctx: StoreActorContext,
+    jobCardNo: string,
+  ): Promise<boolean> {
+    const repo = manager.getRepository(MaterialIssue);
+    const locked = await repo
+      .createQueryBuilder('mi')
+      .setLock('pessimistic_write')
+      .where('mi.id = :id', { id: issueId })
+      .getOne();
+    if (!locked) throw new NotFoundException('The Store Issue Note linked to this spare part was not found.');
+    if (locked.status === 'CANCELLED') return false;
+    const previousStatus = locked.status;
+    if (previousStatus === 'POSTED') {
+      await this.reversePostedIssue(manager, locked, ctx.userId, reason);
+    }
+    await repo.update(locked.id, {
+      status: 'CANCELLED',
+      cancelledBy: ctx.userId || null,
+      cancelledAt: new Date(),
+      updatedBy: ctx.userId || null,
+    } as any);
+    await this.auditStore(manager, ctx, {
+      action: 'MAINTENANCE_SIN_REVERSED',
+      targetType: 'STORE_ISSUE_NOTE',
+      targetId: locked.id,
+      targetName: locked.issueNumber,
+      previousStatus,
+      details: `Store Issue Note ${locked.issueNumber} reversed from Maintenance job card ${jobCardNo}; stock returned to store and GL journal reversed.`,
+      reason,
+    });
+    return true;
+  }
+
+  /**
+   * C1: posted Store Issue Note lines issued to `machineId` that no active job
+   * card spare part is linked to yet. Linking one records its cost on the job
+   * card without moving stock a second time.
+   */
+  async findLinkableIssueLinesForMachine(
+    manager: EntityManager,
+    companyId: string,
+    machineId: string,
+    lineId?: string,
+  ): Promise<any[]> {
+    const params: any[] = [companyId, machineId];
+    let lineFilter = '';
+    if (lineId) {
+      params.push(lineId);
+      lineFilter = `AND l.id = $${params.length}`;
+    }
+    const rows: any[] = await manager.query(
+      `SELECT l.id AS "lineId", mi.id AS "issueId", mi.issue_number AS "issueNumber", mi.issue_date AS "issueDate",
+              mi.store_id AS "storeId", s.store_name AS "storeName", l.item_id AS "itemId", i.item_code AS "itemCode",
+              i.name AS "itemName", l.quantity, l.uom_id AS "uomId", u.code AS "uomCode",
+              l.unit_cost AS "unitCost", l.total_cost AS "totalCost"
+         FROM material_issue_lines l
+         JOIN material_issues mi ON mi.id = l.issue_id
+         LEFT JOIN stores s ON s.id = mi.store_id
+         LEFT JOIN items i ON i.id = l.item_id
+         LEFT JOIN uoms u ON u.id = l.uom_id
+        WHERE mi.company_id = $1 AND l.machine_id = $2
+          AND mi.status = 'POSTED' AND mi.deleted_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM maintenance_job_card_parts p
+             WHERE p.store_issue_line_id = l.id AND p.deleted_at IS NULL
+          )
+          ${lineFilter}
+        ORDER BY mi.issue_date DESC, mi.issue_number DESC
+        LIMIT 100`,
+      params,
+    );
+    return rows || [];
+  }
+
   async getStockReconciliation(
     companyId: string,
     query?: { storeId?: string },

@@ -131,6 +131,12 @@ export class ComponentConsumptionDto {
 }
 
 export class CreateProductionEntryDto {
+  /** C3: Administrator override reason when posting against a machine under breakdown. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  breakdownOverrideReason?: string;
+
   @IsOptional()
   @IsUUID('loose')
   productionOrderId?: string | null;
@@ -348,6 +354,12 @@ export class CreateProductionEntryDto {
 }
 
 export class UpdateProductionEntryDto {
+  /** C3: Administrator override reason when posting against a machine under breakdown. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  breakdownOverrideReason?: string;
+
   @IsOptional()
   @IsUUID('loose')
   productionOrderId?: string | null;

@@ -73,6 +73,12 @@ export class CreateJobCardDto {
 }
 
 export class UpdateJobCardDto {
+  @ApiPropertyOptional({ description: 'Administrator override reason (required on a closed or cancelled job card)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminReason?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsUuid()
@@ -237,15 +243,39 @@ export class AddJobCardPartDto {
   @IsString()
   stockStatus?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Deprecated: use storeId. Raw warehouse ids are no longer accepted for issuing stock.' })
   @IsOptional()
   @IsUuid()
   issuedFrom?: string;
+
+  @ApiPropertyOptional({ description: 'Store the spare part is issued from (a Store Issue Note is posted)' })
+  @IsOptional()
+  @IsUuid()
+  storeId?: string;
+
+  @ApiPropertyOptional({ description: 'Existing posted Store Issue Note line issued to this machine, to link instead of issuing again' })
+  @IsOptional()
+  @IsUuid()
+  storeIssueLineId?: string;
+
+  @ApiPropertyOptional({ description: 'Administrator override reason (required on a closed or cancelled job card)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminReason?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
   remarks?: string;
+}
+
+export class JobCardReasonDto {
+  @ApiPropertyOptional({ description: 'Reason for the action (at least 5 characters)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
 
 export class AddWorkLogDto {
@@ -273,6 +303,19 @@ export class AddWorkLogDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @ApiPropertyOptional({ description: 'Hourly labour rate (PKR); defaults to the technician master rate' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  hourlyRate?: number;
+
+  @ApiPropertyOptional({ description: 'Administrator override reason (required on a closed or cancelled job card)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminReason?: string;
 }
 
 export class RejectJobCardDto {

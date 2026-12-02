@@ -1,3 +1,6 @@
+import { getMachineBreakdownState, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { normalizePackingStyle } from '../../../common/packing-style.util';
@@ -302,6 +305,15 @@ export function calcScrapPct(scrapQuantity: number, actualKg: number | null | un
   if (actualKg == null || actualKg <= 0) return null;
   return Math.round((scrapQuantity / actualKg) * 10000) / 100;
 }
+
+/** Administrator context of the caller, built from the authenticated request only. */
+export interface ProductionEntryActor {
+  isAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
+
+/** Marker the frontend uses to offer an Administrator override on a machine under breakdown. */
+export const MACHINE_BREAKDOWN_OVERRIDE_MARKER = 'An Administrator can post it with an override reason.';
 
 @Injectable()
 export class ProductionEntryService {
@@ -2027,6 +2039,7 @@ addToDept(org, {
     companyId: string,
     userId?: string,
     allowedDivisionIds?: string[],
+    actor?: ProductionEntryActor,
   ): Promise<ProductionEntry> {
     // §19 — never trust a client-supplied division id.
     this.assertDivisionAccess(allowedDivisionIds, dto.divisionId, 'production entry');
@@ -2068,6 +2081,15 @@ addToDept(org, {
       requestedUomId: dto.uomId ?? null,
       manualTargetQuantity: dto.targetQuantity,
     });
+
+    // C3: a machine under breakdown needs an Administrator override (with reason).
+    const breakdownOverride = await this.assertMachineAvailableForEntry(
+      companyId,
+      dto.machineId ?? null,
+      dto.entryDate,
+      actor,
+      dto.breakdownOverrideReason,
+    );
 
     const resolved = await this.validateAndResolve(companyId, {
       divisionId: dto.divisionId,
@@ -2189,7 +2211,14 @@ addToDept(org, {
           onlyOutputLines(dto.items) ?? [], userId, dto.componentWarehouses,
           dto.componentRejections, dto.componentConsumptions,
         );
+        await this.auditBreakdownOverride(manager, saved, breakdownOverride, actor, userId, 'created');
         return saved;
+      });
+    } else if (breakdownOverride) {
+      saved = await this.entryRepo.manager.transaction(async (manager) => {
+        const row = await manager.getRepository(ProductionEntry).save(entry);
+        await this.auditBreakdownOverride(manager, row, breakdownOverride, actor, userId, 'created');
+        return row;
       });
     } else {
       saved = await this.entryRepo.save(entry);
@@ -2229,6 +2258,7 @@ addToDept(org, {
     companyId: string,
     userId?: string,
     allowedDivisionIds?: string[],
+    actor?: ProductionEntryActor,
   ): Promise<ProductionEntry> {
     const entry = await this.getRawEntry(id, companyId);
     const prevRemarksBeforeUpdate = String(entry.remarks || '');
@@ -2288,6 +2318,14 @@ addToDept(org, {
         merged.runningHours = effectiveWorkingHours;
       }
     }
+
+    // C3: moving an entry onto a machine or date under breakdown needs an
+    // Administrator override. Editing other fields of an existing entry does not.
+    const mergedDateStr = String((merged.entryDate as any) instanceof Date ? (merged.entryDate as any).toISOString() : merged.entryDate).slice(0, 10);
+    const breakdownOverride =
+      merged.machineId && (merged.machineId !== entry.machineId || mergedDateStr !== prevEntryDateStr)
+        ? await this.assertMachineAvailableForEntry(companyId, merged.machineId, mergedDateStr, actor, dto.breakdownOverrideReason)
+        : null;
 
     // ERP-00016: re-resolve the target when machine/shift/date/hours changed.
     const mt = await this.resolveMachineTarget(companyId, {
@@ -2459,6 +2497,7 @@ addToDept(org, {
       }
 
       const updated = await manager.getRepository(ProductionEntry).save(entry);
+      await this.auditBreakdownOverride(manager, updated, breakdownOverride, actor, userId, 'updated');
       (updated as any).nippleOwnedByCompletion = nippleOwnedByCompletion;
       await this.persistChildren(updated.id, companyId, requestedItems, dto.downtimes, userId, true, manager);
 
@@ -3429,6 +3468,66 @@ addToDept(org, {
       usedGeneralFallback: resolution.usedGeneralFallback,
       itemScoped,
     };
+  }
+
+  /** C3: machine breakdown state for the Production Entry form banner. */
+  async getMachineBreakdownStatus(companyId: string, machineId: string, entryDate: string): Promise<MachineBreakdownState> {
+    if (!machineId) throw new BadRequestException('machineId is required');
+    const date = String(entryDate || new Date().toISOString()).slice(0, 10);
+    return getMachineBreakdownState(this.entryRepo.manager, companyId, machineId, date);
+  }
+
+  /**
+   * C3: throws when production is posted against a machine under breakdown on
+   * the entry date, unless an Administrator / Super Administrator gives an
+   * override reason. Returns the override to audit, or null.
+   */
+  private async assertMachineAvailableForEntry(
+    companyId: string,
+    machineId: string | null | undefined,
+    entryDate: string | Date | null | undefined,
+    actor: ProductionEntryActor | undefined,
+    overrideReason: string | null | undefined,
+  ): Promise<{ state: MachineBreakdownState; reason: string } | null> {
+    if (!machineId || !entryDate) return null;
+    const date = String(entryDate instanceof Date ? entryDate.toISOString() : entryDate).slice(0, 10);
+    const state = await getMachineBreakdownState(this.entryRepo.manager, companyId, machineId, date);
+    if (!state.inBreakdown) return null;
+    if (!actor?.isAdmin) {
+      throw new BadRequestException(
+        `${state.message} Production cannot be posted against a machine under breakdown. ${MACHINE_BREAKDOWN_OVERRIDE_MARKER}`,
+      );
+    }
+    const reason = String(overrideReason ?? '').trim();
+    if (reason.length < 5) {
+      throw new BadRequestException(
+        `${state.message} ${MACHINE_BREAKDOWN_OVERRIDE_MARKER} Enter an override reason of at least 5 characters.`,
+      );
+    }
+    return { state, reason: reason.slice(0, 500) };
+  }
+
+  private async auditBreakdownOverride(
+    manager: EntityManager,
+    entry: ProductionEntry,
+    override: { state: MachineBreakdownState; reason: string } | null,
+    actor: ProductionEntryActor | undefined,
+    userId: string | undefined,
+    verb: 'created' | 'updated',
+  ): Promise<void> {
+    if (!override) return;
+    const cards = override.state.jobCards.map((c) => c.jobCardNo).join(', ');
+    await recordActivityLog(manager, {
+      actor: actor?.actor ?? null,
+      actorId: userId ?? null,
+      action: 'ADMIN_OVERRIDE_MACHINE_BREAKDOWN',
+      targetType: 'production_entries',
+      targetId: entry.id,
+      targetName: `${override.state.machineCode ?? ''} ${override.state.entryDate}`.trim(),
+      details:
+        `Production entry ${verb} against machine ${override.state.machineCode} under breakdown on ${override.state.entryDate}` +
+        `${cards ? ` (Job Card ${cards})` : ''}. Reason: ${override.reason}`,
+    });
   }
 
   private async validateAndResolve(companyId: string, v: {

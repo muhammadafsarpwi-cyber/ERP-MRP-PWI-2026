@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App as AntApp, Button, Card, Col, Descriptions, Form, Input, Modal, Row, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, App as AntApp, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Row, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { PlusOutlined, ReloadOutlined, TeamOutlined, DeleteOutlined, EditOutlined, EyeOutlined, ToolOutlined } from '@ant-design/icons';
 import apiService from '../../services/api';
 import { EmptyState, LoadingState } from '../../components/shared';
@@ -128,6 +128,7 @@ export const TeamsList: React.FC = () => {
       employeeId: t.employeeId,
       technicianName: t.technicianName,
       department: t.department || 'Maintenance',
+      hourlyRate: (t as any).hourlyRate != null ? Number((t as any).hourlyRate) : undefined,
       skill: t.skill || undefined,
       shift: t.shift || undefined,
       status: t.status || 'ACTIVE',
@@ -267,6 +268,7 @@ export const TeamsList: React.FC = () => {
             <Col span={12}><Form.Item name="shift" label="Shift"><Input placeholder="e.g. General" /></Form.Item></Col>
             <Col span={12}><Form.Item name="status" label="Status"><Input placeholder="ACTIVE" /></Form.Item></Col>
           </Row>
+          <Form.Item name="hourlyRate" label="Hourly Labour Rate (Rs.)" tooltip="Default rate used to cost this technician's job card work logs."><InputNumber min={0} step={50} style={{ width: 200 }} placeholder="e.g. 500" /></Form.Item>
           <Form.Item name="remarks" label="Remarks"><Input.TextArea rows={2} placeholder="Optional notes" /></Form.Item>
           <Typography.Text type="secondary">The ERP user link, when available, is managed separately and shown as "Linked" or "Not Linked".</Typography.Text>
         </Form>

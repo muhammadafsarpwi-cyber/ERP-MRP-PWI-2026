@@ -446,7 +446,7 @@ export const JobCardDetail: React.FC = () => {
                 };
               })} />;
             })() },
-            { key: 'parts', label: 'Parts', children: <SparePartsPanel jobCardId={card.id} companyId={card.companyId} isEditable={card.currentStatus !== 'APPROVED' && card.currentStatus !== 'CANCELLED'} onUpdate={load} /> },
+            { key: 'parts', label: 'Parts', children: <SparePartsPanel jobCardId={card.id} companyId={card.companyId} status={card.currentStatus} isEditable onUpdate={load} /> },
             { key: 'logs', label: 'Work Logs', children: <Table rowKey="id" pagination={false} dataSource={related.logs || []} locale={{ emptyText: <Empty description="No work logs" /> }} columns={[{ title: 'Work', dataIndex: 'workDescription' }, { title: 'Remarks', dataIndex: 'remarks' }, { title: 'Created', dataIndex: 'createdAt', render: (v: string) => v && new Date(v).toLocaleString() }]} /> },
             { key: 'attachments', label: 'Attachments', children: related.attachments?.length ? <Table rowKey="id" pagination={false} dataSource={related.attachments} columns={[{ title: 'File', dataIndex: 'fileName' }, { title: 'Description', dataIndex: 'description' }, { title: 'Uploaded', dataIndex: 'createdAt', render: (v: string) => v && new Date(v).toLocaleString() }]} /> : <Empty description="No attachments" /> },
             { key: 'technicians', label: 'Technicians', children: related.technicians?.length ? <Table rowKey="id" pagination={false} dataSource={related.technicians} columns={[

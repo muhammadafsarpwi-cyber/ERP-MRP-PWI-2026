@@ -15,6 +15,8 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
+import { usePermission } from '../../../hooks/usePermission';
+import { askReason } from '../../../utils/askReason';
 import { useUserStore } from '../../../store/userStore';
 import { formatNumber, formatDimension, toNum } from '../../../utils/numberFormat';
 import { useLookups, ItemLk } from './lookups';
@@ -368,6 +370,10 @@ const EntryForm: React.FC<EntryFormProps> = ({
     setFormDate(next);
     form.setFieldValue('entryDate', next);
   }, [form]);
+
+  // ── C3: machine under breakdown maintenance on the entry date ──────────────
+  const { isAdmin } = usePermission();
+  const [machineBreakdown, setMachineBreakdown] = useState<{ inBreakdown: boolean; message: string | null; machineCode?: string | null } | null>(null);
 
   // Auto-fill Supervisor Name from currently logged-in user
   const currentUser = useUserStore((s) => s.user);
@@ -2797,20 +2803,41 @@ const EntryForm: React.FC<EntryFormProps> = ({
     const { payload, values } = pendingSaveData;
     setSaving(true);
     setSavedOpen(true);
+    const BREAKDOWN_OVERRIDE_MARKER = 'An Administrator can post it with an override reason.';
+    const sendEntry = (body: typeof payload) =>
+      mode === 'create'
+        ? apiService.post<{ success: boolean; data: ProductionEntrySaved }>('/production/entries', body)
+        : apiService.put<{ success: boolean; data: ProductionEntrySaved }>(`/production/entries/${id}`, body);
     try {
+      if (mode !== 'create' && !id) return;
       if (mode === 'create') {
         payload.postToInventory = !!(values as { postToInventory?: boolean }).postToInventory;
-        const res = await apiService.post<{ success: boolean; data: ProductionEntrySaved }>('/production/entries', payload);
-        setPreSaveOpen(false);
-        setPendingSaveData(null);
-        showSavedSuccess(res.data, payload, values);
-      } else if (id) {
-        console.log('SENDING_PUT_PAYLOAD:', JSON.stringify(payload));
-        const updated = await apiService.put<{ success: boolean; data: ProductionEntrySaved }>(`/production/entries/${id}`, payload);
-        setPreSaveOpen(false);
-        setPendingSaveData(null);
-        showSavedSuccess(updated.data, payload, values);
       }
+      let res: { success: boolean; data: ProductionEntrySaved };
+      try {
+        res = await sendEntry(payload);
+      } catch (first: unknown) {
+        // C3: a machine under breakdown needs an Administrator override with a reason.
+        const fe = first as { response?: { data?: { message?: string | string[] } } };
+        const raw = fe.response?.data?.message;
+        const firstMsg = Array.isArray(raw) ? raw.join(', ') : String(raw ?? '');
+        if (!isAdmin || !firstMsg.includes(BREAKDOWN_OVERRIDE_MARKER)) throw first;
+        setPreSaveOpen(false);
+        const reason = await askReason({
+          title: 'Post production on a machine under breakdown?',
+          warning: firstMsg.replace(BREAKDOWN_OVERRIDE_MARKER, '').trim(),
+          description: 'As an Administrator you can post this entry anyway. The override and your reason are recorded in the activity log.',
+          okText: 'Post with Override',
+        });
+        if (!reason) {
+          setSavedOpen(false);
+          return;
+        }
+        res = await sendEntry({ ...payload, breakdownOverrideReason: reason });
+      }
+      setPreSaveOpen(false);
+      setPendingSaveData(null);
+      showSavedSuccess(res.data, payload, values);
     } catch (err: unknown) {
       setPreSaveOpen(false);
       const axiosErr = err as { response?: { data?: { message?: string | string[] } } };
@@ -2823,7 +2850,43 @@ const EntryForm: React.FC<EntryFormProps> = ({
     } finally {
       setSaving(false);
     }
-  }, [pendingSaveData, mode, id, showSavedSuccess]);
+  }, [pendingSaveData, mode, id, showSavedSuccess, isAdmin]);
+
+  // C3: look up open breakdown job cards for the machine + entry date.
+  const breakdownMachineId = mode === 'edit' ? entry?.machineId ?? undefined : ctxIds.machineId;
+  const breakdownDate = mode === 'edit' && ctxIds.entryDate ? ctxIds.entryDate : formDate.format('YYYY-MM-DD');
+  useEffect(() => {
+    if (!breakdownMachineId || !breakdownDate) {
+      setMachineBreakdown(null);
+      return;
+    }
+    let cancelled = false;
+    apiService
+      .get<{ success: boolean; data: { inBreakdown: boolean; message: string | null; machineCode?: string | null } }>(
+        '/production/entries/machine-breakdown',
+        { machineId: breakdownMachineId, entryDate: breakdownDate },
+      )
+      .then((res) => { if (!cancelled) setMachineBreakdown(res?.data ?? null); })
+      .catch(() => { if (!cancelled) setMachineBreakdown(null); });
+    return () => { cancelled = true; };
+  }, [breakdownMachineId, breakdownDate]);
+
+  const breakdownBanner = machineBreakdown?.inBreakdown ? (
+    <Alert
+      type="error"
+      showIcon
+      style={{ marginTop: 12, marginBottom: 12, borderRadius: 8 }}
+      message="Machine under breakdown maintenance"
+      description={
+        <span>
+          {machineBreakdown.message}{' '}
+          {isAdmin
+            ? 'As an Administrator you can save this entry with an override reason, which is recorded in the activity log.'
+            : 'Production cannot be posted against this machine until its breakdown job card is closed. Contact an Administrator if an override is required.'}
+        </span>
+      }
+    />
+  ) : null;
 
   // ── PROMPT-35 success-modal actions ───────────────────────────────────────
   const viewSavedEntry = useCallback(() => {
@@ -4317,6 +4380,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                   </div>
                 ) : null}
 
+                {breakdownBanner}
                 {machineLinked && mtError && (
                   <Alert
                     type="error" showIcon style={{ marginTop: 12 }}
@@ -4902,6 +4966,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                   </div>
                 </div>
 
+                {breakdownBanner}
                 {/* ── Target Missing Alert if any ── */}
                 {machineLinked && mtError && (
                   <Alert

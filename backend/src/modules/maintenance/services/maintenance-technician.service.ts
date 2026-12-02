@@ -74,6 +74,7 @@ export class MaintenanceTechnicianService {
       status: dto.status || 'ACTIVE',
       userId: dto.userId ?? null,
       remarks: dto.remarks ?? null,
+      hourlyRate: dto.hourlyRate ?? null,
       createdBy: erpUserId,
       updatedBy: erpUserId,
     });
@@ -116,6 +117,7 @@ export class MaintenanceTechnicianService {
       ...(dto.status !== undefined && { status: dto.status }),
       ...(dto.userId !== undefined && { userId: dto.userId || null }),
       ...(dto.remarks !== undefined && { remarks: dto.remarks }),
+      ...(dto.hourlyRate !== undefined && { hourlyRate: dto.hourlyRate }),
       ...(dto.isActive !== undefined && { isActive: dto.isActive }),
       updatedBy: erpUserId,
     });

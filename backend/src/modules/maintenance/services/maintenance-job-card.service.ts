@@ -1,8 +1,9 @@
-import { Injectable, Logger, NotFoundException, BadRequestException, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isLooseUuid as isUUID } from '../../../common/uuid-loose.validator';
 import { Repository, DataSource, EntityManager, MoreThanOrEqual } from 'typeorm';
 import { withTransaction } from '../../../common/transaction.util';
+import { storeItemCondition } from '../../../common/store-item-scope.util';
 import { MaintenanceJobCard } from '../entities/maintenance-job-card.entity';
 import { MaintenanceJobCardTechnician } from '../entities/maintenance-job-card-technician.entity';
 import { MaintenanceJobCardPart } from '../entities/maintenance-job-card-part.entity';
@@ -29,6 +30,11 @@ import { InventoryBalance } from '../../inventory/entities/inventory-balance.ent
 import { InventoryPolicy } from '../../inventory/entities/inventory-policy.entity';
 import { BarcodeService } from '../../barcode/services/barcode.service';
 import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
+import { StoreService } from '../../store/services/store.service';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { AdminAuditActor } from '../../../common/utils/admin-override.util';
+import { ensureMaintenanceStoreLinkSchema } from './maintenance-store-link.schema';
+import { syncMachineMaintenanceStatus } from './machine-breakdown.util';
 import {
   CreateJobCardDto,
   UpdateJobCardDto,
@@ -40,20 +46,29 @@ import {
   JobCardQueryDto,
 } from '../dto';
 
+/** Administrator / Super Administrator context, built from the authenticated request only. */
+export interface MaintenanceActorContext {
+  isAdmin?: boolean;
+  isSuperAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
+
+/** A job card in one of these states is locked: only an Administrator may change it, with a reason. */
+export const LOCKED_JOB_CARD_STATUSES: JobCardStatus[] = [JobCardStatus.CLOSED, JobCardStatus.CANCELLED, JobCardStatus.APPROVED];
+
+/** Minimum length of a reason for an Administrator override, a cancel or a delete. */
+export const MAINTENANCE_REASON_MIN = 5;
+
+/** Part stock statuses that record a demand only (nothing is issued from Store yet). */
+const REQUEST_ONLY_STOCK_STATUSES = ['OUT_OF_STOCK', 'PENDING_PROCUREMENT'];
+
 @Injectable()
 export class MaintenanceJobCardService implements OnModuleInit {
   private readonly logger = new Logger(MaintenanceJobCardService.name);
 
   async onModuleInit(): Promise<void> {
     try {
-      await this.dataSource.query(`
-        ALTER TABLE maintenance_job_card_parts ALTER COLUMN item_id DROP NOT NULL;
-        ALTER TABLE maintenance_job_card_parts ALTER COLUMN uom_id DROP NOT NULL;
-        ALTER TABLE maintenance_job_card_parts ADD COLUMN IF NOT EXISTS part_name VARCHAR(255);
-        ALTER TABLE maintenance_job_card_parts ADD COLUMN IF NOT EXISTS part_code VARCHAR(100);
-        ALTER TABLE maintenance_job_card_parts ADD COLUMN IF NOT EXISTS uom_code VARCHAR(30) DEFAULT 'Pcs';
-        ALTER TABLE maintenance_job_card_parts ADD COLUMN IF NOT EXISTS stock_status VARCHAR(40) DEFAULT 'IN_STOCK';
-      `);
+      await ensureMaintenanceStoreLinkSchema(this.dataSource);
     } catch (err) {
       this.logger.warn(`Could not auto-migrate maintenance_job_card_parts columns: ${err}`);
     }
@@ -98,6 +113,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
     private readonly userResolver: MaintenanceUserResolverService,
     private readonly notificationEngine: NotificationEngineService,
     private readonly barcodeService: BarcodeService,
+    @Optional()
+    @Inject(forwardRef(() => StoreService))
+    private readonly storeService?: StoreService,
   ) {}
 
   async create(dto: CreateJobCardDto, userId: string): Promise<MaintenanceJobCard> {
@@ -174,9 +192,21 @@ export class MaintenanceJobCardService implements OnModuleInit {
       updatedBy: erpUserId,
     });
 
-    const saved = await this.jobCardRepo.save(jobCard);
-
-    await this.recordHistory(saved.id, null, JobCardStatus.OPEN, erpUserId, 'Job card created');
+    // C3: card, its history and the machine status change commit together.
+    const saved = await withTransaction(this.dataSource, async (manager) => {
+      const row = await manager.getRepository(MaintenanceJobCard).save(jobCard);
+      await manager.save(
+        manager.create(MaintenanceJobCardStatusHistory, {
+          jobCardId: row.id,
+          fromStatus: null,
+          toStatus: JobCardStatus.OPEN,
+          changedBy: erpUserId,
+          remarks: 'Job card created',
+        }),
+      );
+      await syncMachineMaintenanceStatus(manager, row.machineId, { actorId: erpUserId, source: `job card ${jobCardNo} created` });
+      return row;
+    });
     await this.logActivity(erpUserId, 'JOB_CARD_CREATED', saved.id, jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_CREATED', saved.id, userId);
 
@@ -290,6 +320,10 @@ export class MaintenanceJobCardService implements OnModuleInit {
           );
           imported += 1;
           results.push({ row: p.rowIndex, status: 'imported', message: `Imported job card ${p.jobCardNo}` });
+        }
+        const machineIds = Array.from(new Set(pending.map((p) => p.card.machineId).filter(Boolean))) as string[];
+        for (const machineId of machineIds) {
+          await syncMachineMaintenanceStatus(manager, machineId, { actorId: erpUserId, source: 'job cards imported via CSV' });
         }
       });
       try {
@@ -594,22 +628,21 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return jobCard;
   }
 
-  async update(id: string, dto: UpdateJobCardDto, userId: string): Promise<MaintenanceJobCard> {
+  async update(id: string, dto: UpdateJobCardDto, userId: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
-    if (jobCard.currentStatus === JobCardStatus.APPROVED) {
-      throw new BadRequestException('Cannot edit an approved job card');
-    }
+    const { adminReason, ...changes } = dto as UpdateJobCardDto & { adminReason?: string };
+    const override = this.assertEditable(jobCard, ctx, adminReason, 'edit');
     const erpUserId = await this.userResolver.resolve(userId);
-    const effectiveMachineId = dto.machineId || jobCard.machineId;
-    const effectiveDivisionId = dto.divisionId || jobCard.divisionId;
-    const effectiveSectionId = dto.sectionId || jobCard.sectionId;
-    if (dto.machineId || dto.divisionId || dto.sectionId || dto.assignedDepartmentId) {
+    const effectiveMachineId = changes.machineId || jobCard.machineId;
+    const effectiveDivisionId = changes.divisionId || jobCard.divisionId;
+    const effectiveSectionId = changes.sectionId || jobCard.sectionId;
+    if (changes.machineId || changes.divisionId || changes.sectionId || changes.assignedDepartmentId) {
       const machine = await this.machineRepo.findOne({ where: { id: effectiveMachineId, isActive: true } });
       if (!machine) throw new NotFoundException(`Machine with ID '${effectiveMachineId}' not found`);
       if (machine.companyId !== jobCard.companyId || machine.divisionId !== effectiveDivisionId || machine.sectionId !== effectiveSectionId) {
         throw new BadRequestException('Selected machine does not belong to the selected organization context');
       }
-      const departmentId = dto.assignedDepartmentId || jobCard.assignedDepartmentId;
+      const departmentId = changes.assignedDepartmentId || jobCard.assignedDepartmentId;
       if (departmentId) {
         const department = await this.departmentRepo.findOne({ where: { id: departmentId, isActive: true } });
         if (!department) throw new NotFoundException(`Department with ID '${departmentId}' not found`);
@@ -618,33 +651,284 @@ export class MaintenanceJobCardService implements OnModuleInit {
         }
       }
     }
+    const previousMachineId = jobCard.machineId;
+    const previousStatus = jobCard.currentStatus;
+    // Status and lifecycle stamps only change through the workflow actions.
+    for (const k of ['currentStatus', 'companyId', 'jobCardNo', 'closedAt', 'closedBy', 'cancelledAt', 'cancelledBy', 'holdsMachineStatus']) {
+      delete (changes as any)[k];
+    }
     this.detachRelations(jobCard);
-    Object.assign(jobCard, dto, { updatedBy: erpUserId });
-    await this.jobCardRepo.save(jobCard);
+    Object.assign(jobCard, changes, { updatedBy: erpUserId });
+    await withTransaction(this.dataSource, async (manager) => {
+      await manager.getRepository(MaintenanceJobCard).save(jobCard);
+      if (previousMachineId !== jobCard.machineId) {
+        await syncMachineMaintenanceStatus(manager, previousMachineId, { actorId: erpUserId, actor: ctx?.actor, source: `job card ${jobCard.jobCardNo} moved to another machine` });
+        await syncMachineMaintenanceStatus(manager, jobCard.machineId, { actorId: erpUserId, actor: ctx?.actor, source: `job card ${jobCard.jobCardNo} edited` });
+      }
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: override ? 'ADMIN_OVERRIDE_EDIT' : 'JOB_CARD_UPDATED',
+        jobCard,
+        previousStatus,
+        details: `Job card ${jobCard.jobCardNo} edited (fields: ${Object.keys(changes).join(', ') || 'none'}).`,
+        reason: override,
+      });
+    });
     return this.findOne(id);
   }
 
-  async remove(id: string, userId: string): Promise<void> {
+  /**
+   * Delete a job card (Recycle Bin). Every spare part issued from Store on it
+   * is reversed first - stock back into the store and the GL journal reversed -
+   * and the machine status is re-synced, all in one transaction with the audit
+   * row. A closed or cancelled card can be deleted by an Administrator only.
+   */
+  async remove(id: string, userId: string, reasonInput?: string, ctx?: MaintenanceActorContext): Promise<void> {
     const jobCard = await this.findOne(id);
+    const reason = this.requireReason(reasonInput, 'Enter a reason for deleting this job card');
+    this.assertEditable(jobCard, ctx, reason, 'delete');
     const erpUserId = await this.userResolver.resolve(userId);
-    this.detachRelations(jobCard);
-    jobCard.isActive = false;
-    // RECYCLE BIN — recoverable delete. `deleted_at` takes the card (and its
-    // spare-part lines) out of every live maintenance grid while leaving the
-    // document and its audit trail physically intact for Restore.
-    const deletedAt = new Date();
-    jobCard.deletedAt = deletedAt;
-    jobCard.deletedBy = erpUserId;
-    jobCard.updatedBy = erpUserId;
-    await this.jobCardRepo.manager.transaction(async (manager) => {
+    const previousStatus = jobCard.currentStatus;
+    await withTransaction(this.dataSource, async (manager) => {
+      const locked = await this.lockJobCard(manager, id);
+      const reversed = await this.reverseAllPartsTx(manager, locked, erpUserId, ctx, `Job card ${locked.jobCardNo} deleted - ${reason}`);
+      const deletedAt = new Date();
+      await manager.getRepository(MaintenanceJobCard).update(id, {
+        isActive: false,
+        deletedAt,
+        deletedBy: erpUserId,
+        updatedBy: erpUserId,
+      } as any);
+      await syncMachineMaintenanceStatus(manager, locked.machineId, { actorId: erpUserId, actor: ctx?.actor, source: `job card ${locked.jobCardNo} deleted` });
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: LOCKED_JOB_CARD_STATUSES.includes(previousStatus) ? 'ADMIN_OVERRIDE_DELETE' : 'JOB_CARD_DELETED',
+        jobCard: locked,
+        previousStatus,
+        details: `Job card ${locked.jobCardNo} deleted; ${reversed} Store Issue Note(s) reversed.`,
+        reason,
+      });
+    });
+  }
+
+  /**
+   * Cancel a job card. OPEN / ASSIGNED cards can be cancelled by anyone with
+   * the permission; a card already in progress, closed or approved only by an
+   * Administrator. Spare parts are reversed into Store and the machine status
+   * re-synced in the same transaction.
+   */
+  async cancel(id: string, userId: string, reasonInput: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCard> {
+    const jobCard = await this.findOne(id);
+    const reason = this.requireReason(reasonInput, 'Enter a reason for cancelling this job card');
+    if (jobCard.currentStatus === JobCardStatus.CANCELLED) {
+      throw new BadRequestException('This job card is already cancelled.');
+    }
+    const regularAllowed = VALID_TRANSITIONS[jobCard.currentStatus]?.includes(JobCardStatus.CANCELLED);
+    if (!regularAllowed && !ctx?.isAdmin) {
+      throw new ForbiddenException(
+        `A job card in ${jobCard.currentStatus.replace(/_/g, ' ')} status can only be cancelled by an Administrator.`,
+      );
+    }
+    const erpUserId = await this.userResolver.resolve(userId);
+    const previousStatus = jobCard.currentStatus;
+    await withTransaction(this.dataSource, async (manager) => {
+      const locked = await this.lockJobCard(manager, id);
+      const reversed = await this.reverseAllPartsTx(manager, locked, erpUserId, ctx, `Job card ${locked.jobCardNo} cancelled - ${reason}`);
+      await manager.getRepository(MaintenanceJobCard).update(id, {
+        currentStatus: JobCardStatus.CANCELLED,
+        cancelledAt: new Date(),
+        cancelledBy: erpUserId,
+        cancelReason: reason,
+        updatedBy: erpUserId,
+      } as any);
+      await manager.save(
+        manager.create(MaintenanceJobCardStatusHistory, {
+          jobCardId: id,
+          fromStatus: previousStatus,
+          toStatus: JobCardStatus.CANCELLED,
+          changedBy: erpUserId,
+          remarks: `Cancelled: ${reason}`,
+        }),
+      );
+      await syncMachineMaintenanceStatus(manager, locked.machineId, { actorId: erpUserId, actor: ctx?.actor, source: `job card ${locked.jobCardNo} cancelled` });
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: regularAllowed ? 'JOB_CARD_CANCELLED' : 'ADMIN_OVERRIDE_CANCEL',
+        jobCard: locked,
+        previousStatus,
+        details: `Job card ${locked.jobCardNo} cancelled; ${reversed} Store Issue Note(s) reversed.`,
+        reason,
+      });
+    });
+    return this.findOne(id);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Locking, audit and reversal helpers (C2)
+  // ---------------------------------------------------------------------------
+
+  /** A trimmed reason of at least MAINTENANCE_REASON_MIN characters, or a 400. */
+  private requireReason(reason: string | null | undefined, prompt = 'Enter a reason'): string {
+    const text = String(reason ?? '').trim();
+    if (text.length < MAINTENANCE_REASON_MIN) {
+      throw new BadRequestException(`${prompt} (at least ${MAINTENANCE_REASON_MIN} characters).`);
+    }
+    return text.slice(0, 500);
+  }
+
+  /**
+   * Throws unless the card may be changed. A CLOSED / CANCELLED / APPROVED card
+   * is locked: only an Administrator may change it, and only with a reason.
+   * Returns the override reason when an Administrator override applies.
+   */
+  private assertEditable(
+    jobCard: MaintenanceJobCard,
+    ctx: MaintenanceActorContext | undefined,
+    reason: string | null | undefined,
+    action: string,
+  ): string | null {
+    if (!LOCKED_JOB_CARD_STATUSES.includes(jobCard.currentStatus)) return null;
+    const label = jobCard.currentStatus.replace(/_/g, ' ').toLowerCase();
+    if (!ctx?.isAdmin) {
+      throw new ForbiddenException(
+        `Job card ${jobCard.jobCardNo} is ${label} and locked. Only an Administrator can ${action} it, with a reason.`,
+      );
+    }
+    return this.requireReason(reason, `An Administrator override reason is required to ${action} a ${label} job card`);
+  }
+
+  private async lockJobCard(manager: EntityManager, id: string): Promise<MaintenanceJobCard> {
+    const locked = await manager
+      .getRepository(MaintenanceJobCard)
+      .createQueryBuilder('jc')
+      .setLock('pessimistic_write')
+      .where('jc.id = :id', { id })
+      .getOne();
+    if (!locked) throw new NotFoundException(`Job Card with ID '${id}' not found`);
+    return locked;
+  }
+
+  /** activity_logs row written inside the caller's transaction (an action that cannot be audited does not commit). */
+  private async auditTx(
+    manager: EntityManager,
+    erpUserId: string | null,
+    ctx: MaintenanceActorContext | undefined,
+    entry: { action: string; jobCard: { id: string; jobCardNo: string }; previousStatus: string; details: string; reason?: string | null },
+  ): Promise<void> {
+    await recordActivityLog(manager, {
+      actor: ctx?.actor ? { ...ctx.actor, userId: erpUserId ?? ctx.actor.userId } : null,
+      actorId: erpUserId,
+      action: entry.action,
+      targetType: 'maintenance_job_cards',
+      targetId: entry.jobCard.id,
+      targetName: entry.jobCard.jobCardNo,
+      details: `[Status: ${entry.previousStatus}] ${entry.details}${entry.reason ? ` Reason: ${entry.reason}` : ''}`,
+    });
+  }
+
+  /**
+   * Reverse the Store impact of one job card spare part inside `manager`'s
+   * transaction and mark the part reversed (soft-deleted).
+   *  - SIN:        the Store Issue Note is cancelled - stock back, GL reversed.
+   *  - LINKED_SIN: the link is removed only; the Store Issue Note belongs to Store.
+   *  - LEGACY:     a pre-integration direct ledger issue is returned only when the
+   *                ledger shows it was actually issued (never creates phantom stock).
+   */
+  private async reversePartTx(
+    manager: EntityManager,
+    jobCard: MaintenanceJobCard,
+    part: MaintenanceJobCardPart,
+    erpUserId: string,
+    ctx: MaintenanceActorContext | undefined,
+    reason: string,
+  ): Promise<boolean> {
+    let reversedSin = false;
+    if (part.issueSource === 'SIN' && part.storeIssueId) {
+      if (!this.storeService) throw new BadRequestException('Store integration is not available; the spare part cannot be reversed.');
+      reversedSin = await this.storeService.reverseMaintenanceIssueTx(
+        manager,
+        part.storeIssueId,
+        reason,
+        { userId: erpUserId, isAdmin: Boolean(ctx?.isAdmin), actor: ctx?.actor },
+        jobCard.jobCardNo,
+      );
+    } else if (!part.issueSource && part.issuedFrom && part.itemId && part.uomId) {
+      const net: Array<{ qty: string | number | null }> = await manager.query(
+        `SELECT COALESCE(SUM(CASE WHEN transaction_type = 'MAINTENANCE_ISSUE' THEN quantity ELSE -quantity END), 0) AS qty
+           FROM stock_ledger
+          WHERE reference_type = 'JOB_CARD' AND reference_id = $1 AND item_id = $2 AND warehouse_id = $3
+            AND transaction_type IN ('MAINTENANCE_ISSUE', 'MAINTENANCE_RETURN')`,
+        [jobCard.id, part.itemId, part.issuedFrom],
+      );
+      const issued = Number(net?.[0]?.qty || 0);
+      const qty = Math.min(issued, Number(part.quantity || 0));
+      if (qty > 0) {
+        await this.writeStockMovementTx(manager, {
+          companyId: jobCard.companyId,
+          transactionType: 'MAINTENANCE_RETURN',
+          itemId: part.itemId,
+          warehouseId: part.issuedFrom,
+          quantity: qty,
+          uomId: part.uomId,
+          direction: 'IN',
+          referenceType: 'JOB_CARD',
+          referenceId: jobCard.id,
+          referenceNumber: jobCard.jobCardNo,
+          notes: `Spare part returned from job card ${jobCard.jobCardNo}: ${reason}`.slice(0, 500),
+          createdBy: erpUserId,
+        });
+      }
+    }
+    await manager.getRepository(MaintenanceJobCardPart).update(part.id, {
+      deletedAt: new Date(),
+      deletedBy: erpUserId,
+      reversedAt: new Date(),
+      reversedBy: erpUserId,
+      reversalReason: reason.slice(0, 500),
+      updatedBy: erpUserId,
+    } as any);
+    return reversedSin;
+  }
+
+  /** Reverse every active spare part of a job card; returns the number of Store Issue Notes reversed. */
+  private async reverseAllPartsTx(
+    manager: EntityManager,
+    jobCard: MaintenanceJobCard,
+    erpUserId: string,
+    ctx: MaintenanceActorContext | undefined,
+    reason: string,
+  ): Promise<number> {
+    const parts = await manager.getRepository(MaintenanceJobCardPart).find({ where: { jobCardId: jobCard.id } });
+    let reversed = 0;
+    for (const part of parts) {
+      if (await this.reversePartTx(manager, jobCard, part, erpUserId, ctx, reason)) reversed++;
+    }
+    return reversed;
+  }
+
+  /**
+   * Save a status transition, its history row and the machine status sync in
+   * one transaction (C3: a breakdown card that is closed / reopened moves the
+   * machine status with it).
+   */
+  private async saveTransitionTx(
+    jobCard: MaintenanceJobCard,
+    previousStatus: JobCardStatus,
+    erpUserId: string,
+    remarks: string,
+  ): Promise<void> {
+    await withTransaction(this.dataSource, async (manager) => {
       await manager.getRepository(MaintenanceJobCard).save(jobCard);
-      await manager
-        .getRepository(MaintenanceJobCardPart)
-        .createQueryBuilder()
-        .update(MaintenanceJobCardPart)
-        .set({ deletedAt, deletedBy: erpUserId })
-        .where('job_card_id = :id', { id: jobCard.id })
-        .execute();
+      await manager.save(
+        manager.create(MaintenanceJobCardStatusHistory, {
+          jobCardId: jobCard.id,
+          fromStatus: previousStatus,
+          toStatus: jobCard.currentStatus,
+          changedBy: erpUserId,
+          remarks: remarks || null,
+        }),
+      );
+      await syncMachineMaintenanceStatus(manager, jobCard.machineId, {
+        actorId: erpUserId,
+        source: `job card ${jobCard.jobCardNo} ${String(jobCard.currentStatus).replace(/_/g, ' ').toLowerCase()}`,
+      });
     });
   }
 
@@ -714,6 +998,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         remarks: dto.remarks || `Assigned to ${technicians.length} technician(s)`,
       });
       await manager.save(history);
+      await syncMachineMaintenanceStatus(manager, jobCard.machineId, { actorId: erpUserId, source: `job card ${jobCard.jobCardNo} assigned` });
     });
 
     await this.logActivity(erpUserId, 'JOB_CARD_ASSIGNED', id, jobCard.jobCardNo);
@@ -802,6 +1087,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         remarks: remarks || 'Job started',
       });
       await manager.save(history);
+      await syncMachineMaintenanceStatus(manager, jobCard.machineId, { actorId: erpUserId, source: `job card ${jobCard.jobCardNo} started` });
     });
 
     await this.logActivity(erpUserId, 'JOB_CARD_STARTED', id, jobCard.jobCardNo);
@@ -859,56 +1145,29 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return this.findOne(id);
   }
 
+  /**
+   * Parts sent with Complete / Submit for Review. Every spare part must already
+   * be saved on the job card (issued through Store, linked to a Store Issue
+   * Note, or recorded as a request): this step never creates a part and never
+   * changes the quantity or cost of one, so it can never move stock or skip Store.
+   */
   private async syncPartsListTx(manager: EntityManager, jobCardId: string, partsList: any[] | undefined, erpUserId: string): Promise<void> {
     if (!Array.isArray(partsList) || partsList.length === 0) return;
     const partRepo = manager.getRepository(MaintenanceJobCardPart);
     const existing = await partRepo.find({ where: { jobCardId } });
-    const existingIds = new Set(existing.map((e) => e.id));
+    const byId = new Map(existing.map((e) => [e.id, e]));
 
     for (const p of partsList) {
-      if (p.id && !String(p.id).startsWith('temp-') && existingIds.has(String(p.id))) {
-        const found = existing.find((e) => e.id === String(p.id));
-        if (found) {
-          const qty = Number(p.quantity || found.quantity || 1);
-          const uCost = p.unitCost != null ? Number(p.unitCost) : (found.unitCost != null ? Number(found.unitCost) : null);
-          found.quantity = qty;
-          found.unitCost = uCost;
-          found.totalCost = uCost != null ? uCost * qty : (p.totalCost != null ? Number(p.totalCost) : found.totalCost);
-          if (p.partName) found.partName = p.partName;
-          if (p.partCode) found.partCode = p.partCode;
-          if (p.uom) found.uomCode = p.uom;
-          if (p.stockStatus) found.stockStatus = p.stockStatus;
-          if (p.remarks) found.remarks = p.remarks;
-          found.updatedBy = erpUserId;
-          await partRepo.save(found);
-        }
-        continue;
+      const found = p?.id ? byId.get(String(p.id)) : undefined;
+      if (!found) {
+        const name = p?.partName || p?.name || 'A spare part';
+        throw new BadRequestException(
+          `${name} has not been saved on this job card. Add it from the Spare Parts grid (issued from Store) before submitting.`,
+        );
       }
-
-      const validItemId = p.itemId && isUUID(String(p.itemId)) ? String(p.itemId) : null;
-      const validUomId = p.uomId && isUUID(String(p.uomId)) ? String(p.uomId) : null;
-      const qty = Math.max(0.0001, Number(p.quantity || 1));
-      const uCost = p.unitCost != null && !Number.isNaN(Number(p.unitCost)) ? Number(p.unitCost) : null;
-      const tCost = uCost != null ? uCost * qty : (p.totalCost != null && !Number.isNaN(Number(p.totalCost)) ? Number(p.totalCost) : null);
-
-      const created = partRepo.create({
-        jobCardId,
-        itemId: validItemId,
-        partName: p.partName || p.name || 'Spare Part',
-        partCode: p.partCode || p.code || null,
-        quantity: qty,
-        uomId: validUomId,
-        uomCode: p.uom || p.uomCode || 'Pcs',
-        unitCost: uCost,
-        totalCost: tCost,
-        stockStatus: p.stockStatus || 'IN_STOCK',
-        issuedAt: new Date(),
-        issuedBy: erpUserId,
-        createdBy: erpUserId,
-        updatedBy: erpUserId,
-        remarks: p.remarks || 'Consumed during maintenance repair',
-      });
-      await partRepo.save(created);
+      if (p.remarks && p.remarks !== found.remarks) {
+        await partRepo.update(found.id, { remarks: String(p.remarks).slice(0, 1000), updatedBy: erpUserId } as any);
+      }
     }
   }
 
@@ -979,9 +1238,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.jobCardRepo.save(jobCard);
-
-    await this.recordHistory(id, previousStatus, JobCardStatus.CLOSED, erpUserId, remarks || 'Job closed');
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, remarks || 'Job closed');
     await this.logActivity(erpUserId, 'JOB_CARD_CLOSED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_CLOSED', id, userId);
     return this.findOne(id);
@@ -1004,9 +1261,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.jobCardRepo.save(jobCard);
-
-    await this.recordHistory(id, previousStatus, JobCardStatus.CLOSED, erpUserId, remarks || 'Job verified & approved (Closed)');
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, remarks || 'Job verified and approved (Closed)');
     await this.logActivity(erpUserId, 'JOB_CARD_VERIFIED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_VERIFIED', id, userId);
     return this.findOne(id);
@@ -1027,9 +1282,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.jobCardRepo.save(jobCard);
-
-    await this.recordHistory(id, previousStatus, JobCardStatus.CLOSED, erpUserId, remarks || 'Job approved');
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, remarks || 'Job approved');
     await this.logActivity(erpUserId, 'JOB_CARD_APPROVED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_APPROVED', id, userId);
     return this.findOne(id);
@@ -1045,9 +1298,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.currentStatus = JobCardStatus.REJECTED;
     if (dto.reason) jobCard.remarks = dto.reason;
     jobCard.updatedBy = erpUserId;
-    await this.jobCardRepo.save(jobCard);
-
-    await this.recordHistory(id, previousStatus, JobCardStatus.REJECTED, erpUserId, dto.reason);
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, dto.reason);
     await this.logActivity(erpUserId, 'JOB_CARD_REJECTED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_REJECTED', id, userId);
     return this.findOne(id);
@@ -1086,126 +1337,251 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return this.findOne(id);
   }
 
-  async addPart(id: string, dto: AddJobCardPartDto, userId: string): Promise<MaintenanceJobCardPart> {
+  /**
+   * C1: add a spare part to a job card. Three ways, all atomic with the audit row:
+   *  1. Issue from Store (default): a Store and a Store Item are required. A
+   *     Store Issue Note is created and posted in the same transaction - stock
+   *     OUT at valuation cost, GL DR 5600 Repairs & Maintenance / CR 1210 Inventory.
+   *  2. Link an existing posted Store Issue Note line already issued to this
+   *     machine (`storeIssueLineId`): cost recorded, no second stock deduction.
+   *  3. Request only (stock status OUT_OF_STOCK / PENDING_PROCUREMENT): a Store
+   *     Item demand line for the procurement hold; no stock and no cost yet.
+   * A closed / cancelled card is locked: only an Administrator, with a reason.
+   */
+  async addPart(id: string, dto: AddJobCardPartDto, userId: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCardPart> {
     const jobCard = await this.findOne(id);
-    if (jobCard.currentStatus === JobCardStatus.APPROVED) {
-      throw new BadRequestException('Cannot add parts to an approved job card');
-    }
-    if (!dto.itemId && !dto.partName?.trim()) {
-      throw new BadRequestException('Either Item ID or Part Name is required');
-    }
+    const override = this.assertEditable(jobCard, ctx, dto.adminReason, 'add spare parts to');
     const erpUserId = await this.userResolver.resolve(userId);
+    const mode: 'SIN' | 'LINKED_SIN' | 'REQUESTED' = dto.storeIssueLineId
+      ? 'LINKED_SIN'
+      : REQUEST_ONLY_STOCK_STATUSES.includes(String(dto.stockStatus || '').toUpperCase())
+      ? 'REQUESTED'
+      : 'SIN';
 
-    const saved = await this.dataSource.transaction(async (manager) => {
-      let resolvedPartName = dto.partName?.trim() || null;
-      let resolvedPartCode = dto.partCode?.trim() || null;
-      let resolvedUomId = dto.uomId && isUUID(dto.uomId) ? dto.uomId : null;
-      let resolvedUomCode = dto.uom?.trim() || 'Pcs';
-      let resolvedUnitCost = dto.unitCost != null ? Number(dto.unitCost) : null;
+    if (mode !== 'LINKED_SIN') {
+      if (!dto.itemId || !isUUID(dto.itemId)) {
+        throw new BadRequestException('Select a Store Item for this spare part.');
+      }
+      await this.assertStoreItem(dto.itemId);
+    }
+    if (mode === 'SIN') {
+      if (!dto.storeId || !isUUID(dto.storeId)) {
+        throw new BadRequestException('Select the Store the spare part is issued from.');
+      }
+      if (!this.storeService) throw new BadRequestException('Store integration is not available.');
+    }
 
-      if (dto.itemId && isUUID(dto.itemId)) {
-        const itemRows = await manager.query(
-          `SELECT i.name, i.item_code, i.uom_id, i.standard_cost, u.code AS uom_code
-             FROM items i
-             LEFT JOIN uoms u ON u.id = i.uom_id
+    const saved = await withTransaction(this.dataSource, async (manager) => {
+      const locked = await this.lockJobCard(manager, id);
+      if (locked.currentStatus !== jobCard.currentStatus) {
+        throw new BadRequestException('This job card was changed by another user. Reload it and try again.');
+      }
+      const partRepo = manager.getRepository(MaintenanceJobCardPart);
+      let part: MaintenanceJobCardPart;
+      let details: string;
+
+      if (mode === 'LINKED_SIN') {
+        if (!this.storeService) throw new BadRequestException('Store integration is not available.');
+        const [line] = await this.storeService.findLinkableIssueLinesForMachine(manager, locked.companyId, locked.machineId, dto.storeIssueLineId);
+        if (!line) {
+          throw new BadRequestException(
+            'This Store Issue Note line cannot be linked: it is not posted, was not issued to this machine, or is already linked to a job card.',
+          );
+        }
+        const qty = Number(line.quantity || 0);
+        const unitCost = Number(line.unitCost || 0) > 0 ? Number(line.unitCost) : null;
+        const totalCost = Number(line.totalCost || 0) > 0 ? Number(line.totalCost) : unitCost !== null ? Number((unitCost * qty).toFixed(4)) : null;
+        part = await partRepo.save(
+          partRepo.create({
+            jobCardId: id,
+            itemId: line.itemId,
+            partName: line.itemName || 'Spare Part',
+            partCode: line.itemCode || null,
+            quantity: qty,
+            uomId: line.uomId,
+            uomCode: line.uomCode || 'Pcs',
+            unitCost,
+            totalCost,
+            stockStatus: 'IN_STOCK',
+            issueSource: 'LINKED_SIN',
+            storeId: line.storeId,
+            storeIssueId: line.issueId,
+            storeIssueLineId: line.lineId,
+            issuedAt: line.issueDate ? new Date(line.issueDate) : new Date(),
+            issuedBy: erpUserId,
+            createdBy: erpUserId,
+            updatedBy: erpUserId,
+            remarks: dto.remarks?.trim() || `Linked to Store Issue Note ${line.issueNumber}`,
+          }),
+        );
+        details = `Linked Store Issue Note ${line.issueNumber} (${line.itemCode || line.itemName}, qty ${qty}) to job card ${locked.jobCardNo}; no additional stock movement.`;
+      } else {
+        const itemRows: Array<{ name: string; item_code: string | null; uom_id: string | null; uom_code: string | null }> = await manager.query(
+          `SELECT i.name, i.item_code, i.base_uom_id AS uom_id, u.code AS uom_code
+             FROM items i LEFT JOIN uoms u ON u.id = i.base_uom_id
             WHERE i.id = $1 LIMIT 1`,
           [dto.itemId],
-        ).catch(() => []);
-        if (itemRows && itemRows[0]) {
-          resolvedPartName = resolvedPartName || itemRows[0].name;
-          resolvedPartCode = resolvedPartCode || itemRows[0].item_code;
-          resolvedUomId = resolvedUomId || itemRows[0].uom_id || null;
-          resolvedUomCode = dto.uom?.trim() || itemRows[0].uom_code || 'Pcs';
-          if (resolvedUnitCost == null && itemRows[0].standard_cost != null) {
-            resolvedUnitCost = Number(itemRows[0].standard_cost);
-          }
+        );
+        const item = itemRows?.[0];
+        const uomId = dto.uomId && isUUID(dto.uomId) ? dto.uomId : item?.uom_id || null;
+
+        if (mode === 'SIN') {
+          const issue = await this.storeService!.issueForMaintenanceTx(manager, {
+            companyId: locked.companyId,
+            storeId: dto.storeId!,
+            itemId: dto.itemId!,
+            quantity: Number(dto.quantity),
+            uomId,
+            machineId: locked.machineId,
+            jobCardId: locked.id,
+            jobCardNo: locked.jobCardNo,
+            divisionId: locked.divisionId,
+            sectionId: locked.sectionId,
+            departmentId: locked.assignedDepartmentId,
+            userId: erpUserId,
+            remarks: dto.remarks?.trim() || null,
+          });
+          part = await partRepo.save(
+            partRepo.create({
+              jobCardId: id,
+              itemId: dto.itemId!,
+              partName: item?.name || dto.partName || 'Spare Part',
+              partCode: item?.item_code || dto.partCode || null,
+              quantity: Number(dto.quantity),
+              uomId: issue.uomId,
+              uomCode: item?.uom_code || dto.uom || 'Pcs',
+              unitCost: issue.unitCost,
+              totalCost: issue.totalCost,
+              stockStatus: 'IN_STOCK',
+              issueSource: 'SIN',
+              storeId: dto.storeId!,
+              storeIssueId: issue.issueId,
+              storeIssueLineId: issue.lineId,
+              issuedFrom: issue.warehouseId,
+              issuedAt: new Date(),
+              issuedBy: erpUserId,
+              createdBy: erpUserId,
+              updatedBy: erpUserId,
+              remarks: dto.remarks?.trim() || `Issued from Store on ${issue.issueNumber}`,
+            }),
+          );
+          details = `Spare part ${item?.item_code || item?.name} (qty ${dto.quantity}) issued from Store on ${issue.issueNumber}; stock deducted and GL posted (cost ${issue.totalCost ?? 0}).`;
+        } else {
+          part = await partRepo.save(
+            partRepo.create({
+              jobCardId: id,
+              itemId: dto.itemId!,
+              partName: item?.name || dto.partName || 'Spare Part',
+              partCode: item?.item_code || dto.partCode || null,
+              quantity: Number(dto.quantity),
+              uomId,
+              uomCode: item?.uom_code || dto.uom || 'Pcs',
+              unitCost: null,
+              totalCost: null,
+              stockStatus: String(dto.stockStatus).toUpperCase(),
+              issueSource: 'REQUESTED',
+              createdBy: erpUserId,
+              updatedBy: erpUserId,
+              remarks: dto.remarks?.trim() || 'Awaiting stock / procurement',
+            }),
+          );
+          details = `Spare part ${item?.item_code || item?.name} (qty ${dto.quantity}) requested (${String(dto.stockStatus).replace(/_/g, ' ').toLowerCase()}); no stock issued.`;
         }
       }
 
-      if (dto.issuedFrom && dto.itemId && resolvedUomId) {
-        await this.writeStockMovementTx(manager, {
-          companyId: jobCard.companyId,
-          transactionType: 'MAINTENANCE_ISSUE',
-          itemId: dto.itemId,
-          warehouseId: dto.issuedFrom,
-          quantity: dto.quantity,
-          uomId: resolvedUomId,
-          direction: 'OUT',
-          referenceType: 'JOB_CARD',
-          referenceId: id,
-          referenceNumber: jobCard.jobCardNo,
-          notes: `Spare part issued for job card ${jobCard.jobCardNo}`,
-          createdBy: erpUserId,
-        });
-      }
-
-      const computedTotalCost =
-        resolvedUnitCost != null
-          ? resolvedUnitCost * Number(dto.quantity)
-          : dto.totalCost != null
-          ? Number(dto.totalCost)
-          : null;
-
-      const part = manager.create(MaintenanceJobCardPart, {
-        jobCardId: id,
-        itemId: dto.itemId && isUUID(dto.itemId) ? dto.itemId : null,
-        partName: resolvedPartName || 'Spare Part',
-        partCode: resolvedPartCode,
-        quantity: dto.quantity,
-        uomId: resolvedUomId,
-        uomCode: resolvedUomCode,
-        unitCost: resolvedUnitCost,
-        totalCost: computedTotalCost,
-        stockStatus: dto.stockStatus || 'IN_STOCK',
-        issuedFrom: dto.issuedFrom || null,
-        issuedAt: new Date(),
-        issuedBy: erpUserId,
-        createdBy: erpUserId,
-        updatedBy: erpUserId,
-        remarks: dto.remarks || null,
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: override ? 'ADMIN_OVERRIDE_PART_ADD' : 'JOB_CARD_PART_ADDED',
+        jobCard: locked,
+        previousStatus: locked.currentStatus,
+        details,
+        reason: override,
       });
-      return manager.save(part);
+      return part;
     });
 
-    await this.logActivity(erpUserId, 'JOB_CARD_PART_ADDED', id, jobCard.jobCardNo);
     return saved;
   }
 
-  async removePart(jobCardId: string, partId: string, userId?: string): Promise<void> {
+  /**
+   * C2: remove a spare part. A part issued from Store has its Store Issue Note
+   * reversed (stock back, GL reversed) in the same transaction; a linked Store
+   * Issue Note is only unlinked. The part row is kept as a reversed record.
+   */
+  async removePart(jobCardId: string, partId: string, userId: string, reasonInput?: string, ctx?: MaintenanceActorContext): Promise<void> {
     const part = await this.partRepo.findOne({ where: { id: partId, jobCardId } });
     if (!part) throw new NotFoundException(`Spare part '${partId}' not found in job card '${jobCardId}'`);
-
     const jobCard = await this.findOne(jobCardId);
-    const issuedFrom = part.issuedFrom;
-    const erpUserId = userId ? await this.userResolver.resolve(userId) : null;
+    const override = this.assertEditable(jobCard, ctx, reasonInput, 'remove spare parts from');
+    const reason = override || String(reasonInput ?? '').trim() || `Removed from job card ${jobCard.jobCardNo}`;
+    const erpUserId = await this.userResolver.resolve(userId);
 
-    if (issuedFrom && part.itemId && part.uomId) {
-      const validItemId = part.itemId;
-      const validUomId = part.uomId;
-      await this.dataSource.transaction(async (manager) => {
-        await this.writeStockMovementTx(manager, {
-          companyId: jobCard.companyId,
-          transactionType: 'MAINTENANCE_RETURN',
-          itemId: validItemId,
-          warehouseId: issuedFrom,
-          quantity: part.quantity,
-          uomId: validUomId,
-          direction: 'IN',
-          referenceType: 'JOB_CARD',
-          referenceId: jobCardId,
-          referenceNumber: jobCard.jobCardNo,
-          notes: `Spare part returned from job card ${jobCard.jobCardNo}`,
-          createdBy: erpUserId || 'system',
-        });
-        await manager.getRepository(MaintenanceJobCardPart).delete({ id: partId, jobCardId });
+    await withTransaction(this.dataSource, async (manager) => {
+      const locked = await this.lockJobCard(manager, jobCardId);
+      const fresh = await manager.getRepository(MaintenanceJobCardPart).findOne({ where: { id: partId, jobCardId } });
+      if (!fresh) throw new NotFoundException('This spare part was already removed.');
+      const reversedSin = await this.reversePartTx(manager, locked, fresh, erpUserId, ctx, reason);
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: override ? 'ADMIN_OVERRIDE_PART_REMOVE' : 'JOB_CARD_PART_REMOVED',
+        jobCard: locked,
+        previousStatus: locked.currentStatus,
+        details: `Spare part ${fresh.partCode || fresh.partName} (qty ${fresh.quantity}) removed from job card ${locked.jobCardNo}${
+          reversedSin ? '; Store Issue Note reversed (stock returned, GL reversed)' : fresh.issueSource === 'LINKED_SIN' ? '; Store Issue Note unlinked' : ''
+        }.`,
+        reason,
       });
-    } else {
-      await this.partRepo.delete({ id: partId, jobCardId });
-    }
+    });
+  }
 
-    if (erpUserId) {
-      await this.logActivity(erpUserId, 'JOB_CARD_PART_REMOVED', jobCardId, jobCard.jobCardNo);
+  /** Throws unless the item is an active Item Master Store Item. */
+  private async assertStoreItem(itemId: string): Promise<void> {
+    const rows: Array<{ ok: boolean; label: string }> = await this.dataSource.query(
+      `SELECT ${storeItemCondition('is_store_item', 'item_type')} AS ok, COALESCE(item_code, name) AS label FROM items WHERE id = $1`,
+      [itemId],
+    );
+    if (!rows?.[0]) throw new NotFoundException('The selected Store Item was not found in the Item Master.');
+    if (!rows[0].ok) {
+      throw new BadRequestException(
+        `${rows[0].label} is not a Store Item. Only Store Items can be issued to a job card; mark it as a Store Item in Products & Items first.`,
+      );
     }
+  }
+
+  /**
+   * Options for the spare-part form: active Stores with a linked warehouse and
+   * the posted Store Issue Note lines already issued to this job card's machine
+   * that are not linked to any job card yet.
+   */
+  async getPartSources(jobCardId: string): Promise<{ stores: any[]; linkableIssueLines: any[] }> {
+    const jobCard = await this.findOne(jobCardId);
+    const stores = await this.dataSource.query(
+      `SELECT s.id, s.store_code AS code, s.store_name AS name, s.warehouse_id AS "warehouseId", w.name AS "warehouseName"
+         FROM stores s
+         LEFT JOIN warehouses w ON w.id = s.warehouse_id
+        WHERE s.company_id = $1 AND s.warehouse_id IS NOT NULL
+          AND COALESCE(s.status, 'ACTIVE') = 'ACTIVE'
+        ORDER BY s.store_name ASC`,
+      [jobCard.companyId],
+    );
+    const linkableIssueLines = this.storeService
+      ? await this.storeService.findLinkableIssueLinesForMachine(this.dataSource.manager, jobCard.companyId, jobCard.machineId)
+      : [];
+    return { stores: stores || [], linkableIssueLines };
+  }
+
+  /** Spare parts + technician labour cost of one job card. */
+  async getCostSummary(jobCardId: string): Promise<{ partsCost: number; labourCost: number; labourMinutes: number; totalCost: number }> {
+    const [parts]: Array<{ total: string | number | null }> = await this.dataSource.query(
+      `SELECT COALESCE(SUM(total_cost), 0) AS total FROM maintenance_job_card_parts WHERE job_card_id = $1 AND deleted_at IS NULL`,
+      [jobCardId],
+    );
+    const [labour]: Array<{ cost: string | number | null; minutes: string | number | null }> = await this.dataSource.query(
+      `SELECT COALESCE(SUM(labour_cost), 0) AS cost, COALESCE(SUM(duration_minutes), 0) AS minutes
+         FROM maintenance_job_card_work_logs WHERE job_card_id = $1`,
+      [jobCardId],
+    );
+    const partsCost = Math.round(Number(parts?.total || 0) * 100) / 100;
+    const labourCost = Math.round(Number(labour?.cost || 0) * 100) / 100;
+    return { partsCost, labourCost, labourMinutes: Number(labour?.minutes || 0), totalCost: Math.round((partsCost + labourCost) * 100) / 100 };
   }
 
   async getParts(jobCardId: string): Promise<MaintenanceJobCardPart[]> {
@@ -1305,23 +1681,57 @@ export class MaintenanceJobCardService implements OnModuleInit {
     await balanceRepo.save(balance);
   }
 
-  async addWorkLog(id: string, dto: AddWorkLogDto, userId: string): Promise<MaintenanceJobCardWorkLog> {
-    const erpUserId = await this.userResolver.resolve(userId);
-    const workLog = this.workLogRepo.create({
-      jobCardId: id,
-      technicianUserId: dto.technicianUserId || erpUserId,
-      startedAt: dto.startedAt ? new Date(dto.startedAt) : null,
-      endedAt: dto.endedAt ? new Date(dto.endedAt) : null,
-      durationMinutes: dto.startedAt && dto.endedAt
-        ? Math.round((new Date(dto.endedAt).getTime() - new Date(dto.startedAt).getTime()) / 60000)
-        : null,
-      workDescription: dto.workDescription,
-      remarks: dto.remarks || null,
-    });
-    const saved = await this.workLogRepo.save(workLog);
+  /**
+   * Technician work log. Labour cost = duration (hours) x hourly rate, where the
+   * rate is the one entered on the log or, when omitted, the technician's
+   * default hourly rate from the Technician master.
+   */
+  async addWorkLog(id: string, dto: AddWorkLogDto, userId: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCardWorkLog> {
     const jobCard = await this.findOne(id);
-    await this.logActivity(erpUserId, 'JOB_CARD_WORK_LOG_ADDED', id, jobCard.jobCardNo);
-    return saved;
+    const override = this.assertEditable(jobCard, ctx, dto.adminReason, 'add work logs to');
+    const erpUserId = await this.userResolver.resolve(userId);
+    const technicianUserId = dto.technicianUserId || erpUserId;
+    const startedAt = dto.startedAt ? new Date(dto.startedAt) : null;
+    const endedAt = dto.endedAt ? new Date(dto.endedAt) : null;
+    if (startedAt && Number.isNaN(startedAt.getTime())) throw new BadRequestException('Start time is not a valid date.');
+    if (endedAt && Number.isNaN(endedAt.getTime())) throw new BadRequestException('End time is not a valid date.');
+    if (startedAt && endedAt && endedAt.getTime() < startedAt.getTime()) {
+      throw new BadRequestException('End time cannot be earlier than the start time.');
+    }
+    const durationMinutes = startedAt && endedAt ? Math.round((endedAt.getTime() - startedAt.getTime()) / 60000) : null;
+
+    let hourlyRate: number | null = dto.hourlyRate != null && Number(dto.hourlyRate) >= 0 ? Number(dto.hourlyRate) : null;
+    if (hourlyRate === null) {
+      const tech = await this.maintenanceTechnicianRepo.findOne({ where: { userId: technicianUserId } as any });
+      const rate = Number((tech as any)?.hourlyRate || 0);
+      hourlyRate = rate > 0 ? rate : null;
+    }
+    const labourCost = hourlyRate !== null && durationMinutes !== null ? Math.round((durationMinutes / 60) * hourlyRate * 100) / 100 : null;
+
+    return withTransaction(this.dataSource, async (manager) => {
+      const repo = manager.getRepository(MaintenanceJobCardWorkLog);
+      const saved = await repo.save(
+        repo.create({
+          jobCardId: id,
+          technicianUserId,
+          startedAt,
+          endedAt,
+          durationMinutes,
+          hourlyRate,
+          labourCost,
+          workDescription: dto.workDescription,
+          remarks: dto.remarks || null,
+        }),
+      );
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: override ? 'ADMIN_OVERRIDE_WORK_LOG_ADD' : 'JOB_CARD_WORK_LOG_ADDED',
+        jobCard,
+        previousStatus: jobCard.currentStatus,
+        details: `Work log added (${durationMinutes ?? 0} min${labourCost !== null ? `, labour cost ${labourCost}` : ''}).`,
+        reason: override,
+      });
+      return saved;
+    });
   }
 
   async getWorkLogs(jobCardId: string): Promise<MaintenanceJobCardWorkLog[]> {
@@ -1502,6 +1912,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       order: { requestedAt: 'DESC' },
     });
 
+    const labourByCard = await this.labourCostByCard(allMachineCards.map((c) => c.id));
     for (const c of allMachineCards) {
       const d = c.requestedAt ? new Date(c.requestedAt) : null;
       const cardYear = d ? d.getFullYear() : 0;
@@ -1511,7 +1922,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       const cardSpend = (c.parts || []).reduce((sum, p) => {
         const tc = p.totalCost != null ? Number(p.totalCost) : (p.unitCost != null ? Number(p.unitCost) * Number(p.quantity || 1) : 0);
         return sum + (Number.isNaN(tc) ? 0 : tc);
-      }, 0);
+      }, 0) + (labourByCard.get(c.id) || 0);
 
       totalCost += cardSpend;
       if (cardYear === curYear && cardMonth === curMonth) {
@@ -1897,7 +2308,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
         .where('p.jobCardId IN (:...cardIds)', { cardIds })
         .select('COALESCE(SUM(p.totalCost), 0)', 'total');
       const costRow = await costQb.getRawOne<{ total: string }>();
-      const total = parseFloat(costRow?.total || '0');
+      const labour = Array.from((await this.labourCostByCard(cardIds)).values()).reduce((a, b) => a + b, 0);
+      const total = parseFloat(costRow?.total || '0') + labour;
       maintenanceCost = total > 0 ? Math.round(total) : null;
     }
 
@@ -2099,6 +2511,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
         .groupBy('p.jobCardId')
         .getRawMany<{ jobCardId: string; total: string }>();
       for (const r of costRows) costByCard.set(r.jobCardId, parseFloat(r.total || '0'));
+      for (const [cardId, labour] of await this.labourCostByCard(cardIds)) {
+        costByCard.set(cardId, (costByCard.get(cardId) || 0) + labour);
+      }
     }
 
     for (const card of cards) {
@@ -2343,6 +2758,19 @@ export class MaintenanceJobCardService implements OnModuleInit {
     if (f.sql) {
       qb.andWhere(f.sql.replace(/^ AND /, ''), f.params);
     }
+  }
+
+  /** Technician labour cost per job card (work logs). */
+  private async labourCostByCard(cardIds: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (!cardIds.length) return out;
+    const rows: Array<{ job_card_id: string; cost: string | number | null }> = await this.dataSource.query(
+      `SELECT job_card_id, COALESCE(SUM(labour_cost), 0) AS cost
+         FROM maintenance_job_card_work_logs WHERE job_card_id = ANY($1::uuid[]) GROUP BY job_card_id`,
+      [cardIds],
+    );
+    for (const r of rows || []) out.set(r.job_card_id, Number(r.cost || 0));
+    return out;
   }
 
   private validateTransition(current: JobCardStatus, target: JobCardStatus): void {

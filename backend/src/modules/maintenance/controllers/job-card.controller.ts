@@ -12,8 +12,10 @@ import { CurrentUser, CurrentUserId } from '../../../common/decorators/user.deco
 import { MaintenanceJobCardService } from '../services';
 import {
   CreateJobCardDto, UpdateJobCardDto, AssignJobCardDto, StartJobCardDto,
-  AddJobCardPartDto, AddWorkLogDto, RejectJobCardDto, JobCardQueryDto,
+  AddJobCardPartDto, AddWorkLogDto, RejectJobCardDto, JobCardQueryDto, JobCardReasonDto,
 } from '../dto';
+import { MaintenanceActorContext } from '../services/maintenance-job-card.service';
+import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
 
 @ApiTags('Maintenance - Job Cards')
 @ApiBearerAuth()
@@ -21,6 +23,12 @@ import {
 @Controller('master-data/maintenance/job-cards')
 export class MaintenanceJobCardController {
   constructor(private readonly jobCardService: MaintenanceJobCardService) {}
+
+  /** Administrator / Super Administrator context, from the authenticated request only (never client flags). */
+  private async actor(req: any): Promise<MaintenanceActorContext> {
+    const ctx = await buildActorContext(req);
+    return { isAdmin: ctx.isAdmin, isSuperAdmin: ctx.isSuperAdmin, actor: ctx.actor };
+  }
 
   /** Divisions the caller may see; undefined = unrestricted. */
   private divisions(req: any): string[] | undefined {
@@ -174,16 +182,47 @@ export class MaintenanceJobCardController {
   @RequirePermission('maintenance.job_card.update')
   @ApiOperation({ summary: 'Update job card' })
   @ApiParam({ name: 'id', type: String })
-  update(@Param('id') id: string, @Body() dto: UpdateJobCardDto, @CurrentUser() user: any) {
-    return this.jobCardService.update(id, dto, user.id);
+  async update(@Param('id') id: string, @Body() dto: UpdateJobCardDto, @CurrentUser() user: any, @Req() req: any) {
+    return this.jobCardService.update(id, dto, user.id, await this.actor(req));
   }
 
   @Delete(':id')
   @RequirePermission('maintenance.job_card.delete')
-  @ApiOperation({ summary: 'Delete job card (OPEN only)' })
+  @ApiOperation({ summary: 'Delete job card (reason required). Issued spare parts are reversed into Store; closed or cancelled cards need an Administrator.' })
   @ApiParam({ name: 'id', type: String })
-  remove(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.jobCardService.remove(id, user.id);
+  @ApiQuery({ name: 'reason', required: false })
+  async remove(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Req() req: any,
+    @Body() body?: JobCardReasonDto,
+    @Query('reason') reasonQuery?: string,
+  ) {
+    return this.jobCardService.remove(id, user.id, body?.reason ?? reasonQuery, await this.actor(req));
+  }
+
+  @Post(':id/cancel')
+  @RequirePermission('maintenance.job_card.update')
+  @ApiOperation({ summary: 'Cancel job card (reason required). Issued spare parts are reversed into Store; in-progress or closed cards need an Administrator.' })
+  @ApiParam({ name: 'id', type: String })
+  async cancel(@Param('id') id: string, @Body() body: JobCardReasonDto, @CurrentUser() user: any, @Req() req: any) {
+    return this.jobCardService.cancel(id, user.id, body?.reason || '', await this.actor(req));
+  }
+
+  @Get(':id/part-sources')
+  @RequirePermission('maintenance.job_card.view')
+  @ApiOperation({ summary: 'Stores and linkable Store Issue Note lines for adding a spare part' })
+  @ApiParam({ name: 'id', type: String })
+  getPartSources(@Param('id') id: string) {
+    return this.jobCardService.getPartSources(id);
+  }
+
+  @Get(':id/cost-summary')
+  @RequirePermission('maintenance.job_card.view')
+  @ApiOperation({ summary: 'Spare parts and technician labour cost of a job card' })
+  @ApiParam({ name: 'id', type: String })
+  getCostSummary(@Param('id') id: string) {
+    return this.jobCardService.getCostSummary(id);
   }
 
   @Post(':id/assign')
@@ -287,8 +326,8 @@ export class MaintenanceJobCardController {
   @RequirePermission('maintenance.job_card.update')
   @ApiOperation({ summary: 'Add spare part to job card' })
   @ApiParam({ name: 'id', type: String })
-  addPart(@Param('id') id: string, @Body() dto: AddJobCardPartDto, @CurrentUser() user: any) {
-    return this.jobCardService.addPart(id, dto, user.id);
+  async addPart(@Param('id') id: string, @Body() dto: AddJobCardPartDto, @CurrentUser() user: any, @Req() req: any) {
+    return this.jobCardService.addPart(id, dto, user.id, await this.actor(req));
   }
 
   @Delete(':id/parts/:partId')
@@ -296,8 +335,16 @@ export class MaintenanceJobCardController {
   @ApiOperation({ summary: 'Remove spare part from job card (reverses stock)' })
   @ApiParam({ name: 'id', type: String })
   @ApiParam({ name: 'partId', type: String })
-  removePart(@Param('id') id: string, @Param('partId') partId: string, @CurrentUser() user: any) {
-    return this.jobCardService.removePart(id, partId, user.id);
+  @ApiQuery({ name: 'reason', required: false })
+  async removePart(
+    @Param('id') id: string,
+    @Param('partId') partId: string,
+    @CurrentUser() user: any,
+    @Req() req: any,
+    @Body() body?: JobCardReasonDto,
+    @Query('reason') reasonQuery?: string,
+  ) {
+    return this.jobCardService.removePart(id, partId, user.id, body?.reason ?? reasonQuery, await this.actor(req));
   }
 
   @Get(':id/work-logs')
@@ -312,8 +359,8 @@ export class MaintenanceJobCardController {
   @RequirePermission('maintenance.job_card.update')
   @ApiOperation({ summary: 'Add work log to job card' })
   @ApiParam({ name: 'id', type: String })
-  addWorkLog(@Param('id') id: string, @Body() dto: AddWorkLogDto, @CurrentUser() user: any) {
-    return this.jobCardService.addWorkLog(id, dto, user.id);
+  async addWorkLog(@Param('id') id: string, @Body() dto: AddWorkLogDto, @CurrentUser() user: any, @Req() req: any) {
+    return this.jobCardService.addWorkLog(id, dto, user.id, await this.actor(req));
   }
 
   @Get(':id/attachments')

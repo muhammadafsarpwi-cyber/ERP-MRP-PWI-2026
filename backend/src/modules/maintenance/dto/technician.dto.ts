@@ -1,4 +1,5 @@
-import { IsString, IsNotEmpty, IsOptional, MaxLength } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, MaxLength, IsNumber, Min } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsUuid } from '../../../common/validators';
 import { IsUUID } from '../../../common/uuid-loose.validator';
@@ -49,6 +50,13 @@ export class CreateTechnicianDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @ApiPropertyOptional({ description: 'Default hourly labour rate (PKR) used to cost work logs' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  hourlyRate?: number;
 }
 
 export class UpdateTechnicianDto {
@@ -97,6 +105,13 @@ export class UpdateTechnicianDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @ApiPropertyOptional({ description: 'Default hourly labour rate (PKR) used to cost work logs' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  hourlyRate?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

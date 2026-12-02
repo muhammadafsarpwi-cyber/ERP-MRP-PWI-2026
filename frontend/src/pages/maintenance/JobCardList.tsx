@@ -8,7 +8,7 @@ import {
   FilePdfOutlined, PrinterOutlined, FilterOutlined, ClearOutlined, CaretDownOutlined, ImportOutlined,
   EyeOutlined, DeleteOutlined, PlayCircleOutlined, CheckCircleOutlined, TeamOutlined,
   AppstoreOutlined, ToolOutlined, AuditOutlined, RollbackOutlined,
-  EditOutlined, StopOutlined, ClockCircleOutlined, UnorderedListOutlined, TableOutlined,
+  EditOutlined, StopOutlined, CloseCircleOutlined, ClockCircleOutlined, UnorderedListOutlined, TableOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
@@ -18,6 +18,7 @@ import apiService from '../../services/api';
 import dayjs from 'dayjs';
 import { StatusBadge, PriorityBadge, MaintenanceTypeBadge, ERPTable, GlobalLoading } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
+import { askReason } from '../../utils/askReason';
 import {
   JOB_CARD_BASE, JOB_CARD_STATUSES, JOB_CARD_PRIORITIES, MAINTENANCE_TYPES,
   JobCard, OrgOption,
@@ -314,7 +315,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { message } = AntApp.useApp();
-  const { user, can } = usePermission();
+  const { user, can, isAdmin } = usePermission();
   const { token } = theme.useToken();
 
   // Create Job Card Modal State (opens directly over list with no blank page)
@@ -652,9 +653,54 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
 
   const resetAll = () => { setPage(1); setSearchInput(''); setFilters(emptyFilters(user?.defaultCompanyId)); setShowFilters(false); setSearchParams({}); };
 
-  const remove = async (id: string) => {
+  const LOCKED_CARD_STATUSES = ['CLOSED', 'CANCELLED', 'APPROVED'];
+  const isCardLocked = (r: JobCard) => LOCKED_CARD_STATUSES.includes(String((r as any).currentStatus || '').toUpperCase());
+
+  /** Delete with a mandatory reason. Issued spare parts are reversed (stock and GL) by the server. */
+  const confirmRemove = async (r: JobCard) => {
+    const locked = isCardLocked(r);
+    if (locked && !isAdmin) {
+      message.error(`Job Card ${r.jobCardNo || ''} is ${String((r as any).currentStatus).replace(/_/g, ' ')} and locked. Only an Administrator can delete it.`);
+      return;
+    }
+    const reason = await askReason({
+      title: `Delete Job Card ${r.jobCardNo || ''}?`,
+      warning: locked ? `This job card is ${String((r as any).currentStatus).replace(/_/g, ' ')}. This is an Administrator override.` : undefined,
+      description: 'Spare parts issued from Store are reversed (stock and GL entry), and the machine status is updated. The reason is recorded in the activity log.',
+      okText: 'Delete Job Card',
+    });
+    if (reason) await remove(r.id, reason);
+  };
+
+  /** Cancel with a mandatory reason. Regular users can cancel OPEN / ASSIGNED cards; Administrators any open card. */
+  const confirmCancel = async (r: JobCard) => {
+    const reason = await askReason({
+      title: `Cancel Job Card ${r.jobCardNo || ''}?`,
+      description: 'Spare parts issued from Store are reversed (stock and GL entry), and the machine returns to Active once no breakdown job card remains open. The reason is recorded in the activity log.',
+      okText: 'Cancel Job Card',
+    });
+    if (!reason) return;
     try {
-      await apiService.delete(`${JOB_CARD_BASE}/${id}`);
+      await apiService.post(`${JOB_CARD_BASE}/${r.id}/cancel`, { reason });
+      message.success(`Job Card ${r.jobCardNo || ''} cancelled`);
+      clearJobCardCache();
+      load(true);
+      loadQueue();
+      if (companyId) void syncMaintenanceQueueBadges(companyId);
+    } catch (e) {
+      message.error(errorText(e));
+    }
+  };
+
+  const canCancelCard = (r: JobCard) => {
+    if (!can(USER_PERMISSIONS.update) || isCardLocked(r)) return false;
+    const st = String((r as any).currentStatus || '').toUpperCase();
+    return isAdmin || st === 'OPEN' || st === 'ASSIGNED';
+  };
+
+  const remove = async (id: string, reason: string) => {
+    try {
+      await apiService.delete(`${JOB_CARD_BASE}/${id}?reason=${encodeURIComponent(reason)}`);
       message.success('Job card deleted');
       clearJobCardCache();
       load(true);
@@ -840,6 +886,21 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       </Tooltip>
     );
 
+    const cancelBtn = canCancelCard(r) && (
+      <Tooltip title="Cancel Job Card" placement="top">
+        <Button
+          size="small"
+          className="erp-action-btn act-cancel"
+          icon={<CloseCircleOutlined style={{ fontSize: 13 }} />}
+          aria-label={`Cancel Job Card ${r.jobCardNo || ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            void confirmCancel(r);
+          }}
+        />
+      </Tooltip>
+    );
+
     const deleteBtn = can(USER_PERMISSIONS.delete) && (
       <Tooltip title="Delete Job Card" placement="top">
         <Button
@@ -850,13 +911,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
           aria-label={`Delete Job Card ${r.jobCardNo || ''}`}
           onClick={(e) => {
             e.stopPropagation();
-            Modal.confirm({
-              title: 'Are you sure you want to delete this Job Card?',
-              content: `Job Card: ${r.jobCardNo || r.id}`,
-              okText: 'Yes, Delete',
-              okType: 'danger',
-              onOk: () => remove(r.id),
-            });
+            void confirmRemove(r);
           }}
         />
       </Tooltip>
@@ -868,6 +923,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
         <div className="jc-actions-row">
           {viewActionBtn(r)}
           {editBtn}
+          {cancelBtn}
           {deleteBtn}
         </div>
       );
@@ -921,6 +977,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
 
         {viewActionBtn(r)}
         {editBtn}
+        {cancelBtn}
         {deleteBtn}
       </div>
     );
@@ -1831,13 +1888,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                           icon={<DeleteOutlined style={{ fontSize: 13 }} />}
                           onClick={(e) => {
                             e.stopPropagation();
-                            Modal.confirm({
-                              title: 'Are you sure you want to delete this Job Card?',
-                              content: `Job Card: ${r.jobCardNo || r.id}`,
-                              okText: 'Yes, Delete',
-                              okType: 'danger',
-                              onOk: () => remove(r.id),
-                            });
+                            void confirmRemove(r);
                           }}
                         />
                       </Tooltip>
