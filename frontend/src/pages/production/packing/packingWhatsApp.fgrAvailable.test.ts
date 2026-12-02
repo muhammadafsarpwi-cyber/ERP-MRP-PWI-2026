@@ -103,16 +103,18 @@ describe('buildFgrAvailableWhatsApp (Sales Intelligence: FGR Available)', () => 
     expect(text).not.toContain('480 GRS __ Weight');
   });
 
-  it('has no separate Pieces, Gross or Cartons lines, hides zero rows and keeps the executive totals', () => {
+  it('has no separate Pieces, Gross or Cartons lines, hides zero rows and shows only Gross, Cartons and Weight totals', () => {
     expect(text).not.toMatch(/• (Pieces|Gross|Cartons):/);
     expect(text).not.toContain('CS Packing');
     expect(text).not.toContain('AUTOS *');
-    expect(text).toContain('FGR FINISHED GOODS WAREHOUSE STOCK REPORT');
+    expect(text).toContain('FGR AVAILABLE — READY FOR DISPATCH REPORT');
     expect(text).toContain('FG Dispatch Warehouse · Spoke Division (DIV-001-SPI)');
-    expect(text).toContain('2,610 GRS');
-    expect(text).toContain('261 CTN');
-    expect(text).toContain('375,840 PCS');
-    expect(text).toContain('4,662.5 KG');
-    expect(text).toContain('PKR 579,500');
+    expect(text).toContain('*Total Gross:* 2,610 GRS');
+    expect(text).toContain('*Total Cartons:* 261 CTN');
+    expect(text).toContain('*Total Weight:* 4,662.5 KG');
+    expect(text).not.toContain('375,840 PCS');
+    expect(text).not.toContain('Total Available Pieces');
+    expect(text).not.toContain('PKR 579,500');
+    expect(text).not.toContain('Valuation');
   });
 });

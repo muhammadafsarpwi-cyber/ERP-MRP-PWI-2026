@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import {
   DEFAULT_COMPANY_NAME,
+  DEFAULT_FGR_AVAILABLE_REPORT_TEMPLATE,
   DEFAULT_PACKING_CUSTOMER_DISPATCH_TEMPLATE,
   DEFAULT_PACKING_DAILY_REPORT_TEMPLATE,
   DEFAULT_PACKING_FGR_STOCK_TEMPLATE,
@@ -11,6 +12,7 @@ import {
 } from '../../../utils/whatsappTemplateRenderer';
 
 export {
+  DEFAULT_FGR_AVAILABLE_REPORT_TEMPLATE,
   DEFAULT_PACKING_CUSTOMER_DISPATCH_TEMPLATE,
   DEFAULT_PACKING_DAILY_REPORT_TEMPLATE,
   DEFAULT_PACKING_FGR_STOCK_TEMPLATE,
@@ -269,9 +271,10 @@ export interface FgrAvailableWhatsAppRow {
 }
 
 /**
- * Sales Intelligence -> FGR Available on WhatsApp, in the [PKG-FGR]
- * "FGR Finished Goods Warehouse Stock Report" template. Each customer lists its
- * SOC + packing style groups, then every item in the group on three lines:
+ * Sales Intelligence -> FGR Available on WhatsApp, powered by the
+ * `FGR_AVAILABLE_REPORT` (`[FGR-AVAIL]`) template in Settings -> WhatsApp Messages.
+ * Each customer lists its SOC + packing style groups, then every item in the group
+ * on three lines:
  *
  *   Customer 1: ALI SHAH AUTOS
  *   • SOC #: SOC-2026-05805 | Packing Style: MH Packing
@@ -279,7 +282,8 @@ export interface FgrAvailableWhatsAppRow {
  *   • 250*17 Inn / Out Spoke Straight__RM-250*17 Nipple
  *   • 61 CTN / 610 GRS __ Weight: 1,155.1 KG
  *
- * (customer header and item code in WhatsApp bold), then the executive totals.
+ * (customer header and item code in WhatsApp bold), followed by operational totals
+ * (Total Gross, Total Cartons, Total Weight only).
  */
 export function buildFgrAvailableWhatsApp(params: {
   rows: FgrAvailableWhatsAppRow[];
@@ -332,16 +336,20 @@ export function buildFgrAvailableWhatsApp(params: {
   const totalQty = Array.from(byUnit.entries()).map(([u, n]) => qty(n, u)).join(' · ') || '0 GRS';
   const total = (f: (r: FgrAvailableWhatsAppRow) => number) => rows.reduce((s, r) => s + (Number(f(r)) || 0), 0);
 
-  return renderPacking('[PKG-FGR]', {
-    company: DEFAULT_COMPANY_NAME,
-    warehouse: params.warehouse || 'FG Dispatch Warehouse',
-    date: dayjs().format('DD-MMM-YYYY'),
-    time: dayjs().format('hh:mm A'),
-    items: lines.join('\n').trimStart() || 'No ready finished goods stock.',
-    total_pcs: `${formatNumber(total((r) => r.readyPcs), 0)} PCS`,
-    total_gross: totalQty,
-    total_cartons: `${formatNumber(total((r) => r.readyCartons), 0)} CTN`,
-    total_weight: `${formatNumber(total((r) => r.readyWeightKg || 0), 1)} KG`,
-    total_valuation: `PKR ${formatNumber(total((r) => r.readyValue || 0), 0)}`,
-  }, [], params.generatedBy);
+  return renderWhatsAppTemplate(
+    'FGR_AVAILABLE_REPORT',
+    {
+      company: DEFAULT_COMPANY_NAME,
+      warehouse: params.warehouse || 'FG Dispatch Warehouse',
+      date: dayjs().format('DD-MMM-YYYY'),
+      time: dayjs().format('hh:mm A'),
+      items: lines.join('\n').trimStart() || 'No ready finished goods stock.',
+      total_gross: totalQty,
+      total_cartons: `${formatNumber(total((r) => r.readyCartons), 0)} CTN`,
+      total_weight: `${formatNumber(total((r) => r.readyWeightKg || 0), 1)} KG`,
+      ...(params.generatedBy ? { generated_by: params.generatedBy } : {}),
+    },
+    false,
+    { signature: true },
+  );
 }
