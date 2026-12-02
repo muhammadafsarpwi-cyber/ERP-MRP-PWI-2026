@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, Min, MaxLength, IsDateString, IsIn, ValidateIf } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, Min, MaxLength, IsDateString, IsIn, ValidateIf, IsInt } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsUUID } from '../../../common/uuid-loose.validator';
 
@@ -309,6 +309,17 @@ export class CreateMaterialIssueLineDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  /** H2: machine the item is mounted on (machine tool-run lifecycle). */
+  @IsOptional()
+  @IsUUID()
+  machineId?: string | null;
+
+  /** H2: machine position / slot, e.g. "Belt Slot 1" or "Bearing #2". */
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  slotLabel?: string | null;
 }
 
 export class CreateMaterialIssueDto {
@@ -597,6 +608,39 @@ export class StoreAdminActionDto {
   @IsString()
   @MaxLength(500)
   reason!: string;
+}
+
+export class AdminEditMaterialRequestDto extends UpdateMaterialRequestDto {
+  /** Administrator override reason (the request's own `reason` field is a business field). */
+  @IsString()
+  @MaxLength(500)
+  adminReason!: string;
+}
+
+export class AdminEditToolRunDto {
+  @IsString()
+  @MaxLength(500)
+  reason!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  slotLabel?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  issuedDate?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  runNumber?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  remarks?: string | null;
 }
 
 export class UpdateMaterialIssuelinesDto {

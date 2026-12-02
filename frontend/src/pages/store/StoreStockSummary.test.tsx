@@ -118,12 +118,13 @@ describe('StoreStockSummary Component', () => {
       <StoreStockSummary
         rows={mockRows}
         belowMinimum={0}
-        itemType="RAW_MATERIAL"
+        itemType="CONSUMABLE"
         onItemTypeChange={onItemTypeChange}
         onViewBalance={() => {}}
       />,
     );
 
-    expect(screen.getByText('Raw Material')).toBeInTheDocument();
+    // Store filter offers Store types only (no Raw Material / Semi Finished / WIP / Finished Good).
+    expect(screen.getByText('Consumable')).toBeInTheDocument();
   });
 });

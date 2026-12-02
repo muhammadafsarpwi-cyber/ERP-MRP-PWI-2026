@@ -4,6 +4,7 @@ import { DatabaseOutlined, WarningOutlined, HistoryOutlined, BookOutlined, Searc
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
+import { isStoreItemType, isStoreScopedItem } from '../../utils/storeItemScope';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
 
@@ -96,14 +97,12 @@ const StoreStockBalance: React.FC = () => {
         const store = stores.find(s => s.id === storeId);
         targetWhId = store?.warehouseId;
       }
-      const url = targetWhId ? `/inventory/balances?warehouseId=${targetWhId}&limit=5000` : `/inventory/balances?limit=5000`;
+      // Store Stock Balance lists Item Master Store Items only (is_store_item = true).
+      const url = targetWhId
+        ? `/inventory/balances?warehouseId=${targetWhId}&limit=5000&storeItemsOnly=true`
+        : `/inventory/balances?limit=5000&storeItemsOnly=true`;
       const response = await apiService.get<any>(url);
       const rawItems: any[] = Array.isArray(response) ? response : (response?.data || []);
-      const selectedStoreObj = stores.find(s => s.id === storeId);
-      const isSpecificNonGeneralStore =
-        selectedStoreObj &&
-        String(selectedStoreObj.storeType || '').toUpperCase() !== 'GENERAL';
-      const excludedTypes = new Set(['RAW_MATERIAL', 'FINISHED_GOOD', 'WORK_IN_PROGRESS', 'SEMI_FINISHED']);
 
       const items: StockItem[] = rawItems
         .filter((b: any) => {
@@ -114,9 +113,8 @@ const StoreStockBalance: React.FC = () => {
               b.item?.divisionId;
             if (whDivId && whDivId !== cascadeFilter.divisionId) return false;
           }
-          if (isSpecificNonGeneralStore) return true;
-          const t = String(b.item?.itemType || b.item?.item_type || '').toUpperCase();
-          return !excludedTypes.has(t);
+          // Store Items only, in every store: never Raw Material, Semi Finished, WIP or Finished Good.
+          return isStoreScopedItem(b.item);
         })
         .map((b: any) => {
           const onHand = Number(b.onHand || 0);
@@ -287,8 +285,10 @@ const StoreStockBalance: React.FC = () => {
   const [searchText, setSearchText] = useState<string>('');
 
   const itemTypeOptions = useMemo(() => {
-    const types = Array.from(new Set(stockData.map((s) => s.itemType).filter(Boolean) as string[])).sort();
-    return [{ value: 'ALL', label: 'All Item Categories' }, ...types.map((t) => ({ value: t, label: t.replace(/_/g, ' ') }))];
+    const types = Array.from(new Set(stockData.map((s) => s.itemType).filter(Boolean) as string[]))
+      .filter((t) => isStoreItemType(t))
+      .sort();
+    return [{ value: 'ALL', label: 'All Item Types' }, ...types.map((t) => ({ value: t, label: t.replace(/_/g, ' ') }))];
   }, [stockData]);
 
   const filteredStockData = useMemo(() => {

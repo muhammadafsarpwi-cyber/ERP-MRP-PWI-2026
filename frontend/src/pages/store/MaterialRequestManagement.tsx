@@ -6,7 +6,9 @@ import {
 import { useSearchParams } from 'react-router-dom';
 import {
   PlusOutlined, SearchOutlined, EyeOutlined, EditOutlined, DeleteOutlined, FileSearchOutlined,
+  RollbackOutlined, StopOutlined,
 } from '@ant-design/icons';
+import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
 import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
@@ -73,7 +75,7 @@ const toLinePayload = (lines: StoreLineItem[]) =>
 
 const MaterialRequestManagement: React.FC = () => {
   const { message } = App.useApp();
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<MaterialRequest[]>([]);
   const [loading, setLoading] = useState(false);
@@ -246,7 +248,14 @@ const MaterialRequestManagement: React.FC = () => {
         remarks: values.remarks,
         lines: toLinePayload(lineItems),
       };
-      if (modalState.edit?.id) {
+      const adminEdit = Boolean(modalState.edit?.id && modalState.edit.status !== 'DRAFT');
+      if (adminEdit) {
+        await apiService.put(`/store/material-requests/${modalState.edit!.id}/admin-edit`, {
+          ...payload,
+          adminReason: String(values.adminReason || '').trim(),
+        });
+        message.success(`Material request ${modalState.edit!.requestNumber} updated by Administrator`);
+      } else if (modalState.edit?.id) {
         await apiService.put(`/store/material-requests/${modalState.edit.id}`, payload);
         message.success('Material request updated');
       } else {
@@ -303,6 +312,9 @@ const MaterialRequestManagement: React.FC = () => {
           {record.status === 'DRAFT' && can('store.request.create') && (
             <Button size="small" className="erp-action-btn act-edit" icon={<EditOutlined />} aria-label="Edit" onClick={() => handleEdit(record)} />
           )}
+          {record.status !== 'DRAFT' && record.status !== 'CANCELLED' && isAdmin && (
+            <Button size="small" className="erp-action-btn act-edit" icon={<EditOutlined />} aria-label="Administrator Edit" title="Administrator Edit" onClick={() => handleEdit(record)} />
+          )}
           {record.status === 'DRAFT' && can('store.request.submit') && (
             <Button size="small" type="primary" onClick={() => handleAction(record.id, 'submit')}>Submit</Button>
           )}
@@ -321,6 +333,58 @@ const MaterialRequestManagement: React.FC = () => {
           {(record.status === 'DRAFT' || record.status === 'SUBMITTED' || record.status === 'APPROVED') && can('store.request.create') && (
             <Button size="small" danger className="erp-action-btn act-delete" icon={<DeleteOutlined />} aria-label="Cancel" onClick={() => handleAction(record.id, 'cancel')} />
           )}
+          <ArAdminActions
+            documentLabel="Material Request"
+            code={record.requestNumber}
+            onDone={() => fetchData(page)}
+            actions={[
+              ...(record.status !== 'CANCELLED'
+                ? [
+                    {
+                      key: 'cancel',
+                      label: 'Cancel Request',
+                      icon: <StopOutlined />,
+                      title: `Cancel Material Request ${record.requestNumber}?`,
+                      description:
+                        'The request is cancelled in any status. Any Store Issue Note issued against it is cancelled too: issued stock returns to the store, the GL consumption journal is reversed and machine tool runs are voided, all in one transaction.',
+                      okText: 'Cancel Request',
+                      danger: true,
+                      method: 'patch' as const,
+                      path: `/store/material-requests/${record.id}/admin-cancel`,
+                      success: `Material Request ${record.requestNumber} cancelled.`,
+                    },
+                  ]
+                : []),
+              ...(record.status === 'CANCELLED' || record.status === 'REJECTED'
+                ? [
+                    {
+                      key: 'reopen',
+                      label: 'Reopen as Draft',
+                      icon: <RollbackOutlined />,
+                      title: `Reopen Material Request ${record.requestNumber}?`,
+                      description: 'The request returns to DRAFT. It must be submitted and approved again.',
+                      okText: 'Reopen',
+                      method: 'patch' as const,
+                      path: `/store/material-requests/${record.id}/admin-reopen`,
+                      success: `Material Request ${record.requestNumber} reopened as draft.`,
+                    },
+                  ]
+                : []),
+              {
+                key: 'delete',
+                label: 'Delete Request',
+                icon: <DeleteOutlined />,
+                title: `Delete Material Request ${record.requestNumber}?`,
+                description:
+                  'Any Store Issue Note issued against this request is reversed (stock, GL and tool runs) and deleted first, then the request is moved to the Recycle Bin.',
+                okText: 'Delete',
+                danger: true,
+                method: 'delete' as const,
+                path: `/store/material-requests/${record.id}/admin`,
+                success: `Material Request ${record.requestNumber} deleted.`,
+              },
+            ]}
+          />
         </Space>
       ),
     },
@@ -419,6 +483,19 @@ const MaterialRequestManagement: React.FC = () => {
             <Input.TextArea rows={2} />
           </Form.Item>
           <StoreLineItemsEditor mode="request" value={lineItems} onChange={setLineItems} label="Requested Items" />
+          {modalState.edit && modalState.edit.status !== 'DRAFT' && (
+            <Form.Item
+              name="adminReason"
+              label="Administrator Edit Reason"
+              extra={`This request is ${modalState.edit.status}. The change is saved as an Administrator override and recorded in the audit trail. Issued quantities are kept.`}
+              rules={[
+                { required: true, message: 'A reason is required for an Administrator edit' },
+                { min: MIN_AR_REASON_LENGTH, message: `Enter at least ${MIN_AR_REASON_LENGTH} characters` },
+              ]}
+            >
+              <Input.TextArea rows={2} maxLength={500} placeholder="Why is this request being changed after submission?" />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
 

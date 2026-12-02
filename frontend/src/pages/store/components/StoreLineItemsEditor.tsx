@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, theme } from 'antd';
+import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, Input, theme } from 'antd';
 import { PlusOutlined, DeleteOutlined, InfoCircleOutlined, AppstoreOutlined, WarningOutlined, CheckCircleOutlined, HistoryOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
+import { isStoreScopedItem } from '../../../utils/storeItemScope';
 import { storeIssuesCache } from '../storeIssuesCache';
 
 export interface PartMachineHistoryRun {
@@ -70,6 +71,8 @@ export interface StoreLineItem {
   poLineId?: string;
   unitPrice?: number;
   oldItemReturnedQty?: number;
+  /** Machine position / slot the part is mounted in (e.g. "Belt Slot 1"); split per unit when quantity > 1. */
+  slotLabel?: string;
 }
 
 interface ItemOption {
@@ -78,6 +81,7 @@ interface ItemOption {
   name: string;
   itemType?: string;
   divisionId?: string;
+  isStoreItem?: boolean;
   baseUomId?: string;
   uomId?: string;
   baseUom?: { id: string; code?: string; name?: string };
@@ -330,6 +334,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                   name: si.item?.name || si.itemName || '—',
                   itemType: si.item?.itemType || si.itemType,
                   divisionId: si.item?.divisionId || si.divisionId,
+                  isStoreItem: si.item?.isStoreItem ?? si.isStoreItem,
                   baseUomId: si.item?.baseUomId || si.item?.uomId,
                   uomCode: si.item?.baseUom?.code || si.item?.uomCode,
                   availableStock: Number(si.availableStock !== undefined ? si.availableStock : 0),
@@ -349,7 +354,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         const list = await storeIssuesCache.getOrFetch(
           storeIssuesCache.keys.masterItems(divisionId),
           async () => {
-            const queryParams: any = { limit: 1000, view: 'directory', active: 'true' };
+            // Store Department dropdowns list Item Master Store Items only (is_store_item = true).
+            const queryParams: any = { limit: 5000, view: 'directory', active: 'true', isStoreItem: 'true' };
             if (divisionId) {
               queryParams.divisionId = divisionId;
             }
@@ -367,6 +373,9 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           // Strict division filter if divisionId is specified
           if (divisionId && it.divisionId && it.divisionId !== divisionId) {
             return;
+          }
+          if (!isStoreScopedItem(it)) {
+            return; // never offer Raw Material, Semi Finished, WIP or Finished Good in Store documents
           }
           const isFg = it.itemType === 'FINISHED_GOOD';
           if ((mode === 'issue' || excludeFinishedGoods) && isFg) {
@@ -387,6 +396,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         // Overlay store-specific stock and limits
         storeItemsList.forEach((si) => {
           if (divisionId && si.divisionId && si.divisionId !== divisionId) return;
+          if (!isStoreScopedItem(si)) return;
           if ((mode === 'issue' || excludeFinishedGoods) && si.itemType === 'FINISHED_GOOD') return;
           const existing = mergedMap.get(si.id);
           mergedMap.set(si.id, {
@@ -410,6 +420,23 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
 
     return () => { active = false; };
   }, [divisionId, storeId, mode, excludeFinishedGoods]);
+
+  // A line loaded from an existing document (e.g. a purchase order receipt) keeps
+  // its item visible with code and name even when it is not in the Store Item list.
+  const optionsWithCurrent = (record: StoreLineItem): ItemOption[] => {
+    if (!record.itemId || itemOptions.some((o) => o.id === record.itemId)) return itemOptions;
+    return [
+      {
+        id: record.itemId,
+        itemCode: record.itemCode || '-',
+        name: record.itemName || '-',
+        itemType: record.itemType,
+        uomCode: record.uomCode,
+        availableStock: record.availableStock,
+      },
+      ...itemOptions,
+    ];
+  };
 
   const addLine = () => onChange([...value, emptyLine(mode)]);
 
@@ -564,7 +591,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
             return label.toLowerCase().includes(input.toLowerCase());
           }}
           onChange={(v) => selectItem(record.key, v)}
-          options={itemOptions.map((o) => ({
+          options={optionsWithCurrent(record).map((o) => ({
             value: o.id,
             label: `${o.itemCode} — ${o.name}`,
             searchValue: `${o.itemCode} ${o.name} ${o.itemType || ''}`,
@@ -833,12 +860,36 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     ),
   };
 
+  const hasMachine = mode === 'issue' && Boolean(machineId) && machineId !== 'OTHER_GENERAL';
+  const slotPlaceholder = (qty?: number) =>
+    Number(qty || 0) > 1 ? 'e.g. Belt Slot (one run per unit)' : 'e.g. Belt Slot 1';
+  const slotColumn = {
+    title: (
+      <Tooltip title="Machine position the part is fitted in. Each machine + item + position keeps its own Run #1, #2, #3 life history. With a quantity above 1, one run is started per unit (e.g. Belt Slot 1, Belt Slot 2), or list the positions separated by commas.">
+        <span>Machine Position / Slot</span>
+      </Tooltip>
+    ),
+    key: 'slotLabel',
+    width: 170,
+    render: (_: unknown, record: StoreLineItem) => (
+      <Input
+        placeholder={slotPlaceholder(record.quantity)}
+        value={record.slotLabel}
+        maxLength={60}
+        disabled={disabled}
+        allowClear
+        onChange={(e) => updateLine(record.key, { slotLabel: e.target.value })}
+      />
+    ),
+  };
+
   const desktopColumns: ColumnsType<StoreLineItem> = [
     itemColumn,
     stockColumn,
     qtyColumn,
     remainingColumn,
     uomColumn,
+    ...(hasMachine ? [slotColumn] : []),
     ...(mode === 'issue' ? [oldReturnColumn] : []),
     remarksColumn,
     actionColumn,
@@ -959,7 +1010,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                         return label.toLowerCase().includes(input.toLowerCase());
                       }}
                       onChange={(v) => selectItem(record.key, v)}
-                      options={itemOptions.map((o) => ({
+                      options={optionsWithCurrent(record).map((o) => ({
                         value: o.id,
                         label: `${o.itemCode} — ${o.name}`,
                         searchValue: `${o.itemCode} ${o.name} ${o.itemType || ''}`,
@@ -1072,6 +1123,20 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                     </Col>
                   </Row>
 
+                  {hasMachine && (
+                    <div style={{ marginBottom: 8 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: '11px', display: 'block', marginBottom: 2 }}>
+                        Machine Position / Slot
+                      </Typography.Text>
+                      <Input
+                        placeholder={slotPlaceholder(record.quantity)}
+                        value={record.slotLabel}
+                        maxLength={60}
+                        allowClear
+                        onChange={(e) => updateLine(record.key, { slotLabel: e.target.value })}
+                      />
+                    </div>
+                  )}
                   <div>
                     <Typography.Text type="secondary" style={{ fontSize: '11px', display: 'block', marginBottom: 2 }}>
                       Reason / Purpose

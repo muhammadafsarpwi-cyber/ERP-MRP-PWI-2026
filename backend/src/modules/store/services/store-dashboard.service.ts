@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { ReplenishmentService } from './replenishment.service';
 import { DivisionAccess, isUnrestricted, toDivisionList } from '../../../common/division-scope.util';
+import { storeItemCondition } from '../../../common/store-item-scope.util';
 
 const ACTIVE_MR_STATUSES = ['DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED', 'FULLY_CONVERTED'];
 const PENDING_MR_STATUSES = ['SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED', 'FULLY_CONVERTED'];
@@ -969,11 +970,11 @@ const params: any[] = [companyId];
       conds.push(`((s.department_id = ${p} OR (s.department_id IS NULL AND i.department_id = ${p})) AND (i.department_id = ${p} OR i.department_id IS NULL))`);
     }
     conds.push(`(s.division_id IS NULL OR EXISTS (SELECT 1 FROM divisions div_act WHERE div_act.id = s.division_id AND div_act.is_active = true AND div_act.status = 'ACTIVE'))`);
+    // Store Dashboard: Store Items only - Raw Material, Semi Finished, WIP and Finished Good never appear.
+    conds.push(storeItemCondition());
     if (filters.itemType && filters.itemType !== 'ALL') {
       params.push(filters.itemType);
       conds.push(`i.item_type = $${params.length}`);
-    } else {
-      conds.push(`(i.item_type IS NULL OR i.item_type <> 'FINISHED_GOOD')`);
     }
     return conds;
   }

@@ -52,6 +52,14 @@ export class MaterialIssueLine {
   @Column({ type: 'text', nullable: true })
   remarks!: string | null;
 
+  /** H2: machine this line is mounted on (drives the machine tool-run lifecycle). */
+  @Column({ name: 'machine_id', type: 'uuid', nullable: true })
+  machineId!: string | null;
+
+  /** H2: machine position / slot (e.g. "Belt Slot 1", "Bearing #2"); split per unit when quantity > 1. */
+  @Column({ name: 'slot_label', type: 'varchar', length: 60, nullable: true })
+  slotLabel!: string | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt!: Date;
 }

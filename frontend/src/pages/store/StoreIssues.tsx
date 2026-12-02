@@ -554,6 +554,7 @@ const StoreIssues: React.FC = () => {
           availableStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
           oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
           remarks: l.remarks || undefined,
+          slotLabel: l.slotLabel || undefined,
         })),
       );
       setModalOpen(true);
@@ -678,6 +679,7 @@ const StoreIssues: React.FC = () => {
 
       // Resolve machine name for reference document
       let machineRef = 'General / Plant Allocation';
+      const hasRealMachine = Boolean(values.machineSelection && values.machineSelection !== 'OTHER_GENERAL');
       if (values.machineSelection && values.machineSelection !== 'OTHER_GENERAL') {
         const found = machines.find((m) => m.id === values.machineSelection);
         if (found) {
@@ -705,6 +707,9 @@ const StoreIssues: React.FC = () => {
           quantity: Number(l.quantity || 0),
           oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
           uomId: l.uomId,
+          // H2: relational machine + position for the tool-run lifecycle (no text parsing).
+          machineId: hasRealMachine ? values.machineSelection : null,
+          slotLabel: hasRealMachine && l.slotLabel?.trim() ? l.slotLabel.trim() : null,
           remarks:
             l.remarks && l.partUsageSnapshot && !String(l.remarks).includes(l.partUsageSnapshot)
               ? `${l.remarks} | ${l.partUsageSnapshot}`

@@ -1,4 +1,5 @@
 import apiService from './api';
+import { STORE_ITEM_TYPE_OPTIONS } from '../utils/storeItemScope';
 
 export interface DashboardFilters {
   storeId?: string;
@@ -10,19 +11,8 @@ export interface DashboardFilters {
   dateTo?: string;
 }
 
-export const ITEM_TYPES = [
-  { value: 'ALL', label: 'All Item Types' },
-  { value: 'RAW_MATERIAL', label: 'Raw Material' },
-  { value: 'PACKAGING_MATERIAL', label: 'Packaging Material' },
-  { value: 'CONSUMABLE', label: 'Consumable' },
-  { value: 'SEMI_FINISHED', label: 'Semi Finished' },
-  { value: 'WORK_IN_PROGRESS', label: 'Work In Progress' },
-  { value: 'FINISHED_GOOD', label: 'Finished Good' },
-  { value: 'SPARE_PART', label: 'Spare Part' },
-  { value: 'SERVICE', label: 'Service' },
-  { value: 'ASSET', label: 'Asset' },
-  { value: 'OTHER', label: 'Other' },
-] as const;
+/** Store Dashboard item type filter: Store types only (no Raw Material / Semi Finished / WIP / Finished Good). */
+export const ITEM_TYPES = STORE_ITEM_TYPE_OPTIONS;
 
 export interface DashboardKpi {
   key: string;

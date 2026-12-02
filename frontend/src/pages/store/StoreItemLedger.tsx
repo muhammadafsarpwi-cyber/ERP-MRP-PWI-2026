@@ -4,6 +4,7 @@ import { Card, Table, Select, DatePicker, Tag, Empty, Space } from 'antd';
 import { DatabaseOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { isStoreScopedItem } from '../../utils/storeItemScope';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
 
@@ -82,16 +83,26 @@ const StoreItemLedger: React.FC = () => {
         setLedgerData([]);
         return;
       }
-      let url = `/inventory/reports/ledger?warehouseId=${store.warehouseId}`;
+      // Store Item Ledger: Store Items only, filtered by the movement's document date.
+      const params: Record<string, string | number> = {
+        warehouseId: store.warehouseId,
+        storeItemsOnly: 'true',
+        limit: 5000,
+      };
       if (dateRange && dateRange[0] && dateRange[1]) {
-        url += `&startDate=${dateRange[0].format('YYYY-MM-DD')}&endDate=${dateRange[1].format('YYYY-MM-DD')}`;
+        params.dateFrom = dateRange[0].startOf('day').toISOString();
+        params.dateTo = dateRange[1].endOf('day').toISOString();
       }
-      const response = await apiService.get<any[]>(url);
-      const entries: LedgerEntry[] = (response || []).map((e: any) => {
+      const response = await apiService.get<any>('/inventory/reports/ledger', params);
+      const rows: any[] = (Array.isArray(response) ? response : response?.data || []).filter((e: any) =>
+        isStoreScopedItem(e.item),
+      );
+      const entries: LedgerEntry[] = rows.map((e: any) => {
         const isRaw = (e.item?.itemType || e.item?.item_type || '').toUpperCase().includes('RAW');
         return {
           id: e.id,
-          createdAt: e.createdAt || e.created_at,
+          // H3: the ledger date is the document's own date (Issue / Return / Receipt date).
+          createdAt: e.transactionDate || e.transaction_date || e.createdAt || e.created_at,
           transactionType: e.transactionType || e.transaction_type,
           itemId: e.itemId || e.item_id,
           itemCode: e.item?.itemCode || e.item?.item_code || '',
@@ -122,7 +133,7 @@ const StoreItemLedger: React.FC = () => {
 
   const columns: ColumnsType<LedgerEntry> = [
     {
-      title: 'Date',
+      title: 'Document Date',
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 160,

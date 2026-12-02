@@ -160,7 +160,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/store/my-requests', '/store/material-requests', '/store/pending-approvals',
   '/store/material-issues', '/store/material-receipts', '/store/material-returns',
   '/store/opening-stock',
-  '/store/stock-balance', '/store/ledger', '/store/material-trace',
+  '/store/stock-balance', '/store/ledger', '/store/tool-life-history', '/store/material-trace',
   '/store/low-stock', '/store/reports', '/store/settings',
   // Pre-existing omissions from this list (all registered: gate-passes and
   // packages in App.tsx, units via the nested /production/* router).

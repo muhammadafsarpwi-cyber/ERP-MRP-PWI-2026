@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, Logger } from '@nes
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager, In, IsNull } from 'typeorm';
 import { InventoryBalance, InventoryPolicy } from '../entities';
+import { storeItemCondition } from '../../../common/store-item-scope.util';
 
 @Injectable()
 export class InventoryBalanceService {
@@ -71,6 +72,8 @@ export class InventoryBalanceService {
     warehouseId?: string;
     divisionId?: string;
     consolidate?: boolean | string;
+    /** Store Department views: only items marked as Store Items in the Item Master. */
+    storeItemsOnly?: boolean;
   }): Promise<{ data: InventoryBalance[]; total: number }> {
     const { page = 1, limit = 20, companyId, itemId, warehouseId, divisionId, consolidate } = filter;
     const isConsolidated = consolidate === true || consolidate === 'true' || consolidate === '1';
@@ -87,6 +90,7 @@ export class InventoryBalanceService {
     if (itemId) qb.andWhere('balance.itemId = :itemId', { itemId });
     if (warehouseId) qb.andWhere('balance.warehouseId = :warehouseId', { warehouseId });
     if (divisionId) qb.andWhere('warehouse.divisionId = :divisionId', { divisionId });
+    if (filter.storeItemsOnly) qb.andWhere(storeItemCondition('item.isStoreItem', 'item.itemType'));
 
     qb.orderBy('item.itemCode', 'ASC')
       .addOrderBy('balance.createdAt', 'DESC');

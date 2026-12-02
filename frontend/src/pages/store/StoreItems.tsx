@@ -32,9 +32,14 @@ import {
   HistoryOutlined,
   CheckOutlined,
   EditOutlined,
+  StopOutlined,
+  RollbackOutlined,
+  DeleteOutlined,
 } from '@ant-design/icons';
+import ArAdminActions from '../../components/sales/ArAdminActions';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { NON_STORE_ITEM_TYPES } from '../../utils/storeItemScope';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 
@@ -76,12 +81,7 @@ interface Store {
   status?: string;
 }
 
-const EXCLUDED_MANUFACTURING_TYPES = new Set([
-  'RAW_MATERIAL',
-  'FINISHED_GOOD',
-  'WORK_IN_PROGRESS',
-  'SEMI_FINISHED',
-]);
+const EXCLUDED_MANUFACTURING_TYPES = NON_STORE_ITEM_TYPES;
 
 interface ItemDetail {
   id: string;
@@ -845,21 +845,72 @@ const StoreItems: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 110,
+      width: 150,
       align: 'center',
       render: (_: any, record: StoreItemRecord) => {
         const master = itemMasterMap.get(record.itemId);
         const itemCode = record.item?.itemCode || master?.itemCode || record.itemId;
         const itemName = record.item?.name || master?.name || undefined;
+        const inactive = String(record.status || '').toUpperCase() === 'INACTIVE';
         return (
-          <Button
-            type="link"
-            size="small"
-            icon={<HistoryOutlined />}
-            onClick={() => setLifecycleItem({ itemId: record.itemId, itemCode, itemName })}
-          >
-            Lifecycle
-          </Button>
+          <Space size={4}>
+            <Button
+              type="link"
+              size="small"
+              icon={<HistoryOutlined />}
+              onClick={() => setLifecycleItem({ itemId: record.itemId, itemCode, itemName })}
+            >
+              Lifecycle
+            </Button>
+            <ArAdminActions
+              documentLabel="Store Item"
+              code={String(itemCode)}
+              onDone={() => {
+                loadInitialLookups();
+                if (selectedStoreId) loadItems(selectedStoreId);
+              }}
+              actions={[
+                inactive
+                  ? {
+                      key: 'reactivate',
+                      label: 'Reactivate Item',
+                      icon: <RollbackOutlined />,
+                      title: `Reactivate Store Item ${itemCode}?`,
+                      description: 'The item becomes available again in Store documents and lists.',
+                      okText: 'Reactivate',
+                      method: 'patch' as const,
+                      path: `/store/items/${record.itemId}/admin-reactivate`,
+                      success: `Store Item ${itemCode} reactivated.`,
+                    }
+                  : {
+                      key: 'deactivate',
+                      label: 'Deactivate Item',
+                      icon: <StopOutlined />,
+                      title: `Deactivate Store Item ${itemCode}?`,
+                      description:
+                        'The item can no longer be selected in new Store documents. Stock balances and history are unchanged.',
+                      okText: 'Deactivate',
+                      danger: true,
+                      method: 'patch' as const,
+                      path: `/store/items/${record.itemId}/admin-deactivate`,
+                      success: `Store Item ${itemCode} deactivated.`,
+                    },
+                {
+                  key: 'remove',
+                  label: 'Remove from Store Items',
+                  icon: <DeleteOutlined />,
+                  title: `Remove ${itemCode} from Store Items?`,
+                  description:
+                    'The Store Item flag is turned off and its store settings are removed. Stock balances and ledger history are not changed; the on-hand quantity is recorded in the audit trail.',
+                  okText: 'Remove',
+                  danger: true,
+                  method: 'delete' as const,
+                  path: `/store/items/${record.itemId}/admin`,
+                  success: `${itemCode} removed from Store Items.`,
+                },
+              ]}
+            />
+          </Space>
         );
       },
     },

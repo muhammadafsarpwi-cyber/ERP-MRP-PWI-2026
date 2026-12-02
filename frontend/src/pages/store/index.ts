@@ -7,6 +7,7 @@ export { default as MaterialReturnManagement } from './MaterialReturnManagement'
 export { default as MaterialReceiptManagement } from './MaterialReceiptManagement';
 export { default as StoreStockBalance } from './StoreStockBalance';
 export { default as StoreItemLedger } from './StoreItemLedger';
+export { default as MachineToolLifeHistory } from './MachineToolLifeHistory';
 export { default as LowStockQueue } from './LowStockQueue';
 export { default as StoreReports } from './StoreReports';
 export { default as StoreSettings } from './StoreSettings';

@@ -3,8 +3,9 @@ import { OpeningStock } from '../inventory';
 
 /**
  * Store Opening Stock — single entry point for posting initial stock balances.
- * Directly renders the OpeningStock component with store-department context.
+ * Renders the OpeningStock component in Store Department mode: only Item Master
+ * Store Items (is_store_item = true) can be selected.
  */
-const StoreOpeningStock: React.FC = () => <OpeningStock />;
+const StoreOpeningStock: React.FC = () => <OpeningStock storeItemsOnly />;
 
 export default StoreOpeningStock;

@@ -1250,6 +1250,11 @@ export class ItemFilterDto {
   @IsOptional()
   isStockItem?: boolean;
 
+  @ApiPropertyOptional({ description: 'Filter Store Department items (is_store_item)' })
+  @IsBoolean()
+  @IsOptional()
+  isStoreItem?: boolean;
+
   @ApiPropertyOptional({ description: 'Filter items with inventory tracking' })
   @IsBoolean()
   @IsOptional()

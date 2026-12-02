@@ -138,7 +138,12 @@ const fmt = (num?: number | null, decimals = 2) => {
   });
 };
 
-const OpeningStock: React.FC = () => {
+interface OpeningStockProps {
+  /** Store Department entry point: list Item Master Store Items only, for every warehouse. */
+  storeItemsOnly?: boolean;
+}
+
+const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) => {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const navigate = useNavigate();
@@ -840,14 +845,14 @@ const OpeningStock: React.FC = () => {
     const wh = warehouses.find((w) => w.id === selectedWarehouseId);
     const whType = String((wh as any)?.warehouseType || (wh as any)?.warehouse_type || '').toUpperCase();
     const isManufacturingSpecificWh = whType === 'RAW_MATERIAL' || whType === 'FINISHED_GOODS' || whType === 'WIP';
-    if (isManufacturingSpecificWh) return items;
+    if (isManufacturingSpecificWh && !storeItemsOnly) return items;
     const excluded = new Set(['RAW_MATERIAL', 'FINISHED_GOOD', 'WORK_IN_PROGRESS', 'SEMI_FINISHED']);
     return items.filter(
       (i) =>
         Boolean((i as any).isStoreItem ?? (i as any).is_store_item) &&
         !excluded.has(String(i.itemType || '').toUpperCase()),
     );
-  }, [items, warehouses, selectedWarehouseId]);
+  }, [items, warehouses, selectedWarehouseId, storeItemsOnly]);
 
   const lineColumns: ColumnsType<OpeningStockLine> = [
     {

@@ -16,6 +16,7 @@ import { BarcodeService } from '../../barcode/services/barcode.service';
 import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
 import { ActivityLogService } from '../../audit/services/activity-log.service';
 import { ProductionRouting, RoutingOperation, RoutingStatus } from '../../production-routing/entities';
+import { storeItemCondition } from '../../../common/store-item-scope.util';
 
 /**
  * DUMMY-DATA-CLEANUP: one counted reference of an item in another table.
@@ -865,6 +866,7 @@ export class ItemService implements OnModuleInit {
       isSellable,
       isManufacturable,
       isStockItem,
+      isStoreItem,
       trackInventory,
       sortField = 'createdAt',
       sortOrder = 'DESC',
@@ -905,6 +907,7 @@ export class ItemService implements OnModuleInit {
           'item.isSellable',
           'item.isManufacturable',
           'item.isStockItem',
+          'item.isStoreItem',
           'item.divisionId',
           'item.sectionId',
           'item.departmentId',
@@ -1151,6 +1154,9 @@ export class ItemService implements OnModuleInit {
     if (isSellable !== undefined) qb.andWhere('item.isSellable = :isSellable', { isSellable });
     if (isManufacturable !== undefined) qb.andWhere('item.isManufacturable = :isManufacturable', { isManufacturable });
     if (isStockItem !== undefined) qb.andWhere('item.isStockItem = :isStockItem', { isStockItem });
+    // Store Department lists: Store Item flag AND never Raw Material / Semi Finished / WIP / Finished Good.
+    if (isStoreItem === true) qb.andWhere(storeItemCondition('item.isStoreItem', 'item.itemType'));
+    else if (isStoreItem === false) qb.andWhere(`NOT ${storeItemCondition('item.isStoreItem', 'item.itemType')}`);
     if (trackInventory !== undefined) qb.andWhere('item.trackInventory = :trackInventory', { trackInventory });
 
     const validSortFields = ['itemCode', 'name', 'itemType', 'materialRoleUsage', 'status', 'createdAt', 'routeType', 'wireSizeMm', 'thicknessMm', 'widthMm'];

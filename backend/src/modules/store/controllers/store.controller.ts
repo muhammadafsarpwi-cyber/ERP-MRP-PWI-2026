@@ -22,6 +22,8 @@ import {
   UpdateMaterialIssuelinesDto,
   UpdateMaterialReturnLinesDto,
   StoreAdminActionDto,
+  AdminEditMaterialRequestDto,
+  AdminEditToolRunDto,
 } from '../dto/store.dto';
 import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
 import { StoreActorContext } from '../services/store.service';
@@ -120,6 +122,25 @@ export class StoreController {
     return this.storeService.updateStoreItem(id, dto, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
   }
 
+  // Administrator overrides on Store Items (Item Master items flagged Store Item).
+  @Patch('items/:itemId/admin-deactivate')
+  @RequirePermission('store.item.view')
+  async adminDeactivateStoreItem(@Param('itemId') itemId: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminSetStoreItemStatus(itemId, false, body?.reason, await this.actor(req), this.getCompanyId(req));
+  }
+
+  @Patch('items/:itemId/admin-reactivate')
+  @RequirePermission('store.item.view')
+  async adminReactivateStoreItem(@Param('itemId') itemId: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminSetStoreItemStatus(itemId, true, body?.reason, await this.actor(req), this.getCompanyId(req));
+  }
+
+  @Delete('items/:itemId/admin')
+  @RequirePermission('store.item.view')
+  async adminDeleteStoreItem(@Param('itemId') itemId: string, @Query('reason') reason: string, @Req() req: any) {
+    return this.storeService.adminDeleteStoreItem(itemId, reason, await this.actor(req), this.getCompanyId(req));
+  }
+
   @Put('items/:itemId/inline-sync')
   @RequirePermission('store.item.update')
   async syncStoreItemInline(
@@ -206,6 +227,31 @@ export class StoreController {
   @RequirePermission('store.request.delete')
   async removeMaterialRequest(@Param('id') id: string, @Req() req: any) {
     return this.storeService.removeMaterialRequest(id, this.getUserId(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  // Administrator overrides: any status, mandatory reason, atomic reversal, activity_logs audit.
+  @Put('material-requests/:id/admin-edit')
+  @RequirePermission('store.request.view')
+  async adminEditMaterialRequest(@Param('id') id: string, @Body() body: AdminEditMaterialRequestDto, @Req() req: any) {
+    return this.storeService.adminEditMaterialRequest(id, body, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Patch('material-requests/:id/admin-cancel')
+  @RequirePermission('store.request.view')
+  async adminCancelMaterialRequest(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminCancelMaterialRequest(id, body?.reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Patch('material-requests/:id/admin-reopen')
+  @RequirePermission('store.request.view')
+  async adminReopenMaterialRequest(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminReopenMaterialRequest(id, body?.reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
+  }
+
+  @Delete('material-requests/:id/admin')
+  @RequirePermission('store.request.view')
+  async adminDeleteMaterialRequest(@Param('id') id: string, @Query('reason') reason: string, @Req() req: any) {
+    return this.storeService.adminDeleteMaterialRequest(id, reason, await this.actor(req), this.getCompanyId(req), this.divisionScope(req));
   }
 
   @Post('material-requests/:id/convert-pr')
@@ -415,6 +461,47 @@ export class StoreController {
   @RequirePermission('store.view')
   async getStockReconciliation(@Req() req: any, @Query('storeId') storeId?: string) {
     return this.storeService.getStockReconciliation(this.getCompanyId(req), { storeId }, this.divisionScope(req));
+  }
+
+  // ==================== MACHINE TOOLING & BELT LIFE HISTORY ====================
+
+  @Get('tool-life-history')
+  @RequirePermission('store.view')
+  async getToolLifeHistory(
+    @Req() req: any,
+    @Query('machineId') machineId?: string,
+    @Query('itemId') itemId?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.storeService.getToolLifeHistory(this.getCompanyId(req), { machineId, itemId, status, search, from, to });
+  }
+
+  // Administrator overrides on machine tooling runs (reason + activity_logs audit, machine row locked).
+  @Patch('tool-runs/:id/admin-close')
+  @RequirePermission('store.view')
+  async adminCloseToolRun(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminToolRun('close', this.getCompanyId(req), id, body?.reason, await this.actor(req));
+  }
+
+  @Patch('tool-runs/:id/admin-reopen')
+  @RequirePermission('store.view')
+  async adminReopenToolRun(@Param('id') id: string, @Body() body: StoreAdminActionDto, @Req() req: any) {
+    return this.storeService.adminToolRun('reopen', this.getCompanyId(req), id, body?.reason, await this.actor(req));
+  }
+
+  @Put('tool-runs/:id/admin-edit')
+  @RequirePermission('store.view')
+  async adminEditToolRun(@Param('id') id: string, @Body() body: AdminEditToolRunDto, @Req() req: any) {
+    return this.storeService.adminToolRun('edit', this.getCompanyId(req), id, body?.reason, await this.actor(req), body);
+  }
+
+  @Delete('tool-runs/:id/admin')
+  @RequirePermission('store.view')
+  async adminVoidToolRun(@Param('id') id: string, @Query('reason') reason: string, @Req() req: any) {
+    return this.storeService.adminToolRun('void', this.getCompanyId(req), id, reason, await this.actor(req));
   }
 
   // ==================== DASHBOARD ====================

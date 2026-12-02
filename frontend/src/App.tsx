@@ -127,6 +127,7 @@ import {
   MaterialReceiptManagement,
   StoreStockBalance,
   StoreItemLedger,
+  MachineToolLifeHistory,
   LowStockQueue,
   StoreReports,
   StoreSettings,
@@ -337,6 +338,7 @@ const App: React.FC = () => {
                   <Route path="/store/opening-stock" element={<StoreOpeningStock />} />
                   <Route path="/store/stock-balance" element={<StoreStockBalance />} />
                   <Route path="/store/ledger" element={<StoreItemLedger />} />
+                  <Route path="/store/tool-life-history" element={<MachineToolLifeHistory />} />
                   <Route path="/store/material-trace" element={<StoreItemLifecycle />} />
                   <Route path="/store/material-trace/:itemId" element={<StoreItemLifecycle />} />
                   <Route path="/store/low-stock" element={<LowStockQueue />} />

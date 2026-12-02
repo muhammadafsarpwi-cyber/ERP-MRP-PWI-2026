@@ -698,7 +698,7 @@ const ItemManagement: React.FC = () => {
   interface ItemFilterState {
     fDivision?: string; fSection?: string; fDepartment?: string;
     fCategory?: string; fItemType?: string; fRoleUsage?: string;
-    fRouteType?: string; fStatus?: string;
+    fRouteType?: string; fStatus?: string; fStoreItem?: string;
     search: string; searchInput: string;
     page: number; pageSize: number;
     sortField: string; sortOrder: string;
@@ -813,6 +813,8 @@ const ItemManagement: React.FC = () => {
   const [fRoleUsage, setFRoleUsage] = useState<string | undefined>(savedFilters?.fRoleUsage);
   const [fRouteType, setFRouteType] = useState<string | undefined>(savedFilters?.fRouteType);
   const [fStatus, setFStatus] = useState<string | undefined>(savedFilters?.fStatus);
+  // Store Department membership filter: STORE = is_store_item, NON_STORE = raw / WIP / finished goods.
+  const [fStoreItem, setFStoreItem] = useState<string | undefined>(savedFilters?.fStoreItem);
   const [activeTab, setActiveTab] = useState<string>(savedFilters?.activeTab ?? 'all');
 
   const [visibleCols, setVisibleCols] = useState<Record<string, boolean>>(() => {
@@ -1211,8 +1213,11 @@ const ItemManagement: React.FC = () => {
     if (fRoleUsage) {
       result.push({ key: 'roleUsage', label: 'Role', value: fRoleUsage });
     }
+    if (fStoreItem) {
+      result.push({ key: 'storeItem', label: 'Store', value: fStoreItem === 'STORE' ? 'Store Items' : 'Non-Store Items' });
+    }
     return result;
-  }, [fDivision, fCategory, fSection, fDepartment, fRouteType, fStatus, fRoleUsage, divisions, flatCategories, sections, departments, routeTypes]);
+  }, [fDivision, fCategory, fSection, fDepartment, fRouteType, fStatus, fRoleUsage, fStoreItem, divisions, flatCategories, sections, departments, routeTypes]);
 
   const onRemoveChip = (key: string) => {
     if (key === 'division') {
@@ -1232,13 +1237,15 @@ const ItemManagement: React.FC = () => {
       setFStatus(undefined);
     } else if (key === 'roleUsage') {
       setFRoleUsage(undefined);
+    } else if (key === 'storeItem') {
+      setFStoreItem(undefined);
     }
     setPage(1);
   };
 
   const activeFilterCount = useMemo(
-    () => [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus].filter(Boolean).length,
-    [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus],
+    () => [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem].filter(Boolean).length,
+    [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem],
   );
 
   const toUnique = useCallback(
@@ -1660,6 +1667,10 @@ const ItemManagement: React.FC = () => {
       if (fCategory && itemCatId !== fCategory) continue;
       if (fRouteType && itemRtId !== fRouteType && r.routeType !== fRouteType) continue;
       if (fStatus && r.status !== fStatus) continue;
+      if (fStoreItem) {
+        const isStore = Boolean((r as any).isStoreItem ?? (r as any).is_store_item);
+        if (fStoreItem === 'STORE' ? !isStore : isStore) continue;
+      }
       if (roleLower && !String(r.materialRoleUsage || '').toLowerCase().includes(roleLower)) continue;
       if (typeAliasSet) {
         const itemT = String(r.itemType || '').trim().toUpperCase().replace(/[-\s]+/g, '_');
@@ -1744,7 +1755,7 @@ const ItemManagement: React.FC = () => {
     };
   }, [
     allItems, serverTotal, hasFullDataset,
-    fDivision, fSection, fDepartment, fCategory, fRouteType, fStatus, fRoleUsage, fItemType, search,
+    fDivision, fSection, fDepartment, fCategory, fRouteType, fStatus, fRoleUsage, fItemType, fStoreItem, search,
     sortField, sortOrder, page, pageSize, stats, pipelineStats, typeLabelMap,
   ]);
 
@@ -1831,6 +1842,7 @@ const ItemManagement: React.FC = () => {
     setFRoleUsage(undefined);
     setFRouteType(undefined);
     setFStatus(undefined);
+    setFStoreItem(undefined);
     setActiveTab('all');
     setPage(1);
     setSortField('itemCode');
@@ -3937,6 +3949,18 @@ const ItemManagement: React.FC = () => {
       },
     },
     {
+      title: <HeaderCell icon={<ShopOutlined />} first="Store" second="Item" />,
+      key: 'isStoreItem',
+      width: 92,
+      align: 'center' as const,
+      render: (_: unknown, r: any) =>
+        Boolean(r.isStoreItem ?? r.is_store_item) ? (
+          <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, fontWeight: 700 }}>Store</Tag>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>No</Text>
+        ),
+    },
+    {
       title: <HeaderCell icon={<TagsOutlined />} first="Material" second="Role / Use" />,
       dataIndex: 'materialRoleUsage',
       key: 'materialRoleUsage',
@@ -4380,7 +4404,7 @@ const ItemManagement: React.FC = () => {
     <TabKeepAlive
       tabId={MASTER_PRODUCTS_ITEMS_TAB_ID}
       load={async () => { }}
-      serialize={() => ({ items: allItems, total: serverTotal, stats: kpiStats, typeCounts, uoms, categories, divisions, sections, departments, routeTypes, masterItemTypes, filterState: { fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, search, searchInput, page, pageSize, sortField, sortOrder, activeTab, showFilters } })}
+      serialize={() => ({ items: allItems, total: serverTotal, stats: kpiStats, typeCounts, uoms, categories, divisions, sections, departments, routeTypes, masterItemTypes, filterState: { fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem, search, searchInput, page, pageSize, sortField, sortOrder, activeTab, showFilters } })}
     >
       <div style={{ padding: '4px 6px', width: '100%' }}>
         <PageHeader
@@ -4783,6 +4807,27 @@ const ItemManagement: React.FC = () => {
                     activeId={fStatus}
                     onSelect={(id) => {
                       setFStatus(id);
+                      setPage(1);
+                    }}
+                  />
+
+                  {/* 7. Store Department membership */}
+                  <CardSelectDropdown
+                    label="Store Item"
+                    title="Filter by Store Department"
+                    subtitle="Items marked as Store Items appear in every Store screen"
+                    allLabel="All Items"
+                    allSubtitle="Store and non-store items"
+                    icon={<ShopOutlined />}
+                    badgeBg="#eff6ff"
+                    badgeColor="#1d4ed8"
+                    options={[
+                      { id: 'STORE', name: 'Store Items', subtext: 'Listed in Store dropdowns and reports' },
+                      { id: 'NON_STORE', name: 'Non-Store Items', subtext: 'Raw materials, WIP and finished goods' },
+                    ]}
+                    activeId={fStoreItem}
+                    onSelect={(id) => {
+                      setFStoreItem(id);
                       setPage(1);
                     }}
                   />
@@ -6404,7 +6449,8 @@ const ItemManagement: React.FC = () => {
                               <Col xs={24} sm={12} md={12}>
                                 <Form.Item
                                   name="isStoreItem"
-                                  label="Store Item (Include in General Store)"
+                                  label="Store Item (Store Department)"
+                                  tooltip="Only Store Items appear in Store Items, Store Issue Notes, Material Receipts, Material Returns, Opening Stock, Store Stock Balance, Store Item Ledger and Low Stock / Reorder. Leave off for raw materials, WIP and finished goods."
                                   valuePropName="checked"
                                   style={{ marginBottom: 4 }}
                                 >

@@ -84,6 +84,7 @@ export class ItemController {
   @ApiQuery({ name: 'isSellable', required: false })
   @ApiQuery({ name: 'isManufacturable', required: false })
   @ApiQuery({ name: 'isStockItem', required: false })
+  @ApiQuery({ name: 'isStoreItem', required: false, description: 'true = only items marked as Store Items' })
   @ApiQuery({ name: 'trackInventory', required: false })
   @ApiQuery({ name: 'sortField', required: false })
   @ApiQuery({ name: 'sortOrder', required: false })
@@ -113,6 +114,7 @@ export class ItemController {
     @Query('isSellable') isSellable?: boolean,
     @Query('isManufacturable') isManufacturable?: boolean,
     @Query('isStockItem') isStockItem?: boolean,
+    @Query('isStoreItem') isStoreItem?: string,
     @Query('trackInventory') trackInventory?: boolean,
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
@@ -126,6 +128,7 @@ export class ItemController {
       widthMm: widthMm !== undefined && widthMm !== null && `${widthMm}` !== '' ? Number(widthMm) : undefined,
       active: active === 'true' ? true : active === 'false' ? false : undefined,
       isPurchasable, isSellable, isManufacturable, isStockItem, trackInventory,
+      isStoreItem: isStoreItem === 'true' ? true : isStoreItem === 'false' ? false : undefined,
       sortField, sortOrder, view,
       allowedDivisionIds: this.divisions(req),
     });

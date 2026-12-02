@@ -3,11 +3,12 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Logger,
   OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import {
   ComponentChange,
   MountingSessionRecord,
@@ -37,6 +38,27 @@ import {
   fetchLiveMachineCounters,
   resolveComponentLifeSpec,
 } from './tool-life-calc.helper';
+import { ensureToolRunSlotSchema } from './tool-run-schema';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { AdminAuditActor } from '../../../common/utils/admin-override.util';
+import { expandToolSlots, localDateKey, slotKey } from '../../store/services/store-posting.util';
+
+/** Who is acting on a tool run (built only from the authenticated request). */
+export interface ToolRunActorContext {
+  userId?: string | null;
+  isAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
+
+/** Minimum length of the mandatory reason for an Administrator tool-run override. */
+export const TOOL_RUN_ADMIN_REASON_MIN = 5;
+
+export interface AdminEditToolRunInput {
+  slotLabel?: string | null;
+  issuedDate?: string | null;
+  runNumber?: number | null;
+  remarks?: string | null;
+}
 
 /**
  * TASK26 — Machine Tool & Component LIFECYCLE engine.
@@ -78,6 +100,12 @@ export class ToolLifecycleService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    try {
+      // H2: machine + slot on SIN lines, run numbers and one open run per machine + component + slot.
+      await ensureToolRunSlotSchema(this.changeRepo.manager);
+    } catch (err: any) {
+      this.logger.warn(`Tool run slot schema verification skipped: ${err?.message || err}`);
+    }
     try {
       const colRows = await this.changeRepo.manager.query(
         `SELECT column_name FROM information_schema.columns WHERE table_name = 'component_changes' AND column_name IN ('lifecycle_status', 'accumulated_life_before_current_session', 'mounting_sessions', 'last_operator_name', 'last_shift_incharge_name')`,
@@ -173,9 +201,39 @@ export class ToolLifecycleService implements OnModuleInit {
     return ComponentType.TOOLING;
   }
 
+  /** Dated machine counter read inside `manager` (the caller's transaction). */
+  private async counterAtWith(manager: EntityManager, companyId: string, machineId: string, date: string): Promise<number> {
+    const rows = await manager.query(
+      `SELECT COALESCE(SUM(actual_quantity), 0)::numeric(19,4) AS counter_value
+         FROM production_entries
+        WHERE company_id = $1 AND machine_id = $2 AND is_active = TRUE AND deleted_at IS NULL AND entry_date <= $3`,
+      [companyId, machineId, date],
+    );
+    return numOrNull(rows?.[0]?.counter_value) ?? 0;
+  }
+
+  /** Legacy header text "Machine: SPK-01 — Spoke Machine SPK-01" -> "SPK-01". */
+  static parseMachineCodeFromReference(referenceDocument?: string | null): string | null {
+    const refDoc = String(referenceDocument || '').trim();
+    if (!refDoc || !/^Machine:\s*/i.test(refDoc)) return null;
+    const raw = refDoc.replace(/^Machine:\s*/i, '').trim();
+    const code = raw.split(/\s+[—–-]\s+/)[0]?.trim() || raw;
+    return code || null;
+  }
+
   /**
-   * Automated "Issue -> Close Previous Run -> Start New Counter" workflow.
-   * Called automatically when a Store Material Issue is POSTED against a machine.
+   * H2 - Automated "Issue -> Close Previous Run -> Start Next Run" workflow.
+   *
+   * Runs INSIDE the Store Issue Note posting transaction when `manager` is
+   * given, so stock, GL and tool runs commit or roll back together. For every
+   * line mounted on a machine (line.machineId, or the legacy "Machine: CODE"
+   * header text) and every position / slot it occupies (split per unit when
+   * qty > 1), it:
+   *   1. locks the machine row (serialises concurrent issues to one machine),
+   *   2. closes the open run on that machine + component + slot with its final
+   *      lifetime production, and
+   *   3. starts the next run, numbered MAX(run_number) + 1 for that slot.
+   * A partial unique index allows only one open run per machine + component + slot.
    */
   async handlePostedMaterialIssue(params: {
     companyId: string;
@@ -184,218 +242,705 @@ export class ToolLifecycleService implements OnModuleInit {
     issueDate: string;
     referenceDocument?: string | null;
     lines: Array<{
+      lineId?: string | null;
       itemId: string;
       quantity: number;
       oldItemReturnedQty?: number;
       unitCost?: number | null;
       uomId?: string | null;
       remarks?: string | null;
+      machineId?: string | null;
+      slotLabel?: string | null;
     }>;
     userId?: string;
-  }): Promise<{ closedCount: number; startedCount: number; machineCode: string | null }> {
+    manager?: EntityManager;
+  }): Promise<{
+    closedCount: number;
+    startedCount: number;
+    machineCode: string | null;
+    runs: Array<{ machineId: string; itemId: string; slotLabel: string | null; runNumber: number; closedRunNumber: number | null }>;
+  }> {
     const { companyId, issueId, issueNumber, issueDate, referenceDocument, lines, userId } = params;
-    const refDoc = String(referenceDocument || '').trim();
-    if (!refDoc || !/^Machine:\s*/i.test(refDoc)) {
-      return { closedCount: 0, startedCount: 0, machineCode: null };
+    const em: EntityManager = params.manager ?? this.changeRepo.manager;
+    const changeRepo = em.getRepository(ComponentChange);
+    const componentRepo = em.getRepository(MachineComponent);
+    const machineRepo = em.getRepository(Machine);
+    const itemRepo = em.getRepository(Item);
+
+    const result = { closedCount: 0, startedCount: 0, machineCode: null as string | null, runs: [] as Array<{ machineId: string; itemId: string; slotLabel: string | null; runNumber: number; closedRunNumber: number | null }> };
+
+    // Legacy fallback: SINs that only carry "Machine: CODE" in the header text.
+    let headerMachineId: string | null = null;
+    const headerCode = ToolLifecycleService.parseMachineCodeFromReference(referenceDocument);
+    if (headerCode && (lines || []).some((l) => !l.machineId)) {
+      const found = await machineRepo
+        .createQueryBuilder('m')
+        .where('m.companyId = :companyId', { companyId })
+        .andWhere('m.isActive = true')
+        .andWhere('(LOWER(m.machineCode) = LOWER(:code) OR LOWER(m.machineNumber) = LOWER(:code))', { code: headerCode })
+        .getOne();
+      if (found) headerMachineId = found.id;
+      else this.logger.warn(`Material Issue ${issueNumber}: machine '${headerCode}' not found for tool tracking.`);
     }
 
-    // Parse machine code from "Machine: SPK-01 — Spoke Machine SPK-01" or "Machine: SPK-01"
-    const rawMachinePart = refDoc.replace(/^Machine:\s*/i, '').trim();
-    const machineCodeCandidate = rawMachinePart.split(/\s+[—–-]\s+/)[0]?.trim() || rawMachinePart;
-    if (!machineCodeCandidate) {
-      return { closedCount: 0, startedCount: 0, machineCode: null };
+    const byMachine = new Map<string, typeof lines>();
+    for (const line of lines || []) {
+      const machineId = line.machineId || headerMachineId;
+      if (!machineId || machineId === 'OTHER_GENERAL' || !line.itemId || !(Number(line.quantity || 0) > 0)) continue;
+      if (!byMachine.has(machineId)) byMachine.set(machineId, []);
+      byMachine.get(machineId)!.push(line);
     }
-
-    const machine = await this.machineRepo
-      .createQueryBuilder('m')
-      .where('m.companyId = :companyId', { companyId })
-      .andWhere('m.isActive = true')
-      .andWhere('(LOWER(m.machineCode) = LOWER(:code) OR LOWER(m.machineNumber) = LOWER(:code))', {
-        code: machineCodeCandidate,
-      })
-      .getOne();
-
-    if (!machine) {
-      this.logger.warn(
-        `Material Issue ${issueNumber}: machine '${machineCodeCandidate}' not found for closed-loop tool tracking.`,
-      );
-      return { closedCount: 0, startedCount: 0, machineCode: null };
-    }
+    if (byMachine.size === 0) return result;
 
     const normalizedDate = String(issueDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
     const nowTime = new Date().toTimeString().slice(0, 5);
-    const currentCounter = await this.deriveCounterAt(companyId, machine.id, normalizedDate);
 
-    let closedCount = 0;
-    let startedCount = 0;
-
-    for (const line of lines || []) {
-      const qty = Number(line.quantity || 0);
-      if (qty <= 0 || !line.itemId) continue;
-
-      const item = await this.itemRepo.findOne({ where: { id: line.itemId, companyId } });
-      if (!item) continue;
-
-      // 1. Find existing unified MachineComponent across company (by itemId or code) and ensure machine.id is assigned
-      let component = await this.componentRepo.findOne({
-        where: { companyId, itemId: item.id, isActive: true },
-      });
-      if (!component) {
-        component = await this.componentRepo.findOne({
-          where: { companyId, componentCode: item.itemCode, isActive: true },
-        });
+    for (const [machineId, machineLines] of byMachine) {
+      // 1. Row lock on the machine: two SINs to the same machine wait for each other,
+      //    so Run #1 -> #2 -> #3 can never collide or duplicate.
+      const machine = await machineRepo
+        .createQueryBuilder('m')
+        .setLock('pessimistic_write')
+        .where('m.id = :machineId AND m.companyId = :companyId', { machineId, companyId })
+        .getOne();
+      if (!machine || !machine.isActive) {
+        throw new BadRequestException(`Machine for Store Issue Note ${issueNumber} was not found or is inactive.`);
       }
-      if (component) {
-        const existingIds = Array.isArray(component.machineIds) && component.machineIds.length > 0
+      result.machineCode = result.machineCode || machine.machineCode;
+      const currentCounter = await this.counterAtWith(em, companyId, machine.id, normalizedDate);
+
+      for (const line of machineLines) {
+        const item = await itemRepo.findOne({ where: { id: line.itemId, companyId } });
+        if (!item) continue;
+        const component = await this.ensureComponentForIssue(componentRepo, companyId, machine, item, line.uomId, issueNumber, userId);
+        const hasOldReturn = Number(line.oldItemReturnedQty || 0) > 0;
+        const slots = expandToolSlots(line.slotLabel, Number(line.quantity || 0));
+
+        for (const slot of slots) {
+          const key = slotKey(slot);
+
+          // 2. Close the open run on this machine + component + slot.
+          const previousActive = await changeRepo
+            .createQueryBuilder('cc')
+            .setLock('pessimistic_write')
+            .where('cc.company_id = :companyId AND cc.machine_id = :machineId AND cc.component_id = :componentId', {
+              companyId,
+              machineId: machine.id,
+              componentId: component.id,
+            })
+            .andWhere('cc.is_active = true AND cc.closed_at IS NULL')
+            .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = :key`, { key })
+            .getOne();
+
+          let closedRunNumber: number | null = null;
+          if (previousActive) {
+            this.closeRunForReplacement(previousActive, {
+              machineCode: machine.machineCode,
+              closingCounter: currentCounter,
+              issueNumber,
+              hasOldReturn,
+              userId,
+            });
+            await changeRepo.save(previousActive);
+            closedRunNumber = previousActive.runNumber ?? null;
+            result.closedCount++;
+          }
+
+          // 3. Next run number for this machine + component + slot.
+          const maxRow = await changeRepo
+            .createQueryBuilder('cc')
+            .select('COALESCE(MAX(cc.run_number), 0)', 'maxRun')
+            .addSelect('COUNT(*)', 'cnt')
+            .where('cc.company_id = :companyId AND cc.machine_id = :machineId AND cc.component_id = :componentId', {
+              companyId,
+              machineId: machine.id,
+              componentId: component.id,
+            })
+            .andWhere('cc.is_active = true')
+            .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = :key`, { key })
+            .getRawOne();
+          const runNumber = Math.max(Number(maxRow?.maxRun || 0), Number(maxRow?.cnt || 0)) + 1;
+          const codeParts = [item.itemCode, slot, `Run #${runNumber}`].filter(Boolean);
+          const newToolCode = codeParts.join(' · ').slice(0, 120);
+          const initialSession: MountingSessionRecord = {
+            sessionNo: 1,
+            machineId: machine.id,
+            machineCode: machine.machineCode,
+            mountedAt: `${normalizedDate}T${nowTime}:00`,
+            unmountedAt: null,
+            startCounter: currentCounter,
+            endCounter: null,
+            sessionProduction: 0,
+            action: 'MOUNTED',
+            reason: `Issued via ${issueNumber}`,
+          };
+          const snapUnitCost = await this.resolveToolSnapshotCost(companyId, item.id, component, line.unitCost ?? null);
+
+          const nextRun = changeRepo.create({
+            companyId,
+            machineId: machine.id,
+            componentId: component.id,
+            jobCardId: null,
+            storeIssueId: issueId,
+            storeIssueLineId: line.lineId || null,
+            slotLabel: slot,
+            runNumber,
+            oldToolCode: previousActive?.newToolCode ?? null,
+            newToolCode,
+            newToolDescription: item.name || item.itemCode,
+            changeDate: normalizedDate,
+            changeTime: nowTime,
+            productionCounterBefore: null,
+            productionCounterAfter: String(currentCounter),
+            productionSincePrevious: '0',
+            accumulatedLifeBeforeCurrentSession: '0',
+            lifecycleStatus: ToolLifecycleStatus.ACTIVE,
+            mountingSessions: [initialSession],
+            reason: `Issued via ${issueNumber}`,
+            conditionStatus: 'NEW',
+            remarks: line.remarks?.trim() || `Auto-started from Store Issue Note ${issueNumber}`,
+            dispositionType: null,
+            dispositionNote: null,
+            unitCost: snapUnitCost > 0 ? String(snapUnitCost) : null,
+            closedAt: null,
+            changedAt: new Date(),
+            changedBy: userId ?? null,
+            createdBy: userId ?? null,
+            updatedBy: userId ?? null,
+          });
+          nextRun.isActive = true;
+          await changeRepo.save(nextRun);
+          result.startedCount++;
+          result.runs.push({ machineId: machine.id, itemId: item.id, slotLabel: slot, runNumber, closedRunNumber });
+        }
+      }
+    }
+
+    return result;
+  }
+
+  /** Close an open run because the next issue replaced it, freezing its lifetime production. */
+  private closeRunForReplacement(
+    run: ComponentChange,
+    opts: { machineCode: string; closingCounter: number; issueNumber: string; hasOldReturn: boolean; userId?: string; closeReason?: string },
+  ): void {
+    const installCounter = numOrNull(run.productionCounterAfter) ?? 0;
+    const closingCounter = Math.max(installCounter, opts.closingCounter);
+    const sessionProd = Number(Math.max(0, closingCounter - installCounter).toFixed(4));
+    const priorAccumulated = numOrNull(run.accumulatedLifeBeforeCurrentSession) ?? 0;
+    const totalAccumulated = Number((priorAccumulated + sessionProd).toFixed(4));
+    const sessions = Array.isArray(run.mountingSessions) ? [...run.mountingSessions] : [];
+    const closeReason =
+      opts.closeReason ||
+      (opts.hasOldReturn
+        ? `Replaced by new issue ${opts.issueNumber} (Old Returned Scrap)`
+        : `Replaced by new issue ${opts.issueNumber}`);
+    const closedAtIso = new Date().toISOString();
+
+    if (sessions.length > 0 && !sessions[sessions.length - 1].unmountedAt) {
+      sessions[sessions.length - 1] = {
+        ...sessions[sessions.length - 1],
+        unmountedAt: closedAtIso,
+        endCounter: closingCounter,
+        sessionProduction: sessionProd,
+        action: 'CLOSED',
+        reason: closeReason,
+      };
+    } else {
+      sessions.push({
+        sessionNo: sessions.length + 1,
+        machineId: run.machineId,
+        machineCode: opts.machineCode,
+        mountedAt: run.changeDate,
+        unmountedAt: closedAtIso,
+        startCounter: installCounter,
+        endCounter: closingCounter,
+        sessionProduction: sessionProd,
+        action: 'CLOSED',
+        reason: closeReason,
+      });
+    }
+
+    run.productionCounterBefore = String(closingCounter);
+    run.accumulatedLifeBeforeCurrentSession = String(totalAccumulated);
+    run.productionSincePrevious = String(totalAccumulated);
+    run.mountingSessions = sessions;
+    run.lifecycleStatus = ToolLifecycleStatus.CLOSED;
+    run.closedAt = new Date();
+    run.conditionStatus = opts.hasOldReturn ? 'USED' : run.conditionStatus || 'USED';
+    run.dispositionType = opts.hasOldReturn ? 'SCRAPPED' : run.dispositionType || 'RETURN_TO_STORE';
+    run.reason = closeReason;
+    run.updatedBy = opts.userId ?? null;
+  }
+
+  /** Find (or auto-register) the machine component for a Store Item and attach the machine to it. */
+  private async ensureComponentForIssue(
+    componentRepo: Repository<MachineComponent>,
+    companyId: string,
+    machine: Machine,
+    item: Item,
+    uomId: string | null | undefined,
+    issueNumber: string,
+    userId?: string,
+  ): Promise<MachineComponent> {
+    let component = await componentRepo.findOne({ where: { companyId, itemId: item.id, isActive: true } });
+    if (!component) {
+      component = await componentRepo.findOne({ where: { companyId, componentCode: item.itemCode, isActive: true } });
+    }
+    if (component) {
+      const existingIds =
+        Array.isArray(component.machineIds) && component.machineIds.length > 0
           ? [...component.machineIds]
           : component.machineId
             ? [component.machineId]
             : [];
-        if (!existingIds.includes(machine.id)) {
-          existingIds.push(machine.id);
-          component.machineIds = existingIds;
-          component = await this.componentRepo.save(component);
-        }
-      } else {
-        const inferredType = this.inferComponentType(`${item.name || ''} ${item.itemCode}`);
-        component = this.componentRepo.create({
-          companyId,
-          machineId: machine.id,
-          machineIds: [machine.id],
-          itemId: item.id,
-          componentType: normalizeComponentType(inferredType),
-          componentName: item.name || item.itemCode,
-          componentCode: item.itemCode,
-          uomId: line.uomId || item.baseUomId || null,
-          expectedLifeQuantity: '600000',
-          minThreshold: '300000',
-          maxThreshold: '600000',
-          description: `Auto-registered from Store Issue Note ${issueNumber}`,
-          createdBy: userId ?? null,
-          updatedBy: userId ?? null,
-        });
-        component.isActive = true;
-        component = await this.componentRepo.save(component);
+      if (!existingIds.includes(machine.id)) {
+        existingIds.push(machine.id);
+        component.machineIds = existingIds;
+        component = await componentRepo.save(component);
       }
+      return component;
+    }
+    const inferredType = this.inferComponentType(`${item.name || ''} ${item.itemCode}`);
+    const created = componentRepo.create({
+      companyId,
+      machineId: machine.id,
+      machineIds: [machine.id],
+      itemId: item.id,
+      componentType: normalizeComponentType(inferredType),
+      componentName: item.name || item.itemCode,
+      componentCode: item.itemCode,
+      uomId: uomId || item.baseUomId || null,
+      expectedLifeQuantity: '600000',
+      minThreshold: '300000',
+      maxThreshold: '600000',
+      description: `Auto-registered from Store Issue Note ${issueNumber}`,
+      createdBy: userId ?? null,
+      updatedBy: userId ?? null,
+    });
+    created.isActive = true;
+    return componentRepo.save(created);
+  }
 
-      // 2. Auto-Close previous ACTIVE tool run on this specific machine + component
-      const previousActive = await this.changeRepo.findOne({
-        where: { companyId, machineId: machine.id, componentId: component.id, isActive: true, closedAt: IsNull() },
-      });
+  /**
+   * H2 - Machine Tooling & Belt Life History: one row per run with machine,
+   * item, slot, Run #, issued / closed dates, status and total production
+   * output (closed runs: frozen lifetime; active runs: live cumulative counter).
+   */
+  async runHistory(
+    companyId: string,
+    query: { machineId?: string; itemId?: string; status?: string; search?: string; from?: string; to?: string } = {},
+  ): Promise<{
+    data: Array<{
+      id: string;
+      machineId: string;
+      machineCode: string | null;
+      machineName: string | null;
+      itemId: string | null;
+      itemCode: string | null;
+      itemName: string | null;
+      slotLabel: string | null;
+      runNumber: number | null;
+      issuedDate: string;
+      closedDate: string | null;
+      status: 'ACTIVE' | 'STANDBY' | 'CLOSED';
+      totalProduction: number;
+      productionUom: string | null;
+      storeIssueId: string | null;
+      storeIssueNumber: string | null;
+      closeReason: string | null;
+    }>;
+    summary: { runs: number; active: number; closed: number; machines: number };
+  }> {
+    const params: any[] = [companyId];
+    const where: string[] = ['cc.company_id = $1', 'cc.is_active = true'];
+    const add = (sql: string, value: any) => {
+      params.push(value);
+      where.push(sql.replace('?', `$${params.length}`));
+    };
+    if (query.machineId) add('cc.machine_id = ?', query.machineId);
+    if (query.itemId) add('mc.item_id = ?', query.itemId);
+    if (query.from) add('cc.change_date >= ?', query.from);
+    if (query.to) add('cc.change_date <= ?', query.to);
+    const status = String(query.status || '').toUpperCase();
+    if (status === 'ACTIVE') where.push(`cc.closed_at IS NULL`);
+    if (status === 'CLOSED') where.push(`cc.closed_at IS NOT NULL`);
+    if (query.search) {
+      params.push(`%${query.search}%`);
+      const p = `$${params.length}`;
+      where.push(
+        `(m.machine_code ILIKE ${p} OR m.machine_name ILIKE ${p} OR i.item_code ILIKE ${p} OR i.name ILIKE ${p} OR cc.slot_label ILIKE ${p} OR mi.issue_number ILIKE ${p})`,
+      );
+    }
 
-      const hasOldReturn = Number(line.oldItemReturnedQty || 0) > 0;
-      if (previousActive) {
-        const installCounter = numOrNull(previousActive.productionCounterAfter) ?? 0;
-        const closingCounter = Math.max(installCounter, currentCounter);
-        const sessionProd = Number(Math.max(0, closingCounter - installCounter).toFixed(4));
-        const priorAccumulated = numOrNull(previousActive.accumulatedLifeBeforeCurrentSession) ?? 0;
-        const totalAccumulated = Number((priorAccumulated + sessionProd).toFixed(4));
-        const sessions = Array.isArray(previousActive.mountingSessions) ? [...previousActive.mountingSessions] : [];
-        const closeReason = hasOldReturn
-          ? `Replaced by new issue ${issueNumber} (Old Returned Scrap)`
-          : `Replaced by new issue ${issueNumber}`;
+    const rows: any[] = await this.changeRepo.manager.query(
+      `SELECT cc.id, cc.machine_id, m.machine_code, m.machine_name, mc.item_id,
+              COALESCE(i.item_code, mc.component_code) AS item_code,
+              COALESCE(i.name, mc.component_name) AS item_name,
+              cc.slot_label, cc.run_number, cc.change_date, cc.closed_at, cc.lifecycle_status,
+              cc.production_counter_after, cc.accumulated_life_before_current_session, cc.production_since_previous,
+              cc.store_issue_id, mi.issue_number, cc.reason,
+              (SELECT u.code FROM production_entries pe JOIN uoms u ON u.id = pe.uom_id
+                WHERE pe.company_id = cc.company_id AND pe.machine_id = cc.machine_id AND pe.is_active = TRUE
+                GROUP BY u.code ORDER BY COUNT(*) DESC LIMIT 1) AS production_uom
+         FROM component_changes cc
+         JOIN machines m ON m.id = cc.machine_id
+         JOIN machine_components mc ON mc.id = cc.component_id
+         LEFT JOIN items i ON i.id = mc.item_id
+         LEFT JOIN material_issues mi ON mi.id = cc.store_issue_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY m.machine_code, COALESCE(i.item_code, mc.component_code), UPPER(COALESCE(cc.slot_label, '')),
+                 cc.run_number NULLS LAST, cc.change_date
+        LIMIT 5000`,
+      params,
+    );
 
-        if (sessions.length > 0 && !sessions[sessions.length - 1].unmountedAt) {
-          sessions[sessions.length - 1] = {
-            ...sessions[sessions.length - 1],
-            unmountedAt: new Date().toISOString(),
-            endCounter: closingCounter,
-            sessionProduction: sessionProd,
-            action: 'CLOSED',
-            reason: closeReason,
-          };
-        } else {
-          sessions.push({
-            sessionNo: sessions.length + 1,
-            machineId: previousActive.machineId,
-            machineCode: machine.machineCode,
-            mountedAt: previousActive.changeDate,
-            unmountedAt: new Date().toISOString(),
-            startCounter: installCounter,
-            endCounter: closingCounter,
-            sessionProduction: sessionProd,
-            action: 'CLOSED',
-            reason: closeReason,
-          });
-        }
+    const liveCounters = await fetchLiveMachineCounters(
+      this.changeRepo.manager,
+      companyId,
+      rows.map((r) => r.machine_id),
+    );
 
-        previousActive.productionCounterBefore = String(closingCounter);
-        previousActive.accumulatedLifeBeforeCurrentSession = String(totalAccumulated);
-        previousActive.productionSincePrevious = String(totalAccumulated);
-        previousActive.mountingSessions = sessions;
-        previousActive.lifecycleStatus = ToolLifecycleStatus.CLOSED;
-        previousActive.closedAt = new Date();
-        previousActive.conditionStatus = hasOldReturn ? 'USED' : (previousActive.conditionStatus || 'USED');
-        previousActive.dispositionType = hasOldReturn
-          ? 'SCRAPPED'
-          : (previousActive.dispositionType || 'RETURN_TO_STORE');
-        previousActive.reason = closeReason;
-        previousActive.updatedBy = userId ?? null;
-        await this.changeRepo.save(previousActive);
-        closedCount++;
-      }
+    const data = rows.map((r) => {
+      const total = computeChangeCumulativeLife(
+        {
+          machineId: r.machine_id,
+          closedAt: r.closed_at,
+          lifecycleStatus: r.lifecycle_status,
+          productionCounterAfter: r.production_counter_after,
+          accumulatedLifeBeforeCurrentSession: r.accumulated_life_before_current_session,
+          productionSincePrevious: r.production_since_previous,
+        } as any,
+        liveCounters,
+      );
+      const lifecycle = String(r.lifecycle_status || '').toUpperCase();
+      const st: 'ACTIVE' | 'STANDBY' | 'CLOSED' = r.closed_at ? 'CLOSED' : lifecycle === 'STANDBY' ? 'STANDBY' : 'ACTIVE';
+      return {
+        id: r.id,
+        machineId: r.machine_id,
+        machineCode: r.machine_code ?? null,
+        machineName: r.machine_name ?? null,
+        itemId: r.item_id ?? null,
+        itemCode: r.item_code ?? null,
+        itemName: r.item_name ?? null,
+        slotLabel: r.slot_label ?? null,
+        runNumber: r.run_number != null ? Number(r.run_number) : null,
+        issuedDate: String(r.change_date instanceof Date ? r.change_date.toISOString() : r.change_date).slice(0, 10),
+        closedDate: r.closed_at ? new Date(r.closed_at).toISOString() : null,
+        status: st,
+        totalProduction: Number(Number(total || 0).toFixed(4)),
+        productionUom: r.production_uom ?? null,
+        storeIssueId: r.store_issue_id ?? null,
+        storeIssueNumber: r.issue_number ?? null,
+        closeReason: r.closed_at ? r.reason ?? null : null,
+      };
+    });
 
-      // 3. Auto-Start new ACTIVE tool run with sequential Run # per machine+component and Starting Production = 0
-      const priorRuns = await this.changeRepo.count({
-        where: { companyId, machineId: machine.id, componentId: component.id, isActive: true },
-      });
-      const runNumber = priorRuns + 1;
-      const newToolCode = `${item.itemCode} · Run #${runNumber}`;
-      const initialSession: MountingSessionRecord = {
-        sessionNo: 1,
-        machineId: machine.id,
-        machineCode: machine.machineCode,
-        mountedAt: `${normalizedDate}T${nowTime}:00`,
+    return {
+      data,
+      summary: {
+        runs: data.length,
+        active: data.filter((d) => d.status !== 'CLOSED').length,
+        closed: data.filter((d) => d.status === 'CLOSED').length,
+        machines: new Set(data.map((d) => d.machineId)).size,
+      },
+    };
+  }
+
+  // ─── Administrator overrides on tool runs ──────────────────────────────────
+  // Administrator / Super Administrator only, mandatory reason, one transaction
+  // with the machine row locked, and an activity_logs row that commits with it.
+
+  private assertToolRunAdmin(ctx: ToolRunActorContext | undefined, action: string): string {
+    if (!ctx?.isAdmin) throw new ForbiddenException(`Only an Administrator can ${action} a machine tooling run.`);
+    return '';
+  }
+
+  private requireToolRunReason(reason: string | null | undefined): string {
+    const text = String(reason ?? '').trim();
+    if (text.length < TOOL_RUN_ADMIN_REASON_MIN) {
+      throw new BadRequestException(
+        `A reason of at least ${TOOL_RUN_ADMIN_REASON_MIN} characters is required for this action.`,
+      );
+    }
+    return text.slice(0, 500);
+  }
+
+  private runLabel(run: ComponentChange): string {
+    return `${run.newToolCode || 'Tool run'}${run.runNumber ? ` (Run #${run.runNumber})` : ''}`;
+  }
+
+  /** Locks the machine row, then the run row, inside `manager`'s transaction. */
+  private async lockRunForAdmin(manager: EntityManager, companyId: string, runId: string): Promise<{ run: ComponentChange; machine: Machine }> {
+    const repo = manager.getRepository(ComponentChange);
+    const probe = await repo.findOne({ where: { id: runId, companyId, isActive: true } as any });
+    if (!probe) throw new NotFoundException('This machine tooling run was not found.');
+    const machine = await manager
+      .getRepository(Machine)
+      .createQueryBuilder('m')
+      .setLock('pessimistic_write')
+      .where('m.id = :machineId AND m.companyId = :companyId', { machineId: probe.machineId, companyId })
+      .getOne();
+    if (!machine) throw new NotFoundException('The machine of this tooling run was not found.');
+    const run = await repo
+      .createQueryBuilder('cc')
+      .setLock('pessimistic_write')
+      .where('cc.id = :runId AND cc.company_id = :companyId AND cc.is_active = true', { runId, companyId })
+      .getOne();
+    if (!run) throw new NotFoundException('This machine tooling run was not found.');
+    return { run, machine };
+  }
+
+  private async openRunOnSlot(manager: EntityManager, run: ComponentChange, excludeId?: string): Promise<ComponentChange | null> {
+    const qb = manager
+      .getRepository(ComponentChange)
+      .createQueryBuilder('cc')
+      .where('cc.company_id = :companyId', { companyId: run.companyId })
+      .andWhere('cc.machine_id = :machineId', { machineId: run.machineId })
+      .andWhere('cc.component_id = :componentId', { componentId: run.componentId })
+      .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = UPPER(COALESCE(:slot, ''))`, { slot: run.slotLabel ?? null })
+      .andWhere('cc.is_active = true')
+      .andWhere('cc.closed_at IS NULL');
+    if (excludeId) qb.andWhere('cc.id <> :excludeId', { excludeId });
+    return qb.getOne();
+  }
+
+  /** Re-opens a closed run: its last mounting session is open again and its live production continues. */
+  private reopenRunState(run: ComponentChange, note: string): void {
+    const sessions = Array.isArray(run.mountingSessions) ? [...run.mountingSessions] : [];
+    const last = sessions.length ? sessions[sessions.length - 1] : null;
+    const lastProduction = Number(last?.sessionProduction || 0);
+    if (last) {
+      sessions[sessions.length - 1] = {
+        ...last,
         unmountedAt: null,
-        startCounter: currentCounter,
         endCounter: null,
         sessionProduction: 0,
         action: 'MOUNTED',
-        reason: `Issued via ${issueNumber}`,
+        reason: note,
       };
-
-      const snapUnitCost = await this.resolveToolSnapshotCost(
-        companyId,
-        item.id,
-        component,
-        line.unitCost ?? null,
-      );
-
-      const nextRun = this.changeRepo.create({
-        companyId,
-        machineId: machine.id,
-        componentId: component.id,
-        jobCardId: null,
-        storeIssueId: issueId,
-        oldToolCode: previousActive?.newToolCode ?? null,
-        newToolCode,
-        newToolDescription: item.name || item.itemCode,
-        changeDate: normalizedDate,
-        changeTime: nowTime,
-        productionCounterBefore: null,
-        productionCounterAfter: String(currentCounter),
-        productionSincePrevious: '0',
-        accumulatedLifeBeforeCurrentSession: '0',
-        lifecycleStatus: ToolLifecycleStatus.ACTIVE,
-        mountingSessions: [initialSession],
-        reason: `Issued via ${issueNumber}`,
-        conditionStatus: 'NEW',
-        remarks: line.remarks?.trim() || `Auto-started from Store Issue Note ${issueNumber}`,
-        dispositionType: null,
-        dispositionNote: null,
-        unitCost: snapUnitCost > 0 ? String(snapUnitCost) : null,
-        closedAt: null,
-        changedAt: new Date(),
-        changedBy: userId ?? null,
-        createdBy: userId ?? null,
-        updatedBy: userId ?? null,
-      });
-      nextRun.isActive = true;
-      await this.changeRepo.save(nextRun);
-      startedCount++;
     }
+    run.mountingSessions = sessions;
+    run.accumulatedLifeBeforeCurrentSession = String(
+      Math.max(0, Number(run.accumulatedLifeBeforeCurrentSession || 0) - lastProduction),
+    );
+    run.productionCounterBefore = null;
+    run.productionSincePrevious = null;
+    run.lifecycleStatus = ToolLifecycleStatus.ACTIVE;
+    run.closedAt = null;
+  }
 
-    return { closedCount, startedCount, machineCode: machine.machineCode };
+  private async auditToolRun(
+    manager: EntityManager,
+    ctx: ToolRunActorContext,
+    action: string,
+    run: ComponentChange,
+    previousStatus: string,
+    details: string,
+    reason: string,
+  ): Promise<void> {
+    await recordActivityLog(manager, {
+      actor: ctx.actor || null,
+      actorId: ctx.userId || null,
+      action,
+      targetType: 'MACHINE_TOOLING_RUN',
+      targetId: run.id,
+      targetName: this.runLabel(run),
+      details: `[Status: ${previousStatus}] ${details} Reason: ${reason}`,
+    });
+  }
+
+  /** Administrator: close an open run now, with its final total production. */
+  async adminCloseRun(companyId: string, runId: string, reasonInput: string, ctx: ToolRunActorContext) {
+    this.assertToolRunAdmin(ctx, 'close');
+    const reason = this.requireToolRunReason(reasonInput);
+    await this.changeRepo.manager.transaction(async (manager) => {
+      const { run, machine } = await this.lockRunForAdmin(manager, companyId, runId);
+      if (run.closedAt) throw new BadRequestException('This tooling run is already closed.');
+      const closingCounter = await this.counterAtWith(manager, companyId, machine.id, localDateKey(new Date()));
+      this.closeRunForReplacement(run, {
+        machineCode: machine.machineCode,
+        closingCounter,
+        issueNumber: '',
+        hasOldReturn: false,
+        userId: ctx.userId ?? undefined,
+        closeReason: `Closed by Administrator: ${reason}`.slice(0, 255),
+      });
+      await manager.getRepository(ComponentChange).save(run);
+      await this.auditToolRun(
+        manager,
+        ctx,
+        'ADMIN_OVERRIDE_CLOSE',
+        run,
+        'ACTIVE',
+        `Administrator closed ${this.runLabel(run)} on machine ${machine.machineCode}; final production ${run.accumulatedLifeBeforeCurrentSession}.`,
+        reason,
+      );
+    });
+    return this.runHistoryRow(companyId, runId);
+  }
+
+  /** Administrator: re-open a closed run (only when no other run is open on the same position). */
+  async adminReopenRun(companyId: string, runId: string, reasonInput: string, ctx: ToolRunActorContext) {
+    this.assertToolRunAdmin(ctx, 'reopen');
+    const reason = this.requireToolRunReason(reasonInput);
+    await this.changeRepo.manager.transaction(async (manager) => {
+      const { run, machine } = await this.lockRunForAdmin(manager, companyId, runId);
+      if (!run.closedAt) throw new BadRequestException('This tooling run is already active.');
+      const open = await this.openRunOnSlot(manager, run, run.id);
+      if (open) {
+        throw new BadRequestException(
+          `${this.runLabel(open)} is active on this machine position. Close or void it before reopening this run.`,
+        );
+      }
+      this.reopenRunState(run, `Re-opened by Administrator: ${reason}`.slice(0, 255));
+      run.reason = `Re-opened by Administrator: ${reason}`.slice(0, 255);
+      run.updatedBy = ctx.userId ?? null;
+      await manager.getRepository(ComponentChange).save(run);
+      await this.auditToolRun(
+        manager,
+        ctx,
+        'ADMIN_OVERRIDE_REOPEN',
+        run,
+        'CLOSED',
+        `Administrator re-opened ${this.runLabel(run)} on machine ${machine.machineCode}; live production accumulation resumed.`,
+        reason,
+      );
+    });
+    return this.runHistoryRow(companyId, runId);
+  }
+
+  /**
+   * Administrator: void (delete) a run. It leaves the history; when it was the
+   * open run, the run it replaced on the same position is re-opened.
+   */
+  async adminVoidRun(companyId: string, runId: string, reasonInput: string, ctx: ToolRunActorContext) {
+    this.assertToolRunAdmin(ctx, 'delete');
+    const reason = this.requireToolRunReason(reasonInput);
+    let reopenedLabel: string | null = null;
+    await this.changeRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(ComponentChange);
+      const { run, machine } = await this.lockRunForAdmin(manager, companyId, runId);
+      const wasOpen = run.closedAt == null;
+      const previousStatus = wasOpen ? 'ACTIVE' : 'CLOSED';
+      run.isActive = false;
+      run.lifecycleStatus = ToolLifecycleStatus.CLOSED;
+      run.closedAt = run.closedAt || new Date();
+      run.reason = `Voided by Administrator: ${reason}`.slice(0, 255);
+      run.updatedBy = ctx.userId ?? null;
+      await repo.save(run);
+
+      if (wasOpen) {
+        const prev = await repo
+          .createQueryBuilder('cc')
+          .setLock('pessimistic_write')
+          .where('cc.company_id = :companyId', { companyId })
+          .andWhere('cc.machine_id = :machineId', { machineId: run.machineId })
+          .andWhere('cc.component_id = :componentId', { componentId: run.componentId })
+          .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = UPPER(COALESCE(:slot, ''))`, { slot: run.slotLabel ?? null })
+          .andWhere('cc.is_active = true')
+          .andWhere('cc.closed_at IS NOT NULL')
+          .andWhere('cc.id <> :id', { id: run.id })
+          .orderBy('cc.run_number', 'DESC', 'NULLS LAST')
+          .addOrderBy('cc.closed_at', 'DESC')
+          .getOne();
+        if (prev && !(await this.openRunOnSlot(manager, prev, run.id))) {
+          this.reopenRunState(prev, `Re-opened: ${this.runLabel(run)} voided`);
+          prev.reason = `Re-opened: ${this.runLabel(run)} voided by Administrator`.slice(0, 255);
+          prev.updatedBy = ctx.userId ?? null;
+          await repo.save(prev);
+          reopenedLabel = this.runLabel(prev);
+        }
+      }
+      await this.auditToolRun(
+        manager,
+        ctx,
+        'ADMIN_OVERRIDE_DELETE',
+        run,
+        previousStatus,
+        `Administrator voided ${this.runLabel(run)} on machine ${machine.machineCode}` +
+          (reopenedLabel ? `; ${reopenedLabel} re-opened on the same position.` : '.'),
+        reason,
+      );
+    });
+    return { id: runId, voided: true, reopenedRun: reopenedLabel };
+  }
+
+  /** Administrator: correct a run's position / slot, issued date, run number or remarks (any status). */
+  async adminEditRun(companyId: string, runId: string, input: AdminEditToolRunInput, reasonInput: string, ctx: ToolRunActorContext) {
+    this.assertToolRunAdmin(ctx, 'edit');
+    const reason = this.requireToolRunReason(reasonInput);
+    await this.changeRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(ComponentChange);
+      const { run, machine } = await this.lockRunForAdmin(manager, companyId, runId);
+      const changes: string[] = [];
+
+      if (input.slotLabel !== undefined) {
+        const next = String(input.slotLabel ?? '').trim().slice(0, 60) || null;
+        if ((next || '').toUpperCase() !== String(run.slotLabel || '').toUpperCase()) {
+          if (!run.closedAt) {
+            const clash = await this.openRunOnSlot(manager, { ...run, slotLabel: next } as ComponentChange, run.id);
+            if (clash) throw new BadRequestException(`${this.runLabel(clash)} is already active on position "${next || '-'}".`);
+          }
+          changes.push(`position "${run.slotLabel || '-'}" -> "${next || '-'}"`);
+          run.slotLabel = next;
+        }
+      }
+      if (input.issuedDate !== undefined && input.issuedDate) {
+        const d = String(input.issuedDate).slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new BadRequestException('Issued Date must be a valid date (YYYY-MM-DD).');
+        if (d !== String(run.changeDate).slice(0, 10)) {
+          const counter = await this.counterAtWith(manager, companyId, machine.id, d);
+          changes.push(`issued date ${String(run.changeDate).slice(0, 10)} -> ${d}`);
+          run.changeDate = d;
+          run.productionCounterAfter = String(counter);
+          const sessions = Array.isArray(run.mountingSessions) ? [...run.mountingSessions] : [];
+          if (sessions.length) sessions[0] = { ...sessions[0], mountedAt: d, startCounter: counter };
+          run.mountingSessions = sessions;
+        }
+      }
+      if (input.runNumber !== undefined && input.runNumber !== null) {
+        const n = Number(input.runNumber);
+        if (!Number.isInteger(n) || n < 1) throw new BadRequestException('Run # must be a whole number of 1 or more.');
+        if (n !== Number(run.runNumber || 0)) {
+          const dup = await repo
+            .createQueryBuilder('cc')
+            .where('cc.company_id = :companyId', { companyId })
+            .andWhere('cc.machine_id = :machineId', { machineId: run.machineId })
+            .andWhere('cc.component_id = :componentId', { componentId: run.componentId })
+            .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = UPPER(COALESCE(:slot, ''))`, { slot: run.slotLabel ?? null })
+            .andWhere('cc.is_active = true')
+            .andWhere('cc.run_number = :n', { n })
+            .andWhere('cc.id <> :id', { id: run.id })
+            .getOne();
+          if (dup) throw new BadRequestException(`Run #${n} already exists on this machine position.`);
+          changes.push(`Run #${run.runNumber ?? '-'} -> Run #${n}`);
+          run.runNumber = n;
+        }
+      }
+      if (input.remarks !== undefined && (input.remarks || null) !== (run.remarks || null)) {
+        changes.push('remarks updated');
+        run.remarks = String(input.remarks || '').trim() || null;
+      }
+      if (!changes.length) throw new BadRequestException('No changes to save.');
+      run.updatedBy = ctx.userId ?? null;
+      await repo.save(run);
+      await this.auditToolRun(
+        manager,
+        ctx,
+        'ADMIN_OVERRIDE_EDIT',
+        run,
+        run.closedAt ? 'CLOSED' : 'ACTIVE',
+        `Administrator edited ${this.runLabel(run)} on machine ${machine.machineCode}: ${changes.join('; ')}.`,
+        reason,
+      );
+    });
+    return this.runHistoryRow(companyId, runId);
+  }
+
+  private async runHistoryRow(companyId: string, runId: string) {
+    const run = await this.changeRepo.findOne({ where: { id: runId, companyId } as any });
+    return run;
   }
 
   /**

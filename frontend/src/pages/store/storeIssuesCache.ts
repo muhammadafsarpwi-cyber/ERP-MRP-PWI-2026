@@ -81,7 +81,7 @@ class StoreIssuesClientCache {
     personnel: (deptId?: string, machineId?: string) =>
       `sin:personnel:${deptId || 'ALL'}:${machineId || 'ALL'}`,
     storeItems: (storeId: string) => `sin:store-items:${storeId}`,
-    masterItems: (divisionId?: string) => `sin:master-items:${divisionId || 'ALL'}`,
+    masterItems: (divisionId?: string) => `sin:store-master-items:${divisionId || 'ALL'}`,
     partHistory: (
       machineId: string,
       itemId: string,

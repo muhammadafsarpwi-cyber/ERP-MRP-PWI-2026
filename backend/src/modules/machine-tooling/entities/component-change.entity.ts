@@ -198,6 +198,18 @@ export class ComponentChange extends BaseEntity {
   @Column({ name: 'last_shift_incharge_name', type: 'varchar', length: 150, nullable: true })
   lastShiftInchargeName: string | null;
 
+  /** H2: machine position / slot this run occupies (NULL = the whole machine). Runs are numbered per machine + component + slot. */
+  @Column({ name: 'slot_label', type: 'varchar', length: 60, nullable: true })
+  slotLabel?: string | null;
+
+  /** H2: sequential run number (1, 2, 3...) per machine + component + slot. */
+  @Column({ name: 'run_number', type: 'int', nullable: true })
+  runNumber?: number | null;
+
+  /** H2: Store Issue Note line that mounted this run. */
+  @Column({ name: 'store_issue_line_id', type: 'uuid', nullable: true })
+  storeIssueLineId?: string | null;
+
   /** Snapshot of the tool's unit cost (PKR) at the time of issue / changeover so historical costing never mutates. */
   @Column({ name: 'unit_cost', type: 'numeric', precision: 19, scale: 4, nullable: true })
   unitCost?: string | null;

@@ -13,6 +13,7 @@ import {
   toDivisionList,
   DivisionAccess,
 } from '../../../common/division-scope.util';
+import { storeItemCondition } from '../../../common/store-item-scope.util';
 
 const ACTIVE_MR_STATUSES = ['DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED', 'FULLY_CONVERTED'];
 const SYSTEM_ACTOR_USERNAME = 'system.replenishment';
@@ -183,6 +184,8 @@ export class ReplenishmentService {
     if (filters.storeId) push(`r.store_id = $${params.length + 1}`, filters.storeId);
     if (filters.divisionId) push(`r.division_id = $${params.length + 1}`, filters.divisionId);
     if (filters.itemId) push(`r.item_id = $${params.length + 1}`, filters.itemId);
+    // Low Stock / Reorder is a Store Department queue: only Item Master Store Items.
+    where.push(storeItemCondition());
     // PROMPT #27 — server-authoritative division scope for this raw-SQL query.
     // Applied after every client filter so the response can never exceed the
     // caller's own divisions. An empty effective set becomes `1 = 0` (no rows)
@@ -296,14 +299,15 @@ export class ReplenishmentService {
     const scopeIds = isUnrestricted(allowedDivisionIds) ? null : toDivisionList(allowedDivisionIds);
     const rows = scopeIds === null
       ? await this.dataSource.query<{ status: string; cnt: number }[]>(
-        `SELECT status, COUNT(*)::int AS cnt FROM store_replenishments WHERE company_id = $1 GROUP BY status`,
+        `SELECT r.status, COUNT(*)::int AS cnt FROM store_replenishments r JOIN items i ON i.id = r.item_id
+          WHERE r.company_id = $1 AND ${storeItemCondition()} GROUP BY r.status`,
         [companyId],
       )
       : scopeIds.length === 0
         ? []
         : await this.dataSource.query<{ status: string; cnt: number }[]>(
-          `SELECT status, COUNT(*)::int AS cnt FROM store_replenishments
-             WHERE company_id = $1 AND division_id = ANY($2::uuid[]) GROUP BY status`,
+          `SELECT r.status, COUNT(*)::int AS cnt FROM store_replenishments r JOIN items i ON i.id = r.item_id
+             WHERE r.company_id = $1 AND r.division_id = ANY($2::uuid[]) AND ${storeItemCondition()} GROUP BY r.status`,
           [companyId, scopeIds],
         );
     const byStatus: Record<string, number> = {};

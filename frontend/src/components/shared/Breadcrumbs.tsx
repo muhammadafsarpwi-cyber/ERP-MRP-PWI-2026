@@ -96,6 +96,7 @@ const ROUTE_LABELS: RouteLabel[] = [
   { pattern: /^\/store\/material-issues/, label: 'Store Issue Notes (SIN)' },
   { pattern: /^\/store\/material-returns/, label: 'Material Returns' },
   { pattern: /^\/store\/ledger/, label: 'Store Item Ledger' },
+  { pattern: /^\/store\/tool-life-history/, label: 'Machine Tooling & Belt Life History' },
   { pattern: /^\/store\/low-stock/, label: 'Low Stock / Reorder' },
   { pattern: /^\/store\/reports/, label: 'Store Reports' },
   { pattern: /^\/store\/material-trace\/[^/]+$/, label: 'Item Lifecycle Details' },

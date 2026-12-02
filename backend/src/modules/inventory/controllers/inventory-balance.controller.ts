@@ -34,6 +34,7 @@ export class InventoryBalanceController {
   @ApiQuery({ name: 'itemId', required: false })
   @ApiQuery({ name: 'warehouseId', required: false })
   @ApiQuery({ name: 'divisionId', required: false })
+  @ApiQuery({ name: 'storeItemsOnly', required: false, description: 'true = only items marked as Store Items' })
   @ApiQuery({ name: 'sortField', required: false })
   @ApiQuery({ name: 'sortOrder', required: false })
   async findAll(
@@ -47,10 +48,12 @@ export class InventoryBalanceController {
     @Query('consolidate') consolidate?: boolean | string,
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
+    @Query('storeItemsOnly') storeItemsOnly?: string,
   ) {
     const result = await this.inventoryBalanceService.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20,
       companyId: this.resolveCompanyId(req, companyId), itemId, warehouseId, divisionId, consolidate,
+      storeItemsOnly: storeItemsOnly === 'true',
     });
     return { success: true, ...result };
   }

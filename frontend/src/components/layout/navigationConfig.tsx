@@ -380,6 +380,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/store/material-issues', label: 'Store Issue Notes (SIN)', icon: ArrowUpOutlined, color: 'warning', permissions: ['store.issue.view'] },
       { key: '/store/material-returns', label: 'Material Returns', icon: RollbackOutlined, color: 'info', permissions: ['store.return.view'] },
       { key: '/store/ledger', label: 'Store Item Ledger', icon: DatabaseOutlined, color: 'cyan', permissions: ['store.ledger.view'] },
+      { key: '/store/tool-life-history', label: 'Machine Tooling & Belt Life History', icon: ToolOutlined, color: 'info', permissions: ['store.view'] },
       { key: '/store/low-stock', label: 'Low Stock / Reorder', icon: WarningOutlined, color: 'orange', permissions: ['store.replenishment.view'] },
       { key: '/store/reports', label: 'Store Reports', icon: BarChartOutlined, color: 'violet', permissions: ['store.reports.view'] },
     ],

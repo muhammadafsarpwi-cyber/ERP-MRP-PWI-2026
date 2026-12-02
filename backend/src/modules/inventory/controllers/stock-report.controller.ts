@@ -61,6 +61,7 @@ export class StockReportController {
   @ApiQuery({ name: 'dateTo', required: false })
   @ApiQuery({ name: 'sortField', required: false })
   @ApiQuery({ name: 'sortOrder', required: false })
+  @ApiQuery({ name: 'storeItemsOnly', required: false, description: 'true = only items marked as Store Items' })
   async getLedger(
     @Req() req: any,
     @Query('page') page?: number,
@@ -78,6 +79,7 @@ export class StockReportController {
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
     @Query('divisionId') divisionId?: string,
+    @Query('storeItemsOnly') storeItemsOnly?: string,
   ) {
     const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     const divisionFilter = explicitDivisionFilter(req, divisionId);
@@ -90,6 +92,7 @@ export class StockReportController {
       transactionType, direction, referenceType, referenceId,
       transactionDateFrom: dateFrom ? new Date(dateFrom) : undefined,
       transactionDateTo: dateTo ? new Date(dateTo) : undefined,
+      storeItemsOnly: storeItemsOnly === 'true',
     });
     return { success: true, ...result };
   }

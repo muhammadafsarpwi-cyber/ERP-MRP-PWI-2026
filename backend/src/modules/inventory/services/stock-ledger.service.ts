@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
 import { StockLedger } from '../entities';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
+import { storeItemCondition } from '../../../common/store-item-scope.util';
 
 @Injectable()
 export class StockLedgerService {
@@ -90,6 +91,8 @@ export class StockLedgerService {
     departmentId?: string;
     referenceType?: string;
     referenceId?: string;
+    /** Store Department views: only items marked as Store Items in the Item Master. */
+    storeItemsOnly?: boolean;
   }, allowedDivisionIds?: string[] | undefined): Promise<{ data: StockLedger[]; total: number }> {
     const {
       page = 1,
@@ -135,6 +138,9 @@ export class StockLedgerService {
     if (warehouseId) {
       conditions.push('ledger.warehouseId = :warehouseId');
       params.warehouseId = warehouseId;
+    }
+    if (filter.storeItemsOnly) {
+      conditions.push(storeItemCondition('item.isStoreItem', 'item.itemType'));
     }
     if (transactionType) {
       conditions.push('ledger.transactionType = :transactionType');
