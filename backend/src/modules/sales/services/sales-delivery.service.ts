@@ -59,7 +59,7 @@ import {
   resolvePaymentTermsAndDueDate,
 } from './sales-invoice.util';
 import { customerNameMatchKeys } from './customer-match.util';
-import { CustomerCreditService } from './customer-credit.service';
+import { CustomerCreditService, decideCreditBlock } from './customer-credit.service';
 
 const isUuid = (val?: string | null): boolean =>
   typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
@@ -389,8 +389,13 @@ export class SalesDeliveryService implements OnModuleInit {
     }, 0);
 
     let deliveryNotes = dto.notes || null;
+    let creditPolicyWarning: string | null = null;
     if (this.customerCreditService && dto.customerId && dto.companyId) {
-      const { overrideAuditNote } = await this.customerCreditService.assertAllowedOrOverride({
+      // A new delivery note is a draft: no stock or receivable moves until it is
+      // confirmed. Only a credit hold blocks the draft here; the credit limit,
+      // overdue invoices and Bill-to-Bill terms are enforced (with Administrator
+      // override) inside the confirmation transaction.
+      const { evaluation, overrideAuditNote } = await this.customerCreditService.assertAllowedOrOverride({
         companyId: dto.companyId,
         customerId: dto.customerId,
         proposedAmount: Math.round(estimatedTotal * 100) / 100,
@@ -398,11 +403,17 @@ export class SalesDeliveryService implements OnModuleInit {
         creditOverride: dto.creditOverride,
         creditOverrideReason: dto.creditOverrideReason,
         userId,
+        enforceCreditLimit: false,
         req,
         targetType: 'SALES_DELIVERY',
       });
       if (overrideAuditNote) {
         deliveryNotes = deliveryNotes ? `${deliveryNotes}\n${overrideAuditNote}` : overrideAuditNote;
+      }
+      if (evaluation && decideCreditBlock(evaluation, true)) {
+        creditPolicyWarning =
+          `${evaluation.violationReason || 'Customer credit policy restriction'}. ` +
+          'The delivery note was saved as a draft; confirming it requires a Super Administrator or Administrator override.';
       }
     }
 
@@ -481,7 +492,9 @@ export class SalesDeliveryService implements OnModuleInit {
     }
 
     await this.recordPackingOverride(req, saved, dto.packingOverrideReason, packingGate.overridden, 'create');
-    return this.findOne(saved.id);
+    const created: any = await this.findOne(saved.id);
+    if (creditPolicyWarning && created) created.creditPolicyWarning = creditPolicyWarning;
+    return created;
   }
 
   async findAll(filter: any): Promise<{ data: any[]; total: number }> {

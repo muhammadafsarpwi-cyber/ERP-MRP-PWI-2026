@@ -2458,6 +2458,14 @@ const SalesDeliveryManagement: React.FC = () => {
         placement: 'topRight',
         duration: 5,
       });
+      if (!editingItem && saved.creditPolicyWarning) {
+        notification.warning({
+          message: 'Credit Policy Notice',
+          description: String(saved.creditPolicyWarning),
+          placement: 'topRight',
+          duration: 12,
+        });
+      }
 
       setPreSaveConfirmVisible(false);
       setWarningModalVisible(false);
@@ -5135,6 +5143,7 @@ const SalesDeliveryManagement: React.FC = () => {
       <Modal
         open={warningModalVisible}
         onCancel={() => setWarningModalVisible(false)}
+        zIndex={2400}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#ef4444' }}>
             <WarningFilled style={{ fontSize: 24, color: '#ef4444' }} />
@@ -6252,6 +6261,8 @@ const SalesDeliveryManagement: React.FC = () => {
       <Modal
         title="SOC Packing Check: Emergency Override"
         open={Boolean(packingOverrideModal?.open)}
+        // Above the Create Sales Delivery window (1060) and the pre-save check (2500).
+        zIndex={2600}
         width={640}
         onCancel={() => setPackingOverrideModal(null)}
         okText="Override and Proceed"
@@ -6292,6 +6303,9 @@ const SalesDeliveryManagement: React.FC = () => {
       <Modal
         title="Credit Policy Override Authorization"
         open={Boolean(creditOverrideModal?.open)}
+        // Above the Create Sales Delivery window (1060) and the pre-save check (2500);
+        // with the default z-index it opened hidden behind the form.
+        zIndex={2600}
         width={680}
         onCancel={() => setCreditOverrideModal(null)}
         okText="Authorize Override & Proceed"

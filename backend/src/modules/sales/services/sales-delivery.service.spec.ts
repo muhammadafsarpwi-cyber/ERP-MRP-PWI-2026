@@ -7,6 +7,7 @@ import { Item, Uom, UomConversion } from '../../item/entities';
 import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
+import { CustomerCreditService } from './customer-credit.service';
 
 describe('SalesDeliveryService', () => {
   let service: SalesDeliveryService;
@@ -118,6 +119,47 @@ describe('SalesDeliveryService', () => {
     it('should throw if customer not found', async () => {
       customerRepo.findOne.mockResolvedValue(null);
       await expect(service.create({ companyId: UUID_COMPANY, customerId: UUID_NOT_FOUND, lines: [] })).rejects.toThrow(BadRequestException);
+    });
+
+    describe('customer credit policy on a new (draft) delivery note', () => {
+      const withCreditService = (master: any) => {
+        const query = jest.fn(async (sql: string) => {
+          if (sql.includes('net_bal')) return [{ net_bal: 472000 }];
+          if (sql.includes('FROM erp_sales.sales_invoices si')) {
+            return [{ id: 'inv-1', balance: 472000, due_date: '2026-01-31', status: 'Posted', has_ledger_row: true }];
+          }
+          return [];
+        });
+        const masterRepo: any = { findOne: jest.fn().mockResolvedValue(master), manager: { query } };
+        (service as any).customerCreditService = new CustomerCreditService(masterRepo);
+        customerRepo.findOne.mockResolvedValue(mockCustomer);
+        repo.create.mockReturnValue({ ...mockDelivery });
+        repo.save.mockResolvedValue({ ...mockDelivery });
+        repo.findOne.mockResolvedValue({ ...mockDelivery });
+      };
+      const master = { id: UUID_CUST, companyId: UUID_COMPANY, customerCode: 'CUS-ASA-005', name: 'ALI SHAH AUTOS', creditLimit: 0, creditDays: 0, creditHold: false };
+
+      it('saves the draft when the customer has overdue invoices and returns a clear warning', async () => {
+        withCreditService(master);
+        const result: any = await service.create({ companyId: UUID_COMPANY, customerId: UUID_CUST, lines: [] }, UUID_USER);
+        expect(result.id).toBe(UUID_DN);
+        expect(result.creditPolicyWarning).toMatch(/overdue/i);
+        expect(result.creditPolicyWarning).toContain('Administrator override');
+      });
+
+      it('still blocks the draft when the customer is on credit hold, with the reason and policy', async () => {
+        withCreditService({ ...master, creditHold: true, creditHoldReason: 'Disputed balance' });
+        let caught: any;
+        try {
+          await service.create({ companyId: UUID_COMPANY, customerId: UUID_CUST, lines: [] }, UUID_USER);
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(BadRequestException);
+        expect(caught.getResponse()).toMatchObject({ code: 'CREDIT_POLICY_VIOLATION' });
+        expect(caught.getResponse().message).toContain('credit hold');
+        expect(repo.save).not.toHaveBeenCalled();
+      });
     });
   });
 
