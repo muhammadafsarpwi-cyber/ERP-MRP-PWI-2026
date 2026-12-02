@@ -1511,7 +1511,8 @@ export const buildChainGrid = (
       ? round4(num(dpRowSource?.openingBalance ?? dpParentFgSrc?.openingDispatched ?? 0))
       : round4(num(src?.openingBalance));
 
-    const rawScrapToday = round4(num(src?.scrapOut));
+    const isNoPartRejectionStage = isDp || rowDef.stage === 'PL' || rowDef.itemCode.endsWith('-DISP');
+    const rawScrapToday = isNoPartRejectionStage ? 0 : round4(num(src?.scrapOut));
     const isKgStage = rowDef.stage === 'RM' || (src?.uomCode ?? '').toUpperCase() === 'KG';
     const scrapTodayPcs = isKgStage ? 0 : rawScrapToday;
     const scrapTodayKg = isKgStage ? rawScrapToday : round4(rawScrapToday * (multiplier ?? 0));
@@ -1633,11 +1634,12 @@ export const buildChainGrid = (
     const dpParentFgCode = p.def.stage === 'DP' ? (p.def.itemCode.replace(/-DISP$/, '') || fgItemCode) : fgItemCode;
     const dpParentFgSrc = p.def.stage === 'DP' ? (rowByCode.get(dpParentFgCode) ?? fgSrc) : fgSrc;
 
-    // Plating (PL) does not generate part rejection; prevent downstream Hand Packing / Nipple
-    // rejections recorded against WIP-SPL-* input items from leaking onto Plating rows.
-    const isPlatingStage = p.def.stage === 'PL';
-    const rawScrapToday = isPlatingStage ? 0 : round4(num(p.src?.scrapOut));
-    const rawScrapMonth = isPlatingStage ? 0 : round4(num(monthScrap[p.def.itemCode] ?? 0));
+    // Plating (PL) and Dispatch (DP / -DISP) do not generate part rejection; prevent downstream
+    // Hand Packing / Nipple or parent FG rejections from leaking onto Plating or Dispatch rows.
+    const isNoPartRejectionStage =
+      p.def.stage === 'PL' || p.def.stage === 'DP' || p.def.itemCode.endsWith('-DISP');
+    const rawScrapToday = isNoPartRejectionStage ? 0 : round4(num(p.src?.scrapOut));
+    const rawScrapMonth = isNoPartRejectionStage ? 0 : round4(num(monthScrap[p.def.itemCode] ?? 0));
     const isKgStage = p.def.stage === 'RM' || (p.src?.uomCode ?? '').toUpperCase() === 'KG';
     const ppw = p.multiplier ?? (p.def.itemCode ? STANDARD_ITEM_WEIGHTS[p.def.itemCode] : null) ?? 0;
 
