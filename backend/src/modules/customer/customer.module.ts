@@ -11,6 +11,7 @@ import { UserModule } from '../user/user.module';
 import { NotificationsModule } from '../notification/notification.module';
 import { BarcodeModule } from '../barcode/barcode.module';
 import { SalesModule } from '../sales/sales.module';
+import { FinanceModule } from '../finance/finance.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { SalesModule } from '../sales/sales.module';
     NotificationsModule,
     forwardRef(() => BarcodeModule),
     forwardRef(() => SalesModule),
+    forwardRef(() => FinanceModule),
   ],
   controllers: [CustomerController],
   providers: [CustomerService, CustomerLedgerService, CustomerDemoSeederService],

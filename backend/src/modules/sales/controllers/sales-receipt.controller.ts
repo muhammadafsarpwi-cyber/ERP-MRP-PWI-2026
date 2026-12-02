@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -19,6 +20,7 @@ import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { divisionScopeFromRequest, DivisionAccess } from '../../../common/division-scope.util';
 import { CustomerReceiptService } from '../services/customer-receipt.service';
 import { CustomerCreditService } from '../services/customer-credit.service';
+import { ArReversalService } from '../services/ar-reversal.service';
 import {
   ApplyAdvanceDto,
   BounceChequeDto,
@@ -34,6 +36,7 @@ export class SalesReceiptController {
   constructor(
     private readonly service: CustomerReceiptService,
     private readonly creditService: CustomerCreditService,
+    private readonly reversalService: ArReversalService,
   ) {}
 
   private divisionScope(req: any): string[] | undefined {
@@ -209,5 +212,51 @@ export class SalesReceiptController {
     const userId = req.user?.id;
     const data = await this.service.bounceCheque(id, dto, userId, companyId, this.divisionScope(req));
     return { success: true, data, message: `Cheque bounce reversal posted for ${data.receiptNumber}` };
+  }
+
+  // --- Administrator reversals (Super Administrator / Administrator only; reason required) ---
+
+  @Patch(':id/reverse')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.receipts.approve', 'sales.receipts.post')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: reverse a posted receipt (GL, invoices and customer ledger restored)' })
+  async reverse(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const data = await this.reversalService.reverseReceipt(id, body?.reason, req, req.erpUser?.defaultCompanyId, this.divisionScope(req), 'REVERSE');
+    return { success: true, data, message: `Receipt ${data.receiptNumber} reversed` };
+  }
+
+  @Patch(':id/cancel')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.receipts.approve', 'sales.receipts.post')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: cancel a posted receipt (same reversal, marked Cancelled)' })
+  async cancel(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const data = await this.reversalService.reverseReceipt(id, body?.reason, req, req.erpUser?.defaultCompanyId, this.divisionScope(req), 'CANCEL');
+    return { success: true, data, message: `Receipt ${data.receiptNumber} cancelled` };
+  }
+
+  @Patch(':id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.receipts.approve', 'sales.receipts.post')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: reopen a reversed or cancelled receipt as an unallocated advance' })
+  async reopen(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const data = await this.reversalService.reopenReceipt(id, body?.reason, req, req.erpUser?.defaultCompanyId, this.divisionScope(req));
+    return { success: true, data, message: `Receipt ${data.receiptNumber} reopened` };
+  }
+
+  @Delete(':id')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.receipts.approve', 'sales.receipts.post')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: delete a receipt (a posted receipt is fully reversed first)' })
+  async remove(@Req() req: any, @Param('id') id: string, @Body() body: any, @Query('reason') reasonQuery?: string) {
+    const data = await this.reversalService.deleteReceipt(id, body?.reason ?? reasonQuery, req, req.erpUser?.defaultCompanyId, this.divisionScope(req));
+    return { success: true, data, message: `Receipt ${data.receiptNumber} deleted` };
   }
 }

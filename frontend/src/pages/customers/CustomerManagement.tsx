@@ -4,6 +4,7 @@ import {
   InputNumber, Row, Col, Descriptions, DatePicker, Tabs, List, Badge, Tooltip,
   Modal, Space, Table, Switch, Upload, Tag, Empty, Collapse, theme,
 } from 'antd';
+import { ArReconciliationCard } from '../../components/sales/ArReconciliationCard';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined,
   UserOutlined, EnvironmentOutlined, PhoneOutlined, MailOutlined, PrinterOutlined,
@@ -188,6 +189,9 @@ interface CustomerLedgerSummary {
   customerName: string;
   currency: string;
   openingBalance?: number;
+  openingBalanceBroughtForward?: number;
+  closingBalance?: number;
+  fullBalance?: number;
   totalInvoiced?: number;
   totalDebitNotes?: number;
   totalReceiptsAndAdvances?: number;
@@ -215,6 +219,8 @@ interface CustomerLedgerSummary {
     overdueAmount: number;
     overdueInvoiceCount: number;
     openInvoiceCount: number;
+    unappliedDebits?: number;
+    unappliedCredits?: number;
   };
   openInvoices?: any[];
   availableAdvances?: any[];
@@ -2307,6 +2313,8 @@ const CustomerManagement: React.FC = () => {
           </div>
         )}
 
+        <ArReconciliationCard refreshKey={customers.length} />
+
         {/* 5. Custom Styled Table */}
         {loading && customers.length === 0 ? (
           <GlobalLoading
@@ -3119,7 +3127,9 @@ const CustomerManagement: React.FC = () => {
                       }}
                     >
                       <div style={{ fontSize: 10, fontWeight: 800, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                        Opening Balance
+                        {ledgerSummary?.openingBalanceBroughtForward !== undefined && ledgerSummary?.openingBalanceBroughtForward !== null
+                          ? 'Opening Balance B/F'
+                          : 'Opening Balance'}
                       </div>
                       <div style={{ fontSize: 14.5, fontWeight: 800, marginTop: 2 }}>
                         Rs {formatDecimal(Math.abs(c360OpeningBalance))}
@@ -3250,6 +3260,14 @@ const CustomerManagement: React.FC = () => {
                       </Col>
                     ))}
                   </Row>
+                  {(Number(c360Aging.unappliedDebits || 0) > 0 || Number(c360Aging.unappliedCredits || 0) > 0) && (
+                    <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 6 }}>
+                      Includes unapplied opening balances and debits of{' '}
+                      <strong>Rs {formatDecimal(Number(c360Aging.unappliedDebits || 0))}</strong> and unapplied credits and advances of{' '}
+                      <strong>Rs {formatDecimal(Number(c360Aging.unappliedCredits || 0))}</strong>. Aging total:{' '}
+                      <strong>Rs {formatDecimal(c360Aging.totalOpenBalance)}</strong>
+                    </div>
+                  )}
                 </div>
 
                 {/* Tab Navigation */}

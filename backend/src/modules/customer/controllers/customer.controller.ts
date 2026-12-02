@@ -136,6 +136,16 @@ export class CustomerController {
     return { success: true, data: analysis };
   }
 
+  @Get('analytics/ar-reconciliation')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('customer.customer.view')
+  @ApiOperation({ summary: 'Reconcile the customer ledger with GL AR 1100 and Customer Advances 2100' })
+  async getArReconciliation(@Request() req?: any) {
+    const companyId = resolveScopedCompanyId(req);
+    const data = await this.ledgerService.getArReconciliation(companyId);
+    return { success: true, data };
+  }
+
   @Get(':id')
   @UseGuards(PermissionGuard)
   @RequirePermission('customer.customer.view')

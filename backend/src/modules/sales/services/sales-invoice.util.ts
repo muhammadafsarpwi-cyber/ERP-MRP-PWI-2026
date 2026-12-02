@@ -22,11 +22,37 @@ export function formatCreditTermsLabel(terms?: string | null, creditDays?: numbe
   return 'Cash / Immediate';
 }
 
+/**
+ * Converts a payment-terms label into a number of credit days.
+ * Explicit credit days win. Otherwise the label is read with its unit:
+ * "1 Week" = 7, "2 Weeks" = 14, "1 Month" = 30, "3 Months" = 90,
+ * "Net 30 Days" = 30, "1 Year" = 365. Cash, immediate, advance, COD and
+ * Bill-to-Bill terms carry no credit period (0 days).
+ */
 export function parseCreditDaysFromTerms(terms?: string | null, creditDays?: number | null): number {
   const explicitDays = Number(creditDays || 0);
   if (Number.isFinite(explicitDays) && explicitDays > 0) return Math.round(explicitDays);
   const raw = String(terms || '').trim().toLowerCase();
-  if (!raw || raw.includes('cash') || raw.includes('immediate') || raw === 'cod') return 0;
+  if (!raw) return 0;
+  if (
+    raw.includes('bill-to-bill') ||
+    raw.includes('bill to bill') ||
+    raw.includes('advance') ||
+    raw === 'cod' ||
+    ((raw.includes('cash') || raw.includes('immediate')) && !/\d/.test(raw))
+  ) {
+    return 0;
+  }
+  const unitMatch = raw.match(/(\d+(?:\.\d+)?)\s*(days|day|d|weeks|week|wks|wk|months|month|mos|mo|years|year|yrs|yr)\b/);
+  if (unitMatch) {
+    const n = Number(unitMatch[1]);
+    const unit = unitMatch[2];
+    const factor = unit.startsWith('w') ? 7 : unit.startsWith('mo') ? 30 : unit.startsWith('y') ? 365 : 1;
+    const days = Math.round(n * factor);
+    return Number.isFinite(days) && days > 0 ? days : 0;
+  }
+  if (/\bweek(ly)?\b/.test(raw)) return 7;
+  if (/\bmonth(ly)?\b/.test(raw)) return 30;
   const numMatch = raw.match(/(\d+)/);
   if (numMatch?.[1]) {
     const parsed = Number(numMatch[1]);
@@ -44,35 +70,35 @@ export function addDaysToIsoDate(isoDate: string, days: number): string {
   return base.toISOString().split('T')[0];
 }
 
+/**
+ * Derives the payment terms label and due date of an invoice.
+ *
+ * The due date is always invoiceDate + credit days, and never earlier than
+ * the invoice date: an explicit due date before the invoice date is raised
+ * to the invoice date. Older dates from the order or delivery (for example
+ * a delivery's expected date) are never used as the due date.
+ */
 export function resolvePaymentTermsAndDueDate(options: {
   invoiceDate: string;
   requestedTerms?: string | null;
   requestedDueDate?: string | null;
   customerPaymentTerms?: string | null;
   customerCreditDays?: number | null;
+  /** Ignored: kept so older callers still compile. */
   fallbackExpectedDate?: string | null;
 }): { paymentTerms: string; dueDate: string } {
-  const paymentTerms = formatCreditTermsLabel(
-    options.requestedTerms || options.customerPaymentTerms,
-    options.customerCreditDays,
-  );
-  if (options.requestedDueDate && String(options.requestedDueDate).trim()) {
-    return { paymentTerms, dueDate: String(options.requestedDueDate).slice(0, 10) };
+  const invoiceDate = addDaysToIsoDate(options.invoiceDate, 0);
+  const terms = options.requestedTerms || options.customerPaymentTerms;
+  // Explicit customer credit days only apply when the terms come from the customer.
+  const creditDays = options.requestedTerms ? null : options.customerCreditDays;
+  const paymentTerms = formatCreditTermsLabel(terms, creditDays);
+
+  const requested = options.requestedDueDate ? String(options.requestedDueDate).slice(0, 10) : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(requested)) {
+    return { paymentTerms, dueDate: requested < invoiceDate ? invoiceDate : requested };
   }
-  const days = parseCreditDaysFromTerms(
-    options.requestedTerms || options.customerPaymentTerms,
-    options.customerCreditDays,
-  );
-  if (days > 0) {
-    return { paymentTerms, dueDate: addDaysToIsoDate(options.invoiceDate, days) };
-  }
-  if (options.requestedTerms || options.customerPaymentTerms) {
-    return { paymentTerms, dueDate: addDaysToIsoDate(options.invoiceDate, 0) };
-  }
-  if (options.fallbackExpectedDate) {
-    return { paymentTerms, dueDate: String(options.fallbackExpectedDate).slice(0, 10) };
-  }
-  return { paymentTerms, dueDate: addDaysToIsoDate(options.invoiceDate, 0) };
+  const days = parseCreditDaysFromTerms(terms, creditDays);
+  return { paymentTerms, dueDate: addDaysToIsoDate(invoiceDate, days) };
 }
 
 export interface SnapshotInvoiceLineInput {

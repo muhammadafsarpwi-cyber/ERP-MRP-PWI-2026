@@ -27,6 +27,7 @@ import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import './SalesInvoiceManagement.css';
 import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { printSalesReturnDocument, printTableList } from '../../utils/printTemplates';
+import { ArAdminActions } from '../../components/sales/ArAdminActions';
 
 dayjs.extend(isSameOrBefore);
 dayjs.extend(isSameOrAfter);
@@ -1013,6 +1014,40 @@ const SalesReturnManagement: React.FC = () => {
                 </button>
               </Tooltip>
             )}
+
+            {(() => {
+              const no = record.returnNumber || 'return';
+              const cn = record.creditNoteNumber || no;
+              const base = `/sales/returns/${record.id}`;
+              const acts = [] as React.ComponentProps<typeof ArAdminActions>['actions'];
+              if (record.creditPosted && !['CANCELLED', 'REJECTED'].includes(s)) {
+                acts.push({
+                  key: 'reverse', label: 'Reverse Credit Note', method: 'patch', path: `${base}/reverse-credit-note`,
+                  danger: true,
+                  title: `Reverse credit note ${cn}?`, okText: 'Reverse Credit Note',
+                  description: 'The credit note GL journal is reversed, the invoice balance it settled is restored and an offsetting entry is posted to the customer ledger. Returned stock is not changed.',
+                  success: `Credit note ${cn} reversed.`,
+                });
+              }
+              if (s !== 'DRAFT' && !['CANCELLED', 'REJECTED'].includes(s)) {
+                acts.push({
+                  key: 'cancel', label: 'Cancel & Reverse Return', method: 'patch', path: `${base}/cancel`,
+                  danger: true,
+                  title: `Cancel sales return ${no}?`, okText: 'Cancel Return',
+                  description: 'Any posted credit note is reversed (GL, invoice balance and customer ledger) and returned stock is taken back out of inventory.',
+                  success: `Sales return ${no} cancelled and reversed.`,
+                });
+              }
+              if (['CANCELLED', 'REJECTED'].includes(s)) {
+                acts.push({
+                  key: 'reopen', label: 'Reopen Return', method: 'patch', path: `${base}/reopen`,
+                  title: `Reopen sales return ${no}?`, okText: 'Reopen Return',
+                  description: 'A cancelled return goes back to Approved (or Received when stock had been received); a rejected return goes back to Submitted.',
+                  success: `Sales return ${no} reopened.`,
+                });
+              }
+              return <ArAdminActions documentLabel="Sales return" code={no} actions={acts} onDone={() => void fetchData(page, pageSize)} />;
+            })()}
           </div>
         );
       },

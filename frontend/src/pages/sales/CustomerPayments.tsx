@@ -60,6 +60,7 @@ import { DraggableResizableModal, PageHeader, TableColumnSelector, useColumnVisi
 import { usePermission } from '../../hooks/usePermission';
 import { DocumentDetailsEditModal } from '../../components/shared/DocumentDetailsEditModal';
 import './CustomerPayments.css';
+import { ArAdminActions } from '../../components/sales/ArAdminActions';
 import {
   buildAllocationsPayload,
   capAllocationsToReceiptAmount,
@@ -874,7 +875,7 @@ const CustomerPayments: React.FC = () => {
       title: 'Actions',
       key: 'actions',
       align: 'center',
-      width: 170,
+      width: 200,
       render: (_, r) => (
         <Space size={4}>
           <Tooltip title="View Receipt Details">
@@ -966,6 +967,44 @@ const CustomerPayments: React.FC = () => {
               />
             </Tooltip>
           )}
+          {(() => {
+            const st = String(r.status || '').toUpperCase();
+            const bounced = String(r.clearanceStatus || '').toUpperCase() === 'BOUNCED';
+            const no = r.receiptNumber || 'receipt';
+            const base = `/sales/receipts/${r.id}`;
+            const acts = [] as React.ComponentProps<typeof ArAdminActions>['actions'];
+            if (st === 'POSTED' && !bounced) {
+              acts.push({
+                key: 'reverse', label: 'Reverse Receipt', method: 'patch', path: `${base}/reverse`, danger: true,
+                title: `Reverse receipt ${no}?`, okText: 'Reverse Receipt',
+                description: 'The GL journal is reversed, all invoice settlements made by this receipt are restored to unpaid, and an offsetting entry is posted to the customer ledger.',
+                success: `Receipt ${no} reversed.`,
+              });
+              acts.push({
+                key: 'cancel', label: 'Cancel Receipt', method: 'patch', path: `${base}/cancel`, danger: true,
+                title: `Cancel receipt ${no}?`, okText: 'Cancel Receipt',
+                description: 'The receipt is cancelled with a full reversal: GL journal, invoice settlements and customer ledger are all restored.',
+                success: `Receipt ${no} cancelled.`,
+              });
+            }
+            if (['REVERSED', 'CANCELLED'].includes(st)) {
+              acts.push({
+                key: 'reopen', label: 'Reopen Receipt', method: 'patch', path: `${base}/reopen`,
+                title: `Reopen receipt ${no}?`, okText: 'Reopen Receipt',
+                description: 'The receipt is posted again as an unallocated customer advance, which can then be applied to invoices.',
+                success: `Receipt ${no} reopened.`,
+              });
+            }
+            acts.push({
+              key: 'delete', label: 'Delete Receipt', method: 'delete', path: base, danger: true,
+              title: `Delete receipt ${no}?`, okText: 'Delete Receipt',
+              description: 'A posted receipt is fully reversed first (GL, invoice settlements and customer ledger), then removed. This action cannot be undone.',
+              success: `Receipt ${no} deleted.`,
+            });
+            return (
+              <ArAdminActions documentLabel="Receipt" code={no} actions={acts} onDone={() => void fetchReceipts(page, pageSize)} />
+            );
+          })()}
         </Space>
       ),
     },

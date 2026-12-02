@@ -9,6 +9,7 @@ import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
 import { CustomerLedgerService } from './customer-ledger.service';
 import { CustomerDemoSeederService } from './customer-demo-seeder.service';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
+import { parseCreditDaysFromTerms } from '../../sales/services/sales-invoice.util';
 
 @Injectable()
 export class CustomerService implements OnModuleInit {
@@ -164,12 +165,7 @@ export class CustomerService implements OnModuleInit {
       const n = Math.round(Number(creditDays));
       if (n > 0) return n;
     }
-    const raw = String(paymentTerms || '').trim().toLowerCase();
-    if (!raw || raw.includes('cash') || raw.includes('immediate') || raw.includes('advance') || raw.includes('bill-to-bill')) {
-      return 0;
-    }
-    const m = raw.match(/(\d+)/);
-    return m?.[1] ? Math.max(0, Number(m[1])) : 0;
+    return parseCreditDaysFromTerms(paymentTerms, null);
   }
 
   async syncAllSalesCustomers(): Promise<void> {

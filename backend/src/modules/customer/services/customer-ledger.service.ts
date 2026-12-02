@@ -1,6 +1,8 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
+import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { JournalType } from '../../finance/entities/finance-journal.entity';
 import { CustomerLedgerEntry, CustomerDocumentType } from '../entities/customer-ledger.entity';
 import { Customer } from '../entities/customer.entity';
 
@@ -24,14 +26,28 @@ export interface CustomerAgingBuckets {
   overdueAmount: number;
   overdueInvoiceCount: number;
   openInvoiceCount: number;
+  /** Ledger debits not tied to an open invoice (opening balances, debit notes). Counted in Current. */
+  unappliedDebits: number;
+  /** Ledger credits not applied to an invoice (unallocated advances, excess credit notes). Negative. */
+  unappliedCredits: number;
 }
+
+/** Invoice statuses that are posted to the customer ledger and therefore age. Pending/draft never age. */
+export const POSTED_INVOICE_STATUSES = ['posted', 'partial', 'partially_paid', 'paid', 'settled', 'overdue'];
 
 export interface CustomerLedgerSummary {
   customerId: string;
   customerCode: string;
   customerName: string;
   currency: string;
+  /** Balance brought forward when fromDate is set; otherwise the sum of opening-balance documents. */
   openingBalance: number;
+  /** Net of all rows before fromDate (0 when no fromDate). */
+  openingBalanceBroughtForward: number;
+  /** Balance at the end of the selected period. */
+  closingBalance: number;
+  /** Customer's balance across all dates and divisions. */
+  fullBalance: number;
   totalInvoiced: number;
   totalDebitNotes: number;
   totalReceiptsAndAdvances: number;
@@ -57,6 +73,20 @@ export interface CustomerLedgerSummary {
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 const round4 = (n: number): number => Math.round((Number(n) || 0) * 10000) / 10000;
 
+/**
+ * Normalises a ledger transaction_date (a DATE column, which the pg driver
+ * returns as a local-midnight Date) to YYYY-MM-DD without a UTC shift.
+ */
+export function toLedgerDay(value: Date | string | null | undefined): string {
+  if (!value) return '';
+  if (typeof value === 'string') return value.slice(0, 10);
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
 @Injectable()
 export class CustomerLedgerService {
   private readonly logger = new Logger(CustomerLedgerService.name);
@@ -66,6 +96,9 @@ export class CustomerLedgerService {
     private readonly ledgerRepo: Repository<CustomerLedgerEntry>,
     @InjectRepository(Customer)
     private readonly customerRepo: Repository<Customer>,
+    @Optional()
+    @Inject(forwardRef(() => FinanceAutoPostingService))
+    private readonly autoPosting?: FinanceAutoPostingService,
   ) {}
 
   /**
@@ -123,6 +156,8 @@ export class CustomerLedgerService {
       overdueAmount: 0,
       overdueInvoiceCount: 0,
       openInvoiceCount: 0,
+      unappliedDebits: 0,
+      unappliedCredits: 0,
     };
     const divisionMap = new Map<string, string>();
 
@@ -162,9 +197,9 @@ export class CustomerLedgerService {
            WHERE si.company_id = $1
              AND si.customer_id = $2
              AND si.deleted_at IS NULL
-             AND LOWER(COALESCE(si.status, 'pending')) <> 'cancelled'
+             AND LOWER(COALESCE(si.status, 'pending')) = ANY($3::text[])
            ORDER BY COALESCE(si.due_date, si.invoice_date) ASC, si.created_at ASC`,
-          [companyId, customerId],
+          [companyId, customerId, POSTED_INVOICE_STATUSES],
         )).catch(() => []),
         Promise.resolve(this.ledgerRepo.manager.query(
           `SELECT r.id,
@@ -252,13 +287,18 @@ export class CustomerLedgerService {
         }
       }
 
-      // If net ledger receivable exceeds open invoice balances (e.g. debit Opening Balance not tied to an invoice),
-      // include that un-invoiced receivable in Current so the aging total reconciles cleanly with open exposure.
-      const uninvoicedReceivable = round2(Math.max(0, netLedgerBalance - aging.totalOpenBalance));
-      if (uninvoicedReceivable > 0.01 && aging.openInvoiceCount === 0) {
-        aging.current = round2(aging.current + uninvoicedReceivable);
-        aging.totalOpenBalance = round2(aging.totalOpenBalance + uninvoicedReceivable);
+      // Reconcile aging to the ledger. Whatever the ledger holds beyond the open
+      // invoices is either an un-invoiced debit (opening balance, debit note),
+      // counted in Current, or an unapplied credit (unallocated advance, excess
+      // credit note), shown as a negative line. Aging total = ledger balance.
+      const residual = round2(netLedgerBalance - aging.totalOpenBalance);
+      if (residual > 0.005) {
+        aging.unappliedDebits = residual;
+        aging.current = round2(aging.current + residual);
+      } else if (residual < -0.005) {
+        aging.unappliedCredits = residual;
       }
+      aging.totalOpenBalance = round2(aging.totalOpenBalance + residual);
 
       const availableAdvances = (advRows || []).map((r: any) => ({
         id: r.id,
@@ -315,46 +355,56 @@ export class CustomerLedgerService {
 
     const { fromDate, toDate, documentType, divisionId, search, page = 1, limit = 100 } = options;
 
+    // Load every row for the customer once. Running balances are always
+    // computed over the full chronological history so that date, type and
+    // search filters only hide rows: they never restart the balance at zero.
     const qb = this.ledgerRepo.createQueryBuilder('l')
       .where('l.customerId = :customerId', { customerId })
       .andWhere('l.companyId = :companyId', { companyId });
-
-    if (fromDate) qb.andWhere('l.transactionDate >= :fromDate', { fromDate });
-    if (toDate) qb.andWhere('l.transactionDate <= :toDate', { toDate });
-    if (documentType && String(documentType).toUpperCase() !== 'ALL') {
-      qb.andWhere('l.documentType = :documentType', { documentType });
-    }
-    if (divisionId) qb.andWhere('l.divisionId = :divisionId', { divisionId });
-    if (search && String(search).trim()) {
-      const term = `%${String(search).trim()}%`;
-      qb.andWhere(
-        '(l.documentNumber ILIKE :term OR COALESCE(l.reference, \'\') ILIKE :term OR COALESCE(l.socNumber, \'\') ILIKE :term OR COALESCE(l.poReference, \'\') ILIKE :term OR COALESCE(l.notes, \'\') ILIKE :term)',
-        { term },
-      );
-    }
-
     qb.orderBy('l.transactionDate', 'ASC');
     qb.addOrderBy('l.createdAt', 'ASC');
+    const allRows = (await qb.getMany()) || [];
 
-    const allEntries = await qb.getMany();
+    // Customer's true balance across all divisions and dates (used for aging).
+    const fullBalance = round2(allRows.reduce((s, r) => s + (Number(r.debit) || 0) - (Number(r.credit) || 0), 0));
 
-    // Compute authoritative running balance chronologically
-    let running = 0;
-    let openingBalance = 0;
+    const from = fromDate ? String(fromDate).slice(0, 10) : null;
+    const to = toDate ? String(toDate).slice(0, 10) : null;
+    const scoped = divisionId ? allRows.filter((r) => r.divisionId === divisionId) : allRows;
+
+    // Opening Balance Brought Forward = net of every scoped row before fromDate.
+    let broughtForward = 0;
+    const periodRows: CustomerLedgerEntry[] = [];
+    for (const r of scoped) {
+      const day = toLedgerDay(r.transactionDate);
+      if (from && day < from) {
+        broughtForward = round4(broughtForward + (Number(r.debit) || 0) - (Number(r.credit) || 0));
+        continue;
+      }
+      if (to && day > to) continue;
+      periodRows.push(r);
+    }
+
+    let running = broughtForward;
+    let openingBalanceDocs = 0;
     let totalInvoiced = 0;
     let totalDebitNotes = 0;
     let totalReceiptsAndAdvances = 0;
     let totalReturnsAndCredits = 0;
+    let totalDebit = 0;
+    let totalCredit = 0;
 
-    const computedEntries = allEntries.map((entry) => {
+    for (const entry of periodRows) {
       const debit = Number(entry.debit) || 0;
       const credit = Number(entry.credit) || 0;
       running = round4(running + debit - credit);
       entry.runningBalance = running;
+      totalDebit = round4(totalDebit + debit);
+      totalCredit = round4(totalCredit + credit);
 
       switch (entry.documentType) {
         case CustomerDocumentType.OPENING_BALANCE:
-          openingBalance = round2(openingBalance + debit - credit);
+          openingBalanceDocs = round2(openingBalanceDocs + debit - credit);
           break;
         case CustomerDocumentType.SALES_INVOICE:
           totalInvoiced = round2(totalInvoiced + debit);
@@ -373,17 +423,29 @@ export class CustomerLedgerService {
         default:
           break;
       }
+    }
 
-      return entry;
+    // Type / search filters only hide rows; each visible row keeps its true running balance.
+    const typeFilter = documentType && String(documentType).toUpperCase() !== 'ALL' ? String(documentType) : null;
+    const term = search && String(search).trim() ? String(search).trim().toLowerCase() : null;
+    const computedEntries = periodRows.filter((e) => {
+      if (typeFilter && e.documentType !== typeFilter) return false;
+      if (term) {
+        const hay = [e.documentNumber, e.reference, e.socNumber, e.poReference, e.notes]
+          .map((v) => String(v || '').toLowerCase())
+          .join(' ');
+        if (!hay.includes(term)) return false;
+      }
+      return true;
     });
 
-    const totalDebit = round4(computedEntries.reduce((acc, curr) => acc + (Number(curr.debit) || 0), 0));
-    const totalCredit = round4(computedEntries.reduce((acc, curr) => acc + (Number(curr.credit) || 0), 0));
-    const outstanding = round4(totalDebit - totalCredit);
-    const lastEntry = computedEntries[computedEntries.length - 1];
+    // Closing balance of the selected period (equals the full balance when unfiltered).
+    const outstanding = round4(running);
+    const openingBalance = from ? round2(broughtForward) : openingBalanceDocs;
+    const lastEntry = periodRows[periodRows.length - 1];
 
     const { aging, unadjustedAdvanceBalance, openInvoices, availableAdvances, divisionMap } =
-      await this.fetchCustomerAgingAndOpenDocs(customerId, companyId, Math.max(0, outstanding));
+      await this.fetchCustomerAgingAndOpenDocs(customerId, companyId, fullBalance);
 
     const openInvMap = new Map(openInvoices.map((inv) => [inv.invoiceNo, inv]));
     const todayUtc = new Date();
@@ -415,6 +477,9 @@ export class CustomerLedgerService {
       customerName: customer.name,
       currency: customer.currencyCode || 'PKR',
       openingBalance,
+      openingBalanceBroughtForward: round2(broughtForward),
+      closingBalance: round2(outstanding),
+      fullBalance,
       totalInvoiced,
       totalDebitNotes,
       totalReceiptsAndAdvances,
@@ -537,10 +602,13 @@ export class CustomerLedgerService {
   ): Promise<number | null> {
     const ledgerRepo = manager ? manager.getRepository(CustomerLedgerEntry) : this.ledgerRepo;
     const custRepo = manager ? manager.getRepository(Customer) : this.customerRepo;
-    const row = await ledgerRepo.findOne({
+    // After an Admin cancel + reopen the invoice has several SALES_INVOICE rows
+    // (original debit, REV- credit, re-posted debit); restate the live debit.
+    const rows = await ledgerRepo.find({
       where: { companyId, salesInvoiceId, documentType: CustomerDocumentType.SALES_INVOICE },
-      order: { createdAt: 'ASC' },
+      order: { createdAt: 'DESC' },
     });
+    const row = rows.find((r) => (Number(r.debit) || 0) > 0);
     if (!row) return null;
     const previous = Number(row.debit) || 0;
     const next = round4(newDebit);
@@ -573,33 +641,186 @@ export class CustomerLedgerService {
     if (!customer) throw new NotFoundException(`Customer '${customerId}' not found`);
 
     const docNum = `OB-${customer.customerCode}`;
-    const existing = await this.ledgerRepo.findOne({
-      where: { customerId, documentNumber: docNum },
-    });
-    if (existing) {
-      existing.debit = type === 'DEBIT' ? amount : 0;
-      existing.credit = type === 'CREDIT' ? amount : 0;
-      existing.updatedBy = userId || null;
-      const saved = await this.ledgerRepo.save(existing);
-      await this.recalculateRunningBalances(customerId, companyId);
-      return saved;
-    }
+    const safeAmount = round4(Math.abs(Number(amount) || 0));
 
-    return this.recordEntry(
+    // Ledger row and its GL journal are written in one transaction so the
+    // customer ledger and GL Accounts Receivable (1100) never drift apart.
+    const work = async (manager?: EntityManager): Promise<CustomerLedgerEntry> => {
+      const ledgerRepo = manager ? manager.getRepository(CustomerLedgerEntry) : this.ledgerRepo;
+      const existing = await ledgerRepo.findOne({
+        where: { companyId, customerId, documentNumber: docNum },
+      });
+      let saved: CustomerLedgerEntry;
+      if (existing) {
+        existing.debit = type === 'DEBIT' ? safeAmount : 0;
+        existing.credit = type === 'CREDIT' ? safeAmount : 0;
+        existing.updatedBy = userId || null;
+        saved = await ledgerRepo.save(existing);
+        await this.recalculateRunningBalances(customerId, companyId, manager);
+      } else {
+        saved = await this.recordEntry(
+          companyId,
+          customerId,
+          {
+            transactionDate: customer.customerSince || new Date(),
+            documentType: CustomerDocumentType.OPENING_BALANCE,
+            documentNumber: docNum,
+            reference: 'Initial Opening Balance Migration',
+            debit: type === 'DEBIT' ? safeAmount : 0,
+            credit: type === 'CREDIT' ? safeAmount : 0,
+            currency: customer.currencyCode || 'PKR',
+            notes: `Opening balance (${type}) recorded for customer ${customer.name}`,
+          },
+          userId,
+          manager,
+        );
+      }
+      await this.syncOpeningBalanceGl(companyId, customerId, userId, manager);
+      return saved;
+    };
+
+    const txManager: any = (this.ledgerRepo as any).manager;
+    if (txManager && typeof txManager.transaction === 'function') {
+      return txManager.transaction((m: EntityManager) => work(m));
+    }
+    return work();
+  }
+
+  /**
+   * Brings the GL in line with the customer's opening-balance ledger rows.
+   * Compares the customer's OPENING_BALANCE ledger net with what is already
+   * posted to AR 1100 under reference CUSTOMER_OPENING_BALANCE for this
+   * customer, and posts the difference (DR 1100 / CR 3900 Opening Balance
+   * Equity, or the reverse). Idempotent: a second call posts nothing.
+   * Returns the amount posted (0 when already in step, null when the GL is not wired).
+   */
+  async syncOpeningBalanceGl(
+    companyId: string,
+    customerId: string,
+    userId?: string | null,
+    manager?: EntityManager,
+  ): Promise<number | null> {
+    const mgr: any = manager || (this.ledgerRepo as any).manager;
+    if (!this.autoPosting || !mgr || typeof mgr.query !== 'function') return null;
+
+    const [ledRows, glRows]: [any[], any[]] = await Promise.all([
+      mgr.query(
+        `SELECT COALESCE(SUM(debit - credit), 0) AS net, MIN(transaction_date) AS first_date, MAX(division_id::text) AS division_id
+         FROM public.customer_ledger
+         WHERE company_id = $1 AND customer_id = $2 AND document_type = 'OPENING_BALANCE'`,
+        [companyId, customerId],
+      ),
+      mgr.query(
+        `SELECT COALESCE(SUM(l.debit - l.credit), 0) AS net
+         FROM public.finance_journal_lines l
+         JOIN public.finance_journals j ON j.id = l.journal_id AND j.status = 'POSTED'
+         JOIN public.finance_accounts fa ON fa.id = l.account_id
+         WHERE j.company_id = $1 AND j.reference_type = 'CUSTOMER_OPENING_BALANCE'
+           AND j.party_id = $2 AND fa.account_code = '1100'`,
+        [companyId, customerId],
+      ),
+    ]);
+    const ledgerNet = round2(Number(ledRows?.[0]?.net) || 0);
+    const glNet = round2(Number(glRows?.[0]?.net) || 0);
+    const delta = round2(ledgerNet - glNet);
+    if (Math.abs(delta) < 0.01) return 0;
+
+    const abs = Math.abs(delta);
+    const entryDate = ledRows?.[0]?.first_date ? new Date(ledRows[0].first_date) : new Date();
+    await this.autoPosting.postAutoJournal({
       companyId,
-      customerId,
-      {
-        transactionDate: customer.customerSince || new Date(),
-        documentType: CustomerDocumentType.OPENING_BALANCE,
-        documentNumber: docNum,
-        reference: 'Initial Opening Balance Migration',
-        debit: type === 'DEBIT' ? amount : 0,
-        credit: type === 'CREDIT' ? amount : 0,
-        currency: customer.currencyCode || 'PKR',
-        notes: `Opening balance (${type}) recorded for customer ${customer.name}`,
-      },
-      userId,
-    );
+      journalType: JournalType.GENERAL,
+      voucherType: 'JV',
+      entryDate,
+      description: `Customer opening balance ${delta > 0 ? 'posted' : 'reduced'} (Rs ${abs.toLocaleString()})`,
+      referenceType: 'CUSTOMER_OPENING_BALANCE',
+      referenceId: customerId,
+      divisionId: ledRows?.[0]?.division_id || null,
+      partyType: 'CUSTOMER',
+      partyId: customerId,
+      actorId: userId || undefined,
+      manager,
+      lines:
+        delta > 0
+          ? [
+              { accountCode: '1100', debit: abs, credit: 0, description: 'Accounts Receivable - customer opening balance' },
+              { accountCode: '3900', accountCodes: ['3900', '3100'], debit: 0, credit: abs, description: 'Opening Balance Equity' },
+            ]
+          : [
+              { accountCode: '3900', accountCodes: ['3900', '3100'], debit: abs, credit: 0, description: 'Opening Balance Equity' },
+              { accountCode: '1100', debit: 0, credit: abs, description: 'Accounts Receivable - customer opening balance reduced' },
+            ],
+    });
+    return delta;
+  }
+
+  /**
+   * Company-wide AR reconciliation:
+   *   Customer Ledger (sub-ledger) = GL AR 1100 − GL Customer Advances 2100.
+   * Also lists customers whose opening balances are not yet posted to the GL.
+   */
+  async getArReconciliation(companyId: string) {
+    const mgr: any = (this.ledgerRepo as any).manager;
+    const [subRows, glRows, obRows]: [any[], any[], any[]] = await Promise.all([
+      mgr.query(
+        `SELECT COALESCE(SUM(debit - credit), 0) AS net,
+                COALESCE(SUM(debit - credit) FILTER (WHERE document_type = 'OPENING_BALANCE'), 0) AS opening
+         FROM public.customer_ledger WHERE company_id = $1`,
+        [companyId],
+      ),
+      mgr.query(
+        `SELECT fa.account_code, COALESCE(SUM(l.debit - l.credit), 0) AS net
+         FROM public.finance_journal_lines l
+         JOIN public.finance_journals j ON j.id = l.journal_id AND j.status = 'POSTED'
+         JOIN public.finance_accounts fa ON fa.id = l.account_id
+         WHERE j.company_id = $1 AND fa.account_code IN ('1100', '2100', '2050')
+         GROUP BY fa.account_code`,
+        [companyId],
+      ),
+      mgr.query(
+        `WITH ob AS (
+           SELECT customer_id, SUM(debit - credit) AS net FROM public.customer_ledger
+           WHERE company_id = $1 AND document_type = 'OPENING_BALANCE' GROUP BY customer_id),
+         gl AS (
+           SELECT j.party_id AS customer_id, SUM(l.debit - l.credit) AS net
+           FROM public.finance_journal_lines l
+           JOIN public.finance_journals j ON j.id = l.journal_id AND j.status = 'POSTED'
+           JOIN public.finance_accounts fa ON fa.id = l.account_id
+           WHERE j.company_id = $1 AND j.reference_type = 'CUSTOMER_OPENING_BALANCE' AND fa.account_code = '1100'
+           GROUP BY j.party_id)
+         SELECT c.id, c.customer_code, c.name, COALESCE(ob.net, 0) AS ledger_opening, COALESCE(gl.net, 0) AS gl_opening
+         FROM ob JOIN public.customers c ON c.id = ob.customer_id
+         LEFT JOIN gl ON gl.customer_id = ob.customer_id
+         WHERE ABS(COALESCE(ob.net, 0) - COALESCE(gl.net, 0)) > 0.01
+         ORDER BY c.customer_code`,
+        [companyId],
+      ),
+    ]);
+    const byCode = new Map<string, number>((glRows || []).map((r: any) => [r.account_code, Number(r.net) || 0]));
+    const glAr = round2(byCode.get('1100') || 0);
+    // 2100/2050 are credit-normal liabilities: their balance is credit − debit.
+    const glAdvances = round2(-((byCode.get('2100') || 0) + (byCode.get('2050') || 0)));
+    const subledger = round2(Number(subRows?.[0]?.net) || 0);
+    const expectedSubledger = round2(glAr - glAdvances);
+    const difference = round2(subledger - expectedSubledger);
+    return {
+      customerLedgerBalance: subledger,
+      openingBalancesInLedger: round2(Number(subRows?.[0]?.opening) || 0),
+      glAccountsReceivable1100: glAr,
+      glCustomerAdvances2100: glAdvances,
+      glNetReceivable: expectedSubledger,
+      difference,
+      isReconciled: Math.abs(difference) < 0.01,
+      formula: 'Customer Ledger = AR 1100 − Customer Advances 2100',
+      unpostedOpeningBalances: (obRows || []).map((r: any) => ({
+        customerId: r.id,
+        customerCode: r.customer_code,
+        customerName: r.name,
+        ledgerOpeningBalance: round2(Number(r.ledger_opening) || 0),
+        glOpeningBalance: round2(Number(r.gl_opening) || 0),
+        difference: round2((Number(r.ledger_opening) || 0) - (Number(r.gl_opening) || 0)),
+      })),
+    };
   }
 
   /**
@@ -639,13 +860,13 @@ export class CustomerLedgerService {
 
     if (options.fromDate) qb.andWhere('l.transactionDate >= :fromDate', { fromDate: options.fromDate });
     if (options.toDate) qb.andWhere('l.transactionDate <= :toDate', { toDate: options.toDate });
-    if (options.documentType && String(options.documentType).toUpperCase() !== 'ALL') {
-      qb.andWhere('l.documentType = :documentType', { documentType: options.documentType });
-    }
     if (options.divisionId) qb.andWhere('l.divisionId = :divisionId', { divisionId: options.divisionId });
 
     qb.orderBy('l.transactionDate', 'ASC').addOrderBy('l.createdAt', 'ASC');
-    const periodEntries = await qb.getMany();
+    const periodEntries = (await qb.getMany()) || [];
+    // A document-type filter only hides rows; running balances stay true.
+    const statementTypeFilter =
+      options.documentType && String(options.documentType).toUpperCase() !== 'ALL' ? String(options.documentType) : null;
 
     let currentBal = openingBalance;
     let periodDebit = 0;
@@ -666,13 +887,23 @@ export class CustomerLedgerService {
     });
 
     const closingBalance = round2(currentBal);
+    const fullBalanceRow: any = await this.ledgerRepo.manager
+      ?.query?.(
+        `SELECT COALESCE(SUM(debit - credit), 0) AS bal FROM public.customer_ledger WHERE company_id = $1 AND customer_id = $2`,
+        [companyId, customerId],
+      )
+      ?.catch?.(() => null);
+    const fullBalance = Array.isArray(fullBalanceRow) && fullBalanceRow[0] ? round2(Number(fullBalanceRow[0].bal) || 0) : closingBalance;
     const { aging, unadjustedAdvanceBalance, divisionMap } = await this.fetchCustomerAgingAndOpenDocs(
       customerId,
       companyId,
-      Math.max(0, closingBalance),
+      fullBalance,
     );
 
-    const enrichedEntries = computedEntries.map((e: any) => ({
+    const visibleEntries = statementTypeFilter
+      ? computedEntries.filter((e: any) => e.documentType === statementTypeFilter)
+      : computedEntries;
+    const enrichedEntries = visibleEntries.map((e: any) => ({
       ...e,
       divisionName: e.divisionId ? divisionMap.get(e.divisionId) || null : null,
     }));

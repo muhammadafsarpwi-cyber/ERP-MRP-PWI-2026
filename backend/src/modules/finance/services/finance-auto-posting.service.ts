@@ -54,6 +54,7 @@ export const CORPORATE_COA_SEED: CorporateCoaSeedItem[] = [
   { code: '2200', name: 'Short-term Loans', type: AccountType.LIABILITY, nb: NormalBalance.CREDIT, groupClass: 'LIABILITY' },
   { code: '3000', name: "Owner's Capital", type: AccountType.EQUITY, nb: NormalBalance.CREDIT, groupClass: 'EQUITY' },
   { code: '3100', name: 'Retained Earnings', type: AccountType.EQUITY, nb: NormalBalance.CREDIT, groupClass: 'EQUITY' },
+  { code: '3900', name: 'Opening Balance Equity', type: AccountType.EQUITY, nb: NormalBalance.CREDIT, groupClass: 'EQUITY' },
   { code: '4000', name: 'Local Sales Revenue', type: AccountType.REVENUE, nb: NormalBalance.CREDIT, groupClass: 'REVENUE' },
   { code: '4090', name: 'Sales Returns & Allowances', type: AccountType.REVENUE, nb: NormalBalance.DEBIT, groupClass: 'REVENUE' },
   { code: '4100', name: 'Scrap & By-Product Sales', type: AccountType.REVENUE, nb: NormalBalance.CREDIT, groupClass: 'REVENUE' },
@@ -376,14 +377,7 @@ export class FinanceAutoPostingService {
     },
   ) {
     const journalRepo = manager ? manager.getRepository(FinanceJournal) : this.journalRepo;
-    const existing = await journalRepo.findOne({
-      where: {
-        companyId,
-        referenceType: 'SALES_INVOICE',
-        referenceId: invoiceId,
-        journalType: JournalType.SALES_INVOICE,
-      },
-    });
+    const existing = await this.findActiveJournal(journalRepo, companyId, 'SALES_INVOICE', invoiceId, JournalType.SALES_INVOICE);
     if (existing) return existing;
 
     let subtotal = opts?.subtotal;
@@ -722,14 +716,7 @@ export class FinanceAutoPostingService {
     manager?: EntityManager;
   }) {
     const journalRepo = input.manager ? input.manager.getRepository(FinanceJournal) : this.journalRepo;
-    const existing = await journalRepo.findOne({
-      where: {
-        companyId: input.companyId,
-        referenceType: 'SALES_RETURN',
-        referenceId: input.returnId,
-        journalType: JournalType.SALES_RETURN,
-      },
-    });
+    const existing = await this.findActiveJournal(journalRepo, input.companyId, 'SALES_RETURN', input.returnId, JournalType.SALES_RETURN);
     if (existing) return existing;
 
     const total = Math.round(Number(input.totalAmount || 0) * 10000) / 10000;
@@ -902,6 +889,34 @@ export class FinanceAutoPostingService {
             { accountCode: '1210', debit: 0, credit: amount, description: `${label} - inventory reduction - ${input.grnNumber}` },
           ],
     });
+  }
+
+  /**
+   * Idempotency lookup for document postings: returns a POSTED journal of the
+   * document that has NOT been reversed by reverseDocumentJournals. A
+   * document that was cancelled (reversed) and later re-posted therefore gets
+   * a fresh journal instead of silently reusing the reversed one.
+   */
+  async findActiveJournal(
+    journalRepo: Repository<FinanceJournal>,
+    companyId: string,
+    referenceType: string,
+    referenceId: string,
+    journalType?: JournalType,
+  ): Promise<FinanceJournal | null> {
+    const where: any = { companyId, referenceType, referenceId, ...(journalType ? { journalType } : {}) };
+    if (!journalRepo || typeof journalRepo.find !== 'function') {
+      return (await journalRepo?.findOne?.({ where })) || null;
+    }
+    const found = (await journalRepo.find({ where, order: { createdAt: 'ASC' } })) || [];
+    const posted = found.filter((j) => !j.status || j.status === JournalStatus.POSTED);
+    if (!posted.length) return null;
+    const reversals =
+      (await journalRepo.find({ where: { companyId, referenceType: `${referenceType}_REVERSAL`, referenceId } })) || [];
+    const reversed = new Set(
+      reversals.map((j) => (String(j.description || '').match(/Reversal of (\S+)/) || [])[1]).filter(Boolean),
+    );
+    return posted.find((j) => !reversed.has(j.journalNumber)) || null;
   }
 
   /**

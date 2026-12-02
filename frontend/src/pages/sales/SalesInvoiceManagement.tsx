@@ -37,6 +37,7 @@ import dayjs from 'dayjs';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import './SalesInvoiceManagement.css';
+import { ArAdminActions } from '../../components/sales/ArAdminActions';
 import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { printInvoiceDocument, printPaymentReceiptVoucher, printTableList } from '../../utils/printTemplates';
 import {
@@ -1475,13 +1476,12 @@ const SalesInvoiceManagement: React.FC = () => {
                 </button>
               </Tooltip>
             )}
-            {canUpdate && (
+            {canUpdate && canApprovePost && (
               <Tooltip title="Cancel Invoice">
                 <button
                   type="button"
                   className="inv-action-btn inv-btn-cancel"
                   onClick={() => requestActionConfirmation(record, 'cancel')}
-                  disabled={lowerStatus === 'cancelled' || lowerStatus === 'paid'}
                 >
                   <StopOutlined />
                 </button>
@@ -1493,12 +1493,53 @@ const SalesInvoiceManagement: React.FC = () => {
                   type="button"
                   className="inv-action-btn inv-btn-delete"
                   onClick={() => requestActionConfirmation(record, 'delete')}
-                  disabled={lowerStatus === 'posted' || lowerStatus === 'paid'}
+                  disabled={!canApprovePost && lowerStatus !== 'cancelled'}
                 >
                   <DeleteOutlined />
                 </button>
               </Tooltip>
             )}
+            {(() => {
+              const no = record.invoiceNo || 'invoice';
+              const base = `/sales/invoices/${record.id}`;
+              const acts = [] as React.ComponentProps<typeof ArAdminActions>['actions'];
+              if (!canApprovePost && lowerStatus !== 'cancelled') {
+                acts.push({
+                  key: 'cancel', label: 'Cancel & Reverse Invoice', method: 'patch', path: `${base}/admin-cancel`,
+                  danger: true, supportsForce: true,
+                  title: `Cancel and reverse invoice ${no}?`, okText: 'Cancel Invoice',
+                  description: 'The revenue, tax and receivable GL journal is reversed and an offsetting entry is posted to the customer ledger. If payments or credit notes exist you will be asked to confirm a forced cascade reversal.',
+                  success: `Invoice ${no} cancelled and reversed.`,
+                });
+                acts.push({
+                  key: 'delete', label: 'Reverse & Delete Invoice', method: 'delete', path: base,
+                  danger: true, supportsForce: true,
+                  title: `Reverse and delete invoice ${no}?`, okText: 'Delete Invoice',
+                  description: 'The invoice is fully reversed (GL and customer ledger) and moved to the Recycle Bin. If payments or credit notes exist you will be asked to confirm a forced cascade reversal.',
+                  success: `Invoice ${no} reversed and moved to the Recycle Bin.`,
+                });
+              }
+              if (lowerStatus === 'cancelled') {
+                acts.push({
+                  key: 'reopen', label: 'Reopen Invoice', method: 'patch', path: `${base}/reopen`,
+                  title: `Reopen invoice ${no}?`, okText: 'Reopen Invoice',
+                  description: 'An invoice that had been posted is posted again to the GL and the customer ledger. An unposted invoice returns to Pending.',
+                  success: `Invoice ${no} reopened.`,
+                });
+              }
+              return (
+                <ArAdminActions
+                  documentLabel="Invoice"
+                  code={no}
+                  actions={acts}
+                  onDone={() => {
+                    triggerTabRefresh('/customers');
+                    triggerTabRefresh('/dashboard');
+                    fetchData(page, pageSize);
+                  }}
+                />
+              );
+            })()}
           </div>
         );
       },

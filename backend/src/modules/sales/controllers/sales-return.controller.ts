@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Patch, Body, Param, Query, Req, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { SalesReturnService } from '../services/sales-return.service';
+import { ArReversalService } from '../services/ar-reversal.service';
 import { CreateSalesReturnDto, ReceiveSalesReturnDto, RejectSalesReturnDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
@@ -15,7 +16,10 @@ import { divisionScopeFromRequest } from '../../../common/division-scope.util';
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class SalesReturnController {
-  constructor(private readonly service: SalesReturnService) {}
+  constructor(
+    private readonly service: SalesReturnService,
+    private readonly reversalService: ArReversalService,
+  ) {}
 
   /** Server-derived division scope for this request (see SalesOrderController). */
   private divisionScope(req: any): string[] | undefined {
@@ -171,10 +175,40 @@ export class SalesReturnController {
   @RequirePermission('sales.returns.approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel sales return' })
-  async cancel(@Req() req: any, @Param('id') id: string) {
+  async cancel(@Req() req: any, @Param('id') id: string, @Body() body: any) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
+    // A reason routes to the Administrator path, which can also undo a posted
+    // credit note and returned stock. Without one, only unposted returns cancel.
+    if (body?.reason) {
+      const data = await this.reversalService.reverseCreditNote(id, body.reason, req, companyId, this.divisionScope(req), 'CANCEL');
+      return { success: true, data, message: `Sales return ${data.returnNumber} cancelled and reversed` };
+    }
     const salesReturn = await this.service.cancel(id, userId, companyId, this.divisionScope(req));
     return { success: true, data: salesReturn, message: 'Sales return cancelled' };
+  }
+
+  @Patch(':id/reverse-credit-note')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.returns.approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: reverse a posted credit note (GL, invoice balance and customer ledger restored)' })
+  async reverseCreditNote(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const data = await this.reversalService.reverseCreditNote(
+      id, body?.reason, req, req.erpUser?.defaultCompanyId, this.divisionScope(req), 'REVERSE',
+    );
+    return { success: true, data, message: `Credit note ${data.creditNoteNumber || data.returnNumber} reversed` };
+  }
+
+  @Patch(':id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.returns.approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: reopen a cancelled or rejected sales return' })
+  async reopen(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const data = await this.reversalService.reopenReturn(id, body?.reason, req, req.erpUser?.defaultCompanyId, this.divisionScope(req));
+    return { success: true, data, message: `Sales return ${data.returnNumber} reopened` };
   }
 }

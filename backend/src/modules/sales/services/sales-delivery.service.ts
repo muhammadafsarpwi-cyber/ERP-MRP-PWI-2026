@@ -1988,7 +1988,6 @@ export class SalesDeliveryService implements OnModuleInit {
       requestedDueDate: options?.dueDate,
       customerPaymentTerms,
       customerCreditDays,
-      fallbackExpectedDate: delivery.expectedDate,
     });
 
     const socDisplay = delivery.salesOrderNumber || delivery.salesOrder?.orderNumber || null;

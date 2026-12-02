@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { SalesInvoiceService } from '../services/sales-invoice.service';
+import { ArReversalService } from '../services/ar-reversal.service';
 import { CreateSalesInvoiceDto } from '../dto';
 import { RecordInvoicePaymentDto } from '../dto/customer-receipt.dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
@@ -17,7 +18,10 @@ import { divisionScopeFromRequest } from '../../../common/division-scope.util';
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class SalesInvoiceController {
-  constructor(private readonly service: SalesInvoiceService) {}
+  constructor(
+    private readonly service: SalesInvoiceService,
+    private readonly reversalService: ArReversalService,
+  ) {}
 
   /** Server-derived division scope for this request (see SalesOrderController). */
   private divisionScope(req: any): string[] | undefined {
@@ -121,10 +125,40 @@ export class SalesInvoiceController {
   @RequirePermission('sales.invoices.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Move an unpaid invoice to the Recycle Bin (reversible)' })
-  async remove(@Req() req: any, @Param('id') id: string) {
+  async remove(@Req() req: any, @Param('id') id: string, @Body() body: any, @Query('reason') reasonQuery?: string) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
+    // A reason routes to the Administrator path, which reverses a posted invoice first.
+    const reason = body?.reason ?? reasonQuery;
+    if (reason) {
+      const data = await this.reversalService.deleteInvoice(id, reason, body?.force === true, req, companyId, this.divisionScope(req));
+      return { success: true, data, message: `Invoice ${data.invoiceNo} reversed and moved to the Recycle Bin` };
+    }
     const invoice = await this.service.remove(id, userId, companyId, this.divisionScope(req));
     return { success: true, data: invoice, message: 'Invoice moved to the Recycle Bin' };
+  }
+
+  @Patch(':id/admin-cancel')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.invoices.post', 'sales.invoices.update', 'sales.invoices.delete')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: cancel and reverse a posted invoice (optional forced cascade of payments and credit notes)' })
+  async adminCancel(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const data = await this.reversalService.cancelInvoice(
+      id, body?.reason, body?.force === true, req, req.erpUser?.defaultCompanyId, this.divisionScope(req),
+    );
+    return { success: true, data, message: `Invoice ${data.invoiceNo} cancelled and reversed` };
+  }
+
+  @Patch(':id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.invoices.post', 'sales.invoices.update')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: reopen a cancelled invoice (re-posted when it had been posted)' })
+  async reopen(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const data = await this.reversalService.reopenInvoice(id, body?.reason, req, req.erpUser?.defaultCompanyId, this.divisionScope(req));
+    return { success: true, data, message: `Invoice ${data.invoiceNo} reopened` };
   }
 }
