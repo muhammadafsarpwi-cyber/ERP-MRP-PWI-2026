@@ -14,6 +14,8 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { ProcurementAdminActions, ProcurementDocActions } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { useUserStore } from '../../store/userStore';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 import { printGoodsReceiptDocument, printGatePassDocument } from '../../utils/printTemplates';
@@ -707,7 +709,7 @@ const GoodsReceiptManagement: React.FC = () => {
       dataIndex: 'receiptCode',
       key: 'receiptCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', whiteSpace: 'nowrap' }}>{code}</span>,
     },
     {
       title: 'PO / PR',
@@ -887,6 +889,21 @@ const GoodsReceiptManagement: React.FC = () => {
               </button>
             </Tooltip>
           )}
+
+          {/* PDF / WhatsApp export of the full GRN */}
+          <ProcurementDocActions hidePrint load={() => loadProcurementDoc('receipts', record.id)} />
+
+          {/* Administrator: cancel any stage, reopen, delete (posted receipts are reversed first) */}
+          <ProcurementAdminActions
+            documentLabel="Goods receipt"
+            code={record.receiptCode}
+            status={record.status}
+            endpoint={`/procurement/receipts/${record.id}`}
+            cancelStatuses={['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED']}
+            deleteStatuses={[]}
+            reopenStatuses={['CANCELLED', 'REJECTED']}
+            onDone={() => fetchData(page)}
+          />
 
           {/* 7. Delete (allowed for DRAFT, REJECTED, CANCELLED) */}
           {(record.status === 'DRAFT' || record.status === 'REJECTED' || record.status === 'CANCELLED') && (

@@ -17,6 +17,9 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
+import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 import { printHtmlContent } from '../../utils/printTemplates';
@@ -120,6 +123,8 @@ const statusColorMap: Record<string, string> = {
 
 const PurchaseRequisitionManagement: React.FC = () => {
   const { message } = App.useApp();
+  const confirmAction = useConfirmedAction();
+  const { isAdmin } = usePermission();
   const navigate = useNavigate();
   const [data, setData] = useState<PurchaseRequisition[]>([]);
   const [loading, setLoading] = useState(false);
@@ -605,14 +610,24 @@ const PurchaseRequisitionManagement: React.FC = () => {
     }
   };
 
-  const handleAction = async (id: string, action: string) => {
-    try {
-      await apiService.patch(`/procurement/requisitions/${id}/${action}`);
-      message.success(`Purchase requisition marked as ${action}ed`);
-      fetchData(page);
-    } catch {
-      message.error(`Failed to ${action} purchase requisition`);
-    }
+  const PR_ACTIONS: Record<string, { label: string; past: string; content: string; danger?: boolean }> = {
+    submit: { label: 'Submit', past: 'submitted for approval', content: 'The requisition is sent to Procurement for approval and can no longer be edited by the requester.' },
+    approve: { label: 'Approve', past: 'approved', content: 'The requisition is approved and can be converted into an RFQ or a purchase order.' },
+    cancel: { label: 'Cancel Requisition', past: 'cancelled', content: 'The requisition will be cancelled.', danger: true },
+  };
+
+  const handleAction = (id: string, action: string, code?: string) => {
+    const a = PR_ACTIONS[action];
+    return confirmAction({
+      title: `${a.label}: purchase requisition ${code || ''}?`,
+      content: a.content,
+      okText: a.label,
+      danger: a.danger,
+      withReason: action === 'cancel',
+      run: (reason) => apiService.patch(`/procurement/requisitions/${id}/${action}`, reason ? { reason } : undefined),
+      success: `Purchase requisition ${code || ''} ${a.past}.`,
+      onDone: () => fetchData(page),
+    });
   };
 
   const parsePrMeta = useCallback((item: any) => {
@@ -817,9 +832,9 @@ const PurchaseRequisitionManagement: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 260,
+      width: 360,
       render: (_, record) => (
-        <Space size={4}>
+        <Space size={4} wrap>
           <Tooltip title="View Details">
             <Button
               size="small"
@@ -828,18 +843,26 @@ const PurchaseRequisitionManagement: React.FC = () => {
             />
           </Tooltip>
 
-          <Tooltip title={record.status === 'DRAFT' ? 'Edit Requisition' : 'Only DRAFT can be edited'}>
+          <Tooltip
+            title={
+              ['DRAFT', 'SUBMITTED'].includes(record.status)
+                ? 'Edit Requisition'
+                : isAdmin
+                  ? 'Edit Requisition (Administrator)'
+                  : 'Only DRAFT or SUBMITTED requisitions can be edited'
+            }
+          >
             <Button
               size="small"
               icon={<EditOutlined />}
               onClick={() => handleEdit(record)}
-              disabled={record.status !== 'DRAFT'}
+              disabled={!(['DRAFT', 'SUBMITTED'].includes(record.status) || isAdmin)}
             />
           </Tooltip>
 
           {record.status === 'DRAFT' && (
             <Tooltip title="Submit to Procurement">
-              <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'submit')}>
+              <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'submit', record.requisitionCode)}>
                 Submit
               </Button>
             </Tooltip>
@@ -847,7 +870,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
 
           {record.status === 'SUBMITTED' && (
             <Tooltip title="Approve Requisition">
-              <Button size="small" type="primary" icon={<CheckOutlined />} style={{ background: '#10b981', borderColor: '#10b981' }} onClick={() => handleAction(record.id, 'approve')}>
+              <Button size="small" type="primary" icon={<CheckOutlined />} style={{ background: '#10b981', borderColor: '#10b981' }} onClick={() => handleAction(record.id, 'approve', record.requisitionCode)}>
                 Approve
               </Button>
             </Tooltip>
@@ -866,26 +889,17 @@ const PurchaseRequisitionManagement: React.FC = () => {
             </Tooltip>
           )}
 
-          {(record.status === 'DRAFT' || record.status === 'SUBMITTED') && (
-            <Tooltip title="Cancel Requisition">
-              <Button size="small" danger icon={<CloseOutlined />} onClick={() => handleAction(record.id, 'cancel')}>
-                Cancel
-              </Button>
-            </Tooltip>
-          )}
-
-          <Popconfirm
-            title="Delete Requisition"
-            description="Are you sure you want to permanently delete this requisition?"
-            okText="Yes, Delete"
-            cancelText="No"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => handleDelete(record.id)}
-          >
-            <Tooltip title="Delete Requisition">
-              <Button size="small" danger icon={<DeleteOutlined />} />
-            </Tooltip>
-          </Popconfirm>
+          <ProcurementDocActions load={() => loadProcurementDoc('requisitions', record.id)} />
+          <ProcurementAdminActions
+            documentLabel="Purchase requisition"
+            code={record.requisitionCode}
+            status={record.status}
+            endpoint={`/procurement/requisitions/${record.id}`}
+            cancelStatuses={['DRAFT', 'SUBMITTED']}
+            deleteStatuses={['DRAFT', 'CANCELLED']}
+            reopenStatuses={['CANCELLED', 'APPROVED', 'SUBMITTED']}
+            onDone={() => fetchData(page)}
+          />
         </Space>
       ),
     },

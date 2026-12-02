@@ -6,6 +6,7 @@ import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card,
   Row, Col, DatePicker, Segmented, Badge, Modal, Empty, Spin,
   Descriptions, Divider,
+  Tooltip,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, SearchOutlined, SendOutlined, StopOutlined,
@@ -17,6 +18,9 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
+import { usePermission } from '../../hooks/usePermission';
 import { formatDecimal } from '../../utils/numberFormat';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 
@@ -64,6 +68,8 @@ const statusColorMap: Record<string, string> = {
 
 const RfqManagement: React.FC = () => {
   const { message } = App.useApp();
+  const confirmAction = useConfirmedAction();
+  const { isAdmin } = usePermission();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [compareModalOpen, setCompareModalOpen] = useState(false);
@@ -351,19 +357,22 @@ const RfqManagement: React.FC = () => {
     }
   };
 
-  const handleAction = async (id: string, action: string) => {
-    try {
-      await apiService.patch(`/procurement/rfqs/${id}/${action}`);
-      if (action === 'send') {
-        message.success('RFQ sent to supplier successfully! Moved to Sent stage.');
-      } else {
-        message.success(`RFQ ${action}ed successfully`);
-      }
-      fetchData(page);
-      fetchCounts();
-    } catch {
-      message.error(`Failed to ${action} RFQ`);
-    }
+  const handleAction = (id: string, action: string, code?: string) => {
+    const send = action === 'send';
+    return confirmAction({
+      title: send ? `Send RFQ ${code || ''} to the selected suppliers?` : `Cancel RFQ ${code || ''}?`,
+      content: send
+        ? 'The RFQ moves to the Sent stage and suppliers can submit quotations.'
+        : 'The RFQ will be cancelled and no further quotations can be recorded against it.',
+      okText: send ? 'Send RFQ' : 'Cancel RFQ',
+      danger: !send,
+      run: () => apiService.patch(`/procurement/rfqs/${id}/${action}`),
+      success: send ? `RFQ ${code || ''} sent to suppliers.` : `RFQ ${code || ''} cancelled.`,
+      onDone: () => {
+        fetchData(page);
+        fetchCounts();
+      },
+    });
   };
 
   // Comparative Statement Modal Handler (enterprise item-by-item matrix)
@@ -476,7 +485,7 @@ const RfqManagement: React.FC = () => {
       dataIndex: 'rfqCode',
       key: 'rfqCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', whiteSpace: 'nowrap' }}>{code}</span>,
     },
     {
       title: 'Title',
@@ -547,13 +556,13 @@ const RfqManagement: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 270,
+      width: 380,
       render: (_, record) => (
         <Space size="small" wrap>
           {record.status === 'DRAFT' && (
             <>
               <Button size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)} />
-              <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'send')}>
+              <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'send', record.rfqCode)}>
                 Send
               </Button>
             </>
@@ -593,11 +602,25 @@ const RfqManagement: React.FC = () => {
             </Button>
           )}
 
-          {record.status === 'DRAFT' && (
-            <Button size="small" danger icon={<StopOutlined />} onClick={() => handleAction(record.id, 'cancel')}>
-              Cancel
-            </Button>
+          {isAdmin && !['DRAFT', 'CANCELLED'].includes(record.status) && (
+            <Tooltip title="Edit (Administrator)">
+              <Button size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)} aria-label={`Edit ${record.rfqCode}`} />
+            </Tooltip>
           )}
+          <ProcurementDocActions load={() => loadProcurementDoc('rfqs', record.id)} />
+          <ProcurementAdminActions
+            documentLabel="RFQ"
+            code={record.rfqCode}
+            status={record.status}
+            endpoint={`/procurement/rfqs/${record.id}`}
+            cancelStatuses={['DRAFT', 'SENT']}
+            deleteStatuses={['DRAFT', 'CANCELLED']}
+            reopenStatuses={['CANCELLED', 'AWARDED', 'CLOSED']}
+            onDone={() => {
+              fetchData(page);
+              fetchCounts();
+            }}
+          />
         </Space>
       ),
     },

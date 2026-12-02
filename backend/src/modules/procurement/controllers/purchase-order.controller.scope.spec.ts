@@ -67,7 +67,7 @@ describe('PurchaseOrderController — company & division scope (H4/H5)', () => {
     ['findOne', (c: PurchaseOrderController, id: string) => c.findOne(restricted, id)],
     ['submit', (c: PurchaseOrderController, id: string) => c.submit(restricted, id)],
     ['approve', (c: PurchaseOrderController, id: string) => c.approve(restricted, id)],
-    ['cancel', (c: PurchaseOrderController, id: string) => c.cancel(restricted, id, 'x')],
+    ['cancel', (c: PurchaseOrderController, id: string) => c.cancel(restricted, id, { reason: 'x' })],
     ['close', (c: PurchaseOrderController, id: string) => c.close(restricted, id)],
     ['update', (c: PurchaseOrderController, id: string) => c.update(restricted, id, {} as any)],
     ['addLine', (c: PurchaseOrderController, id: string) => c.addLine(restricted, id, {})],
@@ -88,7 +88,7 @@ describe('PurchaseOrderController — company & division scope (H4/H5)', () => {
 
   it('create stamps the caller\'s company and refuses another', async () => {
     await controller.create(restricted, {} as any);
-    expect(service.create).toHaveBeenCalledWith(expect.objectContaining({ companyId: CO }));
+    expect(service.create).toHaveBeenCalledWith(expect.objectContaining({ companyId: CO }), undefined);
     await expect(controller.create(restricted, { companyId: OTHER_CO } as any)).rejects.toThrow(ForbiddenException);
   });
 });

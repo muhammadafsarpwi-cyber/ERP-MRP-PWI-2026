@@ -1,14 +1,17 @@
-import { Controller, Get, Post, Patch, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Request, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Request, ForbiddenException, BadRequestException , UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PurchaseInvoiceService } from '../services/purchase-invoice.service';
 import { CreatePurchaseInvoiceDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { ProcurementAuditInterceptor } from '../interceptors/procurement-audit.interceptor';
+import { buildActorContext } from '../utils/procurement-actor.util';
 
 @ApiTags('procurement/invoices')
 @Controller('procurement/invoices')
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard)
+@UseInterceptors(ProcurementAuditInterceptor)
 @ApiBearerAuth()
 export class PurchaseInvoiceController {
   constructor(private readonly service: PurchaseInvoiceService) {}
@@ -110,10 +113,46 @@ export class PurchaseInvoiceController {
   @RequirePermission('procurement.invoice.update', 'procurement.invoice.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel purchase invoice' })
-  async cancel(@Param('id') id: string, @Request() req: any) {
+  async cancel(@Param('id') id: string, @Body() body: { reason?: string; force?: boolean }, @Request() req: any) {
     const companyId = this.resolveCompany(req, req.query?.companyId);
-    const invoice = await this.service.cancel(id, companyId, this.getUserId(req));
+    const ctx = await buildActorContext(req, this.service.manager);
+    const invoice = await this.service.cancel(id, companyId, this.getUserId(req), ctx, { reason: body?.reason, force: body?.force === true });
     return { success: true, data: invoice, message: 'Purchase invoice cancelled' };
+  }
+
+  @Patch(':id')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('procurement.invoice.update')
+  @ApiOperation({ summary: 'Edit purchase invoice (DRAFT; Administrators may edit approved, unpaid invoices)' })
+  async update(@Param('id') id: string, @Body() dto: any, @Request() req: any) {
+    const companyId = this.resolveCompany(req, req.query?.companyId);
+    const invoice = await this.service.update(id, dto, companyId, this.getUserId(req), await buildActorContext(req, this.service.manager));
+    return { success: true, data: invoice, message: 'Purchase invoice updated successfully' };
+  }
+
+  @Patch(':id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('procurement.invoice.update', 'procurement.invoice.approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reopen a cancelled or approved purchase invoice as DRAFT (Administrator only)' })
+  async reopen(@Param('id') id: string, @Body() body: { reason?: string }, @Request() req: any) {
+    const companyId = this.resolveCompany(req, req.query?.companyId);
+    const invoice = await this.service.reopen(id, companyId, await buildActorContext(req, this.service.manager), body?.reason);
+    return { success: true, data: invoice, message: 'Purchase invoice reopened as draft' };
+  }
+
+  @Delete(':id')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('procurement.invoice.delete')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Delete purchase invoice' })
+  async remove(@Param('id') id: string, @Request() req: any) {
+    const companyId = this.resolveCompany(req, req.query?.companyId);
+    const removed = await this.service.remove(id, companyId, await buildActorContext(req, this.service.manager));
+    return { success: true, data: removed, message: 'Purchase invoice deleted successfully' };
   }
 
   @Patch(':id/record-payment')

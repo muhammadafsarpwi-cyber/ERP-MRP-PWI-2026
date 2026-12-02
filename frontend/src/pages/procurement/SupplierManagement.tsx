@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { ProcurementDocActions } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import {
   Button, Form, Input, Select, App,
   InputNumber, Row, Col, Descriptions, Rate, Badge, Tooltip,
@@ -914,10 +916,10 @@ const SupplierManagement: React.FC = () => {
       title: 'Actions',
       key: 'actions',
       align: 'center',
-      width: 140,
+      width: 260,
       render: (_, record) => (
         <div className="action-buttons-group">
-          <Tooltip title="Supplier 360° View & History">
+          <Tooltip title="Supplier 360 View & History">
             <button
               className="action-btn-square action-btn-view"
               onClick={() => handleView(record)}
@@ -949,6 +951,7 @@ const SupplierManagement: React.FC = () => {
               <PrinterOutlined />
             </button>
           </Tooltip>
+          <ProcurementDocActions load={() => loadProcurementDoc('suppliers', record.id)} />
         </div>
       ),
     },

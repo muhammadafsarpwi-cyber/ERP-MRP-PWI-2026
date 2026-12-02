@@ -29,6 +29,7 @@ import { SerialNumberController } from './controllers/serial-number.controller';
 import { InventoryReceiptController } from './controllers/inventory-receipt.controller';
 import { AuthModule } from '../auth/auth.module';
 import { FinanceModule } from '../finance/finance.module';
+import { ProcurementAuditInterceptor } from '../procurement/interceptors/procurement-audit.interceptor';
 import { PermissionModule } from '../permission/permission.module';
 import { UserModule } from '../user/user.module';
 
@@ -54,6 +55,7 @@ import { UserModule } from '../user/user.module';
     InventoryReceiptController,
   ],
   providers: [
+    ProcurementAuditInterceptor,
     InventoryPolicyService, BatchService, InventoryBalanceService, StockLedgerService,
     StockAdjustmentService, StockTransferService, InventoryReservationService,
     OpeningStockService, SerialNumberService, RawMaterialReceivingService,

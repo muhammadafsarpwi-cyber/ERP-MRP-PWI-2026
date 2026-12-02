@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { PurchaseOrder, PurchaseOrderLine, PurchaseOrderImportUpdate } from '../entities';
@@ -6,6 +6,11 @@ import { CreatePurchaseOrderDto, UpdatePurchaseOrderDto, PurchaseOrderFilterDto,
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { Item, Uom } from '../../item/entities';
 import { normalizeCurrency, resolveExchangeRate, isBaseCurrency, BASE_CURRENCY } from '../utils/procurement-fx.util';
+import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
+import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+import { GoodsReceiptService } from './goods-receipt.service';
+import { PurchaseInvoiceService } from './purchase-invoice.service';
+import { PurchaseReturnService } from './purchase-return.service';
 import {
   extractAuditActor,
   isAdministratorRequest,
@@ -48,7 +53,31 @@ export class PurchaseOrderService {
     private readonly lineRepo: Repository<PurchaseOrderLine>,
     @InjectRepository(PurchaseOrderImportUpdate)
     private readonly importUpdateRepo: Repository<PurchaseOrderImportUpdate>,
+    @Optional() private readonly grnService?: GoodsReceiptService,
+    @Optional() private readonly invoiceService?: PurchaseInvoiceService,
+    @Optional() private readonly returnService?: PurchaseReturnService,
   ) {}
+
+  /** Entity manager, used by the controller to resolve the caller's roles. */
+  get manager() {
+    return this.repo.manager;
+  }
+
+  /** Every document that depends on the PO, grouped by kind. */
+  private async downstream(poId: string) {
+    const q = (sql: string) => this.repo.manager.query(sql, [poId]) as Promise<any[]>;
+    const [grns, invoices, returns, rmReceipts] = await Promise.all([
+      q(`SELECT id, receipt_code AS code, status FROM goods_receipts WHERE po_id = $1`),
+      q(`SELECT id, invoice_code AS code, status, paid_amount FROM purchase_invoices WHERE po_id = $1`),
+      q(`SELECT id, return_code AS code, status FROM purchase_returns WHERE po_id = $1`),
+      q(`SELECT id, receipt_code AS code, status FROM raw_material_receipts WHERE purchase_order_id = $1 AND status <> 'CANCELLED'`),
+    ]);
+    const active = (rows: any[]) => (rows || []).filter((r) => r.status !== 'CANCELLED');
+    return {
+      grns: grns || [], invoices: invoices || [], returns: returns || [], rmReceipts: rmReceipts || [],
+      activeGrns: active(grns), activeInvoices: active(invoices), activeReturns: active(returns),
+    };
+  }
 
   async create(dto: CreatePurchaseOrderDto, userId?: string): Promise<PurchaseOrder> {
     const existing = await this.repo.findOne({
@@ -546,17 +575,124 @@ export class PurchaseOrderService {
     return this.repo.save(po);
   }
 
-  async cancel(id: string, reason: string, userId?: string): Promise<PurchaseOrder> {
+  /**
+   * Cancel a purchase order.
+   *  - Regular users: DRAFT / SUBMITTED / APPROVED orders with nothing received,
+   *    invoiced or returned.
+   *  - Administrators: any order. When goods receipts, invoices or returns
+   *    exist the cancellation must be forced; it then reverses, in ONE atomic
+   *    transaction, every posted invoice (and its payments), every completed
+   *    return and every posted goods receipt (stock, PO totals and GL), and
+   *    cancels the unposted ones. Raw-material receipts are store documents
+   *    and must be removed in the Store module first.
+   */
+  async cancel(
+    id: string,
+    reason: string,
+    userId?: string,
+    ctx?: ProcurementActorContext,
+    opts?: { force?: boolean },
+  ): Promise<PurchaseOrder> {
     const po = await this.findOne(id);
-    if (po.status === 'CANCELLED' || po.status === 'CLOSED') {
-      throw new BadRequestException('Cannot cancel a PO that is already cancelled or closed');
+    const previousStatus = po.status;
+    if (po.status === 'CANCELLED') throw new BadRequestException('Purchase order is already cancelled');
+    const ds = await this.downstream(id);
+    const received = (po.lines || []).some((l) => Number(l.receivedQuantity || 0) > 0);
+    const hasDownstream = ds.activeGrns.length + ds.activeInvoices.length + ds.activeReturns.length + ds.rmReceipts.length > 0;
+    const regularAllowed = ['DRAFT', 'SUBMITTED', 'APPROVED'].includes(po.status) && !received && !hasDownstream;
+    if (!regularAllowed) {
+      assertAdmin(ctx, 'This purchase order has receipts, invoices or is closed. Only an Administrator can cancel it.');
+      if (ds.rmReceipts.length) {
+        throw new BadRequestException(
+          `Purchase order ${po.poCode} has raw material receipts (${ds.rmReceipts.map((r) => r.code).join(', ')}). Remove them in the Store module before cancelling the order.`,
+        );
+      }
+      if (hasDownstream && !opts?.force) {
+        const docs = [...ds.activeInvoices, ...ds.activeReturns, ...ds.activeGrns].map((d) => d.code);
+        throw new BadRequestException(
+          `Purchase order ${po.poCode} has linked documents (${docs.join(', ')}). Confirm a forced cancellation to reverse them.`,
+        );
+      }
     }
-    po.status = 'CANCELLED';
-    po.cancelledBy = userId || null;
-    po.cancelledAt = new Date();
-    po.cancellationReason = reason;
-    po.updatedBy = userId || null;
-    return this.repo.save(po);
+
+    const reversed: string[] = [];
+    await this.repo.manager.transaction(async (manager) => {
+      if (hasDownstream) {
+        if (!this.invoiceService || !this.grnService || !this.returnService) {
+          throw new BadRequestException('Reversal services are unavailable; the purchase order cannot be force-cancelled.');
+        }
+        const adminCtx = { ...ctx, isAdmin: true };
+        for (const inv of ds.activeInvoices) {
+          await this.invoiceService.cancel(inv.id, po.companyId, userId, adminCtx, { force: true, reason: `PO ${po.poCode} cancelled` }, manager);
+          reversed.push(inv.code);
+        }
+        for (const ret of ds.activeReturns) {
+          await this.returnService.cancel(ret.id, userId, adminCtx, { reason: `PO ${po.poCode} cancelled` }, manager);
+          reversed.push(ret.code);
+        }
+        for (const grn of ds.activeGrns) {
+          await this.grnService.cancel(grn.id, userId, po.companyId, adminCtx, manager);
+          reversed.push(grn.code);
+        }
+      }
+      await manager.getRepository(PurchaseOrder).update(id, {
+        status: 'CANCELLED',
+        cancelledBy: userId || null,
+        cancelledAt: new Date(),
+        cancellationReason: reason || null,
+        updatedBy: userId || null,
+      } as any);
+      if (!regularAllowed) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_CANCEL',
+          targetType: 'PURCHASE_ORDER',
+          targetId: po.id,
+          targetName: po.poCode,
+          previousStatus,
+          details:
+            `Administrator cancelled purchase order ${po.poCode}` +
+            `${reversed.length ? `; reversed ${reversed.join(', ')}` : ''}.${reason ? ` Reason: ${reason}` : ''}`,
+        });
+      }
+    });
+    return this.findOne(id);
+  }
+
+  /**
+   * Administrator: reopen a purchase order.
+   *  - CANCELLED / SUBMITTED / APPROVED with nothing received -> DRAFT (needs re-approval)
+   *  - CLOSED / FULLY_INVOICED -> back to its receipt status
+   */
+  async reopen(id: string, ctx: ProcurementActorContext, reason?: string): Promise<PurchaseOrder> {
+    assertAdmin(ctx, 'Only an Administrator can reopen a purchase order.');
+    const po = await this.findOne(id);
+    const previousStatus = po.status;
+    const lines = po.lines || [];
+    const anyReceived = lines.some((l) => Number(l.receivedQuantity || 0) > 0.000001);
+    const allReceived = lines.length > 0 && lines.every((l) => Number(l.receivedQuantity || 0) >= Number(l.quantity || 0) - 0.000001);
+    let next: string;
+    if (['CANCELLED', 'SUBMITTED', 'APPROVED'].includes(po.status)) {
+      if (anyReceived) {
+        throw new BadRequestException(`Purchase order ${po.poCode} has goods received and cannot return to DRAFT.`);
+      }
+      next = 'DRAFT';
+    } else if (['CLOSED', 'FULLY_INVOICED'].includes(po.status)) {
+      next = derivePoReceiptStatus('APPROVED', po.approvedAt, anyReceived, allReceived);
+    } else {
+      throw new BadRequestException(`A purchase order in ${po.status} status does not need reopening.`);
+    }
+    const patch: any = { status: next, updatedBy: ctx.userId || null };
+    if (next === 'DRAFT') {
+      Object.assign(patch, { approvedBy: null, approvedAt: null, cancelledBy: null, cancelledAt: null, cancellationReason: null });
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.getRepository(PurchaseOrder).update(id, patch);
+      await auditAdminOverride(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN', targetType: 'PURCHASE_ORDER', targetId: po.id, targetName: po.poCode,
+        previousStatus, details: `Administrator reopened purchase order ${po.poCode} as ${next}.${reason ? ` Reason: ${reason}` : ''}`,
+      });
+    });
+    return this.findOne(id);
   }
 
   async close(id: string, userId?: string): Promise<PurchaseOrder> {
@@ -566,7 +702,9 @@ export class PurchaseOrderService {
     }
     po.status = 'CLOSED';
     po.updatedBy = userId || null;
-    return this.repo.save(po);
+    const { lines: _lines, ...header } = po as any;
+    await this.repo.save(header);
+    return this.findOne(id);
   }
 
   async addLine(poId: string, dto: any): Promise<PurchaseOrderLine> {
@@ -588,12 +726,45 @@ export class PurchaseOrderService {
     await this.lineRepo.remove(line);
   }
 
-  async remove(id: string): Promise<void> {
+  /**
+   * Delete a purchase order. Regular users: DRAFT / CANCELLED orders.
+   * Administrators: any status. Never while goods receipts, invoices, returns
+   * or raw-material receipts reference it - cancel / remove those first.
+   */
+  async remove(id: string, ctx?: ProcurementActorContext) {
     const po = await this.findOne(id);
-    if (po.lines && po.lines.length > 0) {
-      await this.lineRepo.remove(po.lines);
+    const ds = await this.downstream(id);
+    const refs = [...ds.grns, ...ds.invoices, ...ds.returns, ...ds.rmReceipts].map((d) => d.code);
+    if (refs.length) {
+      throw new BadRequestException(
+        `Purchase order ${po.poCode} is referenced by ${refs.join(', ')}. Cancel the order instead, or delete those documents first.`,
+      );
     }
-    await this.repo.remove(po);
+    const override = !['DRAFT', 'CANCELLED'].includes(po.status);
+    if (override) assertAdmin(ctx, 'Only DRAFT or CANCELLED purchase orders can be deleted. Ask an Administrator.');
+    await this.repo.manager.transaction(async (manager) => {
+      for (const sql of [
+        `UPDATE store_replenishments SET po_id = NULL WHERE po_id = $1`,
+        `UPDATE material_requests SET po_id = NULL WHERE po_id = $1`,
+      ]) {
+        try {
+          await manager.query(`SAVEPOINT po_unlink`);
+          await manager.query(sql, [id]);
+          await manager.query(`RELEASE SAVEPOINT po_unlink`);
+        } catch {
+          await manager.query(`ROLLBACK TO SAVEPOINT po_unlink`);
+        }
+      }
+      await manager.getRepository(PurchaseOrderLine).delete({ poId: id });
+      await manager.getRepository(PurchaseOrder).delete({ id });
+      if (override) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_DELETE', targetType: 'PURCHASE_ORDER', targetId: po.id, targetName: po.poCode,
+          previousStatus: po.status, details: `Administrator deleted purchase order ${po.poCode} (${po.status}).`,
+        });
+      }
+    });
+    return { id: po.id, poCode: po.poCode, status: po.status };
   }
 
   async getLatestItemRates(): Promise<Record<string, { lastPrice: number; orderDate?: string; poCode?: string }>> {

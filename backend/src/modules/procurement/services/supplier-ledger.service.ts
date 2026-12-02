@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { Supplier } from '../entities';
 import { BASE_CURRENCY, round2 } from '../utils/procurement-fx.util';
 
-export type SupplierLedgerEntryType = 'INVOICE' | 'PAYMENT' | 'DEBIT_NOTE' | 'ADJUSTMENT';
+export type SupplierLedgerEntryType = 'INVOICE' | 'PAYMENT' | 'DEBIT_NOTE' | 'REVERSAL' | 'ADJUSTMENT';
 
 export interface SupplierLedgerEntry {
   date: string;
@@ -112,8 +112,8 @@ export class SupplierLedgerService {
          JOIN finance_journals fj ON fj.id = fl.journal_id
          JOIN finance_accounts fa ON fa.id = fl.account_id
          LEFT JOIN supplier_payments sp ON sp.journal_id = fj.id
-         LEFT JOIN purchase_invoices pi ON fj.reference_type = 'PURCHASE_INVOICE' AND pi.id::text = fj.reference_id::text
-         LEFT JOIN purchase_returns pr ON fj.reference_type = 'PURCHASE_RETURN' AND pr.id::text = fj.reference_id::text
+         LEFT JOIN purchase_invoices pi ON fj.reference_type IN ('PURCHASE_INVOICE', 'PURCHASE_INVOICE_REVERSAL') AND pi.id::text = fj.reference_id::text
+         LEFT JOIN purchase_returns pr ON fj.reference_type IN ('PURCHASE_RETURN', 'PURCHASE_RETURN_REVERSAL') AND pr.id::text = fj.reference_id::text
         WHERE fj.company_id = $1 AND fj.status = 'POSTED'
           AND fl.party_type = 'SUPPLIER' AND fl.party_id = $2
           AND fa.account_code = '2000' ${dateFilter}
@@ -134,7 +134,18 @@ export class SupplierLedgerService {
       let currencyCode = BASE_CURRENCY;
       let documentAmount: number | null = null;
 
-      if (r.payment_number || r.journal_type === 'PAYMENT') {
+      const isReversal = String(r.reference_type || '').endsWith('_REVERSAL');
+      if (isReversal) {
+        // Reversal of an invoice / payment / debit note: shown as its own line,
+        // netted out of the total it reverses.
+        type = 'REVERSAL';
+        documentNumber = r.invoice_code || r.return_code || r.journal_number;
+        reference = r.journal_number;
+        currencyCode = r.inv_currency || r.ret_currency || BASE_CURRENCY;
+        if (r.journal_type === 'PAYMENT') totalPaid += debit - credit;
+        else if (r.reference_type === 'PURCHASE_RETURN_REVERSAL') totalDebitNotes += debit - credit;
+        else totalInvoiced += credit - debit;
+      } else if (r.payment_number || r.journal_type === 'PAYMENT') {
         type = 'PAYMENT';
         documentNumber = r.payment_number || r.journal_number;
         reference = r.invoice_code || r.pay_reference || null;

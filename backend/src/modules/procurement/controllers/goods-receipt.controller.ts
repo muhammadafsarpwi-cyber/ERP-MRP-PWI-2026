@@ -1,14 +1,16 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req, UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { GoodsReceiptService } from '../services/goods-receipt.service';
 import { CreateGoodsReceiptDto, UpdateGoodsReceiptDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { ProcurementAuditInterceptor } from '../interceptors/procurement-audit.interceptor';
 
 @ApiTags('procurement/receipts')
 @Controller('procurement/receipts')
 @UseGuards(SupabaseJwtGuard)
+@UseInterceptors(ProcurementAuditInterceptor)
 @ApiBearerAuth()
 export class GoodsReceiptController {
   constructor(private readonly service: GoodsReceiptService) {}
@@ -81,8 +83,8 @@ export class GoodsReceiptController {
   @RequirePermission('procurement.receipt.update', 'procurement.receipt.create')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Mark goods receipt as received' })
-  async receive(@Param('id') id: string) {
-    const receipt = await this.service.receive(id);
+  async receive(@Param('id') id: string, @Req() req: any) {
+    const receipt = await this.service.receive(id, this.getUserId(req), this.getCompanyId(req));
     return { success: true, data: receipt, message: 'Goods receipt marked as received' };
   }
 
@@ -91,8 +93,8 @@ export class GoodsReceiptController {
   @RequirePermission('procurement.receipt.inspect')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Inspect goods receipt' })
-  async inspect(@Param('id') id: string) {
-    const receipt = await this.service.inspect(id);
+  async inspect(@Param('id') id: string, @Req() req: any) {
+    const receipt = await this.service.inspect(id, this.getUserId(req), this.getCompanyId(req));
     return { success: true, data: receipt, message: 'Goods receipt moved to inspection' };
   }
 
@@ -101,8 +103,8 @@ export class GoodsReceiptController {
   @RequirePermission('procurement.receipt.inspect')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Accept goods receipt' })
-  async accept(@Param('id') id: string) {
-    const receipt = await this.service.accept(id);
+  async accept(@Param('id') id: string, @Req() req: any) {
+    const receipt = await this.service.accept(id, this.getUserId(req), this.getCompanyId(req));
     return { success: true, data: receipt, message: 'Goods receipt accepted' };
   }
 
@@ -111,8 +113,8 @@ export class GoodsReceiptController {
   @RequirePermission('procurement.receipt.inspect')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reject goods receipt' })
-  async reject(@Param('id') id: string) {
-    const receipt = await this.service.reject(id);
+  async reject(@Param('id') id: string, @Req() req: any) {
+    const receipt = await this.service.reject(id, this.getUserId(req), this.getCompanyId(req));
     return { success: true, data: receipt, message: 'Goods receipt rejected' };
   }
 
@@ -134,8 +136,20 @@ export class GoodsReceiptController {
   @RequirePermission('procurement.receipt.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete goods receipt' })
-  async remove(@Param('id') id: string) {
-    await this.service.remove(id);
-    return { success: true, message: 'Goods receipt deleted successfully' };
+  async remove(@Param('id') id: string, @Req() req: any) {
+    const ctx = await this.service.buildOverrideContext(req);
+    const removed = await this.service.remove(id, { ...ctx, userId: this.getUserId(req) }, this.getCompanyId(req));
+    return { success: true, data: removed, message: 'Goods receipt deleted successfully' };
+  }
+
+  @Patch(':id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('procurement.receipt.update')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reopen a cancelled or rejected goods receipt as DRAFT (Administrator only)' })
+  async reopen(@Param('id') id: string, @Body() body: { reason?: string }, @Req() req: any) {
+    const ctx = await this.service.buildOverrideContext(req);
+    const receipt = await this.service.reopen(id, { ...ctx, userId: this.getUserId(req) }, this.getCompanyId(req), body?.reason);
+    return { success: true, data: receipt, message: 'Goods receipt reopened as draft' };
   }
 }

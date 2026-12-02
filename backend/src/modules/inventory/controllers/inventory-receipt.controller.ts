@@ -15,6 +15,7 @@ import { StockLedgerService } from '../services/stock-ledger.service';
 import { InventoryBalanceService } from '../services/inventory-balance.service';
 import { RawMaterialReceivingService, RawMaterialReceiptOverrideContext } from '../services/raw-material-receiving.service';
 import { extractAuditActor, isSuperAdministratorRequest } from '../../../common/utils/admin-override.util';
+import { ProcurementAuditInterceptor } from '../../procurement/interceptors/procurement-audit.interceptor';
 import { CreateRawMaterialReceiptDto, CreateRawMaterialReturnDto, UpdateRawMaterialReceiptDto, UpdateRawMaterialReturnDto, RawMaterialReceivingReportQuery, WhatsAppReceiptShareDto } from '../dto/raw-material-receiving.dto';
 import { Division, Section, Department } from '../../organization/entities';
 import { Warehouse } from '../../organization/entities/warehouse.entity';
@@ -161,6 +162,7 @@ class UpdateInventoryReceiptDto {
  */
 @ApiTags('inventory receipt')
 @Controller('inventory/receipts')
+@UseInterceptors(ProcurementAuditInterceptor)
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class InventoryReceiptController {

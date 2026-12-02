@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import {
   Quotation,
   QuotationLine,
@@ -10,6 +10,9 @@ import {
   PurchaseOrderLine,
 } from '../entities';
 import { CreateQuotationDto, QuotationFilterDto } from '../dto';
+import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+
+const QUOTATION_OPEN = ['RECEIVED', 'EVALUATED'];
 
 @Injectable()
 export class QuotationService {
@@ -352,6 +355,10 @@ export class QuotationService {
     if (quotation.status !== 'SELECTED' && quotation.status !== 'EVALUATED' && quotation.status !== 'RECEIVED') {
       throw new BadRequestException(`Cannot convert quotation in '${quotation.status}' status to a PO`);
     }
+    const existingPos = await this.linkedPos(id, true);
+    if (existingPos.length) {
+      throw new BadRequestException(`Quotation ${quotation.quotationCode} was already converted to ${existingPos.join(', ')}.`);
+    }
 
     return this.repo.manager.transaction(async (manager) => {
       // Ensure winning quotation & RFQ status are marked awarded if not already
@@ -443,6 +450,160 @@ export class QuotationService {
       });
       return fullPo!;
     });
+  }
+
+  /** Entity manager, used by the controller to resolve the caller's roles. */
+  get manager(): EntityManager {
+    return this.repo.manager;
+  }
+
+  /** Purchase orders raised from the quotation (optionally only non-cancelled ones). */
+  private async linkedPos(id: string, activeOnly: boolean): Promise<string[]> {
+    const rows: any[] = await this.repo.manager.query(
+      `SELECT po_code FROM purchase_orders WHERE quotation_id = $1 ${activeOnly ? "AND status <> 'CANCELLED'" : ''}`,
+      [id],
+    );
+    return (rows || []).map((r) => r.po_code);
+  }
+
+  private computeTotal(lines: any[], discountPercent: number, taxPercent: number): number {
+    const sub = (lines || []).reduce((s, l) => {
+      const price = Number(l.unitPrice ?? l.rate ?? 0);
+      return s + Number(l.quantity || 0) * price * (1 - Number(l.discountPercent || 0) / 100);
+    }, 0);
+    return Math.round(sub * (1 - discountPercent / 100) * (1 + taxPercent / 100) * 100) / 100;
+  }
+
+  /** Edit a quotation. Regular users: RECEIVED / EVALUATED. Administrators: any status without an active PO. */
+  async update(id: string, dto: Partial<CreateQuotationDto>, userId?: string, ctx?: ProcurementActorContext): Promise<Quotation> {
+    const quotation = await this.findOne(id);
+    const previousStatus = quotation.status;
+    const override = !QUOTATION_OPEN.includes(quotation.status);
+    if (override) assertAdmin(ctx, 'Only received or evaluated quotations can be edited. Ask an Administrator.');
+    const active = await this.linkedPos(id, true);
+    if (active.length) {
+      throw new BadRequestException(`Quotation ${quotation.quotationCode} has purchase order ${active.join(', ')}. Cancel the purchase order before editing.`);
+    }
+    const d: any = dto;
+    const header: any = {
+      id: quotation.id,
+      updatedBy: userId || null,
+    };
+    for (const f of ['quotationDate', 'validUntil', 'paymentTerms', 'deliveryTerms', 'deliveryLeadTimeDays', 'discountPercent', 'taxPercent', 'notes']) {
+      if (d[f] !== undefined) header[f] = d[f] === '' ? null : d[f];
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      if (Array.isArray(d.lines)) {
+        await manager.getRepository(QuotationLine).delete({ quotationId: id });
+        for (const lineDto of d.lines) {
+          const unitPrice = Number(lineDto.unitPrice ?? lineDto.rate ?? 0);
+          await manager.getRepository(QuotationLine).save(manager.getRepository(QuotationLine).create({
+            ...lineDto,
+            id: undefined,
+            quotationId: id,
+            unitPrice,
+            totalPrice: Number(lineDto.quantity || 0) * unitPrice * (1 - Number(lineDto.discountPercent || 0) / 100),
+            createdBy: userId || null,
+            updatedBy: userId || null,
+          }));
+        }
+        header.totalAmount = this.computeTotal(
+          d.lines,
+          Number(d.discountPercent ?? quotation.discountPercent ?? 0),
+          Number(d.taxPercent ?? quotation.taxPercent ?? 0),
+        );
+      } else if (d.totalAmount !== undefined) {
+        header.totalAmount = Number(d.totalAmount);
+      }
+      await manager.getRepository(Quotation).save(header);
+      if (override) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_EDIT', targetType: 'QUOTATION', targetId: quotation.id, targetName: quotation.quotationCode,
+          previousStatus, details: `Administrator edited quotation ${quotation.quotationCode} in ${previousStatus} status.`,
+        });
+      }
+    });
+    return this.findOne(id);
+  }
+
+  /** Cancel. Regular users: RECEIVED / EVALUATED. Administrators: SELECTED / REJECTED too (never with an active PO). */
+  async cancel(id: string, userId?: string, ctx?: ProcurementActorContext, opts?: { reason?: string }): Promise<Quotation> {
+    const quotation = await this.findOne(id);
+    const previousStatus = quotation.status;
+    if (quotation.status === 'CANCELLED') throw new BadRequestException('Quotation is already cancelled');
+    const override = !QUOTATION_OPEN.includes(quotation.status);
+    if (override) assertAdmin(ctx, 'Only received or evaluated quotations can be cancelled. Ask an Administrator.');
+    const active = await this.linkedPos(id, true);
+    if (active.length) {
+      throw new BadRequestException(`Quotation ${quotation.quotationCode} has purchase order ${active.join(', ')}. Cancel the purchase order first.`);
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.update(Quotation, { id }, { status: 'CANCELLED', updatedBy: userId || null });
+      if (previousStatus === 'SELECTED' && quotation.rfqId) {
+        await manager.query(`UPDATE request_for_quotations SET status = 'SENT', updated_at = NOW() WHERE id = $1 AND status = 'AWARDED'`, [quotation.rfqId]);
+      }
+      if (override) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_CANCEL', targetType: 'QUOTATION', targetId: quotation.id, targetName: quotation.quotationCode,
+          previousStatus, details: `Administrator cancelled quotation ${quotation.quotationCode}.${opts?.reason ? ` Reason: ${opts.reason}` : ''}`,
+        });
+      }
+    });
+    return this.findOne(id);
+  }
+
+  /** Administrator: reopen a selected / rejected / cancelled quotation as RECEIVED. */
+  async reopen(id: string, ctx: ProcurementActorContext, reason?: string): Promise<Quotation> {
+    assertAdmin(ctx, 'Only an Administrator can reopen a quotation.');
+    const quotation = await this.findOne(id);
+    const previousStatus = quotation.status;
+    if (quotation.status === 'RECEIVED') throw new BadRequestException('Quotation is already open');
+    const active = await this.linkedPos(id, true);
+    if (active.length) {
+      throw new BadRequestException(`Quotation ${quotation.quotationCode} has purchase order ${active.join(', ')}. Cancel the purchase order first.`);
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.update(Quotation, { id }, { status: 'RECEIVED', evaluatedBy: null, evaluatedAt: null, updatedBy: ctx.userId || null });
+      if (previousStatus === 'SELECTED' && quotation.rfqId) {
+        await manager.query(`UPDATE request_for_quotations SET status = 'SENT', updated_at = NOW() WHERE id = $1 AND status = 'AWARDED'`, [quotation.rfqId]);
+      }
+      await auditAdminOverride(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN', targetType: 'QUOTATION', targetId: quotation.id, targetName: quotation.quotationCode,
+        previousStatus, details: `Administrator reopened quotation ${quotation.quotationCode} as RECEIVED.${reason ? ` Reason: ${reason}` : ''}`,
+      });
+    });
+    return this.findOne(id);
+  }
+
+  /** Delete. Regular users: RECEIVED / REJECTED / CANCELLED. Administrators: any status. Never once a PO references it. */
+  async remove(id: string, ctx?: ProcurementActorContext) {
+    const quotation = await this.findOne(id);
+    const pos = await this.linkedPos(id, false);
+    if (pos.length) {
+      throw new BadRequestException(`Quotation ${quotation.quotationCode} cannot be deleted: purchase order ${pos.join(', ')} references it.`);
+    }
+    const regularAllowed = ['RECEIVED', 'REJECTED', 'CANCELLED'].includes(quotation.status);
+    if (!regularAllowed) assertAdmin(ctx, 'Only received, rejected or cancelled quotations can be deleted. Ask an Administrator.');
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.getRepository(QuotationLine).delete({ quotationId: id });
+      await manager.getRepository(Quotation).delete({ id });
+      if (quotation.rfqId && quotation.supplierId) {
+        await manager.query(
+          `UPDATE rfq_suppliers SET status = 'PENDING', quoted_at = NULL WHERE rfq_id = $1 AND supplier_id = $2`,
+          [quotation.rfqId, quotation.supplierId],
+        );
+      }
+      if (quotation.status === 'SELECTED' && quotation.rfqId) {
+        await manager.query(`UPDATE request_for_quotations SET status = 'SENT', updated_at = NOW() WHERE id = $1 AND status = 'AWARDED'`, [quotation.rfqId]);
+      }
+      if (!regularAllowed) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_DELETE', targetType: 'QUOTATION', targetId: quotation.id, targetName: quotation.quotationCode,
+          previousStatus: quotation.status, details: `Administrator deleted quotation ${quotation.quotationCode}.`,
+        });
+      }
+    });
+    return { id: quotation.id, quotationCode: quotation.quotationCode, status: quotation.status };
   }
 
   async reject(id: string, userId?: string): Promise<Quotation> {

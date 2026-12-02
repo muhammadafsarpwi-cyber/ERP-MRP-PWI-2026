@@ -16,6 +16,7 @@ import {
   getOverReceiptTolerancePct,
 } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
+import { assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 import {
   AdminAuditActor,
   extractAuditActor,
@@ -992,7 +993,13 @@ export class GoodsReceiptService {
    * A receipt that posted invoices or returns depend on is blocked unless an
    * Administrator overrides; every posted reversal is written to activity_logs.
    */
-  async cancel(id: string, userId?: string, companyId?: string, ctx?: GrnOverrideContext): Promise<GoodsReceipt> {
+  async cancel(
+    id: string,
+    userId?: string,
+    companyId?: string,
+    ctx?: GrnOverrideContext,
+    outer?: EntityManager,
+  ): Promise<GoodsReceipt> {
     const receipt = await this.findOne(id);
     this.assertCompanyOwned(receipt, companyId);
     if (receipt.status === 'CANCELLED') {
@@ -1000,13 +1007,14 @@ export class GoodsReceiptService {
     }
 
     if (receipt.status !== 'POSTED') {
-      receipt.status = 'CANCELLED';
-      receipt.updatedBy = userId || null;
-      await this.repo.save(receipt);
+      await (outer || this.repo.manager).getRepository(GoodsReceipt).update(receipt.id, {
+        status: 'CANCELLED',
+        updatedBy: userId || null,
+      });
       return this.findOne(id);
     }
 
-    await this.repo.manager.transaction(async (manager) => {
+    await (outer || this.repo.manager).transaction(async (manager) => {
       const receiptRepo = manager.getRepository(GoodsReceipt);
       const locked = await receiptRepo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
       if (!locked) throw new NotFoundException('Goods receipt not found');
@@ -1115,12 +1123,83 @@ export class GoodsReceiptService {
     return this.findOne(id);
   }
 
-  async remove(id: string): Promise<void> {
+  /**
+   * Delete a goods receipt.
+   *  - Regular users: receipts that never reached stock (not POSTED and never posted).
+   *  - Administrators: any receipt. A POSTED receipt is first fully reversed
+   *    (stock, PO receipt, GRN accrual - see cancel()) and then deleted, in ONE
+   *    transaction. Receipts referenced by invoices or returns cannot be deleted.
+   */
+  async remove(id: string, ctx?: GrnOverrideContext & { userId?: string | null }, companyId?: string) {
     const receipt = await this.findOne(id);
-    if (receipt.status === 'POSTED') {
-      throw new BadRequestException('Cannot delete a goods receipt that has already been posted to inventory. Please cancel/reverse it first.');
+    this.assertCompanyOwned(receipt, companyId);
+    const wasPosted = receipt.status === 'POSTED' || Boolean(receipt.postedAt);
+    if (wasPosted) {
+      assertAdmin(ctx, 'A goods receipt that reached stock can only be deleted by an Administrator. Cancel it instead.');
     }
-    await this.lineRepo.delete({ receiptId: id });
-    await this.repo.remove(receipt);
+    const refs: any[] = await this.repo.manager.query(
+      `SELECT invoice_code AS code FROM purchase_invoices WHERE grn_id = $1
+       UNION ALL SELECT return_code FROM purchase_returns WHERE grn_id = $1`,
+      [id],
+    );
+    if (refs?.length) {
+      throw new BadRequestException(
+        `Goods receipt ${receipt.receiptCode} is referenced by ${refs.map((r) => r.code).join(', ')} and cannot be deleted.`,
+      );
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      if (receipt.status === 'POSTED') {
+        await this.cancel(id, ctx?.userId || undefined, companyId, { ...ctx, isAdmin: true }, manager);
+      }
+      await manager.getRepository(GoodsReceiptLine).delete({ receiptId: id });
+      await manager.getRepository(GoodsReceipt).delete({ id });
+      if (wasPosted) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_DELETE',
+          targetType: 'GOODS_RECEIPT',
+          targetId: receipt.id,
+          targetName: receipt.grnNumber || receipt.receiptCode,
+          previousStatus: receipt.status,
+          details: `Administrator deleted goods receipt ${receipt.receiptCode}${receipt.status === 'POSTED' ? ' after reversing its stock, PO receipt and GRN accrual' : ''}.`,
+        });
+      }
+    });
+    return { id: receipt.id, receiptCode: receipt.receiptCode, status: receipt.status };
+  }
+
+  /**
+   * Administrator: reopen a CANCELLED or REJECTED receipt as DRAFT. A receipt
+   * that was posted to stock and then reversed cannot be reopened (its stock
+   * and accrual history is final) - enter a new receipt instead.
+   */
+  async reopen(id: string, ctx: GrnOverrideContext & { userId?: string | null }, companyId?: string, reason?: string) {
+    assertAdmin(ctx, 'Only an Administrator can reopen a goods receipt.');
+    const receipt = await this.findOne(id);
+    this.assertCompanyOwned(receipt, companyId);
+    if (!['CANCELLED', 'REJECTED'].includes(receipt.status)) {
+      throw new BadRequestException('Only cancelled or rejected goods receipts can be reopened.');
+    }
+    if (receipt.postedAt) {
+      throw new BadRequestException(
+        `Goods receipt ${receipt.receiptCode} was posted to stock and reversed; its history is final. Enter a new goods receipt instead.`,
+      );
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.getRepository(GoodsReceipt).update(id, {
+        status: 'DRAFT',
+        inspectedBy: null,
+        inspectedAt: null,
+        updatedBy: ctx.userId || null,
+      } as any);
+      await auditAdminOverride(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN',
+        targetType: 'GOODS_RECEIPT',
+        targetId: receipt.id,
+        targetName: receipt.grnNumber || receipt.receiptCode,
+        previousStatus: receipt.status,
+        details: `Administrator reopened goods receipt ${receipt.receiptCode} as DRAFT.${reason ? ` Reason: ${reason}` : ''}`,
+      });
+    });
+    return this.findOne(id);
   }
 }

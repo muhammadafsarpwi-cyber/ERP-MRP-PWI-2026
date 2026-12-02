@@ -9,6 +9,8 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { formatDecimal } from '../../utils/numberFormat';
 import { DraggableResizableModal } from '../../components/shared';
 import './procurementResponsive.css';
@@ -84,6 +86,7 @@ const matchingStatusColorMap: Record<string, string> = {
 
 const PurchaseInvoiceManagement: React.FC = () => {
   const { message } = App.useApp();
+  const confirmAction = useConfirmedAction();
   const { token } = theme.useToken();
   const [data, setData] = useState<PurchaseInvoice[]>([]);
   const [loading, setLoading] = useState(false);
@@ -311,14 +314,27 @@ const PurchaseInvoiceManagement: React.FC = () => {
     }
   };
 
-  const handleAction = async (id: string, action: string) => {
-    try {
-      await apiService.patch(`/procurement/invoices/${id}/${action}`);
-      message.success(`Purchase invoice ${action}d successfully`);
-      fetchData(page);
-    } catch {
-      message.error(`Failed to ${action} purchase invoice`);
-    }
+  const INVOICE_ACTIONS: Record<string, { label: string; past: string; content: string; danger?: boolean }> = {
+    approve: { label: 'Approve', past: 'approved', content: 'The invoice will be approved for posting and payment.' },
+    post: {
+      label: 'Post to Accounts',
+      past: 'posted to Accounts Payable',
+      content: 'The invoice is three-way matched and posted: GRN Clearing, input tax and Accounts Payable are updated. Only an Administrator can reverse it afterwards.',
+      danger: true,
+    },
+  };
+
+  const handleAction = (id: string, action: string, code?: string) => {
+    const a = INVOICE_ACTIONS[action];
+    return confirmAction({
+      title: `${a.label}: purchase invoice ${code || ''}?`,
+      content: a.content,
+      okText: a.label,
+      danger: a.danger,
+      run: () => apiService.patch(`/procurement/invoices/${id}/${action}`),
+      success: `Purchase invoice ${code || ''} ${a.past}.`,
+      onDone: () => fetchData(page),
+    });
   };
 
   const handlePayment = (invoice: PurchaseInvoice) => {
@@ -360,7 +376,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
       dataIndex: 'invoiceCode',
       key: 'invoiceCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', whiteSpace: 'nowrap' }}>{code}</span>,
     },
     { title: 'Supplier Inv #', dataIndex: 'supplierInvoiceNumber', key: 'supplierInvoiceNumber', width: 140 },
     { title: 'PO', dataIndex: 'poCode', key: 'poCode', width: 120 },
@@ -399,14 +415,25 @@ const PurchaseInvoiceManagement: React.FC = () => {
       ),
     },
     {
-      title: 'Actions', key: 'actions', width: 190,
+      title: 'Actions', key: 'actions', width: 320,
       render: (_, record) => (
-        <Space size="small">
-          {record.status === 'DRAFT' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'approve')}>Approve</Button>}
-          {record.status === 'APPROVED' && <Button size="small" type="primary" onClick={() => handleAction(record.id, 'post')}>Post</Button>}
+        <Space size="small" wrap>
+          {record.status === 'DRAFT' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'approve', record.invoiceCode)}>Approve</Button>}
+          {record.status === 'APPROVED' && <Button size="small" type="primary" onClick={() => handleAction(record.id, 'post', record.invoiceCode)}>Post</Button>}
           {['APPROVED', 'POSTED'].includes(record.status) && record.paymentStatus !== 'PAID' && (
             <Button size="small" onClick={() => handlePayment(record)}>Pay</Button>
           )}
+          <ProcurementDocActions load={() => loadProcurementDoc('invoices', record.id)} />
+          <ProcurementAdminActions
+            documentLabel="Purchase invoice"
+            code={record.invoiceCode}
+            status={record.status}
+            endpoint={`/procurement/invoices/${record.id}`}
+            cancelStatuses={['DRAFT', 'APPROVED']}
+            deleteStatuses={['DRAFT', 'CANCELLED']}
+            reopenStatuses={['CANCELLED', 'APPROVED']}
+            onDone={() => fetchData(page)}
+          />
         </Space>
       ),
     },

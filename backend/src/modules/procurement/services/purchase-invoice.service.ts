@@ -10,6 +10,8 @@ import {
 import { CreatePurchaseInvoiceDto, PurchaseInvoiceFilterDto } from '../dto';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
 import { normalizeCurrency, requireExchangeRate, round2, round4, toBase } from '../utils/procurement-fx.util';
+import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
+import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 
 /** Exact three-way matching uses no arbitrary tolerance. */
 const MATCH_EPSILON = 0.01;
@@ -583,15 +585,246 @@ export class PurchaseInvoiceService {
     return this.findOne(id, companyId);
   }
 
-  async cancel(id: string, companyId: string, userId?: string): Promise<PurchaseInvoice> {
+  /** Entity manager, used by the controller to resolve the caller's roles. */
+  get manager(): EntityManager {
+    return this.repo.manager;
+  }
+
+  /**
+   * Edit an invoice. Regular users: DRAFT. Administrators: APPROVED too (when
+   * unpaid). A POSTED invoice must be cancelled (reversed) first. Lines are
+   * re-validated against the three-way match and totals re-computed.
+   */
+  async update(
+    id: string,
+    dto: Partial<CreatePurchaseInvoiceDto>,
+    companyId: string,
+    userId?: string,
+    ctx?: ProcurementActorContext,
+  ): Promise<PurchaseInvoice> {
     const invoice = await this.findOne(id, companyId);
-    if (invoice.status === 'POSTED') throw new BadRequestException('Cannot cancel a posted invoice');
-    if (Number(invoice.paidAmount || 0) > MATCH_EPSILON) {
-      throw new BadRequestException('Cannot cancel an invoice that already has payments recorded against it.');
+    const previousStatus = invoice.status;
+    if (['POSTED', 'CANCELLED'].includes(invoice.status)) {
+      throw new BadRequestException(
+        invoice.status === 'POSTED'
+          ? 'A posted invoice cannot be edited. Cancel (reverse) it first.'
+          : 'A cancelled invoice cannot be edited. Reopen it first.',
+      );
     }
-    invoice.status = 'CANCELLED';
-    invoice.updatedBy = userId || null;
-    return this.repo.save(invoice);
+    const override = invoice.status !== 'DRAFT';
+    if (override) assertAdmin(ctx, 'Only DRAFT invoices can be edited. Ask an Administrator to edit an approved invoice.');
+    if (Number(invoice.paidAmount || 0) > MATCH_EPSILON) {
+      throw new BadRequestException('An invoice with payments recorded against it cannot be edited.');
+    }
+    const d: any = dto;
+    await this.repo.manager.transaction(async (manager: EntityManager) => {
+      const header: any = { id, updatedBy: userId || null };
+      for (const f of ['supplierInvoiceNumber', 'invoiceDate', 'dueDate', 'notes', 'currencyCode']) {
+        if (d[f] !== undefined) header[f] = d[f] === '' ? null : d[f];
+      }
+      if (d.exchangeRate !== undefined) header.exchangeRate = Number(d.exchangeRate) > 0 ? Number(d.exchangeRate) : null;
+      let subtotal = Number(invoice.subtotal || 0);
+      let taxAmount = Number(invoice.taxAmount || 0);
+      if (Array.isArray(d.lines)) {
+        await this.validateLineThreeWayMatch(invoice.poId, d.lines, id, manager);
+        await manager.getRepository(PurchaseInvoiceLine).delete({ invoiceId: id });
+        subtotal = 0;
+        taxAmount = 0;
+        for (const lineDto of d.lines) {
+          const qty = Number(lineDto.quantity ?? lineDto.invoicedQty ?? 0);
+          const unitPrice = Number(lineDto.unitPrice || 0);
+          const pct = Number(lineDto.taxPercent ?? d.taxPercent ?? 0);
+          const lineNet = round2(qty * unitPrice);
+          const lineTax = round2(lineNet * (pct / 100));
+          await manager.getRepository(PurchaseInvoiceLine).save(manager.getRepository(PurchaseInvoiceLine).create({
+            invoiceId: id, poLineId: lineDto.poLineId || null, grnLineId: lineDto.grnLineId || null,
+            itemId: lineDto.itemId, uomId: lineDto.uomId, quantity: qty, unitPrice, taxPercent: pct,
+            totalPrice: lineDto.lineTotal !== undefined ? Number(lineDto.lineTotal) : lineNet + lineTax,
+            notes: lineDto.notes || null, createdBy: userId || null, updatedBy: userId || null,
+          }));
+          subtotal += lineNet;
+          taxAmount += lineTax;
+        }
+      }
+      const discount = Number(d.discountAmount ?? invoice.discountAmount ?? 0);
+      header.subtotal = round2(subtotal);
+      header.taxAmount = round2(taxAmount);
+      header.totalAmount = round2(subtotal + taxAmount - discount);
+      if (d.discountAmount !== undefined) header.discountAmount = discount;
+
+      const po = await manager.getRepository(PurchaseOrder).findOne({ where: { id: invoice.poId } });
+      if (po) {
+        const match = computeThreeWayMatch(
+          header.totalAmount, Number(po.invoicedAmount || 0), Number(po.totalAmount || 0),
+          await this.receivedValue(po, manager),
+          { invoiceNet: round2(header.totalAmount - header.taxAmount), alreadyInvoicedNet: await this.alreadyInvoicedNet(po.id, id, manager) },
+        );
+        header.matchingStatus = match.status;
+        header.varianceAmount = match.variance;
+        header.varianceNotes = match.notes;
+      }
+      await manager.getRepository(PurchaseInvoice).save(header);
+      if (override) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_EDIT', targetType: 'PURCHASE_INVOICE', targetId: id, targetName: invoice.invoiceCode,
+          previousStatus, details: `Administrator edited purchase invoice ${invoice.invoiceCode} in ${previousStatus} status.`,
+        });
+      }
+    });
+    return this.findOne(id, companyId);
+  }
+
+  /**
+   * Cancel an invoice.
+   *  - DRAFT / APPROVED without payments: any user with cancel rights.
+   *  - POSTED (Administrator only): reversed in ONE transaction - the AP
+   *    journal is reversed, PO invoiced value / line quantities / status are
+   *    restored. When payments exist the cancellation must be forced: every
+   *    payment journal is reversed and the payments are marked REVERSED.
+   */
+  async cancel(
+    id: string,
+    companyId: string,
+    userId?: string,
+    ctx?: ProcurementActorContext,
+    opts?: { reason?: string; force?: boolean },
+    outer?: EntityManager,
+  ): Promise<PurchaseInvoice> {
+    const invoice = await this.findOne(id, companyId);
+    const previousStatus = invoice.status;
+    if (invoice.status === 'CANCELLED') throw new BadRequestException('Purchase invoice is already cancelled');
+    const paid = Number(invoice.paidAmount || 0) > MATCH_EPSILON;
+    const posted = invoice.status === 'POSTED';
+    if (posted) assertAdmin(ctx, 'Cannot cancel a posted invoice. Ask an Administrator to reverse it.');
+    if (paid) {
+      assertAdmin(ctx, 'Cannot cancel an invoice that has payments recorded against it. Ask an Administrator.');
+      if (!opts?.force) {
+        throw new BadRequestException(
+          `Purchase invoice ${invoice.invoiceCode} has payments of ${Number(invoice.paidAmount).toFixed(2)}. Confirm a forced cancellation to reverse the payments as well.`,
+        );
+      }
+    }
+
+    await (outer || this.repo.manager).transaction(async (manager: EntityManager) => {
+      const invRepo = manager.getRepository(PurchaseInvoice);
+      const locked = await invRepo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!locked || locked.status !== previousStatus) {
+        throw new BadRequestException('Purchase invoice changed while cancelling. Refresh and try again.');
+      }
+
+      if (posted || paid) {
+        // Reverses the AP invoice journal and (forced) every payment journal.
+        await this.autoPosting.reverseDocumentJournals({
+          companyId: locked.companyId,
+          referenceType: 'PURCHASE_INVOICE',
+          referenceId: locked.id,
+          journalTypes: posted ? undefined : ['PAYMENT'],
+          reason: `purchase invoice ${locked.invoiceCode} cancelled`,
+          actorId: userId,
+          manager,
+        });
+      }
+      if (paid) {
+        await manager.query(
+          `UPDATE supplier_payments SET status = 'REVERSED', updated_at = NOW(), updated_by = $2 WHERE invoice_id = $1 AND status <> 'REVERSED'`,
+          [locked.id, userId || null],
+        );
+      }
+
+      if (posted) {
+        const poRepo = manager.getRepository(PurchaseOrder);
+        const poLineRepo = manager.getRepository(PurchaseOrderLine);
+        const po = await poRepo.findOne({ where: { id: locked.poId }, lock: { mode: 'pessimistic_write' } });
+        const lines = await manager.getRepository(PurchaseInvoiceLine).find({ where: { invoiceId: id } });
+        for (const l of lines) {
+          if (!l.poLineId) continue;
+          const pl = await poLineRepo.findOne({ where: { id: l.poLineId } });
+          if (pl) {
+            await poLineRepo.update(pl.id, { invoicedQuantity: Math.max(0, Number(pl.invoicedQuantity || 0) - Number(l.quantity || 0)) });
+          }
+        }
+        if (po) {
+          const invoiced = Math.max(0, round2(Number(po.invoicedAmount || 0) - Number(locked.totalAmount || 0)));
+          let status = po.status;
+          if (status === 'FULLY_INVOICED') {
+            const poLines = await poLineRepo.find({ where: { poId: po.id } });
+            const any = poLines.some((pl) => Number(pl.receivedQuantity || 0) > QTY_EPSILON);
+            const all = poLines.length > 0 && poLines.every((pl) => Number(pl.receivedQuantity || 0) >= Number(pl.quantity || 0) - QTY_EPSILON);
+            status = derivePoReceiptStatus('APPROVED', po.approvedAt, any, all);
+          }
+          await poRepo.update(po.id, { invoicedAmount: invoiced, status });
+        }
+      }
+
+      await invRepo.update(locked.id, {
+        status: 'CANCELLED',
+        paidAmount: paid ? 0 : locked.paidAmount,
+        paymentStatus: paid ? 'UNPAID' : locked.paymentStatus,
+        updatedBy: userId || null,
+      } as any);
+
+      if (posted || paid) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_CANCEL', targetType: 'PURCHASE_INVOICE', targetId: locked.id, targetName: locked.invoiceCode,
+          previousStatus,
+          details:
+            `Administrator cancelled purchase invoice ${locked.invoiceCode}` +
+            `${posted ? '; AP journal reversed and PO invoiced value restored' : ''}` +
+            `${paid ? '; payments reversed' : ''}.${opts?.reason ? ` Reason: ${opts.reason}` : ''}`,
+        });
+      }
+    });
+
+    return this.findOne(id, companyId);
+  }
+
+  /** Administrator: reopen a cancelled or approved invoice as DRAFT. */
+  async reopen(id: string, companyId: string, ctx: ProcurementActorContext, reason?: string): Promise<PurchaseInvoice> {
+    assertAdmin(ctx, 'Only an Administrator can reopen a purchase invoice.');
+    const invoice = await this.findOne(id, companyId);
+    if (!['CANCELLED', 'APPROVED'].includes(invoice.status)) {
+      throw new BadRequestException('Only cancelled or approved invoices can be reopened. Cancel a posted invoice first.');
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.getRepository(PurchaseInvoice).update(id, {
+        status: 'DRAFT', approvedBy: null, approvedAt: null, postedBy: null, postedAt: null,
+        matchingStatus: 'PENDING', grnClearingAmount: 0, priceVarianceAmount: 0, updatedBy: ctx.userId || null,
+      } as any);
+      await auditAdminOverride(manager, ctx, {
+        action: 'ADMIN_OVERRIDE_REOPEN', targetType: 'PURCHASE_INVOICE', targetId: id, targetName: invoice.invoiceCode,
+        previousStatus: invoice.status, details: `Administrator reopened purchase invoice ${invoice.invoiceCode} as DRAFT.${reason ? ` Reason: ${reason}` : ''}`,
+      });
+    });
+    return this.findOne(id, companyId);
+  }
+
+  /**
+   * Delete an invoice. Regular users: DRAFT / CANCELLED. Administrators:
+   * APPROVED too. A POSTED invoice must be cancelled first, and an invoice
+   * with payment history is kept (cancelled) for the audit trail.
+   */
+  async remove(id: string, companyId: string, ctx?: ProcurementActorContext) {
+    const invoice = await this.findOne(id, companyId);
+    if (invoice.status === 'POSTED') {
+      throw new BadRequestException(`Purchase invoice ${invoice.invoiceCode} is posted. Cancel (reverse) it before deleting.`);
+    }
+    const payments: any[] = await this.repo.manager.query(`SELECT COUNT(*)::int AS n FROM supplier_payments WHERE invoice_id = $1`, [id]);
+    if (Number(payments?.[0]?.n || 0) > 0) {
+      throw new BadRequestException(`Purchase invoice ${invoice.invoiceCode} has payment history and is kept for the audit trail. Leave it cancelled.`);
+    }
+    const override = !['DRAFT', 'CANCELLED'].includes(invoice.status);
+    if (override) assertAdmin(ctx, 'Only DRAFT or CANCELLED invoices can be deleted. Ask an Administrator.');
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.getRepository(PurchaseInvoiceLine).delete({ invoiceId: id });
+      await manager.getRepository(PurchaseInvoice).delete({ id });
+      if (override) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_DELETE', targetType: 'PURCHASE_INVOICE', targetId: id, targetName: invoice.invoiceCode,
+          previousStatus: invoice.status, details: `Administrator deleted purchase invoice ${invoice.invoiceCode}.`,
+        });
+      }
+    });
+    return { id, invoiceCode: invoice.invoiceCode, status: invoice.status };
   }
 
   /** Next SPAY-YYYY-NNNNN number for the company (unique constraint is the final guard). */

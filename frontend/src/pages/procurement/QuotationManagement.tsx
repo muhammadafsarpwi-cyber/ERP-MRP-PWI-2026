@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card,
   InputNumber, Row, Col, DatePicker, Segmented, Badge,
+  Tooltip,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, SearchOutlined, CheckOutlined, CloseOutlined,
@@ -12,6 +13,9 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction, useProcurementConfirm } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
+import { usePermission } from '../../hooks/usePermission';
 import { formatDecimal } from '../../utils/numberFormat';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 import QuotationComparisonModal from './QuotationComparisonModal';
@@ -60,6 +64,9 @@ const statusColorMap: Record<string, string> = {
 
 const QuotationManagement: React.FC = () => {
   const { message } = App.useApp();
+  const confirmAction = useConfirmedAction();
+  const confirmDialog = useProcurementConfirm();
+  const { isAdmin } = usePermission();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [data, setData] = useState<Quotation[]>([]);
@@ -284,18 +291,27 @@ const QuotationManagement: React.FC = () => {
     }
   };
 
-  const handleAction = async (id: string, action: string) => {
-    try {
-      await apiService.patch(`/procurement/quotations/${id}/${action}`);
-      message.success(`Quotation ${action}ed successfully`);
-      fetchData(page);
-      fetchCounts();
-    } catch {
-      message.error(`Failed to ${action} quotation`);
-    }
-  };
+  const handleAction = (id: string, action: string, code?: string) =>
+    confirmAction({
+      title: `Reject quotation ${code || ''}?`,
+      content: 'The quotation will be marked as rejected and excluded from the award.',
+      okText: 'Reject Quotation',
+      danger: true,
+      run: () => apiService.patch(`/procurement/quotations/${id}/${action}`),
+      success: `Quotation ${code || ''} rejected.`,
+      onDone: () => {
+        fetchData(page);
+        fetchCounts();
+      },
+    });
 
   const handleAwardAndGeneratePo = async (record: Quotation) => {
+    const proceed = await confirmDialog({
+      title: `Award quotation ${record.quotationCode} and generate a purchase order?`,
+      content: 'Competing quotations for the same RFQ are rejected and a DRAFT purchase order is created from this quotation.',
+      okText: 'Award & Generate PO',
+    });
+    if (!proceed) return;
     setAwardingId(record.id);
     try {
       if (record.status !== 'SELECTED') {
@@ -325,7 +341,7 @@ const QuotationManagement: React.FC = () => {
       dataIndex: 'quotationCode',
       key: 'quotationCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', whiteSpace: 'nowrap' }}>{code}</span>,
     },
     {
       title: 'Supplier',
@@ -378,10 +394,18 @@ const QuotationManagement: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 310,
+      width: 420,
       render: (_, record) => (
         <Space size="small" wrap>
-          <Button size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)} disabled={record.status !== 'DRAFT'} />
+          <Tooltip title={['RECEIVED', 'EVALUATED'].includes(record.status) ? 'Edit' : 'Edit (Administrator)'}>
+            <Button
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => handleEdit(record)}
+              disabled={!(['RECEIVED', 'EVALUATED'].includes(record.status) || (isAdmin && record.status !== 'CANCELLED'))}
+              aria-label={`Edit ${record.quotationCode}`}
+            />
+          </Tooltip>
 
           {record.rfqId && (
             <Button
@@ -423,11 +447,25 @@ const QuotationManagement: React.FC = () => {
             </Button>
           )}
 
-          {record.status !== 'REJECTED' && record.status !== 'SELECTED' && (
-            <Button size="small" danger icon={<CloseOutlined />} onClick={() => handleAction(record.id, 'reject')}>
+          {['RECEIVED', 'EVALUATED'].includes(record.status) && (
+            <Button size="small" danger icon={<CloseOutlined />} onClick={() => handleAction(record.id, 'reject', record.quotationCode)}>
               Reject
             </Button>
           )}
+          <ProcurementDocActions load={() => loadProcurementDoc('quotations', record.id)} />
+          <ProcurementAdminActions
+            documentLabel="Quotation"
+            code={record.quotationCode}
+            status={record.status}
+            endpoint={`/procurement/quotations/${record.id}`}
+            cancelStatuses={['RECEIVED', 'EVALUATED']}
+            deleteStatuses={['RECEIVED', 'REJECTED', 'CANCELLED']}
+            reopenStatuses={['SELECTED', 'REJECTED', 'CANCELLED', 'EVALUATED']}
+            onDone={() => {
+              fetchData(page);
+              fetchCounts();
+            }}
+          />
         </Space>
       ),
     },

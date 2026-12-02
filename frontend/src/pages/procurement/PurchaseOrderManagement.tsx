@@ -17,6 +17,8 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { ProcurementAdminActions, ProcurementDocActions } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { formatDecimal } from '../../utils/numberFormat';
 import { usePermission } from '../../hooks/usePermission';
 import { printPurchaseOrderDocument, printTableList, printGatePassDocument } from '../../utils/printTemplates';
@@ -1833,6 +1835,17 @@ const PurchaseOrderManagement: React.FC = () => {
               onClick={() => message.info(`Email sent to supplier for ${record.poCode}`)}
             />
           </Tooltip>
+          <ProcurementDocActions hidePrint hideWhatsApp load={() => loadProcurementDoc('orders', record.id)} />
+          <ProcurementAdminActions
+            documentLabel="Purchase order"
+            code={record.poCode}
+            status={record.status || 'DRAFT'}
+            endpoint={`/procurement/orders/${record.id}`}
+            cancelStatuses={['DRAFT', 'SUBMITTED', 'APPROVED']}
+            deleteStatuses={[]}
+            reopenStatuses={['CANCELLED', 'CLOSED', 'FULLY_INVOICED', 'APPROVED', 'SUBMITTED']}
+            onDone={() => fetchData(page)}
+          />
           <Tooltip title="Delete PO">
             <Button
               className="btn-po-action-icon delete"

@@ -70,4 +70,37 @@ describe('FinanceAutoPostingService - procurement journals', () => {
     expect(lineMap(posted[0])['2010']).toEqual({ debit: 250, credit: 0 });
     expect(lineMap(posted[0])['1210']).toEqual({ debit: 0, credit: 250 });
   });
+
+  it('Phase 3 - reverses a document by mirroring every journal line, and never twice', async () => {
+    const original = {
+      journalNumber: 'JV-0007', journalType: 'PURCHASE_INVOICE', description: 'AP from purchase invoice PINV-1',
+      divisionId: null, partyType: 'SUPPLIER', partyId: 'sup-1',
+      lines: [
+        { accountId: 'acc-2010', debit: 1000, credit: 0, description: 'GRN clearing', partyType: 'SUPPLIER', partyId: 'sup-1' },
+        { accountId: 'acc-2000', debit: 0, credit: 1000, description: 'AP', partyType: 'SUPPLIER', partyId: 'sup-1' },
+      ],
+    };
+    const prior: any[] = [];
+    const journalRepo = {
+      find: jest.fn(async ({ where }: any) => (String(where.referenceType).endsWith('_REVERSAL') ? prior : [original])),
+    };
+    const manager: any = { getRepository: () => journalRepo };
+
+    const first = await service.reverseDocumentJournals({
+      companyId: 'c-1', referenceType: 'PURCHASE_INVOICE', referenceId: 'inv-1', reason: 'invoice cancelled', manager,
+    });
+    expect(first).toEqual(['JV-0007']);
+    expect(posted[0]).toEqual(expect.objectContaining({ referenceType: 'PURCHASE_INVOICE_REVERSAL', referenceId: 'inv-1', partyId: 'sup-1' }));
+    expect(posted[0].lines).toEqual([
+      expect.objectContaining({ accountId: 'acc-2010', debit: 0, credit: 1000 }),
+      expect.objectContaining({ accountId: 'acc-2000', debit: 1000, credit: 0 }),
+    ]);
+
+    prior.push({ description: posted[0].description });
+    const second = await service.reverseDocumentJournals({
+      companyId: 'c-1', referenceType: 'PURCHASE_INVOICE', referenceId: 'inv-1', reason: 'again', manager,
+    });
+    expect(second).toEqual([]);
+    expect(posted).toHaveLength(1);
+  });
 });

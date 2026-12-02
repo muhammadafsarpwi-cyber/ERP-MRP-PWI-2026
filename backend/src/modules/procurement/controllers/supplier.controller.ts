@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req, UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { SupplierService } from '../services/supplier.service';
 import { SupplierLedgerService } from '../services/supplier-ledger.service';
@@ -9,12 +9,14 @@ import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
 import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { ProcurementAuditInterceptor } from '../interceptors/procurement-audit.interceptor';
 
 @ApiTags('procurement/suppliers')
 @Controller('procurement/suppliers')
 // H5: rejects an explicit out-of-scope divisionId (query/body/params) and
 // denies callers with no division access at all.
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
+@UseInterceptors(ProcurementAuditInterceptor)
 @ApiBearerAuth()
 export class SupplierController {
   constructor(
@@ -87,8 +89,8 @@ export class SupplierController {
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.supplier.update')
   @ApiOperation({ summary: 'Update supplier' })
-  async update(@Param('id') id: string, @Body() dto: Partial<CreateSupplierDto>) {
-    const supplier = await this.supplierService.update(id, dto);
+  async update(@Param('id') id: string, @Body() dto: Partial<CreateSupplierDto>, @Req() req: any) {
+    const supplier = await this.supplierService.update(id, dto, req?.erpUser?.id);
     return { success: true, data: supplier, message: 'Supplier updated successfully' };
   }
 
@@ -98,8 +100,9 @@ export class SupplierController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete supplier' })
   async remove(@Param('id') id: string) {
+    const supplier = await this.supplierService.findOne(id);
     await this.supplierService.remove(id);
-    return { success: true, message: 'Supplier deleted successfully' };
+    return { success: true, data: { id, supplierCode: supplier.supplierCode, status: 'INACTIVE' }, message: 'Supplier deactivated successfully' };
   }
 
   @Post(':id/items')

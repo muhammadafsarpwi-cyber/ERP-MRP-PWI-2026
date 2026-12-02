@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { SupplierLedgerService } from './services/supplier-ledger.service';
+import { ProcurementAuditInterceptor } from './interceptors/procurement-audit.interceptor';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   Supplier, SupplierItem,
@@ -81,6 +82,7 @@ import { InventoryModule } from '../inventory/inventory.module';
     PurchaseInvoiceService,
     AutomatedPrEngineService,
     SupplierLedgerService,
+    ProcurementAuditInterceptor,
   ],
   exports: [
     SupplierService,

@@ -1,9 +1,11 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, HttpCode, HttpStatus, UseGuards , UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PurchaseOrderService } from '../services/purchase-order.service';
 import { CreatePurchaseOrderDto, UpdatePurchaseOrderDto, AddPoImportUpdateDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { ProcurementAuditInterceptor } from '../interceptors/procurement-audit.interceptor';
+import { buildActorContext } from '../utils/procurement-actor.util';
 import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
 import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { assertCompanyInScope, resolveScopedCompanyId } from '../../../common/company-scope.util';
@@ -14,6 +16,7 @@ import { assertDivisionInScope } from '../../../common/division-scope.util';
 // H5: DivisionScopeGuard rejects an explicit out-of-scope divisionId and
 // publishes req.allowedDivisionIds for the list filter / by-id checks below.
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
+@UseInterceptors(ProcurementAuditInterceptor)
 @ApiBearerAuth()
 export class PurchaseOrderController {
   constructor(private readonly service: PurchaseOrderService) {}
@@ -36,7 +39,7 @@ export class PurchaseOrderController {
   @ApiOperation({ summary: 'Create purchase order' })
   async create(@Req() req: any, @Body() dto: CreatePurchaseOrderDto) {
     dto.companyId = resolveScopedCompanyId(req, dto.companyId);
-    const po = await this.service.create(dto);
+    const po = await this.service.create(dto, req?.erpUser?.id);
     return { success: true, data: po, message: 'Purchase order created successfully' };
   }
 
@@ -119,7 +122,7 @@ export class PurchaseOrderController {
   @ApiOperation({ summary: 'Submit purchase order' })
   async submit(@Req() req: any, @Param('id') id: string) {
     await this.scopedPo(req, id);
-    const po = await this.service.submit(id);
+    const po = await this.service.submit(id, req?.erpUser?.id);
     return { success: true, data: po, message: 'Purchase order submitted' };
   }
 
@@ -130,7 +133,7 @@ export class PurchaseOrderController {
   @ApiOperation({ summary: 'Approve purchase order' })
   async approve(@Req() req: any, @Param('id') id: string) {
     await this.scopedPo(req, id);
-    const po = await this.service.approve(id);
+    const po = await this.service.approve(id, req?.erpUser?.id);
     return { success: true, data: po, message: 'Purchase order approved' };
   }
 
@@ -139,10 +142,22 @@ export class PurchaseOrderController {
   @RequirePermission('procurement.order.cancel')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel purchase order' })
-  async cancel(@Req() req: any, @Param('id') id: string, @Body('reason') reason: string) {
+  async cancel(@Req() req: any, @Param('id') id: string, @Body() body: { reason?: string; force?: boolean }) {
     await this.scopedPo(req, id);
-    const po = await this.service.cancel(id, reason);
+    const ctx = await buildActorContext(req, this.service.manager);
+    const po = await this.service.cancel(id, body?.reason || '', req?.erpUser?.id, ctx, { force: body?.force === true });
     return { success: true, data: po, message: 'Purchase order cancelled' };
+  }
+
+  @Patch(':id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('procurement.order.update', 'procurement.order.approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reopen a cancelled, closed or approved purchase order (Administrator only)' })
+  async reopen(@Req() req: any, @Param('id') id: string, @Body() body: { reason?: string }) {
+    await this.scopedPo(req, id);
+    const po = await this.service.reopen(id, await buildActorContext(req, this.service.manager), body?.reason);
+    return { success: true, data: po, message: 'Purchase order reopened' };
   }
 
   @Patch(':id/close')
@@ -152,7 +167,7 @@ export class PurchaseOrderController {
   @ApiOperation({ summary: 'Close purchase order' })
   async close(@Req() req: any, @Param('id') id: string) {
     await this.scopedPo(req, id);
-    const po = await this.service.close(id);
+    const po = await this.service.close(id, req?.erpUser?.id);
     return { success: true, data: po, message: 'Purchase order closed' };
   }
 
@@ -184,7 +199,7 @@ export class PurchaseOrderController {
   @ApiOperation({ summary: 'Delete purchase order' })
   async remove(@Req() req: any, @Param('id') id: string) {
     await this.scopedPo(req, id);
-    await this.service.remove(id);
-    return { success: true, message: 'Purchase order deleted successfully' };
+    const removed = await this.service.remove(id, await buildActorContext(req, this.service.manager));
+    return { success: true, data: removed, message: 'Purchase order deleted successfully' };
   }
 }

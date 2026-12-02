@@ -905,6 +905,80 @@ export class FinanceAutoPostingService {
   }
 
   /**
+   * Reverse every POSTED journal of a source document by posting an exact
+   * mirror journal (debits <-> credits, same accounts, divisions and party).
+   * The originals stay POSTED and the reversals are POSTED under
+   * `${referenceType}_REVERSAL`, so every report that sums POSTED journals nets
+   * the document to zero. Idempotent: a journal already reversed is skipped.
+   * Returns the journal numbers that were reversed.
+   */
+  async reverseDocumentJournals(input: {
+    companyId: string;
+    referenceType: string;
+    referenceId: string;
+    reason: string;
+    journalTypes?: string[];
+    actorId?: string;
+    manager: EntityManager;
+    entryDate?: Date;
+  }): Promise<string[]> {
+    const journalRepo = input.manager.getRepository(FinanceJournal);
+    const originals = await journalRepo.find({
+      where: {
+        companyId: input.companyId,
+        referenceType: input.referenceType,
+        referenceId: input.referenceId,
+        status: JournalStatus.POSTED,
+      },
+      relations: ['lines'],
+      order: { createdAt: 'ASC' },
+    });
+    const candidates = (originals || []).filter(
+      (j) => !input.journalTypes || input.journalTypes.includes(String(j.journalType)),
+    );
+    if (!candidates.length) return [];
+
+    const reversalType = `${input.referenceType}_REVERSAL`;
+    const prior = await journalRepo.find({
+      where: { companyId: input.companyId, referenceType: reversalType, referenceId: input.referenceId },
+    });
+    const alreadyReversed = new Set(
+      (prior || []).map((j) => (String(j.description || '').match(/Reversal of (\S+)/) || [])[1]).filter(Boolean),
+    );
+
+    const reversed: string[] = [];
+    for (const j of candidates) {
+      if (alreadyReversed.has(j.journalNumber)) continue;
+      await this.postAutoJournal({
+        companyId: input.companyId,
+        journalType: j.journalType,
+        voucherType: 'JV',
+        entryDate: input.entryDate || new Date(),
+        description: `Reversal of ${j.journalNumber} - ${input.reason}`,
+        referenceType: reversalType,
+        referenceId: input.referenceId,
+        divisionId: j.divisionId ?? null,
+        partyType: j.partyType ?? null,
+        partyId: j.partyId ?? null,
+        actorId: input.actorId,
+        manager: input.manager,
+        lines: (j.lines || []).map((l) => ({
+          accountId: l.accountId,
+          accountCode: '',
+          debit: Number(l.credit || 0),
+          credit: Number(l.debit || 0),
+          description: `Reversal: ${l.description || j.description || ''}`.slice(0, 255),
+          divisionId: l.divisionId ?? null,
+          partyType: l.partyType ?? null,
+          partyId: l.partyId ?? null,
+        })),
+      });
+      reversed.push(j.journalNumber);
+    }
+    return reversed;
+  }
+
+  /**
    * Purchase Invoice posted -> DR GRN Clearing (2010) or Purchases (5100) + DR Input GST (1160), CR AP (2000)
    */
   async postPurchaseInvoice(

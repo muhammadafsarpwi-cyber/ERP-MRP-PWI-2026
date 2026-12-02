@@ -1,8 +1,12 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { PurchaseRequisition, PurchaseRequisitionLine } from '../entities';
 import { CreatePurchaseRequisitionDto, PurchaseRequisitionFilterDto } from '../dto';
+import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+
+/** Statuses a regular user may edit / cancel. Administrators may act on any status. */
+const PR_EDITABLE = ['DRAFT', 'SUBMITTED'];
 
 @Injectable()
 export class PurchaseRequisitionService {
@@ -14,6 +18,22 @@ export class PurchaseRequisitionService {
     @InjectRepository(PurchaseRequisitionLine)
     private readonly lineRepo: Repository<PurchaseRequisitionLine>,
   ) {}
+
+  /** Entity manager, used by the controller to resolve the caller's roles. */
+  get manager(): EntityManager {
+    return this.repo.manager;
+  }
+
+  /** Purchase orders / RFQs raised from this requisition (excluding cancelled ones). */
+  private async linkedDocuments(id: string): Promise<{ pos: string[]; rfqs: string[] }> {
+    const pos: any[] = await this.repo.manager.query(
+      `SELECT po_code FROM purchase_orders WHERE requisition_id = $1 AND status <> 'CANCELLED'`, [id],
+    );
+    const rfqs: any[] = await this.repo.manager.query(
+      `SELECT rfq_code FROM request_for_quotations WHERE requisition_id = $1 AND status <> 'CANCELLED'`, [id],
+    );
+    return { pos: (pos || []).map((r) => r.po_code), rfqs: (rfqs || []).map((r) => r.rfq_code) };
+  }
 
   async create(dto: CreatePurchaseRequisitionDto, userId?: string): Promise<PurchaseRequisition> {
     const existing = await this.repo.findOne({
@@ -78,9 +98,16 @@ export class PurchaseRequisitionService {
     return this.findOne(saved.id);
   }
 
-  async update(id: string, dto: CreatePurchaseRequisitionDto, userId?: string): Promise<PurchaseRequisition> {
+  async update(
+    id: string,
+    dto: CreatePurchaseRequisitionDto,
+    userId?: string,
+    ctx?: ProcurementActorContext,
+  ): Promise<PurchaseRequisition> {
     const requisition = await this.findOne(id);
-    if (requisition.status !== 'DRAFT' && requisition.status !== 'SUBMITTED') {
+    const previousStatus = requisition.status;
+    const override = !PR_EDITABLE.includes(requisition.status);
+    if (override && !ctx?.isAdmin) {
       throw new BadRequestException('Can only update requisitions in DRAFT or SUBMITTED status');
     }
 
@@ -134,6 +161,16 @@ export class PurchaseRequisitionService {
       }
     }
 
+    if (override) {
+      await auditAdminOverride(this.repo.manager, ctx, {
+        action: 'ADMIN_OVERRIDE_EDIT',
+        targetType: 'PURCHASE_REQUISITION',
+        targetId: requisition.id,
+        targetName: requisition.requisitionCode,
+        previousStatus,
+        details: `Administrator edited purchase requisition ${requisition.requisitionCode} in ${previousStatus} status.`,
+      });
+    }
     return this.findOne(id);
   }
 
@@ -185,14 +222,61 @@ export class PurchaseRequisitionService {
     return this.repo.save(requisition);
   }
 
-  async cancel(id: string, userId?: string): Promise<PurchaseRequisition> {
+  async cancel(
+    id: string,
+    userId?: string,
+    ctx?: ProcurementActorContext,
+    opts?: { reason?: string; force?: boolean },
+  ): Promise<PurchaseRequisition> {
     const requisition = await this.findOne(id);
-    if (requisition.status !== 'DRAFT' && requisition.status !== 'SUBMITTED') {
-      throw new BadRequestException('Can only cancel requisitions in DRAFT or SUBMITTED status');
+    const previousStatus = requisition.status;
+    if (requisition.status === 'CANCELLED') throw new BadRequestException('Purchase requisition is already cancelled');
+    const override = !PR_EDITABLE.includes(requisition.status);
+    if (override) {
+      assertAdmin(ctx, 'Can only cancel requisitions in DRAFT or SUBMITTED status. Ask an Administrator to cancel an approved requisition.');
+      const linked = await this.linkedDocuments(id);
+      if ((linked.pos.length || linked.rfqs.length) && !opts?.force) {
+        throw new BadRequestException(
+          `Purchase requisition ${requisition.requisitionCode} is linked to ${[...linked.pos, ...linked.rfqs].join(', ')}. Confirm a forced cancellation to proceed (the linked documents are not changed).`,
+        );
+      }
     }
     requisition.status = 'CANCELLED';
     requisition.updatedBy = userId || null;
-    return this.repo.save(requisition);
+    const saved = await this.repo.save(requisition);
+    if (override) {
+      await auditAdminOverride(this.repo.manager, ctx, {
+        action: 'ADMIN_OVERRIDE_CANCEL',
+        targetType: 'PURCHASE_REQUISITION',
+        targetId: requisition.id,
+        targetName: requisition.requisitionCode,
+        previousStatus,
+        details: `Administrator cancelled purchase requisition ${requisition.requisitionCode}.${opts?.reason ? ` Reason: ${opts.reason}` : ''}`,
+      });
+    }
+    return saved;
+  }
+
+  /** Administrator: reopen a cancelled / approved / submitted requisition as DRAFT. */
+  async reopen(id: string, ctx: ProcurementActorContext, reason?: string): Promise<PurchaseRequisition> {
+    assertAdmin(ctx, 'Only an Administrator can reopen a purchase requisition.');
+    const requisition = await this.findOne(id);
+    const previousStatus = requisition.status;
+    if (requisition.status === 'DRAFT') throw new BadRequestException('Purchase requisition is already a draft');
+    requisition.status = 'DRAFT';
+    requisition.approvedBy = null;
+    requisition.approvedAt = null;
+    requisition.updatedBy = ctx.userId || null;
+    const saved = await this.repo.save(requisition);
+    await auditAdminOverride(this.repo.manager, ctx, {
+      action: 'ADMIN_OVERRIDE_REOPEN',
+      targetType: 'PURCHASE_REQUISITION',
+      targetId: requisition.id,
+      targetName: requisition.requisitionCode,
+      previousStatus,
+      details: `Administrator reopened purchase requisition ${requisition.requisitionCode} as DRAFT.${reason ? ` Reason: ${reason}` : ''}`,
+    });
+    return saved;
   }
 
   async addLine(requisitionId: string, dto: any): Promise<PurchaseRequisitionLine> {
@@ -218,12 +302,48 @@ export class PurchaseRequisitionService {
     await this.lineRepo.remove(line);
   }
 
-  async remove(id: string): Promise<void> {
+  /**
+   * Delete a requisition. Regular users: DRAFT or CANCELLED only. Administrators:
+   * any status; when POs / RFQs were raised from it a forced delete detaches
+   * them (their requisition link is cleared) - documents themselves are kept.
+   */
+  async remove(
+    id: string,
+    ctx?: ProcurementActorContext,
+    opts?: { force?: boolean },
+  ): Promise<{ id: string; requisitionCode: string; status: string }> {
     const requisition = await this.findOne(id);
-    try {
-      await this.repo.manager.query(`UPDATE store_replenishments SET pr_id = NULL WHERE pr_id = $1`, [id]);
-    } catch { /* ignore if table or column doesn't exist */ }
-    await this.lineRepo.delete({ requisitionId: id });
-    await this.repo.remove(requisition);
+    const regularAllowed = ['DRAFT', 'CANCELLED'].includes(requisition.status);
+    if (!regularAllowed) {
+      assertAdmin(ctx, 'Only DRAFT or CANCELLED requisitions can be deleted. Ask an Administrator to delete this requisition.');
+    }
+    const linked = await this.linkedDocuments(id);
+    if ((linked.pos.length || linked.rfqs.length) && !(ctx?.isAdmin && opts?.force)) {
+      throw new BadRequestException(
+        `Purchase requisition ${requisition.requisitionCode} is linked to ${[...linked.pos, ...linked.rfqs].join(', ')}. An Administrator must confirm a forced delete, which detaches those documents.`,
+      );
+    }
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.query(`UPDATE purchase_orders SET requisition_id = NULL WHERE requisition_id = $1`, [id]);
+      await manager.query(`UPDATE request_for_quotations SET requisition_id = NULL WHERE requisition_id = $1`, [id]);
+      try {
+        await manager.query(`UPDATE store_replenishments SET pr_id = NULL WHERE pr_id = $1`, [id]);
+      } catch {
+        /* table may not exist in every environment */
+      }
+      await manager.getRepository(PurchaseRequisitionLine).delete({ requisitionId: id });
+      await manager.getRepository(PurchaseRequisition).delete({ id });
+      if (!regularAllowed || linked.pos.length || linked.rfqs.length) {
+        await auditAdminOverride(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_DELETE',
+          targetType: 'PURCHASE_REQUISITION',
+          targetId: requisition.id,
+          targetName: requisition.requisitionCode,
+          previousStatus: requisition.status,
+          details: `Administrator deleted purchase requisition ${requisition.requisitionCode}${linked.pos.length || linked.rfqs.length ? ` and detached ${[...linked.pos, ...linked.rfqs].join(', ')}` : ''}.`,
+        });
+      }
+    });
+    return { id: requisition.id, requisitionCode: requisition.requisitionCode, status: requisition.status };
   }
 }

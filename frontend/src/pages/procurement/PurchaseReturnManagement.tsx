@@ -11,6 +11,8 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 import './procurementResponsive.css';
 
@@ -51,6 +53,7 @@ const statusColorMap: Record<string, string> = {
 
 const PurchaseReturnManagement: React.FC = () => {
   const { message } = App.useApp();
+  const confirmAction = useConfirmedAction();
   const [data, setData] = useState<PurchaseReturn[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
@@ -271,14 +274,28 @@ const PurchaseReturnManagement: React.FC = () => {
     }
   };
 
-  const handleAction = async (id: string, action: string) => {
-    try {
-      await apiService.patch(`/procurement/returns/${id}/${action}`);
-      message.success(`Purchase return marked as ${action}ed`);
-      fetchData(page);
-    } catch {
-      message.error(`Failed to ${action} purchase return`);
-    }
+  const RETURN_ACTIONS: Record<string, { label: string; past: string; content: string; danger?: boolean }> = {
+    approve: { label: 'Approve', past: 'approved', content: 'The return will be approved for shipment to the supplier.' },
+    ship: { label: 'Mark as Shipped', past: 'marked as shipped', content: 'Confirm that the goods have been dispatched to the supplier.' },
+    complete: {
+      label: 'Complete & Post Debit Note',
+      past: 'completed and the debit note posted',
+      content: 'Stock leaves the warehouse and a debit note is posted to the supplier account. Only an Administrator can reverse this afterwards.',
+      danger: true,
+    },
+  };
+
+  const handleAction = (id: string, action: string, code?: string) => {
+    const a = RETURN_ACTIONS[action];
+    return confirmAction({
+      title: `${a.label} for purchase return ${code || ''}?`,
+      content: a.content,
+      okText: a.label,
+      danger: a.danger,
+      run: () => apiService.patch(`/procurement/returns/${id}/${action}`),
+      success: `Purchase return ${code || ''} ${a.past}.`,
+      onDone: () => fetchData(page),
+    });
   };
 
   const columns: ColumnsType<PurchaseReturn> = [
@@ -287,7 +304,7 @@ const PurchaseReturnManagement: React.FC = () => {
       dataIndex: 'returnCode',
       key: 'returnCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#ef4444' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#ef4444', whiteSpace: 'nowrap' }}>{code}</span>,
     },
     { title: 'PO', dataIndex: 'poCode', key: 'poCode', width: 130 },
     { title: 'Supplier', dataIndex: 'supplierName', key: 'supplierName', width: 180 },
@@ -308,16 +325,27 @@ const PurchaseReturnManagement: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 220,
+      width: 320,
       render: (_, record) => (
         <Space size="small" wrap>
-          {record.status === 'DRAFT' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'approve')}>Approve</Button>}
-          {record.status === 'APPROVED' && <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'ship')}>Ship</Button>}
+          {record.status === 'DRAFT' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'approve', record.returnCode)}>Approve</Button>}
+          {record.status === 'APPROVED' && <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'ship', record.returnCode)}>Ship</Button>}
           {(record.status === 'SHIPPED' || record.status === 'RECEIVED_BY_SUPPLIER') && (
-            <Button size="small" type="primary" style={{ background: '#10b981', borderColor: '#10b981' }} icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'complete')}>
+            <Button size="small" type="primary" style={{ background: '#10b981', borderColor: '#10b981' }} icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'complete', record.returnCode)}>
               Complete & Post Debit
             </Button>
           )}
+          <ProcurementDocActions load={() => loadProcurementDoc('returns', record.id)} />
+          <ProcurementAdminActions
+            documentLabel="Purchase return"
+            code={record.returnCode}
+            status={record.status}
+            endpoint={`/procurement/returns/${record.id}`}
+            cancelStatuses={['DRAFT', 'APPROVED', 'SHIPPED']}
+            deleteStatuses={['DRAFT', 'CANCELLED']}
+            reopenStatuses={['CANCELLED']}
+            onDone={() => fetchData(page)}
+          />
         </Space>
       ),
     },
