@@ -436,7 +436,7 @@ const PurchaseOrderManagement: React.FC = () => {
   const [suppliers, setSuppliers] = useState<Array<{ id: string; supplierCode: string; name: string }>>([]);
   const [itemsCatalog, setItemsCatalog] = useState<PurchaseOrderItem[]>([]);
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
-  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string }>>([]);
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseName?: string; divisionId?: string | null; division_id?: string | null; division?: { id?: string } | null }>>([]);
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('');
   const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
   const [latestRatesMap, setLatestRatesMap] = useState<Map<string, number>>(new Map());
@@ -457,6 +457,80 @@ const PurchaseOrderManagement: React.FC = () => {
   const [modalOrigin, setModalOrigin] = useState<'LOCAL' | 'IMPORT'>('LOCAL');
   const [linkedPrId, setLinkedPrId] = useState<string | undefined>(undefined);
   const [linkedQtId, setLinkedQtId] = useState<string | undefined>(undefined);
+  const watchedDivisionId = Form.useWatch('divisionId', form);
+
+  const getDivisionPrefixes = useCallback((div?: DivisionOption): string[] => {
+    if (!div) return [];
+    const tokens = new Set<string>();
+    const code = (div.code || '').toUpperCase().trim();
+    const name = (div.name || '').toUpperCase().trim();
+    if (code) {
+      const parts = code.split(/[-_\s]+/).filter(Boolean);
+      const last = parts[parts.length - 1];
+      if (last && last.length >= 2) tokens.add(last);
+    }
+    if (name.includes('SPOKE') || code.includes('SPI') || code.includes('SPD')) {
+      tokens.add('SPI');
+      tokens.add('SPD');
+    }
+    if (name.includes('CONTROL CABLE') || code.includes('CCD')) {
+      tokens.add('CCD');
+    }
+    if (name.includes('WIRE ROD') || name.includes('WIRE DRAWING') || code.includes('WRD')) {
+      tokens.add('WRD');
+    }
+    if (name.includes('OUTER CASING') || code.includes('OCD')) {
+      tokens.add('OCD');
+    }
+    return Array.from(tokens);
+  }, []);
+
+  const warehouseBelongsToDivision = useCallback(
+    (w: any, divisionId?: string): boolean => {
+      if (!divisionId) return true;
+      const whDivId = w?.divisionId || w?.division_id || w?.division?.id;
+      if (whDivId) return whDivId === divisionId;
+      const div = divisions.find((d) => d.id === divisionId);
+      const prefixes = getDivisionPrefixes(div);
+      if (prefixes.length === 0) return false;
+      const code = String(w?.warehouseCode || '').toUpperCase();
+      const name = String(w?.name || w?.warehouseName || '').toUpperCase();
+      return prefixes.some(
+        (p) => code.startsWith(`${p}-`) || code.includes(`-${p}-`) || code.startsWith(`${p} `) || name.startsWith(`${p} `) || name.includes(`(${p}`),
+      );
+    },
+    [divisions, getDivisionPrefixes],
+  );
+
+  const requisitionBelongsToDivision = useCallback(
+    (r: any, divisionId?: string): boolean => {
+      if (!divisionId) return true;
+      const prDivId = r?.divisionId || r?.division_id || r?.division?.id;
+      if (prDivId) return prDivId === divisionId;
+      const div = divisions.find((d) => d.id === divisionId);
+      if (!div) return false;
+      const divName = (div.name || '').toLowerCase();
+      const prDivName = String(r?.divisionName || '').toLowerCase();
+      const notes = String(r?.notes || '').toLowerCase();
+      if (divName && (prDivName.includes(divName) || notes.includes(`[division: ${divName}]`))) {
+        return true;
+      }
+      const prefixes = getDivisionPrefixes(div);
+      const code = String(r?.requisitionCode || '').toUpperCase();
+      return prefixes.some((p) => code.includes(`-${p}-`) || code.startsWith(`PR-${p}-`));
+    },
+    [divisions, getDivisionPrefixes],
+  );
+
+  const filteredWarehouses = useMemo(
+    () => warehouses.filter((w) => warehouseBelongsToDivision(w, watchedDivisionId)),
+    [warehouses, watchedDivisionId, warehouseBelongsToDivision],
+  );
+
+  const filteredRequisitions = useMemo(
+    () => requisitionsList.filter((r) => requisitionBelongsToDivision(r, watchedDivisionId)),
+    [requisitionsList, watchedDivisionId, requisitionBelongsToDivision],
+  );
 
   // PO Number: suggested from the division (PO-<DIV>-YYYY-XXXX) until the user edits it.
   const poNumberEditedRef = useRef(false);
@@ -2331,7 +2405,30 @@ const PurchaseOrderManagement: React.FC = () => {
             form={form}
             layout="vertical"
             onValuesChange={(changed) => {
-              if ('divisionId' in changed) void suggestPoNumber(changed.divisionId);
+              if ('divisionId' in changed) {
+                const nextDivId = changed.divisionId as string | undefined;
+                void suggestPoNumber(nextDivId);
+                const matchingWhs = warehouses.filter((w) => warehouseBelongsToDivision(w, nextDivId));
+                const curWhId = form.getFieldValue('warehouseId') || selectedWarehouseId;
+                const stillValid = Boolean(curWhId && matchingWhs.some((w) => w.id === curWhId));
+                if (!stillValid) {
+                  if (matchingWhs.length === 1) {
+                    const autoId = matchingWhs[0].id;
+                    setSelectedWarehouseId(autoId);
+                    form.setFieldsValue({ warehouseId: autoId });
+                    void fetchStockBalances(autoId);
+                  } else {
+                    setSelectedWarehouseId('');
+                    form.setFieldsValue({ warehouseId: undefined });
+                  }
+                }
+                if (linkedPrId) {
+                  const linkedPr = requisitionsList.find((r) => r.id === linkedPrId);
+                  if (linkedPr && !requisitionBelongsToDivision(linkedPr, nextDivId)) {
+                    setLinkedPrId(undefined);
+                  }
+                }
+              }
             }}
           >
             <Form.Item
@@ -2403,10 +2500,11 @@ const PurchaseOrderManagement: React.FC = () => {
                       <Select
                         allowClear
                         showSearch
-                        placeholder="Select PR (e.g. PR-2026-0005)..."
+                        value={linkedPrId}
+                        placeholder="Select PR for selected division..."
                         optionFilterProp="label"
                         onChange={handleRequisitionSelect}
-                        options={requisitionsList.map((r) => ({
+                        options={filteredRequisitions.map((r) => ({
                           value: r.id,
                           label: `${r.requisitionCode}${r.title ? ` — ${r.title}` : ''} [${r.status}]`,
                         }))}
@@ -2534,16 +2632,19 @@ const PurchaseOrderManagement: React.FC = () => {
                   }
                 >
                   <Select
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
                     placeholder="Select warehouse / store..."
-                    options={warehouses.map((w) => ({
+                    options={filteredWarehouses.map((w) => ({
                       value: w.id,
                       label: `${w.name || (w as any).warehouseName} (${w.warehouseCode})`,
                     }))}
-                    value={selectedWarehouseId}
+                    value={selectedWarehouseId || undefined}
                     onChange={(val) => {
-                      setSelectedWarehouseId(val);
-                      form.setFieldsValue({ warehouseId: val });
-                      fetchStockBalances(val);
+                      setSelectedWarehouseId(val || '');
+                      form.setFieldsValue({ warehouseId: val || undefined });
+                      if (val) void fetchStockBalances(val);
                     }}
                   />
                 </Form.Item>
