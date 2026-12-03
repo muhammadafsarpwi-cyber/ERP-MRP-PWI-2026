@@ -26,17 +26,21 @@ describe('procurement document export', () => {
   });
 
   it('builds a professional English WhatsApp summary with items and totals in the document currency', () => {
-    const text = buildProcurementWhatsAppText(buildPurchaseOrderDoc(po));
+    const text = buildProcurementWhatsAppText(buildPurchaseOrderDoc({ ...po, paymentTerms: 'Net 30', supplierBillNo: 'INV-77', division: { name: 'Spokes Division', code: 'SPK' } }), { includeRates: true });
     expect(text).toContain('*PURCHASE ORDER*');
+    expect(text).toContain('*Division:* Spokes Division (SPK)');
+    expect(text).toContain('*Payment Terms:* Net 30');
+    expect(text).toContain('*Supplier Ref / Bill #:* INV-77');
     expect(text).toContain('*PO Number:* PO-2026-4607');
     expect(text).toContain('*Supplier:* Ningbo Fasteners Co.');
-    expect(text).toContain('1. *FG-NP-001* (Spoke Nipple 14G)');
+    expect(text).toContain('1. *FG-NP-001 — Spoke Nipple 14G* : 2,625 GRS');
     expect(text).toMatch(/Total PO Value:\* CNY 19,824,000/);
   });
 
-  it('omits rates and total value from WhatsApp summary when includeRates is false', () => {
-    const text = buildProcurementWhatsAppText(buildPurchaseOrderDoc(po), { includeRates: false });
-    expect(text).toContain('1. *FG-NP-001* (Spoke Nipple 14G): 2,625 GRS');
+  it('omits rates and total value from WhatsApp summary by default', () => {
+    const text = buildProcurementWhatsAppText(buildPurchaseOrderDoc(po));
+    expect(text).toContain('1. *FG-NP-001 — Spoke Nipple 14G* : 2,625 GRS');
+    expect(text).not.toContain('See Purchase Order line items');
     expect(text).not.toContain('Total PO Value');
     expect(text).not.toContain('19,824,000');
   });

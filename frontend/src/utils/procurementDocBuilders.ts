@@ -98,7 +98,18 @@ export function buildPurchaseOrderDoc(po: any): ProcurementDocument {
     meta: [
       { label: 'PR #', value: po.requisition?.requisitionCode },
       { label: 'Quotation #', value: po.quotation?.quotationCode },
+      {
+        label: 'Division',
+        value: (() => {
+          const d = po.division || po.warehouse?.division;
+          const name = d?.name || po.divisionName;
+          const code = d?.code || d?.divisionCode || po.divisionCode;
+          if (name) return code && code !== name ? `${name} (${code})` : name;
+          return code || null;
+        })(),
+      },
       { label: 'Warehouse', value: po.warehouse?.name },
+      { label: 'Supplier Ref / Bill #', value: po.supplierBillNo || po.supplierRefNo || po.supplierReference },
       { label: 'Expected Delivery', value: po.expectedDeliveryDate },
       { label: 'Origin', value: po.purchaseOrigin },
       ...fxMeta(currency, po.exchangeRate),

@@ -217,8 +217,10 @@ export function buildProcurementWhatsAppText(
   doc: ProcurementDocument,
   opts?: { includeRates?: boolean },
 ): string {
-  const includeRates = opts?.includeRates !== false;
+  // Quantities-only by default; unit rates and totals are opt-in.
+  const includeRates = opts?.includeRates === true;
   const templateKey = resolveProcurementTemplateKey(doc.docType);
+  const isPurchaseOrder = templateKey === 'purchaseOrder';
   const lines = (doc.lines || []).slice(0, 20).map((l, i) => {
     const qty = `${fmtQty(l.quantity)}${l.uom ? ` ${l.uom}` : ''}`;
     const ratePart =
@@ -229,6 +231,10 @@ export function buildProcurementWhatsAppText(
       includeRates && l.amount !== undefined && l.amount !== null && l.amount !== ''
         ? ` - ${fmtMoney(doc.currency, l.amount)}`
         : '';
+    if (isPurchaseOrder) {
+      const label = l.description ? `${l.item} — ${l.description}` : l.item;
+      return `${i + 1}. *${label}* : ${qty}${ratePart}${amountPart}`;
+    }
     const descPart = l.description ? ` (${l.description})` : '';
     return `${i + 1}. *${l.item}*${descPart}: ${qty}${ratePart}${amountPart}`;
   });
@@ -260,7 +266,8 @@ export function buildProcurementWhatsAppText(
     const grandTotalStr = grandTotalEntry
       ? (typeof grandTotalEntry.value === 'number' ? fmtMoney(doc.currency, grandTotalEntry.value) : String(grandTotalEntry.value ?? '—'))
       : '—';
-    const supplierRef = findMeta('bill') || findMeta('ref');
+    const supplierRef = findMeta('supplier ref') || findMeta('bill');
+    const deliveryRaw = findMeta('delivery') || findMeta('expected');
     return renderWhatsAppTemplate(
       'purchaseOrder',
       {
@@ -268,8 +275,8 @@ export function buildProcurementWhatsAppText(
         supplier: doc.partyName || 'Supplier',
         doc_no: doc.number || '',
         date: fmtDate(doc.date),
-        delivery_date: String(findMeta('delivery') || findMeta('expected') || '—'),
-        division: String(findMeta('division') || '—'),
+        delivery_date: deliveryRaw ? fmtDate(String(deliveryRaw)) : '—',
+        division: String(findMeta('division') || 'Not assigned'),
         warehouse: String(findMeta('warehouse') || findMeta('store') || '—'),
         payment_terms: String(findMeta('payment') || 'Standard'),
         supplier_ref_line: supplierRef ? `*Supplier Ref / Bill #:* ${supplierRef}\n` : '',
