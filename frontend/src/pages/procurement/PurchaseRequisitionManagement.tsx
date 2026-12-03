@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import './procurementResponsive.css';
 import {
-  Table, Button, Space, Tag, Form, Input, Select, App, Card,
+  Table, Button, Space, Tag, Form, Input, Select, App, Card, Modal, theme,
   Row, Col, DatePicker, Segmented, Tooltip, Popconfirm, Divider, Spin, Steps,
   InputNumber, Badge, Alert, Statistic,
 } from 'antd';
@@ -22,7 +22,7 @@ import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
-import { printHtmlContent } from '../../utils/printTemplates';
+import { getLogoUrl, printHtmlContent } from '../../utils/printTemplates';
 
 interface PurchaseRequisition {
   id: string;
@@ -122,6 +122,7 @@ const statusColorMap: Record<string, string> = {
 };
 
 const PurchaseRequisitionManagement: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const confirmAction = useConfirmedAction();
   const { isAdmin } = usePermission();
@@ -136,6 +137,40 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const [viewLoading, setViewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [editingItem, setEditingItem] = useState<PurchaseRequisition | null>(null);
+  const [pendingConfirmPr, setPendingConfirmPr] = useState<{
+    isEdit: boolean;
+    editId?: string;
+    requisitionCode: string;
+    divisionLabel: string;
+    warehouseLabel: string;
+    departmentLabel?: string;
+    prDate: string;
+    requiredByDate: string;
+    requestType: string;
+    purchaseType: string;
+    preferredSupplier?: string;
+    currencyCode: string;
+    lines: Array<{
+      lineNumber: number;
+      itemCode: string;
+      itemName: string;
+      quantity: number;
+      uomCode: string;
+      rate: number;
+      lineTotal: number;
+    }>;
+    totalEstimatedAmount: number;
+    payload: any;
+  } | null>(null);
+  const [savedPrSuccess, setSavedPrSuccess] = useState<{
+    isEdit: boolean;
+    requisitionCode: string;
+    divisionLabel: string;
+    warehouseLabel: string;
+    itemCount: number;
+    currencyCode: string;
+    totalEstimatedAmount: number;
+  } | null>(null);
   const [form] = Form.useForm();
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
@@ -516,8 +551,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
         }
       }
 
-      setSubmitting(true);
-
       const targetCompanyId = companyId || values.companyId || useUserStore.getState().user?.defaultCompanyId;
 
       const selectedDiv = divisions.find((d) => d.id === values.divisionId);
@@ -566,14 +599,80 @@ const PurchaseRequisitionManagement: React.FC = () => {
         })),
       };
 
-      if (editingItem) {
-        await apiService.patch(`/procurement/requisitions/${editingItem.id}`, payload);
-        message.success('Purchase requisition updated');
+      const currencyCode = values.purchaseType === 'IMPORT' ? (values.currencyCode || 'USD') : 'PKR';
+      const summaryLines = validLines.map((l, idx) => {
+        const qty = Number(l.quantity || 0);
+        const rate = Number(l.rate || 0);
+        return {
+          lineNumber: idx + 1,
+          itemCode: l.itemCode || '—',
+          itemName: l.itemName || l.itemCode || 'Item',
+          quantity: qty,
+          uomCode: l.uomCode || '',
+          rate,
+          lineTotal: qty * rate,
+        };
+      });
+      const totalEstimatedAmount = summaryLines.reduce((sum, r) => sum + r.lineTotal, 0);
+      const preferredSupId = values.preferredSupplierId || values.supplierId;
+      const preferredSupObj = preferredSupId
+        ? suppliersList.find((s: any) => s.id === preferredSupId)
+        : undefined;
+      const preferredSupplier = preferredSupObj
+        ? `${preferredSupObj.supplierCode ? `[${preferredSupObj.supplierCode}] ` : ''}${preferredSupObj.name || preferredSupObj.companyName || ''}`.trim()
+        : undefined;
+
+      setPendingConfirmPr({
+        isEdit: Boolean(editingItem),
+        editId: editingItem?.id,
+        requisitionCode: values.requisitionCode || editingItem?.requisitionCode || 'PR-NEW',
+        divisionLabel: selectedDiv ? `${selectedDiv.code ? `[${selectedDiv.code}] ` : ''}${selectedDiv.name}` : '—',
+        warehouseLabel: selectedWh ? `${selectedWh.warehouseCode} — ${selectedWh.name}` : '—',
+        departmentLabel: values.department || undefined,
+        prDate: dayjs().format('DD-MMM-YYYY'),
+        requiredByDate: values.requestedDeliveryDate ? dayjs(values.requestedDeliveryDate).format('DD-MMM-YYYY') : '—',
+        requestType: values.requestType || 'STANDARD',
+        purchaseType: values.purchaseType || 'LOCAL',
+        preferredSupplier,
+        currencyCode,
+        lines: summaryLines,
+        totalEstimatedAmount,
+        payload,
+      });
+    } catch (error: any) {
+      if (error?.errorFields) return;
+      const msg = error?.response?.data?.message;
+      const displayMsg = Array.isArray(msg)
+        ? msg.join(', ')
+        : (typeof msg === 'string' ? msg : (error?.message || 'Please review required fields before saving'));
+      message.error(displayMsg);
+    }
+  };
+
+  const executeSavePr = async () => {
+    if (!pendingConfirmPr || submitting) return;
+    setSubmitting(true);
+    try {
+      let res: any;
+      if (pendingConfirmPr.isEdit && pendingConfirmPr.editId) {
+        res = await apiService.patch(`/procurement/requisitions/${pendingConfirmPr.editId}`, pendingConfirmPr.payload);
       } else {
-        await apiService.post('/procurement/requisitions', payload);
-        message.success(`Purchase requisition ${values.requisitionCode} created`);
+        res = await apiService.post('/procurement/requisitions', pendingConfirmPr.payload);
       }
+      const saved = (res as any)?.data || res || {};
+      const finalCode = saved.requisitionCode || pendingConfirmPr.requisitionCode;
+
+      setPendingConfirmPr(null);
       setModalVisible(false);
+      setSavedPrSuccess({
+        isEdit: pendingConfirmPr.isEdit,
+        requisitionCode: finalCode,
+        divisionLabel: pendingConfirmPr.divisionLabel,
+        warehouseLabel: pendingConfirmPr.warehouseLabel,
+        itemCount: pendingConfirmPr.lines.length,
+        currencyCode: pendingConfirmPr.currencyCode,
+        totalEstimatedAmount: pendingConfirmPr.totalEstimatedAmount,
+      });
       fetchData(page);
     } catch (error: any) {
       const msg = error?.response?.data?.message;
@@ -2327,6 +2426,278 @@ const PurchaseRequisitionManagement: React.FC = () => {
           />
         </div>
       </DraggableResizableModal>
+
+      {/* Pre-Save Centered Confirmation Summary Modal */}
+      <Modal
+        centered
+        open={Boolean(pendingConfirmPr)}
+        onCancel={() => { if (!submitting) setPendingConfirmPr(null); }}
+        width={680}
+        maskClosable={!submitting}
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <FileDoneOutlined style={{ color: token.colorPrimary, fontSize: 18 }} />
+            <span style={{ fontWeight: 700, color: token.colorText }}>
+              {pendingConfirmPr?.isEdit
+                ? 'Confirm Purchase Requisition Update'
+                : 'Confirm Purchase Requisition Summary'}
+            </span>
+          </div>
+        }
+        footer={[
+          <Button
+            key="cancel"
+            disabled={submitting}
+            onClick={() => setPendingConfirmPr(null)}
+          >
+            Cancel
+          </Button>,
+          <Button
+            key="confirm"
+            type="primary"
+            icon={<CheckOutlined />}
+            loading={submitting}
+            onClick={() => void executeSavePr()}
+            style={{ fontWeight: 600 }}
+          >
+            {pendingConfirmPr?.isEdit ? 'Confirm & Update PR' : 'Confirm & Save PR'}
+          </Button>,
+        ]}
+      >
+        {pendingConfirmPr && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '8px 16px',
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: token.colorFillAlter,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                fontSize: 12.5,
+                color: token.colorText,
+              }}
+            >
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>PR Number: </span>
+                <strong style={{ fontFamily: 'monospace' }}>{pendingConfirmPr.requisitionCode}</strong>
+              </div>
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>Priority / Type: </span>
+                <Tag color={pendingConfirmPr.requestType === 'URGENT' ? 'error' : 'blue'} style={{ margin: 0, fontWeight: 600 }}>
+                  {pendingConfirmPr.requestType}
+                </Tag>{' '}
+                <Tag color="default" style={{ margin: 0 }}>{pendingConfirmPr.purchaseType}</Tag>
+              </div>
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>Division: </span>
+                <strong>{pendingConfirmPr.divisionLabel}</strong>
+              </div>
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>Store / Warehouse: </span>
+                <strong>{pendingConfirmPr.warehouseLabel}</strong>
+              </div>
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>PR Date: </span>
+                <strong>{pendingConfirmPr.prDate}</strong>
+              </div>
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>Required By Date: </span>
+                <strong>{pendingConfirmPr.requiredByDate}</strong>
+              </div>
+              {pendingConfirmPr.departmentLabel && (
+                <div>
+                  <span style={{ color: token.colorTextSecondary }}>Department: </span>
+                  <strong>{pendingConfirmPr.departmentLabel}</strong>
+                </div>
+              )}
+              {pendingConfirmPr.preferredSupplier && (
+                <div>
+                  <span style={{ color: token.colorTextSecondary }}>Preferred Supplier: </span>
+                  <strong>{pendingConfirmPr.preferredSupplier}</strong>
+                </div>
+              )}
+            </div>
+
+            <Table
+              size="small"
+              pagination={false}
+              rowKey="lineNumber"
+              scroll={{ y: 220 }}
+              dataSource={pendingConfirmPr.lines}
+              columns={[
+                {
+                  title: '#',
+                  dataIndex: 'lineNumber',
+                  width: 40,
+                  align: 'center',
+                },
+                {
+                  title: 'Item (Code & Name)',
+                  key: 'item',
+                  render: (_: any, r: any) => (
+                    <div>
+                      <div style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: 12 }}>{r.itemCode}</div>
+                      <div style={{ fontSize: 12, color: token.colorTextSecondary }}>{r.itemName}</div>
+                    </div>
+                  ),
+                },
+                {
+                  title: 'Quantity',
+                  key: 'qty',
+                  width: 115,
+                  align: 'right',
+                  render: (_: any, r: any) => (
+                    <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {r.quantity.toLocaleString()} {r.uomCode}
+                    </strong>
+                  ),
+                },
+                {
+                  title: `Est. Rate (${pendingConfirmPr.currencyCode})`,
+                  dataIndex: 'rate',
+                  width: 115,
+                  align: 'right',
+                  render: (v: number) => (
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  ),
+                },
+                {
+                  title: `Est. Total (${pendingConfirmPr.currencyCode})`,
+                  dataIndex: 'lineTotal',
+                  width: 125,
+                  align: 'right',
+                  render: (v: number) => (
+                    <strong style={{ fontVariantNumeric: 'tabular-nums', color: token.colorPrimary }}>
+                      {Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </strong>
+                  ),
+                },
+              ]}
+            />
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: token.colorFillAlter,
+                border: `1px solid ${token.colorBorderSecondary}`,
+              }}
+            >
+              <span style={{ fontSize: 13, fontWeight: 600, color: token.colorTextSecondary }}>
+                Total Items: <strong style={{ color: token.colorText }}>{pendingConfirmPr.lines.length}</strong>
+              </span>
+              <span style={{ fontSize: 14, fontWeight: 700, color: token.colorText }}>
+                Total Estimated Value:{' '}
+                <span style={{ color: token.colorSuccess, fontVariantNumeric: 'tabular-nums' }}>
+                  {pendingConfirmPr.currencyCode === 'PKR' ? 'Rs ' : `${pendingConfirmPr.currencyCode} `}
+                  {pendingConfirmPr.totalEstimatedAmount.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </span>
+              </span>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Branded Centered Success Modal with Company Logo */}
+      <Modal
+        centered
+        open={Boolean(savedPrSuccess)}
+        onCancel={() => setSavedPrSuccess(null)}
+        width={460}
+        title={null}
+        footer={[
+          <div key="ok-wrap" style={{ display: 'flex', justifyContent: 'center', width: '100%' }}>
+            <Button
+              type="primary"
+              onClick={() => setSavedPrSuccess(null)}
+              style={{ minWidth: 120, fontWeight: 600 }}
+            >
+              OK
+            </Button>
+          </div>,
+        ]}
+      >
+        {savedPrSuccess && (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 12, padding: '8px 4px 4px' }}>
+            {getLogoUrl() && (
+              <img
+                src={getLogoUrl()}
+                alt="Company Logo"
+                style={{ height: 44, width: 'auto', objectFit: 'contain' }}
+              />
+            )}
+            <CheckCircleOutlined style={{ fontSize: 40, color: token.colorSuccess }} />
+            <div style={{ fontSize: 17, fontWeight: 800, color: token.colorText }}>
+              {savedPrSuccess.isEdit
+                ? 'Purchase Requisition Updated Successfully'
+                : 'Purchase Requisition Saved Successfully'}
+            </div>
+            <Tag
+              color="success"
+              style={{
+                fontSize: 14,
+                fontWeight: 800,
+                fontFamily: 'monospace',
+                padding: '4px 14px',
+                borderRadius: 6,
+                margin: 0,
+              }}
+            >
+              PR #: {savedPrSuccess.requisitionCode}
+            </Tag>
+            <div
+              style={{
+                width: '100%',
+                textAlign: 'left',
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: token.colorFillAlter,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 13,
+                color: token.colorText,
+              }}
+            >
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>Division: </span>
+                <strong>{savedPrSuccess.divisionLabel}</strong>
+              </div>
+              <div>
+                <span style={{ color: token.colorTextSecondary }}>Store / Warehouse: </span>
+                <strong>{savedPrSuccess.warehouseLabel}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <span>
+                  <span style={{ color: token.colorTextSecondary }}>Items: </span>
+                  <strong>{savedPrSuccess.itemCount}</strong>
+                </span>
+                <span>
+                  <span style={{ color: token.colorTextSecondary }}>Total Estimated: </span>
+                  <strong style={{ color: token.colorSuccess, fontVariantNumeric: 'tabular-nums' }}>
+                    {savedPrSuccess.currencyCode === 'PKR' ? 'Rs ' : `${savedPrSuccess.currencyCode} `}
+                    {savedPrSuccess.totalEstimatedAmount.toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
     </Card>
   );
 };
