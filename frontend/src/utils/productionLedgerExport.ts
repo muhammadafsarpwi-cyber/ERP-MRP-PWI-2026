@@ -61,7 +61,44 @@ export interface ProductionLedgerExportOptions {
   };
   showAll: boolean;
   fileStamp?: string;
+  /** Optional KPI strip override (4 cards) — used by the Dept-Wise Production Ledger. */
+  kpis?: ProductionLedgerExportKpi[];
+  /** Optional grand-total footer that replaces the default per-chain TOTAL row. */
+  footer?: ProductionLedgerExportFooter;
+  /** Section caption prefix, e.g. "DEPARTMENT: " (default "ITEM CHAIN: "). */
+  sectionPrefix?: string;
+  /** File name without stamp/extension (default "item-wise-production-ledger"). */
+  fileBaseName?: string;
 }
+
+export interface ProductionLedgerExportKpi {
+  title: string;
+  value: string;
+  sub: string;
+}
+
+export interface ProductionLedgerExportFooter {
+  label: string;
+  caption: string;
+  uom: string;
+  opBalance: number;
+  production: number;
+  subTotal: number;
+  issuance: number;
+  closing: number;
+  totalWeightKg: number;
+  rejTodayQty: number;
+  rejTodayKg: number;
+  rejTotalQty: number;
+  rejTotalKg: number;
+}
+
+const KPI_ACCENTS: [number, number, number][] = [
+  [37, 99, 235],
+  [2, 132, 199],
+  [5, 150, 105],
+  [124, 58, 237],
+];
 
 interface LogoAssetCache {
   dataUrl: string;
@@ -336,6 +373,10 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
     summary,
     showAll,
     fileStamp = `${endDate}-${dayjs().format('HHmmss')}`,
+    kpis: kpiOverride,
+    footer,
+    sectionPrefix,
+    fileBaseName = 'item-wise-production-ledger',
   } = options;
 
   const logoAssets = await loadLogoAssets();
@@ -409,7 +450,9 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
     const kpiW = (contentW - kpiGap * 3) / 4;
     const kpiH = 44;
 
-    const kpis = [
+    const kpis = kpiOverride?.length
+      ? kpiOverride.slice(0, 4).map((k, i) => ({ ...k, accent: KPI_ACCENTS[i] }))
+      : [
       {
         title: showAll ? 'PIPELINE STAGES SHOWN' : 'PIPELINE STAGES',
         value: `${summary.found} / ${summary.total} Stages`,
@@ -434,7 +477,7 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         sub: 'Op + Prod - Issuance = Closing',
         accent: summary.balanced ? ([124, 58, 237] as [number, number, number]) : ([220, 38, 38] as [number, number, number]),
       },
-    ];
+      ];
 
     kpis.forEach((k, idx) => {
       const x = marginX + idx * (kpiW + kpiGap);
@@ -511,7 +554,7 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(15, 23, 42); // #0F172A
-    const prefix = chains.length > 1 ? `CHAIN ${chainIdx + 1} OF ${chains.length}: ` : 'ITEM CHAIN: ';
+    const prefix = sectionPrefix ?? (chains.length > 1 ? `CHAIN ${chainIdx + 1} OF ${chains.length}: ` : 'ITEM CHAIN: ');
     doc.text(`${prefix}${chain.label}`, marginX + 10, currentY + 13);
 
     doc.setFont('helvetica', 'bold');
@@ -548,7 +591,23 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
     });
 
     const totals = computeChainFooterTotals(chain.rows);
-    const footRows = [
+    const footRows = footer
+      ? [
+          [
+            footer.label,
+            footer.caption,
+            fmtNum(footer.opBalance, footer.uom),
+            fmtNum(footer.production, footer.uom),
+            fmtNum(footer.subTotal, footer.uom),
+            fmtNum(footer.issuance, footer.uom),
+            fmtNum(footer.closing, footer.uom),
+            footer.uom,
+            `${fmtNum(footer.totalWeightKg, 'KG')} KG`,
+            `Today: ${fmtNum(footer.rejTodayQty, 'PCS')} / ${fmtNum(footer.rejTodayKg, 'KG')} KG\nTotal: ${fmtNum(footer.rejTotalQty, 'PCS')} / ${fmtNum(footer.rejTotalKg, 'KG')} KG`,
+            '—',
+          ],
+        ]
+      : [
       [
         'TOTAL',
         `${totals.includedStageCount} In-House Stages (Excl. Dispatch)`,
@@ -562,7 +621,7 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
         '—',
         '—',
       ],
-    ];
+      ];
 
     autoTable(doc, {
       startY: currentY + 23,
@@ -776,7 +835,7 @@ export async function exportProductionLedgerPdf(options: ProductionLedgerExportO
     doc.text(`Page ${p} of ${totalPages}`, pageW - marginX, pageH - 11, { align: 'right' });
   }
 
-  doc.save(`item-wise-production-ledger-${fileStamp}.pdf`);
+  doc.save(`${fileBaseName}-${fileStamp}.pdf`);
 }
 
 /* ============================================================================
@@ -1091,6 +1150,10 @@ export async function exportProductionLedgerExcel(options: ProductionLedgerExpor
     rangeStart,
     chains,
     fileStamp = `${endDate}-${dayjs().format('HHmmss')}`,
+    kpis: kpiOverride,
+    footer,
+    sectionPrefix,
+    fileBaseName = 'item-wise-production-ledger',
   } = options;
 
   const logoAssets = await loadLogoAssets();
@@ -1149,7 +1212,7 @@ export async function exportProductionLedgerExcel(options: ProductionLedgerExpor
         idx === 0 && hasLogo
           ? { value: '', style: 15 }
           : {
-              value: idx === (hasLogo ? 1 : 0) ? `Item Chain: ${chain.label}  |  Division: ${divisionName}  |  Period: ${dateLabel}` : '',
+              value: idx === (hasLogo ? 1 : 0) ? `${sectionPrefix ? sectionPrefix.replace(/:\s*$/, '') : 'Item Chain'}: ${chain.label}  |  Division: ${divisionName}  |  Period: ${dateLabel}` : '',
               style: 2,
             },
       ),
@@ -1163,7 +1226,14 @@ export async function exportProductionLedgerExcel(options: ProductionLedgerExpor
     const packedCountUnit = isCountUnit(packedUomLabel);
 
     // Row 3: Metadata & KPI Summary Strip
-    rows.push([
+    rows.push(kpiOverride?.length ? [
+      ...kpiOverride.slice(0, 4).flatMap((k) => [
+        { value: k.title, style: 3 },
+        { value: `${k.value} — ${k.sub}`, style: 4 },
+      ]),
+      { value: 'Generated', style: 3 },
+      { value: generatedStr, style: 4 },
+    ] : [
       { value: 'Division', style: 3 },
       { value: divisionName, style: 4 },
       { value: 'Pipeline Stages', style: 3 },
@@ -1235,7 +1305,19 @@ export async function exportProductionLedgerExcel(options: ProductionLedgerExpor
     const dashCols = new Set([4, 5, 7, 8, 9, 10, 12]);
     const intSumCols = new Set([14, 16]);
     const decSumCols = new Set([13, 15, 17]);
+    const deptSumCols = new Set([4, 6, 7, 8, 9, 13, 14, 15, 16, 17]);
     const totalsRow: XlsxCellSpec[] = headers.map((_, cIdx) => {
+      if (footer) {
+        if (cIdx === 0) return { value: footer.label, style: 13 };
+        if (cIdx === 1) return { value: footer.caption, style: 13 };
+        if (cIdx === 11) return { value: footer.uom, style: 13 };
+        if (deptSumCols.has(cIdx) && chain.rows.length > 0) {
+          const col = colLetter(cIdx);
+          const isInt = (cIdx === 14 || cIdx === 16) || (cIdx < 13 && isCountUnit(footer.uom));
+          return { value: 0, formula: `SUM(${col}${dataStartRow}:${col}${dataEndRow})`, style: isInt ? 14 : 20 };
+        }
+        return { value: cIdx === 18 ? '' : '—', style: cIdx === 18 ? 13 : 19 };
+      }
       if (cIdx === 0) return { value: 'SUMMARY', style: 13 };
       if (cIdx === 1) return { value: 'FG Packed / Weight / Rej', style: 13 };
       if (dashCols.has(cIdx)) return { value: '—', style: 19 };
@@ -1402,7 +1484,7 @@ export async function exportProductionLedgerExcel(options: ProductionLedgerExpor
   });
 
   const blob = buildZipBlob(zipFiles);
-  triggerBlobDownload(blob, `item-wise-production-ledger-${fileStamp}.xlsx`);
+  triggerBlobDownload(blob, `${fileBaseName}-${fileStamp}.xlsx`);
 }
 
 /* ============================================================================
@@ -1422,6 +1504,9 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
     chains,
     summary,
     showAll,
+    kpis: kpiOverride,
+    footer,
+    sectionPrefix,
   } = options;
 
   const logoAssets = await loadLogoAssets();
@@ -1503,7 +1588,7 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
       return `
         <section class="chain-section ${idx > 0 ? 'chain-gap' : ''}">
           <div class="chain-bar">
-            <span>${chains.length > 1 ? `CHAIN ${idx + 1} OF ${chains.length}: ` : 'ITEM CHAIN: '}${escapeHtml(chain.label)}</span>
+            <span>${escapeHtml(sectionPrefix ?? (chains.length > 1 ? `CHAIN ${idx + 1} OF ${chains.length}: ` : 'ITEM CHAIN: '))}${escapeHtml(chain.label)}</span>
             <span class="chain-meta">Stages: ${chain.summary.found}/${chain.summary.total} &nbsp;|&nbsp; Packed: ${escapeHtml(fmtNum(chain.summary.totalPacked, chainUom))} ${escapeHtml(chainUom)} &nbsp;|&nbsp; ${chain.summary.balanced ? '100% Balanced' : 'Discrepancy'}</span>
           </div>
           <table>
@@ -1524,6 +1609,20 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
             </thead>
             <tbody>${rowsHtml}</tbody>
             <tfoot>
+              ${footer ? `
+              <tr class="total-row">
+                <td style="text-align:left;">${escapeHtml(footer.label)}</td>
+                <td style="text-align:left;font-weight:600;color:#475569;">${escapeHtml(footer.caption)}</td>
+                <td class="col-num">${escapeHtml(fmtNum(footer.opBalance, footer.uom))}</td>
+                <td class="col-num" style="color:#047857;">${escapeHtml(fmtNum(footer.production, footer.uom))}</td>
+                <td class="col-num">${escapeHtml(fmtNum(footer.subTotal, footer.uom))}</td>
+                <td class="col-num">${escapeHtml(fmtNum(footer.issuance, footer.uom))}</td>
+                <td class="col-num">${escapeHtml(fmtNum(footer.closing, footer.uom))}</td>
+                <td class="col-uom">${escapeHtml(footer.uom)}</td>
+                <td class="col-num">${escapeHtml(fmtNum(footer.totalWeightKg, 'KG'))} KG</td>
+                <td style="text-align:center;">Today: ${escapeHtml(fmtNum(footer.rejTodayQty, 'PCS'))} / ${escapeHtml(fmtNum(footer.rejTodayKg, 'KG'))} KG<br/>Total: ${escapeHtml(fmtNum(footer.rejTotalQty, 'PCS'))} / ${escapeHtml(fmtNum(footer.rejTotalKg, 'KG'))} KG</td>
+                <td style="text-align:center;">—</td>
+              </tr>` : `
               <tr class="total-row">
                 <td style="text-align:left;">TOTAL</td>
                 <td style="text-align:left;font-weight:600;color:#475569;">${totals.includedStageCount} In-House Stages (Excl. Dispatch)</td>
@@ -1536,7 +1635,7 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
                 <td class="col-num">${escapeHtml(fmtNum(totals.totalWeightKg, 'KG'))} KG</td>
                 <td style="text-align:center;">—</td>
                 <td style="text-align:center;">—</td>
-              </tr>
+              </tr>`}
             </tfoot>
           </table>
         </section>
@@ -1709,6 +1808,12 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
   </div>
 
   <div class="kpi-grid">
+    ${kpiOverride?.length ? kpiOverride.slice(0, 4).map((k) => `
+    <div class="kpi-card">
+      <div class="kpi-title">${escapeHtml(k.title)}</div>
+      <div class="kpi-val">${escapeHtml(k.value)}</div>
+      <div class="kpi-sub">${escapeHtml(k.sub)}</div>
+    </div>`).join('') : `
     <div class="kpi-card">
       <div class="kpi-title">${showAll ? 'PIPELINE STAGES SHOWN' : 'PIPELINE STAGES'}</div>
       <div class="kpi-val">${summary.found} / ${summary.total} Stages</div>
@@ -1728,7 +1833,7 @@ export async function printProductionLedgerReport(options: ProductionLedgerExpor
       <div class="kpi-title">MATERIAL RECONCILIATION</div>
       <div class="kpi-val" style="color:${summary.balanced ? '#6d28d9' : '#dc2626'};">${summary.balanced ? '100% Balanced' : 'Discrepancy Detected'}</div>
       <div class="kpi-sub" style="color:#64748b;">Op + Prod - Issuance = Closing</div>
-    </div>
+    </div>`}
   </div>
 
   ${chainsHtml}

@@ -24,8 +24,8 @@ describe('whatsappTemplateRenderer — centralized 0ms template engine', () => {
     invalidateWhatsAppSettingsCache();
   });
 
-  it('registers all 34 ERP WhatsApp templates with unique keys, [CODES], and supported placeholders', () => {
-    expect(WHATSAPP_TEMPLATE_REGISTRY.length).toBe(34);
+  it('registers all 42 ERP WhatsApp templates with unique keys, [CODES], and supported placeholders', () => {
+    expect(WHATSAPP_TEMPLATE_REGISTRY.length).toBe(42);
     const keys = new Set(WHATSAPP_TEMPLATE_REGISTRY.map((t) => t.key));
     const codes = new Set(WHATSAPP_TEMPLATE_REGISTRY.map((t) => t.code));
     expect(keys.size).toBe(WHATSAPP_TEMPLATE_REGISTRY.length);

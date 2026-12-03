@@ -259,6 +259,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/production/reports', label: 'Production Reports', icon: BarChartOutlined, color: 'cyan', permissions: ['manufacturing.production.entries.report', 'manufacturing.production_reports.view'] },
       { key: '/production/inventory-report', label: 'Inventory Report', icon: PieChartOutlined, color: 'violet', permissions: ['manufacturing.inventory_report.view'] },
       { key: '/production/item-wise-ledger', label: 'Item-Wise Production Ledger', icon: HistoryOutlined, color: 'cyan', permissions: ['manufacturing.item_wise_ledger.view'] },
+      { key: '/production/dept-wise-ledger', label: 'Dept-Wise Production Ledger', icon: ApartmentOutlined, color: 'cyan', permissions: ['manufacturing.item_wise_ledger.view'] },
     ],
   },
 

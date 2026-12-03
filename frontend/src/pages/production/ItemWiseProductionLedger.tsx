@@ -3,6 +3,7 @@ import {
   Alert, Badge, Button, Card, Checkbox, Col, DatePicker, Divider, Empty, Grid, Modal, Popconfirm, Row, Select, Space, Spin, Table, Tag, Tooltip,
   Input, Typography, message, theme,
 } from 'antd';
+import type { GlobalToken } from 'antd';
 import {
   CheckCircleFilled, ClearOutlined, DeleteOutlined, FileExcelOutlined, FilePdfOutlined, FilterOutlined, LeftOutlined, LinkOutlined, PlusOutlined, PrinterOutlined,
   ApartmentOutlined, AppstoreOutlined, BorderOutlined, CalendarOutlined, CheckCircleOutlined, CheckSquareOutlined, NodeIndexOutlined, ReloadOutlined, RightOutlined, SafetyCertificateOutlined, SearchOutlined, SettingOutlined, ShopOutlined, SyncOutlined,
@@ -96,7 +97,7 @@ const { Text, Title } = Typography;
 
 type SplitSide = 'INNER' | 'OUTER';
 
-interface ChainRowDef {
+export interface ChainRowDef {
   order: number;
   stage: string;
   stageLabel: string;
@@ -107,7 +108,7 @@ interface ChainRowDef {
   itemLabel?: string;
 }
 
-interface ChainDef {
+export interface ChainDef {
   key: string;
   label: string;
   /** Item whose Production on the As-On date is the "Total Packed Pieces". */
@@ -351,7 +352,7 @@ interface ReportFlowRef {
 }
 
 /** Subset of the `ProductionInventoryReportRow` payload we consume. */
-interface ReportRow {
+export interface ReportRow {
   itemId: string;
   itemCode: string;
   itemName: string;
@@ -410,7 +411,7 @@ interface IssuanceResolution {
   returnOutValue: number;
 }
 
-interface LedgerMetrics {
+export interface LedgerMetrics {
   key: string;
   order: number;
   stage: string;
@@ -446,7 +447,7 @@ interface LedgerMetrics {
   found: boolean;
 }
 
-interface ChainSummary {
+export interface ChainSummary {
   found: number;
   total: number;
   missingCodes: string[];
@@ -456,7 +457,7 @@ interface ChainSummary {
   packedUom: string;
 }
 
-interface ChainGrid {
+export interface ChainGrid {
   def: ChainDef;
   rows: LedgerMetrics[];
   summary: ChainSummary;
@@ -2146,7 +2147,7 @@ export const resolveLedgerWindow = (
   };
 };
 
-interface CachedLedgerReport {
+export interface CachedLedgerReport {
   dayItems: ReportRow[];
   monthItems: ReportRow[];
   monthScrap: Record<string, number>;
@@ -2174,7 +2175,7 @@ const touchLedgerCache = (key: string, value: CachedLedgerReport): void => {
   ledgerReportCache.set(key, value);
 };
 
-const materializeBulkLedgerItems = (
+export const materializeBulkLedgerItems = (
   rawItems: ReportRow[],
   chainsSnapshot: ChainDef[],
   namesSnapshot: Record<string, string>,
@@ -2251,1775 +2252,414 @@ const materializeBulkLedgerItems = (
 };
 
 
-/* ── Component ────────────────────────────────────────────────────────── */
-
-const ItemWiseProductionLedger: React.FC = () => {
-  const { token } = theme.useToken();
-  // Tab id of this route — the key the shared global header is registered
-  // under (MainLayout opens a workspace tab keyed by `location.pathname`).
-  const { pathname: routePath } = useLocation();
-  const [viewMode, setViewMode] = useState<'daily' | 'range'>('daily');
-  const [range, setRange] = useState<[Dayjs, Dayjs]>(() => {
-    const yesterday = dayjs().subtract(1, 'day');
-    return [yesterday, yesterday];
-  });
-  const [loading, setLoading] = useState(true);
-  const [loadStatus, setLoadStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('loading');
-  const [error, setError] = useState<string | null>(null);
-  const activeRequestIdRef = useRef<number>(0);
-
-  const [mergedFgGroups, setMergedFgGroups] = useState<string[][]>(() => loadMergedFgGroups());
-  const mergedFgGroupsRef = useRef<string[][]>(mergedFgGroups);
-  mergedFgGroupsRef.current = mergedFgGroups;
-  const [mergeModalOpen, setMergeModalOpen] = useState(false);
-  const [customMergeSelection, setCustomMergeSelection] = useState<string[]>([]);
-  const [selectChainsModalOpen, setSelectChainsModalOpen] = useState(false);
-  const [chainSearchText, setChainSearchText] = useState('');
-
-  const [rows, setRows] = useState<ReportRow[]>([]);
-  const [selectedLedgerItem, setSelectedLedgerItem] = useState<{
-    itemId?: string | null;
-    itemCode: string;
-    itemName: string;
-  } | null>(null);
-  const [chainOpeningOverrides, setChainOpeningOverrides] = useState<Map<string, number>>(new Map());
-  const [monthScrap, setMonthScrap] = useState<Record<string, number>>({});
-  const [weightMap, setWeightMap] = useState<Record<string, number | null>>(() => ({
-    ...STANDARD_ITEM_WEIGHTS,
-    ...cachedWeightMapData,
-  }));
-  const [itemNames, setItemNames] = useState<Record<string, string>>(() => cachedItemNamesData);
-  const [rawChains, setRawChains] = useState<ChainDef[]>(() => cachedRawChainsList ?? CHAIN_REGISTRY);
-  const [allChains, setAllChains] = useState<ChainDef[]>(
-    () => cachedAllChainsList ?? mergeChainsByGroups(CHAIN_REGISTRY, loadMergedFgGroups()),
-  );
-  const [chainKey, setChainKey] = useState<string>(CHAIN_REGISTRY[0]?.key ?? '');
-  const [showAll, setShowAll] = useState(false);
-
-  // ── DIVISION & COLLAPSIBLE COMMAND-CENTER FILTERING ──
-  const screens = Grid.useBreakpoint();
-  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
-  const [selectedDivisionId, setSelectedDivisionId] = useState<string>('ALL');
-  const [draftDivisionId, setDraftDivisionId] = useState<string>('ALL');
-  const [draftChainKey, setDraftChainKey] = useState<string>(CHAIN_REGISTRY[0]?.key ?? '');
-  const [draftViewMode, setDraftViewMode] = useState<'daily' | 'range'>('daily');
-  const [draftRange, setDraftRange] = useState<[Dayjs, Dayjs]>(() => [range[0], range[1]]);
-  const [divisionsList, setDivisionsList] = useState<Array<{ id: string; name: string; divisionCode?: string }>>([]);
-
-  useEffect(() => {
-    let isMounted = true;
-    apiService.get('/divisions', { limit: 100, status: 'ACTIVE' })
-      .then((res: any) => {
-        if (!isMounted) return;
-        const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-        setDivisionsList(
-          list.filter((d: any) => d?.isActive !== false && d?.is_active !== false && d?.status !== 'INACTIVE'),
-        );
-      })
-      .catch(() => {});
-    return () => { isMounted = false; };
-  }, []);
-
-  /** Chains filtered by applied division (or all divisions) */
-  const filteredChains = useMemo(() => {
-    if (selectedDivisionId === 'ALL') {
-      return allChains;
-    }
-    return allChains.filter((c) => {
-      if (c.divisionId && c.divisionId === selectedDivisionId) return true;
-      const divObj = divisionsList.find((d) => d.id === selectedDivisionId);
-      if (divObj && c.divisionName && c.divisionName.toLowerCase().trim() === divObj.name.toLowerCase().trim()) return true;
-      return false;
-    });
-  }, [allChains, selectedDivisionId, divisionsList]);
-
-  /** Chains filtered by draft division inside the expanded filter panel */
-  const draftFilteredChains = useMemo(() => {
-    if (draftDivisionId === 'ALL') {
-      return allChains;
-    }
-    return allChains.filter((c) => {
-      if (c.divisionId && c.divisionId === draftDivisionId) return true;
-      const divObj = divisionsList.find((d) => d.id === draftDivisionId);
-      if (divObj && c.divisionName && c.divisionName.toLowerCase().trim() === divObj.name.toLowerCase().trim()) return true;
-      return false;
-    });
-  }, [allChains, draftDivisionId, divisionsList]);
-
-  // When filteredChains change, ensure valid chainKey selection
-  useEffect(() => {
-    if (filteredChains.length > 0) {
-      const exists = filteredChains.some((c) => c.key === chainKey);
-      if (!exists) {
-        setChainKey(filteredChains[0].key);
-      }
-    }
-  }, [filteredChains, chainKey]);
-
-  // Keep draftChainKey valid when draftFilteredChains changes
-  useEffect(() => {
-    if (draftFilteredChains.length > 0) {
-      const exists = draftFilteredChains.some((c) => c.key === draftChainKey);
-      if (!exists) {
-        setDraftChainKey(draftFilteredChains[0].key);
-      }
-    }
-  }, [draftFilteredChains, draftChainKey]);
-
-  // Sync draft state when applied values change externally (pill close, Prev/Next Day, Clear)
-  useEffect(() => {
-    setDraftDivisionId(selectedDivisionId);
-  }, [selectedDivisionId]);
-
-  useEffect(() => {
-    setDraftChainKey(chainKey);
-  }, [chainKey]);
-
-  useEffect(() => {
-    setDraftViewMode(viewMode);
-  }, [viewMode]);
-
-  useEffect(() => {
-    setDraftRange(range);
-  }, [range]);
-
-  /**
-   * §1 — chain keys the operator has ticked off. Absent ⇒ included, so the
-   * default state is "every chain checked" with no seeding required.
-   */
-  const [excludedChains, setExcludedChains] = useState<Record<string, boolean>>({});
-  const [tick, setTick] = useState(0);
-
-  const activeWindow = useMemo(
-    () => resolveLedgerWindow(viewMode, range[0], range[1]),
-    [viewMode, range],
-  );
-  const endDate = activeWindow.endDate;
-  const monthFrom = activeWindow.scrapFrom;
-  const prefetchTimerRef = useRef<number | null>(null);
-
-  const chainDef = useMemo(
-    () => filteredChains.find((c) => c.key === chainKey) ?? filteredChains[0] ?? null,
-    [filteredChains, chainKey],
-  );
-
-  const filteredChainsModalList = useMemo(() => {
-    if (!chainSearchText.trim()) return filteredChains;
-    const q = chainSearchText.toLowerCase();
-    return filteredChains.filter(
-      (c) =>
-        c.label.toLowerCase().includes(q) ||
-        c.key.toLowerCase().includes(q) ||
-        (c.fgItemCode && c.fgItemCode.toLowerCase().includes(q)),
+/**
+ * Item Master + Routing discovery shared by the Item-Wise and Dept-Wise ledgers.
+ * Fills the module caches (chains, names, weights). Returns false when there
+ * is nothing to look up.
+ */
+const discoverLedgerMasterData = async (
+  seedChains: ChainDef[],
+  mergedGroups: string[][],
+): Promise<boolean> => {
+    const currentChains = seedChains.length > 0 ? seedChains : CHAIN_REGISTRY;
+    const wanted = Array.from(
+      new Set(currentChains.flatMap((c) => c.rows.map((r) => r.itemCode.trim())).filter(Boolean)),
     );
-  }, [filteredChains, chainSearchText]);
+    if (wanted.length === 0) return false;
+    const found: Record<string, number | null> = {};
+    const toWeight = (raw: unknown): number | null =>
+      raw === null || raw === undefined || raw === '' ? null : num(raw);
 
-  const selectedDivisionName = useMemo(() => {
-    if (selectedDivisionId === 'ALL') return 'All Divisions';
-    const found = divisionsList.find((d) => d.id === selectedDivisionId);
-    return found?.name || 'Selected Division';
-  }, [selectedDivisionId, divisionsList]);
-
-  /** ±1 day: Shifts the active production date by delta days cleanly (0ms if prefetched/cached). */
-  const shiftEndDay = useCallback((delta: number) => {
-    setRange(([start, end]) => {
-      const nextRange: [Dayjs, Dayjs] =
-        viewMode === 'daily' || start.isSame(end, 'day')
-          ? [end.add(delta, 'day'), end.add(delta, 'day')]
-          : [start, end.add(delta, 'day')];
-      const nextWin = resolveLedgerWindow(viewMode, nextRange[0], nextRange[1]);
-      if (!ledgerReportCache.has(nextWin.cacheKey)) {
-        setLoading(true);
-        setLoadStatus('loading');
+  // 1) Bulk request for Item Master + Production Routings
+  try {
+    const [res, routingsRes]: any[] = await Promise.all([
+      apiService.get('/master-data/items', { limit: 5000 }),
+      apiService.get('/production/routings').catch(() => null),
+    ]);
+    const list: any[] = Array.isArray(res?.data) ? res.data : [];
+    const rawRoutings = routingsRes?.data;
+    const routingsList: any[] = Array.isArray(rawRoutings)
+      ? rawRoutings
+      : Array.isArray(rawRoutings?.data)
+      ? rawRoutings.data
+      : Array.isArray(routingsRes)
+      ? routingsRes
+      : [];
+    const routingByProductId = new Map<string, any>();
+    for (const rtg of routingsList) {
+      if (!rtg?.productId || rtg.isActive === false) continue;
+      const existing = routingByProductId.get(rtg.productId);
+      const isBetter =
+        !existing ||
+        (rtg.status === 'ACTIVE' && existing.status !== 'ACTIVE') ||
+        (rtg.status === existing.status && rtg.isDefault && !existing.isDefault);
+      if (isBetter) {
+        routingByProductId.set(rtg.productId, rtg);
       }
-      return nextRange;
-    });
-  }, [viewMode]);
-
-  const allChainsRef = useRef(allChains);
-  allChainsRef.current = allChains;
-  const itemNamesRef = useRef(itemNames);
-  itemNamesRef.current = itemNames;
-  const weightMapRef = useRef(weightMap);
-  weightMapRef.current = weightMap;
-
-  /**
-   * Weights and item master names are loaded once for EVERY registered chain
-   * so switching the dropdown re-renders instantly with no follow-up round-trip.
-   * Also dynamically discovers newly added Finished Goods and builds chains for them.
-   * ZERO dependency infinite loop risk — uses stable refs and in-memory caches.
-   */
-  const loadWeights = useCallback(async (force = false) => {
-    if (force) {
-      loadWeightsInFlight = null;
-    } else if (cachedRawChainsList && Object.keys(cachedWeightMapData).length > 0) {
-      const merged = mergeChainsByGroups(cachedRawChainsList, mergedFgGroupsRef.current);
-      cachedAllChainsList = merged;
-      allChainsRef.current = merged;
-      itemNamesRef.current = cachedItemNamesData;
-      weightMapRef.current = cachedWeightMapData;
-      setRawChains(cachedRawChainsList);
-      setAllChains(merged);
-      setItemNames(cachedItemNamesData);
-      setWeightMap(cachedWeightMapData);
-      return;
-    } else if (loadWeightsInFlight) {
-      await loadWeightsInFlight;
-      if (cachedRawChainsList) {
-        const merged = mergeChainsByGroups(cachedRawChainsList, mergedFgGroupsRef.current);
-        cachedAllChainsList = merged;
-        allChainsRef.current = merged;
-        itemNamesRef.current = cachedItemNamesData;
-        weightMapRef.current = cachedWeightMapData;
-        setRawChains(cachedRawChainsList);
-        setAllChains(merged);
-        setItemNames(cachedItemNamesData);
-        setWeightMap(cachedWeightMapData);
-      }
-      return;
     }
+    cachedMasterItems = list;
+    const byCode = new Map<string, any>(list.map((i) => [i?.itemCode, i]));
+    const byId = new Map<string, any>(list.map((i) => [i?.id, i]));
+    const names: Record<string, string> = {};
+    list.forEach((i) => {
+      if (i?.itemCode && i?.name) {
+        names[i.itemCode] = i.name;
+      }
+    });
+    cachedItemNamesData = { ...cachedItemNamesData, ...names };
 
-    const runLoadWeights = async () => {
-      const currentChains = allChainsRef.current.length > 0 ? allChainsRef.current : CHAIN_REGISTRY;
-      const wanted = Array.from(
-        new Set(currentChains.flatMap((c) => c.rows.map((r) => r.itemCode.trim())).filter(Boolean)),
-      );
-      if (wanted.length === 0) return;
-      const found: Record<string, number | null> = {};
-      const toWeight = (raw: unknown): number | null =>
-        raw === null || raw === undefined || raw === '' ? null : num(raw);
-
-    // 1) Bulk request for Item Master + Production Routings
-    try {
-      const [res, routingsRes]: any[] = await Promise.all([
-        apiService.get('/master-data/items', { limit: 5000 }),
-        apiService.get('/production/routings').catch(() => null),
-      ]);
-      const list: any[] = Array.isArray(res?.data) ? res.data : [];
-      const rawRoutings = routingsRes?.data;
-      const routingsList: any[] = Array.isArray(rawRoutings)
-        ? rawRoutings
-        : Array.isArray(rawRoutings?.data)
-        ? rawRoutings.data
-        : Array.isArray(routingsRes)
-        ? routingsRes
-        : [];
-      const routingByProductId = new Map<string, any>();
-      for (const rtg of routingsList) {
-        if (!rtg?.productId || rtg.isActive === false) continue;
-        const existing = routingByProductId.get(rtg.productId);
-        const isBetter =
-          !existing ||
-          (rtg.status === 'ACTIVE' && existing.status !== 'ACTIVE') ||
-          (rtg.status === existing.status && rtg.isDefault && !existing.isDefault);
-        if (isBetter) {
-          routingByProductId.set(rtg.productId, rtg);
+    list.forEach((i: any) => {
+      if (i?.itemCode) {
+        const itemUom = String(i.baseUom?.code ?? i.uom?.code ?? i.uomCode ?? '').trim().toUpperCase();
+        let rawW: unknown = null;
+        if (isMeterUnit(itemUom)) {
+          const wpm = i.weightPerMeter ?? i.weight_per_meter;
+          const finWpm = i.finishedWeightPerMeter ?? i.finished_weight_per_meter;
+          rawW = i.itemType === 'FINISHED_GOOD'
+            ? (finWpm != null && Number(finWpm) > 0 ? finWpm : wpm)
+            : (wpm != null && Number(wpm) > 0 ? wpm : finWpm);
+        } else if (itemUom === 'KG' && !String(i.itemCode).toUpperCase().startsWith('RM-')) {
+          const wpm = i.weightPerMeter ?? i.weight_per_meter;
+          if (wpm != null && Number(wpm) > 0) {
+            rawW = wpm;
+          }
+        } else if (itemUom !== 'KG') {
+          rawW = i.weightPerPiece ?? i.weight_per_piece ?? i.weight;
+        }
+        const w = rawW != null && rawW !== '' ? num(rawW) : null;
+        if (w !== null && w > 0) {
+          found[i.itemCode] = w;
         }
       }
-      cachedMasterItems = list;
-      const byCode = new Map<string, any>(list.map((i) => [i?.itemCode, i]));
-      const byId = new Map<string, any>(list.map((i) => [i?.id, i]));
-      const names: Record<string, string> = {};
-      list.forEach((i) => {
-        if (i?.itemCode && i?.name) {
-          names[i.itemCode] = i.name;
-        }
-      });
-      cachedItemNamesData = { ...cachedItemNamesData, ...names };
-      setItemNames(cachedItemNamesData);
+    });
 
-      list.forEach((i: any) => {
-        if (i?.itemCode) {
-          const itemUom = String(i.baseUom?.code ?? i.uom?.code ?? i.uomCode ?? '').trim().toUpperCase();
-          let rawW: unknown = null;
-          if (isMeterUnit(itemUom)) {
-            const wpm = i.weightPerMeter ?? i.weight_per_meter;
-            const finWpm = i.finishedWeightPerMeter ?? i.finished_weight_per_meter;
-            rawW = i.itemType === 'FINISHED_GOOD'
-              ? (finWpm != null && Number(finWpm) > 0 ? finWpm : wpm)
-              : (wpm != null && Number(wpm) > 0 ? wpm : finWpm);
-          } else if (itemUom === 'KG' && !String(i.itemCode).toUpperCase().startsWith('RM-')) {
-            const wpm = i.weightPerMeter ?? i.weight_per_meter;
-            if (wpm != null && Number(wpm) > 0) {
-              rawW = wpm;
-            }
-          } else if (itemUom !== 'KG') {
-            rawW = i.weightPerPiece ?? i.weight_per_piece ?? i.weight;
-          }
-          const w = rawW != null && rawW !== '' ? num(rawW) : null;
-          if (w !== null && w > 0) {
-            found[i.itemCode] = w;
-          }
-        }
-      });
+    // ── DYNAMIC FINISHED GOODS CHAIN DISCOVERY ──
+    // Dynamic chains are built for any FINISHED_GOOD item that has processes defined in DB.
+    // Database master data ALWAYS takes priority over static fallbacks!
+    const dynamicChains: ChainDef[] = [];
+    const dynamicFgCodes = new Set<string>();
 
-      // ── DYNAMIC FINISHED GOODS CHAIN DISCOVERY ──
-      // Dynamic chains are built for any FINISHED_GOOD item that has processes defined in DB.
-      // Database master data ALWAYS takes priority over static fallbacks!
-      const dynamicChains: ChainDef[] = [];
-      const dynamicFgCodes = new Set<string>();
+    list.forEach((item) => {
+      if (!item || !item.itemCode || item.isActive === false) return;
+      // Strictly Finished Goods only as requested by user
+      const isFg = item.itemType === 'FINISHED_GOOD';
+      if (!isFg) return;
 
-      list.forEach((item) => {
-        if (!item || !item.itemCode || item.isActive === false) return;
-        // Strictly Finished Goods only as requested by user
-        const isFg = item.itemType === 'FINISHED_GOOD';
-        if (!isFg) return;
+      const fgCode = item.itemCode;
+      const fgName = item.name || fgCode;
+      const routing = routingByProductId.get(item.id);
+      const hasItemProcesses = Array.isArray(item.processes) && item.processes.length > 0;
+      const hasRoutingOps = Array.isArray(routing?.operations) && routing.operations.length > 0;
+      const isKnownFgSeries = fgCode.startsWith('SPI-FG-SPK-') || fgCode.startsWith('CCD-FGR-');
 
-        const fgCode = item.itemCode;
-        const fgName = item.name || fgCode;
-        const routing = routingByProductId.get(item.id);
-        const hasItemProcesses = Array.isArray(item.processes) && item.processes.length > 0;
-        const hasRoutingOps = Array.isArray(routing?.operations) && routing.operations.length > 0;
-        const isKnownFgSeries = fgCode.startsWith('SPI-FG-SPK-') || fgCode.startsWith('CCD-FGR-');
+      if (hasItemProcesses || hasRoutingOps || isKnownFgSeries) {
+        const key = fgCode;
+        const label = `${fgName} — ${fgCode}`;
+        const divId = item.divisionId || item.division?.id || null;
+        const divName = item.division?.name || item.divisionName || null;
+        const rows: ChainRowDef[] = [];
+        let order = 1;
 
-        if (hasItemProcesses || hasRoutingOps || isKnownFgSeries) {
-          const key = fgCode;
-          const label = `${fgName} — ${fgCode}`;
-          const divId = item.divisionId || item.division?.id || null;
-          const divName = item.division?.name || item.divisionName || null;
-          const rows: ChainRowDef[] = [];
-          let order = 1;
-
-          const detectStage = (deptRaw: string, code: string) => {
-            const dept = deptRaw.toLowerCase();
-            if (dept.includes('store') || code.startsWith('RM-')) return { stage: 'RM', stageLabel: 'RM Stage' };
-            if (dept.includes('straight')) return { stage: 'ST', stageLabel: 'ST Stage' };
-            if (dept.includes('swag')) return { stage: 'SW', stageLabel: 'SW Stage' };
-            if (dept.includes('plat')) return { stage: 'PL', stageLabel: 'PL Stage' };
-            if (dept.includes('pack')) return { stage: 'FG', stageLabel: 'FG / Packing' };
-            if (dept.includes('spoke')) return { stage: 'SP', stageLabel: 'SP Stage' };
-            if (dept.includes('nipple')) return { stage: 'NP', stageLabel: 'NP Stage' };
-            if (dept.includes('draw')) return { stage: 'DR', stageLabel: 'DR Stage' };
-            if (dept.includes('head')) return { stage: 'HD', stageLabel: 'HD Stage' };
-            if (dept.includes('thread')) return { stage: 'TH', stageLabel: 'TH Stage' };
-            if (dept.includes('cut')) return { stage: 'CT', stageLabel: 'CT Stage' };
-            return {
-              stage: dept.slice(0, 2).toUpperCase() || 'PR',
-              stageLabel: `${deptRaw || 'Process'} Stage`,
-            };
+        const detectStage = (deptRaw: string, code: string) => {
+          const dept = deptRaw.toLowerCase();
+          if (dept.includes('store') || code.startsWith('RM-')) return { stage: 'RM', stageLabel: 'RM Stage' };
+          if (dept.includes('straight')) return { stage: 'ST', stageLabel: 'ST Stage' };
+          if (dept.includes('swag')) return { stage: 'SW', stageLabel: 'SW Stage' };
+          if (dept.includes('plat')) return { stage: 'PL', stageLabel: 'PL Stage' };
+          if (dept.includes('pack')) return { stage: 'FG', stageLabel: 'FG / Packing' };
+          if (dept.includes('spoke')) return { stage: 'SP', stageLabel: 'SP Stage' };
+          if (dept.includes('nipple')) return { stage: 'NP', stageLabel: 'NP Stage' };
+          if (dept.includes('draw')) return { stage: 'DR', stageLabel: 'DR Stage' };
+          if (dept.includes('head')) return { stage: 'HD', stageLabel: 'HD Stage' };
+          if (dept.includes('thread')) return { stage: 'TH', stageLabel: 'TH Stage' };
+          if (dept.includes('cut')) return { stage: 'CT', stageLabel: 'CT Stage' };
+          return {
+            stage: dept.slice(0, 2).toUpperCase() || 'PR',
+            stageLabel: `${deptRaw || 'Process'} Stage`,
           };
+        };
 
-          if (hasItemProcesses) {
-            const sortedProcesses = [...item.processes].sort((a: any, b: any) => (a.sequence || 0) - (b.sequence || 0));
-            sortedProcesses.forEach((p: any) => {
-              const outItem =
-                (p.outputItemId ? byId.get(p.outputItemId) : null) ||
-                (p.outputItemCode ? byCode.get(p.outputItemCode) : null);
-              const code =
-                outItem?.itemCode ||
-                p.outputItemCode ||
-                (typeof p.outputItemId === 'string' && !p.outputItemId.includes('-')
-                  ? p.outputItemId
-                  : '');
-              const rowItemName = outItem?.name || p.outputItemName || '';
-              const deptRaw = p.departmentName || p.name || '';
-              const { stage, stageLabel } = detectStage(deptRaw, code);
+        if (hasItemProcesses) {
+          const sortedProcesses = [...item.processes].sort((a: any, b: any) => (a.sequence || 0) - (b.sequence || 0));
+          sortedProcesses.forEach((p: any) => {
+            const outItem =
+              (p.outputItemId ? byId.get(p.outputItemId) : null) ||
+              (p.outputItemCode ? byCode.get(p.outputItemCode) : null);
+            const code =
+              outItem?.itemCode ||
+              p.outputItemCode ||
+              (typeof p.outputItemId === 'string' && !p.outputItemId.includes('-')
+                ? p.outputItemId
+                : '');
+            const rowItemName = outItem?.name || p.outputItemName || '';
+            const deptRaw = p.departmentName || p.name || '';
+            const { stage, stageLabel } = detectStage(deptRaw, code);
 
-              let splitSide: SplitSide | undefined = undefined;
-              const combined = `${deptRaw} ${rowItemName} ${code}`.toLowerCase();
-              if (combined.includes('inner')) splitSide = 'INNER';
-              else if (combined.includes('outer')) splitSide = 'OUTER';
+            let splitSide: SplitSide | undefined = undefined;
+            const combined = `${deptRaw} ${rowItemName} ${code}`.toLowerCase();
+            if (combined.includes('inner')) splitSide = 'INNER';
+            else if (combined.includes('outer')) splitSide = 'OUTER';
 
-              if (code) {
-                rows.push({
-                  order: order++,
-                  stage,
-                  stageLabel,
-                  itemCode: code,
-                  splitSide,
-                  itemLabel: rowItemName || undefined,
-                });
-              }
-            });
-          } else if (hasRoutingOps) {
-            const sortedOps = [...routing.operations]
-              .filter((op: any) => op.isActive !== false)
-              .sort((a: any, b: any) => (a.sequenceNo || 0) - (b.sequenceNo || 0));
-
-            // Include primary RM input item if the first operation consumes an RM-* item
-            const firstOp = sortedOps[0];
-            const firstInputId = firstOp?.inputItemId || firstOp?.inputs?.[0]?.itemId;
-            const firstInputItem = firstInputId ? byId.get(firstInputId) : null;
-            if (firstInputItem?.itemCode && firstInputItem.itemCode.startsWith('RM-')) {
+            if (code) {
               rows.push({
                 order: order++,
-                stage: 'RM',
-                stageLabel: 'RM Stage',
-                itemCode: firstInputItem.itemCode,
-                itemLabel: firstInputItem.name || undefined,
+                stage,
+                stageLabel,
+                itemCode: code,
+                splitSide,
+                itemLabel: rowItemName || undefined,
               });
             }
+          });
+        } else if (hasRoutingOps) {
+          const sortedOps = [...routing.operations]
+            .filter((op: any) => op.isActive !== false)
+            .sort((a: any, b: any) => (a.sequenceNo || 0) - (b.sequenceNo || 0));
 
-            sortedOps.forEach((op: any) => {
-              const outId = op.outputItemId || op.outputs?.[0]?.itemId;
-              const outItem = outId ? byId.get(outId) : null;
-              const code = outItem?.itemCode || op.outputItem?.itemCode || '';
-              const rowItemName = outItem?.name || op.outputItem?.name || '';
-              const deptRaw = op.operationName || op.operationCode || op.department?.name || '';
-              const { stage, stageLabel } = detectStage(deptRaw, code);
-
-              let splitSide: SplitSide | undefined = undefined;
-              const combined = `${deptRaw} ${rowItemName} ${code}`.toLowerCase();
-              if (combined.includes('inner')) splitSide = 'INNER';
-              else if (combined.includes('outer')) splitSide = 'OUTER';
-
-              if (code && !rows.some((r) => r.itemCode === code && r.stage === stage)) {
-                rows.push({
-                  order: order++,
-                  stage,
-                  stageLabel,
-                  itemCode: code,
-                  splitSide,
-                  itemLabel: rowItemName || undefined,
-                });
-              }
-            });
-          } else if (CHAIN_REGISTRY.some((c) => c.fgItemCode === fgCode)) {
-            // Let enrichedRegistry handle known fallback items without DB processes/routing
-            return;
-          }
-
-          const hasFg = rows.some((r) => r.stage === 'FG');
-          if (!hasFg) {
+          // Include primary RM input item if the first operation consumes an RM-* item
+          const firstOp = sortedOps[0];
+          const firstInputId = firstOp?.inputItemId || firstOp?.inputs?.[0]?.itemId;
+          const firstInputItem = firstInputId ? byId.get(firstInputId) : null;
+          if (firstInputItem?.itemCode && firstInputItem.itemCode.startsWith('RM-')) {
             rows.push({
               order: order++,
-              stage: 'FG',
-              stageLabel: 'FG / Packing',
-              itemCode: fgCode,
-              itemLabel: fgName,
+              stage: 'RM',
+              stageLabel: 'RM Stage',
+              itemCode: firstInputItem.itemCode,
+              itemLabel: firstInputItem.name || undefined,
             });
           }
-          rows.push(dpRow(order, fgCode, `${fgName} Dispatch Outward Stage`));
 
-          dynamicChains.push({
-            key,
-            label,
-            fgItemCode: fgCode,
-            divisionId: divId,
-            divisionName: divName,
-            rows,
-          });
-          dynamicFgCodes.add(fgCode);
-        }
-      });
+          sortedOps.forEach((op: any) => {
+            const outId = op.outputItemId || op.outputs?.[0]?.itemId;
+            const outItem = outId ? byId.get(outId) : null;
+            const code = outItem?.itemCode || op.outputItem?.itemCode || '';
+            const rowItemName = outItem?.name || op.outputItem?.name || '';
+            const deptRaw = op.operationName || op.operationCode || op.department?.name || '';
+            const { stage, stageLabel } = detectStage(deptRaw, code);
 
-      // CHAIN_REGISTRY provides fallback for items whose DB processes are not yet configured
-      const enrichedRegistry = CHAIN_REGISTRY
-        .filter((c) => !dynamicFgCodes.has(c.fgItemCode))
-        .map((c) => {
-          const item = byCode.get(c.fgItemCode);
-          const normalizedRows = c.rows.map((r) => {
-            if (!byCode.has(r.itemCode) && r.itemCode.startsWith('WIP-SP-')) {
-              const spkCode = r.itemCode.replace('WIP-SP-', 'WIP-SPK-');
-              if (byCode.has(spkCode)) {
-                return { ...r, itemCode: spkCode };
-              }
+            let splitSide: SplitSide | undefined = undefined;
+            const combined = `${deptRaw} ${rowItemName} ${code}`.toLowerCase();
+            if (combined.includes('inner')) splitSide = 'INNER';
+            else if (combined.includes('outer')) splitSide = 'OUTER';
+
+            if (code && !rows.some((r) => r.itemCode === code && r.stage === stage)) {
+              rows.push({
+                order: order++,
+                stage,
+                stageLabel,
+                itemCode: code,
+                splitSide,
+                itemLabel: rowItemName || undefined,
+              });
             }
-            return r;
           });
-          return {
-            ...c,
-            rows: normalizedRows,
-            label: item?.name ? `${item.name} — ${c.fgItemCode}` : c.label,
-            // NEVER fabricate a division. The old fallback stamped every chain
-            // whose item could not be resolved with the Spoke Division id and
-            // the literal name "Spoke Division", so unattributed chains (e.g.
-            // Control Cable ones whose item wasn't in the loaded page) were
-            // reported as SPD — the exact cross-division leak where filtering
-            // Spoke still showed Control Cable rows/warehouses. Unknown stays
-            // unknown: it renders under "All divisions" only.
-            divisionId: item?.divisionId || item?.division?.id || null,
-            divisionName: item?.division?.name || item?.divisionName || null,
-          };
+        } else if (CHAIN_REGISTRY.some((c) => c.fgItemCode === fgCode)) {
+          // Let enrichedRegistry handle known fallback items without DB processes/routing
+          return;
+        }
+
+        const hasFg = rows.some((r) => r.stage === 'FG');
+        if (!hasFg) {
+          rows.push({
+            order: order++,
+            stage: 'FG',
+            stageLabel: 'FG / Packing',
+            itemCode: fgCode,
+            itemLabel: fgName,
+          });
+        }
+        rows.push(dpRow(order, fgCode, `${fgName} Dispatch Outward Stage`));
+
+        dynamicChains.push({
+          key,
+          label,
+          fgItemCode: fgCode,
+          divisionId: divId,
+          divisionName: divName,
+          rows,
         });
+        dynamicFgCodes.add(fgCode);
+      }
+    });
 
-      const unmergedFullChains = [...dynamicChains.map(enforceCanonicalPlatingRows), ...enrichedRegistry].sort((a, b) =>
-        a.fgItemCode.localeCompare(b.fgItemCode, undefined, { numeric: true, sensitivity: 'base' }),
-      );
-      cachedRawChainsList = unmergedFullChains;
-      setRawChains(unmergedFullChains);
-
-      const fullChains = mergeChainsByGroups(unmergedFullChains, mergedFgGroupsRef.current);
-      cachedAllChainsList = fullChains;
-      allChainsRef.current = fullChains;
-      itemNamesRef.current = cachedItemNamesData;
-      setAllChains(fullChains);
-
-      unmergedFullChains.forEach((c) => {
-        c.rows.forEach((r) => {
-          const code = r.itemCode.trim();
-          if (code && !(code in found) && STANDARD_ITEM_WEIGHTS[code] != null) {
-            found[code] = STANDARD_ITEM_WEIGHTS[code];
+    // CHAIN_REGISTRY provides fallback for items whose DB processes are not yet configured
+    const enrichedRegistry = CHAIN_REGISTRY
+      .filter((c) => !dynamicFgCodes.has(c.fgItemCode))
+      .map((c) => {
+        const item = byCode.get(c.fgItemCode);
+        const normalizedRows = c.rows.map((r) => {
+          if (!byCode.has(r.itemCode) && r.itemCode.startsWith('WIP-SP-')) {
+            const spkCode = r.itemCode.replace('WIP-SP-', 'WIP-SPK-');
+            if (byCode.has(spkCode)) {
+              return { ...r, itemCode: spkCode };
+            }
           }
+          return r;
         });
+        return {
+          ...c,
+          rows: normalizedRows,
+          label: item?.name ? `${item.name} — ${c.fgItemCode}` : c.label,
+          // NEVER fabricate a division. The old fallback stamped every chain
+          // whose item could not be resolved with the Spoke Division id and
+          // the literal name "Spoke Division", so unattributed chains (e.g.
+          // Control Cable ones whose item wasn't in the loaded page) were
+          // reported as SPD — the exact cross-division leak where filtering
+          // Spoke still showed Control Cable rows/warehouses. Unknown stays
+          // unknown: it renders under "All divisions" only.
+          divisionId: item?.divisionId || item?.division?.id || null,
+          divisionName: item?.division?.name || item?.divisionName || null,
+        };
       });
-    } catch {
-      /* fall through */
-    }
 
-      wanted.forEach((code) => {
-        if (!(code in found) && STANDARD_ITEM_WEIGHTS[code] != null) {
+    const unmergedFullChains = [...dynamicChains.map(enforceCanonicalPlatingRows), ...enrichedRegistry].sort((a, b) =>
+      a.fgItemCode.localeCompare(b.fgItemCode, undefined, { numeric: true, sensitivity: 'base' }),
+    );
+    cachedRawChainsList = unmergedFullChains;
+
+    const fullChains = mergeChainsByGroups(unmergedFullChains, mergedGroups);
+    cachedAllChainsList = fullChains;
+
+    unmergedFullChains.forEach((c) => {
+      c.rows.forEach((r) => {
+        const code = r.itemCode.trim();
+        if (code && !(code in found) && STANDARD_ITEM_WEIGHTS[code] != null) {
           found[code] = STANDARD_ITEM_WEIGHTS[code];
         }
       });
-      cachedWeightMapData = { ...STANDARD_ITEM_WEIGHTS, ...cachedWeightMapData, ...found };
-      weightMapRef.current = cachedWeightMapData;
-      setWeightMap(cachedWeightMapData);
-    };
+    });
+  } catch {
+    /* fall through */
+  }
 
-    loadWeightsInFlight = runLoadWeights().finally(() => {
+    wanted.forEach((code) => {
+      if (!(code in found) && STANDARD_ITEM_WEIGHTS[code] != null) {
+        found[code] = STANDARD_ITEM_WEIGHTS[code];
+      }
+    });
+    cachedWeightMapData = { ...STANDARD_ITEM_WEIGHTS, ...cachedWeightMapData, ...found };
+    return true;
+};
+
+export interface LedgerMasterData {
+  rawChains: ChainDef[];
+  allChains: ChainDef[];
+  itemNames: Record<string, string>;
+  weightMap: Record<string, number | null>;
+}
+
+const snapshotLedgerMasterData = (): LedgerMasterData => {
+  const rawChains = cachedRawChainsList ?? CHAIN_REGISTRY;
+  return {
+    rawChains,
+    allChains: cachedAllChainsList ?? mergeChainsByGroups(rawChains, loadMergedFgGroups()),
+    itemNames: cachedItemNamesData,
+    weightMap: { ...STANDARD_ITEM_WEIGHTS, ...cachedWeightMapData },
+  };
+};
+
+/** Same master data the Item-Wise ledger uses (cached, de-duplicated in flight). */
+export const ensureLedgerMasterData = async (force = false): Promise<LedgerMasterData> => {
+  if (force) {
+    loadWeightsInFlight = null;
+    cachedAllChainsList = null;
+    cachedWeightMapData = { ...STANDARD_ITEM_WEIGHTS };
+  } else if (cachedRawChainsList && Object.keys(cachedWeightMapData).length > 0) {
+    return snapshotLedgerMasterData();
+  } else if (loadWeightsInFlight) {
+    await loadWeightsInFlight;
+    return snapshotLedgerMasterData();
+  }
+  const seed = cachedAllChainsList ?? mergeChainsByGroups(cachedRawChainsList ?? CHAIN_REGISTRY, loadMergedFgGroups());
+  loadWeightsInFlight = discoverLedgerMasterData(seed, loadMergedFgGroups())
+    .then(() => undefined)
+    .finally(() => {
       loadWeightsInFlight = null;
     });
-    await loadWeightsInFlight;
-  }, []);
+  await loadWeightsInFlight;
+  return snapshotLedgerMasterData();
+};
 
-  const fetchOrReuseBulkLedger = useCallback(
-    async (win: BulkLedgerWindow, forceRefresh = false): Promise<CachedLedgerReport> => {
-      if (!forceRefresh) {
-        const existingCache = ledgerReportCache.get(win.cacheKey);
-        if (existingCache) {
-          touchLedgerCache(win.cacheKey, existingCache);
-          return existingCache;
-        }
-        const existingFlight = inFlightBulkLedgerCache.get(win.cacheKey);
-        if (existingFlight) {
-          return existingFlight;
-        }
-      }
+/** Bulk stock-ledger snapshot for one window — the single source both ledgers read. */
+export const fetchBulkLedgerSnapshot = async (
+  win: BulkLedgerWindow,
+  forceRefresh: boolean,
+  getChains: () => ChainDef[],
+  getNames: () => Record<string, string>,
+): Promise<CachedLedgerReport> => {
+  if (!forceRefresh) {
+    const existingCache = ledgerReportCache.get(win.cacheKey);
+    if (existingCache) {
+      touchLedgerCache(win.cacheKey, existingCache);
+      return existingCache;
+    }
+    const existingFlight = inFlightBulkLedgerCache.get(win.cacheKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+  }
 
-      const promise = (async () => {
-        const res = await apiService.get<{
-          data?: {
-            items?: ReportRow[];
-            monthScrapByCode?: Record<string, number>;
-          };
-        }>('/production/inventory-report/bulk-ledger', {
-          cutoffDate: win.endDate,
-          dateFrom: win.periodFrom,
-          scrapFrom: win.scrapFrom,
-          ...(forceRefresh ? { nocache: '1' } : {}),
-        });
-
-        const currentChains = allChainsRef.current.length > 0 ? allChainsRef.current : CHAIN_REGISTRY;
-        const currentNames = itemNamesRef.current;
-        const rawItems = Array.isArray(res?.data?.items) ? res.data.items : [];
-        const displayRows = materializeBulkLedgerItems(rawItems, currentChains, currentNames);
-        const computedMonthScrap = res?.data?.monthScrapByCode ?? {};
-        const snapshot: CachedLedgerReport = {
-          dayItems: displayRows,
-          monthItems: displayRows,
-          monthScrap: computedMonthScrap,
-          chainOpeningOverrides: new Map<string, number>(),
-        };
-
-        touchLedgerCache(win.cacheKey, snapshot);
-        if (!win.isRange) {
-          rawDayItemsReportCache.set(
-            win.endDate,
-            displayRows.map((r) => ({ ...r })),
-          );
-        }
-        return snapshot;
-      })().finally(() => {
-        inFlightBulkLedgerCache.delete(win.cacheKey);
-      });
-
-      inFlightBulkLedgerCache.set(win.cacheKey, promise);
-      return promise;
-    },
-    [],
-  );
-
-  const scheduleAdjacentPrefetch = useCallback(
-    (rangeStart: Dayjs, rangeEnd: Dayjs, mode: 'daily' | 'range') => {
-      if (prefetchTimerRef.current !== null) {
-        window.clearTimeout(prefetchTimerRef.current);
-        prefetchTimerRef.current = null;
-      }
-      prefetchTimerRef.current = window.setTimeout(() => {
-        prefetchTimerRef.current = null;
-        const maxFuture = dayjs().add(1, 'day');
-        const candidates: Array<[Dayjs, Dayjs]> = [];
-
-        if (mode === 'daily' || rangeStart.isSame(rangeEnd, 'day')) {
-          candidates.push([rangeEnd.subtract(1, 'day'), rangeEnd.subtract(1, 'day')]);
-          const nextD = rangeEnd.add(1, 'day');
-          if (!nextD.isAfter(maxFuture, 'day')) {
-            candidates.push([nextD, nextD]);
-          }
-        } else {
-          const prevEnd = rangeEnd.subtract(1, 'day');
-          if (!prevEnd.isBefore(rangeStart, 'day')) {
-            candidates.push([rangeStart, prevEnd]);
-          }
-          const nextEnd = rangeEnd.add(1, 'day');
-          if (!nextEnd.isAfter(maxFuture, 'day')) {
-            candidates.push([rangeStart, nextEnd]);
-          }
-        }
-
-        for (const [sDay, eDay] of candidates) {
-          const win = resolveLedgerWindow(mode, sDay, eDay);
-          if (!ledgerReportCache.has(win.cacheKey) && !inFlightBulkLedgerCache.has(win.cacheKey)) {
-            void fetchOrReuseBulkLedger(win, false).catch(() => {});
-          }
-        }
-      }, 80);
-    },
-    [fetchOrReuseBulkLedger],
-  );
-
-  useEffect(() => {
-    return () => {
-      if (prefetchTimerRef.current !== null) {
-        window.clearTimeout(prefetchTimerRef.current);
-        prefetchTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const load = useCallback(
-    async (forceRefresh = false) => {
-      const requestId = ++activeRequestIdRef.current;
-
-      if (forceRefresh) {
-        clearBulkLedgerClientCache();
-      } else {
-        const cached = ledgerReportCache.get(activeWindow.cacheKey);
-        if (cached) {
-          touchLedgerCache(activeWindow.cacheKey, cached);
-          setRows(cached.dayItems);
-          setChainOpeningOverrides(cached.chainOpeningOverrides ?? new Map());
-          setMonthScrap(cached.monthScrap);
-          setError(null);
-          setLoading(false);
-          setLoadStatus('success');
-          scheduleAdjacentPrefetch(range[0], range[1], viewMode);
-          return;
-        }
-      }
-
-      // Only show loading spinner when fetching an uncached date/range
-      setLoading(true);
-      setLoadStatus('loading');
-      setError(null);
-
-      try {
-        const needsWeights = forceRefresh || !cachedRawChainsList;
-        const [snapshot] = await Promise.all([
-          fetchOrReuseBulkLedger(activeWindow, forceRefresh),
-          needsWeights ? loadWeights(forceRefresh) : Promise.resolve(),
-        ]);
-
-        if (activeRequestIdRef.current !== requestId) {
-          return;
-        }
-
-        // If loadWeights finished alongside bulk-ledger on initial mount, ensure baseline rows reflect dynamic chains
-        const currentChains = allChainsRef.current.length > 0 ? allChainsRef.current : CHAIN_REGISTRY;
-        const finalizedRows = needsWeights
-          ? materializeBulkLedgerItems(snapshot.dayItems, currentChains, itemNamesRef.current)
-          : snapshot.dayItems;
-
-        if (needsWeights) {
-          snapshot.dayItems = finalizedRows;
-          snapshot.monthItems = finalizedRows;
-          touchLedgerCache(activeWindow.cacheKey, snapshot);
-          if (!activeWindow.isRange) {
-            rawDayItemsReportCache.set(
-              activeWindow.endDate,
-              finalizedRows.map((r) => ({ ...r })),
-            );
-          }
-        }
-
-        setRows(finalizedRows);
-        setChainOpeningOverrides(snapshot.chainOpeningOverrides ?? new Map());
-        setMonthScrap(snapshot.monthScrap);
-        setLoadStatus('success');
-        scheduleAdjacentPrefetch(range[0], range[1], viewMode);
-      } catch (e: any) {
-        if (activeRequestIdRef.current !== requestId) return;
-        setRows([]);
-        setMonthScrap({});
-        setLoadStatus('error');
-        setError(e?.response?.data?.message || 'Failed to load the Item-Wise Production Ledger');
-      } finally {
-        if (activeRequestIdRef.current === requestId) {
-          setLoading(false);
-        }
-      }
-    },
-    [activeWindow, range, viewMode, loadWeights, fetchOrReuseBulkLedger, scheduleAdjacentPrefetch],
-  );
-
-  useEffect(() => {
-    void loadWeights();
-  }, [loadWeights]);
-
-  useEffect(() => {
-    void load(tick > 0);
-  }, [load, tick]);
-
-  /* §5 — one grid for the selected chain, or every registered chain in the selected division. */
-  const grids = useMemo<ChainGrid[]>(() => {
-    const defs = showAll ? filteredChains : chainDef ? [chainDef] : [];
-    return defs.map((d) => buildChainGrid(d, rows, monthScrap, weightMap, itemNames, chainOpeningOverrides));
-  }, [showAll, filteredChains, chainDef, rows, monthScrap, weightMap, itemNames, chainOpeningOverrides]);
-
-  /** §1 — what the summary, PDF, Excel and printer are allowed to see. */
-  const visibleGrids = useMemo<ChainGrid[]>(
-    () => (showAll ? grids.filter((g) => !excludedChains[g.def.key]) : grids),
-    [showAll, grids, excludedChains],
-  );
-
-  const excludedCount = useMemo(
-    () => grids.filter((g) => excludedChains[g.def.key]).length,
-    [grids, excludedChains],
-  );
-
-  /** §1 — tick / untick a chain. Untick ⇒ grid collapses off every output. */
-  const setChainExcluded = useCallback((key: string, excluded: boolean) => {
-    setExcludedChains((prev) => {
-      if (!excluded) {
-        if (!prev[key]) return prev;
-        const rest = { ...prev };
-        delete rest[key];
-        return rest;
-      }
-      return prev[key] ? prev : { ...prev, [key]: true };
+  const promise = (async () => {
+    const res = await apiService.get<{
+      data?: {
+        items?: ReportRow[];
+        monthScrapByCode?: Record<string, number>;
+      };
+    }>('/production/inventory-report/bulk-ledger', {
+      cutoffDate: win.endDate,
+      dateFrom: win.periodFrom,
+      scrapFrom: win.scrapFrom,
+      ...(forceRefresh ? { nocache: '1' } : {}),
     });
-  }, []);
 
-  const restoreAllChains = useCallback(() => setExcludedChains({}), []);
-
-  const summary = useMemo(() => {
-    const missingCodes = new Set<string>();
-    const undriven = new Set<string>();
-    let found = 0;
-    let total = 0;
-    let totalPacked = 0;
-    let balanced = true;
-    const gridUoms = new Set<string>();
-    visibleGrids.forEach((g) => {
-      found += g.summary.found;
-      total += g.summary.total;
-      totalPacked += g.summary.totalPacked;
-      if (g.summary.packedUom) gridUoms.add(g.summary.packedUom);
-      balanced = balanced && g.summary.balanced;
-      g.summary.missingCodes.forEach((c) => missingCodes.add(c));
-      g.summary.undriven.forEach((s) => undriven.add(s));
-    });
-    const packedUom = gridUoms.size === 1 ? Array.from(gridUoms)[0] : 'PCS';
-    return {
-      found,
-      total,
-      totalPacked,
-      packedUom,
-      balanced,
-      missingCodes: Array.from(missingCodes),
-      undriven: Array.from(undriven),
+    const currentChains = getChains().length > 0 ? getChains() : CHAIN_REGISTRY;
+    const currentNames = getNames();
+    const rawItems = Array.isArray(res?.data?.items) ? res.data.items : [];
+    const displayRows = materializeBulkLedgerItems(rawItems, currentChains, currentNames);
+    const computedMonthScrap = res?.data?.monthScrapByCode ?? {};
+    const snapshot: CachedLedgerReport = {
+      dayItems: displayRows,
+      monthItems: displayRows,
+      monthScrap: computedMonthScrap,
+      chainOpeningOverrides: new Map<string, number>(),
     };
-  }, [visibleGrids]);
 
-  const renderQtyWithSubtext = (
-    v: number | null | undefined,
-    row: LedgerMetrics,
-    colorStyle?: React.CSSProperties,
-    className?: string,
-    prefix?: '+' | '−'
-  ) => {
-    const sub = getUnitBreakdownSubtext(v, row.stage, row.uomCode, row.itemCode);
-    const formatted = fmtDisplayQty(v, row.uomCode);
-    const displayText =
-      prefix && typeof v === 'number' && Number.isFinite(v) && v > 0
-        ? `${prefix}${formatted}`
-        : formatted;
-    return (
-      <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
-        <span className={className} style={{ fontWeight: 800, fontSize: 14.5, letterSpacing: '0.2px', whiteSpace: 'nowrap', ...colorStyle }}>
-          {displayText}
-        </span>
-        {sub && (
-          sub.isFgOrDp ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: 1.5, lineHeight: 1.2 }}>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  color: '#0284c7',
-                  whiteSpace: 'nowrap',
-                  letterSpacing: '0.1px',
-                }}
-              >
-                {sub.cartonsText}
-              </span>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  color: '#6366f1',
-                  whiteSpace: 'nowrap',
-                  letterSpacing: '0.1px',
-                }}
-              >
-                {sub.grossText}
-              </span>
-            </div>
-          ) : (
-            <span
-              className="iwl-subtext-grs"
-              style={{
-                fontSize: 10.5,
-                fontWeight: 600,
-                marginTop: 1.5,
-                whiteSpace: 'nowrap',
-                letterSpacing: '0.1px',
-              }}
-            >
-              {sub.grossText}
-            </span>
-          )
-        )}
-      </div>
-    );
-  };
-
-  const columns = useMemo(
-    () => [
-      {
-        title: 'Stage',
-        dataIndex: 'stageLabel',
-        key: 'stageLabel',
-        width: 115,
-        fixed: 'left' as const,
-        align: 'left' as const,
-        onHeaderCell: () => ({ className: 'iwl-cell-stage-head' }),
-        onCell: () => ({ className: 'iwl-cell-stage' }),
-        render: (_: unknown, row: LedgerMetrics) => {
-          const base =
-            row.deptLabel ??
-            resolveStageDepartment(row.stage, row.stageLabel, { itemCode: row.itemCode, itemName: row.itemName });
-          const branch = row.splitSide ? ` ${row.splitSide === 'INNER' ? 'Inner' : 'Outer'}` : '';
-          const fullDept = `${base}${branch}`;
-          const color = STAGE_TEXT_COLOR[row.stage] ?? '#475569';
-          return (
-            <div className="iwl-stage-stack">
-              <span className="iwl-stage-code" style={{ color }}>
-                {row.stage}
-              </span>
-              <span className="iwl-stage-dept-name" style={{ color }}>
-                {fullDept}
-              </span>
-            </div>
-          );
-        },
-      },
-      {
-        // §2 — Item Code sits ON TOP of Item Name inside one cell.
-        title: 'Item (Code / Name)',
-        key: 'item',
-        width: 220,
-        // §2 — the ONLY column that stays flush left, header and body alike.
-        align: 'left' as const,
-        onHeaderCell: () => ({ className: 'iwl-cell-item-head' }),
-        onCell: () => ({
-          className: 'iwl-cell-item',
-          style: { whiteSpace: 'normal' as const, wordBreak: 'break-word' as const },
-        }),
-        render: (_: unknown, row: LedgerMetrics) => {
-          const isDataRow = Boolean(
-            row.found &&
-            (row.production > 0 || row.issuance > 0 || row.opBalance > 0 || row.closingPieces > 0)
-          );
-          return (
-            <Tooltip title={`Click to view Stock Movement Ledger for ${row.itemCode}`} mouseEnterDelay={0.5}>
-              <div
-                className="iwl-item-stack"
-                onClick={() => {
-                  setSelectedLedgerItem({
-                    itemId: row.itemId || null,
-                    itemCode: row.itemCode,
-                    itemName: row.itemName,
-                  });
-                }}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'flex-start',
-                  justifyContent: 'center',
-                  gap: 2,
-                  cursor: 'pointer',
-                  padding: '2px 4px',
-                  borderRadius: 4,
-                  transition: 'background-color 0.2s ease',
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = token.colorFillAlter;
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent';
-                }}
-              >
-                <div
-                  className={`iwl-item-code ${isDataRow ? 'iwl-item-code--active' : 'iwl-item-code--inactive'}`}
-                  style={{
-                    whiteSpace: 'nowrap',
-                    fontWeight: 800,
-                    fontSize: 12.5,
-                    letterSpacing: '0.2px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    color: token.colorPrimary,
-                    textDecoration: 'underline',
-                    textDecorationStyle: 'dotted',
-                  }}
-                >
-                  <span>{row.itemCode}</span>
-                  <HistoryOutlined style={{ fontSize: 11, opacity: 0.7 }} />
-                </div>
-                <div
-                  className={`iwl-item-name ${isDataRow ? 'iwl-item-name--active' : 'iwl-item-name--inactive'}`}
-                  style={{
-                    fontSize: 11.5,
-                    wordBreak: 'break-word',
-                    lineHeight: 1.25,
-                    display: 'block',
-                    color: token.colorTextSecondary,
-                  }}
-                >
-                  {row.itemName}
-                </div>
-              </div>
-            </Tooltip>
-          );
-        },
-      },
-      {
-        title: (
-          <span className="iwl-col-head-formula">
-            <span>OP BALANCE</span>
-          </span>
-        ),
-        dataIndex: 'opBalance',
-        key: 'opBalance',
-        align: 'center' as const,
-        width: 140,
-        onHeaderCell: () => ({ className: 'iwl-cell-op-head' }),
-        onCell: () => ({ className: 'iwl-cell-op iwl-cell-num' }),
-        render: (v: number, row: LedgerMetrics) => (
-          <Tooltip title="Net closing of every day BEFORE the End Date">
-            {renderQtyWithSubtext(v, row, undefined, 'iwl-val-op')}
-          </Tooltip>
-        ),
-      },
-      {
-        title: (
-          <span className="iwl-col-head-formula">
-            <span className="iwl-sign-pill iwl-sign-pill--prod">(+)</span>
-            <span>PRODUCTION</span>
-          </span>
-        ),
-        dataIndex: 'production',
-        key: 'production',
-        align: 'center' as const,
-        width: 145,
-        onHeaderCell: () => ({ className: 'iwl-cell-prod-head iwl-cell-num' }),
-        onCell: () => ({ className: 'iwl-cell-prod iwl-cell-num' }),
-        render: (v: number, row: LedgerMetrics) => (
-          <Tooltip
-            title={
-              row.stage === 'FG'
-                ? 'Total Packed Pieces — the consolidated FG / Packing bundle'
-                : 'Additions (IN) recorded on the End Date only'
-            }
-          >
-            {renderQtyWithSubtext(v, row, undefined, 'iwl-val-prod', '+')}
-          </Tooltip>
-        ),
-      },
-      {
-        title: (
-          <span className="iwl-col-head-formula">
-            <span className="iwl-sign-pill iwl-sign-pill--sub">(=)</span>
-            <span>SUB-TOTAL</span>
-          </span>
-        ),
-        dataIndex: 'subTotal',
-        key: 'subTotal',
-        align: 'center' as const,
-        width: 140,
-        onHeaderCell: () => ({ className: 'iwl-cell-subtotal-head iwl-cell-num' }),
-        onCell: () => ({ className: 'iwl-cell-subtotal iwl-cell-num' }),
-        render: (v: number, row: LedgerMetrics) =>
-          renderQtyWithSubtext(v, row, undefined, 'iwl-val-subtotal'),
-      },
-      {
-        title: (
-          <span className="iwl-col-head-formula">
-            <span className="iwl-sign-pill iwl-sign-pill--iss">(−)</span>
-            <span>ISSUANCE</span>
-          </span>
-        ),
-        dataIndex: 'issuance',
-        key: 'issuance',
-        align: 'center' as const,
-        width: 150,
-        onHeaderCell: () => ({ className: 'iwl-cell-issuance-head iwl-cell-num' }),
-        onCell: () => ({ className: 'iwl-cell-issuance iwl-cell-num' }),
-        render: (v: number, row: LedgerMetrics) => (
-          <div>
-            <div>
-              {row.suppressed ? (
-                <Tooltip title={row.issuanceRule}>
-                  <Text type="secondary" style={{ fontWeight: 700, fontSize: 14.5 }}>—</Text>
-                </Tooltip>
-              ) : (
-                <Tooltip title={row.issuanceDriven ? `Driven by the next stage: ${row.issuanceRule}` : row.issuanceRule}>
-                  {renderQtyWithSubtext(
-                    v,
-                    row,
-                    undefined,
-                    row.returnOutValue > 0 ? 'iwl-val-issuance iwl-val-issuance--return' : 'iwl-val-issuance',
-                    '−'
-                  )}
-                </Tooltip>
-              )}
-            </div>
-            {row.stage === 'RM' && row.returnOutValue > 0 && row.prodValue > 0 ? (
-              <div style={{ marginTop: 3, display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'center' }}>
-                <Tag color="cyan" style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
-                  Prod: {fmtDisplayQty(row.prodValue, row.uomCode)}
-                </Tag>
-                <Tag color="error" style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
-                  Return Out: -{fmtDisplayQty(row.returnOutValue, row.uomCode)}
-                </Tag>
-              </div>
-            ) : row.stage === 'RM' && row.returnOutValue > 0 ? (
-              <div style={{ marginTop: 3 }}>
-                <Tag color="error" style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
-                  Return Out
-                </Tag>
-              </div>
-            ) : row.prodValue > 0 ? (
-              <div style={{ marginTop: 3 }}>
-                <Tag color={row.stage === 'RM' ? 'cyan' : 'blue'} style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
-                  {row.stage === 'RM' ? 'Prod Consumed' : 'Next Stage'}
-                </Tag>
-              </div>
-            ) : null}
-          </div>
-        ),
-      },
-      {
-        title: (
-          <span className="iwl-col-head-formula">
-            <span className="iwl-sign-pill iwl-sign-pill--close">(=)</span>
-            <span>CLOSING QTY</span>
-          </span>
-        ),
-        dataIndex: 'closingPieces',
-        key: 'closingPieces',
-        align: 'center' as const,
-        width: 150,
-        onHeaderCell: () => ({ className: 'iwl-cell-close-head iwl-cell-num' }),
-        onCell: (row: LedgerMetrics) => ({
-          className: `${row.closingPieces < 0 ? 'iwl-cell-close--negative' : 'iwl-cell-close'} iwl-cell-num`,
-        }),
-        render: (v: number, row: LedgerMetrics) => (
-          <Tooltip title="(Op Balance + Production) − Issuance">
-            {renderQtyWithSubtext(
-              v,
-              row,
-              undefined,
-              v < 0 ? 'iwl-val-close--negative' : 'iwl-val-close'
-            )}
-          </Tooltip>
-        ),
-      },
-      {
-        // §6 — RE-POSITIONED: the unit now sits against the balance it
-        // qualifies instead of being exiled to the far right of the grid.
-        title: 'UoM',
-        dataIndex: 'uomCode',
-        key: 'uomCode',
-        align: 'center' as const,
-        width: 85,
-        render: (v: string | null, row: LedgerMetrics) => {
-          const isFgOrDp = row.stage === 'FG' || row.stage === 'DP';
-          const isCount = isCountUnit(v);
-          return (
-            <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
-              <span
-                className="iwl-val-uom"
-                style={{ fontWeight: 800, fontSize: 12.5, whiteSpace: 'nowrap', color: token.colorTextSecondary }}
-              >
-                {v ?? '—'}
-              </span>
-              {isFgOrDp && isCount ? (
-                <span className="iwl-subtext-fg-dp" style={{ fontSize: 9.5, fontWeight: 700, whiteSpace: 'nowrap' }}>
-                  CTN • GRS
-                </span>
-              ) : isCount ? (
-                <span className="iwl-subtext-grs" style={{ fontSize: 9.5, fontWeight: 600, whiteSpace: 'nowrap' }}>
-                  (GRS)
-                </span>
-              ) : null}
-            </div>
-          );
-        },
-      },
-      {
-        title: 'Total Weight',
-        dataIndex: 'totalWeight',
-        key: 'totalWeight',
-        align: 'center' as const,
-        width: 135,
-        onHeaderCell: () => ({ className: 'iwl-cell-weight-head' }),
-        onCell: () => ({ className: 'iwl-cell-weight iwl-cell-num' }),
-        render: (v: number | null, row: LedgerMetrics) => {
-          const ppw = row.perPieceWeight;
-          const pmw = row.perMeterWeight;
-          const uom = (row.uomCode ?? '').trim().toUpperCase();
-          const isMeter = isMeterUnit(uom);
-          const isKgRow = row.stage === 'RM' || uom === 'KG';
-          const hasKgMeterSpec = isKgRow && row.stage !== 'RM' && pmw != null && pmw > 0;
-          const unitFactorLabel = hasKgMeterSpec
-            ? `@ ${fmtPpw(pmw)} kg/m`
-            : isKgRow
-              ? '1.0000'
-              : ppw != null
-                ? `@ ${fmtPpw(ppw)} ${isMeter ? 'kg/m' : 'kg/pc'}`
-                : '—';
-          const tip = hasKgMeterSpec
-            ? `Total Weight: ${fmtDisplayKg(v)} KG (Closing balance is already in KG)\nWeight per Meter: ${fmtPpw(pmw)} kg/m`
-            : isKgRow
-              ? `Total Weight: ${fmtDisplayKg(v)} KG (Closing balance is already in KG)`
-              : isMeter
-                ? `Total Weight: ${fmtDisplayKg(v)} KG\nWeight per Meter: ${fmtPpw(ppw)} kg/m (Closing M × kg/m)`
-                : `Total Weight: ${fmtDisplayKg(v)} KG\nWeight per Piece: ${fmtPpw(ppw)} kg/pc (${isCountUnit(uom) ? 'Closing PCS × kg/pc' : 'Multiplier 1'})`;
-          const isNeg = v !== null && v < 0;
-          return (
-            <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{tip}</span>}>
-              <div
-                className="iwl-weight-stack"
-                style={
-                  isNeg
-                    ? {
-                        background: 'var(--theme-error-bg, rgba(239, 68, 68, 0.14))',
-                        borderRadius: 6,
-                        padding: '2px 8px',
-                        border: '1px solid var(--theme-error, #ef4444)',
-                        display: 'inline-flex',
-                      }
-                    : undefined
-                }
-              >
-                <span
-                  className={isNeg ? 'iwl-weight-total iwl-weight-total--neg' : 'iwl-weight-total'}
-                  style={{ fontWeight: 800, fontSize: 13.5 }}
-                >
-                  {fmtDisplayKg(v)}
-                </span>
-                <span className="iwl-weight-ppw">{unitFactorLabel}</span>
-              </div>
-            </Tooltip>
-          );
-        },
-      },
-      {
-        // §5/§7/§8 — two scrap trackers under one grouped parent header.
-        title: SCRAP_HEADER,
-        key: 'scrapGroup',
-        align: 'center' as const,
-        children: [
-          {
-            title: 'Today',
-            dataIndex: 'scrapToday',
-            key: 'scrapToday',
-            align: 'center' as const,
-            width: 95,
-            // §3 — the whole column is forced crimson, zeros included.
-            onCell: () => ({ className: 'iwl-cell-scrap iwl-cell-num' }),
-            render: (_: number, row: LedgerMetrics) => {
-              const rowUom = (row.uomCode || (row.stage === 'RM' ? 'KG' : 'PCS')).trim().toUpperCase();
-              const isKg = row.stage === 'RM' || rowUom === 'KG';
-              const qty = row.scrapTodayPcs;
-              const kg = row.scrapTodayKg;
-
-              if (isKg) {
-                if (kg === 0) return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 KG</span>;
-                return (
-                  <Tooltip title={`Part Rejections recorded on ${endDate}: ${fmtDisplayKg(kg)} KG`}>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>{fmtDisplayKg(kg)} KG</span>
-                  </Tooltip>
-                );
-              }
-
-              if (qty === 0 && kg === 0) {
-                return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 {rowUom}</span>;
-              }
-
-              return (
-                <Tooltip title={`Part Rejections on ${endDate}: ${fmtDisplayQty(qty, rowUom)} ${rowUom} (${fmtDisplayKg(kg)} KG)`}>
-                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
-                    <span style={{ fontWeight: 800, fontSize: 13, color: '#dc2626', whiteSpace: 'nowrap' }}>
-                      {fmtDisplayQty(qty, rowUom)} {rowUom}
-                    </span>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: '#b91c1c', opacity: 0.85, whiteSpace: 'nowrap' }}>
-                      {fmtDisplayKg(kg)} KG
-                    </span>
-                  </div>
-                </Tooltip>
-              );
-            },
-          },
-          {
-            title: 'Total',
-            dataIndex: 'scrapMonth',
-            key: 'scrapMonth',
-            align: 'center' as const,
-            width: 95,
-            onCell: () => ({ className: 'iwl-cell-scrap iwl-cell-num' }),
-            render: (_: number, row: LedgerMetrics) => {
-              const rowUom = (row.uomCode || (row.stage === 'RM' ? 'KG' : 'PCS')).trim().toUpperCase();
-              const isKg = row.stage === 'RM' || rowUom === 'KG';
-              const qty = row.scrapMonthPcs;
-              const kg = row.scrapMonthKg;
-
-              if (isKg) {
-                if (kg === 0) return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 KG</span>;
-                return (
-                  <Tooltip title={`Cumulative Part Rejections (${monthFrom} to ${endDate}): ${fmtDisplayKg(kg)} KG`}>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>{fmtDisplayKg(kg)} KG</span>
-                  </Tooltip>
-                );
-              }
-
-              if (qty === 0 && kg === 0) {
-                return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 {rowUom}</span>;
-              }
-
-              return (
-                <Tooltip title={`Cumulative Part Rejections (${monthFrom} to ${endDate}): ${fmtDisplayQty(qty, rowUom)} ${rowUom} (${fmtDisplayKg(kg)} KG)`}>
-                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
-                    <span style={{ fontWeight: 800, fontSize: 13, color: '#dc2626', whiteSpace: 'nowrap' }}>
-                      {fmtDisplayQty(qty, rowUom)} {rowUom}
-                    </span>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: '#b91c1c', opacity: 0.85, whiteSpace: 'nowrap' }}>
-                      {fmtDisplayKg(kg)} KG
-                    </span>
-                  </div>
-                </Tooltip>
-              );
-            },
-          },
-        ],
-      },
-      {
-        title: 'Remarks / Movement',
-        dataIndex: 'remarks',
-        key: 'remarks',
-        align: 'left' as const,
-        width: 250,
-        render: (v: string, row: LedgerMetrics) => {
-          if (!v || v === '—') {
-            return <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>—</span>;
-          }
-          if (row.returnOutValue > 0 && row.prodValue > 0) {
-            return (
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-warning, #d97706)' }}>
-                {v}
-              </span>
-            );
-          }
-          if (row.returnOutValue > 0) {
-            return (
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-error, #ef4444)' }}>
-                {v}
-              </span>
-            );
-          }
-          if (row.prodValue > 0 && row.stage === 'RM') {
-            return (
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-info, #0284c7)' }}>
-                {v}
-              </span>
-            );
-          }
-          if (v.startsWith('Issued to')) {
-            return (
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-success, #10b981)' }}>
-                {v}
-              </span>
-            );
-          }
-          return (
-            <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--theme-text-secondary, #94a3b8)' }}>
-              {v}
-            </span>
-          );
-        },
-      },
-    ],
-    [endDate, monthFrom, token],
-  );
-
-  const sharedUpstreamCandidates = useMemo(
-    () => detectSharedUpstreamCandidates(rawChains),
-    [rawChains],
-  );
-
-  const applyMergeGroupsUpdate = useCallback((nextGroups: string[][]) => {
-    saveMergedFgGroups(nextGroups);
-    mergedFgGroupsRef.current = nextGroups;
-    setMergedFgGroups(nextGroups);
-    const sourceRaw = cachedRawChainsList ?? rawChains;
-    const merged = mergeChainsByGroups(sourceRaw, nextGroups);
-    cachedAllChainsList = merged;
-    allChainsRef.current = merged;
-    setAllChains(merged);
-    clearBulkLedgerClientCache();
-    setTick((t) => t + 1);
-  }, [rawChains]);
-
-  const handleAddMergeGroup = useCallback((codesToMerge: string[]) => {
-    const clean = Array.from(new Set(codesToMerge.map((c) => c.trim()).filter(Boolean)));
-    if (clean.length < 2) {
-      message.warning('Select at least 2 Finished Good items to merge into one ledger');
-      return;
+    touchLedgerCache(win.cacheKey, snapshot);
+    if (!win.isRange) {
+      rawDayItemsReportCache.set(
+        win.endDate,
+        displayRows.map((r) => ({ ...r })),
+      );
     }
-    const cleanSet = new Set(clean);
-    // Remove any existing group that overlaps with the newly merged items
-    const filteredExisting = mergedFgGroupsRef.current
-      .map((grp) => grp.filter((c) => !cleanSet.has(c)))
-      .filter((grp) => grp.length >= 2);
-    const nextGroups = [...filteredExisting, clean];
-    applyMergeGroupsUpdate(nextGroups);
-    setChainKey(clean[0]);
-    setCustomMergeSelection([]);
-    message.success(`Merged ${clean.join(' + ')} into one unified ledger`);
-  }, [applyMergeGroupsUpdate]);
-
-  const handleRemoveMergeGroup = useCallback((groupIndex: number) => {
-    const nextGroups = mergedFgGroupsRef.current.filter((_, idx) => idx !== groupIndex);
-    applyMergeGroupsUpdate(nextGroups);
-    message.success('Separated FG items back into individual ledgers');
-  }, [applyMergeGroupsUpdate]);
-
-  const handleResetDefaultMergeGroups = useCallback(() => {
-    applyMergeGroupsUpdate(DEFAULT_MERGED_FG_GROUPS);
-    setChainKey(DEFAULT_MERGED_FG_GROUPS[0]?.[0] ?? CHAIN_REGISTRY[0]?.key ?? '');
-    message.success('Restored default merged FG ledger (SPI-FG-SPK-001 + SPI-FG-SPK-002)');
-  }, [applyMergeGroupsUpdate]);
-
-  /* ── §4 export actions ─────────────────────────────────────────────── */
-
-  const stamp = () => `${endDate}-${dayjs().format('HHmmss')}`;
-
-  const hasDraftChanges =
-    draftDivisionId !== selectedDivisionId ||
-    draftChainKey !== chainKey ||
-    draftViewMode !== viewMode ||
-    !draftRange[0].isSame(range[0], 'day') ||
-    !draftRange[1].isSame(range[1], 'day');
-
-  const yesterdayDefault = dayjs().subtract(1, 'day').format('YYYY-MM-DD');
-  const hasAnyFilter =
-    selectedDivisionId !== 'ALL' ||
-    showAll ||
-    viewMode === 'range' ||
-    endDate !== yesterdayDefault ||
-    (filteredChains.length > 0 && chainKey !== filteredChains[0].key) ||
-    hasDraftChanges;
-
-  const filterChips = useMemo(() => {
-    const chips: Array<{ key: 'division' | 'chain' | 'mode' | 'date'; label: string; value: string; closable: boolean }> = [];
-    if (selectedDivisionId !== 'ALL') {
-      chips.push({ key: 'division', label: 'Division', value: selectedDivisionName, closable: true });
-    }
-    if (showAll) {
-      chips.push({
-        key: 'chain',
-        label: 'Chains',
-        value: `Active (${visibleGrids.length}/${filteredChains.length})`,
-        closable: true,
-      });
-    } else if (chainDef) {
-      chips.push({
-        key: 'chain',
-        label: 'Chain',
-        value: chainDef.fgItemCode || chainDef.label.split('—')[0]?.trim() || chainKey,
-        closable: filteredChains.length > 0 && chainKey !== filteredChains[0].key,
-      });
-    }
-    if (viewMode === 'range') {
-      chips.push({
-        key: 'mode',
-        label: 'Range',
-        value: `${range[0].format('YYYY-MM-DD')} → ${endDate}`,
-        closable: true,
-      });
-    } else {
-      chips.push({
-        key: 'date',
-        label: 'Date',
-        value: endDate,
-        closable: endDate !== dayjs().subtract(1, 'day').format('YYYY-MM-DD'),
-      });
-    }
-    return chips;
-  }, [selectedDivisionId, selectedDivisionName, showAll, visibleGrids.length, filteredChains, chainDef, chainKey, viewMode, range, endDate]);
-
-  const handleApplyFilters = () => {
-    const dateOrModeChanged =
-      draftViewMode !== viewMode ||
-      !draftRange[0].isSame(range[0], 'day') ||
-      !draftRange[1].isSame(range[1], 'day');
-    if (dateOrModeChanged) {
-      const nextWin = resolveLedgerWindow(draftViewMode, draftRange[0], draftRange[1]);
-      if (!ledgerReportCache.has(nextWin.cacheKey)) {
-        setLoading(true);
-        setLoadStatus('loading');
-      }
-    }
-    setSelectedDivisionId(draftDivisionId);
-    setChainKey(draftChainKey);
-    setViewMode(draftViewMode);
-    setRange(draftRange);
-    setFiltersOpen(false);
-  };
-
-  const handleClearAllFilters = () => {
-    const yest = dayjs().subtract(1, 'day');
-    const firstKey = allChains[0]?.key ?? '';
-    const dateOrModeChanged =
-      viewMode !== 'daily' ||
-      !range[0].isSame(yest, 'day') ||
-      !range[1].isSame(yest, 'day');
-    if (dateOrModeChanged) {
-      const nextWin = resolveLedgerWindow('daily', yest, yest);
-      if (!ledgerReportCache.has(nextWin.cacheKey)) {
-        setLoading(true);
-        setLoadStatus('loading');
-      }
-    }
-    setSelectedDivisionId('ALL');
-    setDraftDivisionId('ALL');
-    setShowAll(false);
-    setExcludedChains({});
-    setChainKey(firstKey);
-    setDraftChainKey(firstKey);
-    setViewMode('daily');
-    setDraftViewMode('daily');
-    setRange([yest, yest]);
-    setDraftRange([yest, yest]);
-  };
-
-  const handleRemoveFilterChip = (chipKey: 'division' | 'chain' | 'mode' | 'date') => {
-    if (chipKey === 'division') {
-      setSelectedDivisionId('ALL');
-      setDraftDivisionId('ALL');
-    } else if (chipKey === 'chain') {
-      if (showAll) {
-        setShowAll(false);
-      } else if (filteredChains[0]?.key) {
-        setChainKey(filteredChains[0].key);
-        setDraftChainKey(filteredChains[0].key);
-      }
-    } else if (chipKey === 'mode') {
-      const nextWin = resolveLedgerWindow('daily', range[1], range[1]);
-      if (!ledgerReportCache.has(nextWin.cacheKey)) {
-        setLoading(true);
-        setLoadStatus('loading');
-      }
-      setViewMode('daily');
-      setDraftViewMode('daily');
-      setRange([range[1], range[1]]);
-      setDraftRange([range[1], range[1]]);
-    } else if (chipKey === 'date') {
-      const yest = dayjs().subtract(1, 'day');
-      const nextWin = resolveLedgerWindow(viewMode, yest, yest);
-      if (!ledgerReportCache.has(nextWin.cacheKey)) {
-        setLoading(true);
-        setLoadStatus('loading');
-      }
-      setRange([yest, yest]);
-      setDraftRange([yest, yest]);
-    }
-  };
-
-  const buildExportPayload = (): ProductionLedgerExportOptions => ({
-    companyName: LETTERHEAD.company,
-    subtitle: LETTERHEAD.subtitle,
-    reportTitle: 'Item-Wise Production Ledger',
-    divisionName: selectedDivisionName || LETTERHEAD.division,
-    viewMode,
-    endDate,
-    monthFrom,
-    rangeStart: range[0].format('YYYY-MM-DD'),
-    showAll,
-    fileStamp: stamp(),
-    summary: {
-      found: summary.found,
-      total: summary.total,
-      balanced: summary.balanced,
-      totalPacked: summary.totalPacked,
-      packedUom: summary.packedUom,
-    },
-    chains: visibleGrids.map((g) => ({
-      key: g.def.key,
-      label: g.def.label,
-      fgItemCode: g.def.fgItemCode,
-      summary: {
-        found: g.summary.found,
-        total: g.summary.total,
-        balanced: g.summary.balanced,
-        totalPacked: g.summary.totalPacked,
-        packedUom: g.summary.packedUom,
-      },
-      rows: g.rows.map((r) => ({
-        key: r.key,
-        order: r.order,
-        stage: r.stage,
-        stageLabel: r.stageLabel,
-        departmentName: stageLabel(r),
-        itemCode: r.itemCode,
-        itemName: r.itemName,
-        splitSide: r.splitSide,
-        uomCode: r.uomCode,
-        opBalance: r.opBalance,
-        production: r.production,
-        subTotal: r.subTotal,
-        issuance: r.issuance,
-        suppressed: r.suppressed,
-        closingPieces: r.closingPieces,
-        perPieceWeight: r.perPieceWeight,
-        totalWeight: r.totalWeight,
-        scrapTodayPcs: r.scrapTodayPcs,
-        scrapTodayKg: r.scrapTodayKg,
-        scrapMonthPcs: r.scrapMonthPcs,
-        scrapMonthKg: r.scrapMonthKg,
-        remarks: r.remarks ?? '—',
-        found: r.found,
-      })),
-    })),
+    return snapshot;
+  })().finally(() => {
+    inFlightBulkLedgerCache.delete(win.cacheKey);
   });
 
-  const handleExcel = async () => {
-    if (visibleGrids.length === 0) {
-      message.warning('No item chain is included in the export');
-      return;
-    }
-    try {
-      await exportProductionLedgerExcel(buildExportPayload());
-      message.success('Excel workbook exported');
-    } catch {
-      message.error('Excel export failed');
-    }
-  };
+  inFlightBulkLedgerCache.set(win.cacheKey, promise);
+  return promise;
+};
 
-  const handlePdf = async () => {
-    if (visibleGrids.length === 0) {
-      message.warning('No item chain is included in the export');
-      return;
-    }
-    try {
-      await exportProductionLedgerPdf(buildExportPayload());
-      message.success('PDF downloaded');
-    } catch {
-      message.error('PDF export failed');
-    }
-  };
+/** Cached snapshot for a window, if one is already held (refreshes its LRU slot). */
+export const peekBulkLedgerSnapshot = (cacheKey: string): CachedLedgerReport | undefined => {
+  const hit = ledgerReportCache.get(cacheKey);
+  if (hit) touchLedgerCache(cacheKey, hit);
+  return hit;
+};
 
-  const handlePrint = async () => {
-    if (visibleGrids.length === 0) {
-      message.warning('No item chain is included in the print output');
-      return;
-    }
-    try {
-      await printProductionLedgerReport(buildExportPayload());
-    } catch {
-      message.error('Print preparation failed');
-    }
-  };
+/** Stores a re-materialised snapshot back into the shared cache. */
+export const storeBulkLedgerSnapshot = (win: BulkLedgerWindow, snapshot: CachedLedgerReport): void => {
+  touchLedgerCache(win.cacheKey, snapshot);
+  if (!win.isRange) {
+    rawDayItemsReportCache.set(win.endDate, snapshot.dayItems.map((r) => ({ ...r })));
+  }
+};
 
-  /**
-   * ── §11 GLOBAL HEADER ACTIONS ──────────────────────────────────────────
-   * The four utilities are mounted on the MAIN ERP header, not in the page
-   * body: MainLayout renders them in `.erp-header-extra`, the band of the
-   * global top navbar that sits directly under the breadcrumb / profile row
-   * (the avatar + "Muhammad Afsar" slot). A per-page banner would only
-   * duplicate the title and spend vertical viewport space, so the page no
-   * longer owns an action bar at all.
-   *
-   * Every control is its own `HeaderAction`; `.erp-header-extra` supplies the
-   * tight horizontal rhythm itself (`display:flex; gap:8; flex-wrap`), which
-   * is exactly what the old `<Space wrap size={8}>` did.
-   *
-   * Handlers are read through a ref so a node kept alive in a background
-   * keep-alive pane always calls the CURRENT closure (the store treats
-   * function props as structurally equal, so a plain capture could go stale).
-   * Registration is keyed by the tab id (the pathname) so a background render
-   * only ever writes into its own slot, and claiming that slot makes the
-   * store drop anonymous writes from other panes while this tab is visible.
-   */
-  const actionsRef = useRef({ handleExcel, handlePdf, handlePrint });
-  useEffect(() => {
-    actionsRef.current = { handleExcel, handlePdf, handlePrint };
-  });
+/* ── Shared presentation (Item-Wise + Dept-Wise ledgers) ─────────────── */
 
-  useEffect(() => {
-    const store = useHeaderActions.getState();
-    store.claimActionsSlot(routePath);
-    return () => {
-      store.clearHeaderActions(routePath);
-      store.releaseActionsSlot(routePath);
-    };
-  }, [routePath]);
-
-  useEffect(() => {
-    const actions: HeaderAction[] = [
-      {
-        key: 'iwl-status',
-        node: loading ? (
-          <Tag
-            icon={<SyncOutlined spin style={{ color: '#0284c7' }} />}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '4px 12px',
-              borderRadius: 16,
-              fontSize: 12.5,
-              fontWeight: 700,
-              height: 32,
-              backgroundColor: '#e0f2fe',
-              borderColor: '#7dd3fc',
-              color: '#0369a1',
-            }}
-          >
-            Loading...
-          </Tag>
-        ) : loadStatus === 'success' ? (
-          <Tooltip title={`Ledger data loaded and verified for ${endDate}. Safe to print or export.`}>
-            <Tag
-              icon={<CheckCircleFilled style={{ color: '#10b981', fontSize: 13 }} />}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '4px 12px',
-                borderRadius: 16,
-                fontSize: 12.5,
-                fontWeight: 800,
-                height: 32,
-                backgroundColor: '#ecfdf5',
-                borderColor: '#6ee7b7',
-                color: '#065f46',
-                boxShadow: '0 1px 3px rgba(16, 185, 129, 0.2)',
-              }}
-            >
-              100% Loaded / Ready ✓
-            </Tag>
-          </Tooltip>
-        ) : loadStatus === 'error' ? (
-          <Tag
-            color="error"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '4px 12px',
-              borderRadius: 16,
-              fontSize: 12.5,
-              fontWeight: 700,
-              height: 32,
-            }}
-          >
-            Load Error ⚠
-          </Tag>
-        ) : null,
-      },
-      {
-        key: 'iwl-export-group',
-        node: (
-          <Space.Compact size="middle">
-            <Tooltip title={loading ? 'Please wait, ledger is updating...' : 'Export styled OOXML Excel (.xlsx) workbook with logo, formulas & A4 print setup'}>
-              <Button
-                icon={<FileExcelOutlined />}
-                disabled={loading}
-                onClick={() => actionsRef.current.handleExcel()}
-                style={{
-                  color: token.colorSuccess,
-                  borderColor: token.colorBorder,
-                  background: token.colorBgContainer,
-                  fontWeight: 600,
-                }}
-              >
-                Export to Excel
-              </Button>
-            </Tooltip>
-            <Tooltip title={loading ? 'Please wait, ledger is updating...' : 'Download boardroom-ready A4 Landscape PDF'}>
-              <Button
-                icon={<FilePdfOutlined />}
-                disabled={loading}
-                onClick={() => actionsRef.current.handlePdf()}
-                style={{
-                  color: token.colorError,
-                  borderColor: token.colorBorder,
-                  background: token.colorBgContainer,
-                  fontWeight: 600,
-                }}
-              >
-                Download PDF
-              </Button>
-            </Tooltip>
-            <Tooltip title={loading ? 'Please wait, ledger is updating...' : 'Open clean A4 Landscape print preview'}>
-              <Button
-                icon={<PrinterOutlined />}
-                disabled={loading}
-                onClick={() => actionsRef.current.handlePrint()}
-                style={{
-                  borderColor: token.colorBorder,
-                  background: token.colorBgContainer,
-                  fontWeight: 600,
-                }}
-              >
-                Print Ledger
-              </Button>
-            </Tooltip>
-            <Tooltip title="Reload the ledger for the selected window">
-              <Button
-                icon={<ReloadOutlined />}
-                loading={loading}
-                onClick={() => {
-                  clearBulkLedgerClientCache();
-                  cachedAllChainsList = null;
-                  cachedWeightMapData = { ...STANDARD_ITEM_WEIGHTS };
-                  void loadWeights(true);
-                  setTick((t) => t + 1);
-                }}
-                style={{
-                  borderColor: token.colorBorder,
-                  background: token.colorBgContainer,
-                  fontWeight: 600,
-                }}
-              >
-                Refresh
-              </Button>
-            </Tooltip>
-          </Space.Compact>
-        ),
-      },
-    ];
-    useHeaderActions.getState().setHeaderActions(actions, routePath);
-  }, [routePath, loading, loadStatus, endDate]);
-
-  return (
-    <div className="iwl-page" style={{ padding: '8px 12px' }}>
-      <style>{`
+/** Full ledger stylesheet, themed through Ant Design tokens. */
+export const buildItemWiseLedgerCss = (token: GlobalToken): string => `
         /* ── Borderless Clean Page & Card ─────────────────────────────── */
         .iwl-page {
           background: transparent !important;
@@ -5204,7 +3844,1465 @@ const ItemWiseProductionLedger: React.FC = () => {
             page-break-inside: avoid;
           }
         }
-      `}</style>
+`;
+
+export interface LedgerColumnOptions {
+  endDate: string;
+  monthFrom: string;
+  token: GlobalToken;
+  onOpenItemLedger: (item: { itemId?: string | null; itemCode: string; itemName: string }) => void;
+}
+
+/** The ledger grid columns — one definition so both ledgers render identically. */
+export const buildLedgerColumns = ({ endDate, monthFrom, token, onOpenItemLedger }: LedgerColumnOptions) => {
+  const renderQtyWithSubtext = (
+    v: number | null | undefined,
+    row: LedgerMetrics,
+    colorStyle?: React.CSSProperties,
+    className?: string,
+    prefix?: '+' | '−'
+  ) => {
+    const sub = getUnitBreakdownSubtext(v, row.stage, row.uomCode, row.itemCode);
+    const formatted = fmtDisplayQty(v, row.uomCode);
+    const displayText =
+      prefix && typeof v === 'number' && Number.isFinite(v) && v > 0
+        ? `${prefix}${formatted}`
+        : formatted;
+    return (
+      <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
+        <span className={className} style={{ fontWeight: 800, fontSize: 14.5, letterSpacing: '0.2px', whiteSpace: 'nowrap', ...colorStyle }}>
+          {displayText}
+        </span>
+        {sub && (
+          sub.isFgOrDp ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: 1.5, lineHeight: 1.2 }}>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  color: '#0284c7',
+                  whiteSpace: 'nowrap',
+                  letterSpacing: '0.1px',
+                }}
+              >
+                {sub.cartonsText}
+              </span>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  color: '#6366f1',
+                  whiteSpace: 'nowrap',
+                  letterSpacing: '0.1px',
+                }}
+              >
+                {sub.grossText}
+              </span>
+            </div>
+          ) : (
+            <span
+              className="iwl-subtext-grs"
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                marginTop: 1.5,
+                whiteSpace: 'nowrap',
+                letterSpacing: '0.1px',
+              }}
+            >
+              {sub.grossText}
+            </span>
+          )
+        )}
+      </div>
+    );
+  };
+
+
+  return [
+    {
+      title: 'Stage',
+      dataIndex: 'stageLabel',
+      key: 'stageLabel',
+      width: 115,
+      fixed: 'left' as const,
+      align: 'left' as const,
+      onHeaderCell: () => ({ className: 'iwl-cell-stage-head' }),
+      onCell: () => ({ className: 'iwl-cell-stage' }),
+      render: (_: unknown, row: LedgerMetrics) => {
+        const base =
+          row.deptLabel ??
+          resolveStageDepartment(row.stage, row.stageLabel, { itemCode: row.itemCode, itemName: row.itemName });
+        const branch = row.splitSide ? ` ${row.splitSide === 'INNER' ? 'Inner' : 'Outer'}` : '';
+        const fullDept = `${base}${branch}`;
+        const color = STAGE_TEXT_COLOR[row.stage] ?? '#475569';
+        return (
+          <div className="iwl-stage-stack">
+            <span className="iwl-stage-code" style={{ color }}>
+              {row.stage}
+            </span>
+            <span className="iwl-stage-dept-name" style={{ color }}>
+              {fullDept}
+            </span>
+          </div>
+        );
+      },
+    },
+    {
+      // §2 — Item Code sits ON TOP of Item Name inside one cell.
+      title: 'Item (Code / Name)',
+      key: 'item',
+      width: 220,
+      // §2 — the ONLY column that stays flush left, header and body alike.
+      align: 'left' as const,
+      onHeaderCell: () => ({ className: 'iwl-cell-item-head' }),
+      onCell: () => ({
+        className: 'iwl-cell-item',
+        style: { whiteSpace: 'normal' as const, wordBreak: 'break-word' as const },
+      }),
+      render: (_: unknown, row: LedgerMetrics) => {
+        const isDataRow = Boolean(
+          row.found &&
+          (row.production > 0 || row.issuance > 0 || row.opBalance > 0 || row.closingPieces > 0)
+        );
+        return (
+          <Tooltip title={`Click to view Stock Movement Ledger for ${row.itemCode}`} mouseEnterDelay={0.5}>
+            <div
+              className="iwl-item-stack"
+              onClick={() => {
+                onOpenItemLedger({
+                  itemId: row.itemId || null,
+                  itemCode: row.itemCode,
+                  itemName: row.itemName,
+                });
+              }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                justifyContent: 'center',
+                gap: 2,
+                cursor: 'pointer',
+                padding: '2px 4px',
+                borderRadius: 4,
+                transition: 'background-color 0.2s ease',
+              }}
+              onMouseEnter={(e) => {
+                (e.currentTarget as HTMLElement).style.backgroundColor = token.colorFillAlter;
+              }}
+              onMouseLeave={(e) => {
+                (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent';
+              }}
+            >
+              <div
+                className={`iwl-item-code ${isDataRow ? 'iwl-item-code--active' : 'iwl-item-code--inactive'}`}
+                style={{
+                  whiteSpace: 'nowrap',
+                  fontWeight: 800,
+                  fontSize: 12.5,
+                  letterSpacing: '0.2px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  color: token.colorPrimary,
+                  textDecoration: 'underline',
+                  textDecorationStyle: 'dotted',
+                }}
+              >
+                <span>{row.itemCode}</span>
+                <HistoryOutlined style={{ fontSize: 11, opacity: 0.7 }} />
+              </div>
+              <div
+                className={`iwl-item-name ${isDataRow ? 'iwl-item-name--active' : 'iwl-item-name--inactive'}`}
+                style={{
+                  fontSize: 11.5,
+                  wordBreak: 'break-word',
+                  lineHeight: 1.25,
+                  display: 'block',
+                  color: token.colorTextSecondary,
+                }}
+              >
+                {row.itemName}
+              </div>
+            </div>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: (
+        <span className="iwl-col-head-formula">
+          <span>OP BALANCE</span>
+        </span>
+      ),
+      dataIndex: 'opBalance',
+      key: 'opBalance',
+      align: 'center' as const,
+      width: 140,
+      onHeaderCell: () => ({ className: 'iwl-cell-op-head' }),
+      onCell: () => ({ className: 'iwl-cell-op iwl-cell-num' }),
+      render: (v: number, row: LedgerMetrics) => (
+        <Tooltip title="Net closing of every day BEFORE the End Date">
+          {renderQtyWithSubtext(v, row, undefined, 'iwl-val-op')}
+        </Tooltip>
+      ),
+    },
+    {
+      title: (
+        <span className="iwl-col-head-formula">
+          <span className="iwl-sign-pill iwl-sign-pill--prod">(+)</span>
+          <span>PRODUCTION</span>
+        </span>
+      ),
+      dataIndex: 'production',
+      key: 'production',
+      align: 'center' as const,
+      width: 145,
+      onHeaderCell: () => ({ className: 'iwl-cell-prod-head iwl-cell-num' }),
+      onCell: () => ({ className: 'iwl-cell-prod iwl-cell-num' }),
+      render: (v: number, row: LedgerMetrics) => (
+        <Tooltip
+          title={
+            row.stage === 'FG'
+              ? 'Total Packed Pieces — the consolidated FG / Packing bundle'
+              : 'Additions (IN) recorded on the End Date only'
+          }
+        >
+          {renderQtyWithSubtext(v, row, undefined, 'iwl-val-prod', '+')}
+        </Tooltip>
+      ),
+    },
+    {
+      title: (
+        <span className="iwl-col-head-formula">
+          <span className="iwl-sign-pill iwl-sign-pill--sub">(=)</span>
+          <span>SUB-TOTAL</span>
+        </span>
+      ),
+      dataIndex: 'subTotal',
+      key: 'subTotal',
+      align: 'center' as const,
+      width: 140,
+      onHeaderCell: () => ({ className: 'iwl-cell-subtotal-head iwl-cell-num' }),
+      onCell: () => ({ className: 'iwl-cell-subtotal iwl-cell-num' }),
+      render: (v: number, row: LedgerMetrics) =>
+        renderQtyWithSubtext(v, row, undefined, 'iwl-val-subtotal'),
+    },
+    {
+      title: (
+        <span className="iwl-col-head-formula">
+          <span className="iwl-sign-pill iwl-sign-pill--iss">(−)</span>
+          <span>ISSUANCE</span>
+        </span>
+      ),
+      dataIndex: 'issuance',
+      key: 'issuance',
+      align: 'center' as const,
+      width: 150,
+      onHeaderCell: () => ({ className: 'iwl-cell-issuance-head iwl-cell-num' }),
+      onCell: () => ({ className: 'iwl-cell-issuance iwl-cell-num' }),
+      render: (v: number, row: LedgerMetrics) => (
+        <div>
+          <div>
+            {row.suppressed ? (
+              <Tooltip title={row.issuanceRule}>
+                <Text type="secondary" style={{ fontWeight: 700, fontSize: 14.5 }}>—</Text>
+              </Tooltip>
+            ) : (
+              <Tooltip title={row.issuanceDriven ? `Driven by the next stage: ${row.issuanceRule}` : row.issuanceRule}>
+                {renderQtyWithSubtext(
+                  v,
+                  row,
+                  undefined,
+                  row.returnOutValue > 0 ? 'iwl-val-issuance iwl-val-issuance--return' : 'iwl-val-issuance',
+                  '−'
+                )}
+              </Tooltip>
+            )}
+          </div>
+          {row.stage === 'RM' && row.returnOutValue > 0 && row.prodValue > 0 ? (
+            <div style={{ marginTop: 3, display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'center' }}>
+              <Tag color="cyan" style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
+                Prod: {fmtDisplayQty(row.prodValue, row.uomCode)}
+              </Tag>
+              <Tag color="error" style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
+                Return Out: -{fmtDisplayQty(row.returnOutValue, row.uomCode)}
+              </Tag>
+            </div>
+          ) : row.stage === 'RM' && row.returnOutValue > 0 ? (
+            <div style={{ marginTop: 3 }}>
+              <Tag color="error" style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
+                Return Out
+              </Tag>
+            </div>
+          ) : row.prodValue > 0 ? (
+            <div style={{ marginTop: 3 }}>
+              <Tag color={row.stage === 'RM' ? 'cyan' : 'blue'} style={{ fontSize: 10.5, margin: 0, padding: '0 6px', lineHeight: '18px', fontWeight: 600 }}>
+                {row.stage === 'RM' ? 'Prod Consumed' : 'Next Stage'}
+              </Tag>
+            </div>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      title: (
+        <span className="iwl-col-head-formula">
+          <span className="iwl-sign-pill iwl-sign-pill--close">(=)</span>
+          <span>CLOSING QTY</span>
+        </span>
+      ),
+      dataIndex: 'closingPieces',
+      key: 'closingPieces',
+      align: 'center' as const,
+      width: 150,
+      onHeaderCell: () => ({ className: 'iwl-cell-close-head iwl-cell-num' }),
+      onCell: (row: LedgerMetrics) => ({
+        className: `${row.closingPieces < 0 ? 'iwl-cell-close--negative' : 'iwl-cell-close'} iwl-cell-num`,
+      }),
+      render: (v: number, row: LedgerMetrics) => (
+        <Tooltip title="(Op Balance + Production) − Issuance">
+          {renderQtyWithSubtext(
+            v,
+            row,
+            undefined,
+            v < 0 ? 'iwl-val-close--negative' : 'iwl-val-close'
+          )}
+        </Tooltip>
+      ),
+    },
+    {
+      // §6 — RE-POSITIONED: the unit now sits against the balance it
+      // qualifies instead of being exiled to the far right of the grid.
+      title: 'UoM',
+      dataIndex: 'uomCode',
+      key: 'uomCode',
+      align: 'center' as const,
+      width: 85,
+      render: (v: string | null, row: LedgerMetrics) => {
+        const isFgOrDp = row.stage === 'FG' || row.stage === 'DP';
+        const isCount = isCountUnit(v);
+        return (
+          <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
+            <span
+              className="iwl-val-uom"
+              style={{ fontWeight: 800, fontSize: 12.5, whiteSpace: 'nowrap', color: token.colorTextSecondary }}
+            >
+              {v ?? '—'}
+            </span>
+            {isFgOrDp && isCount ? (
+              <span className="iwl-subtext-fg-dp" style={{ fontSize: 9.5, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                CTN • GRS
+              </span>
+            ) : isCount ? (
+              <span className="iwl-subtext-grs" style={{ fontSize: 9.5, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                (GRS)
+              </span>
+            ) : null}
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Total Weight',
+      dataIndex: 'totalWeight',
+      key: 'totalWeight',
+      align: 'center' as const,
+      width: 135,
+      onHeaderCell: () => ({ className: 'iwl-cell-weight-head' }),
+      onCell: () => ({ className: 'iwl-cell-weight iwl-cell-num' }),
+      render: (v: number | null, row: LedgerMetrics) => {
+        const ppw = row.perPieceWeight;
+        const pmw = row.perMeterWeight;
+        const uom = (row.uomCode ?? '').trim().toUpperCase();
+        const isMeter = isMeterUnit(uom);
+        const isKgRow = row.stage === 'RM' || uom === 'KG';
+        const hasKgMeterSpec = isKgRow && row.stage !== 'RM' && pmw != null && pmw > 0;
+        const unitFactorLabel = hasKgMeterSpec
+          ? `@ ${fmtPpw(pmw)} kg/m`
+          : isKgRow
+            ? '1.0000'
+            : ppw != null
+              ? `@ ${fmtPpw(ppw)} ${isMeter ? 'kg/m' : 'kg/pc'}`
+              : '—';
+        const tip = hasKgMeterSpec
+          ? `Total Weight: ${fmtDisplayKg(v)} KG (Closing balance is already in KG)\nWeight per Meter: ${fmtPpw(pmw)} kg/m`
+          : isKgRow
+            ? `Total Weight: ${fmtDisplayKg(v)} KG (Closing balance is already in KG)`
+            : isMeter
+              ? `Total Weight: ${fmtDisplayKg(v)} KG\nWeight per Meter: ${fmtPpw(ppw)} kg/m (Closing M × kg/m)`
+              : `Total Weight: ${fmtDisplayKg(v)} KG\nWeight per Piece: ${fmtPpw(ppw)} kg/pc (${isCountUnit(uom) ? 'Closing PCS × kg/pc' : 'Multiplier 1'})`;
+        const isNeg = v !== null && v < 0;
+        return (
+          <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{tip}</span>}>
+            <div
+              className="iwl-weight-stack"
+              style={
+                isNeg
+                  ? {
+                      background: 'var(--theme-error-bg, rgba(239, 68, 68, 0.14))',
+                      borderRadius: 6,
+                      padding: '2px 8px',
+                      border: '1px solid var(--theme-error, #ef4444)',
+                      display: 'inline-flex',
+                    }
+                  : undefined
+              }
+            >
+              <span
+                className={isNeg ? 'iwl-weight-total iwl-weight-total--neg' : 'iwl-weight-total'}
+                style={{ fontWeight: 800, fontSize: 13.5 }}
+              >
+                {fmtDisplayKg(v)}
+              </span>
+              <span className="iwl-weight-ppw">{unitFactorLabel}</span>
+            </div>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      // §5/§7/§8 — two scrap trackers under one grouped parent header.
+      title: SCRAP_HEADER,
+      key: 'scrapGroup',
+      align: 'center' as const,
+      children: [
+        {
+          title: 'Today',
+          dataIndex: 'scrapToday',
+          key: 'scrapToday',
+          align: 'center' as const,
+          width: 95,
+          // §3 — the whole column is forced crimson, zeros included.
+          onCell: () => ({ className: 'iwl-cell-scrap iwl-cell-num' }),
+          render: (_: number, row: LedgerMetrics) => {
+            const rowUom = (row.uomCode || (row.stage === 'RM' ? 'KG' : 'PCS')).trim().toUpperCase();
+            const isKg = row.stage === 'RM' || rowUom === 'KG';
+            const qty = row.scrapTodayPcs;
+            const kg = row.scrapTodayKg;
+
+            if (isKg) {
+              if (kg === 0) return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 KG</span>;
+              return (
+                <Tooltip title={`Part Rejections recorded on ${endDate}: ${fmtDisplayKg(kg)} KG`}>
+                  <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>{fmtDisplayKg(kg)} KG</span>
+                </Tooltip>
+              );
+            }
+
+            if (qty === 0 && kg === 0) {
+              return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 {rowUom}</span>;
+            }
+
+            return (
+              <Tooltip title={`Part Rejections on ${endDate}: ${fmtDisplayQty(qty, rowUom)} ${rowUom} (${fmtDisplayKg(kg)} KG)`}>
+                <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
+                  <span style={{ fontWeight: 800, fontSize: 13, color: '#dc2626', whiteSpace: 'nowrap' }}>
+                    {fmtDisplayQty(qty, rowUom)} {rowUom}
+                  </span>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: '#b91c1c', opacity: 0.85, whiteSpace: 'nowrap' }}>
+                    {fmtDisplayKg(kg)} KG
+                  </span>
+                </div>
+              </Tooltip>
+            );
+          },
+        },
+        {
+          title: 'Total',
+          dataIndex: 'scrapMonth',
+          key: 'scrapMonth',
+          align: 'center' as const,
+          width: 95,
+          onCell: () => ({ className: 'iwl-cell-scrap iwl-cell-num' }),
+          render: (_: number, row: LedgerMetrics) => {
+            const rowUom = (row.uomCode || (row.stage === 'RM' ? 'KG' : 'PCS')).trim().toUpperCase();
+            const isKg = row.stage === 'RM' || rowUom === 'KG';
+            const qty = row.scrapMonthPcs;
+            const kg = row.scrapMonthKg;
+
+            if (isKg) {
+              if (kg === 0) return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 KG</span>;
+              return (
+                <Tooltip title={`Cumulative Part Rejections (${monthFrom} to ${endDate}): ${fmtDisplayKg(kg)} KG`}>
+                  <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>{fmtDisplayKg(kg)} KG</span>
+                </Tooltip>
+              );
+            }
+
+            if (qty === 0 && kg === 0) {
+              return <span style={{ fontWeight: 700, fontSize: 13, color: '#dc2626' }}>0 {rowUom}</span>;
+            }
+
+            return (
+              <Tooltip title={`Cumulative Part Rejections (${monthFrom} to ${endDate}): ${fmtDisplayQty(qty, rowUom)} ${rowUom} (${fmtDisplayKg(kg)} KG)`}>
+                <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.25 }}>
+                  <span style={{ fontWeight: 800, fontSize: 13, color: '#dc2626', whiteSpace: 'nowrap' }}>
+                    {fmtDisplayQty(qty, rowUom)} {rowUom}
+                  </span>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: '#b91c1c', opacity: 0.85, whiteSpace: 'nowrap' }}>
+                    {fmtDisplayKg(kg)} KG
+                  </span>
+                </div>
+              </Tooltip>
+            );
+          },
+        },
+      ],
+    },
+    {
+      title: 'Remarks / Movement',
+      dataIndex: 'remarks',
+      key: 'remarks',
+      align: 'left' as const,
+      width: 250,
+      render: (v: string, row: LedgerMetrics) => {
+        if (!v || v === '—') {
+          return <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>—</span>;
+        }
+        if (row.returnOutValue > 0 && row.prodValue > 0) {
+          return (
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-warning, #d97706)' }}>
+              {v}
+            </span>
+          );
+        }
+        if (row.returnOutValue > 0) {
+          return (
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-error, #ef4444)' }}>
+              {v}
+            </span>
+          );
+        }
+        if (row.prodValue > 0 && row.stage === 'RM') {
+          return (
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-info, #0284c7)' }}>
+              {v}
+            </span>
+          );
+        }
+        if (v.startsWith('Issued to')) {
+          return (
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-success, #10b981)' }}>
+              {v}
+            </span>
+          );
+        }
+        return (
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--theme-text-secondary, #94a3b8)' }}>
+            {v}
+          </span>
+        );
+      },
+    },
+  ];
+};
+
+/* ── Component ────────────────────────────────────────────────────────── */
+
+const ItemWiseProductionLedger: React.FC = () => {
+  const { token } = theme.useToken();
+  // Tab id of this route — the key the shared global header is registered
+  // under (MainLayout opens a workspace tab keyed by `location.pathname`).
+  const { pathname: routePath } = useLocation();
+  const [viewMode, setViewMode] = useState<'daily' | 'range'>('daily');
+  const [range, setRange] = useState<[Dayjs, Dayjs]>(() => {
+    const yesterday = dayjs().subtract(1, 'day');
+    return [yesterday, yesterday];
+  });
+  const [loading, setLoading] = useState(true);
+  const [loadStatus, setLoadStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('loading');
+  const [error, setError] = useState<string | null>(null);
+  const activeRequestIdRef = useRef<number>(0);
+
+  const [mergedFgGroups, setMergedFgGroups] = useState<string[][]>(() => loadMergedFgGroups());
+  const mergedFgGroupsRef = useRef<string[][]>(mergedFgGroups);
+  mergedFgGroupsRef.current = mergedFgGroups;
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [customMergeSelection, setCustomMergeSelection] = useState<string[]>([]);
+  const [selectChainsModalOpen, setSelectChainsModalOpen] = useState(false);
+  const [chainSearchText, setChainSearchText] = useState('');
+
+  const [rows, setRows] = useState<ReportRow[]>([]);
+  const [selectedLedgerItem, setSelectedLedgerItem] = useState<{
+    itemId?: string | null;
+    itemCode: string;
+    itemName: string;
+  } | null>(null);
+  const [chainOpeningOverrides, setChainOpeningOverrides] = useState<Map<string, number>>(new Map());
+  const [monthScrap, setMonthScrap] = useState<Record<string, number>>({});
+  const [weightMap, setWeightMap] = useState<Record<string, number | null>>(() => ({
+    ...STANDARD_ITEM_WEIGHTS,
+    ...cachedWeightMapData,
+  }));
+  const [itemNames, setItemNames] = useState<Record<string, string>>(() => cachedItemNamesData);
+  const [rawChains, setRawChains] = useState<ChainDef[]>(() => cachedRawChainsList ?? CHAIN_REGISTRY);
+  const [allChains, setAllChains] = useState<ChainDef[]>(
+    () => cachedAllChainsList ?? mergeChainsByGroups(CHAIN_REGISTRY, loadMergedFgGroups()),
+  );
+  const [chainKey, setChainKey] = useState<string>(CHAIN_REGISTRY[0]?.key ?? '');
+  const [showAll, setShowAll] = useState(false);
+
+  // ── DIVISION & COLLAPSIBLE COMMAND-CENTER FILTERING ──
+  const screens = Grid.useBreakpoint();
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
+  const [selectedDivisionId, setSelectedDivisionId] = useState<string>('ALL');
+  const [draftDivisionId, setDraftDivisionId] = useState<string>('ALL');
+  const [draftChainKey, setDraftChainKey] = useState<string>(CHAIN_REGISTRY[0]?.key ?? '');
+  const [draftViewMode, setDraftViewMode] = useState<'daily' | 'range'>('daily');
+  const [draftRange, setDraftRange] = useState<[Dayjs, Dayjs]>(() => [range[0], range[1]]);
+  const [divisionsList, setDivisionsList] = useState<Array<{ id: string; name: string; divisionCode?: string }>>([]);
+
+  useEffect(() => {
+    let isMounted = true;
+    apiService.get('/divisions', { limit: 100, status: 'ACTIVE' })
+      .then((res: any) => {
+        if (!isMounted) return;
+        const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        setDivisionsList(
+          list.filter((d: any) => d?.isActive !== false && d?.is_active !== false && d?.status !== 'INACTIVE'),
+        );
+      })
+      .catch(() => {});
+    return () => { isMounted = false; };
+  }, []);
+
+  /** Chains filtered by applied division (or all divisions) */
+  const filteredChains = useMemo(() => {
+    if (selectedDivisionId === 'ALL') {
+      return allChains;
+    }
+    return allChains.filter((c) => {
+      if (c.divisionId && c.divisionId === selectedDivisionId) return true;
+      const divObj = divisionsList.find((d) => d.id === selectedDivisionId);
+      if (divObj && c.divisionName && c.divisionName.toLowerCase().trim() === divObj.name.toLowerCase().trim()) return true;
+      return false;
+    });
+  }, [allChains, selectedDivisionId, divisionsList]);
+
+  /** Chains filtered by draft division inside the expanded filter panel */
+  const draftFilteredChains = useMemo(() => {
+    if (draftDivisionId === 'ALL') {
+      return allChains;
+    }
+    return allChains.filter((c) => {
+      if (c.divisionId && c.divisionId === draftDivisionId) return true;
+      const divObj = divisionsList.find((d) => d.id === draftDivisionId);
+      if (divObj && c.divisionName && c.divisionName.toLowerCase().trim() === divObj.name.toLowerCase().trim()) return true;
+      return false;
+    });
+  }, [allChains, draftDivisionId, divisionsList]);
+
+  // When filteredChains change, ensure valid chainKey selection
+  useEffect(() => {
+    if (filteredChains.length > 0) {
+      const exists = filteredChains.some((c) => c.key === chainKey);
+      if (!exists) {
+        setChainKey(filteredChains[0].key);
+      }
+    }
+  }, [filteredChains, chainKey]);
+
+  // Keep draftChainKey valid when draftFilteredChains changes
+  useEffect(() => {
+    if (draftFilteredChains.length > 0) {
+      const exists = draftFilteredChains.some((c) => c.key === draftChainKey);
+      if (!exists) {
+        setDraftChainKey(draftFilteredChains[0].key);
+      }
+    }
+  }, [draftFilteredChains, draftChainKey]);
+
+  // Sync draft state when applied values change externally (pill close, Prev/Next Day, Clear)
+  useEffect(() => {
+    setDraftDivisionId(selectedDivisionId);
+  }, [selectedDivisionId]);
+
+  useEffect(() => {
+    setDraftChainKey(chainKey);
+  }, [chainKey]);
+
+  useEffect(() => {
+    setDraftViewMode(viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
+    setDraftRange(range);
+  }, [range]);
+
+  /**
+   * §1 — chain keys the operator has ticked off. Absent ⇒ included, so the
+   * default state is "every chain checked" with no seeding required.
+   */
+  const [excludedChains, setExcludedChains] = useState<Record<string, boolean>>({});
+  const [tick, setTick] = useState(0);
+
+  const activeWindow = useMemo(
+    () => resolveLedgerWindow(viewMode, range[0], range[1]),
+    [viewMode, range],
+  );
+  const endDate = activeWindow.endDate;
+  const monthFrom = activeWindow.scrapFrom;
+  const prefetchTimerRef = useRef<number | null>(null);
+
+  const chainDef = useMemo(
+    () => filteredChains.find((c) => c.key === chainKey) ?? filteredChains[0] ?? null,
+    [filteredChains, chainKey],
+  );
+
+  const filteredChainsModalList = useMemo(() => {
+    if (!chainSearchText.trim()) return filteredChains;
+    const q = chainSearchText.toLowerCase();
+    return filteredChains.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        c.key.toLowerCase().includes(q) ||
+        (c.fgItemCode && c.fgItemCode.toLowerCase().includes(q)),
+    );
+  }, [filteredChains, chainSearchText]);
+
+  const selectedDivisionName = useMemo(() => {
+    if (selectedDivisionId === 'ALL') return 'All Divisions';
+    const found = divisionsList.find((d) => d.id === selectedDivisionId);
+    return found?.name || 'Selected Division';
+  }, [selectedDivisionId, divisionsList]);
+
+  /** ±1 day: Shifts the active production date by delta days cleanly (0ms if prefetched/cached). */
+  const shiftEndDay = useCallback((delta: number) => {
+    setRange(([start, end]) => {
+      const nextRange: [Dayjs, Dayjs] =
+        viewMode === 'daily' || start.isSame(end, 'day')
+          ? [end.add(delta, 'day'), end.add(delta, 'day')]
+          : [start, end.add(delta, 'day')];
+      const nextWin = resolveLedgerWindow(viewMode, nextRange[0], nextRange[1]);
+      if (!ledgerReportCache.has(nextWin.cacheKey)) {
+        setLoading(true);
+        setLoadStatus('loading');
+      }
+      return nextRange;
+    });
+  }, [viewMode]);
+
+  const allChainsRef = useRef(allChains);
+  allChainsRef.current = allChains;
+  const itemNamesRef = useRef(itemNames);
+  itemNamesRef.current = itemNames;
+  const weightMapRef = useRef(weightMap);
+  weightMapRef.current = weightMap;
+
+  /**
+   * Weights and item master names are loaded once for EVERY registered chain
+   * so switching the dropdown re-renders instantly with no follow-up round-trip.
+   * Also dynamically discovers newly added Finished Goods and builds chains for them.
+   * ZERO dependency infinite loop risk — uses stable refs and in-memory caches.
+   */
+  const loadWeights = useCallback(async (force = false) => {
+    if (force) {
+      loadWeightsInFlight = null;
+    } else if (cachedRawChainsList && Object.keys(cachedWeightMapData).length > 0) {
+      const merged = mergeChainsByGroups(cachedRawChainsList, mergedFgGroupsRef.current);
+      cachedAllChainsList = merged;
+      allChainsRef.current = merged;
+      itemNamesRef.current = cachedItemNamesData;
+      weightMapRef.current = cachedWeightMapData;
+      setRawChains(cachedRawChainsList);
+      setAllChains(merged);
+      setItemNames(cachedItemNamesData);
+      setWeightMap(cachedWeightMapData);
+      return;
+    } else if (loadWeightsInFlight) {
+      await loadWeightsInFlight;
+      if (cachedRawChainsList) {
+        const merged = mergeChainsByGroups(cachedRawChainsList, mergedFgGroupsRef.current);
+        cachedAllChainsList = merged;
+        allChainsRef.current = merged;
+        itemNamesRef.current = cachedItemNamesData;
+        weightMapRef.current = cachedWeightMapData;
+        setRawChains(cachedRawChainsList);
+        setAllChains(merged);
+        setItemNames(cachedItemNamesData);
+        setWeightMap(cachedWeightMapData);
+      }
+      return;
+    }
+
+    const runLoadWeights = async () => {
+      const applied = await discoverLedgerMasterData(allChainsRef.current, mergedFgGroupsRef.current);
+      if (!applied) return;
+      setItemNames(cachedItemNamesData);
+      itemNamesRef.current = cachedItemNamesData;
+      if (cachedRawChainsList && cachedAllChainsList) {
+        setRawChains(cachedRawChainsList);
+        allChainsRef.current = cachedAllChainsList;
+        setAllChains(cachedAllChainsList);
+      }
+      weightMapRef.current = cachedWeightMapData;
+      setWeightMap(cachedWeightMapData);
+    };
+
+    loadWeightsInFlight = runLoadWeights().finally(() => {
+      loadWeightsInFlight = null;
+    });
+    await loadWeightsInFlight;
+  }, []);
+
+  const fetchOrReuseBulkLedger = useCallback(
+    (win: BulkLedgerWindow, forceRefresh = false): Promise<CachedLedgerReport> =>
+      fetchBulkLedgerSnapshot(win, forceRefresh, () => allChainsRef.current, () => itemNamesRef.current),
+    [],
+  );
+
+  const scheduleAdjacentPrefetch = useCallback(
+    (rangeStart: Dayjs, rangeEnd: Dayjs, mode: 'daily' | 'range') => {
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current);
+        prefetchTimerRef.current = null;
+      }
+      prefetchTimerRef.current = window.setTimeout(() => {
+        prefetchTimerRef.current = null;
+        const maxFuture = dayjs().add(1, 'day');
+        const candidates: Array<[Dayjs, Dayjs]> = [];
+
+        if (mode === 'daily' || rangeStart.isSame(rangeEnd, 'day')) {
+          candidates.push([rangeEnd.subtract(1, 'day'), rangeEnd.subtract(1, 'day')]);
+          const nextD = rangeEnd.add(1, 'day');
+          if (!nextD.isAfter(maxFuture, 'day')) {
+            candidates.push([nextD, nextD]);
+          }
+        } else {
+          const prevEnd = rangeEnd.subtract(1, 'day');
+          if (!prevEnd.isBefore(rangeStart, 'day')) {
+            candidates.push([rangeStart, prevEnd]);
+          }
+          const nextEnd = rangeEnd.add(1, 'day');
+          if (!nextEnd.isAfter(maxFuture, 'day')) {
+            candidates.push([rangeStart, nextEnd]);
+          }
+        }
+
+        for (const [sDay, eDay] of candidates) {
+          const win = resolveLedgerWindow(mode, sDay, eDay);
+          if (!ledgerReportCache.has(win.cacheKey) && !inFlightBulkLedgerCache.has(win.cacheKey)) {
+            void fetchOrReuseBulkLedger(win, false).catch(() => {});
+          }
+        }
+      }, 80);
+    },
+    [fetchOrReuseBulkLedger],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current);
+        prefetchTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const load = useCallback(
+    async (forceRefresh = false) => {
+      const requestId = ++activeRequestIdRef.current;
+
+      if (forceRefresh) {
+        clearBulkLedgerClientCache();
+      } else {
+        const cached = ledgerReportCache.get(activeWindow.cacheKey);
+        if (cached) {
+          touchLedgerCache(activeWindow.cacheKey, cached);
+          setRows(cached.dayItems);
+          setChainOpeningOverrides(cached.chainOpeningOverrides ?? new Map());
+          setMonthScrap(cached.monthScrap);
+          setError(null);
+          setLoading(false);
+          setLoadStatus('success');
+          scheduleAdjacentPrefetch(range[0], range[1], viewMode);
+          return;
+        }
+      }
+
+      // Only show loading spinner when fetching an uncached date/range
+      setLoading(true);
+      setLoadStatus('loading');
+      setError(null);
+
+      try {
+        const needsWeights = forceRefresh || !cachedRawChainsList;
+        const [snapshot] = await Promise.all([
+          fetchOrReuseBulkLedger(activeWindow, forceRefresh),
+          needsWeights ? loadWeights(forceRefresh) : Promise.resolve(),
+        ]);
+
+        if (activeRequestIdRef.current !== requestId) {
+          return;
+        }
+
+        // If loadWeights finished alongside bulk-ledger on initial mount, ensure baseline rows reflect dynamic chains
+        const currentChains = allChainsRef.current.length > 0 ? allChainsRef.current : CHAIN_REGISTRY;
+        const finalizedRows = needsWeights
+          ? materializeBulkLedgerItems(snapshot.dayItems, currentChains, itemNamesRef.current)
+          : snapshot.dayItems;
+
+        if (needsWeights) {
+          snapshot.dayItems = finalizedRows;
+          snapshot.monthItems = finalizedRows;
+          touchLedgerCache(activeWindow.cacheKey, snapshot);
+          if (!activeWindow.isRange) {
+            rawDayItemsReportCache.set(
+              activeWindow.endDate,
+              finalizedRows.map((r) => ({ ...r })),
+            );
+          }
+        }
+
+        setRows(finalizedRows);
+        setChainOpeningOverrides(snapshot.chainOpeningOverrides ?? new Map());
+        setMonthScrap(snapshot.monthScrap);
+        setLoadStatus('success');
+        scheduleAdjacentPrefetch(range[0], range[1], viewMode);
+      } catch (e: any) {
+        if (activeRequestIdRef.current !== requestId) return;
+        setRows([]);
+        setMonthScrap({});
+        setLoadStatus('error');
+        setError(e?.response?.data?.message || 'Failed to load the Item-Wise Production Ledger');
+      } finally {
+        if (activeRequestIdRef.current === requestId) {
+          setLoading(false);
+        }
+      }
+    },
+    [activeWindow, range, viewMode, loadWeights, fetchOrReuseBulkLedger, scheduleAdjacentPrefetch],
+  );
+
+  useEffect(() => {
+    void loadWeights();
+  }, [loadWeights]);
+
+  useEffect(() => {
+    void load(tick > 0);
+  }, [load, tick]);
+
+  /* §5 — one grid for the selected chain, or every registered chain in the selected division. */
+  const grids = useMemo<ChainGrid[]>(() => {
+    const defs = showAll ? filteredChains : chainDef ? [chainDef] : [];
+    return defs.map((d) => buildChainGrid(d, rows, monthScrap, weightMap, itemNames, chainOpeningOverrides));
+  }, [showAll, filteredChains, chainDef, rows, monthScrap, weightMap, itemNames, chainOpeningOverrides]);
+
+  /** §1 — what the summary, PDF, Excel and printer are allowed to see. */
+  const visibleGrids = useMemo<ChainGrid[]>(
+    () => (showAll ? grids.filter((g) => !excludedChains[g.def.key]) : grids),
+    [showAll, grids, excludedChains],
+  );
+
+  const excludedCount = useMemo(
+    () => grids.filter((g) => excludedChains[g.def.key]).length,
+    [grids, excludedChains],
+  );
+
+  /** §1 — tick / untick a chain. Untick ⇒ grid collapses off every output. */
+  const setChainExcluded = useCallback((key: string, excluded: boolean) => {
+    setExcludedChains((prev) => {
+      if (!excluded) {
+        if (!prev[key]) return prev;
+        const rest = { ...prev };
+        delete rest[key];
+        return rest;
+      }
+      return prev[key] ? prev : { ...prev, [key]: true };
+    });
+  }, []);
+
+  const restoreAllChains = useCallback(() => setExcludedChains({}), []);
+
+  const summary = useMemo(() => {
+    const missingCodes = new Set<string>();
+    const undriven = new Set<string>();
+    let found = 0;
+    let total = 0;
+    let totalPacked = 0;
+    let balanced = true;
+    const gridUoms = new Set<string>();
+    visibleGrids.forEach((g) => {
+      found += g.summary.found;
+      total += g.summary.total;
+      totalPacked += g.summary.totalPacked;
+      if (g.summary.packedUom) gridUoms.add(g.summary.packedUom);
+      balanced = balanced && g.summary.balanced;
+      g.summary.missingCodes.forEach((c) => missingCodes.add(c));
+      g.summary.undriven.forEach((s) => undriven.add(s));
+    });
+    const packedUom = gridUoms.size === 1 ? Array.from(gridUoms)[0] : 'PCS';
+    return {
+      found,
+      total,
+      totalPacked,
+      packedUom,
+      balanced,
+      missingCodes: Array.from(missingCodes),
+      undriven: Array.from(undriven),
+    };
+  }, [visibleGrids]);
+
+  const columns = useMemo(
+    () => buildLedgerColumns({ endDate, monthFrom, token, onOpenItemLedger: setSelectedLedgerItem }),
+    [endDate, monthFrom, token],
+  );
+
+  const sharedUpstreamCandidates = useMemo(
+    () => detectSharedUpstreamCandidates(rawChains),
+    [rawChains],
+  );
+
+  const applyMergeGroupsUpdate = useCallback((nextGroups: string[][]) => {
+    saveMergedFgGroups(nextGroups);
+    mergedFgGroupsRef.current = nextGroups;
+    setMergedFgGroups(nextGroups);
+    const sourceRaw = cachedRawChainsList ?? rawChains;
+    const merged = mergeChainsByGroups(sourceRaw, nextGroups);
+    cachedAllChainsList = merged;
+    allChainsRef.current = merged;
+    setAllChains(merged);
+    clearBulkLedgerClientCache();
+    setTick((t) => t + 1);
+  }, [rawChains]);
+
+  const handleAddMergeGroup = useCallback((codesToMerge: string[]) => {
+    const clean = Array.from(new Set(codesToMerge.map((c) => c.trim()).filter(Boolean)));
+    if (clean.length < 2) {
+      message.warning('Select at least 2 Finished Good items to merge into one ledger');
+      return;
+    }
+    const cleanSet = new Set(clean);
+    // Remove any existing group that overlaps with the newly merged items
+    const filteredExisting = mergedFgGroupsRef.current
+      .map((grp) => grp.filter((c) => !cleanSet.has(c)))
+      .filter((grp) => grp.length >= 2);
+    const nextGroups = [...filteredExisting, clean];
+    applyMergeGroupsUpdate(nextGroups);
+    setChainKey(clean[0]);
+    setCustomMergeSelection([]);
+    message.success(`Merged ${clean.join(' + ')} into one unified ledger`);
+  }, [applyMergeGroupsUpdate]);
+
+  const handleRemoveMergeGroup = useCallback((groupIndex: number) => {
+    const nextGroups = mergedFgGroupsRef.current.filter((_, idx) => idx !== groupIndex);
+    applyMergeGroupsUpdate(nextGroups);
+    message.success('Separated FG items back into individual ledgers');
+  }, [applyMergeGroupsUpdate]);
+
+  const handleResetDefaultMergeGroups = useCallback(() => {
+    applyMergeGroupsUpdate(DEFAULT_MERGED_FG_GROUPS);
+    setChainKey(DEFAULT_MERGED_FG_GROUPS[0]?.[0] ?? CHAIN_REGISTRY[0]?.key ?? '');
+    message.success('Restored default merged FG ledger (SPI-FG-SPK-001 + SPI-FG-SPK-002)');
+  }, [applyMergeGroupsUpdate]);
+
+  /* ── §4 export actions ─────────────────────────────────────────────── */
+
+  const stamp = () => `${endDate}-${dayjs().format('HHmmss')}`;
+
+  const hasDraftChanges =
+    draftDivisionId !== selectedDivisionId ||
+    draftChainKey !== chainKey ||
+    draftViewMode !== viewMode ||
+    !draftRange[0].isSame(range[0], 'day') ||
+    !draftRange[1].isSame(range[1], 'day');
+
+  const yesterdayDefault = dayjs().subtract(1, 'day').format('YYYY-MM-DD');
+  const hasAnyFilter =
+    selectedDivisionId !== 'ALL' ||
+    showAll ||
+    viewMode === 'range' ||
+    endDate !== yesterdayDefault ||
+    (filteredChains.length > 0 && chainKey !== filteredChains[0].key) ||
+    hasDraftChanges;
+
+  const filterChips = useMemo(() => {
+    const chips: Array<{ key: 'division' | 'chain' | 'mode' | 'date'; label: string; value: string; closable: boolean }> = [];
+    if (selectedDivisionId !== 'ALL') {
+      chips.push({ key: 'division', label: 'Division', value: selectedDivisionName, closable: true });
+    }
+    if (showAll) {
+      chips.push({
+        key: 'chain',
+        label: 'Chains',
+        value: `Active (${visibleGrids.length}/${filteredChains.length})`,
+        closable: true,
+      });
+    } else if (chainDef) {
+      chips.push({
+        key: 'chain',
+        label: 'Chain',
+        value: chainDef.fgItemCode || chainDef.label.split('—')[0]?.trim() || chainKey,
+        closable: filteredChains.length > 0 && chainKey !== filteredChains[0].key,
+      });
+    }
+    if (viewMode === 'range') {
+      chips.push({
+        key: 'mode',
+        label: 'Range',
+        value: `${range[0].format('YYYY-MM-DD')} → ${endDate}`,
+        closable: true,
+      });
+    } else {
+      chips.push({
+        key: 'date',
+        label: 'Date',
+        value: endDate,
+        closable: endDate !== dayjs().subtract(1, 'day').format('YYYY-MM-DD'),
+      });
+    }
+    return chips;
+  }, [selectedDivisionId, selectedDivisionName, showAll, visibleGrids.length, filteredChains, chainDef, chainKey, viewMode, range, endDate]);
+
+  const handleApplyFilters = () => {
+    const dateOrModeChanged =
+      draftViewMode !== viewMode ||
+      !draftRange[0].isSame(range[0], 'day') ||
+      !draftRange[1].isSame(range[1], 'day');
+    if (dateOrModeChanged) {
+      const nextWin = resolveLedgerWindow(draftViewMode, draftRange[0], draftRange[1]);
+      if (!ledgerReportCache.has(nextWin.cacheKey)) {
+        setLoading(true);
+        setLoadStatus('loading');
+      }
+    }
+    setSelectedDivisionId(draftDivisionId);
+    setChainKey(draftChainKey);
+    setViewMode(draftViewMode);
+    setRange(draftRange);
+    setFiltersOpen(false);
+  };
+
+  const handleClearAllFilters = () => {
+    const yest = dayjs().subtract(1, 'day');
+    const firstKey = allChains[0]?.key ?? '';
+    const dateOrModeChanged =
+      viewMode !== 'daily' ||
+      !range[0].isSame(yest, 'day') ||
+      !range[1].isSame(yest, 'day');
+    if (dateOrModeChanged) {
+      const nextWin = resolveLedgerWindow('daily', yest, yest);
+      if (!ledgerReportCache.has(nextWin.cacheKey)) {
+        setLoading(true);
+        setLoadStatus('loading');
+      }
+    }
+    setSelectedDivisionId('ALL');
+    setDraftDivisionId('ALL');
+    setShowAll(false);
+    setExcludedChains({});
+    setChainKey(firstKey);
+    setDraftChainKey(firstKey);
+    setViewMode('daily');
+    setDraftViewMode('daily');
+    setRange([yest, yest]);
+    setDraftRange([yest, yest]);
+  };
+
+  const handleRemoveFilterChip = (chipKey: 'division' | 'chain' | 'mode' | 'date') => {
+    if (chipKey === 'division') {
+      setSelectedDivisionId('ALL');
+      setDraftDivisionId('ALL');
+    } else if (chipKey === 'chain') {
+      if (showAll) {
+        setShowAll(false);
+      } else if (filteredChains[0]?.key) {
+        setChainKey(filteredChains[0].key);
+        setDraftChainKey(filteredChains[0].key);
+      }
+    } else if (chipKey === 'mode') {
+      const nextWin = resolveLedgerWindow('daily', range[1], range[1]);
+      if (!ledgerReportCache.has(nextWin.cacheKey)) {
+        setLoading(true);
+        setLoadStatus('loading');
+      }
+      setViewMode('daily');
+      setDraftViewMode('daily');
+      setRange([range[1], range[1]]);
+      setDraftRange([range[1], range[1]]);
+    } else if (chipKey === 'date') {
+      const yest = dayjs().subtract(1, 'day');
+      const nextWin = resolveLedgerWindow(viewMode, yest, yest);
+      if (!ledgerReportCache.has(nextWin.cacheKey)) {
+        setLoading(true);
+        setLoadStatus('loading');
+      }
+      setRange([yest, yest]);
+      setDraftRange([yest, yest]);
+    }
+  };
+
+  const buildExportPayload = (): ProductionLedgerExportOptions => ({
+    companyName: LETTERHEAD.company,
+    subtitle: LETTERHEAD.subtitle,
+    reportTitle: 'Item-Wise Production Ledger',
+    divisionName: selectedDivisionName || LETTERHEAD.division,
+    viewMode,
+    endDate,
+    monthFrom,
+    rangeStart: range[0].format('YYYY-MM-DD'),
+    showAll,
+    fileStamp: stamp(),
+    summary: {
+      found: summary.found,
+      total: summary.total,
+      balanced: summary.balanced,
+      totalPacked: summary.totalPacked,
+      packedUom: summary.packedUom,
+    },
+    chains: visibleGrids.map((g) => ({
+      key: g.def.key,
+      label: g.def.label,
+      fgItemCode: g.def.fgItemCode,
+      summary: {
+        found: g.summary.found,
+        total: g.summary.total,
+        balanced: g.summary.balanced,
+        totalPacked: g.summary.totalPacked,
+        packedUom: g.summary.packedUom,
+      },
+      rows: g.rows.map((r) => ({
+        key: r.key,
+        order: r.order,
+        stage: r.stage,
+        stageLabel: r.stageLabel,
+        departmentName: stageLabel(r),
+        itemCode: r.itemCode,
+        itemName: r.itemName,
+        splitSide: r.splitSide,
+        uomCode: r.uomCode,
+        opBalance: r.opBalance,
+        production: r.production,
+        subTotal: r.subTotal,
+        issuance: r.issuance,
+        suppressed: r.suppressed,
+        closingPieces: r.closingPieces,
+        perPieceWeight: r.perPieceWeight,
+        totalWeight: r.totalWeight,
+        scrapTodayPcs: r.scrapTodayPcs,
+        scrapTodayKg: r.scrapTodayKg,
+        scrapMonthPcs: r.scrapMonthPcs,
+        scrapMonthKg: r.scrapMonthKg,
+        remarks: r.remarks ?? '—',
+        found: r.found,
+      })),
+    })),
+  });
+
+  const handleExcel = async () => {
+    if (visibleGrids.length === 0) {
+      message.warning('No item chain is included in the export');
+      return;
+    }
+    try {
+      await exportProductionLedgerExcel(buildExportPayload());
+      message.success('Excel workbook exported');
+    } catch {
+      message.error('Excel export failed');
+    }
+  };
+
+  const handlePdf = async () => {
+    if (visibleGrids.length === 0) {
+      message.warning('No item chain is included in the export');
+      return;
+    }
+    try {
+      await exportProductionLedgerPdf(buildExportPayload());
+      message.success('PDF downloaded');
+    } catch {
+      message.error('PDF export failed');
+    }
+  };
+
+  const handlePrint = async () => {
+    if (visibleGrids.length === 0) {
+      message.warning('No item chain is included in the print output');
+      return;
+    }
+    try {
+      await printProductionLedgerReport(buildExportPayload());
+    } catch {
+      message.error('Print preparation failed');
+    }
+  };
+
+  /**
+   * ── §11 GLOBAL HEADER ACTIONS ──────────────────────────────────────────
+   * The four utilities are mounted on the MAIN ERP header, not in the page
+   * body: MainLayout renders them in `.erp-header-extra`, the band of the
+   * global top navbar that sits directly under the breadcrumb / profile row
+   * (the avatar + "Muhammad Afsar" slot). A per-page banner would only
+   * duplicate the title and spend vertical viewport space, so the page no
+   * longer owns an action bar at all.
+   *
+   * Every control is its own `HeaderAction`; `.erp-header-extra` supplies the
+   * tight horizontal rhythm itself (`display:flex; gap:8; flex-wrap`), which
+   * is exactly what the old `<Space wrap size={8}>` did.
+   *
+   * Handlers are read through a ref so a node kept alive in a background
+   * keep-alive pane always calls the CURRENT closure (the store treats
+   * function props as structurally equal, so a plain capture could go stale).
+   * Registration is keyed by the tab id (the pathname) so a background render
+   * only ever writes into its own slot, and claiming that slot makes the
+   * store drop anonymous writes from other panes while this tab is visible.
+   */
+  const actionsRef = useRef({ handleExcel, handlePdf, handlePrint });
+  useEffect(() => {
+    actionsRef.current = { handleExcel, handlePdf, handlePrint };
+  });
+
+  useEffect(() => {
+    const store = useHeaderActions.getState();
+    store.claimActionsSlot(routePath);
+    return () => {
+      store.clearHeaderActions(routePath);
+      store.releaseActionsSlot(routePath);
+    };
+  }, [routePath]);
+
+  useEffect(() => {
+    const actions: HeaderAction[] = [
+      {
+        key: 'iwl-status',
+        node: loading ? (
+          <Tag
+            icon={<SyncOutlined spin style={{ color: '#0284c7' }} />}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 12px',
+              borderRadius: 16,
+              fontSize: 12.5,
+              fontWeight: 700,
+              height: 32,
+              backgroundColor: '#e0f2fe',
+              borderColor: '#7dd3fc',
+              color: '#0369a1',
+            }}
+          >
+            Loading...
+          </Tag>
+        ) : loadStatus === 'success' ? (
+          <Tooltip title={`Ledger data loaded and verified for ${endDate}. Safe to print or export.`}>
+            <Tag
+              icon={<CheckCircleFilled style={{ color: '#10b981', fontSize: 13 }} />}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 12px',
+                borderRadius: 16,
+                fontSize: 12.5,
+                fontWeight: 800,
+                height: 32,
+                backgroundColor: '#ecfdf5',
+                borderColor: '#6ee7b7',
+                color: '#065f46',
+                boxShadow: '0 1px 3px rgba(16, 185, 129, 0.2)',
+              }}
+            >
+              100% Loaded / Ready ✓
+            </Tag>
+          </Tooltip>
+        ) : loadStatus === 'error' ? (
+          <Tag
+            color="error"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 12px',
+              borderRadius: 16,
+              fontSize: 12.5,
+              fontWeight: 700,
+              height: 32,
+            }}
+          >
+            Load Error ⚠
+          </Tag>
+        ) : null,
+      },
+      {
+        key: 'iwl-export-group',
+        node: (
+          <Space.Compact size="middle">
+            <Tooltip title={loading ? 'Please wait, ledger is updating...' : 'Export styled OOXML Excel (.xlsx) workbook with logo, formulas & A4 print setup'}>
+              <Button
+                icon={<FileExcelOutlined />}
+                disabled={loading}
+                onClick={() => actionsRef.current.handleExcel()}
+                style={{
+                  color: token.colorSuccess,
+                  borderColor: token.colorBorder,
+                  background: token.colorBgContainer,
+                  fontWeight: 600,
+                }}
+              >
+                Export to Excel
+              </Button>
+            </Tooltip>
+            <Tooltip title={loading ? 'Please wait, ledger is updating...' : 'Download boardroom-ready A4 Landscape PDF'}>
+              <Button
+                icon={<FilePdfOutlined />}
+                disabled={loading}
+                onClick={() => actionsRef.current.handlePdf()}
+                style={{
+                  color: token.colorError,
+                  borderColor: token.colorBorder,
+                  background: token.colorBgContainer,
+                  fontWeight: 600,
+                }}
+              >
+                Download PDF
+              </Button>
+            </Tooltip>
+            <Tooltip title={loading ? 'Please wait, ledger is updating...' : 'Open clean A4 Landscape print preview'}>
+              <Button
+                icon={<PrinterOutlined />}
+                disabled={loading}
+                onClick={() => actionsRef.current.handlePrint()}
+                style={{
+                  borderColor: token.colorBorder,
+                  background: token.colorBgContainer,
+                  fontWeight: 600,
+                }}
+              >
+                Print Ledger
+              </Button>
+            </Tooltip>
+            <Tooltip title="Reload the ledger for the selected window">
+              <Button
+                icon={<ReloadOutlined />}
+                loading={loading}
+                onClick={() => {
+                  clearBulkLedgerClientCache();
+                  cachedAllChainsList = null;
+                  cachedWeightMapData = { ...STANDARD_ITEM_WEIGHTS };
+                  void loadWeights(true);
+                  setTick((t) => t + 1);
+                }}
+                style={{
+                  borderColor: token.colorBorder,
+                  background: token.colorBgContainer,
+                  fontWeight: 600,
+                }}
+              >
+                Refresh
+              </Button>
+            </Tooltip>
+          </Space.Compact>
+        ),
+      },
+    ];
+    useHeaderActions.getState().setHeaderActions(actions, routePath);
+  }, [routePath, loading, loadStatus, endDate]);
+
+  return (
+    <div className="iwl-page" style={{ padding: '8px 12px' }}>
+      <style>{buildItemWiseLedgerCss(token)}</style>
       {/* §3 — the raw title line is gone; the letterhead below is the heading */}
 
       <Card className="iwl-card" bordered={false} title={null}>
