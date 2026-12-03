@@ -1,38 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
- * Microphone recorder backed by the native MediaRecorder API + Web Audio
- * payload compression (no external dependencies).
+ * Continuous microphone recorder for the AI Assistant (MediaRecorder only).
  *
- * Captures audio as a compact 16 kHz mono Opus/WebM or MP4 blob (16 kbps)
- * and applies client-side Web Audio API downsampling (16 kHz mono PCM16 WAV)
- * whenever the raw recording exceeds 300 KB, eliminating "413 Request Entity
- * Too Large" before sending base64 payloads to POST /ai/assistant/voice.
+ * Recording runs until the user clicks Stop or Cancel. There is no browser
+ * SpeechRecognition here: it ends a phrase on every pause, which cut speakers
+ * off mid-sentence. The clip is transcribed server-side instead (Gemini via
+ * POST /ai/transcribe), which handles mixed Urdu + English and factory terms.
  *
- * Also runs parallel Web Speech API recognition when available in the browser
- * so voice queries have an instant local transcript fallback if the backend
- * Whisper API is offline.
+ * On stop, the clip is converted to 16 kHz mono WAV when the browser can
+ * decode it: WAV is accepted by every speech engine and stays small
+ * (about 32 KB per second).
  */
 
-/** Stop automatically after this many seconds (Whisper caps at 25 MB / long audio). */
-const MAX_RECORDING_SECONDS = 60;
+/** Hard safety limit; the timer shows the user how long they have spoken. */
+export const MAX_RECORDING_SECONDS = 300;
 
-/** Target bitrate for voice capture (16 kbps = ~2 KB/s, 60s = ~120 KB). */
-const VOICE_BITS_PER_SECOND = 16000;
-
-/** Threshold above which client-side Web Audio API downsampling is triggered. */
-const COMPRESSION_THRESHOLD_BYTES = 300 * 1024; // 300 KB
-
-/** Target sample rate for Whisper speech-to-text (16 kHz mono is Whisper's native rate). */
-const WHISPER_SAMPLE_RATE = 16000;
+const TARGET_SAMPLE_RATE = 16000;
 
 /** Preferred containers, best-first. */
-const MIME_CANDIDATES = [
-  'audio/webm;codecs=opus',
-  'audio/webm',
-  'audio/mp4', // Safari
-  'audio/ogg;codecs=opus',
-];
+const MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
 
 function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === 'undefined') return undefined;
@@ -42,428 +29,192 @@ function pickMimeType(): string | undefined {
 export interface RecordedVoicePayload {
   blob: Blob;
   mimeType: string;
-  /** Parallel browser speech recognition transcript (fallback when offline). */
-  liveTranscript?: string;
-  /** Diagnostic error code if browser speech recognition failed (e.g. not-allowed, network, audio-capture). */
-  speechError?: string;
+  durationSeconds: number;
 }
 
 export interface UseVoiceRecorder {
   isRecording: boolean;
   /** Whole seconds elapsed since recording started (0 when idle). */
   elapsedSeconds: number;
-  /** Live browser transcript captured in parallel while speaking. */
-  liveTranscript: string;
-  /** Human-readable failure (permission denied, unsupported browser, ...). */
+  /** True when the safety limit stopped the recording (caller should collect it). */
+  reachedLimit: boolean;
+  /** Human-readable failure (permission denied, no microphone, unsupported browser). */
   error: string | null;
-  /**
-   * Starts recording. `speechLang` is the BCP-47 tag used by the parallel
-   * browser SpeechRecognition (e.g. 'ur-PK' for Urdu, 'en-US' for English).
-   * When `browserSpeechOnly` is true, skips competing MediaRecorder/getUserMedia(16kHz)
-   * so browser SpeechRecognition has exclusive microphone access on Windows.
-   */
-  start: (speechLang?: string, browserSpeechOnly?: boolean) => Promise<boolean>;
-  /** Stops, compresses, and resolves the recorded audio (null when nothing was captured). */
+  start: () => Promise<boolean>;
+  /** Stops and resolves the recorded clip (null when nothing was captured). */
   stop: () => Promise<RecordedVoicePayload | null>;
-  reset: () => void;
+  /** Stops and discards the recording. */
+  cancel: () => void;
 }
 
 export function useVoiceRecorder(): UseVoiceRecorder {
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [liveTranscript, setLiveTranscript] = useState('');
+  const [reachedLimit, setReachedLimit] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const recognitionRef = useRef<any>(null);
-  const wantRecordingRef = useRef<boolean>(false);
-  const accumulatedTranscriptRef = useRef<string>('');
-  const sessionTranscriptRef = useRef<string>('');
-  const transcriptRef = useRef<string>('');
-  const speechErrorRef = useRef<string>('');
   const chunksRef = useRef<BlobPart[]>([]);
   const mimeTypeRef = useRef<string>('');
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const maxTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startedAtRef = useRef<number>(0);
 
-  const clearTimers = useCallback(() => {
-    if (tickRef.current) { clearInterval(tickRef.current); tickRef.current = null; }
-    if (maxTimeoutRef.current) { clearTimeout(maxTimeoutRef.current); maxTimeoutRef.current = null; }
-  }, []);
-
-  const stopSpeechRecognition = useCallback(() => {
-    wantRecordingRef.current = false;
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {}
-      recognitionRef.current = null;
+  const clearTimer = useCallback(() => {
+    if (tickRef.current) {
+      clearInterval(tickRef.current);
+      tickRef.current = null;
     }
   }, []);
 
-  /** Stop tracks unconditionally — the mic LED must always turn off. */
+  /** Stop tracks unconditionally — the microphone indicator must always turn off. */
   const releaseStream = useCallback(() => {
-    stopSpeechRecognition();
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
-  }, [stopSpeechRecognition]);
-
-  /**
-   * Ask the browser recognizer to finish gracefully so the last spoken words
-   * are delivered as a FINAL result before we read the transcript (an abrupt
-   * stop with handlers detached used to drop the tail of the sentence).
-   */
-  const flushSpeechRecognition = useCallback((): Promise<void> => {
-    wantRecordingRef.current = false;
-    const recognition = recognitionRef.current;
-    if (!recognition) return Promise.resolve();
-    return new Promise((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        resolve();
-      };
-      try {
-        recognition.onend = finish;
-        recognition.stop();
-      } catch {
-        finish();
-      }
-      setTimeout(finish, 750);
-    });
   }, []);
 
-  const stop = useCallback(async (): Promise<RecordedVoicePayload | null> => {
-    clearTimers();
-    await flushSpeechRecognition();
+  const stop = useCallback((): Promise<RecordedVoicePayload | null> => {
+    clearTimer();
+    const recorder = recorderRef.current;
+    const durationSeconds = startedAtRef.current ? (Date.now() - startedAtRef.current) / 1000 : 0;
     return new Promise((resolve) => {
-      const recorder = recorderRef.current;
-      const capturedText = transcriptRef.current.trim();
-      const capturedError = speechErrorRef.current;
-      stopSpeechRecognition();
-
-      // Browser-Speech-Only path (no MediaRecorder running)
-      if (!recorder || recorder.state === 'inactive') {
-        releaseStream();
-        setIsRecording(false);
-        setElapsedSeconds(0);
-        resolve({
-          blob: new Blob(['speech'], { type: 'audio/webm' }),
-          mimeType: 'audio/webm',
-          liveTranscript: capturedText || undefined,
-          speechError: capturedError || undefined,
-        });
-        return;
-      }
-
-      recorder.onstop = async () => {
-        const rawMime = mimeTypeRef.current || recorder.mimeType || 'audio/webm';
-        const cleanMime = rawMime.split(';')[0].trim();
-        const rawBlob = new Blob(chunksRef.current, { type: cleanMime });
-        const finalText = transcriptRef.current.trim() || capturedText;
-
+      const finish = async () => {
+        const rawMime = (mimeTypeRef.current || recorder?.mimeType || 'audio/webm').split(';')[0].trim();
+        const rawBlob = new Blob(chunksRef.current, { type: rawMime });
         chunksRef.current = [];
         recorderRef.current = null;
         releaseStream();
         setIsRecording(false);
         setElapsedSeconds(0);
-
-        if (rawBlob.size === 0 && !finalText) {
-          resolve({
-            blob: new Blob(['speech'], { type: 'audio/webm' }),
-            mimeType: 'audio/webm',
-            liveTranscript: undefined,
-            speechError: capturedError || undefined,
-          });
+        if (rawBlob.size === 0) {
+          resolve(null);
           return;
         }
-
-        // Compress payload client-side before sending to backend to prevent 413 Entity Too Large
-        const compressed = rawBlob.size > 0 ? await compressAudioBlob(rawBlob, cleanMime) : { blob: rawBlob, mimeType: cleanMime };
-        resolve({
-          blob: compressed.blob,
-          mimeType: compressed.mimeType,
-          liveTranscript: finalText || undefined,
-          speechError: capturedError || undefined,
-        });
+        const converted = await toWav16k(rawBlob);
+        resolve({ ...(converted ?? { blob: rawBlob, mimeType: rawMime }), durationSeconds });
       };
 
+      if (!recorder || recorder.state === 'inactive') {
+        void finish();
+        return;
+      }
+      recorder.onstop = () => void finish();
+      try {
+        recorder.requestData();
+      } catch {}
       try {
         recorder.stop();
       } catch {
-        releaseStream();
-        setIsRecording(false);
-        resolve({
-          blob: new Blob(['speech'], { type: 'audio/webm' }),
-          mimeType: 'audio/webm',
-          liveTranscript: capturedText || undefined,
-          speechError: capturedError || undefined,
-        });
+        void finish();
       }
     });
-  }, [clearTimers, flushSpeechRecognition, releaseStream, stopSpeechRecognition]);
+  }, [clearTimer, releaseStream]);
 
-  const start = useCallback(async (speechLang = 'ur-PK', browserSpeechOnly = false): Promise<boolean> => {
+  const cancel = useCallback(() => {
+    clearTimer();
+    const recorder = recorderRef.current;
+    if (recorder) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      try {
+        if (recorder.state !== 'inactive') recorder.stop();
+      } catch {}
+    }
+    recorderRef.current = null;
+    chunksRef.current = [];
+    releaseStream();
+    setIsRecording(false);
+    setElapsedSeconds(0);
+    setReachedLimit(false);
+  }, [clearTimer, releaseStream]);
+
+  const start = useCallback(async (): Promise<boolean> => {
     setError(null);
-    setLiveTranscript('');
-    accumulatedTranscriptRef.current = '';
-    sessionTranscriptRef.current = '';
-    transcriptRef.current = '';
-    speechErrorRef.current = '';
-    wantRecordingRef.current = true;
-
-    const SpeechRecognitionCtor =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : undefined;
-
-    // 1. Start Browser SpeechRecognition SYNCHRONOUSLY inside user click gesture
-    let recognitionStarted = false;
-    if (SpeechRecognitionCtor) {
-      // Include '' (browser native default locale) as final fallback so Chrome/Edge never fails if a specific locale tag is rejected
-      const fallbackChain =
-        speechLang === 'en-US'
-          ? ['en-US', '']
-          : [speechLang || 'ur-PK', 'en-US', ''];
-
-      const launchRecognition = (langIndex: number) => {
-        if (!wantRecordingRef.current || langIndex >= fallbackChain.length) return;
-        const lang = fallbackChain[langIndex];
-        let hasResultInSession = false;
-        let stepHandled = false;
-        try {
-          const recognition = new SpeechRecognitionCtor();
-          // Use continuous = false + auto-restart in onend: prevents Chrome/Edge 'network' errors on non-US locales
-          recognition.continuous = false;
-          recognition.interimResults = true;
-          recognition.maxAlternatives = 1;
-          if (lang) {
-            recognition.lang = lang;
-          }
-
-          recognition.onresult = (event: any) => {
-            hasResultInSession = true;
-            let currentSession = '';
-            for (let i = 0; i < event.results.length; i += 1) {
-              const piece = event.results[i][0]?.transcript || '';
-              currentSession += `${piece} `;
-            }
-            sessionTranscriptRef.current = currentSession.replace(/\s+/g, ' ').trim();
-            const fullText = [accumulatedTranscriptRef.current, sessionTranscriptRef.current]
-              .filter(Boolean)
-              .join(' ')
-              .replace(/\s+/g, ' ')
-              .trim();
-            if (fullText) {
-              transcriptRef.current = fullText;
-              setLiveTranscript(fullText);
-              speechErrorRef.current = '';
-            }
-          };
-
-          recognition.onerror = (event: any) => {
-            const errCode = String(event?.error || '');
-            if (
-              (errCode === 'language-not-supported' || errCode === 'network') &&
-              !hasResultInSession &&
-              langIndex + 1 < fallbackChain.length
-            ) {
-              stepHandled = true;
-              try {
-                recognition.onend = null;
-                recognition.abort();
-              } catch {}
-              setTimeout(() => {
-                if (wantRecordingRef.current) launchRecognition(langIndex + 1);
-              }, 200);
-              return;
-            }
-            if (errCode && errCode !== 'no-speech' && errCode !== 'aborted') {
-              speechErrorRef.current = errCode;
-            }
-          };
-
-          recognition.onend = () => {
-            if (stepHandled) return;
-            // Commit any partial/final transcript from this phrase before restarting
-            if (sessionTranscriptRef.current) {
-              accumulatedTranscriptRef.current = [
-                accumulatedTranscriptRef.current,
-                sessionTranscriptRef.current,
-              ]
-                .filter(Boolean)
-                .join(' ')
-                .replace(/\s+/g, ' ')
-                .trim();
-              sessionTranscriptRef.current = '';
-            }
-            // Only auto-restart if still recording and no fatal/network error stopped us
-            if (
-              wantRecordingRef.current &&
-              speechErrorRef.current !== 'not-allowed' &&
-              speechErrorRef.current !== 'service-not-allowed' &&
-              speechErrorRef.current !== 'audio-capture' &&
-              speechErrorRef.current !== 'network'
-            ) {
-              setTimeout(() => {
-                if (wantRecordingRef.current) launchRecognition(langIndex);
-              }, 120);
-            }
-          };
-
-          recognition.start();
-          recognitionRef.current = recognition;
-          recognitionStarted = true;
-        } catch (e: any) {
-          speechErrorRef.current = e?.message || 'speech-start-failed';
-        }
-      };
-
-      launchRecognition(0);
-    } else {
-      speechErrorRef.current = 'speech-api-unsupported';
+    setReachedLimit(false);
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setError('Voice recording is not supported in this browser. Please use Chrome, Edge, Firefox or Safari.');
+      return false;
     }
-
-    // 2. If running in Browser-Speech-Only mode (backend Whisper STT not configured),
-    // DO NOT open getUserMedia(16kHz) + MediaRecorder, so SpeechRecognition has 100% exclusive access to the Windows microphone!
-    if (browserSpeechOnly && recognitionStarted) {
-      startedAtRef.current = Date.now();
-      setIsRecording(true);
-      setElapsedSeconds(0);
-      tickRef.current = setInterval(() => {
-        setElapsedSeconds(Math.round((Date.now() - startedAtRef.current) / 1000));
-      }, 500);
-      maxTimeoutRef.current = setTimeout(() => {
-        void stop();
-      }, MAX_RECORDING_SECONDS * 1000);
-      return true;
-    }
-
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      if (recognitionStarted) {
-        startedAtRef.current = Date.now();
-        setIsRecording(true);
-        setElapsedSeconds(0);
-        return true;
-      }
-      setError('Audio recording is not supported in this browser. Please use Google Chrome or Microsoft Edge.');
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      setError('The microphone only works over HTTPS or on localhost. Open the ERP with a secure address.');
       return false;
     }
 
     try {
-      // Standard audio constraints (do not force sampleRate: 16000 on getUserMedia as it conflicts with Windows WASAPI drivers)
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
       streamRef.current = stream;
 
       const mimeType = pickMimeType();
-      const recorderOptions: MediaRecorderOptions = {
-        audioBitsPerSecond: VOICE_BITS_PER_SECOND, // 16 kbps (~2 KB/s) prevents 413 Request Entity Too Large
-      };
-      if (mimeType) {
-        recorderOptions.mimeType = mimeType;
-      }
-
       let recorder: MediaRecorder;
       try {
-        recorder = new MediaRecorder(stream, recorderOptions);
+        recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 32000 });
       } catch {
         recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       }
-
       mimeTypeRef.current = mimeType || recorder.mimeType || 'audio/webm';
       chunksRef.current = [];
-
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) chunksRef.current.push(event.data);
       };
+      // If the device disappears mid-recording, keep what was captured.
+      stream.getAudioTracks().forEach((track) => {
+        track.onended = () => {
+          if (recorderRef.current === recorder && recorder.state !== 'inactive') {
+            setReachedLimit(true);
+            clearTimer();
+            try { recorder.stop(); } catch {}
+          }
+        };
+      });
 
-      recorder.start(250); // push chunks periodically so nothing is lost on crash
+      recorder.start(1000); // a chunk every second, so nothing is lost
       recorderRef.current = recorder;
       startedAtRef.current = Date.now();
       setIsRecording(true);
       setElapsedSeconds(0);
-
       tickRef.current = setInterval(() => {
-        setElapsedSeconds(Math.round((Date.now() - startedAtRef.current) / 1000));
-      }, 500);
-
-      // Hard stop guard — Whisper cost + payload size safety.
-      maxTimeoutRef.current = setTimeout(() => {
-        void stop();
-      }, MAX_RECORDING_SECONDS * 1000);
-
+        const secs = Math.floor((Date.now() - startedAtRef.current) / 1000);
+        setElapsedSeconds(secs);
+        if (secs >= MAX_RECORDING_SECONDS) setReachedLimit(true);
+      }, 250);
       return true;
     } catch (err: any) {
       releaseStream();
       setIsRecording(false);
-      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
-        setError('Microphone access was denied. Please allow microphone permission in your browser settings.');
-      } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
-        setError('No microphone was found. Please connect a microphone and try again.');
+      const name = err?.name;
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        setError(
+          'Microphone access was denied. Click the lock icon in the address bar, set Microphone to Allow, then try again.',
+        );
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setError('No microphone was found. Connect a microphone and try again.');
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setError('The microphone is being used by another application. Close it and try again.');
       } else {
         setError('Could not start recording. Please try again.');
       }
       return false;
     }
-  }, [releaseStream, stop]);
+  }, [clearTimer, releaseStream]);
 
-  const reset = useCallback(() => {
-    clearTimers();
-    releaseStream();
-    recorderRef.current = null;
-    chunksRef.current = [];
-    accumulatedTranscriptRef.current = '';
-    sessionTranscriptRef.current = '';
-    transcriptRef.current = '';
-    speechErrorRef.current = '';
-    setLiveTranscript('');
-    setIsRecording(false);
-    setElapsedSeconds(0);
-    setError(null);
-  }, [clearTimers, releaseStream]);
+  // Unmount safety: never leave the microphone open.
+  useEffect(() => cancel, [cancel]);
 
-  // Unmount safety: never leave the microphone stream open.
-  useEffect(() => reset, [reset]);
-
-  return { isRecording, elapsedSeconds, liveTranscript, error, start, stop, reset };
+  return { isRecording, elapsedSeconds, reachedLimit, error, start, stop, cancel };
 }
 
-/**
- * Client-side audio payload compressor.
- *
- * When a recorded blob is already compact (<= 300 KB), returns it untouched.
- * If the browser ignored `audioBitsPerSecond` and produced a large payload,
- * decodes and downsamples the audio to 16 kHz mono PCM16 WAV (Whisper's native
- * input format) and trims leading/trailing silence so the base64 JSON body
- * stays well below proxy/server limits (preventing HTTP 413).
- */
-export async function compressAudioBlob(
-  blob: Blob,
-  mimeType: string,
-): Promise<{ blob: Blob; mimeType: string }> {
-  const cleanMime = (mimeType || blob.type || 'audio/webm').split(';')[0].trim();
-  if (blob.size <= COMPRESSION_THRESHOLD_BYTES) {
-    return { blob, mimeType: cleanMime };
-  }
-
+/** Decode any recorded container and re-encode it as 16 kHz mono PCM16 WAV. */
+async function toWav16k(blob: Blob): Promise<{ blob: Blob; mimeType: string } | null> {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
-    if (!AudioCtx || !OfflineCtx) {
-      return { blob, mimeType: cleanMime };
-    }
+    if (!AudioCtx || !OfflineCtx) return null;
 
     const arrayBuffer = await blob.arrayBuffer();
     const decodeCtx = new AudioCtx();
@@ -473,31 +224,18 @@ export async function compressAudioBlob(
     } finally {
       void decodeCtx.close().catch(() => {});
     }
-
-    // Cap duration at MAX_RECORDING_SECONDS and resample to 8 kHz mono PCM16 WAV
-    // if 16 kHz would still exceed 1.5 MB.
-    const maxDuration = Math.min(decoded.duration, MAX_RECORDING_SECONDS);
-    const targetRate = maxDuration * WHISPER_SAMPLE_RATE * 2 > 1_200_000 ? 8000 : WHISPER_SAMPLE_RATE;
-    const targetLength = Math.max(1, Math.ceil(maxDuration * targetRate));
-
-    const offlineCtx = new OfflineCtx(1, targetLength, targetRate);
+    const duration = Math.min(decoded.duration, MAX_RECORDING_SECONDS);
+    const length = Math.max(1, Math.ceil(duration * TARGET_SAMPLE_RATE));
+    const offlineCtx = new OfflineCtx(1, length, TARGET_SAMPLE_RATE);
     const source = offlineCtx.createBufferSource();
     source.buffer = decoded;
     source.connect(offlineCtx.destination);
     source.start(0);
-
     const rendered = await offlineCtx.startRendering();
-    const wavBlob = encodeMonoWav16Bit(rendered.getChannelData(0), targetRate);
-
-    // Use whichever representation is smaller
-    if (wavBlob.size < blob.size) {
-      return { blob: wavBlob, mimeType: 'audio/wav' };
-    }
+    return { blob: encodeMonoWav16Bit(rendered.getChannelData(0), TARGET_SAMPLE_RATE), mimeType: 'audio/wav' };
   } catch {
-    // Fall back to original blob if Web Audio decoding fails
+    return null; // send the original container; the server accepts webm/ogg/mp4 too
   }
-
-  return { blob, mimeType: cleanMime };
 }
 
 function encodeMonoWav16Bit(samples: Float32Array, sampleRate: number): Blob {
@@ -536,11 +274,8 @@ function encodeMonoWav16Bit(samples: Float32Array, sampleRate: number): Blob {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-/**
- * Compress & convert Blob → raw base64 (no data: prefix) for the backend's JSON voice contract.
- */
-export async function blobToBase64(blob: Blob): Promise<string> {
-  const { blob: compressedBlob } = await compressAudioBlob(blob, blob.type || 'audio/webm');
+/** Blob → raw base64 (no data: prefix) for the backend's JSON audio contract. */
+export function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read the recorded audio.'));
@@ -549,6 +284,6 @@ export async function blobToBase64(blob: Blob): Promise<string> {
       const comma = dataUrl.indexOf(',');
       resolve(comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl);
     };
-    reader.readAsDataURL(compressedBlob);
+    reader.readAsDataURL(blob);
   });
 }

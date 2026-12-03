@@ -7,6 +7,8 @@ import { UserModule } from '../user/user.module';
 import { AiProviderConfig } from './entities/ai-provider-config.entity';
 import { AiAssistantController } from './controllers/ai-assistant.controller';
 import { AiProviderConfigController } from './controllers/ai-provider-config.controller';
+import { AiTranscribeController } from './controllers/ai-transcribe.controller';
+import { VoiceTranscriptionService } from './services/voice-transcription.service';
 import { EmptyResultAdvisorService } from './services/empty-result-advisor.service';
 import { GeminiClientService } from './services/gemini-client.service';
 import { ReadOnlyDataSourceService } from './services/read-only-datasource.service';
@@ -29,8 +31,9 @@ import { AiAccessService } from './services/ai-access.service';
     forwardRef(() => PermissionModule),
     forwardRef(() => UserModule),
   ],
-  controllers: [AiAssistantController, AiProviderConfigController],
+  controllers: [AiAssistantController, AiProviderConfigController, AiTranscribeController],
   providers: [
+    VoiceTranscriptionService,
     ReadOnlyDataSourceService,
     SchemaCatalogService,
     SqlGuardService,

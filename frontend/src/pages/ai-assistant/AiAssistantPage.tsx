@@ -16,6 +16,7 @@ import {
   Modal,
   theme,
 } from 'antd';
+import type { InputRef } from 'antd';
 import {
   RobotOutlined,
   SendOutlined,
@@ -290,17 +291,22 @@ const AiAssistantPage: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // MediaRecorder voice capture → compressed base64 JSON → POST /ai/assistant/voice
-  // (OpenAI Whisper server-side with parallel browser SpeechRecognition fallback).
+  // Continuous MediaRecorder capture → POST /ai/transcribe (Gemini) → text in
+  // the input box for the user to review. Recording never stops on a pause.
   const {
     isRecording,
     elapsedSeconds,
-    liveTranscript,
+    reachedLimit,
     error: recorderError,
     start: startRecording,
     stop: stopRecording,
+    cancel: cancelRecording,
   } = useVoiceRecorder();
   const isListening = isRecording;
+  const [transcribing, setTranscribing] = useState(false);
+  const chatInputRef = useRef<InputRef>(null);
+  const formatClock = (secs: number) =>
+    `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
 
   // Browser speech-recognition language (Urdu default; persisted per browser).
   const [voiceLang, setVoiceLang] = useState<'ur-PK' | 'en-US'>(() => {
@@ -314,13 +320,12 @@ const AiAssistantPage: React.FC = () => {
     setVoiceLang((prev) => {
       const next = prev === 'ur-PK' ? 'en-US' : 'ur-PK';
       try { localStorage.setItem('pwi-ai-voice-lang', next); } catch {}
-      message.info(next === 'ur-PK' ? 'Voice language: Urdu (UR)' : 'Voice language: English (EN)');
+      message.info(next === 'ur-PK' ? 'Voice language hint: Urdu with English terms' : 'Voice language hint: English');
       return next;
     });
   };
 
-  // Is server-side Speech-to-Text (Whisper) or Text-to-SQL (BYOK Gemini / LLM) configured & active?
-  const serverSttAvailableRef = useRef<boolean | null>(null);
+  // Is the Text-to-SQL backend (BYOK Gemini / LLM) configured & active?
   const serverLlmAvailableRef = useRef<boolean | null>(null);
   const [activeLlmLabel, setActiveLlmLabel] = useState<string | null>(null);
   useEffect(() => {
@@ -329,7 +334,6 @@ const AiAssistantPage: React.FC = () => {
       .health()
       .then((h: any) => {
         if (alive) {
-          serverSttAvailableRef.current = Boolean(h?.providers?.whisper);
           const dbReady = Boolean(h?.database?.ready ?? h?.database?.ok);
           const llmReady = Boolean(h?.providers?.textToSql ?? (dbReady && h?.providers?.gemini));
           serverLlmAvailableRef.current = llmReady;
@@ -342,7 +346,6 @@ const AiAssistantPage: React.FC = () => {
       })
       .catch(() => {
         if (alive) {
-          serverSttAvailableRef.current = false;
           serverLlmAvailableRef.current = false;
           setActiveLlmLabel(null);
         }
@@ -352,12 +355,10 @@ const AiAssistantPage: React.FC = () => {
     };
   }, []);
 
-  // Mirror live speech transcript directly into the input box while recording
+  // Surface microphone problems (permission denied, no device, insecure page).
   useEffect(() => {
-    if (isRecording && liveTranscript) {
-      setInputText(liveTranscript);
-    }
-  }, [isRecording, liveTranscript]);
+    if (recorderError) message.error(recorderError, 6);
+  }, [recorderError]);
 
   // Last question, so empty-state suggestions can re-ask with context.
   const lastQuestionRef = useRef<string>('');
@@ -1131,12 +1132,13 @@ const AiAssistantPage: React.FC = () => {
     // On mobile, close the slide-over drawer so the report gets the full screen.
     if (isMobile) setSidebarOpen(false);
 
-    // If the user clicked Send (→) while the voice microphone is still recording, stop the mic & capture the spoken transcript!
-    let voiceCapturedText = '';
+    // Send while recording: finish the recording and put the transcript in the
+    // input box for review — a voice question is never sent unseen.
     if (isRecording && !customText) {
-      const captured = await stopRecording();
-      voiceCapturedText = (captured?.liveTranscript || liveTranscript || '').trim();
+      await finishRecording();
+      return;
     }
+    if (transcribing && !customText) return;
 
     const effectiveCode = overrideCode || selectedDivisionCode;
     const effectiveDept = overrideDept !== undefined ? overrideDept : selectedDepartment;
@@ -1158,7 +1160,7 @@ const AiAssistantPage: React.FC = () => {
     const deptLabel = effectiveDept !== 'ALL' ? (deptMeta?.name || effectiveDept) : '';
     const dateSuffix = selectedDate ? ` — ${dayjs(selectedDate).format('DD MMMM YYYY')}` : '';
 
-    const rawTyped = (customText || voiceCapturedText || inputText).trim();
+    const rawTyped = (customText || inputText).trim();
     const query =
       rawTyped ||
       (effectiveCode === 'ALL'
@@ -1426,127 +1428,66 @@ const AiAssistantPage: React.FC = () => {
   };
 
   // ══════════════════════════════════════════════════════════════════════════
-  // VOICE PIPELINE — Client Audio Compression → Whisper → Text-to-SQL + Fallback
+  // VOICE INPUT — continuous recording → Gemini transcription → input box
   // ══════════════════════════════════════════════════════════════════════════
 
-  const submitVoiceBlob = async (
-    blob: Blob,
-    mimeType: string,
-    fallbackTranscript?: string,
-    speechError?: string,
-  ) => {
-    if (loading) return;
-    const browserTranscript = (fallbackTranscript || inputText || '').trim();
-
-    // Server STT not configured → use the browser transcript directly.
-    if (serverSttAvailableRef.current !== true) {
-      if (browserTranscript) {
-        setInputText('');
-        await handleSend(`${browserTranscript}`);
-      } else {
-        const errorDetails =
-          speechError === 'not-allowed' || speechError === 'service-not-allowed'
-            ? 'Microphone permission is blocked in your browser. Click the lock/tune icon on the left side of the browser address bar and set **Microphone = Allow**.'
-            : speechError === 'audio-capture'
-            ? 'No working microphone input was detected by Windows / your browser. Please verify your microphone is connected and unmuted in Windows Sound Settings.'
-            : speechError === 'network'
-            ? 'Browser Speech Recognition could not reach the speech service (check internet connection or try Microsoft Edge / Google Chrome).'
-            : speechError === 'speech-api-unsupported'
-            ? 'This browser does not support Web Speech API. Please open the ERP in **Google Chrome** or **Microsoft Edge**.'
-            : 'No speech was detected. Click the Mic icon, wait half a second, speak clearly into your microphone, and then click the Mic or Send (→) button.';
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err-${Date.now()}-v`,
-            sender: 'assistant',
-            text: `${errorDetails}`,
-            timestamp: dayjs().format('hh:mm A'),
-          },
-        ]);
-      }
+  /** Stop the recording, transcribe it and append the text to the input box. */
+  const finishRecording = async () => {
+    const captured = await stopRecording();
+    if (!captured) {
+      message.warning('No audio was captured. Please try again.');
       return;
     }
-
-    lastQuestionRef.current = '';
-    setLoadingKind('voice');
-    setLoading(true);
+    if (captured.durationSeconds < 0.6) {
+      message.warning('The recording was too short. Hold the recording a little longer while you speak.');
+      return;
+    }
+    setTranscribing(true);
     try {
-      // Compress and encode audio payload client-side to prevent 413 Request Entity Too Large
-      const audioBase64 = await blobToBase64(blob);
-      const voiceDeptMeta = activeDepartments.find(
-        (d) => d.code === selectedDepartment || d.name === selectedDepartment || d.id === selectedDepartment,
-      );
-      const answer = await aiAssistantService.voiceQuery(
+      const audioBase64 = await blobToBase64(captured.blob);
+      const result = await aiAssistantService.transcribe(
         audioBase64,
-        mimeType || 'audio/webm',
-        'ur', // Whisper auto-detects English inside Urdu speech anyway
-        {
-          divisionId: activeDivisionMeta.id,
-          departmentId: voiceDeptMeta?.id,
-          departmentName: selectedDepartment !== 'ALL' ? (voiceDeptMeta?.name || selectedDepartment) : undefined,
-        },
-      );
-      lastQuestionRef.current = answer.transcript || answer.question || '';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `u-${Date.now()}-v`,
-          sender: 'user',
-          text: `${answer.transcript || answer.question}`,
-          timestamp: dayjs().format('hh:mm A'),
-          divisionScope: selectedDivisionCode,
-        },
-        buildAssistantMessage(answer, selectedDivisionCode),
-      ]);
-    } catch (err) {
-      // If backend STT is unconfigured/offline and browser SpeechRecognition captured the voice query,
-      // route the transcript seamlessly through our ERP analytics pipeline.
-      if (browserTranscript) {
-        setLoading(false);
-        setInputText('');
-        await handleSend(`${browserTranscript}`);
-        return;
-      }
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}-v`,
-          sender: 'assistant',
-          text: `Voice request failed: ${extractAiErrorMessage(err)}`,
-          timestamp: dayjs().format('hh:mm A'),
-        },
-      ]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  /** Mic button: click to record, click again to stop, compress & send. */
-  const handleMicToggle = async () => {
-    if (loading) return;
-    if (isRecording) {
-      const captured = await stopRecording();
-      if (!captured) {
-        message.warning('No audio was captured. Please try again.');
-        return;
-      }
-      await submitVoiceBlob(
-        captured.blob,
         captured.mimeType,
-        captured.liveTranscript,
-        captured.speechError,
+        voiceLang === 'ur-PK' ? 'ur' : 'en',
       );
-    } else {
-      const useBrowserOnly = serverSttAvailableRef.current !== true;
-      const started = await startRecording(voiceLang, useBrowserOnly);
-      if (started) {
-        message.info(
-          `Listening (${voiceLang === 'ur-PK' ? 'Urdu' : 'English'})… speak now, then click Mic or Send (→).`,
-        );
+      const text = (result.text || '').trim();
+      if (!text) {
+        message.warning('No speech was recognised. Please speak closer to the microphone and try again.');
+        return;
       }
+      setInputText((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+      message.success('Transcript added. Review it, then press Send.');
+      setTimeout(() => chatInputRef.current?.focus({ cursor: 'end' }), 0);
+    } catch (err) {
+      message.error(`Voice transcription failed: ${extractAiErrorMessage(err)}`, 6);
+    } finally {
+      setTranscribing(false);
     }
   };
+
+  /** Mic button: start recording, or stop and transcribe. */
+  const handleMicToggle = async () => {
+    if (loading || transcribing) return;
+    if (isRecording) {
+      await finishRecording();
+      return;
+    }
+    await startRecording();
+  };
+
+  const handleCancelRecording = () => {
+    cancelRecording();
+    message.info('Recording discarded.');
+  };
+
+  // Safety limit reached (or the microphone was disconnected): keep what was said.
+  useEffect(() => {
+    if (reachedLimit && isRecording && !transcribing) {
+      message.info('Maximum recording length reached. Transcribing what you said.');
+      void finishRecording();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reachedLimit]);
 
   // ── Empty-state suggestion click → re-ask with the recommended scope ──────
   const handleEmptySuggest = (suggestion: AiEmptyStateSuggestion) => {
@@ -2690,7 +2631,7 @@ const AiAssistantPage: React.FC = () => {
                     <Spin size="small" />
                     <span>
                       {loadingKind === 'voice'
-                        ? `Transcribing your audio & querying live ERP data for ${activeDivisionMeta.name}…`
+                        ? `Querying live ERP data for ${activeDivisionMeta.name}…`
                         : `Analyzing live ERP production, operator and machine metrics for ${activeDivisionMeta.name}...`}
                     </span>
                   </div>
@@ -2713,6 +2654,59 @@ const AiAssistantPage: React.FC = () => {
         }}
       >
         <div style={{ width: '100%', maxWidth: '100%' }}>
+          {(isListening || transcribing) && (
+            <div
+              role="status"
+              aria-live="polite"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                flexWrap: 'wrap',
+                marginBottom: 6,
+                padding: '6px 12px',
+                borderRadius: token.borderRadiusLG,
+                background: isListening ? token.colorErrorBg : token.colorPrimaryBg,
+                border: `1px solid ${isListening ? token.colorErrorBorder : token.colorPrimaryBorder}`,
+                color: token.colorText,
+                fontSize: 12.5,
+              }}
+            >
+              {isListening ? (
+                <>
+                  <span
+                    className="ai-rec-dot"
+                    style={{
+                      width: 10,
+                      height: 10,
+                      borderRadius: '50%',
+                      background: token.colorError,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <strong style={{ color: token.colorErrorText }}>Recording</strong>
+                  <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{formatClock(elapsedSeconds)}</span>
+                  {!isMobile && (
+                    <span style={{ color: token.colorTextSecondary }}>
+                      Speak in Urdu, English or both. Pauses are fine.
+                    </span>
+                  )}
+                  <span style={{ flex: 1 }} />
+                  <Button size="small" onClick={handleCancelRecording}>
+                    Cancel
+                  </Button>
+                  <Button size="small" type="primary" danger onClick={() => void finishRecording()}>
+                    Stop
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Spin size="small" />
+                  <span>Transcribing your recording…</span>
+                </>
+              )}
+            </div>
+          )}
           {/* Unified Zero-Scroll Bottom Dock: Division Dropdown + Dept/Section Dropdown + Chat Input + Sticky Settings Gear + Mic + Send */}
           <div
             style={{
@@ -2824,11 +2818,14 @@ const AiAssistantPage: React.FC = () => {
               variant="borderless"
               placeholder={
                 isListening
-                  ? `Recording ${elapsedSeconds}s${liveTranscript ? ` — "${liveTranscript}"` : '… click mic to stop & send'}`
+                  ? `Recording ${formatClock(elapsedSeconds)} — speak freely, then click Stop`
+                  : transcribing
+                  ? 'Transcribing your recording…'
                   : isMobile
                   ? `Ask about ${activeDivisionMeta.name}...`
                   : `Ask anything about ${activeDivisionMeta.name} (items, rejection, downtime, machines, operators)...`
               }
+              ref={chatInputRef}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onPressEnter={(e) => {
@@ -2889,32 +2886,32 @@ const AiAssistantPage: React.FC = () => {
               </Tooltip>
             </Popover>
 
-            {/* Voice language toggle (browser speech recognition): UR ↔ EN */}
+            {/* Voice input: language hint (UR / EN) + continuous recording mic */}
             {canAiVoice && (
               <>
-                <Tooltip title={voiceLang === 'ur-PK' ? 'Voice language: Urdu (click to switch to English)' : 'Voice language: English (click to switch to Urdu)'}>
+                <Tooltip
+                  title={
+                    voiceLang === 'ur-PK'
+                      ? 'Voice hint: Urdu with English terms (click for English)'
+                      : 'Voice hint: English (click for Urdu)'
+                  }
+                >
                   <Button
                     type="text"
                     size="small"
                     onClick={toggleVoiceLang}
-                    disabled={loading || isListening}
-                    style={{ fontWeight: 700, fontSize: 12, padding: '0 6px', flexShrink: 0 }}
+                    disabled={loading || isListening || transcribing}
+                    style={{ fontWeight: 700, fontSize: 12, padding: '0 6px', flexShrink: 0, color: token.colorTextSecondary }}
                   >
                     {voiceLang === 'ur-PK' ? 'UR' : 'EN'}
                   </Button>
                 </Tooltip>
 
-                {/* Voice Input Microphone Button — Supports Urdu & English voice input */}
-                <Tooltip
-                  title={
-                    isListening
-                      ? `Stop & send (${elapsedSeconds}s)`
-                      : `Record a voice question (${voiceLang === 'ur-PK' ? 'Urdu' : 'English'})`
-                  }
-                >
+                <Tooltip title={isListening ? `Stop and transcribe (${formatClock(elapsedSeconds)})` : 'Record a voice question'}>
                   <Button
                     type="text"
                     shape="circle"
+                    aria-label={isListening ? 'Stop recording' : 'Start voice recording'}
                     icon={
                       isListening ? (
                         <AudioMutedOutlined style={{ color: token.colorTextLightSolid, fontSize: 16 }} />
@@ -2923,7 +2920,8 @@ const AiAssistantPage: React.FC = () => {
                       )
                     }
                     onClick={handleMicToggle}
-                    disabled={loading}
+                    loading={transcribing}
+                    disabled={loading || transcribing}
                     style={{
                       background: isListening ? token.colorError : token.colorBorderSecondary,
                       width: 36,

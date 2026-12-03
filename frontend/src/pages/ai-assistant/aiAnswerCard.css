@@ -237,3 +237,18 @@
   text-align: right;
   font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Segoe UI', sans-serif;
 }
+
+/* ── Voice recording indicator (AI Assistant input dock) ──────────────────── */
+
+.ai-rec-dot {
+  animation: ai-rec-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes ai-rec-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-rec-dot { animation: none; }
+}

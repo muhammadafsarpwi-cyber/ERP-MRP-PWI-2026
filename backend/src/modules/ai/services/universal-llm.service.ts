@@ -161,6 +161,11 @@ export class UniversalLlmService {
     };
   }
 
+  /** True when a `.env` Gemini key exists (usable for audio transcription). */
+  get hasEnvGemini(): boolean {
+    return Boolean(this.envCfg.apiKey);
+  }
+
   get model(): string {
     return this.envCfg.model || 'gemini-2.0-flash';
   }
@@ -212,6 +217,103 @@ export class UniversalLlmService {
       user,
       forceJson,
     });
+  }
+
+  /**
+   * Speech-to-text with Gemini's native audio understanding (multimodal).
+   *
+   * Uses the caller organisation's active provider when it is Gemini, otherwise
+   * the `.env` Gemini key. Other platforms cannot take raw audio here, so with
+   * no Gemini available this throws AI_STT_NOT_CONFIGURED and the caller may
+   * fall back to Whisper.
+   */
+  async transcribeAudio(
+    audio: Buffer,
+    mimeType: string,
+    opts: { languageHint?: string; orgId?: string } = {},
+  ): Promise<{ text: string; model: string; providerLabel: string }> {
+    const active = await this.resolveActiveProvider(opts.orgId);
+    const activeIsGemini =
+      !!active && (active.platform === 'google_gemini' || active.platform === 'env_gemini') && !!active.apiKey;
+
+    let target: { apiKey: string; modelId: string; baseApiUrl: string; label: string } | null = null;
+    if (activeIsGemini && active) {
+      target = { apiKey: active.apiKey, modelId: active.modelId, baseApiUrl: active.baseApiUrl, label: active.label };
+    } else if (this.envCfg.apiKey) {
+      target = {
+        apiKey: this.envCfg.apiKey,
+        modelId: this.envCfg.model || 'gemini-2.0-flash',
+        baseApiUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        label: 'Google AI Studio (.env)',
+      };
+    }
+    if (!target) {
+      throw new ServiceUnavailableException({
+        success: false,
+        error: {
+          code: 'AI_STT_NOT_CONFIGURED',
+          message: 'Voice transcription needs a Google Gemini provider. Configure one in AI Provider settings.',
+        },
+      });
+    }
+
+    const cleanMime = (mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const hint =
+      opts.languageHint === 'en'
+        ? 'The speaker mostly uses English.'
+        : opts.languageHint === 'ur'
+        ? 'The speaker mostly uses Urdu, mixed with English words.'
+        : 'The speaker may mix Urdu and English.';
+
+    const system = [
+      'You are a speech-to-text engine for a manufacturing ERP in Pakistan.',
+      'Transcribe the audio exactly as spoken. Do not answer, translate, summarise or add anything.',
+      hint,
+      'Write Urdu words in Urdu script and English words in English (Latin) letters, as spoken.',
+      'Keep ERP and factory terms in English with their usual spelling and case, for example:',
+      'SOC, SO, PO, Purchase Order, Purchase Requisition, GRN, GRS, CTN, PCS, KG, MTR, Gross, Spoke,',
+      'Control Cable, Plating, Flattening, Spiral, PVC, Packing, Breakdown, Downtime, Job Card,',
+      'Belt Life, Store, Dispatch, Delivery Note, Invoice, Customer, Supplier, Division, Department.',
+      'Write numbers, dates, machine codes (for example SPK-01, FT-03) and item codes as digits and codes.',
+      'Add normal punctuation. Return only the transcript text on one line.',
+      'If there is no intelligible speech, return exactly: [no speech]',
+    ].join(' ');
+
+    const generationConfig: Record<string, any> = { temperature: 0, topK: 1, maxOutputTokens: 2048 };
+    if (/flash/i.test(target.modelId) && /gemini-2\.5|gemini-3/i.test(target.modelId)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    const baseUrl = (target.baseApiUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+    const url = `${baseUrl}/models/${target.modelId}:generateContent?key=${encodeURIComponent(target.apiKey)}`;
+    const body = {
+      system_instruction: { parts: [{ text: system }] },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { inline_data: { mime_type: cleanMime, data: audio.toString('base64') } },
+            { text: 'Transcribe this recording.' },
+          ],
+        },
+      ],
+      generationConfig,
+    };
+
+    const res = await this.fetchWithTimeout(
+      url,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+      90000,
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Google Gemini transcription error (HTTP ${res.status}): ${errText.slice(0, 500)}`);
+    }
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const raw = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    return { text: cleanTranscript(raw), model: target.modelId, providerLabel: target.label };
   }
 
   /**
@@ -867,3 +969,11 @@ export class UniversalLlmService {
   }
 }
 
+/** Normalise a model transcript: drop fences, labels, wrapping quotes and the no-speech marker. */
+export function cleanTranscript(raw: string): string {
+  let text = (raw || '').replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim();
+  text = text.replace(/^(transcript(ion)?|text)\s*:\s*/i, '').trim();
+  if (/^["'“”][\s\S]*["'“”]$/.test(text)) text = text.slice(1, -1).trim();
+  if (/^\[?\s*no speech\s*\]?\.?$/i.test(text)) return '';
+  return text.replace(/\s+/g, ' ').trim();
+}

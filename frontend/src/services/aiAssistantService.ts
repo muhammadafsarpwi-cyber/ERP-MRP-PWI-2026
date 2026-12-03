@@ -87,6 +87,13 @@ export interface AiAnswer {
   meta: AiAnswerMeta;
 }
 
+export interface AiTranscript {
+  text: string;
+  language?: string;
+  engine: 'gemini' | 'whisper';
+  model?: string;
+}
+
 export interface AiSchemaInfo {
   schema: string;
   generatedAt: string;
@@ -192,16 +199,20 @@ class AiAssistantService {
     return res.data;
   }
 
-  /** Speech-to-Text only — for review-before-submit voice flows. */
+  /**
+   * Speech-to-text only (POST /ai/transcribe). The text goes into the chat
+   * input for the user to review; nothing is queried or sent automatically.
+   */
   async transcribe(
     audioBase64: string,
     mimeType: string,
     language: AiVoiceLanguage = 'ur',
-  ): Promise<{ text: string; language?: string }> {
-    const res = await apiService.post<AiApiEnvelope<{ text: string; language?: string }>>(
-      '/ai/assistant/transcribe',
-      { audioBase64, mimeType, language },
-    );
+  ): Promise<AiTranscript> {
+    const res = await apiService.post<AiApiEnvelope<AiTranscript>>('/ai/transcribe', {
+      audioBase64,
+      mimeType,
+      language,
+    });
     if (!res?.success || !res?.data) {
       throw new Error(res?.message || 'Transcription returned an empty response.');
     }

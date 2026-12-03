@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
@@ -11,6 +11,7 @@ import { TextToSqlService } from '../services/text-to-sql.service';
 import { UniversalLlmService } from '../services/universal-llm.service';
 import { WhisperSttService } from '../services/whisper-stt.service';
 import { AiAccessService } from '../services/ai-access.service';
+import { VoiceTranscriptionService } from '../services/voice-transcription.service';
 
 /**
  * AI ASSISTANT API — Text-to-SQL + Voice.
@@ -36,6 +37,7 @@ export class AiAssistantController {
     private readonly dbPool: ReadOnlyDataSourceService,
     private readonly llm: UniversalLlmService,
     private readonly accessService: AiAccessService,
+    private readonly transcription: VoiceTranscriptionService,
   ) {}
 
   /** Division UUIDs the caller may read (`undefined` = unrestricted). */
@@ -109,10 +111,10 @@ export class AiAssistantController {
   })
   async voice(@Body() dto: TranscribeAudioDto, @Req() req: any) {
     const access = await this.accessService.resolve(req);
-    const audio = this.decodeAudio(dto.audioBase64);
-    const transcription = await this.whisper.transcribe(audio, {
-      mimeType: dto.mimeType,
+    const audio = this.transcription.decode(dto.audioBase64);
+    const transcription = await this.transcription.transcribe(audio, dto.mimeType, {
       language: dto.language,
+      orgId: access.companyId,
     });
 
     const answer = await this.textToSql.ask({
@@ -139,11 +141,12 @@ export class AiAssistantController {
   @RequirePermission('ai.voice')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Speech-to-Text only (no SQL execution)', description: 'Useful for building a voice UI that lets the user review/edit the transcript before submitting it as a query.' })
-  async transcribe(@Body() dto: TranscribeAudioDto) {
-    const audio = this.decodeAudio(dto.audioBase64);
-    const result = await this.whisper.transcribe(audio, {
-      mimeType: dto.mimeType,
+  async transcribe(@Body() dto: TranscribeAudioDto, @Req() req: any) {
+    const access = await this.accessService.resolve(req);
+    const audio = this.transcription.decode(dto.audioBase64);
+    const result = await this.transcription.transcribe(audio, dto.mimeType, {
       language: dto.language,
+      orgId: access.companyId,
     });
     return { success: true, data: result };
   }
@@ -224,6 +227,9 @@ export class AiAssistantController {
               }
             : null,
           whisper: this.whisper.enabled,
+          // Speech-to-text: Gemini (active provider or .env key), else Whisper.
+          voiceTranscription:
+            activeProvider.platform === 'google_gemini' || this.llm.hasEnvGemini || this.whisper.enabled,
         },
       },
     };
@@ -231,30 +237,4 @@ export class AiAssistantController {
 
   // ── helpers ───────────────────────────────────────────────────────────────
 
-  /**
-   * Strict base64 decoding with a size guard BEFORE allocation.
-   * (No multer in this project on purpose — the JSON/base64 contract keeps the
-   * upload path framework-agnostic and class-validator-verified.)
-   */
-  private decodeAudio(audioBase64: string): Buffer {
-    const normalized = audioBase64.startsWith('data:')
-      ? audioBase64.slice(audioBase64.indexOf(',') + 1)
-      : audioBase64;
-
-    if (!/^[A-Za-z0-9+/=\s]+$/.test(normalized)) {
-      throw new BadRequestException({
-        success: false,
-        error: { code: 'AI_INVALID_AUDIO', message: 'audioBase64 is not valid base64.' },
-      });
-    }
-
-    const buffer = Buffer.from(normalized, 'base64');
-    if (buffer.length === 0) {
-      throw new BadRequestException({
-        success: false,
-        error: { code: 'AI_EMPTY_AUDIO', message: 'The decoded audio is empty.' },
-      });
-    }
-    return buffer;
-  }
 }
