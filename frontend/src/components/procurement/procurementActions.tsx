@@ -36,17 +36,43 @@ export interface ConfirmOptions {
   withReason?: boolean;
 }
 
+/** Every procurement confirmation / result dialog opens in the viewport center, above other dialogs. */
+const CENTERED_DIALOG = { centered: true, zIndex: 2000 } as const;
+
+/**
+ * Centered error dialog for a failed procurement action, so the reason is
+ * never lost in a toast that disappears.
+ */
+export function useProcurementErrorDialog() {
+  const { modal } = App.useApp();
+  return useCallback(
+    (title: string, err: unknown, fallback: string) => {
+      modal.error({
+        ...CENTERED_DIALOG,
+        title,
+        content: apiErrorMessage(err, fallback),
+        okText: 'Close',
+      });
+    },
+    [modal],
+  );
+}
+
 /**
  * OK / Cancel confirmation for every procurement action. Resolves with the
  * optional reason when confirmed, or null when cancelled.
+ *
+ * When `onConfirm` is given it runs while the dialog stays open (the OK
+ * button shows a spinner), and the promise resolves only after it finishes.
  */
 export function useProcurementConfirm() {
   const { modal } = App.useApp();
   return useCallback(
-    (opts: ConfirmOptions) =>
+    (opts: ConfirmOptions & { onConfirm?: (reason?: string) => Promise<unknown> }) =>
       new Promise<{ reason?: string } | null>((resolve) => {
         let reason = '';
         modal.confirm({
+          ...CENTERED_DIALOG,
           title: opts.title,
           okText: opts.okText,
           cancelText: 'Cancel',
@@ -66,7 +92,19 @@ export function useProcurementConfirm() {
               )}
             </div>
           ),
-          onOk: () => resolve({ reason: reason.trim() || undefined }),
+          onOk: async () => {
+            const answer = { reason: reason.trim() || undefined };
+            if (opts.onConfirm) {
+              try {
+                await opts.onConfirm(answer.reason);
+              } finally {
+                // The dialog closes either way; the caller reports the outcome.
+                resolve(answer);
+              }
+              return;
+            }
+            resolve(answer);
+          },
           onCancel: () => resolve(null),
         });
       }),
@@ -77,25 +115,40 @@ export function useProcurementConfirm() {
 /**
  * Run a status action (Approve, Post, Submit ...) behind an OK / Cancel
  * confirmation, with success / error feedback and a refresh afterwards.
+ *
+ * The request runs while the centered dialog is still open (OK shows a
+ * spinner), so the user always sees that something is happening. A failure
+ * opens a centered error dialog with the server's reason.
  */
 export function useConfirmedAction() {
   const confirm = useProcurementConfirm();
+  const showError = useProcurementErrorDialog();
   const { message } = App.useApp();
   return useCallback(
     async (opts: ConfirmOptions & { run: (reason?: string) => Promise<unknown>; success: string; onDone?: () => void }) => {
-      const answer = await confirm(opts);
-      if (!answer) return false;
-      try {
-        await opts.run(answer.reason);
-        message.success(opts.success);
-        opts.onDone?.();
-        return true;
-      } catch (err) {
-        message.error(apiErrorMessage(err, `${opts.okText} failed. Please try again.`));
+      let failure: unknown = null;
+      let ran = false;
+      const answer = await confirm({
+        ...opts,
+        onConfirm: async (reason) => {
+          ran = true;
+          try {
+            await opts.run(reason);
+          } catch (err) {
+            failure = err ?? new Error(`${opts.okText} failed.`);
+          }
+        },
+      });
+      if (!answer || !ran) return false;
+      if (failure) {
+        showError(`${opts.okText} failed`, failure, `${opts.okText} failed. Please try again.`);
         return false;
       }
+      message.success(opts.success);
+      opts.onDone?.();
+      return true;
     },
-    [confirm, message],
+    [confirm, message, showError],
   );
 }
 
@@ -137,6 +190,7 @@ export const ProcurementAdminActions: React.FC<AdminActionsProps> = ({
   const { isAdmin } = usePermission();
   const confirm = useProcurementConfirm();
   const { message } = App.useApp();
+  const showError = useProcurementErrorDialog();
   const [busy, setBusy] = useState(false);
   const st = String(status || '').toUpperCase();
 
@@ -195,11 +249,11 @@ export const ProcurementAdminActions: React.FC<AdminActionsProps> = ({
             message.success(`${documentLabel} ${code} ${kind === 'delete' ? 'deleted' : 'cancelled'}; linked documents reversed.`);
             onDone();
           } catch (err2) {
-            message.error(apiErrorMessage(err2, 'The forced action failed.'));
+            showError('Forced action failed', err2, 'The forced action failed.');
           }
         }
       } else {
-        message.error(msg);
+        showError(`${verb} failed`, err, `${verb} failed. Please try again.`);
       }
     } finally {
       setBusy(false);

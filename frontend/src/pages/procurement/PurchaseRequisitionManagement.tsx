@@ -1740,7 +1740,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               onClick={async () => {
                 const id = viewingItem.id;
                 setViewModalVisible(false);
-                await handleAction(id, 'submit');
+                await handleAction(id, 'submit', viewingItem.requisitionCode);
               }}
             >
               Submit to Procurement
@@ -1755,7 +1755,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               onClick={async () => {
                 const id = viewingItem.id;
                 setViewModalVisible(false);
-                await handleAction(id, 'approve');
+                await handleAction(id, 'approve', viewingItem.requisitionCode);
               }}
             >
               Approve Requisition
