@@ -157,7 +157,7 @@ const DeptWiseProductionLedger: React.FC = () => {
   const [draftDivisionId, setDraftDivisionId] = useState<string>('ALL');
   const [deptId, setDeptId] = useState<string>('');
   const [draftDeptId, setDraftDeptId] = useState<string>('');
-  const [showIdle, setShowIdle] = useState(false);
+  const [showIdle, setShowIdle] = useState(true);
   const [search, setSearch] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [divisionsList, setDivisionsList] = useState<Array<{ id: string; name: string; divisionCode?: string }>>([]);
@@ -694,7 +694,7 @@ const DeptWiseProductionLedger: React.FC = () => {
     setDate(yest);
     setDraftDate(yest);
     setSearch('');
-    setShowIdle(false);
+    setShowIdle(true);
   };
 
   const shiftDay = (delta: number) => {
