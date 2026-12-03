@@ -3,7 +3,12 @@ import autoTable from 'jspdf-autotable';
 import dayjs from 'dayjs';
 import { formatDecimal } from './numberFormat';
 import { getLogoUrl, printHtmlContent } from './printTemplates';
-import { DEFAULT_COMPANY_NAME } from './whatsappTemplateRenderer';
+import {
+  DEFAULT_COMPANY_NAME,
+  renderWhatsAppTemplate,
+  buildWhatsAppShareUrl,
+  type WhatsAppTemplateKey,
+} from './whatsappTemplateRenderer';
 
 /**
  * One procurement document (PR, RFQ, Quotation, PO, GRN, Return, Invoice,
@@ -193,37 +198,115 @@ export function downloadProcurementPdf(doc: ProcurementDocument): void {
   pdf.save(`${doc.docType.replace(/\s+/g, '-')}-${doc.number}.pdf`);
 }
 
-/** WhatsApp summary text (plain, professional English). */
-export function buildProcurementWhatsAppText(doc: ProcurementDocument): string {
-  const lines = (doc.lines || []).slice(0, 15).map((l, i) => {
-    const qty = `${fmtQty(l.quantity)}${l.uom ? ` ${l.uom}` : ''}`;
-    const amount = l.amount !== undefined && l.amount !== null && l.amount !== '' ? ` - ${fmtMoney(doc.currency, l.amount)}` : '';
-    return `${i + 1}. *${l.item}*${l.description ? ` (${l.description})` : ''}: ${qty}${amount}`;
-  });
-  const more = (doc.lines || []).length > 15 ? `\n...and ${(doc.lines || []).length - 15} more item(s)` : '';
-  const meta = (doc.meta || [])
-    .filter((m) => m.value !== undefined && m.value !== null && m.value !== '')
-    .map((m) => `${m.label}: ${m.value}`);
-  const totals = (doc.totals || []).map((t) => `${t.label}: ${typeof t.value === 'number' ? fmtMoney(doc.currency, t.value) : t.value ?? '—'}`);
-  return [
-    `*${DEFAULT_COMPANY_NAME}*`,
-    `*${doc.docType}* No. ${doc.number}`,
-    `Date: ${fmtDate(doc.date)}`,
-    `Status: ${statusLabel(doc.status) || '—'}`,
-    ...(doc.partyName ? [`${doc.partyLabel || 'Supplier'}: ${doc.partyName}`] : []),
-    ...meta,
-    '',
-    ...(lines.length ? ['*Items*', ...lines] : []),
-    ...(more ? [more.trim()] : []),
-    ...(totals.length ? ['', ...totals] : []),
-    ...(doc.notes ? ['', `Notes: ${doc.notes}`] : []),
-  ].join('\n');
+function resolveProcurementTemplateKey(docType: string): WhatsAppTemplateKey {
+  const t = String(docType || '').toLowerCase();
+  if (t.includes('requisition') || t === 'pr') return 'PURCHASE_REQUISITION';
+  if (t.includes('rfq') || t.includes('request for quotation')) return 'PURCHASE_RFQ';
+  if (t.includes('quotation')) return 'PURCHASE_QUOTATION';
+  if (t.includes('receipt') || t.includes('grn')) return 'GOODS_RECEIPT';
+  if (t.includes('return')) return 'PURCHASE_RETURN';
+  if (t.includes('invoice')) return 'PURCHASE_INVOICE';
+  return 'purchaseOrder';
 }
 
-export function shareProcurementWhatsApp(doc: ProcurementDocument): void {
-  const text = buildProcurementWhatsAppText(doc);
-  const phone = String(doc.partyPhone || '').replace(/[^\d]/g, '').replace(/^0/, '92');
-  const url = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
+/**
+ * WhatsApp summary text rendered through Settings -> WhatsApp Messages
+ * (`whatsappTemplateRenderer.ts`) so admin header/footer/signature overrides apply.
+ */
+export function buildProcurementWhatsAppText(
+  doc: ProcurementDocument,
+  opts?: { includeRates?: boolean },
+): string {
+  const includeRates = opts?.includeRates !== false;
+  const templateKey = resolveProcurementTemplateKey(doc.docType);
+  const lines = (doc.lines || []).slice(0, 20).map((l, i) => {
+    const qty = `${fmtQty(l.quantity)}${l.uom ? ` ${l.uom}` : ''}`;
+    const ratePart =
+      includeRates && l.rate !== undefined && l.rate !== null && l.rate !== '' && Number(l.rate) > 0
+        ? ` @ ${fmtMoney(doc.currency, l.rate)}`
+        : '';
+    const amountPart =
+      includeRates && l.amount !== undefined && l.amount !== null && l.amount !== ''
+        ? ` - ${fmtMoney(doc.currency, l.amount)}`
+        : '';
+    const descPart = l.description ? ` (${l.description})` : '';
+    return `${i + 1}. *${l.item}*${descPart}: ${qty}${ratePart}${amountPart}`;
+  });
+  const more = (doc.lines || []).length > 20 ? `\n_...and ${(doc.lines || []).length - 20} more item(s)_` : '';
+  const itemsText = lines.length > 0 ? `${lines.join('\n')}${more}` : 'No line items recorded.';
+
+  const metaEntries = (doc.meta || []).filter(
+    (m) => m.value !== undefined && m.value !== null && String(m.value).trim() !== '',
+  );
+  const metaLines = metaEntries.length > 0
+    ? `${metaEntries.map((m) => `*${m.label}:* ${m.value}`).join('\n')}\n`
+    : '';
+  const partyLine = doc.partyName ? `*${doc.partyLabel || 'Supplier'}:* ${doc.partyName}\n` : '';
+  const totalsText = includeRates && (doc.totals || []).length > 0
+    ? `\n${(doc.totals || [])
+        .map((t) => `*${t.label}:* ${typeof t.value === 'number' ? fmtMoney(doc.currency, t.value) : t.value ?? '—'}`)
+        .join('\n')}\n`
+    : '';
+  const notesBlock = doc.notes ? `\n*Notes:* ${doc.notes}\n` : '';
+
+  if (templateKey === 'purchaseOrder') {
+    const findMeta = (labelPrefix: string) =>
+      metaEntries.find((m) => m.label.toLowerCase().includes(labelPrefix))?.value;
+    const grandTotalEntry =
+      (doc.totals || []).find((t) => t.strong) ??
+      (doc.totals || []).find((t) => t.label.toLowerCase().includes('grand')) ??
+      (doc.totals || []).find((t) => t.label.toLowerCase().includes('total') && !t.label.toLowerCase().includes('sub')) ??
+      (doc.totals || [])[(doc.totals || []).length - 1];
+    const grandTotalStr = grandTotalEntry
+      ? (typeof grandTotalEntry.value === 'number' ? fmtMoney(doc.currency, grandTotalEntry.value) : String(grandTotalEntry.value ?? '—'))
+      : '—';
+    const supplierRef = findMeta('bill') || findMeta('ref');
+    return renderWhatsAppTemplate(
+      'purchaseOrder',
+      {
+        company: DEFAULT_COMPANY_NAME,
+        supplier: doc.partyName || 'Supplier',
+        doc_no: doc.number || '',
+        date: fmtDate(doc.date),
+        delivery_date: String(findMeta('delivery') || findMeta('expected') || '—'),
+        division: String(findMeta('division') || '—'),
+        warehouse: String(findMeta('warehouse') || findMeta('store') || '—'),
+        payment_terms: String(findMeta('payment') || 'Standard'),
+        supplier_ref_line: supplierRef ? `*Supplier Ref / Bill #:* ${supplierRef}\n` : '',
+        status: statusLabel(doc.status) || '—',
+        amount_line: includeRates ? `*Total PO Value:* ${grandTotalStr}\n` : '',
+        amount: includeRates ? grandTotalStr : 'Hidden',
+        items: itemsText,
+      },
+      false,
+      { signature: true },
+    );
+  }
+
+  return renderWhatsAppTemplate(
+    templateKey,
+    {
+      company: DEFAULT_COMPANY_NAME,
+      doc_no: doc.number || '',
+      date: fmtDate(doc.date),
+      status: statusLabel(doc.status) || '—',
+      party_line: partyLine,
+      meta_lines: metaLines,
+      items: itemsText,
+      totals_block: totalsText,
+      notes_block: notesBlock,
+    },
+    false,
+    { signature: true },
+  );
+}
+
+export function shareProcurementWhatsApp(
+  doc: ProcurementDocument,
+  opts?: { includeRates?: boolean; customText?: string },
+): void {
+  const text = opts?.customText ?? buildProcurementWhatsAppText(doc, { includeRates: opts?.includeRates });
+  const url = buildWhatsAppShareUrl(text, doc.partyPhone || undefined);
   try {
     navigator.clipboard?.writeText(text).catch(() => undefined);
   } catch {

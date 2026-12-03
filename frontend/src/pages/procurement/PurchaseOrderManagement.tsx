@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  Alert, Table, Button, Input, Select, DatePicker, App, Modal, Tooltip,
+  Alert, Table, Button, Checkbox, Input, Select, DatePicker, App, Modal, Tooltip,
   Row, Col, Form, InputNumber, Tag, Badge, Progress, Spin, Card, Space, Segmented, theme,
 } from 'antd';
 import {
@@ -27,7 +27,8 @@ import { usePermission } from '../../hooks/usePermission';
 import { printPurchaseOrderDocument, printTableList, printGatePassDocument } from '../../utils/printTemplates';
 import {
   DEFAULT_COMPANY_NAME,
-  openWhatsAppWithTemplate,
+  renderWhatsAppTemplate,
+  buildWhatsAppShareUrl,
 } from '../../utils/whatsappTemplateRenderer';
 import { DraggableResizableModal } from '../../components/shared';
 import PoImportTrackingModal, { IMPORT_STAGES } from './components/PoImportTrackingModal';
@@ -429,6 +430,7 @@ const PurchaseOrderManagement: React.FC = () => {
 
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { token } = theme.useToken();
   const [quotationsList, setQuotationsList] = useState<any[]>([]);
   const [requisitionsList, setRequisitionsList] = useState<any[]>([]);
 
@@ -536,6 +538,124 @@ const PurchaseOrderManagement: React.FC = () => {
   const poNumberEditedRef = useRef(false);
   const poSuggestSeqRef = useRef(0);
   const [poNumberSuggesting, setPoNumberSuggesting] = useState(false);
+  const [waPreviewPo, setWaPreviewPo] = useState<{
+    po: any;
+    phone?: string;
+    divisionLabel: string;
+    warehouseLabel: string;
+    paymentTerms: string;
+    supplierRef?: string;
+    currencyCode: string;
+    lines: Array<{ itemCode: string; itemName: string; quantity: number; uom: string; unitPrice: number; totalPrice: number }>;
+  } | null>(null);
+  const [waIncludeRates, setWaIncludeRates] = useState(false);
+  const [waLoadingId, setWaLoadingId] = useState<string | null>(null);
+
+  const handleOpenPoWhatsApp = async (record: PurchaseOrder) => {
+    setWaLoadingId(record.id);
+    try {
+      const res = await apiService.get<any>(`/procurement/orders/${record.id}`);
+      const fullPo = (res as any)?.data || res || record;
+      const rawLines: any[] = Array.isArray(fullPo.lines) && fullPo.lines.length > 0
+        ? fullPo.lines
+        : Array.isArray((fullPo as any).items)
+          ? (fullPo as any).items
+          : [];
+      const mappedLines = rawLines.map((ln: any, idx: number) => {
+        const catalogItem = itemsCatalog.find((ic) => ic.id === (ln.itemId || ln.item?.id));
+        const itemCode = String(ln.item?.itemCode || ln.itemCode || catalogItem?.itemCode || '').trim();
+        const itemName = String(
+          ln.item?.name || ln.itemName || catalogItem?.name || ln.description || `Material ${idx + 1}`,
+        ).trim();
+        const uom = String(ln.uom?.code || ln.uomCode || catalogItem?.baseUom?.code || '').trim();
+        const quantity = Number(ln.quantity || 0);
+        const unitPrice = Number(ln.unitPrice ?? ln.rate ?? 0);
+        const totalPrice = Number(ln.totalPrice ?? quantity * unitPrice);
+        return { itemCode, itemName, quantity, uom, unitPrice, totalPrice };
+      });
+
+      const resolvedDivId = fullPo.divisionId || (record as any).divisionId || fullPo.warehouse?.divisionId;
+      const divObj = divisions.find((d) => d.id === resolvedDivId);
+      const divisionLabel = fullPo.division?.name
+        ? `${fullPo.division.name}${fullPo.division.code || fullPo.division.divisionCode ? ` (${fullPo.division.code || fullPo.division.divisionCode})` : ''}`
+        : divObj
+          ? `${divObj.name}${divObj.code ? ` (${divObj.code})` : ''}`
+          : (fullPo.divisionName || record.divisionName || 'General Division');
+
+      const whObj = warehouses.find((w) => w.id === (fullPo.warehouseId || fullPo.warehouse?.id));
+      const warehouseLabel =
+        fullPo.warehouse?.name ||
+        whObj?.name ||
+        whObj?.warehouseName ||
+        (record as any).warehouse?.name ||
+        '—';
+
+      const rawSupplierRef = String(
+        fullPo.supplierBillNo || fullPo.supplierRefNo || fullPo.supplierReference || (record as any).supplierBillNo || '',
+      ).trim();
+      const rawPaymentTerms = String(fullPo.paymentTerms || record.paymentTerms || '').trim();
+      const paymentTerms =
+        rawPaymentTerms && rawPaymentTerms !== rawSupplierRef
+          ? rawPaymentTerms
+          : 'Standard';
+
+      setWaIncludeRates(false);
+      setWaPreviewPo({
+        po: fullPo,
+        phone: fullPo.supplier?.phone || (record.supplier as any)?.phone,
+        divisionLabel,
+        warehouseLabel,
+        paymentTerms,
+        supplierRef: rawSupplierRef || undefined,
+        currencyCode: fullPo.currencyCode || record.currencyCode || 'PKR',
+        lines: mappedLines,
+      });
+    } catch {
+      message.error('Failed to load Purchase Order details for WhatsApp.');
+    } finally {
+      setWaLoadingId(null);
+    }
+  };
+
+  const poWhatsAppPreviewText = useMemo(() => {
+    if (!waPreviewPo) return '';
+    const { po, divisionLabel, warehouseLabel, paymentTerms, supplierRef, currencyCode, lines: poLines } = waPreviewPo;
+    const supName = po.supplier?.name || po.supplierName || 'Supplier';
+    const itemLines =
+      poLines.length > 0
+        ? poLines
+            .map((ln, idx) => {
+              const label = ln.itemCode ? `${ln.itemCode} — ${ln.itemName}` : ln.itemName;
+              const qtyText = `${formatDecimal(ln.quantity)}${ln.uom ? ` ${ln.uom}` : ''}`;
+              if (!waIncludeRates) {
+                return `${idx + 1}. *${label}* : ${qtyText}`;
+              }
+              return `${idx + 1}. *${label}* : ${qtyText} @ ${currencyCode} ${formatDecimal(ln.unitPrice)} = ${currencyCode} ${formatDecimal(ln.totalPrice)}`;
+            })
+            .join('\n')
+        : 'No line items recorded.';
+    const totalAmtStr = `${currencyCode} ${formatDecimal(Number(po.totalAmount || 0))}`;
+    return renderWhatsAppTemplate(
+      '[PO-SHARE]',
+      {
+        company: DEFAULT_COMPANY_NAME,
+        supplier: supName,
+        doc_no: po.poCode || '',
+        date: po.orderDate ? dayjs(po.orderDate).format('DD-MMM-YYYY') : '—',
+        delivery_date: po.expectedDeliveryDate ? dayjs(po.expectedDeliveryDate).format('DD-MMM-YYYY') : '—',
+        division: divisionLabel,
+        warehouse: warehouseLabel,
+        payment_terms: paymentTerms,
+        supplier_ref_line: supplierRef ? `*Supplier Ref / Bill #:* ${supplierRef}\n` : '',
+        status: (po.status || 'DRAFT').toUpperCase(),
+        amount_line: waIncludeRates ? `*Total PO Value:* ${totalAmtStr}\n` : '',
+        amount: waIncludeRates ? totalAmtStr : 'Hidden',
+        items: itemLines,
+      },
+      false,
+      { signature: true },
+    );
+  }, [waPreviewPo, waIncludeRates]);
 
   // Pre-save confirmation summary and auto-closing success pop-up.
   const [pendingPoSave, setPendingPoSave] = useState<{ summary: PoSaveSummary; values: any } | null>(null);
@@ -1900,39 +2020,8 @@ const PurchaseOrderManagement: React.FC = () => {
             <Button
               className="btn-po-action-icon"
               icon={<WhatsAppOutlined />}
-              onClick={() => {
-                const supName =
-                  record.supplier?.name || record.supplierName || 'Supplier';
-                const itemLines = Array.isArray(record.items) && record.items.length > 0
-                  ? record.items
-                      .slice(0, 8)
-                      .map((it: any, idx: number) => {
-                        const iName = it.item?.name || it.itemName || it.description || `Material ${idx + 1}`;
-                        const uom = it.uom?.code || it.uomCode || '';
-                        return `${idx + 1}. *${iName}*: ${formatDecimal(Number(it.quantity || 0))}${uom ? ` ${uom}` : ''}`;
-                      })
-                      .join('\n')
-                  : 'See Purchase Order line items.';
-                openWhatsAppWithTemplate(
-                  '[PO-SHARE]',
-                  {
-                    company: DEFAULT_COMPANY_NAME,
-                    supplier: supName,
-                    doc_no: record.poCode || '',
-                    date: record.orderDate ? dayjs(record.orderDate).format('YYYY-MM-DD') : '—',
-                    delivery_date: record.expectedDeliveryDate
-                      ? dayjs(record.expectedDeliveryDate).format('YYYY-MM-DD')
-                      : '—',
-                    division: record.divisionName || '—',
-                    warehouse: record.warehouse?.name || '—',
-                    payment_terms: record.paymentTerms || 'Standard',
-                    status: (record.status || 'DRAFT').toUpperCase(),
-                    amount: `${record.currencyCode || 'PKR'} ${formatDecimal(Number(record.totalAmount || 0))}`,
-                    items: itemLines,
-                  },
-                  (record.supplier as any)?.phone,
-                );
-              }}
+              loading={waLoadingId === record.id}
+              onClick={() => void handleOpenPoWhatsApp(record)}
             />
           </Tooltip>
           <Tooltip title="Print Inward Gate Pass (Delivery)">
@@ -3191,6 +3280,83 @@ const PurchaseOrderManagement: React.FC = () => {
         onClose={() => setImportTrackPo(null)}
         onUpdated={() => fetchData(page)}
       />
+
+      {/* Centered Purchase Order WhatsApp Preview & Rate Toggle Modal */}
+      <Modal
+        centered
+        open={Boolean(waPreviewPo)}
+        onCancel={() => setWaPreviewPo(null)}
+        width={580}
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <WhatsAppOutlined style={{ color: token.colorSuccess, fontSize: 18 }} />
+            <span style={{ fontWeight: 700, color: token.colorText }}>
+              Share Purchase Order on WhatsApp
+            </span>
+          </div>
+        }
+        footer={[
+          <Button key="cancel" onClick={() => setWaPreviewPo(null)}>
+            Cancel
+          </Button>,
+          <Button
+            key="send"
+            type="primary"
+            icon={<WhatsAppOutlined />}
+            onClick={() => {
+              if (!waPreviewPo) return;
+              try {
+                navigator.clipboard?.writeText(poWhatsAppPreviewText).catch(() => undefined);
+              } catch {
+                /* ignore */
+              }
+              window.open(
+                buildWhatsAppShareUrl(poWhatsAppPreviewText, waPreviewPo.phone),
+                '_blank',
+                'noopener,noreferrer',
+              );
+              setWaPreviewPo(null);
+            }}
+            style={{
+              backgroundColor: token.colorSuccess,
+              borderColor: token.colorSuccess,
+              color: token.colorTextLightSolid,
+              fontWeight: 600,
+            }}
+          >
+            Send to WhatsApp
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+          <Checkbox
+            checked={waIncludeRates}
+            onChange={(e) => setWaIncludeRates(e.target.checked)}
+            style={{ fontWeight: 600 }}
+          >
+            Include Unit Rates &amp; Total Amount
+          </Checkbox>
+          <pre
+            style={{
+              margin: 0,
+              padding: '12px 14px',
+              borderRadius: 8,
+              background: token.colorFillAlter,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              color: token.colorText,
+              fontSize: 12.5,
+              lineHeight: 1.5,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              maxHeight: 360,
+              overflowY: 'auto',
+              fontFamily: 'inherit',
+            }}
+          >
+            {poWhatsAppPreviewText}
+          </pre>
+        </div>
+      </Modal>
     </div>
   );
 };

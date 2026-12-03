@@ -27,10 +27,18 @@ describe('procurement document export', () => {
 
   it('builds a professional English WhatsApp summary with items and totals in the document currency', () => {
     const text = buildProcurementWhatsAppText(buildPurchaseOrderDoc(po));
-    expect(text).toContain('*Purchase Order* No. PO-2026-4607');
-    expect(text).toContain('Supplier: Ningbo Fasteners Co.');
+    expect(text).toContain('*PURCHASE ORDER*');
+    expect(text).toContain('*PO Number:* PO-2026-4607');
+    expect(text).toContain('*Supplier:* Ningbo Fasteners Co.');
     expect(text).toContain('1. *FG-NP-001* (Spoke Nipple 14G)');
-    expect(text).toMatch(/Grand Total: CNY 19,824,000/);
+    expect(text).toMatch(/Total PO Value:\* CNY 19,824,000/);
+  });
+
+  it('omits rates and total value from WhatsApp summary when includeRates is false', () => {
+    const text = buildProcurementWhatsAppText(buildPurchaseOrderDoc(po), { includeRates: false });
+    expect(text).toContain('1. *FG-NP-001* (Spoke Nipple 14G): 2,625 GRS');
+    expect(text).not.toContain('Total PO Value');
+    expect(text).not.toContain('19,824,000');
   });
 
   it('escapes HTML in user-entered text', () => {

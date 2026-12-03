@@ -1,5 +1,5 @@
-import React, { useCallback, useState } from 'react';
-import { App, Button, Dropdown, Input, Tooltip } from 'antd';
+import React, { useCallback, useMemo, useState } from 'react';
+import { App, Button, Checkbox, Dropdown, Input, Modal, Tooltip, theme } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   DeleteOutlined,
@@ -14,6 +14,7 @@ import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import {
   ProcurementDocument,
+  buildProcurementWhatsAppText,
   downloadProcurementPdf,
   printProcurementDocument,
   shareProcurementWhatsApp,
@@ -292,14 +293,26 @@ export const ProcurementDocActions: React.FC<{
   hideWhatsApp?: boolean;
 }> = ({ load, size = 'small', hidePrint, hideWhatsApp }) => {
   const { message } = App.useApp();
+  const { token } = theme.useToken();
   const [busy, setBusy] = useState<string | null>(null);
+  const [waPreviewDoc, setWaPreviewDoc] = useState<ProcurementDocument | null>(null);
+  const [waIncludeRates, setWaIncludeRates] = useState<boolean>(false);
+
+  const waPreviewText = useMemo(
+    () => (waPreviewDoc ? buildProcurementWhatsAppText(waPreviewDoc, { includeRates: waIncludeRates }) : ''),
+    [waPreviewDoc, waIncludeRates],
+  );
+
   const go = async (kind: 'print' | 'pdf' | 'whatsapp') => {
     setBusy(kind);
     try {
       const doc = await load();
       if (kind === 'print') printProcurementDocument(doc);
       else if (kind === 'pdf') downloadProcurementPdf(doc);
-      else shareProcurementWhatsApp(doc);
+      else {
+        setWaIncludeRates(false);
+        setWaPreviewDoc(doc);
+      }
     } catch (err) {
       message.error(apiErrorMessage(err, 'The document could not be prepared.'));
     } finally {
@@ -321,6 +334,75 @@ export const ProcurementDocActions: React.FC<{
           <Button size={size} icon={<WhatsAppOutlined />} loading={busy === 'whatsapp'} onClick={() => go('whatsapp')} aria-label="Share on WhatsApp" />
         </Tooltip>
       )}
+      <Modal
+        centered
+        open={Boolean(waPreviewDoc)}
+        onCancel={() => setWaPreviewDoc(null)}
+        width={560}
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <WhatsAppOutlined style={{ color: token.colorSuccess, fontSize: 18 }} />
+            <span style={{ fontWeight: 700, color: token.colorText }}>
+              Share {waPreviewDoc?.docType || 'Document'} on WhatsApp
+            </span>
+          </div>
+        }
+        footer={[
+          <Button key="cancel" onClick={() => setWaPreviewDoc(null)}>
+            Cancel
+          </Button>,
+          <Button
+            key="send"
+            type="primary"
+            icon={<WhatsAppOutlined />}
+            onClick={() => {
+              if (!waPreviewDoc) return;
+              shareProcurementWhatsApp(waPreviewDoc, {
+                includeRates: waIncludeRates,
+                customText: waPreviewText,
+              });
+              setWaPreviewDoc(null);
+            }}
+            style={{
+              backgroundColor: token.colorSuccess,
+              borderColor: token.colorSuccess,
+              color: token.colorTextLightSolid,
+              fontWeight: 600,
+            }}
+          >
+            Send to WhatsApp
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+          <Checkbox
+            checked={waIncludeRates}
+            onChange={(e) => setWaIncludeRates(e.target.checked)}
+            style={{ fontWeight: 600 }}
+          >
+            Include Unit Rates &amp; Total Amount
+          </Checkbox>
+          <pre
+            style={{
+              margin: 0,
+              padding: '12px 14px',
+              borderRadius: 8,
+              background: token.colorFillAlter,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              color: token.colorText,
+              fontSize: 12.5,
+              lineHeight: 1.5,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              maxHeight: 340,
+              overflowY: 'auto',
+              fontFamily: 'inherit',
+            }}
+          >
+            {waPreviewText}
+          </pre>
+        </div>
+      </Modal>
     </>
   );
 };
