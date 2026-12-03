@@ -1,4 +1,6 @@
 import React, { useMemo } from 'react';
+import { theme } from 'antd';
+import type { GlobalToken } from 'antd/es/theme/interface';
 import {
   BarChart,
   Bar,
@@ -66,7 +68,7 @@ export function renderRichText(text: string): React.ReactNode {
                   fontSize: '0.88em',
                   padding: '1px 5px',
                   borderRadius: 4,
-                  background: 'var(--theme-surface-alt, rgba(148, 163, 184, 0.16))',
+                  background: 'var(--ai-surface-alt, var(--theme-surface-alt))',
                 }}
               >
                 {part.slice(1, -1)}
@@ -81,15 +83,19 @@ export function renderRichText(text: string): React.ReactNode {
   });
 }
 
-const CHART_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316'];
-
-const SUGGESTION_ICONS: Record<string, string> = {
-  division: '🏢',
-  period: '📅',
-  department: '🏭',
-  filter: '🎯',
-  tip: '💡',
-};
+/** Series palette from the active Ant Design theme (Light, Dark, Crystal, System). */
+export function chartPalette(token: GlobalToken): string[] {
+  return [
+    token.colorPrimary,
+    token.colorSuccess,
+    token.colorWarning,
+    token.colorError,
+    token.purple,
+    token.magenta,
+    token.cyan,
+    token.orange,
+  ];
+}
 
 /** Postgres numeric/decimal columns arrive as strings — coerce for Recharts. */
 function toNumber(value: unknown): number | null {
@@ -126,13 +132,16 @@ const GROSS_CONVERTIBLE_COL_REGEX =
 
 interface AiAnswerCardProps {
   answer: AiAnswer;
-  isDark: boolean;
+  /** Kept for callers; colours come from theme tokens. */
+  isDark?: boolean;
   uomOverride?: string;
   /** Clicked an empty-state suggestion — parent decides how to re-ask. */
   onSuggest?: (suggestion: AiEmptyStateSuggestion) => void;
 }
 
-const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride, onSuggest }) => {
+const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, uomOverride, onSuggest }) => {
+  const { token } = theme.useToken();
+  const CHART_COLORS = useMemo(() => chartPalette(token), [token]);
   const { chart, rows, columns, emptyState, status, sql } = answer;
   const hasRows = rows.length > 0;
   const isGrossActive = uomOverride?.toLowerCase() === 'gross';
@@ -156,24 +165,16 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
     });
   }, [rows, columns, hasRows, isGrossActive, sqlAlreadyDividedBy144]);
 
-  // Design tokens for SVG surfaces (Recharts paints via attributes, so the
-  // computed variable values are read once per theme flip, with fallbacks).
-  const tokens = useMemo(() => {
-    const cssVar = (name: string, fallback: string): string => {
-      try {
-        const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-        return v || fallback;
-      } catch {
-        return fallback;
-      }
-    };
-    return {
-      grid: cssVar('--theme-chart-grid', isDark ? 'rgba(255, 255, 255, 0.08)' : '#e2e8f0'),
-      axis: cssVar('--theme-chart-axis', isDark ? '#94a3b8' : '#64748b'),
-      tooltipBg: cssVar('--theme-surface-elevated', isDark ? '#0f172a' : '#ffffff'),
-      tooltipBorder: cssVar('--theme-border-strong', isDark ? '#334155' : '#cbd5e1'),
-    };
-  }, [isDark]);
+  // Theme tokens for SVG surfaces (Recharts paints via attributes).
+  const tokens = useMemo(
+    () => ({
+      grid: token.colorBorderSecondary,
+      axis: token.colorTextSecondary,
+      tooltipBg: token.colorBgElevated,
+      tooltipBorder: token.colorBorder,
+    }),
+    [token],
+  );
 
   /** Rows with numeric series columns coerced (pg numeric → JS number). */
   const chartRows = useMemo(() => {
@@ -211,7 +212,7 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
       background: tokens.tooltipBg,
       borderColor: tokens.tooltipBorder,
       borderRadius: 8,
-      color: isDark ? '#fff' : '#000',
+      color: token.colorText,
     };
 
     if (chart.chartType === 'pie') {
@@ -301,7 +302,7 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
             <YAxis stroke={tokens.axis} tick={axisTick} tickFormatter={(v) => formatQty(v)} />
             <ReTooltip
               contentStyle={tooltipStyle}
-              cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)' }}
+              cursor={{ fill: token.colorFillTertiary }}
               formatter={(val: any) => formatQty(val)}
             />
             {showLegend && <Legend wrapperStyle={{ color: tokens.axis }} />}
@@ -366,14 +367,14 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
               fontFamily: 'monospace',
               fontWeight: 700,
               fontSize: 11.5,
-              background: isDark ? 'rgba(249, 115, 22, 0.2)' : '#fff7ed',
-              color: isDark ? '#fdba74' : '#c2410c',
-              border: isDark ? '1px solid rgba(251, 146, 60, 0.45)' : '1px solid #fdba74',
+              background: token.colorWarningBg,
+              color: token.colorWarningText,
+              border: `1px solid ${token.colorWarningBorder}`,
             }}
           >
             {codePart}
           </span>
-          <strong style={{ fontWeight: 600, color: 'var(--theme-text)' }}>{namePart}</strong>
+          <strong style={{ fontWeight: 600, color: token.colorText }}>{namePart}</strong>
         </span>
       );
     }
@@ -387,9 +388,9 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
             fontFamily: 'monospace',
             fontWeight: 700,
             fontSize: 11.5,
-            background: isDark ? 'rgba(249, 115, 22, 0.2)' : '#fff7ed',
-            color: isDark ? '#fdba74' : '#c2410c',
-            border: isDark ? '1px solid rgba(251, 146, 60, 0.45)' : '1px solid #fdba74',
+            background: token.colorWarningBg,
+            color: token.colorWarningText,
+            border: `1px solid ${token.colorWarningBorder}`,
           }}
         >
           {formatted}
@@ -408,7 +409,7 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
           style={{
             fontFamily: 'monospace',
             fontWeight: 700,
-            color: isDark ? '#60a5fa' : '#1e3a8a',
+            color: token.colorPrimaryText,
           }}
         >
           {formatted}
@@ -475,7 +476,7 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
               onClick={() => onSuggest?.({ type: 'filter', label: opt, labelUr: opt, value: opt })}
               title={opt}
             >
-              🎯 {opt}
+              {opt}
             </button>
           ))}
         </div>
@@ -489,7 +490,7 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
     if (status !== 'empty' || !emptyState) return null;
     return (
       <div className="ai-ans-empty">
-        <div className="ai-ans-empty-en">🔍 {renderRichText(emptyState.message.en)}</div>
+        <div className="ai-ans-empty-en">{renderRichText(emptyState.message.en)}</div>
         {emptyState.suggestions.length > 0 && (
           <div className="ai-ans-suggestions">
             {emptyState.suggestions.map((s, idx) => (
@@ -500,7 +501,7 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
                 onClick={() => onSuggest?.(s)}
                 title={s.label}
               >
-                {SUGGESTION_ICONS[s.type] ?? '🔎'} {s.label}
+                {s.label}
               </button>
             ))}
           </div>
@@ -530,21 +531,53 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
           <span>· Division scope: {meta.divisionsScopedTo === 'ALL' ? 'all divisions' : `${meta.divisionsScopedTo} division(s)`}</span>
           {typeof confidence === 'number' && <span>· confidence {(confidence * 100).toFixed(0)}%</span>}
         </div>
-        {sql && (
+        {meta.financialMasked && (
+          <div className="ai-ans-note">
+            Financial values (cost, price, balance, ledger) are hidden for your role. Ask an administrator for the
+            ai.financial.view permission if you need them.
+          </div>
+        )}
+        {sql && !meta.sqlHidden && (
           <details className="ai-ans-sql">
             <summary>Generated SQL (read-only)</summary>
             <pre>{sql}</pre>
           </details>
         )}
-        {assumption && <div className="ai-ans-assumption">💡 {renderRichText(assumption)}</div>}
+        {assumption && <div className="ai-ans-assumption">{renderRichText(assumption)}</div>}
       </>
     );
   };
 
+  /** Dedicated Urdu explanation block — shown only when the user asked in Urdu. */
+  const renderUrdu = (): React.ReactNode => {
+    const ur = answer.explanation?.ur?.trim();
+    if (!ur) return null;
+    return (
+      <div className="ai-ans-urdu" dir="rtl" lang="ur">
+        {ur}
+      </div>
+    );
+  };
+
+  /** Card-scoped CSS variables, all from the active theme's tokens. */
+  const rootVars = {
+    '--ai-text': token.colorText,
+    '--ai-text-muted': token.colorTextSecondary,
+    '--ai-warning': token.colorWarningText,
+    '--ai-accent': token.colorPrimary,
+    '--ai-accent-soft': token.colorPrimaryBg,
+    '--ai-surface': token.colorBgContainer,
+    '--ai-surface-alt': token.colorFillAlter,
+    '--ai-header-bg': token.colorFillSecondary,
+    '--ai-header-text': token.colorText,
+    '--ai-row-hover': token.controlItemBgHover,
+    '--ai-border': token.colorBorderSecondary,
+  } as React.CSSProperties;
+
   const chartMeta = chart as AiChartMetadata | undefined;
 
   return (
-    <div className="ai-ans-root">
+    <div className="ai-ans-root" style={rootVars}>
       {chartMeta && chartMeta.dimension && chartMeta.dimension !== 'none' && hasRows && (
         <div className="ai-ans-section-title">
           {chartMeta.dimension.charAt(0).toUpperCase() + chartMeta.dimension.slice(1)} — {chartMeta.x.label || chartMeta.x.column}
@@ -552,6 +585,7 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, isDark, uomOverride
       )}
       {renderTable()}
       {renderChart()}
+      {renderUrdu()}
       {renderFooter()}
     </div>
   );

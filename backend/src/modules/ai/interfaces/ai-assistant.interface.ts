@@ -25,6 +25,15 @@ export interface CatalogTable {
   foreignKeys: CatalogForeignKey[];
   /** True when the table carries a `division_id` FK → row-level division scoping applies. */
   divisionScoped: boolean;
+  /** True when the table carries a `company_id` column → company (tenant) scoping applies. */
+  companyScoped?: boolean;
+  /**
+   * EVERY column name of the relation (uncapped). Used by the SQL guard to
+   * project only permitted columns when financial masking applies.
+   */
+  allColumns?: string[];
+  /** True for curated `ai_v_*` read-only views (preferred by the LLM). */
+  curated?: boolean;
 }
 
 export interface CatalogDivision {
@@ -164,5 +173,9 @@ export interface AiAnswer {
     dbMs: number;
     totalMs: number;
     divisionsScopedTo: 'ALL' | number;
+    /** True when financial columns/tables were masked for this caller. */
+    financialMasked?: boolean;
+    /** True when the generated SQL was withheld from this caller (no `ai.sql.view`). */
+    sqlHidden?: boolean;
   };
 }

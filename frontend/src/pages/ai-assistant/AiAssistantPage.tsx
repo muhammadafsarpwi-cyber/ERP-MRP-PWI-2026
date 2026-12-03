@@ -14,6 +14,7 @@ import {
   Popover,
   DatePicker,
   Modal,
+  theme,
 } from 'antd';
 import {
   RobotOutlined,
@@ -68,7 +69,8 @@ import {
   AiEmptyStateSuggestion,
 } from '../../services/aiAssistantService';
 import { useVoiceRecorder, blobToBase64 } from '../../hooks/useVoiceRecorder';
-import AiAnswerCard, { renderRichText } from './AiAnswerCard';
+import AiAnswerCard, { chartPalette, renderRichText } from './AiAnswerCard';
+import { AI_TONE, aiToneVars, resolveTone, withAlpha } from './aiTone';
 import { useThemeStore } from '../../theme/themeStore';
 import dayjs from 'dayjs';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
@@ -115,6 +117,8 @@ interface ChatMessage {
   };
   /** Real backend Text-to-SQL answer — rendered dynamically by AiAnswerCard. */
   backendAnswer?: AiAnswer;
+  /** Produced by the offline browser report engine (AI backend unreachable), not live SQL. */
+  legacyEngine?: boolean;
   auditTrail?: {
     dataSource: string;
     filters: string[];
@@ -137,7 +141,6 @@ interface ChatMessage {
   disliked?: boolean;
 }
 
-const CHART_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316'];
 
 export const DIVISION_DEPARTMENTS: Record<string, DepartmentMeta[]> = {
   'DIV-CCD': [
@@ -174,35 +177,35 @@ const DEFAULT_DIVISIONS: DivisionMeta[] = [
     code: 'ALL',
     name: 'All Divisions',
     uom: 'Multi-UOM (PCS, KG, MTR, Bags)',
-    color: '#3b82f6',
+    color: AI_TONE.primary,
   },
   {
     id: 'd1000000-0000-0000-0000-000000000002',
     code: 'DIV-CCD',
     name: 'Control Cable Division',
     uom: 'MTR / KG',
-    color: '#10b981',
+    color: AI_TONE.success,
   },
   {
     id: 'd1000000-0000-0000-0000-000000000001',
     code: 'DIV-SPD',
     name: 'Spoke Division',
     uom: 'PCS',
-    color: '#06b6d4',
+    color: AI_TONE.cyan,
   },
   {
     id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec',
     code: 'DIV-PWI',
     name: 'Main Division E-51',
     uom: 'KG / Coils',
-    color: '#8b5cf6',
+    color: AI_TONE.purple,
   },
   {
     id: '0653339b-94d0-4cc5-b880-e07908b2015f',
     code: 'DIV-NB',
     name: 'NB Division',
     uom: 'Bags / PCS',
-    color: '#f59e0b',
+    color: AI_TONE.warning,
   },
 ];
 
@@ -221,8 +224,10 @@ const AiAssistantPage: React.FC = () => {
   const canAiSettings = can('ai.settings.view');
   const canAiExport = can('ai.assistant.export');
   const canAiPrint = can('ai.assistant.print');
-  const canAiVoice = canAny('ai.voice', 'ai.query');
+  const canAiVoice = can('ai.voice');
   const isDark = useThemeStore((state) => state.draft.mode === 'dark');
+  const { token } = theme.useToken();
+  const CHART_COLORS = useMemo(() => chartPalette(token), [token]);
   useWhatsAppSettingsVersion();
 
   const [divisionsList, setDivisionsList] = useState<DivisionMeta[]>(DEFAULT_DIVISIONS);
@@ -392,7 +397,7 @@ const AiAssistantPage: React.FC = () => {
                 code: code,
                 name: d.name || 'Division',
                 uom: existing?.uom || 'Units',
-                color: existing?.color || '#3b82f6',
+                color: existing?.color || AI_TONE.primary,
               };
             }),
           ];
@@ -548,106 +553,38 @@ const AiAssistantPage: React.FC = () => {
     }
   }, [selectedDivisionCode, activeDepartments, selectedDepartment]);
 
-  // Contextual smart suggestions
+  // Factory Command Quick Prompts — one per department, answered from live
+  // division-scoped data (curated ai_v_* views on the backend).
   const currentSuggestions = useMemo(() => {
-    if (canonicalizeDivisionCode(activeDivisionMeta.code, activeDivisionMeta.id) === 'DIV-CCD') {
-      if (selectedDepartment === 'Flattening') {
-        return [
-          {
-            label: '👤 Flattening: Operator-wise Output & Targets',
-            subtitle: 'Real operator performance across FT-01 to FT-05 lines',
-            query: 'Show operator-wise production for Flattening department this month',
-          },
-          {
-            label: '⚙️ Flattening: Sequential FT-01 to FT-05 Machine Report',
-            subtitle: 'Target vs actual output, daily averages and efficiency',
-            query: 'Show Flattening department machine-wise production, target and average report',
-          },
-          {
-            label: '⚖️ Flattening: August vs September Comparison',
-            subtitle: 'Month-over-month volume and machine variances',
-            query: 'Compare August and September production for Flattening',
-          },
-          {
-            label: '⚠️ Flattening: Machine Downtime & Tooling Changes',
-            subtitle: 'Downtime logs and roller/component replacements',
-            query: 'Show Flattening department machine downtime and maintenance',
-          },
-        ];
-      }
-
-      return [
-        {
-          label: '👤 Operator-wise Production for September',
-          subtitle: 'Workforce output, scheduled targets, and efficiency rates',
-          query: 'Show operator-wise production for September',
-        },
-        {
-          label: '⚙️ Machine-wise Production & Natural Ordering',
-          subtitle: 'FT-01 to FT-05, FL-01, SP-01 to SP-08 with Department Subtotals',
-          query: 'Show Control Cable division machine-wise production, target and average report',
-        },
-        {
-          label: '📊 Department-wise Target vs Actual Output',
-          subtitle: 'Sectional comparison between Flattening, Spiral, PVC, Packing',
-          query: 'Show department-wise target vs actual production',
-        },
-        {
-          label: '⚖️ August vs September Production Comparison',
-          subtitle: 'Detailed month-over-month machine variance analysis',
-          query: 'Compare production between August and September',
-        },
-      ];
-    }
-
-    if (activeDivisionMeta.code === 'DIV-SPD') {
-      return [
-        {
-          label: '👤 Spoke Division: Operator-wise Output in PCS',
-          subtitle: 'Heading, Threading, and Straightener operator achievements',
-          query: 'Show Spoke division operator-wise production this month',
-        },
-        {
-          label: '⚙️ Spoke Division: Machine Performance in PCS',
-          subtitle: 'ST-01, SPK-01 to SPK-08 machine output and targets',
-          query: 'Show Spoke division machine-wise production, target and average report in PCS',
-        },
-        {
-          label: '🚲 Spoke Product-wise Output Breakdown',
-          subtitle: 'Production categorized by wire gauges and lengths',
-          query: 'Show Spoke division product wise summary in PCS',
-        },
-        {
-          label: '⚠️ Spoke Machine Downtime & Breakdown Tickets',
-          subtitle: 'Header dies, cutting blades, and maintenance job cards',
-          query: 'Show machine downtime for Spoke division',
-        },
-      ];
-    }
-
+    const scope = activeDivisionMeta.code === 'ALL' ? 'all divisions' : activeDivisionMeta.name;
     return [
       {
-        label: '🏢 Multi-Division Performance & Separate Units',
-        subtitle: 'Independent UOM breakdown (PCS, MTR, KG, Bags) across all plants',
-        query: 'Show division wise production and units comparison for all divisions',
+        label: 'Production: Department-wise Output',
+        subtitle: `Produced quantity by department and item for ${scope}, this month`,
+        query: 'Show department-wise and item-wise production this month',
       },
       {
-        label: '👤 Enterprise Operator-wise Output Ranking',
-        subtitle: 'Production volume, running hours, and achievement rates',
-        query: 'Show operator-wise production for this month',
+        label: 'Store: Stock on Hand and Low Stock',
+        subtitle: 'Current stock by item and warehouse, lowest first',
+        query: 'Show store items with current stock, lowest stock first',
       },
       {
-        label: '🚚 Customer-wise Dispatch & Package Fulfillment',
-        subtitle: 'Customer dispatches, verified units, and weights',
-        query: 'Show customer-wise dispatch this month',
+        label: 'Maintenance: Belt and Tool Life',
+        subtitle: 'Tool runs, belt life used and open job cards',
+        query: 'Show tool and belt life usage with open maintenance job cards',
       },
       {
-        label: '📊 6-Month Manufacturing Output Trend',
-        subtitle: 'Chronological time-series performance graph',
-        query: 'Show production trend for the last 6 months',
+        label: 'Sales and AR: Aging and Credit Holds',
+        subtitle: 'Overdue customers and accounts on credit hold',
+        query: 'Show customer aging buckets and customers on credit hold',
+      },
+      {
+        label: 'Procurement: Open POs and Requisitions',
+        subtitle: 'Pending purchase orders and approved requisitions',
+        query: 'Show open purchase orders and pending purchase requisitions',
       },
     ];
-  }, [activeDivisionMeta, selectedDepartment]);
+  }, [activeDivisionMeta]);
 
   const handleNewChat = () => {
     const newId = `session-${Date.now()}`;
@@ -717,16 +654,16 @@ const AiAssistantPage: React.FC = () => {
   }, [sessions, historySearch]);
 
   const quickActionChips = useMemo(() => [
-    { label: 'Top 5 Customers', icon: '👑', query: 'Show top 5 customers by sales volume' },
-    { label: 'Top 5 Items', icon: '📦', query: 'Show top 5 items produced' },
-    { label: 'Top 5 Operators', icon: '👷', query: 'Show top 5 operators by efficiency' },
-    { label: 'Machine-wise Output', icon: '⚙️', query: `Show ${activeDivisionMeta.name} machine-wise production, target and average report` },
-    { label: 'Department-wise', icon: '🏢', query: 'Show department-wise target vs actual production' },
-    { label: 'Machine Downtime', icon: '⚠️', query: 'Show machine-wise downtime' },
-    { label: 'Customer Dispatch', icon: '🚚', query: 'Show customer-wise dispatch this month' },
-    { label: 'MoM Comparison', icon: '⚖️', query: 'Compare August and September production' },
-    { label: '6-Month Trend', icon: '📈', query: 'Show production trend for the last 6 months' },
-    { label: 'Shift-wise Output', icon: '⏰', query: 'Show operator-wise production by shift' },
+    { label: 'Production Today', icon: '', query: 'Show department-wise production for today' },
+    { label: 'Machine-wise Output', icon: '', query: `Show ${activeDivisionMeta.name} machine-wise production this month` },
+    { label: 'Low Stock', icon: '', query: 'Show store items below reorder level' },
+    { label: 'Store Issues', icon: '', query: 'Show store issues this month by department' },
+    { label: 'Belt Life', icon: '', query: 'Show tool and belt life usage by machine' },
+    { label: 'Job Cards', icon: '', query: 'Show open maintenance job cards' },
+    { label: 'Customer Aging', icon: '', query: 'Show customer aging buckets' },
+    { label: 'Credit Holds', icon: '', query: 'Show customers on credit hold' },
+    { label: 'Open POs', icon: '', query: 'Show open purchase orders' },
+    { label: 'Requisitions', icon: '', query: 'Show pending purchase requisitions' },
   ], [activeDivisionMeta]);
 
   const handleUnitChange = async (newUnit: ReportingUnit) => {
@@ -740,15 +677,21 @@ const AiAssistantPage: React.FC = () => {
     message.success(`Reporting unit set to: ${label}`);
 
     // Dynamically re-render all summary KPI cards, detailed tables, and graphical charts in the active chat
+    // Live backend answers convert units inside AiAnswerCard (uomOverride), so
+    // only offline legacy estimates are regenerated here — never live SQL cards.
     const hasAssistantReports = messages.some(
-      (m) => m.sender === 'assistant' && (m.rawIntent || m.tableData || m.kpiCards || m.chartData),
+      (m) =>
+        m.sender === 'assistant' &&
+        !m.backendAnswer &&
+        (m.rawIntent || m.tableData || m.kpiCards || m.chartData),
     );
 
     if (hasAssistantReports) {
       try {
         const updatedMessages = await Promise.all(
           messages.map(async (m) => {
-            if (m.sender !== 'assistant') return m;
+            if (m.sender !== 'assistant' || m.backendAnswer) return m;
+            if (!(m.rawIntent || m.tableData || m.kpiCards || m.chartData)) return m;
             const baseIntent =
               m.rawIntent ||
               conversationContextRef.current.lastIntent ||
@@ -781,37 +724,6 @@ const AiAssistantPage: React.FC = () => {
         );
         setMessages(updatedMessages);
       } catch {}
-    } else if (messages.some((m) => m.sender === 'assistant' && m.backendAnswer)) {
-      // If only backend SQL cards are present, also regenerate full KPI + Chart + Table report if Gross is selected
-      const fallbackQ =
-        lastQuestionRef.current ||
-        [...messages].reverse().find((m) => m.sender === 'user')?.text ||
-        `Show ${baseDivisionMeta.name} machine-wise production report`;
-      try {
-        const intent = parseNaturalLanguageQuery(
-          fallbackQ,
-          selectedDivisionCode,
-          selectedDepartment,
-          conversationContextRef.current,
-        );
-        intent.requestedUnit = newUnit === 'AUTO' ? undefined : newUnit;
-        const report = await generateReportData(intent, divisionsList, isDark, newUnit);
-        setMessages((prev) =>
-          prev.map((m, idx) =>
-            idx === prev.length - 1 && m.sender === 'assistant'
-              ? {
-                  ...m,
-                  rawIntent: intent,
-                  reportTitle: report.title,
-                  kpiCards: report.kpiCards,
-                  chartData: report.chartData,
-                  tableData: report.tableData,
-                  auditTrail: report.auditTrail,
-                }
-              : m,
-          ),
-        );
-      } catch {}
     }
   };
 
@@ -843,7 +755,7 @@ const AiAssistantPage: React.FC = () => {
             alignItems: 'center',
             marginBottom: 10,
             paddingBottom: 6,
-            borderBottom: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
+            borderBottom: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
           <span
@@ -853,10 +765,10 @@ const AiAssistantPage: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               gap: 6,
-              color: isDark ? '#f8fafc' : '#0f172a',
+              color: token.colorText,
             }}
           >
-            <SettingOutlined style={{ color: '#3b82f6' }} /> Filters, Units & Quick Controls
+            <SettingOutlined style={{ color: token.colorPrimary }} /> Filters, Units & Quick Controls
           </span>
           <Button
             type="text"
@@ -884,7 +796,7 @@ const AiAssistantPage: React.FC = () => {
               style={{
                 fontSize: 10.5,
                 fontWeight: 700,
-                color: isDark ? '#38bdf8' : '#0284c7',
+                color: token.colorInfoText,
                 textTransform: 'uppercase',
                 letterSpacing: '0.4px',
               }}
@@ -897,9 +809,9 @@ const AiAssistantPage: React.FC = () => {
                 fontWeight: 600,
                 padding: '1px 6px',
                 borderRadius: 8,
-                background: isDark ? 'rgba(16, 185, 129, 0.15)' : '#ecfdf5',
-                color: isDark ? '#6ee7b7' : '#047857',
-                border: isDark ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid #a7f3d0',
+                background: token.colorSuccessBg,
+                color: token.colorSuccessText,
+                border: `1px solid ${token.colorSuccessBorder}`,
               }}
             >
               1 Gross = 144 PCS
@@ -932,24 +844,14 @@ const AiAssistantPage: React.FC = () => {
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     border: isSelected
-                      ? '1.5px solid #10b981'
-                      : isDark
-                      ? '1px solid #334155'
-                      : '1px solid #cbd5e1',
+                      ? `1.5px solid ${token.colorSuccess}`
+                      : `1px solid ${token.colorBorder}`,
                     background: isSelected
-                      ? isDark
-                        ? '#064e3b'
-                        : '#d1fae5'
-                      : isDark
-                      ? '#1e293b'
-                      : '#f8fafc',
+                      ? token.colorSuccessBg
+                      : token.colorFillAlter,
                     color: isSelected
-                      ? isDark
-                        ? '#6ee7b7'
-                        : '#047857'
-                      : isDark
-                      ? '#94a3b8'
-                      : '#475569',
+                      ? token.colorSuccessText
+                      : token.colorTextSecondary,
                     transition: 'all 0.15s ease',
                   }}
                 >
@@ -978,7 +880,7 @@ const AiAssistantPage: React.FC = () => {
               style={{
                 fontSize: 10.5,
                 fontWeight: 700,
-                color: isDark ? '#38bdf8' : '#0284c7',
+                color: token.colorInfoText,
                 textTransform: 'uppercase',
                 letterSpacing: '0.4px',
                 marginBottom: 6,
@@ -1013,24 +915,14 @@ const AiAssistantPage: React.FC = () => {
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       border: isSelected
-                        ? '1.5px solid #0284c7'
-                        : isDark
-                        ? '1px solid #334155'
-                        : '1px solid #cbd5e1',
+                        ? `1.5px solid ${token.colorInfo}`
+                        : `1px solid ${token.colorBorder}`,
                       background: isSelected
-                        ? isDark
-                          ? '#075985'
-                          : '#e0f2fe'
-                        : isDark
-                        ? '#1e293b'
-                        : '#f8fafc',
+                        ? token.colorInfoBg
+                        : token.colorFillAlter,
                       color: isSelected
-                        ? isDark
-                          ? '#bae6fd'
-                          : '#0369a1'
-                        : isDark
-                        ? '#94a3b8'
-                        : '#475569',
+                        ? token.colorInfoText
+                        : token.colorTextSecondary,
                       transition: 'all 0.15s ease',
                     }}
                   >
@@ -1048,7 +940,7 @@ const AiAssistantPage: React.FC = () => {
             style={{
               fontSize: 10.5,
               fontWeight: 700,
-              color: isDark ? '#94a3b8' : '#64748b',
+              color: token.colorTextSecondary,
               textTransform: 'uppercase',
               letterSpacing: '0.4px',
               marginBottom: 6,
@@ -1083,24 +975,14 @@ const AiAssistantPage: React.FC = () => {
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     border: isSelected
-                      ? '1.5px solid #3b82f6'
-                      : isDark
-                      ? '1px solid #334155'
-                      : '1px solid #cbd5e1',
+                      ? `1.5px solid ${token.colorPrimary}`
+                      : `1px solid ${token.colorBorder}`,
                     background: isSelected
-                      ? isDark
-                        ? '#1e3a8a'
-                        : '#eff6ff'
-                      : isDark
-                      ? '#1e293b'
-                      : '#f8fafc',
+                      ? token.colorPrimaryBg
+                      : token.colorFillAlter,
                     color: isSelected
-                      ? isDark
-                        ? '#93c5fd'
-                        : '#1d4ed8'
-                      : isDark
-                      ? '#94a3b8'
-                      : '#475569',
+                      ? token.colorPrimaryText
+                      : token.colorTextSecondary,
                     transition: 'all 0.15s ease',
                   }}
                 >
@@ -1132,9 +1014,9 @@ const AiAssistantPage: React.FC = () => {
         <div
           style={{
             fontSize: 10.5,
-            color: isDark ? '#64748b' : '#94a3b8',
+            color: token.colorTextTertiary,
             paddingTop: 6,
-            borderTop: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
+            borderTop: `1px solid ${token.colorBorderSecondary}`,
             display: 'flex',
             justifyContent: 'space-between',
           }}
@@ -1142,7 +1024,7 @@ const AiAssistantPage: React.FC = () => {
           <span>Engine: Supabase Live</span>
           <span>
             Active UOM:{' '}
-            <strong style={{ color: isDark ? '#e2e8f0' : '#334155' }}>
+            <strong style={{ color: token.colorText }}>
               {activeDivisionMeta.uom === 'Gross' ? 'Gross (144 PCS)' : activeDivisionMeta.uom}
             </strong>
           </span>
@@ -1237,7 +1119,7 @@ const AiAssistantPage: React.FC = () => {
         answer.status === 'clarification'
           ? 'Clarification Needed'
           : answer.mode === 'voice'
-          ? `🎙️ Voice Answer${dimensionLabel ? ` — ${dimensionLabel}` : ''}`
+          ? `Voice Answer${dimensionLabel ? ` — ${dimensionLabel}` : ''}`
           : `${dimensionLabel || 'AI Query'} Report`,
       backendAnswer: answer,
     };
@@ -1308,14 +1190,14 @@ const AiAssistantPage: React.FC = () => {
           const botMsg: ChatMessage = {
             id: `b-${Date.now()}`,
             sender: 'assistant',
-            reportTitle: `📄 PDF Export Ready — ${latestReport.reportTitle || 'AI Report'}`,
+            reportTitle: `PDF Export Ready — ${latestReport.reportTitle || 'AI Report'}`,
             divisionScope: latestReport.divisionScope,
             departmentScope: latestReport.departmentScope,
             periodLabel: latestReport.periodLabel,
             sourceReportMsgId: latestReport.id,
             text:
-              `✅ Your report has been exported and downloaded in **PDF** format:\n` +
-              `📁 **File:** ${filename}\n\n` +
+              `Your report has been exported and downloaded in **PDF** format:\n` +
+              `**File:** ${filename}\n\n` +
               `You can also share or download it again using the **WhatsApp**, **PDF**, or **Excel** buttons below.`,
             timestamp: dayjs().format('hh:mm A'),
           };
@@ -1328,14 +1210,14 @@ const AiAssistantPage: React.FC = () => {
           const botMsg: ChatMessage = {
             id: `b-${Date.now()}`,
             sender: 'assistant',
-            reportTitle: `📊 Excel Export Ready — ${latestReport.reportTitle || 'AI Report'}`,
+            reportTitle: `Excel Export Ready — ${latestReport.reportTitle || 'AI Report'}`,
             divisionScope: latestReport.divisionScope,
             departmentScope: latestReport.departmentScope,
             periodLabel: latestReport.periodLabel,
             sourceReportMsgId: latestReport.id,
             text:
-              `✅ Your report has been exported and downloaded in **Microsoft Excel (.xls)** format:\n` +
-              `📁 **File:** ${filename}\n\n` +
+              `Your report has been exported and downloaded in **Microsoft Excel (.xls)** format:\n` +
+              `**File:** ${filename}\n\n` +
               `You can also share or download it in **PDF** or **WhatsApp** format using the buttons below.`,
             timestamp: dayjs().format('hh:mm A'),
           };
@@ -1352,14 +1234,14 @@ const AiAssistantPage: React.FC = () => {
           const botMsg: ChatMessage = {
             id: `b-${Date.now()}`,
             sender: 'assistant',
-            reportTitle: `🟢 WhatsApp Formatted Report — ${latestReport.periodLabel || ''}`,
+            reportTitle: `WhatsApp Formatted Report — ${latestReport.periodLabel || ''}`,
             divisionScope: latestReport.divisionScope,
             departmentScope: latestReport.departmentScope,
             periodLabel: latestReport.periodLabel,
             sourceReportMsgId: latestReport.id,
             whatsappText: waText,
             text:
-              `✅ Your report has been formatted for **WhatsApp** and automatically **copied to your clipboard**! Click **Send on WhatsApp** or **Copy Text** below:`,
+              `Your report has been formatted for **WhatsApp** and automatically **copied to your clipboard**! Click **Send on WhatsApp** or **Copy Text** below:`,
             timestamp: dayjs().format('hh:mm A'),
           };
           setMessages((prev) => [...prev, botMsg]);
@@ -1403,7 +1285,7 @@ const AiAssistantPage: React.FC = () => {
         const botMsg: ChatMessage = {
           id: `b-${Date.now()}`,
           sender: 'assistant',
-          text: `⚠️ **Action Request Detected:** "${intent.proposedChange.action}"\n\n` +
+          text: `**Action Request Detected:** "${intent.proposedChange.action}"\n\n` +
             `The AI Assistant is protected by **Executive Audit Guard**. Direct natural-language mutation requires explicit confirmation to prevent unauthorized database updates.`,
           timestamp: dayjs().format('hh:mm A'),
           divisionScope: effectiveCode,
@@ -1437,22 +1319,11 @@ const AiAssistantPage: React.FC = () => {
         lastDimension: intent.dimension,
       };
 
-      // 2. ACTIVE BACKEND GEMINI LLM (TextToSqlService) PRIORITY:
-      // Forward open-ended, multi-table, Urdu/Roman Urdu, Raw Material Receiving, and general business queries
-      // directly to our active BYOK Gemini LLM with full Division / Department / Date context.
-      // Reserve local deterministic reportGenerator strictly for high-confidence specialized ERP layouts
-      // (specific-date granular ledger, Gross=144 PCS conversion, or automatic fallback when LLM is unavailable).
-      const isGrossActive = effectiveUnit.toLowerCase() === 'gross';
-      const shouldPreferLocalSpecialized =
-        intent.dimension === 'daily_granular_ledger' ||
-        isGrossActive ||
-        (intent.confidence === 'high' &&
-          (intent.dimension === 'last_entry' ||
-            intent.dimension === 'customer' ||
-            intent.dimension === 'raw_material_receiving' ||
-            intent.dimension === 'raw_material_stock'));
-
-      if (serverLlmAvailableRef.current === true && !shouldPreferLocalSpecialized) {
+      // 2. LIVE BACKEND TEXT-TO-SQL — the only source of truth. Every answer is
+      // returned exactly as the database produced it (no client-side swapping or
+      // post-filtering). The browser report engine below runs ONLY when the AI
+      // backend is unreachable, and its output is labelled as an offline estimate.
+      if (serverLlmAvailableRef.current !== false) {
         const resolvedIntentDiv =
           intent.divisionCode === 'ALL'
             ? { id: 'ALL', code: 'ALL' }
@@ -1472,35 +1343,22 @@ const AiAssistantPage: React.FC = () => {
             periodLabel: intent.period.label,
             language: voiceLang === 'ur-PK' ? 'ur' : 'en',
           });
-          const isCollapsedGrandTotalOnly =
-            answer.status === 'success' &&
-            answer.rows.length <= 1 &&
-            answer.columns.length <= 3 &&
-            intent.confidence === 'high' &&
-            !/\b(count|how many|total only|when|last|which|who|what|supplier|most|highest|lowest)\b/i.test(query);
-          if (!isCollapsedGrandTotalOnly) {
-            const msgWithIntent = {
-              ...buildAssistantMessage(answer, effectiveCode),
-              rawIntent: intent,
-            };
-            setMessages((prev) => [...prev, msgWithIntent]);
-            return;
-          }
+          setMessages((prev) => [...prev, { ...buildAssistantMessage(answer, effectiveCode), rawIntent: intent }]);
+          return;
         } catch (aiErr) {
-          // If query had a high-confidence local ERP handler (e.g. Raw Material Receiving), fall back seamlessly;
-          // otherwise surface Gemini's error/clarification instead of fabricating an unrelated production report.
-          if (!isAiBackendUnavailable(aiErr) && intent.confidence !== 'high') {
+          if (!isAiBackendUnavailable(aiErr)) {
             setMessages((prev) => [
               ...prev,
               {
                 id: `err-${Date.now()}`,
                 sender: 'assistant',
-                text: `⚠️ ${extractAiErrorMessage(aiErr)}`,
+                text: extractAiErrorMessage(aiErr),
                 timestamp: dayjs().format('hh:mm A'),
               },
             ]);
             return;
           }
+          // Backend unreachable: fall through to the labelled offline estimate.
         }
       }
 
@@ -1528,6 +1386,7 @@ const AiAssistantPage: React.FC = () => {
         tableData: report.tableData,
         auditTrail: report.auditTrail,
         proposedAction: report.proposedAction,
+        legacyEngine: true,
       };
 
       // If user asked for a report AND specified PDF / Excel / WhatsApp in the same sentence
@@ -1583,7 +1442,7 @@ const AiAssistantPage: React.FC = () => {
     if (serverSttAvailableRef.current !== true) {
       if (browserTranscript) {
         setInputText('');
-        await handleSend(`🎤 ${browserTranscript}`);
+        await handleSend(`${browserTranscript}`);
       } else {
         const errorDetails =
           speechError === 'not-allowed' || speechError === 'service-not-allowed'
@@ -1600,7 +1459,7 @@ const AiAssistantPage: React.FC = () => {
           {
             id: `err-${Date.now()}-v`,
             sender: 'assistant',
-            text: `🎙️ ${errorDetails}`,
+            text: `${errorDetails}`,
             timestamp: dayjs().format('hh:mm A'),
           },
         ]);
@@ -1633,7 +1492,7 @@ const AiAssistantPage: React.FC = () => {
         {
           id: `u-${Date.now()}-v`,
           sender: 'user',
-          text: `🎤 ${answer.transcript || answer.question}`,
+          text: `${answer.transcript || answer.question}`,
           timestamp: dayjs().format('hh:mm A'),
           divisionScope: selectedDivisionCode,
         },
@@ -1645,7 +1504,7 @@ const AiAssistantPage: React.FC = () => {
       if (browserTranscript) {
         setLoading(false);
         setInputText('');
-        await handleSend(`🎤 ${browserTranscript}`);
+        await handleSend(`${browserTranscript}`);
         return;
       }
 
@@ -1654,7 +1513,7 @@ const AiAssistantPage: React.FC = () => {
         {
           id: `err-${Date.now()}-v`,
           sender: 'assistant',
-          text: `🎙️ Voice request failed: ${extractAiErrorMessage(err)}`,
+          text: `Voice request failed: ${extractAiErrorMessage(err)}`,
           timestamp: dayjs().format('hh:mm A'),
         },
       ]);
@@ -1736,16 +1595,16 @@ const AiAssistantPage: React.FC = () => {
   const renderChart = (chartData: ReportChartData) => {
     const { type, data, dataKeys, xKey, title } = chartData;
 
-    const gridStroke = isDark ? 'rgba(255, 255, 255, 0.08)' : '#e2e8f0';
-    const axisColor = isDark ? '#94a3b8' : '#64748b';
-    const tooltipBg = isDark ? '#0f172a' : '#ffffff';
-    const tooltipBorder = isDark ? '#334155' : '#cbd5e1';
+    const gridStroke = token.colorBorderSecondary;
+    const axisColor = token.colorTextSecondary;
+    const tooltipBg = token.colorBgContainer;
+    const tooltipBorder = token.colorBorder;
 
     if (type === 'pie') {
       return (
         <div style={{ marginTop: 14 }}>
           {title && (
-            <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: isDark ? '#f8fafc' : '#1e293b' }}>
+            <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: token.colorText }}>
               {title}
             </div>
           )}
@@ -1762,11 +1621,11 @@ const AiAssistantPage: React.FC = () => {
                 labelLine={false}
               >
                 {data.map((entry: any, index: number) => (
-                  <Cell key={`cell-${index}`} fill={entry.fill || CHART_COLORS[index % CHART_COLORS.length]} />
+                  <Cell key={`cell-${index}`} fill={resolveTone(entry.fill, token, CHART_COLORS[index % CHART_COLORS.length])} />
                 ))}
               </Pie>
               <ReTooltip
-                contentStyle={{ background: tooltipBg, borderColor: tooltipBorder, borderRadius: 8, color: isDark ? '#fff' : '#000' }}
+                contentStyle={{ background: tooltipBg, borderColor: tooltipBorder, borderRadius: 8, color: token.colorText }}
                 formatter={(val: any) => formatQty(val)}
               />
               <Legend wrapperStyle={{ color: axisColor }} />
@@ -1780,7 +1639,7 @@ const AiAssistantPage: React.FC = () => {
       return (
         <div style={{ marginTop: 14 }}>
           {title && (
-            <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: isDark ? '#f8fafc' : '#1e293b' }}>
+            <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: token.colorText }}>
               {title}
             </div>
           )}
@@ -1790,12 +1649,12 @@ const AiAssistantPage: React.FC = () => {
               <XAxis dataKey={xKey} stroke={axisColor} tick={{ fontSize: 11, fill: axisColor }} />
               <YAxis stroke={axisColor} tick={{ fontSize: 11, fill: axisColor }} tickFormatter={(v) => formatQty(v)} />
               <ReTooltip
-                contentStyle={{ background: tooltipBg, borderColor: tooltipBorder, borderRadius: 8, color: isDark ? '#fff' : '#000' }}
+                contentStyle={{ background: tooltipBg, borderColor: tooltipBorder, borderRadius: 8, color: token.colorText }}
                 formatter={(val: any) => formatQty(val)}
               />
               <Legend wrapperStyle={{ color: axisColor }} />
               {dataKeys.map((dk) => (
-                <Line key={dk.key} type="monotone" dataKey={dk.key} name={dk.name} stroke={dk.color} strokeWidth={2.5} dot={{ r: 4 }} />
+                <Line key={dk.key} type="monotone" dataKey={dk.key} name={dk.name} stroke={resolveTone(dk.color, token)} strokeWidth={2.5} dot={{ r: 4 }} />
               ))}
             </LineChart>
           </ResponsiveContainer>
@@ -1806,7 +1665,7 @@ const AiAssistantPage: React.FC = () => {
     return (
       <div style={{ marginTop: 14 }}>
         {title && (
-          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: isDark ? '#f8fafc' : '#1e293b' }}>
+          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: token.colorText }}>
             {title}
           </div>
         )}
@@ -1816,12 +1675,12 @@ const AiAssistantPage: React.FC = () => {
             <XAxis dataKey={xKey} stroke={axisColor} tick={{ fontSize: 11, fill: axisColor }} />
             <YAxis stroke={axisColor} tick={{ fontSize: 11, fill: axisColor }} tickFormatter={(v) => formatQty(v)} />
             <ReTooltip
-              contentStyle={{ background: tooltipBg, borderColor: tooltipBorder, borderRadius: 8, color: isDark ? '#fff' : '#000' }}
+              contentStyle={{ background: tooltipBg, borderColor: tooltipBorder, borderRadius: 8, color: token.colorText }}
               formatter={(val: any) => formatQty(val)}
             />
             <Legend wrapperStyle={{ color: axisColor }} />
             {dataKeys.map((dk) => (
-              <Bar key={dk.key} dataKey={dk.key} name={dk.name} fill={dk.color} radius={[4, 4, 0, 0]} />
+              <Bar key={dk.key} dataKey={dk.key} name={dk.name} fill={resolveTone(dk.color, token)} radius={[4, 4, 0, 0]} />
             ))}
           </BarChart>
         </ResponsiveContainer>
@@ -1832,29 +1691,28 @@ const AiAssistantPage: React.FC = () => {
   return (
     <div
       style={{
+        ...aiToneVars(token),
         display: 'flex',
         flexDirection: 'column',
-        height: 'calc(100vh - 70px)',
-        background: isDark ? '#0b1120' : '#f8fafc',
-        color: isDark ? '#f8fafc' : '#0f172a',
+        height: isMobile ? 'calc(100dvh - 70px)' : 'calc(100vh - 70px)',
+        background: token.colorBgLayout,
+        color: token.colorText,
         overflow: 'hidden',
       }}
     >
       {/* ── Top Header (Slim & Modern) ─────────────────────────────────── */}
       <div
         style={{
-          background: isDark
-            ? 'linear-gradient(90deg, #1e3a8a 0%, #0f172a 100%)'
-            : 'linear-gradient(90deg, #1d4ed8 0%, #1e40af 100%)',
-          color: '#ffffff',
+          background: `linear-gradient(90deg, ${token.colorPrimary} 0%, ${token.colorPrimaryActive} 100%)`,
+          color: token.colorTextLightSolid,
           padding: isMobile ? '6px 10px' : '8px 16px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 12,
-          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.2)',
+          boxShadow: token.boxShadowTertiary,
           zIndex: 10,
-          borderBottom: isDark ? '1px solid #1e293b' : 'none',
+          borderBottom: `1px solid ${token.colorBorderSecondary}`,
           minHeight: 50,
         }}
       >
@@ -1874,9 +1732,9 @@ const AiAssistantPage: React.FC = () => {
               icon={isMobile ? <HistoryOutlined /> : sidebarOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
               onClick={() => setSidebarOpen((prev) => !prev)}
               style={{
-                color: '#ffffff',
-                background: 'rgba(255, 255, 255, 0.15)',
-                border: '1px solid rgba(255, 255, 255, 0.25)',
+                color: token.colorTextLightSolid,
+                background: withAlpha(token.colorTextLightSolid, 0.15),
+                border: `1px solid ${withAlpha(token.colorTextLightSolid, 0.25)}`,
                 borderRadius: 6,
                 fontSize: 14,
               }}
@@ -1888,24 +1746,24 @@ const AiAssistantPage: React.FC = () => {
               width: 32,
               height: 32,
               borderRadius: 8,
-              background: 'rgba(255, 255, 255, 0.2)',
+              background: withAlpha(token.colorTextLightSolid, 0.2),
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontSize: 17,
             }}
           >
-            <RobotOutlined style={{ color: '#ffffff' }} />
+            <RobotOutlined style={{ color: token.colorTextLightSolid }} />
           </div>
 
           <div>
             <div style={{ fontWeight: 800, fontSize: 15, letterSpacing: '0.2px', lineHeight: 1.2 }}>
               PWI AI Assistant & Analytics
             </div>
-            <div style={{ fontSize: 10, color: 'rgba(255, 255, 255, 0.85)', display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ fontSize: 10, color: withAlpha(token.colorTextLightSolid, 0.85), display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: 6 }}>
               <span>Live Manufacturing Intelligence</span>
               <span>•</span>
-              <Badge status="processing" color="#10b981" text={<span style={{ color: '#a7f3d0', fontSize: 10 }}>Supabase Live</span>} />
+              <Badge status="processing" color={token.colorSuccess} text={<span style={{ color: withAlpha(token.colorTextLightSolid, 0.85), fontSize: 10 }}>Supabase Live</span>} />
             </div>
           </div>
         </div>
@@ -1917,9 +1775,9 @@ const AiAssistantPage: React.FC = () => {
               icon={<ApiOutlined />}
               onClick={() => navigate('/settings/ai-provider')}
               style={{
-                background: 'rgba(255, 255, 255, 0.15)',
-                color: '#ffffff',
-                borderColor: 'rgba(255, 255, 255, 0.35)',
+                background: withAlpha(token.colorTextLightSolid, 0.15),
+                color: token.colorTextLightSolid,
+                borderColor: withAlpha(token.colorTextLightSolid, 0.35),
                 fontWeight: 600,
                 fontSize: 12,
                 borderRadius: 6,
@@ -1935,13 +1793,13 @@ const AiAssistantPage: React.FC = () => {
             icon={<PlusOutlined />}
             onClick={handleNewChat}
             style={{
-              background: '#ffffff',
-              color: '#1d4ed8',
-              borderColor: '#ffffff',
+              background: token.colorTextLightSolid,
+              color: token.colorPrimary,
+              borderColor: token.colorTextLightSolid,
               fontWeight: 700,
               fontSize: 12,
               borderRadius: 6,
-              boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
+              boxShadow: token.boxShadowTertiary,
             }}
           >
             {!isMobile && 'New Chat'}
@@ -1958,7 +1816,7 @@ const AiAssistantPage: React.FC = () => {
             style={{
               position: 'absolute',
               inset: 0,
-              background: 'rgba(15, 23, 42, 0.45)',
+              background: token.colorBgMask,
               zIndex: 20,
             }}
           />
@@ -1976,15 +1834,15 @@ const AiAssistantPage: React.FC = () => {
                   minWidth: 0,
                   transform: sidebarOpen ? 'translateX(0)' : 'translateX(-102%)',
                   transition: 'transform 0.22s ease, visibility 0.22s',
-                  boxShadow: sidebarOpen ? '4px 0 24px rgba(0, 0, 0, 0.35)' : 'none',
+                  boxShadow: sidebarOpen ? token.boxShadowSecondary : 'none',
                 }
               : {
                   width: sidebarOpen ? 260 : 0,
                   minWidth: sidebarOpen ? 260 : 0,
                   transition: 'width 0.22s cubic-bezier(0.4, 0, 0.2, 1)',
                 }),
-            background: isDark ? '#0f172a' : '#ffffff',
-            borderRight: isDark ? '1px solid #1e293b' : '1px solid #e2e8f0',
+            background: token.colorBgContainer,
+            borderRight: `1px solid ${token.colorBorderSecondary}`,
             display: 'flex',
             flexDirection: 'column',
             overflow: 'hidden',
@@ -1993,7 +1851,7 @@ const AiAssistantPage: React.FC = () => {
           }}
         >
           {/* Sidebar Top: New Chat & Search */}
-          <div style={{ padding: '12px 12px 8px', borderBottom: isDark ? '1px solid #1e293b' : '1px solid #f1f5f9' }}>
+          <div style={{ padding: '12px 12px 8px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
             <Button
               type="dashed"
               block
@@ -2001,8 +1859,8 @@ const AiAssistantPage: React.FC = () => {
               onClick={handleNewChat}
               style={{
                 marginBottom: 10,
-                borderColor: '#3b82f6',
-                color: '#3b82f6',
+                borderColor: token.colorPrimary,
+                color: AI_TONE.primary,
                 fontWeight: 600,
                 fontSize: 12,
                 borderRadius: 8,
@@ -2013,7 +1871,7 @@ const AiAssistantPage: React.FC = () => {
             <Input
               size="small"
               placeholder="Search chat history..."
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
               allowClear
@@ -2027,7 +1885,7 @@ const AiAssistantPage: React.FC = () => {
               style={{
                 fontSize: 10,
                 fontWeight: 700,
-                color: isDark ? '#64748b' : '#94a3b8',
+                color: token.colorTextTertiary,
                 textTransform: 'uppercase',
                 letterSpacing: '0.6px',
                 marginBottom: 6,
@@ -2040,7 +1898,7 @@ const AiAssistantPage: React.FC = () => {
             </div>
 
             {filteredSessions.length === 0 ? (
-              <div style={{ padding: '16px 8px', textAlign: 'center', fontSize: 11, color: isDark ? '#64748b' : '#94a3b8' }}>
+              <div style={{ padding: '16px 8px', textAlign: 'center', fontSize: 11, color: token.colorTextTertiary }}>
                 {historySearch ? 'No matching sessions found' : 'No previous chat sessions yet'}
               </div>
             ) : (
@@ -2056,10 +1914,10 @@ const AiAssistantPage: React.FC = () => {
                         borderRadius: 8,
                         cursor: 'pointer',
                         background: isActive
-                          ? (isDark ? '#1e3a8a' : '#eff6ff')
+                          ? (token.colorPrimaryBg)
                           : 'transparent',
                         border: isActive
-                          ? '1px solid #3b82f6'
+                          ? `1px solid ${token.colorPrimary}`
                           : '1px solid transparent',
                         display: 'flex',
                         alignItems: 'center',
@@ -2068,22 +1926,22 @@ const AiAssistantPage: React.FC = () => {
                         transition: 'all 0.15s ease',
                       }}
                       onMouseEnter={(e) => {
-                        if (!isActive) e.currentTarget.style.background = isDark ? '#1e293b' : '#f8fafc';
+                        if (!isActive) e.currentTarget.style.background = token.colorFillAlter;
                       }}
                       onMouseLeave={(e) => {
                         if (!isActive) e.currentTarget.style.background = 'transparent';
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
-                        <MessageOutlined style={{ color: isActive ? '#3b82f6' : (isDark ? '#64748b' : '#94a3b8'), fontSize: 12 }} />
+                        <MessageOutlined style={{ color: isActive ? token.colorPrimary : (token.colorTextTertiary), fontSize: 12 }} />
                         <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           <div
                             style={{
                               fontSize: 12,
                               fontWeight: isActive ? 700 : 500,
                               color: isActive
-                                ? (isDark ? '#93c5fd' : '#1d4ed8')
-                                : (isDark ? '#e2e8f0' : '#334155'),
+                                ? (token.colorPrimaryText)
+                                : (token.colorText),
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
@@ -2091,7 +1949,7 @@ const AiAssistantPage: React.FC = () => {
                           >
                             {s.title}
                           </div>
-                          <div style={{ fontSize: 10, color: isDark ? '#64748b' : '#94a3b8' }}>
+                          <div style={{ fontSize: 10, color: token.colorTextTertiary }}>
                             {s.timestamp}
                           </div>
                         </div>
@@ -2104,7 +1962,7 @@ const AiAssistantPage: React.FC = () => {
                           icon={<DeleteOutlined style={{ fontSize: 11 }} />}
                           onClick={(e) => handleDeleteSession(s.id, e)}
                           style={{
-                            color: isDark ? '#64748b' : '#94a3b8',
+                            color: token.colorTextTertiary,
                             padding: 0,
                             width: 20,
                             height: 20,
@@ -2123,15 +1981,15 @@ const AiAssistantPage: React.FC = () => {
           <div
             style={{
               padding: '10px 10px',
-              borderTop: isDark ? '1px solid #1e293b' : '1px solid #e2e8f0',
-              background: isDark ? '#0b1120' : '#f8fafc',
+              borderTop: `1px solid ${token.colorBorderSecondary}`,
+              background: token.colorBgLayout,
             }}
           >
             <div
               style={{
                 fontSize: 10,
                 fontWeight: 700,
-                color: isDark ? '#94a3b8' : '#64748b',
+                color: token.colorTextSecondary,
                 textTransform: 'uppercase',
                 letterSpacing: '0.5px',
                 marginBottom: 6,
@@ -2140,7 +1998,7 @@ const AiAssistantPage: React.FC = () => {
                 gap: 5,
               }}
             >
-              <ThunderboltOutlined style={{ color: '#f59e0b' }} /> Quick Analytics
+              <ThunderboltOutlined style={{ color: token.colorWarning }} /> Quick Analytics
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 180, overflowY: 'auto' }}>
               {quickActionChips.map((chip) => (
@@ -2156,21 +2014,21 @@ const AiAssistantPage: React.FC = () => {
                     fontSize: 11,
                     textAlign: 'left',
                     cursor: 'pointer',
-                    background: isDark ? '#1e293b' : '#ffffff',
-                    color: isDark ? '#cbd5e1' : '#334155',
-                    border: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
+                    background: token.colorBgContainer,
+                    color: token.colorText,
+                    border: `1px solid ${token.colorBorderSecondary}`,
                     transition: 'all 0.15s ease',
                   }}
                   onMouseEnter={(e) => {
-                    e.currentTarget.style.borderColor = '#3b82f6';
-                    e.currentTarget.style.color = '#3b82f6';
+                    e.currentTarget.style.borderColor = token.colorPrimary;
+                    e.currentTarget.style.color = token.colorPrimary;
                   }}
                   onMouseLeave={(e) => {
-                    e.currentTarget.style.borderColor = isDark ? '#334155' : '#e2e8f0';
-                    e.currentTarget.style.color = isDark ? '#cbd5e1' : '#334155';
+                    e.currentTarget.style.borderColor = token.colorBorderSecondary;
+                    e.currentTarget.style.color = token.colorText;
                   }}
                 >
-                  <span style={{ fontSize: 12 }}>{chip.icon}</span>
+                  {chip.icon && <span style={{ fontSize: 12 }}>{chip.icon}</span>}
                   <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {chip.label}
                   </span>
@@ -2204,26 +2062,26 @@ const AiAssistantPage: React.FC = () => {
                   width: 76,
                   height: 76,
                   borderRadius: 22,
-                  background: 'linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)',
+                  background: `linear-gradient(135deg, ${token.colorPrimary} 0%, ${token.colorPrimaryActive} 100%)`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: '#ffffff',
+                  color: token.colorTextLightSolid,
                   fontSize: 38,
                   margin: '0 auto 16px',
-                  boxShadow: '0 12px 28px rgba(37, 99, 235, 0.35)',
+                  boxShadow: token.boxShadowSecondary,
                 }}
               >
                 <RobotOutlined />
               </div>
 
-              <h2 style={{ fontSize: 24, fontWeight: 800, color: isDark ? '#f8fafc' : '#0f172a', marginBottom: 6 }}>
+              <h2 style={{ fontSize: 24, fontWeight: 800, color: token.colorText, marginBottom: 6 }}>
                 PWI AI Assistant & Analytics
               </h2>
               <p
                 style={{
                   fontSize: 14,
-                  color: isDark ? '#94a3b8' : '#475569',
+                  color: token.colorTextSecondary,
                   maxWidth: 680,
                   margin: '0 auto 8px',
                   lineHeight: 1.6,
@@ -2242,15 +2100,15 @@ const AiAssistantPage: React.FC = () => {
                   gap: 8,
                   padding: '6px 14px',
                   borderRadius: 20,
-                  background: isDark ? '#1e293b' : '#eff6ff',
-                  border: isDark ? '1px solid #334155' : '1px solid #bfdbfe',
-                  color: isDark ? '#93c5fd' : '#1d4ed8',
+                  background: token.colorPrimaryBg,
+                  border: `1px solid ${token.colorPrimaryBorder}`,
+                  color: token.colorPrimaryText,
                   fontSize: 12,
                   fontWeight: 600,
                   margin: '10px auto 24px',
                 }}
               >
-                <Badge status="processing" color="#3b82f6" />
+                <Badge status="processing" color={token.colorPrimary} />
                 Active Scope: {activeDivisionMeta.name} • Unit: {activeDivisionMeta.uom}
               </div>
 
@@ -2258,7 +2116,7 @@ const AiAssistantPage: React.FC = () => {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+                  gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
                   gap: 10,
                   maxWidth: 880,
                   margin: '0 auto',
@@ -2271,33 +2129,33 @@ const AiAssistantPage: React.FC = () => {
                     style={{
                       padding: '12px 14px',
                       borderRadius: 12,
-                      background: isDark ? '#1e293b' : '#ffffff',
-                      border: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
-                      color: isDark ? '#f8fafc' : '#1e293b',
+                      background: token.colorBgContainer,
+                      border: `1px solid ${token.colorBorderSecondary}`,
+                      color: token.colorText,
                       fontSize: 13,
                       cursor: 'pointer',
                       textAlign: 'left',
                       transition: 'all 0.18s ease',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                      boxShadow: token.boxShadowTertiary,
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 3,
                     }}
                     onMouseEnter={(e) => {
-                      e.currentTarget.style.background = isDark ? '#273549' : '#eff6ff';
-                      e.currentTarget.style.borderColor = '#3b82f6';
+                      e.currentTarget.style.background = token.colorPrimaryBg;
+                      e.currentTarget.style.borderColor = token.colorPrimary;
                       e.currentTarget.style.transform = 'translateY(-1px)';
                     }}
                     onMouseLeave={(e) => {
-                      e.currentTarget.style.background = isDark ? '#1e293b' : '#ffffff';
-                      e.currentTarget.style.borderColor = isDark ? '#334155' : '#e2e8f0';
+                      e.currentTarget.style.background = token.colorBgContainer;
+                      e.currentTarget.style.borderColor = token.colorBorderSecondary;
                       e.currentTarget.style.transform = 'translateY(0)';
                     }}
                   >
-                    <div style={{ fontWeight: 700, color: isDark ? '#93c5fd' : '#1d4ed8' }}>
+                    <div style={{ fontWeight: 700, color: token.colorPrimaryText }}>
                       {item.label}
                     </div>
-                    <div style={{ fontSize: 11, color: isDark ? '#94a3b8' : '#64748b' }}>
+                    <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
                       {item.subtitle}
                     </div>
                   </button>
@@ -2333,15 +2191,15 @@ const AiAssistantPage: React.FC = () => {
                           width: 36,
                           height: 36,
                           borderRadius: '50%',
-                          background: 'linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)',
+                          background: `linear-gradient(135deg, ${token.colorPrimary} 0%, ${token.colorPrimaryActive} 100%)`,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          color: '#ffffff',
+                          color: token.colorTextLightSolid,
                           fontSize: 18,
                           flexShrink: 0,
                           marginTop: 2,
-                          boxShadow: '0 2px 8px rgba(37, 99, 235, 0.25)',
+                          boxShadow: token.boxShadowTertiary,
                         }}
                       >
                         <RobotOutlined />
@@ -2351,21 +2209,19 @@ const AiAssistantPage: React.FC = () => {
                     <div
                       style={{
                         background: msg.sender === 'user'
-                          ? '#2563eb'
-                          : (isDark ? '#1e293b' : '#ffffff'),
+                          ? token.colorPrimary
+                          : (token.colorBgContainer),
                         color: msg.sender === 'user'
-                          ? '#ffffff'
-                          : (isDark ? '#f8fafc' : '#0f172a'),
+                          ? token.colorTextLightSolid
+                          : (token.colorText),
                         padding: isMobile ? '10px 10px' : '14px 18px',
                         borderRadius: msg.sender === 'user' ? '18px 18px 4px 18px' : '18px 18px 18px 4px',
                         fontSize: 14,
                         lineHeight: 1.6,
-                        boxShadow: isDark
-                          ? '0 4px 14px rgba(0, 0, 0, 0.4)'
-                          : '0 2px 10px rgba(0, 0, 0, 0.06)',
+                        boxShadow: token.boxShadowSecondary,
                         border: msg.sender === 'user'
                           ? 'none'
-                          : (isDark ? '1px solid #334155' : '1px solid #e2e8f0'),
+                          : (`1px solid ${token.colorBorderSecondary}`),
                         wordBreak: 'break-word',
                         flex: msg.sender === 'assistant' ? 1 : undefined,
                         minWidth: 0,
@@ -2382,12 +2238,19 @@ const AiAssistantPage: React.FC = () => {
                             gap: 8,
                             paddingBottom: 10,
                             marginBottom: 12,
-                            borderBottom: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
+                            borderBottom: `1px solid ${token.colorBorderSecondary}`,
                           }}
                         >
-                          <div style={{ fontWeight: 800, fontSize: 15, color: isDark ? '#93c5fd' : '#1d4ed8' }}>
-                            📊 {msg.reportTitle}
+                          <div style={{ fontWeight: 800, fontSize: 15, color: token.colorPrimaryText }}>
+                            {msg.reportTitle}
                           </div>
+                          {msg.legacyEngine && (
+                            <Tooltip title="The AI backend was unreachable, so this was estimated by the browser report engine. It is not a live database answer.">
+                              <Tag color="warning" style={{ margin: 0 }}>
+                                Offline estimate — browser report engine, not live SQL
+                              </Tag>
+                            </Tooltip>
+                          )}
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                             {msg.divisionScope && (
                               <Tag color="blue" style={{ margin: 0 }}>{msg.divisionScope}</Tag>
@@ -2396,7 +2259,7 @@ const AiAssistantPage: React.FC = () => {
                               <Tag color="cyan" style={{ margin: 0 }}>{msg.departmentScope}</Tag>
                             )}
                             {msg.periodLabel && (
-                              <Tag color="purple" style={{ margin: 0 }}>📅 {msg.periodLabel}</Tag>
+                              <Tag color="purple" style={{ margin: 0 }}>{msg.periodLabel}</Tag>
                             )}
                             {/* Executive Export Action Suite: WhatsApp, PDF, Excel, Copy */}
                             <Tooltip title="Format & share on WhatsApp">
@@ -2405,9 +2268,9 @@ const AiAssistantPage: React.FC = () => {
                                 icon={<WhatsAppOutlined />}
                                 onClick={() => handleOpenWhatsAppModal(msg)}
                                 style={{
-                                  background: '#16a34a',
-                                  borderColor: '#16a34a',
-                                  color: '#ffffff',
+                                  background: token.colorSuccess,
+                                  borderColor: token.colorSuccess,
+                                  color: token.colorTextLightSolid,
                                   fontWeight: 700,
                                   fontSize: 11.5,
                                   borderRadius: 6,
@@ -2423,9 +2286,9 @@ const AiAssistantPage: React.FC = () => {
                                   icon={<FilePdfOutlined />}
                                   onClick={() => handleExportPdf(msg)}
                                   style={{
-                                    background: '#dc2626',
-                                    borderColor: '#dc2626',
-                                    color: '#ffffff',
+                                    background: token.colorError,
+                                    borderColor: token.colorError,
+                                    color: token.colorTextLightSolid,
                                     fontWeight: 700,
                                     fontSize: 11.5,
                                     borderRadius: 6,
@@ -2442,9 +2305,9 @@ const AiAssistantPage: React.FC = () => {
                                   icon={<FileExcelOutlined />}
                                   onClick={() => handleExportExcel(msg)}
                                   style={{
-                                    background: '#059669',
-                                    borderColor: '#059669',
-                                    color: '#ffffff',
+                                    background: token.colorSuccessActive,
+                                    borderColor: token.colorSuccessActive,
+                                    color: token.colorTextLightSolid,
                                     fontWeight: 700,
                                     fontSize: 11.5,
                                     borderRadius: 6,
@@ -2459,7 +2322,7 @@ const AiAssistantPage: React.FC = () => {
                       )}
 
                       {/* Text Summary (renders **bold** and `code` cleanly without raw asterisks) */}
-                      <div style={{ color: msg.sender === 'user' ? '#ffffff' : (isDark ? '#f8fafc' : '#0f172a') }}>
+                      <div style={{ color: msg.sender === 'user' ? token.colorTextLightSolid : (token.colorText) }}>
                         {msg.sender === 'assistant' ? renderRichText(msg.text) : msg.text}
                       </div>
 
@@ -2470,8 +2333,8 @@ const AiAssistantPage: React.FC = () => {
                             marginTop: 12,
                             padding: 14,
                             borderRadius: 10,
-                            border: '1.5px solid #16a34a',
-                            background: isDark ? 'rgba(22, 163, 74, 0.10)' : '#f0fdf4',
+                            border: `1.5px solid ${token.colorSuccess}`,
+                            background: token.colorSuccessBg,
                           }}
                         >
                           <div
@@ -2483,10 +2346,10 @@ const AiAssistantPage: React.FC = () => {
                               gap: 8,
                               marginBottom: 10,
                               paddingBottom: 8,
-                              borderBottom: isDark ? '1px solid rgba(22, 163, 74, 0.35)' : '1px solid #bbf7d0',
+                              borderBottom: `1px solid ${token.colorSuccessBorder}`,
                             }}
                           >
-                            <span style={{ fontWeight: 800, color: '#16a34a', fontSize: 13 }}>
+                            <span style={{ fontWeight: 800, color: token.colorSuccess, fontSize: 13 }}>
                               <WhatsAppOutlined /> Ready-to-Share WhatsApp Report
                             </span>
                             <div style={{ display: 'flex', gap: 8 }}>
@@ -2507,7 +2370,7 @@ const AiAssistantPage: React.FC = () => {
                                 type="primary"
                                 icon={<WhatsAppOutlined />}
                                 onClick={() => shareAiReportOnWhatsApp(buildAiReportWhatsAppText(msg))}
-                                style={{ background: '#16a34a', borderColor: '#16a34a', fontWeight: 700 }}
+                                style={{ background: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 700 }}
                               >
                                 Send on WhatsApp
                               </Button>
@@ -2550,18 +2413,18 @@ const AiAssistantPage: React.FC = () => {
                             margin: '14px 0',
                             padding: 14,
                             borderRadius: 10,
-                            background: isDark ? '#1c1917' : '#fffbeb',
-                            border: isDark ? '1.5px solid #d97706' : '1.5px solid #f59e0b',
+                            background: token.colorWarningBg,
+                            border: `1.5px solid ${token.colorWarning}`,
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, color: isDark ? '#fbbf24' : '#b45309', fontSize: 14 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, color: token.colorWarningText, fontSize: 14 }}>
                             <SafetyCertificateOutlined />
                             <span>Executive Authorization Guard — Safe Confirmation Required</span>
                           </div>
-                          <div style={{ fontSize: 12.5, color: isDark ? '#e7e5e4' : '#78350f', margin: '8px 0' }}>
+                          <div style={{ fontSize: 12.5, color: token.colorText, margin: '8px 0' }}>
                             {msg.proposedAction.description}. The AI Assistant requires explicit confirmation before executing modifications to protect ERP audit integrity:
                           </div>
-                          <div style={{ fontSize: 12, padding: '8px 10px', background: isDark ? '#292524' : '#fef3c7', borderRadius: 6, fontFamily: 'monospace' }}>
+                          <div style={{ fontSize: 12, padding: '8px 10px', background: token.colorWarningBg, borderRadius: 6, fontFamily: 'monospace' }}>
                             <div><strong>Operation:</strong> {msg.proposedAction.actionType}</div>
                             <div><strong>Target Entity:</strong> {msg.proposedAction.target}</div>
                             {msg.proposedAction.oldValue !== undefined && <div><strong>Current Recorded Value:</strong> {msg.proposedAction.oldValue}</div>}
@@ -2571,7 +2434,7 @@ const AiAssistantPage: React.FC = () => {
                             <Button
                               size="small"
                               type="primary"
-                              style={{ background: '#f59e0b', borderColor: '#f59e0b' }}
+                              style={{ background: token.colorWarning, borderColor: token.colorWarning }}
                               onClick={() => message.success('Action logged and submitted for managerial approval.')}
                             >
                               Authorize & Queue
@@ -2608,9 +2471,9 @@ const AiAssistantPage: React.FC = () => {
                               if (record?.isSectionHeader) {
                                 return {
                                   style: {
-                                    background: isDark ? 'rgba(99, 102, 241, 0.22)' : '#eef2ff',
-                                    borderTop: isDark ? '2px solid #6366f1' : '2px solid #4f46e5',
-                                    borderBottom: isDark ? '1px solid #4f46e5' : '1px solid #c7d2fe',
+                                    background: token.colorPrimaryBg,
+                                    borderTop: `2px solid ${token.colorPrimary}`,
+                                    borderBottom: `1px solid ${token.colorPrimaryBorder}`,
                                     fontWeight: 700,
                                   },
                                 };
@@ -2618,9 +2481,9 @@ const AiAssistantPage: React.FC = () => {
                               if (record?.isGrandTotal) {
                                 return {
                                   style: {
-                                    background: isDark ? 'rgba(16, 185, 129, 0.16)' : '#ecfdf5',
-                                    borderTop: '2px solid #10b981',
-                                    borderBottom: '2px solid #10b981',
+                                    background: token.colorSuccessBg,
+                                    borderTop: `2px solid ${token.colorSuccess}`,
+                                    borderBottom: `2px solid ${token.colorSuccess}`,
                                     fontWeight: 700,
                                   },
                                 };
@@ -2628,9 +2491,9 @@ const AiAssistantPage: React.FC = () => {
                               if (record?.isSubtotal) {
                                 return {
                                   style: {
-                                    background: isDark ? 'rgba(59, 130, 246, 0.14)' : '#eff6ff',
-                                    borderTop: '1.5px solid #3b82f6',
-                                    borderBottom: '1px solid #bfdbfe',
+                                    background: token.colorPrimaryBg,
+                                    borderTop: `1.5px solid ${token.colorPrimary}`,
+                                    borderBottom: `1px solid ${token.colorPrimaryBorder}`,
                                     fontWeight: 600,
                                   },
                                 };
@@ -2653,7 +2516,7 @@ const AiAssistantPage: React.FC = () => {
                               fontWeight: 700,
                               textTransform: 'uppercase',
                               letterSpacing: '0.05em',
-                              color: isDark ? '#94a3b8' : '#64748b',
+                              color: token.colorTextSecondary,
                               marginBottom: 8,
                             }}
                           >
@@ -2671,21 +2534,21 @@ const AiAssistantPage: React.FC = () => {
                               <div
                                 key={idx}
                                 style={{
-                                  background: isDark ? 'rgba(255, 255, 255, 0.04)' : '#f8fafc',
-                                  border: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
+                                  background: token.colorFillAlter,
+                                  border: `1px solid ${token.colorBorderSecondary}`,
                                   borderRadius: 10,
                                   padding: '10px 12px',
-                                  borderLeft: `3px solid ${kpi.color || '#3b82f6'}`,
+                                  borderLeft: `3px solid ${kpi.color || token.colorPrimary}`,
                                 }}
                               >
-                                <div style={{ fontSize: 11, color: isDark ? '#94a3b8' : '#64748b', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11, color: token.colorTextSecondary, fontWeight: 600 }}>
                                   {kpi.title}
                                 </div>
-                                <div style={{ fontSize: 17, fontWeight: 800, color: kpi.color || (isDark ? '#f8fafc' : '#0f172a'), marginTop: 2 }}>
-                                  {kpi.value} <span style={{ fontSize: 11, fontWeight: 500, color: isDark ? '#94a3b8' : '#64748b' }}>{kpi.unit || ''}</span>
+                                <div style={{ fontSize: 17, fontWeight: 800, color: kpi.color || (token.colorText), marginTop: 2 }}>
+                                  {kpi.value} <span style={{ fontSize: 11, fontWeight: 500, color: token.colorTextSecondary }}>{kpi.unit || ''}</span>
                                 </div>
                                 {kpi.subtitle && (
-                                  <div style={{ fontSize: 10.5, color: isDark ? '#64748b' : '#94a3b8', marginTop: 2 }}>
+                                  <div style={{ fontSize: 10.5, color: token.colorTextTertiary, marginTop: 2 }}>
                                     {kpi.subtitle}
                                   </div>
                                 )}
@@ -2702,10 +2565,10 @@ const AiAssistantPage: React.FC = () => {
                             marginTop: 10,
                             padding: '8px 12px',
                             borderRadius: 6,
-                            background: isDark ? 'rgba(0,0,0,0.25)' : 'rgba(0,0,0,0.02)',
-                            border: isDark ? '1px dashed #334155' : '1px dashed #cbd5e1',
+                            background: token.colorFillQuaternary,
+                            border: `1px dashed ${token.colorBorder}`,
                             fontSize: 11,
-                            color: isDark ? '#94a3b8' : '#64748b',
+                            color: token.colorTextSecondary,
                             display: 'flex',
                             flexWrap: 'wrap',
                             justifyContent: 'space-between',
@@ -2727,7 +2590,7 @@ const AiAssistantPage: React.FC = () => {
                   <div
                     style={{
                       fontSize: 11,
-                      color: isDark ? '#94a3b8' : '#64748b',
+                      color: token.colorTextSecondary,
                       marginTop: 5,
                       marginLeft: msg.sender === 'assistant' ? 46 : 0,
                       marginRight: msg.sender === 'user' ? 8 : 0,
@@ -2744,9 +2607,9 @@ const AiAssistantPage: React.FC = () => {
                           <Button
                             type="text"
                             size="small"
-                            icon={<WhatsAppOutlined style={{ color: '#16a34a' }} />}
+                            icon={<WhatsAppOutlined style={{ color: token.colorSuccess }} />}
                             onClick={() => handleOpenWhatsAppModal(msg)}
-                            style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: '#16a34a', fontWeight: 600 }}
+                            style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: token.colorSuccess, fontWeight: 600 }}
                           >
                             WhatsApp
                           </Button>
@@ -2756,9 +2619,9 @@ const AiAssistantPage: React.FC = () => {
                             <Button
                               type="text"
                               size="small"
-                              icon={<FilePdfOutlined style={{ color: '#ef4444' }} />}
+                              icon={<FilePdfOutlined style={{ color: token.colorError }} />}
                               onClick={() => handleExportPdf(msg)}
-                              style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: '#ef4444', fontWeight: 600 }}
+                              style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: token.colorError, fontWeight: 600 }}
                             >
                               PDF
                             </Button>
@@ -2769,9 +2632,9 @@ const AiAssistantPage: React.FC = () => {
                             <Button
                               type="text"
                               size="small"
-                              icon={<FileExcelOutlined style={{ color: '#10b981' }} />}
+                              icon={<FileExcelOutlined style={{ color: token.colorSuccess }} />}
                               onClick={() => handleExportExcel(msg)}
-                              style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: '#10b981', fontWeight: 600 }}
+                              style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: token.colorSuccess, fontWeight: 600 }}
                             >
                               Excel
                             </Button>
@@ -2781,9 +2644,9 @@ const AiAssistantPage: React.FC = () => {
                           <Button
                             type="text"
                             size="small"
-                            icon={copiedId === msg.id ? <CheckOutlined style={{ color: '#10b981' }} /> : <CopyOutlined />}
+                            icon={copiedId === msg.id ? <CheckOutlined style={{ color: token.colorSuccess }} /> : <CopyOutlined />}
                             onClick={() => handleCopy(msg)}
-                            style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: isDark ? '#94a3b8' : '#64748b' }}
+                            style={{ fontSize: 11.5, padding: '0 6px', height: 'auto', color: token.colorTextSecondary }}
                           >
                             Copy
                           </Button>
@@ -2801,11 +2664,11 @@ const AiAssistantPage: React.FC = () => {
                       width: 36,
                       height: 36,
                       borderRadius: '50%',
-                      background: 'linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)',
+                      background: `linear-gradient(135deg, ${token.colorPrimary} 0%, ${token.colorPrimaryActive} 100%)`,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      color: '#ffffff',
+                      color: token.colorTextLightSolid,
                       fontSize: 18,
                     }}
                   >
@@ -2813,21 +2676,21 @@ const AiAssistantPage: React.FC = () => {
                   </div>
                   <div
                     style={{
-                      background: isDark ? '#1e293b' : '#ffffff',
+                      background: token.colorBgContainer,
                       padding: '12px 18px',
                       borderRadius: '16px 16px 16px 4px',
-                      border: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
+                      border: `1px solid ${token.colorBorderSecondary}`,
                       display: 'flex',
                       alignItems: 'center',
                       gap: 10,
-                      color: isDark ? '#cbd5e1' : '#475569',
+                      color: token.colorTextSecondary,
                       fontSize: 13,
                     }}
                   >
                     <Spin size="small" />
                     <span>
                       {loadingKind === 'voice'
-                        ? `🎙️ Transcribing your audio & querying live ERP data for ${activeDivisionMeta.name}…`
+                        ? `Transcribing your audio & querying live ERP data for ${activeDivisionMeta.name}…`
                         : `Analyzing live ERP production, operator and machine metrics for ${activeDivisionMeta.name}...`}
                     </span>
                   </div>
@@ -2842,12 +2705,10 @@ const AiAssistantPage: React.FC = () => {
       {/* ── Bottom Input Dock: Division & Dept Selectors + Ask Anything Input + Sticky Settings Gear + Voice Mic ── */}
       <div
         style={{
-          background: isDark ? '#0f172a' : '#ffffff',
-          borderTop: isDark ? '1px solid #1e293b' : '1px solid #e2e8f0',
+          background: token.colorBgContainer,
+          borderTop: `1px solid ${token.colorBorderSecondary}`,
           padding: isMobile ? '8px 8px calc(8px + env(safe-area-inset-bottom, 0px))' : '10px 20px',
-          boxShadow: isDark
-            ? '0 -4px 18px rgba(0,0,0,0.5)'
-            : '0 -2px 14px rgba(0,0,0,0.04)',
+          boxShadow: token.boxShadowTertiary,
           zIndex: 10,
         }}
       >
@@ -2859,20 +2720,16 @@ const AiAssistantPage: React.FC = () => {
               alignItems: 'center',
               gap: isMobile ? 6 : 8,
               flexWrap: 'wrap',
-              background: isDark ? '#1e293b' : '#f8fafc',
+              background: token.colorFillAlter,
               border: isListening
-                ? '1.5px solid #ef4444'
-                : isDark
-                ? '1.5px solid #3b82f6'
-                : '1.5px solid #bfdbfe',
+                ? `1.5px solid ${token.colorError}`
+                : `1.5px solid ${token.colorPrimaryBorder}`,
               borderRadius: isMobile ? 18 : 28,
               padding: isMobile ? '8px' : '6px 8px 6px 12px',
               transition: 'all 0.2s ease',
               boxShadow: isListening
-                ? '0 0 14px rgba(239, 68, 68, 0.45)'
-                : isDark
-                ? '0 2px 10px rgba(0,0,0,0.35)'
-                : '0 2px 8px rgba(37, 99, 235, 0.06)',
+                ? `0 0 14px ${withAlpha(token.colorError, 0.45)}`
+                : token.boxShadowTertiary,
             }}
           >
             {/* Bottom-Anchored Division Selector (inline next to chat input) */}
@@ -2885,7 +2742,7 @@ const AiAssistantPage: React.FC = () => {
                 ...(isMobile ? { flex: '1 1 calc(50% - 4px)', minWidth: 0 } : { flexShrink: 0 }),
               }}
             >
-              <ApartmentOutlined style={{ color: '#3b82f6', fontSize: 13 }} />
+              <ApartmentOutlined style={{ color: token.colorPrimary, fontSize: 13 }} />
               <Select
                 size="small"
                 value={selectedDivisionCode}
@@ -2909,7 +2766,7 @@ const AiAssistantPage: React.FC = () => {
                 ...(isMobile ? { flex: '1 1 calc(50% - 4px)', minWidth: 0 } : { flexShrink: 0 }),
               }}
             >
-              <FilterOutlined style={{ color: '#0284c7', fontSize: 12 }} />
+              <FilterOutlined style={{ color: token.colorInfo, fontSize: 12 }} />
               <Select
                 size="small"
                 value={selectedDepartment}
@@ -2939,7 +2796,7 @@ const AiAssistantPage: React.FC = () => {
                   : {
                       flexShrink: 0,
                       paddingRight: 6,
-                      borderRight: isDark ? '1px solid #334155' : '1px solid #cbd5e1',
+                      borderRight: `1px solid ${token.colorBorder}`,
                     }),
               }}
             >
@@ -2947,7 +2804,7 @@ const AiAssistantPage: React.FC = () => {
                 <DatePicker
                   size="small"
                   format="DD-MMM-YYYY"
-                  placeholder="📅 Select Date"
+                  placeholder="Select Date"
                   allowClear
                   value={selectedDate ? dayjs(selectedDate) : null}
                   onChange={(d) => {
@@ -2985,7 +2842,7 @@ const AiAssistantPage: React.FC = () => {
                 minWidth: isMobile ? 0 : 200,
                 order: 4,
                 fontSize: 13.5,
-                color: isDark ? '#f8fafc' : '#0f172a',
+                color: token.colorText,
               }}
               disabled={loading}
             />
@@ -3009,28 +2866,20 @@ const AiAssistantPage: React.FC = () => {
                     <SettingOutlined
                       style={{
                         color: settingsOpen
-                          ? '#3b82f6'
+                          ? token.colorPrimary
                           : uomOverride === 'Gross'
-                          ? '#10b981'
-                          : isDark
-                          ? '#cbd5e1'
-                          : '#475569',
+                          ? token.colorSuccess
+                          : token.colorTextSecondary,
                         fontSize: 16,
                       }}
                     />
                   }
                   style={{
                     background: settingsOpen
-                      ? isDark
-                        ? '#1e3a8a'
-                        : '#dbeafe'
+                      ? token.colorPrimaryBg
                       : uomOverride === 'Gross'
-                      ? isDark
-                        ? '#064e3b'
-                        : '#d1fae5'
-                      : isDark
-                      ? '#334155'
-                      : '#e2e8f0',
+                      ? token.colorSuccessBg
+                      : token.colorBorderSecondary,
                     width: 36,
                     height: 36,
                     flexShrink: 0,
@@ -3068,15 +2917,15 @@ const AiAssistantPage: React.FC = () => {
                     shape="circle"
                     icon={
                       isListening ? (
-                        <AudioMutedOutlined style={{ color: '#ffffff', fontSize: 16 }} />
+                        <AudioMutedOutlined style={{ color: token.colorTextLightSolid, fontSize: 16 }} />
                       ) : (
-                        <AudioOutlined style={{ color: isDark ? '#93c5fd' : '#2563eb', fontSize: 16 }} />
+                        <AudioOutlined style={{ color: token.colorPrimaryText, fontSize: 16 }} />
                       )
                     }
                     onClick={handleMicToggle}
                     disabled={loading}
                     style={{
-                      background: isListening ? '#ef4444' : isDark ? '#334155' : '#e2e8f0',
+                      background: isListening ? token.colorError : token.colorBorderSecondary,
                       width: 36,
                       height: 36,
                       flexShrink: 0,
@@ -3098,8 +2947,8 @@ const AiAssistantPage: React.FC = () => {
                 loading={loading}
                 disabled={loading}
                 style={{
-                  background: '#2563eb',
-                  borderColor: '#2563eb',
+                  background: token.colorPrimary,
+                  borderColor: token.colorPrimary,
                   width: 36,
                   height: 36,
                   flexShrink: 0,
@@ -3120,18 +2969,18 @@ const AiAssistantPage: React.FC = () => {
               marginTop: 5,
               padding: '0 8px',
               fontSize: 11,
-              color: isDark ? '#94a3b8' : '#64748b',
+              color: token.colorTextSecondary,
             }}
           >
             <div>
-              💡 <span>Active Scope: <strong>{activeDivisionMeta.name}</strong> • Department: <strong>{selectedDepartment === 'ALL' ? 'All Departments' : selectedDepartment}</strong> • Unit: <strong>{activeDivisionMeta.uom}</strong>{!isMobile && (activeLlmLabel ? ` • ${activeLlmLabel}` : ' • Supabase PostgreSQL Live')}</span>
+              <span>Active Scope: <strong>{activeDivisionMeta.name}</strong> • Department: <strong>{selectedDepartment === 'ALL' ? 'All Departments' : selectedDepartment}</strong> • Unit: <strong>{activeDivisionMeta.uom}</strong>{!isMobile && (activeLlmLabel ? ` • ${activeLlmLabel}` : ' • Supabase PostgreSQL Live')}</span>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <Tooltip title="Helpful">
-                <Button type="text" size="small" icon={<LikeOutlined />} style={{ color: isDark ? '#94a3b8' : '#64748b', fontSize: 12 }} />
+                <Button type="text" size="small" icon={<LikeOutlined />} style={{ color: token.colorTextSecondary, fontSize: 12 }} />
               </Tooltip>
               <Tooltip title="Not helpful">
-                <Button type="text" size="small" icon={<DislikeOutlined />} style={{ color: isDark ? '#94a3b8' : '#64748b', fontSize: 12 }} />
+                <Button type="text" size="small" icon={<DislikeOutlined />} style={{ color: token.colorTextSecondary, fontSize: 12 }} />
               </Tooltip>
             </div>
           </div>
@@ -3146,7 +2995,7 @@ const AiAssistantPage: React.FC = () => {
       width={680}
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <WhatsAppOutlined style={{ color: '#16a34a', fontSize: 18 }} />
+          <WhatsAppOutlined style={{ color: token.colorSuccess, fontSize: 18 }} />
           <span>WhatsApp Report Preview &amp; Share</span>
         </div>
       }
@@ -3183,7 +3032,7 @@ const AiAssistantPage: React.FC = () => {
             <Button
               type="primary"
               icon={<WhatsAppOutlined />}
-              style={{ background: '#16a34a', borderColor: '#16a34a', fontWeight: 700 }}
+              style={{ background: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 700 }}
               onClick={() => shareAiReportOnWhatsApp(whatsappDraftText)}
             >
               Open WhatsApp &amp; Send
@@ -3192,7 +3041,7 @@ const AiAssistantPage: React.FC = () => {
         </div>
       }
     >
-      <div style={{ marginBottom: 8, fontSize: 12.5, color: isDark ? '#94a3b8' : '#475569' }}>
+      <div style={{ marginBottom: 8, fontSize: 12.5, color: token.colorTextSecondary }}>
         This report is formatted for WhatsApp and has been automatically copied to your clipboard. You can edit the text below if needed, or click <strong>Open WhatsApp &amp; Send</strong> to share directly:
       </div>
       <Input.TextArea

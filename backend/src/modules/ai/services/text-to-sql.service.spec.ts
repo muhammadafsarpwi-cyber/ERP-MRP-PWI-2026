@@ -235,6 +235,7 @@ describe('TextToSqlService — machine-wise shape enforcement & chart payload', 
         renderSchemaPrompt: jest.fn().mockReturnValue(''),
         renderDivisionsPrompt: jest.fn().mockReturnValue(''),
         renderDepartmentsPrompt: jest.fn().mockReturnValue(''),
+        forAccess: jest.fn((c) => c),
       } as any,
       {} as any,
       { ensureReady: jest.fn().mockResolvedValue(undefined), runSelect } as any,
@@ -252,5 +253,80 @@ describe('TextToSqlService — machine-wise shape enforcement & chart payload', 
     expect(ans.clarificationOptions).toHaveLength(2);
     expect(ans.meta.model).toBe('gemini-2.0-flash');
     expect(runSelect).not.toHaveBeenCalled();
+  });
+
+  describe('caller access (H3, H5, H7)', () => {
+    const access = {
+      erpUserId: '33333333-3333-4333-8333-333333333333',
+      authUserId: 'auth-1',
+      email: 'floor@example.com',
+      companyId: '44444444-4444-4444-8444-444444444444',
+      canViewFinancials: false,
+      canViewSql: false,
+    };
+    const build = (
+      llmAnswer: Record<string, unknown>,
+      rows: Record<string, unknown>[] = [{ division_id: 'x', qty: 5 }],
+      guardedSql = 'SELECT 1 FROM t',
+    ) => {
+      const fakeConfig = { get: (_key: string, fallback: unknown) => fallback };
+      const log = jest.fn().mockResolvedValue({ id: 'log-1' });
+      const generateJson = jest.fn().mockResolvedValue(llmAnswer);
+      const forAccess = jest.fn((c) => c);
+      const svc = new TextToSqlService(
+        fakeConfig as any,
+        { getActiveProviderInfo: jest.fn().mockResolvedValue({ model: 'm' }), generateJson } as any,
+        {
+          getCatalog: jest.fn().mockResolvedValue({ tables: [], divisions: [], departments: [], schema: 'public', generatedAt: '' }),
+          renderSchemaPrompt: jest.fn().mockReturnValue(''),
+          renderDivisionsPrompt: jest.fn().mockReturnValue(''),
+          renderDepartmentsPrompt: jest.fn().mockReturnValue(''),
+          forAccess,
+        } as any,
+        { validate: jest.fn().mockReturnValue({ ok: true, sql: guardedSql }) } as any,
+        {
+          ensureReady: jest.fn().mockResolvedValue(undefined),
+          runSelect: jest.fn().mockResolvedValue({ ok: true, rows, columns: Object.keys(rows[0] ?? {}), rowCount: rows.length, truncated: false }),
+        } as any,
+        {} as any,
+        { log } as any,
+      );
+      return { svc, log, generateJson, forAccess };
+    };
+
+    it('hides SQL from callers without ai.sql.view and masks financials in the catalog', async () => {
+      const { svc, forAccess, generateJson } = build({ sql: 'SELECT 1 FROM t', explanation_en: 'ok' });
+      const ans = await svc.ask({ question: 'show production', allowedDivisionIds: undefined, mode: 'text', access });
+      expect(ans.sql).toBe('');
+      expect(ans.meta.sqlHidden).toBe(true);
+      expect(ans.meta.financialMasked).toBe(true);
+      expect(forAccess).toHaveBeenCalledWith(expect.anything(), { canViewFinancials: false });
+      // H6: provider resolved for the caller's organization
+      expect(generateJson.mock.calls[0][3]).toBe(access.companyId);
+    });
+
+    it('returns rows exactly as the database produced them (no post-filter)', async () => {
+      const rows = [{ customer_name: 'Pakistan Wire Industries', qty: 1 }, { customer_name: 'Crown', qty: 2 }];
+      const { svc } = build({ sql: 'x' }, rows, 'SELECT customer_name, qty FROM ai_v_sales_orders');
+      const ans = await svc.ask({ question: 'top customers', allowedDivisionIds: undefined, mode: 'text', access });
+      expect(ans.rowCount).toBe(2);
+    });
+
+    it('fills the Urdu block only when Urdu is requested', async () => {
+      const llm = { sql: 'SELECT 1 FROM t', explanation_en: 'Total production', explanation_ur: 'کل پیداوار' };
+      const en = await build(llm).svc.ask({ question: 'total production', allowedDivisionIds: undefined, mode: 'text', access });
+      expect(en.explanation.ur).toBe('');
+      const ur = await build(llm).svc.ask({ question: 'total production', allowedDivisionIds: undefined, mode: 'text', access, language: 'ur' });
+      expect(ur.explanation.ur).toBe('کل پیداوار');
+    });
+
+    it('writes an audit row with the erp user id, company and division scope', async () => {
+      const { svc, log } = build({ sql: 'SELECT 1 FROM t' });
+      await svc.ask({ question: 'q?', allowedDivisionIds: ['d1'], mode: 'text', access, uiDivisionId: 'd1' });
+      const entry = log.mock.calls[0][0];
+      expect(entry.actorUserId).toBe(access.erpUserId);
+      const details = JSON.parse(entry.details);
+      expect(details).toMatchObject({ companyId: access.companyId, uiDivisionId: 'd1', allowedDivisionIds: ['d1'], status: 'success' });
+    });
   });
 });

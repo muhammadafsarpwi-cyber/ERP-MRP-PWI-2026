@@ -85,8 +85,8 @@ export class AiProviderConfigController {
   @UseGuards(PermissionGuard)
   @RequirePermission('ai.settings.delete')
   @ApiOperation({ summary: 'Delete an AI provider configuration profile' })
-  async remove(@Param('id') id: string) {
-    const res = await this.service.delete(id);
+  async remove(@Param('id') id: string, @Req() req: any) {
+    const res = await this.service.delete(id, this.extractOrgId(req));
     return { success: true, message: res.message };
   }
 
@@ -95,8 +95,8 @@ export class AiProviderConfigController {
   @RequirePermission('ai.settings.create', 'ai.settings.update')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Test live connectivity to an AI provider without saving' })
-  async testConnection(@Body() dto: TestAiProviderConnectionDto) {
-    const result = await this.service.testConnection(dto);
+  async testConnection(@Body() dto: TestAiProviderConnectionDto, @Req() req: any) {
+    const result = await this.service.testConnection(dto, this.extractOrgId(req));
     return { success: true, data: result };
   }
 
@@ -105,8 +105,8 @@ export class AiProviderConfigController {
   @RequirePermission('ai.settings.view', 'ai.settings.create', 'ai.settings.update')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Fetch live model IDs and quota information available for a provider API key' })
-  async listModels(@Body() dto: ListAiProviderModelsDto) {
-    const data = await this.service.listModels(dto);
+  async listModels(@Body() dto: ListAiProviderModelsDto, @Req() req: any) {
+    const data = await this.service.listModels(dto, this.extractOrgId(req));
     return { success: true, data };
   }
 }

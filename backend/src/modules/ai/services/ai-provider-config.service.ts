@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, FindOptionsWhere, IsNull, Repository } from 'typeorm';
 import {
   AiProviderConfig,
   AiProviderPlatform,
@@ -73,10 +73,18 @@ export class AiProviderConfigService {
   }
 
   /**
-   * Find raw config by ID (internal use).
+   * Where-clause for one config, scoped to the caller's organization: its own
+   * configs plus global (org_id NULL) ones. Another org's config is invisible.
    */
-  async findRawById(id: string): Promise<AiProviderConfig> {
-    const item = await this.configRepo.findOne({ where: { id } });
+  private scopedWhere(id: string, orgId?: string): FindOptionsWhere<AiProviderConfig>[] {
+    return orgId ? [{ id, orgId }, { id, orgId: IsNull() }] : [{ id }];
+  }
+
+  /**
+   * Find raw config by ID (internal use), scoped to the caller's organization.
+   */
+  async findRawById(id: string, orgId?: string): Promise<AiProviderConfig> {
+    const item = await this.configRepo.findOne({ where: this.scopedWhere(id, orgId) });
     if (!item) {
       throw new NotFoundException(`AI Provider Configuration with ID '${id}' not found`);
     }
@@ -87,6 +95,7 @@ export class AiProviderConfigService {
    * Create a new AI provider config.
    */
   async create(dto: CreateAiProviderConfigDto, orgId?: string): Promise<MaskedAiProviderConfig> {
+    if (dto.baseApiUrl) this.assertSafeBaseUrl(dto.providerPlatform, dto.baseApiUrl);
     return this.dataSource.transaction(async (manager) => {
       // If setting as primary, clear any existing primary in this org
       if (dto.isPrimaryDefault) {
@@ -120,10 +129,28 @@ export class AiProviderConfigService {
    */
   async update(id: string, dto: UpdateAiProviderConfigDto, orgId?: string): Promise<MaskedAiProviderConfig> {
     return this.dataSource.transaction(async (manager) => {
-      const existing = await manager.findOne(AiProviderConfig, { where: { id } });
+      const existing = await manager.findOne(AiProviderConfig, { where: this.scopedWhere(id, orgId) });
       if (!existing) {
         throw new NotFoundException(`AI Provider Configuration with ID '${id}' not found`);
       }
+
+      // A stored key is bound to the endpoint it was saved for. Changing the
+      // platform or base URL without re-entering the key would let an editor
+      // redirect the saved secret to a server of their choice.
+      const freshKey = Boolean(dto.apiKey && !dto.apiKey.includes('••••'));
+      const nextPlatform = dto.providerPlatform ?? existing.providerPlatform;
+      const nextBaseUrl =
+        dto.baseApiUrl !== undefined ? dto.baseApiUrl?.trim() || null : existing.baseApiUrl;
+      const endpointChanged =
+        nextPlatform !== existing.providerPlatform ||
+        this.normalizeUrl(nextBaseUrl, nextPlatform) !==
+          this.normalizeUrl(existing.baseApiUrl, existing.providerPlatform);
+      if (endpointChanged && existing.encryptedApiKey && !freshKey) {
+        throw new BadRequestException(
+          'Re-enter the API key when changing the provider platform or base API URL.',
+        );
+      }
+      if (dto.baseApiUrl) this.assertSafeBaseUrl(nextPlatform, dto.baseApiUrl);
 
       // If switching to primary, reset other primaries
       if (dto.isPrimaryDefault && !existing.isPrimaryDefault) {
@@ -158,7 +185,7 @@ export class AiProviderConfigService {
    */
   async setPrimary(id: string, orgId?: string): Promise<MaskedAiProviderConfig> {
     return this.dataSource.transaction(async (manager) => {
-      const target = await manager.findOne(AiProviderConfig, { where: { id } });
+      const target = await manager.findOne(AiProviderConfig, { where: this.scopedWhere(id, orgId) });
       if (!target) {
         throw new NotFoundException(`AI Provider Configuration with ID '${id}' not found`);
       }
@@ -180,8 +207,8 @@ export class AiProviderConfigService {
   /**
    * Delete an AI provider config.
    */
-  async delete(id: string): Promise<{ success: boolean; message: string }> {
-    const existing = await this.findRawById(id);
+  async delete(id: string, orgId?: string): Promise<{ success: boolean; message: string }> {
+    const existing = await this.findRawById(id, orgId);
     await this.configRepo.remove(existing);
     return { success: true, message: `AI Provider '${existing.configurationLabel}' removed successfully.` };
   }
@@ -189,27 +216,34 @@ export class AiProviderConfigService {
   /**
    * Test connection to a proposed or existing provider.
    */
-  async testConnection(dto: TestAiProviderConnectionDto): Promise<TestConnectionResult> {
+  async testConnection(dto: TestAiProviderConnectionDto, orgId?: string): Promise<TestConnectionResult> {
     let resolvedKey = dto.apiKey?.trim();
+    let platform = dto.providerPlatform;
+    let baseApiUrl = dto.baseApiUrl;
 
-    // If testing an existing configuration and no new key was entered in the form
+    // If testing an existing configuration and no new key was entered in the form,
+    // the STORED key may only ever be sent to the STORED endpoint.
     if (dto.configId && (!resolvedKey || resolvedKey.includes('••••'))) {
-      const existing = await this.findRawById(dto.configId);
+      const existing = await this.findRawById(dto.configId, orgId);
       resolvedKey = existing.encryptedApiKey ? decryptSecret(existing.encryptedApiKey) : '';
+      platform = existing.providerPlatform;
+      baseApiUrl = existing.baseApiUrl ?? undefined;
+    } else if (baseApiUrl) {
+      this.assertSafeBaseUrl(platform, baseApiUrl);
     }
 
     if (
       !resolvedKey &&
-      dto.providerPlatform !== 'custom_openai' // Local Ollama might not require a key
+      platform !== 'custom_openai' // Local Ollama might not require a key
     ) {
       throw new BadRequestException('API key is required to test the connection.');
     }
 
     return this.universalLlm.testProviderConnection({
-      providerPlatform: dto.providerPlatform,
+      providerPlatform: platform,
       apiKey: resolvedKey,
       modelId: dto.modelId,
-      baseApiUrl: dto.baseApiUrl,
+      baseApiUrl,
       temperature: dto.temperature,
       maxOutputTokens: dto.maxOutputTokens,
     });
@@ -218,23 +252,61 @@ export class AiProviderConfigService {
   /**
    * List live models and quota details available for this provider platform and API key.
    */
-  async listModels(dto: ListAiProviderModelsDto): Promise<FetchModelsResult> {
+  async listModels(dto: ListAiProviderModelsDto, orgId?: string): Promise<FetchModelsResult> {
     let resolvedKey = dto.apiKey?.trim();
+    let platform = dto.providerPlatform;
+    let baseApiUrl = dto.baseApiUrl;
 
     if (dto.configId && (!resolvedKey || resolvedKey.includes('••••'))) {
-      const existing = await this.findRawById(dto.configId);
+      const existing = await this.findRawById(dto.configId, orgId);
       resolvedKey = existing.encryptedApiKey ? decryptSecret(existing.encryptedApiKey) : '';
+      platform = existing.providerPlatform;
+      baseApiUrl = existing.baseApiUrl ?? undefined;
+    } else if (baseApiUrl) {
+      this.assertSafeBaseUrl(platform, baseApiUrl);
     }
 
-    if (!resolvedKey && dto.providerPlatform !== 'custom_openai') {
+    if (!resolvedKey && platform !== 'custom_openai') {
       throw new BadRequestException('API key is required to list available models.');
     }
 
     return this.universalLlm.fetchRemoteModels({
-      providerPlatform: dto.providerPlatform,
+      providerPlatform: platform,
       apiKey: resolvedKey,
-      baseApiUrl: dto.baseApiUrl,
+      baseApiUrl,
     });
+  }
+
+  /** Comparable form of a base URL (default URL when empty, no trailing slash). */
+  private normalizeUrl(url: string | null | undefined, platform: AiProviderPlatform): string {
+    const value = (url ?? '').trim() || this.universalLlm.getDefaultBaseUrl(platform) || '';
+    return value.replace(/\/+$/, '').toLowerCase();
+  }
+
+  /**
+   * Base URLs must be absolute https URLs without embedded credentials.
+   * Plain http is accepted only for a self-hosted OpenAI-compatible server on
+   * this machine (e.g. Ollama on localhost).
+   */
+  private assertSafeBaseUrl(platform: AiProviderPlatform, url: string): void {
+    let parsed: URL;
+    try {
+      parsed = new URL(url.trim());
+    } catch {
+      throw new BadRequestException('Base API URL is not a valid URL.');
+    }
+    if (parsed.username || parsed.password) {
+      throw new BadRequestException('Base API URL must not contain credentials.');
+    }
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      platform === 'custom_openai' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      throw new BadRequestException(
+        'Base API URL must use https (http is allowed only for a custom server on localhost).',
+      );
+    }
   }
 
   /**

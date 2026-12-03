@@ -39,6 +39,65 @@ export class ReadOnlyDataSourceService implements OnModuleDestroy {
 
   constructor(private readonly config: ConfigService) {}
 
+  /** Catalog schema, validated so it can be used as a search_path value. */
+  private get schema(): string {
+    const schema = this.config.get<string>('DB_SCHEMA', 'public');
+    return /^[a-z_][a-z0-9_]*$/.test(schema) ? schema : 'public';
+  }
+
+  /**
+   * Refuse to serve AI queries from a privileged database identity.
+   *
+   * The read-only transaction stops writes, but it does not stop a privileged
+   * login from READING everything (auth.users, vault, other companies' rows
+   * past RLS). The AI must authenticate as the dedicated `erp_ai_reader` role:
+   * no superuser / BYPASSRLS / CREATEROLE / CREATEDB / REPLICATION, and no
+   * write privilege on any table in the ERP schema.
+   */
+  private async assertLeastPrivilege(ds: DataSource): Promise<void> {
+    const rows = (await ds.query(
+      `SELECT r.rolname,
+              r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, r.rolreplication,
+              EXISTS (
+                SELECT 1 FROM pg_tables t
+                 WHERE t.schemaname = $1
+                   AND has_table_privilege(format('%I.%I', t.schemaname, t.tablename),
+                                           'INSERT,UPDATE,DELETE,TRUNCATE')
+              ) AS can_write
+         FROM pg_roles r
+        WHERE r.rolname = current_user`,
+      [this.schema],
+    )) as Array<{
+      rolname: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      rolcreaterole: boolean;
+      rolcreatedb: boolean;
+      rolreplication: boolean;
+      can_write: boolean;
+    }>;
+    const role = rows[0];
+    const problems = !role
+      ? ['role attributes could not be read']
+      : [
+          role.rolsuper && 'SUPERUSER',
+          role.rolbypassrls && 'BYPASSRLS',
+          role.rolcreaterole && 'CREATEROLE',
+          role.rolcreatedb && 'CREATEDB',
+          role.rolreplication && 'REPLICATION',
+          role.can_write && 'write privilege on ERP tables',
+        ].filter((p): p is string => Boolean(p));
+    if (problems.length > 0) {
+      throw Object.assign(
+        new Error(
+          `AI database login "${role?.rolname ?? 'unknown'}" is privileged (${problems.join(', ')}). ` +
+            "Set AI_DB_USERNAME / AI_DB_PASSWORD to the least-privileged 'erp_ai_reader' role.",
+        ),
+        { code: 'AI_DB_PRIVILEGED_ROLE' },
+      );
+    }
+  }
+
   /** Lazily create + initialise the read-only DataSource (deduped). */
   private async acquire(): Promise<DataSource> {
     if (this.dataSource?.isInitialized) return this.dataSource;
@@ -48,7 +107,15 @@ export class ReadOnlyDataSourceService implements OnModuleDestroy {
       const options = aiReadonlyDataSourceOptions(this.config);
       this.initializing = new DataSource(options)
         .initialize()
-        .then((ds) => {
+        .then(async (ds) => {
+          // FAIL-CLOSED: never run AI-generated SQL as a privileged login
+          // (e.g. the Supabase `postgres` user). See assertLeastPrivilege.
+          try {
+            await this.assertLeastPrivilege(ds);
+          } catch (err) {
+            await ds.destroy().catch(() => undefined);
+            throw err;
+          }
           this.dataSource = ds;
           // Structural narrowing (avoids a deep typeorm/* import that breaks
           // ts-jest module resolution): the options are always postgres here.
@@ -93,7 +160,22 @@ export class ReadOnlyDataSourceService implements OnModuleDestroy {
       // level, re-assert it per transaction. The timeout value is Math.floor-ed
       // above, so this interpolation is not an injection vector.
       await queryRunner.query('BEGIN TRANSACTION READ ONLY');
-      await queryRunner.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
+      // Transaction-scoped guardrails in ONE round trip. These are applied
+      // here (not only via the connection `options`) because the Supabase
+      // transaction pooler (port 6543) silently ignores startup parameters.
+      const guard = (await queryRunner.query(
+        `SELECT set_config('statement_timeout', $1, true) AS st,
+                set_config('lock_timeout', '3s', true) AS lt,
+                set_config('idle_in_transaction_session_timeout', '10s', true) AS it,
+                set_config('search_path', $2, true) AS sp,
+                current_setting('transaction_read_only') AS ro`,
+        [String(timeoutMs), this.schema],
+      )) as Array<{ ro: string }>;
+      if (guard[0]?.ro !== 'on') {
+        throw Object.assign(new Error('Read-only transaction could not be established.'), {
+          code: 'AI_NOT_READ_ONLY',
+        });
+      }
 
       const rows = (await queryRunner.query(sql, options.params)) as T[];
 
@@ -145,8 +227,8 @@ export class ReadOnlyDataSourceService implements OnModuleDestroy {
         code: 'AI_DB_UNAVAILABLE',
         message: `The AI assistant's read-only database connection is unavailable: ${probe.detail}`,
         details:
-          'Run supabase/migrations/20261015000000_erp_00073_ai_assistant.sql to create the ' +
-          "'erp_ai_reader' role, then set AI_DB_USERNAME / AI_DB_PASSWORD in backend/.env.",
+          "Run migration 1826000000000-AiReaderLeastPrivilege (grants + RLS read policy for the 'erp_ai_reader' role), " +
+          'then set AI_DB_USERNAME / AI_DB_PASSWORD in backend/.env to that role (on Supabase: erp_ai_reader.<project-ref>).',
       },
     });
   }
@@ -155,8 +237,12 @@ export class ReadOnlyDataSourceService implements OnModuleDestroy {
   private humanizeError(err: unknown): string {
     const error = err as { message?: string; code?: string };
     switch (error?.code) {
+      case 'AI_DB_PRIVILEGED_ROLE':
+        return error.message ?? 'The AI database login is privileged.';
+      case 'AI_NOT_READ_ONLY':
+        return 'Blocked: the database did not confirm a read-only transaction.';
       case '42501':
-        return 'Permission denied: the AI role lacks SELECT on this table (add it to migration erp_00073, section 4).';
+        return 'Permission denied: this table or schema is not readable by the AI role (sensitive data, or not yet granted to erp_ai_reader).';
       case '25P02':
         return 'In failed transaction state (the read-only guard rejected a write attempt).';
       case '28P01':

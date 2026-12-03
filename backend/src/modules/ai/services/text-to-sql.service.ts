@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { aiConfig } from '../../../config/ai.config';
 import { ActivityLogService } from '../../audit/services/activity-log.service';
@@ -14,6 +14,10 @@ import { EmptyResultAdvisorService } from './empty-result-advisor.service';
 import { UniversalLlmService } from './universal-llm.service';
 import { SchemaCatalogService } from './schema-catalog.service';
 import { SqlGuardService } from './sql-guard.service';
+import { AiCallerAccess } from './ai-access.service';
+
+/** Urdu / Arabic script detection (for the dedicated Urdu explanation block). */
+const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
 
 export interface AskInput {
   question: string;
@@ -29,6 +33,13 @@ export interface AskInput {
   /** Preferred response language ('en' default; 'ur' if user requested Urdu/Roman Urdu). */
   language?: 'en' | 'ur';
   mode: 'text' | 'voice';
+  /**
+   * Caller identity, company and AI permissions (AiAccessService). Required in
+   * production; optional only so isolated unit tests can omit it.
+   */
+  access?: AiCallerAccess;
+  /** Division the user picked in the UI ('ALL' or a UUID) — recorded in the audit log. */
+  uiDivisionId?: string;
   userId?: string;
   userEmail?: string;
   ipAddress?: string;
@@ -87,17 +98,43 @@ export class TextToSqlService {
     }
 
     const startedAt = Date.now();
-    await this.db.ensureReady();
+    const access = input.access;
+    const canViewSql = access?.canViewSql ?? false;
+    const maskFinancial = access ? !access.canViewFinancials : false;
+    const orgId = access?.companyId;
 
-    const catalog = await this.catalogService.getCatalog();
-    const activeProvider = await this.llm.getActiveProviderInfo().catch(() => null);
+    try {
+      await this.db.ensureReady();
+    } catch (err) {
+      // H7: only SQL-authorised users see connection/role internals.
+      if (!canViewSql && err instanceof HttpException) {
+        throw new ServiceUnavailableException({
+          success: false,
+          error: {
+            code: 'AI_DB_UNAVAILABLE',
+            message: 'The AI assistant is temporarily unavailable. Please try again later or contact your administrator.',
+          },
+        });
+      }
+      throw err;
+    }
+
+    const fullCatalog = await this.catalogService.getCatalog();
+    // H2: financial tables/columns disappear from the prompt AND the allow-list.
+    const catalog = this.catalogService.forAccess(fullCatalog, {
+      canViewFinancials: !maskFinancial,
+    });
+    const activeProvider = await this.llm.getActiveProviderInfo(orgId).catch(() => null);
     const activeModelLabel = activeProvider?.model || this.cfg.gemini.model;
     const guardCtx = {
       catalog,
       allowedDivisionIds: input.allowedDivisionIds,
       maxRows: this.cfg.query.maxRows,
-      actor: { userId: input.userId, email: input.userEmail },
+      actor: { userId: access?.erpUserId ?? input.userId, email: access?.email ?? input.userEmail },
+      companyId: orgId,
+      maskFinancial,
     };
+    const wantsUrdu = input.language === 'ur' || URDU_SCRIPT_RE.test(question);
 
     let llmMs = 0;
     let lastIssue = '';
@@ -115,10 +152,12 @@ export class TextToSqlService {
             dateFrom: input.dateFrom,
             dateTo: input.dateTo,
             periodLabel: input.periodLabel,
-            language: input.language,
+            language: wantsUrdu ? 'ur' : input.language,
+            maskFinancial,
           }),
           this.buildUserPrompt(question, previousSql, lastIssue),
           0,
+          orgId,
         );
       } finally {
         llmMs += Date.now() - llmStarted;
@@ -139,7 +178,10 @@ export class TextToSqlService {
           detectedLanguage: input.detectedLanguage,
           sql: '',
           assumption: candidate.assumption,
-          explanation: { en: clarificationText, ur: '' },
+          explanation: {
+            en: clarificationText,
+            ur: wantsUrdu ? (candidate.explanation_ur ?? '').trim() : '',
+          },
           clarificationOptions: options,
           confidence: candidate.confidence ?? 0.5,
           columns: [],
@@ -154,10 +196,11 @@ export class TextToSqlService {
             totalMs,
             divisionsScopedTo:
               input.allowedDivisionIds === undefined ? ('ALL' as const) : input.allowedDivisionIds.length,
+            financialMasked: maskFinancial,
           },
         };
-        this.audit(input, answer);
-        return answer;
+        await this.audit(input, answer);
+        return this.forCaller(answer, canViewSql);
       }
 
       const sql = (candidate?.sql ?? '').trim();
@@ -210,7 +253,9 @@ export class TextToSqlService {
         totalMs,
         divisionsScopedTo:
           input.allowedDivisionIds === undefined ? ('ALL' as const) : input.allowedDivisionIds.length,
+        financialMasked: maskFinancial,
       };
+      const explanationUr = wantsUrdu ? (candidate.explanation_ur ?? '').trim() : '';
 
       let answer: AiAnswer;
       if (execution.rowCount === 0) {
@@ -219,6 +264,7 @@ export class TextToSqlService {
           sql: validation.sql,
           catalog,
           allowedDivisionIds: input.allowedDivisionIds,
+          orgId,
         });
         answer = {
           status: 'empty',
@@ -230,7 +276,7 @@ export class TextToSqlService {
           assumption: candidate.assumption,
           explanation: {
             en: candidate.explanation_en ?? 'The query ran successfully, but no matching records were found.',
-            ur: '',
+            ur: explanationUr,
           },
           confidence: candidate.confidence,
           columns: execution.columns,
@@ -242,20 +288,9 @@ export class TextToSqlService {
           meta,
         };
       } else {
-        const isCustomerOrSalesAsk =
-          /\b(top\s+customers?|customer(\s+sales|\s+volume)?|sales\s+volume|client\s+sales|customers?|clients?|گاہک)\b/i.test(
-            question,
-          );
-        const filteredRows = isCustomerOrSalesAsk
-          ? execution.rows.filter((row) => {
-            const nameCandidate = String(
-              row.customer_name ?? row.customer ?? row.company_name ?? row.name ?? '',
-            ).trim();
-            if (!nameCandidate) return true;
-            return !/pakistan\s*wire(\s*industries)?|\bpwi\b/i.test(nameCandidate);
-          })
-          : execution.rows;
-
+        // M7: rows are returned exactly as PostgreSQL produced them. Business
+        // exclusions (e.g. our own company never appearing as a customer) are
+        // expressed in the SQL itself, so counts, totals and charts always agree.
         answer = {
           status: 'success',
           mode: input.mode,
@@ -266,29 +301,32 @@ export class TextToSqlService {
           assumption: candidate.assumption,
           explanation: {
             en: candidate.explanation_en ?? 'Here are the matching ERP records.',
-            ur: '',
+            ur: explanationUr,
           },
           confidence: candidate.confidence,
           columns: execution.columns,
-          rows: filteredRows,
-          rowCount: filteredRows.length,
+          rows: execution.rows,
+          rowCount: execution.rows.length,
           truncated: execution.truncated,
           chart: this.buildChartMetadata(question, execution.columns, candidate.chart),
           meta,
         };
       }
 
-      this.audit(input, answer);
-      return answer;
+      await this.audit(input, answer);
+      return this.forCaller(answer, canViewSql);
     }
 
     // ── All attempts exhausted → explain, never leak internals ──────────────
-    this.auditFailure(input, question, lastIssue);
+    await this.auditFailure(input, question, lastIssue);
     throw new BadRequestException({
       success: false,
       error: {
         code: 'AI_SQL_FAILED',
-        message: `I could not translate that question into a safe query: ${lastIssue}`,
+        // H7: raw guard / PostgreSQL detail (table & column names) only for SQL-authorised users.
+        message: canViewSql
+          ? `I could not translate that question into a safe query: ${lastIssue}`
+          : 'I could not build a safe, permitted query for that question. Please rephrase it or narrow it to a division, department or date range.',
         details:
           'Try naming the division (SPT / PL / City), the item or employee involved, and a date range — ' +
           'for example: "SPT division ki last month ki production entries".',
@@ -308,6 +346,7 @@ export class TextToSqlService {
       dateTo?: string;
       periodLabel?: string;
       language?: 'en' | 'ur';
+      maskFinancial?: boolean;
     },
   ): string {
     const today = new Date().toISOString().slice(0, 10);
@@ -327,8 +366,13 @@ export class TextToSqlService {
         : `ACTIVE UI DATE WINDOW: Today is ${today}. If user says "this month", use DATE_TRUNC('month', CURRENT_DATE)::date to CURRENT_DATE.`;
     const languageRule =
       activeScope?.language === 'ur'
-        ? 'If the user wrote in Urdu or Roman Urdu, you may reply in polite Urdu/Roman Urdu inside explanation_en; otherwise write strictly in clean, professional English.'
-        : 'All explanations, headings, and labels MUST be written strictly in clean, professional English (reply in Urdu/Roman Urdu only if the user explicitly writes in Urdu/Roman Urdu).';
+        ? 'Write "explanation_en" in clean, professional English AND write the same explanation in natural Urdu script (اردو) in "explanation_ur". Never mix the two languages in one field.'
+        : 'All explanations, headings, and labels MUST be written strictly in clean, professional English. Leave "explanation_ur" as an empty string.';
+    const financialRule = activeScope?.maskFinancial
+      ? `# FINANCIAL DATA IS RESTRICTED FOR THIS USER
+- Costs, prices, amounts, balances, margins, ledgers and payroll are NOT available to this user and are not in the schema below.
+- Never try to compute or infer money values. If the question is purely financial, set "needs_clarification": true and politely explain in "clarification_question" that financial figures require finance access, offering quantity-based alternatives.`
+      : '';
 
     return `You are the SQL engine of "PWI ERP", a manufacturing ERP/MRP system (NestJS + PostgreSQL) 
 used by a Pakistani factory with multiple divisions/business units.
@@ -338,6 +382,22 @@ ${languageRule}
 - ${activeDivPrompt}
 - ${activeDeptPrompt}
 - ${activeDatePrompt}
+
+${financialRule}
+
+# CURATED REPORT VIEWS (PREFER THESE)
+Tables named ai_v_* (marked [CURATED VIEW — PREFER THIS]) are pre-joined, division-aware reports. Use them first:
+- ai_v_production_ledger — dept-wise / item-wise / machine-wise production, targets, scrap & downtime per entry.
+- ai_v_store_stock — stock balances per item & warehouse; filter is_store_item = true for store items.
+- ai_v_store_issues — store material issues to departments / machines (tool & spare consumption).
+- ai_v_tool_runs — machine tooling / belt / component life runs (life used %, run number, lifecycle status).
+- ai_v_job_cards — maintenance job cards with machine, department, status, open flag and downtime.
+- ai_v_customer_credit — customer credit holds, credit terms and outstanding position.
+- ai_v_customer_aging — open sales invoices with days overdue and aging bucket.
+- ai_v_sales_orders / ai_v_sales_deliveries — sales orders and dispatches with customer names.
+- ai_v_purchase_orders — purchase orders with supplier, division, import stage, ETD / ETA.
+- ai_v_purchase_requisitions — purchase requisitions with status and expected dates.
+Sales documents and their customers exist ONLY in these sales views (ai_v_sales_*, ai_v_customer_*).
 
 # CLARIFYING FOLLOW-UPS (NEVER GUESS AN UNRELATED TABLE)
 - If the user's question is genuinely ambiguous or missing critical intent (for example, simply typing "raw material" or "stock" without making clear whether they mean *Raw Material Received* vs *Current Closing RM Stock*, or an underspecified query whose target metric is unclear), DO NOT fabricate an unrelated production table!
@@ -351,9 +411,9 @@ Translate the user's question (English, Urdu, or mixed) into ONE PostgreSQL read
 1. Produce ONLY a single SELECT statement. No INSERT/UPDATE/DELETE/DDL/CTAS. NO semicolons. NO comments.
 2. Use ONLY the tables/columns listed in the SCHEMA section below. Join strictly via the listed foreign keys.
 3. Never use positional parameters ($1). Inline literals directly: 'text', 123, DATE '2026-01-01'.
-4. ROW-LEVEL SECURITY (critical): if any referenced table is [DIVISION-SCOPED], then \`division_id\` MUST be 
-   the FIRST column of the top-level SELECT list (and included in GROUP BY for aggregates). Without it the 
-   query is rejected and must be repaired.
+4. Company and division security are applied automatically to every table you read — do not add
+   company_id filters yourself. For [DIVISION-SCOPED] tables, include \`division_id\` as the FIRST column of
+   the top-level SELECT list (and in GROUP BY for aggregates) so results can be labelled by division.
 5. Always add ORDER BY for deterministic output and LIMIT 200 (aggregates: LIMIT 100). Counts/GROUP BY are 
    fine when the user asks for totals.
 6. Prefer explicit JOIN ... ON over implicit joins. Use COALESCE for nullable grouping keys.
@@ -369,8 +429,8 @@ Translate the user's question (English, Urdu, or mixed) into ONE PostgreSQL read
     • "Customers" and "Suppliers" are distinct entities. NEVER return supplier data (suppliers, purchase_orders, goods_receipt_notes) or internal company records (e.g. Pakistan Wire Industries, companies table) when a user asks about "Customers" or "Sales".
     • NEVER query the "production_entries" table for customer sales volume.
     • "Pakistan Wire Industries" (or PWI) is our own company name (the manufacturer/supplier). It must NEVER appear as a customer in any sales report. ALWAYS filter it out:
-      WHERE c.name NOT ILIKE '%Pakistan Wire%' AND c.name NOT ILIKE '%PWI%'
-    • When asked for "Top Customers by sales volume" or customer rankings, strictly query sales_orders, sales_invoices, or client-facing tables. Do NOT fetch procurement or master record data.
+      WHERE customer_name NOT ILIKE '%Pakistan Wire%' AND customer_name NOT ILIKE '%PWI%'
+    • When asked for "Top Customers by sales volume" or customer rankings, strictly query ai_v_sales_orders, ai_v_sales_deliveries, ai_v_customer_credit or ai_v_customer_aging. Do NOT fetch procurement or master record data.
 13. PRODUCTION VS ITEMS / MACHINES:
     • When a user asks for "Machine Production", "Department Production", "Spoke Division production", or operational throughput, return actual operational production logs (production_entries).
     • Do NOT substitute a production query with a general item list (items) or inventory master data.
@@ -419,8 +479,8 @@ D) "division-wise", "per division", "compare divisions" → GROUP BY division (d
 E) "day-wise"/"daily"/"by date" → GROUP BY pe.entry_date (date_trunc for wider ranges).
 F) "department-wise" → GROUP BY departments.name via pe.department_id.
 G) "top customers", "customers by sales volume", "customer sales", "client sales", "dispatched to <customer>" → CUSTOMER DISPATCH & ORDER BALANCE:
-   • JOIN erp_sales.customers c (or customers c) on customer_id across sales_orders / sales_deliveries.
-   • ALWAYS filter out our company: WHERE c.name NOT ILIKE '%Pakistan Wire%' AND c.name NOT ILIKE '%PWI%'.
+   • Query ai_v_sales_orders / ai_v_sales_deliveries (they already carry customer_code and customer_name).
+   • ALWAYS filter out our company: WHERE customer_name NOT ILIKE '%Pakistan Wire%' AND customer_name NOT ILIKE '%PWI%'.
    • If the user names a specific customer (e.g., "Crown", "Crown Fit", "Ali Shah", "SSD Autos"), strictly filter WHERE c.name ILIKE '%<name>%' OR c.customer_code ILIKE '%<name>%' and return item-wise dispatch & pending order breakdown (date/doc #, item code & name, ordered, dispatched, pending balance) instead of listing unrelated customers.
    • NEVER query production_entries, suppliers, or company records.
 H) "department production", "spoke division production", "operational production" → PRODUCTION LOGS:
@@ -582,7 +642,7 @@ L) RAW MATERIAL RECEIVING & RAW MATERIAL STOCK BALANCE ("raw material received",
   "sql": "SELECT ...",
   "assumption": "one line in English",
   "explanation_en": "concise summary strictly in clean professional English only",
-  "explanation_ur": "",
+  "explanation_ur": "same explanation in natural Urdu script ONLY when Urdu was requested, otherwise empty",
   "confidence": 0.0,
   "chart": {
     "chartType": "bar",                  // bar for wise/per-x comparisons, line for time series,
@@ -785,15 +845,15 @@ ${this.catalogService.renderDepartmentsPrompt(catalog, allowedDivisionIds)}`;
         // "customer", "top customers", "customers by sales volume", "sales volume", "client"
         pattern: /\b(top\s+customers?|customer(\s+sales|\s+volume)?|sales\s+volume|client\s+sales|customers?|clients?|گاہک)\b/i,
         requireAll: [
-          /\b(customers|sales_orders|sales_invoices|sales_order_items)\b/i,
+          /\b(customers|sales_orders|sales_invoices|sales_order_items|ai_v_sales_orders|ai_v_sales_deliveries|ai_v_customer_credit|ai_v_customer_aging)\b/i,
         ],
         forbidAny: [
           /\b(suppliers|purchase_orders|goods_receipt_notes|grn|production_entries|items)\b/i,
         ],
         repairHint:
           'SHAPE REPAIR REQUIRED: Customers and Suppliers/Production are distinct entities. For Customer/Sales volume questions, ' +
-          'strictly query client-facing invoice/order tables (sales_orders, sales_invoices, customers). NEVER query production_entries, suppliers, or procurement records, ' +
-          'and ALWAYS omit our own manufacturing registry name "Pakistan Wire Industries" via WHERE c.name NOT ILIKE \'%Pakistan Wire Industries%\' AND c.name NOT ILIKE \'%Pakistan Wire%\'.',
+          'strictly query the curated sales views (ai_v_sales_orders, ai_v_sales_deliveries, ai_v_customer_credit, ai_v_customer_aging). NEVER query production_entries, suppliers, or procurement records, ' +
+          'and ALWAYS omit our own company via WHERE customer_name NOT ILIKE \'%Pakistan Wire%\' AND customer_name NOT ILIKE \'%PWI%\'.',
       },
       {
         // "department production", "spoke division production", "machine production"
@@ -998,40 +1058,62 @@ ${this.catalogService.renderDepartmentsPrompt(catalog, allowedDivisionIds)}`;
 
   // ── auditing ──────────────────────────────────────────────────────────────
 
-  private audit(input: AskInput, answer: AiAnswer): void {
-    void this.activityLog
-      .log({
-        actorUserId: input.userId,
-        actorEmail: input.userEmail,
-        action: `AI_${input.mode.toUpperCase()}_QUERY`,
-        targetType: 'ai_assistant',
-        targetName: answer.status,
-        // Question + SQL + row count only — NEVER the returned business data.
-        details: JSON.stringify({
-          question: input.question.slice(0, 500),
-          sql: answer.sql.slice(0, 2000),
-          rowCount: answer.rowCount,
-          attempts: answer.meta.attempts,
-          totalMs: answer.meta.totalMs,
-        }).slice(0, 4000),
-        ipAddress: input.ipAddress,
-        userAgent: input.userAgent,
-      })
-      .catch((err: Error) => this.logger.warn(`AI audit log failed: ${err.message}`));
+  /** H7: callers without `ai.sql.view` never receive the generated SQL. */
+  private forCaller(answer: AiAnswer, canViewSql: boolean): AiAnswer {
+    if (canViewSql) return answer;
+    return { ...answer, sql: '', meta: { ...answer.meta, sqlHidden: true } };
   }
 
-  private auditFailure(input: AskInput, question: string, issue: string): void {
-    void this.activityLog
-      .log({
-        actorUserId: input.userId,
-        actorEmail: input.userEmail,
-        action: `AI_${input.mode.toUpperCase()}_QUERY_FAILED`,
-        targetType: 'ai_assistant',
-        targetName: 'failed',
-        details: JSON.stringify({ question: question.slice(0, 500), issue: issue.slice(0, 1000) }).slice(0, 4000),
-        ipAddress: input.ipAddress,
-        userAgent: input.userAgent,
-      })
-      .catch(() => undefined);
+  /**
+   * H3: one activity_logs row per AI request. `actor_user_id` references
+   * erp_users(id) — the earlier code passed the Supabase auth id, so every
+   * insert failed the foreign key silently. Awaited so the row is written
+   * before the response; ActivityLogService never throws.
+   */
+  private async audit(input: AskInput, answer: AiAnswer): Promise<void> {
+    await this.writeAudit(input, `AI_${input.mode.toUpperCase()}_QUERY`, answer.status, {
+      status: answer.status,
+      // Question + SQL + row count only — NEVER the returned business data.
+      sql: answer.sql.slice(0, 2000),
+      rowCount: answer.rowCount,
+      attempts: answer.meta.attempts,
+      totalMs: answer.meta.totalMs,
+      financialMasked: Boolean(answer.meta.financialMasked),
+    });
+  }
+
+  private async auditFailure(input: AskInput, _question: string, issue: string): Promise<void> {
+    await this.writeAudit(input, `AI_${input.mode.toUpperCase()}_QUERY_FAILED`, 'failed', {
+      status: 'failed',
+      issue: issue.slice(0, 1000),
+    });
+  }
+
+  private async writeAudit(
+    input: AskInput,
+    action: string,
+    targetName: string,
+    extra: Record<string, unknown>,
+  ): Promise<void> {
+    const access = input.access;
+    const entry = await this.activityLog.log({
+      actorUserId: access?.erpUserId ?? undefined,
+      actorEmail: access?.email ?? input.userEmail,
+      action,
+      targetType: 'ai_assistant',
+      targetName,
+      details: JSON.stringify({
+        question: input.question.slice(0, 500),
+        companyId: access?.companyId ?? null,
+        uiDivisionId: input.uiDivisionId ?? 'ALL',
+        allowedDivisionIds: input.allowedDivisionIds ?? 'ALL',
+        departmentId: input.departmentId ?? null,
+        language: input.language ?? 'en',
+        ...extra,
+      }).slice(0, 4000),
+      ipAddress: input.ipAddress,
+      userAgent: input.userAgent,
+    });
+    if (!entry) this.logger.error(`AI audit log was NOT written for action ${action}.`);
   }
 }

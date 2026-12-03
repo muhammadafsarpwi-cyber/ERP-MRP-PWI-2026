@@ -19,10 +19,15 @@
  * 'October drop table' cannot cause false rejections — and so quoted
  * identifiers like "delete" are never mistaken for keywords.
  *
+ * Table references are found by the tokenizer in `sql-table-refs.util.ts`
+ * (comma joins, ONLY/LATERAL, schema-qualified names, any nesting depth).
+ *
  * Kept dependency-free and side-effect free so it can be unit-tested in
  * isolation (see read-only-sql.util.spec.ts) and reused by any service.
  * Security ALERT LOGGING happens in the caller (SqlGuardService).
  */
+
+import { findTableRefs } from './sql-table-refs.util';
 
 export interface ReadOnlySqlValidationOptions {
   /** Table names the query is allowed to reference (lowercase). */
@@ -62,6 +67,7 @@ export const FORBIDDEN_KEYWORDS: readonly string[] = [
   'CALL', 'DO', 'EXECUTE', 'PREPARE', 'DEALLOCATE', 'SET', 'RESET', 'SHOW',
   'LISTEN', 'NOTIFY', 'LOCK', 'REFRESH', 'CHECKPOINT', 'DISCARD',
   'INTO', // blocks SELECT ... INTO <table> and CTAS smuggling
+  'TABLE', // blocks `TABLE <name>` shorthand (e.g. smuggled inside a CTE body)
 ];
 
 /** Function calls that must never run, even inside a SELECT. */
@@ -93,25 +99,35 @@ export function maskSqlLiterals(sql: string): string {
     .replace(/"(?:[^"]|"")*"/g, '"x"'); // quoted identifiers
 }
 
-/** Top-level table references (FROM/JOIN targets), skipping CTEs and subqueries. */
-export function extractSqlTableNames(maskedSql: string): string[] {
-  const cteNames = new Set<string>();
-  const cteRe = /(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)([a-z_][a-z0-9_]*)\s+AS\s*\(/gi;
-  let match: RegExpExecArray | null;
-  while ((match = cteRe.exec(maskedSql)) !== null) {
-    cteNames.add(match[1].toLowerCase());
-  }
-
+/**
+ * Every relation referenced in FROM/JOIN/comma-join/TABLE positions (any
+ * depth), skipping CTE names and set-returning function calls. Uses the
+ * tokenizer in `sql-table-refs.util.ts`, so comma joins and ONLY/LATERAL
+ * cannot hide a table.
+ */
+export function extractSqlTableNames(sql: string): string[] {
   const tables = new Set<string>();
-  const refRe = /(?<!\bEXTRACT\s*\([^)]*)\b(?:FROM|JOIN)\s+(?:([a-z_][a-z0-9_]*)\s*\.\s*)?([a-z_][a-z0-9_]*)/gi;
-  while ((match = refRe.exec(maskedSql)) !== null) {
-    const name = (match[2] || match[1]).toLowerCase();
-    if (['lateral', 'only', 'into'].includes(name)) continue;
-    if (cteNames.has(name)) continue;
-    tables.add(name);
+  for (const ref of findTableRefs(sql)) {
+    if (!ref.isFunction) tables.add(ref.name);
   }
   return [...tables];
 }
+
+/**
+ * Set-returning functions the model may use in FROM (date spines, array
+ * expansion). They read no table, so they are safe. Anything else in a FROM
+ * position must be an allow-listed table.
+ */
+export const SAFE_FROM_FUNCTIONS: ReadonlySet<string> = new Set([
+  'generate_series',
+  'unnest',
+  'jsonb_array_elements',
+  'jsonb_array_elements_text',
+  'json_array_elements',
+  'json_array_elements_text',
+  'jsonb_each',
+  'jsonb_each_text',
+]);
 
 /** Text of the first top-level SELECT list (between SELECT and its FROM). */
 export function firstSelectProjection(maskedSql: string): string {
@@ -199,38 +215,40 @@ export function validateReadOnlySql(
     }
   }
 
-  // Any explicit schema qualification on a table reference (FROM/JOIN <schema>.<table>)
-  // must stay inside the configured schema (or erp_sales), while allowing table aliases (pe.col, m.col).
-  const tableSchemaRe = /\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_]*)\s*\.\s*([a-z_][a-z0-9_]*)/gi;
-  let schemaMatch: RegExpExecArray | null;
-  while ((schemaMatch = tableSchemaRe.exec(masked)) !== null) {
-    const schemaPart = schemaMatch[1].trim().toLowerCase();
-    const allowed = options.allowedSchema ? options.allowedSchema.toLowerCase() : 'public';
-    if (schemaPart !== allowed && schemaPart !== 'erp_sales') {
+  // Every relation reference — FROM, JOIN, comma joins, ONLY/LATERAL, any
+  // nesting depth — must be an allow-listed table in the configured schema.
+  const allowedSchema = (options.allowedSchema ?? 'public').toLowerCase();
+  const refs = findTableRefs(trimmed);
+  for (const ref of refs) {
+    if (ref.schema !== undefined && ref.schema.toLowerCase() !== allowedSchema) {
       return {
         ok: false,
-        reason: `Blocked: schema qualification "${schemaPart}." is not allowed.`,
+        reason: `Blocked: schema qualification "${ref.schema}." is not allowed.`,
         violation: 'schema_violation',
       };
     }
+    if (ref.isFunction) {
+      if (ref.schema === undefined && SAFE_FROM_FUNCTIONS.has(ref.name)) continue;
+      return {
+        ok: false,
+        reason: `Blocked: function "${ref.name}()" cannot be used as a FROM source.`,
+        violation: 'forbidden_function',
+      };
+    }
+    if (!options.allowedTables.has(ref.name)) {
+      return {
+        ok: false,
+        reason: `Blocked: table "${ref.name}" is not part of the assistant's schema allow-list.`,
+        violation: 'unknown_table',
+      };
+    }
   }
-
-  const tables = extractSqlTableNames(masked);
-  if (tables.length === 0) {
+  if (!refs.some((r) => !r.isFunction)) {
     return {
       ok: false,
       reason: 'Blocked: no base table could be detected in the query.',
       violation: 'no_table',
     };
-  }
-  for (const table of tables) {
-    if (!options.allowedTables.has(table)) {
-      return {
-        ok: false,
-        reason: `Blocked: table "${table}" is not part of the assistant's schema allow-list.`,
-        violation: 'unknown_table',
-      };
-    }
   }
 
   // Always enforce a LIMIT (row cap) unless the query already has one.

@@ -80,20 +80,31 @@ export class UniversalLlmService {
     source: 'database' | 'env';
   } | null> {
     try {
+      // H6: the caller's organization FIRST, then global (org_id NULL)
+      // configs only when the org has none usable. Within each tier: primary
+      // default first, then newest. A config whose stored key cannot be
+      // decrypted is skipped (it can never authenticate).
       const qb = this.providerRepo
         .createQueryBuilder('p')
         .where('p.is_enabled = :enabled', { enabled: true });
 
       if (orgId) {
-        qb.andWhere('(p.org_id = :orgId OR p.org_id IS NULL)', { orgId });
+        qb.andWhere('(p.org_id = :orgId OR p.org_id IS NULL)', { orgId })
+          .orderBy('CASE WHEN p.org_id IS NULL THEN 1 ELSE 0 END', 'ASC');
+      } else {
+        qb.andWhere('p.org_id IS NULL').orderBy('p.is_primary_default', 'DESC');
       }
+      qb.addOrderBy('p.is_primary_default', 'DESC').addOrderBy('p.created_at', 'DESC');
 
-      // Prioritize is_primary_default = true first, then newest
-      qb.orderBy('p.is_primary_default', 'DESC').addOrderBy('p.created_at', 'DESC');
-
-      const primary = await qb.getOne();
-      if (primary) {
+      const candidates = await qb.getMany();
+      for (const primary of candidates) {
         const decryptedKey = primary.encryptedApiKey ? decryptSecret(primary.encryptedApiKey) : '';
+        if (!decryptedKey && primary.providerPlatform !== 'custom_openai') {
+          this.logger.warn(
+            `AI provider '${primary.configurationLabel}' skipped: its stored API key cannot be decrypted. Re-enter the key in AI Provider Settings.`,
+          );
+          continue;
+        }
         return {
           platform: primary.providerPlatform,
           label: primary.configurationLabel,

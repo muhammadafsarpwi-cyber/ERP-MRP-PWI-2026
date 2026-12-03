@@ -2,16 +2,42 @@ import * as crypto from 'crypto';
 
 let hasWarnedMissingSecret = false;
 
+const deriveKey = (secret: string): Buffer => crypto.createHash('sha256').update(secret).digest();
+
+/**
+ * Current encryption key: AI_ENCRYPTION_SECRET (dedicated, recommended).
+ * Falls back to JWT_SECRET with a warning so existing deployments keep
+ * working. There is NO hard-coded fallback: with neither set, encryption fails.
+ */
 function getEncryptionKey(): Buffer {
-  const secret = process.env.AI_ENCRYPTION_SECRET || process.env.JWT_SECRET;
-  if (!process.env.AI_ENCRYPTION_SECRET && !hasWarnedMissingSecret) {
+  const dedicated = process.env.AI_ENCRYPTION_SECRET;
+  if (dedicated) return deriveKey(dedicated);
+  if (!hasWarnedMissingSecret) {
     console.warn(
       '[SECURITY WARNING] AI_ENCRYPTION_SECRET is not defined in .env. Falling back to key derived from JWT_SECRET. For production security, define a dedicated 32+ character AI_ENCRYPTION_SECRET.',
     );
     hasWarnedMissingSecret = true;
   }
-  const fallback = secret || 'pwi-erp-mrp-2026-default-ai-encryption-key-salt';
-  return crypto.createHash('sha256').update(fallback).digest();
+  if (process.env.JWT_SECRET) return deriveKey(process.env.JWT_SECRET);
+  throw new Error('No encryption secret configured: set AI_ENCRYPTION_SECRET in backend/.env.');
+}
+
+/**
+ * Keys tried when decrypting: the current key first, then the legacy
+ * JWT_SECRET-derived key, so values saved before AI_ENCRYPTION_SECRET was
+ * introduced still decrypt. Re-saving a value re-encrypts it with the current key.
+ */
+function getDecryptionKeys(): Buffer[] {
+  const keys: Buffer[] = [];
+  try {
+    keys.push(getEncryptionKey());
+  } catch {
+    /* no current key */
+  }
+  if (process.env.AI_ENCRYPTION_SECRET && process.env.JWT_SECRET) {
+    keys.push(deriveKey(process.env.JWT_SECRET));
+  }
+  return keys;
 }
 
 /**
@@ -40,17 +66,20 @@ export function decryptSecret(cipherText: string): string {
     return '';
   }
   const [ivHex, tagHex, encryptedHex] = parts;
-  try {
-    const key = getEncryptionKey();
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
-    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-    let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
-  } catch (err) {
-    console.error('[CryptoUtil] Failed to decrypt secret:', (err as Error).message);
-    return '';
+  let lastError: Error | null = null;
+  for (const key of getDecryptionKeys()) {
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+      decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+      let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
+      decrypted += decipher.final('utf8');
+      return decrypted;
+    } catch (err) {
+      lastError = err as Error;
+    }
   }
+  console.error('[CryptoUtil] Failed to decrypt secret:', lastError?.message ?? 'no decryption key configured');
+  return '';
 }
 
 /**

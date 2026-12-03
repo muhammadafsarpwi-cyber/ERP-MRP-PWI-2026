@@ -2,6 +2,7 @@ import React from 'react';
 import { Routes, Route, Navigate, useParams } from 'react-router-dom';
 import MainLayout from './components/layout/MainLayout';
 import ProtectedRoute from './components/auth/ProtectedRoute';
+import PermissionRoute from './components/auth/PermissionRoute';
 import Welcome from './pages/auth/Welcome';
 import Login from './pages/auth/Login';
 import ForgotPassword from './pages/auth/ForgotPassword';
@@ -184,7 +185,14 @@ const App: React.FC = () => {
                   <Route path="/dashboard" element={<Dashboard />} />
                   <Route path="/team-chat" element={<TeamChat />} />
                   <Route path="/reports" element={<GeneralReports />} />
-                  <Route path="/ai-assistant" element={<AiAssistantPage />} />
+                  <Route
+                    path="/ai-assistant"
+                    element={
+                      <PermissionRoute permissions={['ai.assistant.view', 'ai.query']}>
+                        <AiAssistantPage />
+                      </PermissionRoute>
+                    }
+                  />
                   <Route path="/ai-assistant/settings" element={<Navigate to="/settings/ai-provider" replace />} />
                   <Route path="/settings/*" element={<SettingsRoutes />} />
                   <Route path="/profile" element={<ProfilePage />} />

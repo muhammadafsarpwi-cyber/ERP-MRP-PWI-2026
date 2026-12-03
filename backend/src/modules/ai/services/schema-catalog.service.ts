@@ -9,6 +9,8 @@ import {
   SchemaCatalog,
 } from '../interfaces/ai-assistant.interface';
 import { ReadOnlyDataSourceService } from './read-only-datasource.service';
+import { isAiSensitiveTable } from '../ai-sensitive-tables';
+import { isFinancialColumn, isFinancialTable } from '../ai-financial-mask';
 
 /**
  * Introspects PostgreSQL and builds a compact, LLM-friendly "semantic layer"
@@ -28,36 +30,17 @@ import { ReadOnlyDataSourceService } from './read-only-datasource.service';
  * force-refreshed, so introspection runs once per TTL instead of per question.
  */
 
-/** Tables the AI must never see or query (auth, access control, privacy). */
-const SENSITIVE_TABLES = new Set([
-  'erp_users',
-  'user_roles',
-  'user_organization_scopes',
-  'roles',
-  'role_permissions',
-  'role_permission_division_scopes',
-  'permissions',
-  'activity_logs',
-  'notifications',
-  'notification_recipients',
-  'visitor_entries',
-  'visitor_locations',
-  'locations',
-  'migrations',
-  'typeorm_metadata',
-]);
-
-/** Prefix-based sensitive rules (covers future notification_* style tables). */
-const SENSITIVE_PREFIXES = ['notification_', 'schema_migrations'];
-
 /** Hard caps keep the prompt comprehensive while remaining bounded. */
 const MAX_TABLES = 250;
-const MAX_COLUMNS_PER_TABLE = 45;
+const MAX_COLUMNS_PER_TABLE = 100;
+/** Columns always shown to the LLM, even past the per-table cap. */
+const ALWAYS_RENDERED_COLUMNS = new Set(['id', 'division_id', 'company_id', 'department_id']);
 const MAX_FKS_PER_TABLE = 12;
 const MAX_DEPARTMENTS = 250;
 
 /** Business-domain bucketing by table-name prefix (most-specific match wins). */
 const DOMAIN_RULES: Array<{ prefix: string; domain: string }> = [
+  { prefix: 'ai_v_', domain: 'curated_reports' },
   { prefix: 'sales_', domain: 'sales' },
   { prefix: 'customer', domain: 'sales' },
   { prefix: 'dispatch', domain: 'sales' },
@@ -103,10 +86,7 @@ function domainOf(tableName: string): string {
   return 'other';
 }
 
-function isSensitive(tableName: string): boolean {
-  if (SENSITIVE_TABLES.has(tableName)) return true;
-  return SENSITIVE_PREFIXES.some((p) => tableName.startsWith(p));
-}
+const isSensitive = isAiSensitiveTable;
 
 /** Compress `character varying` → `varchar`, `timestamp without time zone` → `timestamp`. */
 function shortType(type: string): string {
@@ -194,7 +174,8 @@ export class SchemaCatalogService {
          FROM information_schema.columns c
          JOIN information_schema.tables t
            ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-        WHERE c.table_schema = $1 AND t.table_type = 'BASE TABLE'
+        WHERE c.table_schema = $1
+          AND (t.table_type = 'BASE TABLE' OR (t.table_type = 'VIEW' AND t.table_name LIKE 'ai\\_v\\_%'))
         ORDER BY c.table_name, c.ordinal_position`,
       { params: [schema], maxRows: 20_000 },
     );
@@ -240,17 +221,27 @@ export class SchemaCatalogService {
           columns: [],
           foreignKeys: [],
           divisionScoped: false,
+          companyScoped: false,
+          allColumns: [],
+          curated: row.table_name.startsWith('ai_v_'),
         };
         tableMap.set(row.table_name, table);
       }
-      if (table.columns.length < MAX_COLUMNS_PER_TABLE) {
+      table.allColumns!.push(row.column_name);
+      if (row.column_name === 'company_id') table.companyScoped = true;
+      // Row-scoping is decided from the FULL column list, never from the
+      // (capped) prompt rendering: wide tables such as customers / items /
+      // purchase_orders keep division_id past column 45, and missing it here
+      // would silently treat them as unscoped (cross-division leak).
+      if (row.column_name === 'division_id') table.divisionScoped = true;
+      const isScopeColumn = ALWAYS_RENDERED_COLUMNS.has(row.column_name);
+      if (table.columns.length < MAX_COLUMNS_PER_TABLE || isScopeColumn) {
         const column: CatalogColumn = {
           name: row.column_name,
           type: row.data_type,
           nullable: row.is_nullable === 'YES',
         };
         table.columns.push(column);
-        if (row.column_name === 'division_id') table.divisionScoped = true;
       }
     }
 
@@ -293,6 +284,25 @@ export class SchemaCatalogService {
     return catalog;
   }
 
+  /**
+   * Catalog narrowed to what one caller may see. Without financial authority,
+   * financial/payroll tables disappear (so they are also off the SQL
+   * allow-list) and money columns are dropped from the prompt. The guard
+   * enforces the same column mask on execution via `allColumns`.
+   */
+  forAccess(catalog: SchemaCatalog, access: { canViewFinancials: boolean }): SchemaCatalog {
+    if (access.canViewFinancials) return catalog;
+    return {
+      ...catalog,
+      tables: catalog.tables
+        .filter((t) => !isFinancialTable(t.name))
+        .map((t) => ({
+          ...t,
+          columns: t.columns.filter((c) => !isFinancialColumn(c.name)),
+        })),
+    };
+  }
+
   /** Division dictionary restricted to what the caller may see (`undefined` = all). */
   visibleDivisions(catalog: SchemaCatalog, allowedDivisionIds?: string[]): CatalogDivision[] {
     if (!allowedDivisionIds) return catalog.divisions;
@@ -314,7 +324,9 @@ export class SchemaCatalogService {
     for (const [domain, tables] of [...byDomain.entries()].sort()) {
       lines.push(`\n## domain: ${domain}`);
       for (const table of tables) {
-        const scopedTag = table.divisionScoped ? '  [DIVISION-SCOPED: has division_id]' : '';
+        const scopedTag =
+          (table.curated ? '  [CURATED VIEW — PREFER THIS]' : '') +
+          (table.divisionScoped ? '  [DIVISION-SCOPED: has division_id]' : '');
         lines.push(`\n${table.name}${scopedTag}`);
         lines.push(
           `  cols: ${table.columns

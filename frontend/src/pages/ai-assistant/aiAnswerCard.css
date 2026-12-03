@@ -1,7 +1,7 @@
 /**
  * AiAnswerCard — edge-to-edge, zero-frame-border rendering.
- * Every color comes from the standard application design tokens (--theme-*)
- * written by ThemeProvider, so light/dark adaptation is automatic.
+ * Every color comes from Ant Design theme tokens, exposed as --ai-* variables
+ * on .ai-ans-root by AiAnswerCard, so Light/Dark/Crystal/System all adapt.
  */
 
 .ai-ans-root {
@@ -9,7 +9,7 @@
   min-width: 0;
   max-width: 100%;
   margin-top: 10px;
-  color: var(--theme-text, #0f172a);
+  color: var(--ai-text);
   font-size: 13px;
 }
 
@@ -18,7 +18,7 @@
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--theme-text-muted, #64748b);
+  color: var(--ai-text-muted);
   margin: 2px 0 6px;
 }
 
@@ -69,16 +69,16 @@
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
-  color: var(--theme-table-text, var(--theme-text, #0f172a));
+  color: var(--theme-table-text, var(--ai-text));
 }
 
 .ai-ans-table thead th {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--erp-table-header-bg, var(--theme-table-header-bg, #312e81));
-  color: var(--erp-table-header-text, var(--theme-table-header-color, #f8fafc));
-  border-bottom: 2px solid var(--erp-table-header-accent, var(--theme-accent, #4f46e5));
+  background: var(--erp-table-header-bg, var(--theme-table-header-bg, var(--ai-header-bg)));
+  color: var(--erp-table-header-text, var(--theme-table-header-color, var(--ai-header-text)));
+  border-bottom: 2px solid var(--erp-table-header-accent, var(--ai-accent));
   font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
@@ -90,11 +90,11 @@
 
 .ai-ans-table tbody tr:nth-child(odd),
 .ai-ans-table tbody tr:nth-child(even) {
-  background: var(--erp-table-row-bg, var(--theme-surface, #ffffff));
+  background: var(--erp-table-row-bg, var(--ai-surface));
 }
 
 .ai-ans-table tbody tr:hover {
-  background: var(--erp-table-row-hover, rgba(59, 130, 246, 0.08));
+  background: var(--erp-table-row-hover, var(--ai-row-hover));
 }
 
 .ai-ans-table td {
@@ -116,11 +116,11 @@
 .ai-ans-rowcount {
   margin-top: 8px;
   font-size: 11px;
-  color: var(--theme-text-muted, #64748b);
+  color: var(--ai-text-muted);
 }
 
 .ai-ans-trunc {
-  color: var(--theme-warning, #d97706);
+  color: var(--ai-warning);
   font-weight: 600;
 }
 
@@ -130,13 +130,13 @@
   gap: 2px 8px;
   margin-top: 6px;
   font-size: 10.5px;
-  color: var(--theme-text-muted, #64748b);
+  color: var(--ai-text-muted);
 }
 
 .ai-ans-sql {
   margin-top: 8px;
   font-size: 11px;
-  color: var(--theme-text-muted, #64748b);
+  color: var(--ai-text-muted);
 }
 
 .ai-ans-sql summary {
@@ -146,20 +146,20 @@
 }
 
 .ai-ans-sql summary:hover {
-  color: var(--theme-accent, #3b82f6);
+  color: var(--ai-accent);
 }
 
 .ai-ans-sql pre {
   margin: 6px 0 0;
   padding: 10px 12px;
-  background: var(--theme-surface-alt, rgba(0, 0, 0, 0.04));
+  background: var(--ai-surface-alt);
   border-radius: 8px;
   overflow: auto;
   font-size: 11.5px;
   line-height: 1.55;
   text-align: left;
   direction: ltr;
-  color: var(--theme-text, #0f172a);
+  color: var(--ai-text);
   user-select: text;
 }
 
@@ -169,8 +169,8 @@
   padding: 4px 10px;
   border-radius: 12px;
   font-size: 11.5px;
-  background: var(--theme-accent-soft, rgba(59, 130, 246, 0.12));
-  color: var(--theme-accent, #3b82f6);
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
 }
 
 /* ── Intelligent empty state ──────────────────────────────────────────────── */
@@ -181,14 +181,14 @@
 
 .ai-ans-empty-en {
   font-size: 13px;
-  color: var(--theme-text, #0f172a);
+  color: var(--ai-text);
 }
 
 .ai-ans-empty-ur {
   margin-top: 4px;
   font-size: 13.5px;
   font-weight: 600;
-  color: var(--theme-text-muted, #64748b);
+  color: var(--ai-text-muted);
 }
 
 .ai-ans-suggestions {
@@ -208,11 +208,32 @@
   cursor: pointer;
   font-size: 11.5px;
   font-weight: 500;
-  background: var(--theme-accent-soft, rgba(59, 130, 246, 0.12));
-  color: var(--theme-accent, #3b82f6);
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
   transition: filter 0.15s ease;
 }
 
 .ai-ans-suggestion:hover {
   filter: brightness(0.92);
+}
+
+/* ── Notes + dedicated Urdu explanation ───────────────────────────────────── */
+
+.ai-ans-note {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--ai-warning);
+}
+
+.ai-ans-urdu {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border-inline-end: 3px solid var(--ai-accent);
+  background: var(--ai-surface-alt);
+  color: var(--ai-text);
+  font-size: 14px;
+  line-height: 1.9;
+  text-align: right;
+  font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Segoe UI', sans-serif;
 }

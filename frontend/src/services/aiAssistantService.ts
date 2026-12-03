@@ -59,6 +59,10 @@ export interface AiAnswerMeta {
   dbMs: number;
   totalMs: number;
   divisionsScopedTo: 'ALL' | number;
+  /** Cost, price and ledger values were withheld for this caller. */
+  financialMasked?: boolean;
+  /** The generated SQL was withheld (caller lacks ai.sql.view). */
+  sqlHidden?: boolean;
 }
 
 export interface AiAnswer {

@@ -79,6 +79,8 @@ export class EmptyResultAdvisorService {
     sql: string;
     catalog: SchemaCatalog;
     allowedDivisionIds: string[] | undefined;
+    /** Caller's organization — selects the organization's AI provider (H6). */
+    orgId?: string;
   }): Promise<EmptyStateResult> {
     const { question, sql, catalog, allowedDivisionIds } = args;
     const filters = this.detectFilters(question, sql, catalog);
@@ -182,7 +184,7 @@ export class EmptyResultAdvisorService {
 
     let message = template;
     if (this.cfg.query.emptyStateNarrate) {
-      message = await this.narrate(question, filters, primary, template);
+      message = await this.narrate(question, filters, primary, template, args.orgId);
     }
 
     // Generic widening tip is always the last suggestion.
@@ -420,6 +422,7 @@ export class EmptyResultAdvisorService {
     filters: DetectedFilters,
     table: CatalogTable,
     template: { en: string; ur: string },
+    orgId?: string,
   ): Promise<{ en: string; ur: string }> {
     try {
       const result = await this.llm.generateJson<GeminiNarrationResponse>(
@@ -432,6 +435,7 @@ export class EmptyResultAdvisorService {
           `Queried table: ${table.name}\n` +
           `Deterministic draft to improve:\nEN: ${template.en}\nUR: ${template.ur}`,
         0.4,
+        orgId,
       );
       if (result?.message_en && result?.message_ur) {
         return { en: result.message_en, ur: result.message_ur };

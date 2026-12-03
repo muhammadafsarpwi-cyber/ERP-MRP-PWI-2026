@@ -75,7 +75,7 @@ export const aiConfig = (configService: ConfigService): AiAssistantConfig => ({
     // been provisioned yet (dev bootstrap). Production MUST set AI_DB_USERNAME
     // to the `erp_ai_reader` role from migration erp_00073.
     user: configService.get<string>('AI_DB_USERNAME', 'erp_ai_reader'),
-    password: configService.get<string>('AI_DB_PASSWORD', 'ChangeMe_AiReader_Str0ng!'),
+    password: configService.get<string>('AI_DB_PASSWORD', ''),
     database: configService.get<string>('DB_DATABASE', 'erp_database'),
     schema: configService.get<string>('DB_SCHEMA', 'public'),
     poolMax: num(configService.get<string>('AI_DB_POOL_MAX'), 4),

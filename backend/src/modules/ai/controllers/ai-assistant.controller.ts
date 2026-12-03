@@ -10,6 +10,7 @@ import { SchemaCatalogService } from '../services/schema-catalog.service';
 import { TextToSqlService } from '../services/text-to-sql.service';
 import { UniversalLlmService } from '../services/universal-llm.service';
 import { WhisperSttService } from '../services/whisper-stt.service';
+import { AiAccessService } from '../services/ai-access.service';
 
 /**
  * AI ASSISTANT API — Text-to-SQL + Voice.
@@ -34,6 +35,7 @@ export class AiAssistantController {
     private readonly catalogService: SchemaCatalogService,
     private readonly dbPool: ReadOnlyDataSourceService,
     private readonly llm: UniversalLlmService,
+    private readonly accessService: AiAccessService,
   ) {}
 
   /** Division UUIDs the caller may read (`undefined` = unrestricted). */
@@ -72,7 +74,10 @@ export class AiAssistantController {
       'no-records-found response with clickable suggestions.',
   })
   async ask(@Body() dto: AskAiDto, @Req() req: any) {
+    const access = await this.accessService.resolve(req);
     const answer = await this.textToSql.ask({
+      access,
+      uiDivisionId: dto.divisionId,
       question: dto.question,
       allowedDivisionIds: this.scopedDivisions(req, dto.divisionId),
       departmentId: dto.departmentId,
@@ -103,6 +108,7 @@ export class AiAssistantController {
       'and feeds the transcript into the Text-to-SQL engine.',
   })
   async voice(@Body() dto: TranscribeAudioDto, @Req() req: any) {
+    const access = await this.accessService.resolve(req);
     const audio = this.decodeAudio(dto.audioBase64);
     const transcription = await this.whisper.transcribe(audio, {
       mimeType: dto.mimeType,
@@ -110,6 +116,8 @@ export class AiAssistantController {
     });
 
     const answer = await this.textToSql.ask({
+      access,
+      uiDivisionId: dto.divisionId,
       question: transcription.text,
       allowedDivisionIds: this.scopedDivisions(req, dto.divisionId),
       departmentId: dto.departmentId,
@@ -147,7 +155,8 @@ export class AiAssistantController {
   @RequirePermission('ai.query')
   @ApiOperation({ summary: 'Schema summary visible to the caller (domains, tables, divisions)', description: 'Drives the frontend suggestion chips and "what can I ask?" UI. Already narrowed by division scope; sensitive tables are never exposed.' })
   async schema(@Req() req: any, @Query('divisionId') divisionId?: string) {
-    const catalog = await this.catalogService.getCatalog();
+    const access = await this.accessService.resolve(req);
+    const catalog = this.catalogService.forAccess(await this.catalogService.getCatalog(), access);
     const allowed = this.scopedDivisions(req, divisionId);
     const divisions = this.catalogService.visibleDivisions(catalog, allowed);
 
@@ -163,11 +172,13 @@ export class AiAssistantController {
           domains.map((d) => [d, catalog.tables.filter((t) => t.domain === d).map((t) => t.name)]),
         ),
         divisions: divisions.map((d) => ({ id: d.id, code: d.code, name: d.name })),
+        financialMasked: !access.canViewFinancials,
         examples: [
-          'When was the last production entry made?',
-          'Show machine-wise production and efficiency this month',
-          'Show top 10 customers by invoice amount this year',
-          'Which machines had the highest downtime this month?',
+          'Show department-wise production and scrap for today',
+          'Which store items are below their reorder level?',
+          'List open maintenance job cards with downtime by machine',
+          'Which customers are on credit hold?',
+          'Show purchase orders with ETA in the next 30 days',
         ],
       },
     };
@@ -177,10 +188,11 @@ export class AiAssistantController {
   @UseGuards(PermissionGuard)
   @RequirePermission('ai.query')
   @ApiOperation({ summary: 'AI assistant readiness (read-only DB pool + provider keys)' })
-  async health() {
+  async health(@Req() req: any) {
+    const access = await this.accessService.resolve(req);
     const [db, activeProvider] = await Promise.all([
       this.dbPool.probe(),
-      this.llm.getActiveProviderInfo().catch(() => ({
+      this.llm.getActiveProviderInfo(access.companyId).catch(() => ({
         source: 'none' as const,
         platform: 'fallback' as const,
         label: 'Not Configured',
@@ -192,7 +204,14 @@ export class AiAssistantController {
     return {
       success: true,
       data: {
-        database: { ...db, ok: db.ready },
+        // H7: role/connection detail only for SQL-authorised users.
+        database: access.canViewSql
+          ? { ...db, ok: db.ready }
+          : { ready: db.ready, ok: db.ready, detail: db.ready ? 'connected' : 'unavailable' },
+        permissions: {
+          financials: access.canViewFinancials,
+          sql: access.canViewSql,
+        },
         providers: {
           textToSql: Boolean(db.ready && hasActiveLlm),
           gemini: hasActiveLlm,

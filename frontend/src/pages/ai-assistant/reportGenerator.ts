@@ -19,6 +19,7 @@ import {
 import { masterRateOf, proRataTarget } from '../production/entries/dailyProductionReport';
 import { effectiveRunning } from '../production/entries/downtimeHours';
 import { entryOvertimeHours } from '../production/entries/overtimeHours';
+import { AI_TONE } from './aiTone';
 import {
   QueryIntent,
   NormalizedReportResult,
@@ -255,13 +256,13 @@ export async function generateReportData(
         canonicalizeDivisionCode(d.code, d.id) === intentCanon,
     ) ||
     (intentCanon === 'ALL'
-      ? { id: 'ALL', code: 'ALL', name: 'All Divisions', uom: 'Multi-UOM', color: '#3b82f6' }
+      ? { id: 'ALL', code: 'ALL', name: 'All Divisions', uom: 'Multi-UOM', color: AI_TONE.primary }
       : divisionsList[1]) || {
       id: 'd1000000-0000-0000-0000-000000000002',
       code: 'DIV-CCD',
       name: 'Control Cable Division',
       uom: 'MTR / KG',
-      color: '#10b981',
+      color: AI_TONE.success,
     };
 
   const effectiveUnit =
@@ -719,17 +720,17 @@ function aggregateByOperator(
   }));
 
   const kpis: KpiCardData[] = isTopQuery ? [
-    { title: `Top ${intent.limit} Production`, value: formatQty(grandProd), unit: division.uom, color: '#3b82f6', subtitle: `Total from top ${displayRows.length} operators` },
-    { title: '#1 Star Operator', value: displayRows[0]?.operator || '-', color: '#10b981', subtitle: `${formatQty(displayRows[0]?.totalProduction)} ${division.uom}` },
-    { title: 'Top Group Achievement', value: `${grandAch}%`, color: grandAch >= 90 ? '#10b981' : '#f59e0b', subtitle: 'Target ratio' },
-    { title: 'Top Running Hours', value: grandRun.toFixed(1), unit: 'hrs', color: '#8b5cf6', subtitle: 'Machine operating time' },
+    { title: `Top ${intent.limit} Production`, value: formatQty(grandProd), unit: division.uom, color: AI_TONE.primary, subtitle: `Total from top ${displayRows.length} operators` },
+    { title: '#1 Star Operator', value: displayRows[0]?.operator || '-', color: AI_TONE.success, subtitle: `${formatQty(displayRows[0]?.totalProduction)} ${division.uom}` },
+    { title: 'Top Group Achievement', value: `${grandAch}%`, color: grandAch >= 90 ? AI_TONE.success : AI_TONE.warning, subtitle: 'Target ratio' },
+    { title: 'Top Running Hours', value: grandRun.toFixed(1), unit: 'hrs', color: AI_TONE.purple, subtitle: 'Machine operating time' },
   ] : [
-    { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: '#3b82f6', subtitle: `${rawRows.length} active operators` },
-    { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: '#10b981', subtitle: 'Target scheduled' },
-    { title: 'Achievement Rate', value: `${grandAch}%`, color: grandAch >= 90 ? '#10b981' : '#f59e0b', subtitle: 'Overall target ratio' },
-    { title: 'Running Hours', value: grandRun.toFixed(1), unit: 'hrs', color: '#8b5cf6', subtitle: 'Machine operating time' },
-    { title: 'Total Downtime', value: grandDown.toFixed(1), unit: 'hrs', color: '#ef4444', subtitle: 'Recorded stops' },
-    { title: 'Scrap Produced', value: formatQty(grandScrap), unit: 'KG', color: '#ec4899', subtitle: 'Process scrap' },
+    { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: AI_TONE.primary, subtitle: `${rawRows.length} active operators` },
+    { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: AI_TONE.success, subtitle: 'Target scheduled' },
+    { title: 'Achievement Rate', value: `${grandAch}%`, color: grandAch >= 90 ? AI_TONE.success : AI_TONE.warning, subtitle: 'Overall target ratio' },
+    { title: 'Running Hours', value: grandRun.toFixed(1), unit: 'hrs', color: AI_TONE.purple, subtitle: 'Machine operating time' },
+    { title: 'Total Downtime', value: grandDown.toFixed(1), unit: 'hrs', color: AI_TONE.error, subtitle: 'Recorded stops' },
+    { title: 'Scrap Produced', value: formatQty(grandScrap), unit: 'KG', color: AI_TONE.magenta, subtitle: 'Process scrap' },
   ];
 
   const columns: AiColumn[] = [
@@ -740,7 +741,7 @@ function aggregateByOperator(
       width: 80,
       render: (_: any, r: any, idx?: any) => {
         if (r?.isGrandTotal) return '';
-        return idx === 0 ? '🥇 #1' : idx === 1 ? '🥈 #2' : idx === 2 ? '🥉 #3' : `#${(idx || 0) + 1}`;
+        return idx === 0 ? '#1' : idx === 1 ? '#2' : idx === 2 ? '#3' : `#${(idx || 0) + 1}`;
       },
     }] : []),
     {
@@ -749,9 +750,9 @@ function aggregateByOperator(
       key: 'operator',
       render: (v: string, r: any) => {
         if (r?.isGrandTotal) {
-          return React.createElement('span', { style: { fontWeight: 800, color: isDark ? '#34d399' : '#059669', fontSize: 13 } }, '🏛️ ' + v);
+          return React.createElement('span', { style: { fontWeight: 800, color: AI_TONE.successText, fontSize: 13 } }, '' + v);
         }
-        return React.createElement('strong', { style: { color: isDark ? '#93c5fd' : '#1d4ed8', fontSize: 13 } }, '👤 ' + v);
+        return React.createElement('strong', { style: { color: AI_TONE.primaryText, fontSize: 13 } }, '' + v);
       },
     },
     {
@@ -759,21 +760,21 @@ function aggregateByOperator(
       dataIndex: 'machinesList',
       key: 'machinesList',
       render: (v: string, r: any) => (
-        React.createElement('span', { style: { fontSize: 12, color: r?.isGrandTotal ? (isDark ? '#34d399' : '#059669') : (isDark ? '#cbd5e1' : '#475569') } }, v)
+        React.createElement('span', { style: { fontSize: 12, color: r?.isGrandTotal ? (AI_TONE.successText) : (AI_TONE.textSecondary) } }, v)
       ),
     },
     {
       title: `Target (${division.uom})`,
       dataIndex: 'totalTarget',
       key: 'totalTarget',
-      render: (v: number) => React.createElement('span', { style: { color: '#10b981', fontWeight: 600 } }, formatQty(v)),
+      render: (v: number) => React.createElement('span', { style: { color: AI_TONE.success, fontWeight: 600 } }, formatQty(v)),
     },
     {
       title: `Produced (${division.uom})`,
       dataIndex: 'totalProduction',
       key: 'totalProduction',
       render: (v: number, r: any) => (
-        React.createElement('span', { style: { color: r?.isGrandTotal ? (isDark ? '#34d399' : '#059669') : '#3b82f6', fontWeight: 700 } }, formatQty(v))
+        React.createElement('span', { style: { color: r?.isGrandTotal ? (AI_TONE.successText) : AI_TONE.primary, fontWeight: 700 } }, formatQty(v))
       ),
     },
     {
@@ -800,7 +801,7 @@ function aggregateByOperator(
       title: 'Scrap (KG)',
       dataIndex: 'scrapQty',
       key: 'scrapQty',
-      render: (v: number) => React.createElement('span', { style: { color: v > 0 ? '#ef4444' : 'inherit' } }, formatQty(v)),
+      render: (v: number) => React.createElement('span', { style: { color: v > 0 ? AI_TONE.error : 'inherit' } }, formatQty(v)),
     },
     {
       title: 'Days',
@@ -811,8 +812,8 @@ function aggregateByOperator(
   ];
 
   let summaryText = isTopQuery
-    ? `🏆 **Top ${intent.limit} Operators Ranking by Production Output (${intent.period.label})**:\n\n`
-    : `👤 **${division.name} — Operator Performance Report (${intent.period.label})**:\n\n` +
+    ? `**Top ${intent.limit} Operators Ranking by Production Output (${intent.period.label})**:\n\n`
+    : `**${division.name} — Operator Performance Report (${intent.period.label})**:\n\n` +
     `• **Active Workforce:** ${rawRows.length} recorded operators in production entries\n` +
     `• **Total Output Produced:** ${formatQty(grandProd)} ${division.uom}\n` +
     `• **Total Scheduled Target:** ${formatQty(grandTarget)} ${division.uom}\n` +
@@ -823,13 +824,13 @@ function aggregateByOperator(
 
   if (isTopQuery) {
     displayRows.forEach((r, idx) => {
-      const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+      const medal = idx === 0 ? '' : idx === 1 ? '' : idx === 2 ? '' : `#${idx + 1}`;
       summaryText += `• **${medal} ${r.operator}**: **${formatQty(r.totalProduction)} ${division.uom}** (Machines: ${r.machinesList} | Efficiency: ${r.efficiency}% | Target: ${formatQty(r.totalTarget)})\n`;
     });
   }
 
   return {
-    title: isTopQuery ? `🏆 Top ${intent.limit} Operators by Production Output — ${intent.period.label}` : `Operator-wise Production Report — ${intent.period.label}`,
+    title: isTopQuery ? `Top ${intent.limit} Operators by Production Output — ${intent.period.label}` : `Operator-wise Production Report — ${intent.period.label}`,
     summaryText,
     divisionScope: division.code,
     departmentScope: department,
@@ -842,8 +843,8 @@ function aggregateByOperator(
       xKey: 'name',
       title: isTopQuery ? `Top ${intent.limit} Operators Output vs Target (${division.uom})` : `Operator Output vs Target (${division.uom})`,
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: `Produced (${division.uom})` },
-        { key: 'Target', color: '#10b981', name: `Target (${division.uom})` },
+        { key: 'Production', color: AI_TONE.primary, name: `Produced (${division.uom})` },
+        { key: 'Target', color: AI_TONE.success, name: `Target (${division.uom})` },
       ],
     },
     tableData: { columns, rows: finalRows },
@@ -964,7 +965,7 @@ function aggregateByOperatorMachine(
       key: 'operator',
       render: (v: string, r: any) => (
         r?.isGrandTotal
-          ? React.createElement('span', { style: { fontWeight: 800, color: isDark ? '#34d399' : '#059669' } }, '🏛️ ' + v) : React.createElement('strong', { style: { color: isDark ? '#93c5fd' : '#1d4ed8' } }, '👤 ' + v)
+          ? React.createElement('span', { style: { fontWeight: 800, color: AI_TONE.successText } }, '' + v) : React.createElement('strong', { style: { color: AI_TONE.primaryText } }, '' + v)
       ),
     },
     {
@@ -973,7 +974,7 @@ function aggregateByOperatorMachine(
       key: 'machine',
       render: (v: string, r: any) => (
         r?.isGrandTotal
-          ? v : React.createElement(Tag, { color: 'blue', style: { fontWeight: 700 } }, '⚙️ ' + v)
+          ? v : React.createElement(Tag, { color: 'blue', style: { fontWeight: 700 } }, '' + v)
       ),
     },
     { title: 'Department', dataIndex: 'department', key: 'department' },
@@ -981,14 +982,14 @@ function aggregateByOperatorMachine(
       title: `Target (${division.uom})`,
       dataIndex: 'totalTarget',
       key: 'totalTarget',
-      render: (v: number) => React.createElement('span', { style: { color: '#10b981', fontWeight: 600 } }, formatQty(v)),
+      render: (v: number) => React.createElement('span', { style: { color: AI_TONE.success, fontWeight: 600 } }, formatQty(v)),
     },
     {
       title: `Produced (${division.uom})`,
       dataIndex: 'totalProduction',
       key: 'totalProduction',
       render: (v: number, r: any) => (
-        React.createElement('span', { style: { color: r?.isGrandTotal ? (isDark ? '#34d399' : '#059669') : '#3b82f6', fontWeight: 700 } }, formatQty(v))
+        React.createElement('span', { style: { color: r?.isGrandTotal ? (AI_TONE.successText) : AI_TONE.primary, fontWeight: 700 } }, formatQty(v))
       ),
     },
     {
@@ -1006,7 +1007,7 @@ function aggregateByOperatorMachine(
 
   return {
     title: `Operator & Machine Cross-Performance — ${intent.period.label}`,
-    summaryText: `⚙️👤 **${division.name} — Operator + Machine Work Assignments (${intent.period.label})**:\n\n` +
+    summaryText: `**${division.name} — Operator + Machine Work Assignments (${intent.period.label})**:\n\n` +
       `• **Operator-Machine Assignments:** ${rawRows.length} distinct pairings\n` +
       `• **Total Output:** ${formatQty(grandProd)} ${division.uom}\n` +
       `• **Total Target:** ${formatQty(grandTarget)} ${division.uom}\n` +
@@ -1016,10 +1017,10 @@ function aggregateByOperatorMachine(
     periodLabel: intent.period.label,
     recordsCount: entries.length,
     kpiCards: [
-      { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: '#3b82f6' },
-      { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: '#10b981' },
-      { title: 'Achievement', value: `${grandAch}%`, color: '#10b981' },
-      { title: 'Active Pairings', value: rawRows.length, color: '#8b5cf6' },
+      { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: AI_TONE.primary },
+      { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: AI_TONE.success },
+      { title: 'Achievement', value: `${grandAch}%`, color: AI_TONE.success },
+      { title: 'Active Pairings', value: rawRows.length, color: AI_TONE.purple },
     ],
     chartData: {
       type: 'bar',
@@ -1027,8 +1028,8 @@ function aggregateByOperatorMachine(
       xKey: 'name',
       title: `Top Operator + Machine Production Output (${division.uom})`,
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: `Produced (${division.uom})` },
-        { key: 'Target', color: '#10b981', name: `Target (${division.uom})` },
+        { key: 'Production', color: AI_TONE.primary, name: `Produced (${division.uom})` },
+        { key: 'Target', color: AI_TONE.success, name: `Target (${division.uom})` },
       ],
     },
     tableData: { columns, rows: finalRows },
@@ -1125,7 +1126,7 @@ function aggregateByOperatorShift(
       key: 'operator',
       render: (v: string, r: any) => (
         r?.isGrandTotal
-          ? React.createElement('span', { style: { fontWeight: 800, color: isDark ? '#34d399' : '#059669' } }, '🏛️ ' + v) : React.createElement('strong', { style: { color: isDark ? '#93c5fd' : '#1d4ed8' } }, '👤 ' + v)
+          ? React.createElement('span', { style: { fontWeight: 800, color: AI_TONE.successText } }, '' + v) : React.createElement('strong', { style: { color: AI_TONE.primaryText } }, '' + v)
       ),
     },
     {
@@ -1142,7 +1143,7 @@ function aggregateByOperatorShift(
       dataIndex: 'totalProduction',
       key: 'totalProduction',
       render: (v: number, r: any) => (
-        React.createElement('span', { style: { color: r?.isGrandTotal ? '#10b981' : '#3b82f6', fontWeight: 700 } }, formatQty(v))
+        React.createElement('span', { style: { color: r?.isGrandTotal ? AI_TONE.success : AI_TONE.primary, fontWeight: 700 } }, formatQty(v))
       ),
     },
     {
@@ -1157,7 +1158,7 @@ function aggregateByOperatorShift(
 
   return {
     title: `Operator-wise Production by Shift — ${intent.period.label}`,
-    summaryText: `⏰👤 **${division.name} — Shift-wise Operator Performance (${intent.period.label})**:\n\n` +
+    summaryText: `⏰**${division.name} — Shift-wise Operator Performance (${intent.period.label})**:\n\n` +
       `• Total Produced: ${formatQty(grandProd)} ${division.uom}\n` +
       `• Total Target: ${formatQty(grandTarget)} ${division.uom}\n` +
       `• Overall Achievement: ${grandAch}%`,
@@ -1166,9 +1167,9 @@ function aggregateByOperatorShift(
     periodLabel: intent.period.label,
     recordsCount: entries.length,
     kpiCards: [
-      { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: '#3b82f6' },
-      { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: '#10b981' },
-      { title: 'Achievement', value: `${grandAch}%`, color: '#10b981' },
+      { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: AI_TONE.primary },
+      { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: AI_TONE.success },
+      { title: 'Achievement', value: `${grandAch}%`, color: AI_TONE.success },
     ],
     tableData: { columns, rows: finalRows },
     auditTrail: {
@@ -1231,16 +1232,16 @@ function aggregateByOperatorItem(
   rawRows.sort((a, b) => a.operator.localeCompare(b.operator));
 
   const columns: AiColumn[] = [
-    { title: 'Operator', dataIndex: 'operator', key: 'operator', render: (v: string) => React.createElement('strong', null, '👤 ' + v) },
-    { title: 'Product / Item Name', dataIndex: 'item', key: 'item', render: (v: string) => '📦 ' + v },
+    { title: 'Operator', dataIndex: 'operator', key: 'operator', render: (v: string) => React.createElement('strong', null, '' + v) },
+    { title: 'Product / Item Name', dataIndex: 'item', key: 'item', render: (v: string) => '' + v },
     { title: `Target (${division.uom})`, dataIndex: 'totalTarget', key: 'totalTarget', render: (v: number) => formatQty(v) },
-    { title: `Produced (${division.uom})`, dataIndex: 'totalProduction', key: 'totalProduction', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: `Produced (${division.uom})`, dataIndex: 'totalProduction', key: 'totalProduction', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: 'Scrap (KG)', dataIndex: 'scrapQty', key: 'scrapQty', render: (v: number) => formatQty(v) },
   ];
 
   return {
     title: `Operator-wise Production by Product — ${intent.period.label}`,
-    summaryText: `📦👤 **${division.name} — Operator and Product Output Analysis (${intent.period.label})**`,
+    summaryText: `**${division.name} — Operator and Product Output Analysis (${intent.period.label})**`,
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
@@ -1273,15 +1274,15 @@ function aggregateByOperatorItem(
 
   const rows = Object.values(map).sort((a, b) => b.date.localeCompare(a.date));
   const columns: AiColumn[] = [
-    { title: 'Date', dataIndex: 'date', key: 'date', render: (v: string) => React.createElement('strong', null, '📅 ' + v) },
-    { title: 'Operator', dataIndex: 'operator', key: 'operator', render: (v: string) => '👤 ' + v },
-    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: 'Date', dataIndex: 'date', key: 'date', render: (v: string) => React.createElement('strong', null, '' + v) },
+    { title: 'Operator', dataIndex: 'operator', key: 'operator', render: (v: string) => '' + v },
+    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
   ];
 
   return {
     title: `Operator Daily Production Log — ${intent.period.label}`,
-    summaryText: `📅👤 **Daily Operator Log (${intent.period.label})**`,
+    summaryText: `**Daily Operator Log (${intent.period.label})**`,
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
@@ -1314,15 +1315,15 @@ function aggregateByOperatorItem(
 
   const rows = Object.values(map).sort((a, b) => b.ym.localeCompare(a.ym));
   const columns: AiColumn[] = [
-    { title: 'Month', dataIndex: 'ym', key: 'ym', render: (v: string) => React.createElement('strong', null, '📅 ' + dayjs(v).format('MMMM YYYY')) },
-    { title: 'Operator', dataIndex: 'operator', key: 'operator', render: (v: string) => '👤 ' + v },
-    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: 'Month', dataIndex: 'ym', key: 'ym', render: (v: string) => React.createElement('strong', null, '' + dayjs(v).format('MMMM YYYY')) },
+    { title: 'Operator', dataIndex: 'operator', key: 'operator', render: (v: string) => '' + v },
+    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
   ];
 
   return {
     title: `Operator Monthly Production Log — ${intent.period.label}`,
-    summaryText: `📅👤 **Monthly Operator Log (${intent.period.label})**`,
+    summaryText: `**Monthly Operator Log (${intent.period.label})**`,
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
@@ -1488,11 +1489,11 @@ function aggregateByMachine(
   });
 
   const kpis: KpiCardData[] = [
-    { title: 'Total Actual Output', value: formatQty(grandProd), unit: division.uom, color: '#3b82f6', subtitle: 'Net manufactured' },
-    { title: 'Total Scheduled Target', value: formatQty(grandTarget), unit: division.uom, color: '#10b981', subtitle: 'Target volume' },
-    { title: 'Overall Efficiency', value: `${grandEff}%`, color: grandEff >= 90 ? '#10b981' : '#f59e0b', subtitle: 'Achievement ratio' },
-    { title: 'Average Daily Output', value: formatQty(grandAvg), unit: `${division.uom}/day`, color: '#06b6d4', subtitle: 'Across operational machines' },
-    { title: 'Total Recorded Downtime', value: grandDowntime.toFixed(1), unit: 'hrs', color: '#ef4444', subtitle: 'Unplanned loss' },
+    { title: 'Total Actual Output', value: formatQty(grandProd), unit: division.uom, color: AI_TONE.primary, subtitle: 'Net manufactured' },
+    { title: 'Total Scheduled Target', value: formatQty(grandTarget), unit: division.uom, color: AI_TONE.success, subtitle: 'Target volume' },
+    { title: 'Overall Efficiency', value: `${grandEff}%`, color: grandEff >= 90 ? AI_TONE.success : AI_TONE.warning, subtitle: 'Achievement ratio' },
+    { title: 'Average Daily Output', value: formatQty(grandAvg), unit: `${division.uom}/day`, color: AI_TONE.cyan, subtitle: 'Across operational machines' },
+    { title: 'Total Recorded Downtime', value: grandDowntime.toFixed(1), unit: 'hrs', color: AI_TONE.error, subtitle: 'Unplanned loss' },
   ];
 
   const columns: AiColumn[] = [
@@ -1502,12 +1503,12 @@ function aggregateByMachine(
       key: 'machine',
       render: (v: string, r: any) => {
         if (r?.isGrandTotal) {
-          return React.createElement('span', { style: { fontWeight: 800, color: isDark ? '#34d399' : '#059669', fontSize: 13 } }, '🏛️ ' + v);
+          return React.createElement('span', { style: { fontWeight: 800, color: AI_TONE.successText, fontSize: 13 } }, '' + v);
         }
         if (r?.isSubtotal) {
-          return React.createElement('span', { style: { fontWeight: 700, color: isDark ? '#93c5fd' : '#1d4ed8', fontSize: 12.5 } }, '📊 ' + v);
+          return React.createElement('span', { style: { fontWeight: 700, color: AI_TONE.primaryText, fontSize: 12.5 } }, '' + v);
         }
-        return React.createElement('strong', { style: { color: isDark ? '#93c5fd' : '#1d4ed8', fontSize: 13 } }, '⚙️ ' + v);
+        return React.createElement('strong', { style: { color: AI_TONE.primaryText, fontSize: 13 } }, '' + v);
       },
     },
     {
@@ -1515,7 +1516,7 @@ function aggregateByMachine(
       dataIndex: 'department',
       key: 'department',
       render: (v: string, r: any) => (
-        React.createElement('span', { style: { fontSize: 12, color: r?.isGrandTotal || r?.isSubtotal ? 'inherit' : (isDark ? '#cbd5e1' : '#475569') } }, v)
+        React.createElement('span', { style: { fontSize: 12, color: r?.isGrandTotal || r?.isSubtotal ? 'inherit' : (AI_TONE.textSecondary) } }, v)
       ),
     },
     {
@@ -1523,7 +1524,7 @@ function aggregateByMachine(
       dataIndex: 'totalTarget',
       key: 'totalTarget',
       render: (v: number, r: any) => (
-        React.createElement('span', { style: { color: '#10b981', fontWeight: r?.isGrandTotal || r?.isSubtotal ? 800 : 600 } }, formatQty(v))
+        React.createElement('span', { style: { color: AI_TONE.success, fontWeight: r?.isGrandTotal || r?.isSubtotal ? 800 : 600 } }, formatQty(v))
       ),
     },
     {
@@ -1531,7 +1532,7 @@ function aggregateByMachine(
       dataIndex: 'totalProduction',
       key: 'totalProduction',
       render: (v: number, r: any) => (
-        React.createElement('span', { style: { color: r?.isGrandTotal ? (isDark ? '#34d399' : '#059669') : '#3b82f6', fontWeight: 700 } }, formatQty(v))
+        React.createElement('span', { style: { color: r?.isGrandTotal ? (AI_TONE.successText) : AI_TONE.primary, fontWeight: 700 } }, formatQty(v))
       ),
     },
     {
@@ -1565,7 +1566,7 @@ function aggregateByMachine(
 
   return {
     title: `Machine-wise Performance Report — ${intent.period.label}`,
-    summaryText: `⚙️ **${division.name} (${division.code}) — Machine-wise Performance Report${department !== 'ALL' ? ` [${department} Department]` : ''} (${intent.period.label}):**\n\n` +
+    summaryText: `**${division.name} (${division.code}) — Machine-wise Performance Report${department !== 'ALL' ? ` [${department} Department]` : ''} (${intent.period.label}):**\n\n` +
       `• **Division Scope:** ${division.name} (${division.code})\n` +
       `• **Department Scope:** ${department !== 'ALL' ? `${department} Department` : `All Departments (${sortedDeptNames.length} Operational Sections)`}\n` +
       `• **Unit of Measure (UOM):** ${division.uom}\n` +
@@ -1586,9 +1587,9 @@ function aggregateByMachine(
       xKey: 'name',
       title: `${division.name}${department !== 'ALL' ? ` (${department})` : ''} — Sequential Machine Output vs Target (${division.uom})`,
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: `Production (${division.uom})` },
-        { key: 'Target', color: '#10b981', name: `Target (${division.uom})` },
-        { key: 'Average', color: '#f59e0b', name: `Daily Average (${division.uom})` },
+        { key: 'Production', color: AI_TONE.primary, name: `Production (${division.uom})` },
+        { key: 'Target', color: AI_TONE.success, name: `Target (${division.uom})` },
+        { key: 'Average', color: AI_TONE.warning, name: `Daily Average (${division.uom})` },
       ],
     },
     tableData: { columns, rows: finalRows },
@@ -1624,17 +1625,17 @@ function aggregateByMachineItem(
 
   const rows = Object.values(map).sort((a, b) => naturalSortMachines(a.machine, b.machine));
   const columns: AiColumn[] = [
-    { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '⚙️ ' + v) },
-    { title: 'Product Name', dataIndex: 'item', key: 'item', render: (v: string) => React.createElement('strong', null, '📦 ' + v) },
+    { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '' + v) },
+    { title: 'Product Name', dataIndex: 'item', key: 'item', render: (v: string) => React.createElement('strong', null, '' + v) },
     { title: 'Department', dataIndex: 'department', key: 'department' },
-    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
     { title: 'Scrap (KG)', dataIndex: 'scrap', key: 'scrap', render: (v: number) => formatQty(v) },
   ];
 
   return {
     title: `Machine and Product Breakdown — ${intent.period.label}`,
-    summaryText: `⚙️📦 **Machine + Product Output Distribution (${intent.period.label})**`,
+    summaryText: `**Machine + Product Output Distribution (${intent.period.label})**`,
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
@@ -1726,12 +1727,12 @@ function aggregateByDepartment(
       dataIndex: 'department',
       key: 'department',
       render: (v: string, r: any) => (
-        r?.isGrandTotal ? React.createElement('span', { style: { fontWeight: 800, color: isDark ? '#34d399' : '#059669' } }, '🏛️ ' + v) : React.createElement('strong', null, '🏢 ' + v)
+        r?.isGrandTotal ? React.createElement('span', { style: { fontWeight: 800, color: AI_TONE.successText } }, '' + v) : React.createElement('strong', null, '' + v)
       ),
     },
     { title: 'Active Machines', dataIndex: 'activeMachines', key: 'activeMachines', render: (v: number) => v + ' units' },
     { title: `Target (${division.uom})`, dataIndex: 'totalTarget', key: 'totalTarget', render: (v: number) => formatQty(v) },
-    { title: `Produced (${division.uom})`, dataIndex: 'totalProduction', key: 'totalProduction', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: `Produced (${division.uom})`, dataIndex: 'totalProduction', key: 'totalProduction', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: 'Efficiency (%)', dataIndex: 'efficiency', key: 'efficiency', render: (v: number) => React.createElement(Tag, { color: v >= 90 ? 'green' : 'orange' }, v + '%') },
     { title: 'Downtime (hrs)', dataIndex: 'downtime', key: 'downtime', render: (v: number) => React.createElement(Tag, { color: v > 5 ? 'volcano' : 'default' }, v + 'h') },
     { title: 'Scrap (KG)', dataIndex: 'scrap', key: 'scrap', render: (v: number) => formatQty(v) },
@@ -1739,7 +1740,7 @@ function aggregateByDepartment(
 
   return {
     title: `Department-wise Production & Efficiency — ${intent.period.label}`,
-    summaryText: `🏢 **${division.name} — Department Performance Summary (${intent.period.label})**:\n\n` +
+    summaryText: `**${division.name} — Department Performance Summary (${intent.period.label})**:\n\n` +
       `• Total Produced: ${formatQty(grandProd)} ${division.uom}\n` +
       `• Total Target: ${formatQty(grandTarget)} ${division.uom}\n` +
       `• Overall Efficiency: ${grandEff}%\n` +
@@ -1749,10 +1750,10 @@ function aggregateByDepartment(
     periodLabel: intent.period.label,
     recordsCount: entries.length,
     kpiCards: [
-      { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: '#3b82f6' },
-      { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: '#10b981' },
-      { title: 'Efficiency', value: `${grandEff}%`, color: '#10b981' },
-      { title: 'Total Downtime', value: grandDown.toFixed(1), unit: 'hrs', color: '#ef4444' },
+      { title: 'Total Production', value: formatQty(grandProd), unit: division.uom, color: AI_TONE.primary },
+      { title: 'Total Target', value: formatQty(grandTarget), unit: division.uom, color: AI_TONE.success },
+      { title: 'Efficiency', value: `${grandEff}%`, color: AI_TONE.success },
+      { title: 'Total Downtime', value: grandDown.toFixed(1), unit: 'hrs', color: AI_TONE.error },
     ],
     chartData: {
       type: 'bar',
@@ -1760,8 +1761,8 @@ function aggregateByDepartment(
       xKey: 'name',
       title: `Department Output vs Target (${division.uom})`,
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: `Produced (${division.uom})` },
-        { key: 'Target', color: '#10b981', name: `Target (${division.uom})` },
+        { key: 'Production', color: AI_TONE.primary, name: `Produced (${division.uom})` },
+        { key: 'Target', color: AI_TONE.success, name: `Target (${division.uom})` },
       ],
     },
     tableData: { columns, rows: finalRows },
@@ -1987,8 +1988,8 @@ export function aggregateLastEntryByDepartment(
       key: 'lastEntryDate',
       render: (v: string) =>
         v === 'No entries recorded'
-          ? React.createElement('span', { style: { color: isDark ? '#94a3b8' : '#64748b' } }, v)
-          : React.createElement('strong', { style: { color: '#3b82f6' } }, v),
+          ? React.createElement('span', { style: { color: AI_TONE.textSecondary } }, v)
+          : React.createElement('strong', { style: { color: AI_TONE.primary } }, v),
     },
     {
       title: 'LAST ENTRY #',
@@ -2015,25 +2016,25 @@ export function aggregateLastEntryByDepartment(
       title: 'Latest Entry Date',
       value: latestOverall ? latestOverall.lastEntryDate : 'No entries recorded',
       subtitle: latestOverall ? `${latestOverall.department} (${latestOverall.statusRecency})` : division.name,
-      color: '#3b82f6',
+      color: AI_TONE.primary,
     },
     {
       title: 'Latest Entry #',
       value: latestOverall ? latestOverall.lastEntryNo : '—',
       subtitle: latestOverall ? latestOverall.department : 'No entry number',
-      color: '#10b981',
+      color: AI_TONE.success,
     },
     {
       title: 'Active Departments',
       value: `${activeDepts.length} / ${rows.length}`,
       subtitle: 'Departments with entries',
-      color: '#06b6d4',
+      color: AI_TONE.cyan,
     },
     {
       title: 'Division Scope',
       value: division.name,
       subtitle: deptScopeLabel,
-      color: '#8b5cf6',
+      color: AI_TONE.purple,
     },
   ];
 
@@ -2171,7 +2172,7 @@ function aggregateByItem(
     return {
       title: `Item Query: "${intent.specificItem}" — ${intent.period.label}`,
       summaryText:
-        `📦 **No production records found for item "${intent.specificItem}"** in **${division.name}** during **${intent.period.label}**.\n\n` +
+        `**No production records found for item "${intent.specificItem}"** in **${division.name}** during **${intent.period.label}**.\n\n` +
         `• **Division:** ${division.name}\n` +
         `• **Department Scope:** ${department}\n` +
         `• **Period:** ${intent.period.label}`,
@@ -2198,11 +2199,11 @@ function aggregateByItem(
           key: 'rank',
           width: 80,
           render: (_: any, __: any, idx?: any) =>
-            idx === 0 ? '🥇 #1' : idx === 1 ? '🥈 #2' : idx === 2 ? '🥉 #3' : `#${(idx || 0) + 1}`,
+            idx === 0 ? '#1' : idx === 1 ? '#2' : idx === 2 ? '#3' : `#${(idx || 0) + 1}`,
         },
       ]
       : []),
-    { title: 'Item Code', dataIndex: 'code', key: 'code', render: (v: string) => React.createElement(Tag, { color: 'geekblue' }, '🔖 ' + v) },
+    { title: 'Item Code', dataIndex: 'code', key: 'code', render: (v: string) => React.createElement(Tag, { color: 'geekblue' }, '' + v) },
     { title: 'Item / Product Name', dataIndex: 'name', key: 'name', render: (v: string) => React.createElement('strong', null, v) },
     { title: 'Department', dataIndex: 'dept', key: 'dept' },
     { title: 'Machines', dataIndex: 'machinesList', key: 'machinesList' },
@@ -2211,7 +2212,7 @@ function aggregateByItem(
       title: `Produced (${division.uom})`,
       dataIndex: 'production',
       key: 'production',
-      render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)),
+      render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)),
     },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
     {
@@ -2226,7 +2227,7 @@ function aggregateByItem(
   let summaryText = '';
   if (intent.specificItem) {
     summaryText =
-      `📦 **Specific Product Production Report — "${intent.specificItem}" (${intent.period.label})**:\n\n` +
+      `**Specific Product Production Report — "${intent.specificItem}" (${intent.period.label})**:\n\n` +
       `• **Total Production:** **${formatQty(totalProd)} ${division.uom}** (Target: ${formatQty(totalTarget)} ${division.uom})\n` +
       `• **Total Product Rejection:** ${formatQty(totalScrap)} ${division.uom}\n` +
       `• **Matching Item Variants / Stages:** ${rows.length}\n\n` +
@@ -2238,14 +2239,14 @@ function aggregateByItem(
         )
         .join('\n');
   } else if (isTopQuery) {
-    summaryText = `📦🏆 **Top ${intent.limit} Manufactured Products by Volume (${intent.period.label})**:\n\n`;
+    summaryText = `**Top ${intent.limit} Manufactured Products by Volume (${intent.period.label})**:\n\n`;
     rows.forEach((r, idx) => {
-      const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+      const medal = idx === 0 ? '' : idx === 1 ? '' : idx === 2 ? '' : `#${idx + 1}`;
       summaryText += `• **${medal} [${r.code}] ${r.name}**: **${formatQty(r.production)} ${division.uom}** (${r.dept})\n`;
     });
   } else {
     summaryText =
-      `📦 **${division.name} — Product Output Ranking (${intent.period.label})**:\n\n` +
+      `**${division.name} — Product Output Ranking (${intent.period.label})**:\n\n` +
       `• **Total Manufactured Items:** ${rows.length} product codes\n` +
       `• **Aggregate Production:** **${formatQty(totalProd)} ${division.uom}**\n` +
       `• **Total Target:** ${formatQty(totalTarget)} ${division.uom}`;
@@ -2259,9 +2260,9 @@ function aggregateByItem(
 
   return {
     title: intent.specificItem
-      ? `📦 Item Production Report: ${intent.specificItem} — ${intent.period.label}`
+      ? `Item Production Report: ${intent.specificItem} — ${intent.period.label}`
       : isTopQuery
-        ? `🏆 Top ${intent.limit} Manufactured Products — ${intent.period.label}`
+        ? `Top ${intent.limit} Manufactured Products — ${intent.period.label}`
         : `Product & Item Production Volume — ${intent.period.label}`,
     summaryText,
     divisionScope: division.code,
@@ -2273,16 +2274,16 @@ function aggregateByItem(
         title: intent.specificItem ? `${intent.specificItem} Produced` : isTopQuery ? `Top ${intent.limit} Output` : 'Total Output',
         value: formatQty(totalProd),
         unit: division.uom,
-        color: '#3b82f6',
+        color: AI_TONE.primary,
       },
-      { title: 'Total Target', value: formatQty(totalTarget), unit: division.uom, color: '#10b981' },
-      { title: isTopQuery ? 'Top Products Count' : 'Matching Items', value: rows.length, color: '#8b5cf6' },
+      { title: 'Total Target', value: formatQty(totalTarget), unit: division.uom, color: AI_TONE.success },
+      { title: isTopQuery ? 'Top Products Count' : 'Matching Items', value: rows.length, color: AI_TONE.purple },
       ...(rows[0]
         ? [
           {
             title: intent.specificItem ? 'Primary Stage' : '#1 Top Produced',
             value: rows[0].code,
-            color: '#f59e0b',
+            color: AI_TONE.warning,
             subtitle: `${formatQty(rows[0].production)} ${division.uom} (${rows[0].dept})`,
           },
         ]
@@ -2298,8 +2299,8 @@ function aggregateByItem(
           ? `Top ${intent.limit} Produced Products (${division.uom})`
           : `Product Volume Share`,
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: `Produced (${division.uom})` },
-        { key: 'Target', color: '#10b981', name: `Target (${division.uom})` },
+        { key: 'Production', color: AI_TONE.primary, name: `Produced (${division.uom})` },
+        { key: 'Target', color: AI_TONE.success, name: `Target (${division.uom})` },
       ],
     },
     tableData: { columns, rows },
@@ -2517,14 +2518,14 @@ function aggregateByRejection(
       dataIndex: 'department',
       key: 'department',
       render: (v: string, r: any) =>
-        React.createElement('strong', { style: r.isGrandTotal ? { color: '#3b82f6' } : undefined }, v),
+        React.createElement('strong', { style: r.isGrandTotal ? { color: AI_TONE.primary } : undefined }, v),
     },
     {
       title: 'Machine',
       dataIndex: 'machine',
       key: 'machine',
       render: (v: string, r: any) =>
-        r.isGrandTotal ? React.createElement('strong', null, v) : React.createElement(Tag, { color: 'blue' }, '⚙️ ' + v),
+        r.isGrandTotal ? React.createElement('strong', null, v) : React.createElement(Tag, { color: 'blue' }, '' + v),
     },
     {
       title: 'Item Code',
@@ -2551,28 +2552,28 @@ function aggregateByRejection(
       dataIndex: 'productRejectionPcs',
       key: 'productRejectionPcs',
       render: (v: number) =>
-        React.createElement('span', { style: { color: v > 0 ? '#f59e0b' : '#10b981', fontWeight: 700 } }, formatQty(v)),
+        React.createElement('span', { style: { color: v > 0 ? AI_TONE.warning : AI_TONE.success, fontWeight: 700 } }, formatQty(v)),
     },
     {
       title: 'Part Rejection (KG)',
       dataIndex: 'productRejectionKg',
       key: 'productRejectionKg',
       render: (v: number) =>
-        React.createElement('span', { style: { color: v > 0 ? '#ef4444' : undefined, fontWeight: v > 0 ? 700 : 400 } }, `${formatQty(v)} KG`),
+        React.createElement('span', { style: { color: v > 0 ? AI_TONE.error : undefined, fontWeight: v > 0 ? 700 : 400 } }, `${formatQty(v)} KG`),
     },
     {
       title: 'Process Scrap (KG)',
       dataIndex: 'processScrapKg',
       key: 'processScrapKg',
       render: (v: number) =>
-        React.createElement('span', { style: { color: v > 0 ? '#3b82f6' : undefined, fontWeight: v > 0 ? 600 : 400 } }, `${formatQty(v)} KG`),
+        React.createElement('span', { style: { color: v > 0 ? AI_TONE.primary : undefined, fontWeight: v > 0 ? 600 : 400 } }, `${formatQty(v)} KG`),
     },
     {
       title: 'Total Loss (KG)',
       dataIndex: 'totalScrapKg',
       key: 'totalScrapKg',
       render: (v: number) =>
-        React.createElement('span', { style: { color: v > 0 ? '#ef4444' : undefined, fontWeight: 700 } }, `${formatQty(v)} KG`),
+        React.createElement('span', { style: { color: v > 0 ? AI_TONE.error : undefined, fontWeight: 700 } }, `${formatQty(v)} KG`),
     },
     {
       title: 'Loss Rate (%)',
@@ -2590,9 +2591,9 @@ function aggregateByRejection(
   }));
 
   return {
-    title: `🗑️ Rejection & Scrap Analysis — ${department !== 'ALL' ? `${department} Department` : division.name} (${intent.period.label})`,
+    title: `Rejection & Scrap Analysis — ${department !== 'ALL' ? `${department} Department` : division.name} (${intent.period.label})`,
     summaryText:
-      `🗑️ **${division.name}${department !== 'ALL' ? ` [${department} Department]` : ''} — Authoritative Rejection & Scrap Report (${intent.period.label})**:\n\n` +
+      `**${division.name}${department !== 'ALL' ? ` [${department} Department]` : ''} — Authoritative Rejection & Scrap Report (${intent.period.label})**:\n\n` +
       `• **Actual Produced (KG):** **${formatQty(totalProdKg)} KG** (${entries.length} entries)\n` +
       `• **Actual Produced (${division.uom}):** **${formatQty(totalProdPcs)} ${division.uom}**\n` +
       `• **Part Rejection (KG):** **${formatQty(totalRejKg)} KG** (**${partRejRateKgPct}%**)\n` +
@@ -2609,12 +2610,12 @@ function aggregateByRejection(
     periodLabel: intent.period.label,
     recordsCount: entries.length,
     kpiCards: [
-      { title: 'Actual Produced (KG)', value: formatQty(totalProdKg), unit: 'KG', color: '#06b6d4' },
-      { title: `Actual Produced (${division.uom})`, value: formatQty(totalProdPcs), unit: division.uom, color: '#10b981' },
-      { title: 'Part Rejection (KG)', value: `${formatQty(totalRejKg)} (${partRejRateKgPct}%)`, unit: 'KG', color: '#ef4444' },
-      { title: `Part Rejection (${division.uom})`, value: `${formatQty(totalRejPcs)} (${partRejRatePcsPct}%)`, unit: division.uom, color: '#f59e0b' },
-      { title: 'Process Scrap (Waste)', value: `${formatQty(totalProcScrapKg)} (${procScrapRatePct}%)`, unit: 'KG', color: '#3b82f6' },
-      { title: 'Total Loss (Rej + Scrap)', value: `${formatQty(grandTotalScrapKg)} (${overallScrapRatePct}%)`, unit: 'KG', color: '#ef4444' },
+      { title: 'Actual Produced (KG)', value: formatQty(totalProdKg), unit: 'KG', color: AI_TONE.cyan },
+      { title: `Actual Produced (${division.uom})`, value: formatQty(totalProdPcs), unit: division.uom, color: AI_TONE.success },
+      { title: 'Part Rejection (KG)', value: `${formatQty(totalRejKg)} (${partRejRateKgPct}%)`, unit: 'KG', color: AI_TONE.error },
+      { title: `Part Rejection (${division.uom})`, value: `${formatQty(totalRejPcs)} (${partRejRatePcsPct}%)`, unit: division.uom, color: AI_TONE.warning },
+      { title: 'Process Scrap (Waste)', value: `${formatQty(totalProcScrapKg)} (${procScrapRatePct}%)`, unit: 'KG', color: AI_TONE.primary },
+      { title: 'Total Loss (Rej + Scrap)', value: `${formatQty(grandTotalScrapKg)} (${overallScrapRatePct}%)`, unit: 'KG', color: AI_TONE.error },
     ],
     chartData: {
       type: 'bar',
@@ -2622,8 +2623,8 @@ function aggregateByRejection(
       xKey: 'name',
       title: `Machine-wise Part Rejection vs Process Scrap (KG) — ${intent.period.label}`,
       dataKeys: [
-        { key: 'Part Rejection (KG)', color: '#ef4444', name: 'Part Rejection (KG)' },
-        { key: 'Process Scrap (KG)', color: '#3b82f6', name: 'Process Scrap (KG)' },
+        { key: 'Part Rejection (KG)', color: AI_TONE.error, name: 'Part Rejection (KG)' },
+        { key: 'Process Scrap (KG)', color: AI_TONE.primary, name: 'Process Scrap (KG)' },
       ],
     },
     tableData: { columns, rows: tableRowsWithTotal },
@@ -2788,8 +2789,8 @@ function aggregateByDowntime(
       key: 'machine',
       render: (v: string, r: any) =>
         r.isGrandTotal
-          ? React.createElement('strong', { style: { color: '#3b82f6' } }, v)
-          : React.createElement(Tag, { color: 'blue' }, '⚙️ ' + v),
+          ? React.createElement('strong', { style: { color: AI_TONE.primary } }, v)
+          : React.createElement(Tag, { color: 'blue' }, '' + v),
     },
     { title: 'Department', dataIndex: 'department', key: 'department', render: (v: string) => React.createElement('strong', null, v) },
     {
@@ -2832,26 +2833,26 @@ function aggregateByDowntime(
   }));
 
   return {
-    title: `⏱️ Downtime & Machine Availability Report — ${intent.specificMachine || (department !== 'ALL' ? department : division.name)} (${intent.period.label})`,
+    title: `⏱Downtime & Machine Availability Report — ${intent.specificMachine || (department !== 'ALL' ? department : division.name)} (${intent.period.label})`,
     summaryText:
-      `⏱️ **${division.name}${department !== 'ALL' ? ` [${department} Department]` : ''} — Downtime & Availability Analysis (${intent.period.label})**:\n\n` +
+      `⏱**${division.name}${department !== 'ALL' ? ` [${department} Department]` : ''} — Downtime & Availability Analysis (${intent.period.label})**:\n\n` +
       `• **Total Recorded Downtime:** **${totalDowntime} hrs** (${totalStoppages} stoppages logged)\n` +
       `• **Total Running Hours:** **${totalRunning} hrs** (Overtime: **${totalOvertime} hrs**)\n` +
       `• **Fleet Availability:** **${fleetAvailability}%**\n\n` +
       (causeLines ? `**Downtime Root-Cause Categories:**\n${causeLines}\n\n` : '') +
       (topDowntimeLines
         ? `**Machine-wise Downtime Breakdown:**\n${topDowntimeLines}`
-        : `✅ **Zero Downtime Recorded:** All ${rows.length} machines operated at 100% availability with 0 hrs stoppage during ${intent.period.label}.`),
+        : `**Zero Downtime Recorded:** All ${rows.length} machines operated at 100% availability with 0 hrs stoppage during ${intent.period.label}.`),
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
     recordsCount: entries.length,
     kpiCards: [
-      { title: 'Total Downtime', value: `${totalDowntime}`, unit: 'hrs', color: totalDowntime > 0 ? '#ef4444' : '#10b981' },
-      { title: 'Stoppages Logged', value: totalStoppages, color: '#f59e0b' },
-      { title: 'Running Hours', value: `${totalRunning}`, unit: 'hrs', color: '#3b82f6' },
-      { title: 'Overtime (OT)', value: `${totalOvertime}`, unit: 'hrs', color: '#8b5cf6' },
-      { title: 'Fleet Availability', value: `${fleetAvailability}%`, color: fleetAvailability >= 85 ? '#10b981' : '#f59e0b' },
+      { title: 'Total Downtime', value: `${totalDowntime}`, unit: 'hrs', color: totalDowntime > 0 ? AI_TONE.error : AI_TONE.success },
+      { title: 'Stoppages Logged', value: totalStoppages, color: AI_TONE.warning },
+      { title: 'Running Hours', value: `${totalRunning}`, unit: 'hrs', color: AI_TONE.primary },
+      { title: 'Overtime (OT)', value: `${totalOvertime}`, unit: 'hrs', color: AI_TONE.purple },
+      { title: 'Fleet Availability', value: `${fleetAvailability}%`, color: fleetAvailability >= 85 ? AI_TONE.success : AI_TONE.warning },
     ],
     chartData: {
       type: 'bar',
@@ -2859,8 +2860,8 @@ function aggregateByDowntime(
       xKey: 'name',
       title: `Machine Downtime vs Running Hours (${intent.period.label})`,
       dataKeys: [
-        { key: 'Downtime (hrs)', color: '#ef4444', name: 'Downtime (hrs)' },
-        { key: 'Running (hrs)', color: '#10b981', name: 'Running Hours (hrs)' },
+        { key: 'Downtime (hrs)', color: AI_TONE.error, name: 'Downtime (hrs)' },
+        { key: 'Running (hrs)', color: AI_TONE.success, name: 'Running Hours (hrs)' },
       ],
     },
     tableData: { columns, rows: rowsWithTotal },
@@ -2991,8 +2992,8 @@ function aggregateByOvertime(
       key: 'machine',
       render: (v: string, r: any) =>
         r.isGrandTotal
-          ? React.createElement('strong', { style: { color: '#3b82f6' } }, v)
-          : React.createElement(Tag, { color: 'blue' }, '⚙️ ' + v),
+          ? React.createElement('strong', { style: { color: AI_TONE.primary } }, v)
+          : React.createElement(Tag, { color: 'blue' }, '' + v),
     },
     { title: 'Department', dataIndex: 'department', key: 'department', render: (v: string) => React.createElement('strong', null, v) },
     {
@@ -3036,10 +3037,10 @@ function aggregateByOvertime(
     periodLabel: intent.period.label,
     recordsCount: entries.length,
     kpiCards: [
-      { title: 'Overtime (OT)', value: `${totalOvertime} h`, unit: `+${parseFloat(globalPeakOt.toFixed(1))}h Peak`, color: '#8b5cf6' },
-      { title: 'OT Shifts / Records', value: `${totalOtShifts} / ${entries.length}`, color: '#3b82f6' },
-      { title: 'Total Running Hours', value: `${totalRunning} h`, color: '#10b981' },
-      { title: 'Total Downtime', value: `${totalDowntime} h`, color: '#ef4444' },
+      { title: 'Overtime (OT)', value: `${totalOvertime} h`, unit: `+${parseFloat(globalPeakOt.toFixed(1))}h Peak`, color: AI_TONE.purple },
+      { title: 'OT Shifts / Records', value: `${totalOtShifts} / ${entries.length}`, color: AI_TONE.primary },
+      { title: 'Total Running Hours', value: `${totalRunning} h`, color: AI_TONE.success },
+      { title: 'Total Downtime', value: `${totalDowntime} h`, color: AI_TONE.error },
     ],
     chartData: {
       type: 'bar',
@@ -3047,8 +3048,8 @@ function aggregateByOvertime(
       xKey: 'name',
       title: `Machine Overtime (OT) vs Running Hours (${intent.period.label})`,
       dataKeys: [
-        { key: 'Overtime (hrs)', color: '#8b5cf6', name: 'Overtime (OT hrs)' },
-        { key: 'Running (hrs)', color: '#10b981', name: 'Running Hours (hrs)' },
+        { key: 'Overtime (hrs)', color: AI_TONE.purple, name: 'Overtime (OT hrs)' },
+        { key: 'Running (hrs)', color: AI_TONE.success, name: 'Running Hours (hrs)' },
       ],
     },
     tableData: { columns, rows: rowsWithTotal },
@@ -3101,7 +3102,7 @@ function aggregateByShift(
   const columns: AiColumn[] = [
     { title: 'Shift', dataIndex: 'shift', key: 'shift', render: (v: string) => React.createElement(Tag, { color: 'purple' }, '⏰ ' + v) },
     { title: 'Operators On Duty', dataIndex: 'activeOperators', key: 'activeOperators', render: (v: number) => v + ' staff' },
-    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
     { title: 'Efficiency (%)', dataIndex: 'efficiency', key: 'efficiency', render: (v: number) => React.createElement(Tag, { color: v >= 90 ? 'green' : 'orange' }, v + '%') },
     { title: 'Downtime (hrs)', dataIndex: 'downtime', key: 'downtime', render: (v: number) => v + 'h' },
@@ -3152,16 +3153,16 @@ function aggregateByDate(
   }));
 
   const columns: AiColumn[] = [
-    { title: 'Date', dataIndex: 'date', key: 'date', render: (v: string) => React.createElement('strong', null, '📅 ' + dayjs(v).format('DD-MMM-YYYY (ddd)')) },
+    { title: 'Date', dataIndex: 'date', key: 'date', render: (v: string) => React.createElement('strong', null, '' + dayjs(v).format('DD-MMM-YYYY (ddd)')) },
     { title: 'Active Machines', dataIndex: 'machines', key: 'machines', render: (v: any) => v.size + ' machines' },
-    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
     { title: 'Downtime (hrs)', dataIndex: 'downtime', key: 'downtime', render: (v: number) => React.createElement(Tag, { color: v > 2 ? 'volcano' : 'default' }, v.toFixed(1) + 'h') },
   ];
 
   return {
     title: `Daily Production Output Trend — ${intent.period.label}`,
-    summaryText: `📅 **${division.name} — Day-by-Day Production Metrics (${intent.period.label})**`,
+    summaryText: `**${division.name} — Day-by-Day Production Metrics (${intent.period.label})**`,
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
@@ -3172,8 +3173,8 @@ function aggregateByDate(
       xKey: 'name',
       title: `Daily Output vs Target Trend (${division.uom})`,
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: `Produced (${division.uom})` },
-        { key: 'Target', color: '#10b981', name: `Target (${division.uom})` },
+        { key: 'Production', color: AI_TONE.primary, name: `Produced (${division.uom})` },
+        { key: 'Target', color: AI_TONE.success, name: `Target (${division.uom})` },
       ],
     },
     tableData: { columns, rows },
@@ -3209,14 +3210,14 @@ function aggregateByDate(
   }));
 
   const columns: AiColumn[] = [
-    { title: 'Week', dataIndex: 'week', key: 'week', render: (v: string) => React.createElement('strong', null, '📅 ' + v) },
-    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: 'Week', dataIndex: 'week', key: 'week', render: (v: string) => React.createElement('strong', null, '' + v) },
+    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
   ];
 
   return {
     title: `Weekly Production Output Trend — ${intent.period.label}`,
-    summaryText: `📅 **Weekly Production Overview (${intent.period.label})**`,
+    summaryText: `**Weekly Production Overview (${intent.period.label})**`,
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
@@ -3227,8 +3228,8 @@ function aggregateByDate(
       xKey: 'name',
       title: 'Weekly Production vs Target',
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: 'Production' },
-        { key: 'Target', color: '#10b981', name: 'Target' },
+        { key: 'Production', color: AI_TONE.primary, name: 'Production' },
+        { key: 'Target', color: AI_TONE.success, name: 'Target' },
       ],
     },
     tableData: { columns, rows },
@@ -3265,15 +3266,15 @@ function aggregateByDate(
   }));
 
   const columns: AiColumn[] = [
-    { title: 'Month', dataIndex: 'label', key: 'label', render: (v: string) => React.createElement('strong', null, '📅 ' + v) },
-    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: 'Month', dataIndex: 'label', key: 'label', render: (v: string) => React.createElement('strong', null, '' + v) },
+    { title: `Produced (${division.uom})`, dataIndex: 'production', key: 'production', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     { title: `Target (${division.uom})`, dataIndex: 'target', key: 'target', render: (v: number) => formatQty(v) },
     { title: 'Downtime (hrs)', dataIndex: 'downtime', key: 'downtime', render: (v: number) => v.toFixed(1) + 'h' },
   ];
 
   return {
     title: `Monthly Production Trend — ${intent.period.label}`,
-    summaryText: `📊 **${division.name} — Monthly Production Trend (${intent.period.label})**`,
+    summaryText: `**${division.name} — Monthly Production Trend (${intent.period.label})**`,
     divisionScope: division.code,
     departmentScope: department,
     periodLabel: intent.period.label,
@@ -3284,8 +3285,8 @@ function aggregateByDate(
       xKey: 'name',
       title: `Monthly Output Trend (${division.uom})`,
       dataKeys: [
-        { key: 'Production', color: '#3b82f6', name: `Production (${division.uom})` },
-        { key: 'Target', color: '#10b981', name: `Target (${division.uom})` },
+        { key: 'Production', color: AI_TONE.primary, name: `Production (${division.uom})` },
+        { key: 'Target', color: AI_TONE.success, name: `Target (${division.uom})` },
       ],
     },
     tableData: { columns, rows },
@@ -3375,16 +3376,16 @@ async function handlePeriodComparisonReport(
   }));
 
   const columns: AiColumn[] = [
-    { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '⚙️ ' + v) },
+    { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '' + v) },
     { title: 'Department', dataIndex: 'department', key: 'department' },
     { title: `August Output (${division.uom})`, dataIndex: 'augustProd', key: 'augustProd', render: (v: number) => formatQty(v) },
-    { title: `September Output (${division.uom})`, dataIndex: 'septemberProd', key: 'septemberProd', render: (v: number) => React.createElement('span', { style: { color: '#3b82f6', fontWeight: 700 } }, formatQty(v)) },
+    { title: `September Output (${division.uom})`, dataIndex: 'septemberProd', key: 'septemberProd', render: (v: number) => React.createElement('span', { style: { color: AI_TONE.primary, fontWeight: 700 } }, formatQty(v)) },
     {
       title: 'Growth / Variance',
       dataIndex: 'variance',
       key: 'variance',
       render: (v: number) =>
-        React.createElement('span', { style: { color: v >= 0 ? '#10b981' : '#ef4444', fontWeight: 700 } }, v >= 0 ? `+${formatQty(v)}` : formatQty(v)),
+        React.createElement('span', { style: { color: v >= 0 ? AI_TONE.success : AI_TONE.error, fontWeight: 700 } }, v >= 0 ? `+${formatQty(v)}` : formatQty(v)),
     },
     {
       title: 'Variance (%)',
@@ -3397,7 +3398,7 @@ async function handlePeriodComparisonReport(
 
   return {
     title: `Comparative Production: September 2026 vs August 2026`,
-    summaryText: `⚖️ **${division.name} — Month-over-Month Comparative Production**:\n\n` +
+    summaryText: `**${division.name} — Month-over-Month Comparative Production**:\n\n` +
       `• **August 2026 Total Output:** ${formatQty(totalAug)} ${division.uom}\n` +
       `• **September 2026 Total Output:** ${formatQty(totalSep)} ${division.uom}\n` +
       `• **Net Volume Variance:** ${totalDiff >= 0 ? `+${formatQty(totalDiff)}` : formatQty(totalDiff)} ${division.uom} (${totalPct >= 0 ? `+${totalPct}%` : `${totalPct}%`})`,
@@ -3406,9 +3407,9 @@ async function handlePeriodComparisonReport(
     periodLabel: 'September 2026 vs August 2026',
     recordsCount: divEntries.length,
     kpiCards: [
-      { title: 'September 2026 Output', value: formatQty(totalSep), unit: division.uom, color: '#3b82f6' },
-      { title: 'August 2026 Output', value: formatQty(totalAug), unit: division.uom, color: '#64748b' },
-      { title: 'Variance', value: `${totalPct >= 0 ? `+${totalPct}%` : `${totalPct}%`}`, color: totalPct >= 0 ? '#10b981' : '#ef4444' },
+      { title: 'September 2026 Output', value: formatQty(totalSep), unit: division.uom, color: AI_TONE.primary },
+      { title: 'August 2026 Output', value: formatQty(totalAug), unit: division.uom, color: AI_TONE.textSecondary },
+      { title: 'Variance', value: `${totalPct >= 0 ? `+${totalPct}%` : `${totalPct}%`}`, color: totalPct >= 0 ? AI_TONE.success : AI_TONE.error },
     ],
     chartData: {
       type: 'bar',
@@ -3416,8 +3417,8 @@ async function handlePeriodComparisonReport(
       xKey: 'name',
       title: `Machine Production Comparison (August vs September ${division.uom})`,
       dataKeys: [
-        { key: 'August 2026', color: '#94a3b8', name: `August (${division.uom})` },
-        { key: 'September 2026', color: '#3b82f6', name: `September (${division.uom})` },
+        { key: 'August 2026', color: AI_TONE.textTertiary, name: `August (${division.uom})` },
+        { key: 'September 2026', color: AI_TONE.primary, name: `September (${division.uom})` },
       ],
     },
     tableData: { columns, rows },
@@ -3943,7 +3944,7 @@ export function aggregateRawMaterialReceiving(params: {
                 whiteSpace: 'nowrap',
                 fontVariantNumeric: 'tabular-nums',
                 fontWeight: r?.isGrandTotal ? 800 : r?.isSubtotal ? 700 : 700,
-                color: '#059669',
+                color: AI_TONE.successText,
               },
             },
             v || '0 KG',
@@ -4006,10 +4007,10 @@ export function aggregateRawMaterialReceiving(params: {
       periodLabel: intent.period.label,
       recordsCount: totalReceiptLines,
       kpiCards: [
-        { title: 'Confirmed Gate Passes', value: totalReceipts, subtitle: `${totalReceiptLines} Receipt Lines`, color: '#3b82f6' },
-        { title: 'Distinct RM Items', value: distinctItemsCount, subtitle: 'Grouped w/ Subtotals', color: '#f97316' },
-        { title: 'Total Received Weight', value: grandReceivedDisplay, subtitle: intent.period.label, color: '#10b981' },
-        { title: 'Latest Gate Pass Date', value: latestFormattedDate, subtitle: scopeLabel, color: '#1d4ed8' },
+        { title: 'Confirmed Gate Passes', value: totalReceipts, subtitle: `${totalReceiptLines} Receipt Lines`, color: AI_TONE.primary },
+        { title: 'Distinct RM Items', value: distinctItemsCount, subtitle: 'Grouped w/ Subtotals', color: AI_TONE.orange },
+        { title: 'Total Received Weight', value: grandReceivedDisplay, subtitle: intent.period.label, color: AI_TONE.success },
+        { title: 'Latest Gate Pass Date', value: latestFormattedDate, subtitle: scopeLabel, color: AI_TONE.primaryText },
       ],
       chartData:
         chartData.length > 0
@@ -4018,7 +4019,7 @@ export function aggregateRawMaterialReceiving(params: {
               data: chartData,
               xKey: 'name',
               title: `${headerScopeName} — Raw Material Received by Item Code`,
-              dataKeys: [{ key: 'Received (KG)', color: '#10b981', name: 'Total Received (KG)' }],
+              dataKeys: [{ key: 'Received (KG)', color: AI_TONE.success, name: 'Total Received (KG)' }],
             }
           : undefined,
       tableData: { columns: detailedColumns, rows: detailedRows },
@@ -4109,7 +4110,7 @@ export function aggregateRawMaterialReceiving(params: {
       render: (v: number, r: any) =>
         React.createElement(
           'span',
-          { style: { fontWeight: r?.isGrandTotal ? 800 : 700, color: '#059669', whiteSpace: 'nowrap' } },
+          { style: { fontWeight: r?.isGrandTotal ? 800 : 700, color: AI_TONE.successText, whiteSpace: 'nowrap' } },
           `${formatQty(v)} ${r?.uom || 'KG'}`,
         ),
     },
@@ -4163,10 +4164,10 @@ export function aggregateRawMaterialReceiving(params: {
     periodLabel: intent.period.label,
     recordsCount: distinctItemsCount,
     kpiCards: [
-      { title: 'Total Gate Passes / Receipts', value: totalReceipts, subtitle: division.name, color: '#3b82f6' },
-      { title: 'Distinct RM Items', value: distinctItemsCount, subtitle: 'Raw Material SKUs', color: '#f97316' },
-      { title: 'Total Received Weight', value: `${formatQty(grandTotalWeight)} KG`, subtitle: intent.period.label, color: '#10b981' },
-      { title: 'Last Received Date', value: latestOverallDate, subtitle: 'Most recent gate pass', color: '#1d4ed8' },
+      { title: 'Total Gate Passes / Receipts', value: totalReceipts, subtitle: division.name, color: AI_TONE.primary },
+      { title: 'Distinct RM Items', value: distinctItemsCount, subtitle: 'Raw Material SKUs', color: AI_TONE.orange },
+      { title: 'Total Received Weight', value: `${formatQty(grandTotalWeight)} KG`, subtitle: intent.period.label, color: AI_TONE.success },
+      { title: 'Last Received Date', value: latestOverallDate, subtitle: 'Most recent gate pass', color: AI_TONE.primaryText },
     ],
     chartData:
       chartData.length > 0
@@ -4175,7 +4176,7 @@ export function aggregateRawMaterialReceiving(params: {
             data: chartData,
             xKey: 'name',
             title: `${division.name} — Raw Material Received by Item Code (KG)`,
-            dataKeys: [{ key: 'Received (KG)', color: '#10b981', name: 'Total Received (KG)' }],
+            dataKeys: [{ key: 'Received (KG)', color: AI_TONE.success, name: 'Total Received (KG)' }],
           }
         : undefined,
     tableData: { columns, rows },
@@ -4356,7 +4357,7 @@ export function aggregateRawMaterialStock(params: {
       dataIndex: 'onHand',
       key: 'onHand',
       render: (v: number, r: any) =>
-        React.createElement('strong', { style: { color: '#3b82f6' } }, `${formatQty(v)} ${r?.uom || 'KG'}`),
+        React.createElement('strong', { style: { color: AI_TONE.primary } }, `${formatQty(v)} ${r?.uom || 'KG'}`),
     },
     {
       title: 'RESERVED (KG)',
@@ -4371,7 +4372,7 @@ export function aggregateRawMaterialStock(params: {
       render: (v: number, r: any) =>
         React.createElement(
           'strong',
-          { style: { color: v > 0 ? '#059669' : '#d97706' } },
+          { style: { color: v > 0 ? AI_TONE.successText : AI_TONE.warningText } },
           `${formatQty(v)} ${r?.uom || 'KG'}`,
         ),
     },
@@ -4412,16 +4413,16 @@ export function aggregateRawMaterialStock(params: {
     recordsCount: distinctItems,
     kpiCards: singleRow
       ? [
-          { title: 'Raw Material Item', value: singleRow.itemCode, subtitle: singleRow.itemName, color: '#f97316' },
-          { title: 'On-Hand Stock', value: `${formatQty(singleRow.onHand)} ${singleRow.uom}`, subtitle: singleRow.warehouse, color: '#3b82f6' },
-          { title: 'Reserved Stock', value: `${formatQty(singleRow.reserved)} ${singleRow.uom}`, subtitle: 'Allocated to orders', color: '#f59e0b' },
-          { title: 'Available Balance', value: `${formatQty(singleRow.available)} ${singleRow.uom}`, subtitle: 'Ready for production', color: '#10b981' },
+          { title: 'Raw Material Item', value: singleRow.itemCode, subtitle: singleRow.itemName, color: AI_TONE.orange },
+          { title: 'On-Hand Stock', value: `${formatQty(singleRow.onHand)} ${singleRow.uom}`, subtitle: singleRow.warehouse, color: AI_TONE.primary },
+          { title: 'Reserved Stock', value: `${formatQty(singleRow.reserved)} ${singleRow.uom}`, subtitle: 'Allocated to orders', color: AI_TONE.warning },
+          { title: 'Available Balance', value: `${formatQty(singleRow.available)} ${singleRow.uom}`, subtitle: 'Ready for production', color: AI_TONE.success },
         ]
       : [
-          { title: 'Distinct RM Items', value: distinctItems, subtitle: division.name, color: '#f97316' },
-          { title: 'Total On-Hand Stock', value: `${formatQty(totalOnHand)} KG`, subtitle: 'Physical inventory', color: '#3b82f6' },
-          { title: 'Reserved Stock', value: `${formatQty(totalReserved)} KG`, subtitle: 'Allocated to orders', color: '#f59e0b' },
-          { title: 'Available Balance', value: `${formatQty(totalAvailable)} KG`, subtitle: 'Ready for production', color: '#10b981' },
+          { title: 'Distinct RM Items', value: distinctItems, subtitle: division.name, color: AI_TONE.orange },
+          { title: 'Total On-Hand Stock', value: `${formatQty(totalOnHand)} KG`, subtitle: 'Physical inventory', color: AI_TONE.primary },
+          { title: 'Reserved Stock', value: `${formatQty(totalReserved)} KG`, subtitle: 'Allocated to orders', color: AI_TONE.warning },
+          { title: 'Available Balance', value: `${formatQty(totalAvailable)} KG`, subtitle: 'Ready for production', color: AI_TONE.success },
         ],
     chartData:
       chartData.length > 0
@@ -4433,8 +4434,8 @@ export function aggregateRawMaterialStock(params: {
               ? `${singleRow.itemCode} (${singleRow.itemName}) — On-Hand vs Available Balance (${singleRow.uom})`
               : `${division.name} — Raw Material On-Hand vs Available Balance (KG)`,
             dataKeys: [
-              { key: 'On-Hand (KG)', color: '#3b82f6', name: 'On-Hand (KG)' },
-              { key: 'Available (KG)', color: '#10b981', name: 'Available (KG)' },
+              { key: 'On-Hand (KG)', color: AI_TONE.primary, name: 'On-Hand (KG)' },
+              { key: 'Available (KG)', color: AI_TONE.success, name: 'Available (KG)' },
             ],
           }
         : undefined,
@@ -4914,7 +4915,7 @@ export function buildCustomerSpecificDispatchReport(params: {
         return React.createElement(
           'div',
           { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-          React.createElement('span', { style: { fontSize: 11.5, color: 'var(--theme-text-secondary, #64748b)' } }, r.docDate),
+          React.createElement('span', { style: { fontSize: 11.5, color: AI_TONE.textSecondary } }, r.docDate),
           React.createElement(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' } },
@@ -4929,7 +4930,7 @@ export function buildCustomerSpecificDispatchReport(params: {
             ),
           ),
           r.linkedSoc && r.linkedSoc !== v
-            ? React.createElement('span', { style: { fontSize: 11, color: 'var(--theme-text-muted, #64748b)' } }, `Ref: ${r.linkedSoc}`)
+            ? React.createElement('span', { style: { fontSize: 11, color: AI_TONE.textSecondary } }, `Ref: ${r.linkedSoc}`)
             : null,
         );
       },
@@ -4944,7 +4945,7 @@ export function buildCustomerSpecificDispatchReport(params: {
             'div',
             null,
             React.createElement('strong', null, v),
-            React.createElement('div', { style: { fontSize: 11.5, color: 'var(--theme-text-secondary, #64748b)' } }, r.itemName),
+            React.createElement('div', { style: { fontSize: 11.5, color: AI_TONE.textSecondary } }, r.itemName),
           );
         }
         return React.createElement(
@@ -4966,7 +4967,7 @@ export function buildCustomerSpecificDispatchReport(params: {
       render: (v: number, r: any) =>
         React.createElement(
           'span',
-          { style: { fontWeight: r?.isGrandTotal ? 800 : 600, color: '#3b82f6' } },
+          { style: { fontWeight: r?.isGrandTotal ? 800 : 600, color: AI_TONE.primary } },
           `${formatQty(v)} ${uomLabel} (${formatQty(r.orderedCartons)} ${packUnitLabel})`,
         ),
     },
@@ -4983,7 +4984,7 @@ export function buildCustomerSpecificDispatchReport(params: {
             null,
             React.createElement(
               'span',
-              { style: { fontWeight: r?.isGrandTotal ? 800 : 700, color: v > 0 ? '#10b981' : undefined } },
+              { style: { fontWeight: r?.isGrandTotal ? 800 : 700, color: v > 0 ? AI_TONE.success : undefined } },
               `${formatQty(v)} ${uomLabel} (${formatQty(r.dispatchedCartons)} ${packUnitLabel})`,
             ),
             r?.dispatchedNote
@@ -4997,7 +4998,7 @@ export function buildCustomerSpecificDispatchReport(params: {
           r?.cumulativeDispatched && r.cumulativeDispatched > v + 0.001
             ? React.createElement(
                 'span',
-                { style: { fontSize: 11, color: 'var(--theme-text-secondary, #64748b)' } },
+                { style: { fontSize: 11, color: AI_TONE.textSecondary } },
                 `Cumulative: ${formatQty(r.cumulativeDispatched)} ${uomLabel} (${formatQty(r.cumulativeDispatchedCartons ?? 0)} ${packUnitLabel})`,
               )
             : null,
@@ -5010,7 +5011,7 @@ export function buildCustomerSpecificDispatchReport(params: {
       render: (v: number, r: any) =>
         React.createElement(
           'span',
-          { style: { fontWeight: r?.isGrandTotal ? 800 : 700, color: v > 0 ? '#f59e0b' : '#10b981' } },
+          { style: { fontWeight: r?.isGrandTotal ? 800 : 700, color: v > 0 ? AI_TONE.warning : AI_TONE.success } },
           `${formatQty(v)} ${uomLabel} (${formatQty(r.pendingCartons)} ${packUnitLabel})`,
         ),
     },
@@ -5066,25 +5067,25 @@ export function buildCustomerSpecificDispatchReport(params: {
         title: 'Customer',
         value: primaryCust.name,
         subtitle: primaryCust.code,
-        color: '#3b82f6',
+        color: AI_TONE.primary,
       },
       {
         title: `Dispatched (${intent.period.label})`,
         value: `${formatQty(periodDispatchedGross)} ${uomLabel}`,
         subtitle: `${formatQty(periodDispatchedCartons)} ${packUnitLabel} · ${periodDeliveries.length} Deliveries`,
-        color: '#10b981',
+        color: AI_TONE.success,
       },
       {
         title: 'Open SOC Ordered',
         value: `${formatQty(totalOpenOrderedGross)} ${uomLabel}`,
         subtitle: `${formatQty(totalOpenOrderedCartons)} ${packUnitLabel} · ${relevantOrders.length} SOCs`,
-        color: '#6366f1',
+        color: AI_TONE.geekblue,
       },
       {
         title: 'Pending Balance',
         value: `${formatQty(totalPendingGross)} ${uomLabel}`,
         subtitle: `${formatQty(totalPendingCartons)} ${packUnitLabel} (${fulfillmentPct}% Fulfilled)`,
-        color: '#f59e0b',
+        color: AI_TONE.warning,
       },
     ],
     chartData:
@@ -5095,9 +5096,9 @@ export function buildCustomerSpecificDispatchReport(params: {
             xKey: 'name',
             title: `${primaryCust.name} (${primaryCust.code}) — Item-Wise Ordered vs Dispatched & Pending (${uomLabel})`,
             dataKeys: [
-              { key: 'Ordered', color: '#3b82f6', name: `Ordered (${uomLabel})` },
-              { key: 'Dispatched', color: '#10b981', name: `Dispatched (${uomLabel})` },
-              { key: 'Pending', color: '#f59e0b', name: `Pending Balance (${uomLabel})` },
+              { key: 'Ordered', color: AI_TONE.primary, name: `Ordered (${uomLabel})` },
+              { key: 'Dispatched', color: AI_TONE.success, name: `Dispatched (${uomLabel})` },
+              { key: 'Pending', color: AI_TONE.warning, name: `Pending Balance (${uomLabel})` },
             ],
           }
         : undefined,
@@ -5497,7 +5498,7 @@ async function handleCustomerDispatchReport(
 
   const rowsWithRank = rows.map((r, idx) => ({
     ...r,
-    rank: idx === 0 ? '🥇 #1' : idx === 1 ? '🥈 #2' : idx === 2 ? '🥉 #3' : `#${idx + 1}`,
+    rank: idx === 0 ? '#1' : idx === 1 ? '#2' : idx === 2 ? '#3' : `#${idx + 1}`,
   }));
 
   const totalOrderedGross = Math.round(rows.reduce((s, r) => s + r.orderedGross, 0) * 100) / 100;
@@ -5532,7 +5533,7 @@ async function handleCustomerDispatchReport(
       title: 'Customer Name',
       dataIndex: 'customer',
       key: 'customer',
-      render: (v: string) => React.createElement('strong', null, '🏢 ' + v),
+      render: (v: string) => React.createElement('strong', null, '' + v),
     },
     {
       title: 'SOC Orders',
@@ -5547,7 +5548,7 @@ async function handleCustomerDispatchReport(
       render: (v: number, r: any) =>
         React.createElement(
           'span',
-          { style: { fontWeight: 700, color: '#3b82f6' } },
+          { style: { fontWeight: 700, color: AI_TONE.primary } },
           `${formatQty(v)} Gross (${formatQty(r.orderedCartons)} CTN)`,
         ),
     },
@@ -5558,7 +5559,7 @@ async function handleCustomerDispatchReport(
       render: (v: number, r: any) =>
         React.createElement(
           'span',
-          { style: { fontWeight: 700, color: v > 0 ? '#10b981' : undefined } },
+          { style: { fontWeight: 700, color: v > 0 ? AI_TONE.success : undefined } },
           `${formatQty(v)} Gross (${formatQty(r.dispatchedCartons)} CTN)`,
         ),
     },
@@ -5569,7 +5570,7 @@ async function handleCustomerDispatchReport(
       render: (v: number) =>
         React.createElement(
           'span',
-          { style: { color: v > 0 ? '#f59e0b' : '#10b981', fontWeight: 600 } },
+          { style: { color: v > 0 ? AI_TONE.warning : AI_TONE.success, fontWeight: 600 } },
           `${formatQty(v)} Gross`,
         ),
     },
@@ -5583,8 +5584,8 @@ async function handleCustomerDispatchReport(
   ];
 
   const topTitle = isTopN
-    ? `🏆 Top ${limitCount} Customers Ranking Report — ${intent.period.label}`
-    : `🏢 Customer-wise Sales Orders & Dispatch Report — ${intent.period.label}`;
+    ? `Top ${limitCount} Customers Ranking Report — ${intent.period.label}`
+    : `Customer-wise Sales Orders & Dispatch Report — ${intent.period.label}`;
 
   const topListMarkdown = rowsWithRank
     .map(
@@ -5596,7 +5597,7 @@ async function handleCustomerDispatchReport(
   return {
     title: topTitle,
     summaryText:
-      `🏆 **${isTopN ? `Top ${limitCount} Customers by Sales & Dispatch Volume` : 'Customer-wise Sales & Dispatch Summary'} (${intent.period.label})**:\n\n` +
+      `**${isTopN ? `Top ${limitCount} Customers by Sales & Dispatch Volume` : 'Customer-wise Sales & Dispatch Summary'} (${intent.period.label})**:\n\n` +
       `${topListMarkdown}\n\n` +
       `• **Total Ordered Volume:** **${formatQty(totalOrderedGross)} Gross** (${totalOrdersCount} SOC Orders)\n` +
       `• **Total Dispatched Volume:** **${formatQty(totalDispatchedGross)} Gross** (${formatQty(totalDispatchedCartons)} Cartons)\n` +
@@ -5606,10 +5607,10 @@ async function handleCustomerDispatchReport(
     periodLabel: intent.period.label,
     recordsCount: rowsWithRank.length,
     kpiCards: [
-      { title: isTopN ? `Top ${limitCount} Customers` : 'Active Customers', value: rowsWithRank.length, unit: `${totalOrdersCount} SOCs`, color: '#3b82f6' },
-      { title: 'Total Ordered Volume', value: formatQty(totalOrderedGross), unit: 'Gross', color: '#6366f1' },
-      { title: 'Total Dispatched', value: formatQty(totalDispatchedGross), unit: `${formatQty(totalDispatchedCartons)} CTN`, color: '#10b981' },
-      { title: 'Pending Balance', value: formatQty(totalPendingGross), unit: `Gross (${overallFulfillmentPct}% Done)`, color: '#f59e0b' },
+      { title: isTopN ? `Top ${limitCount} Customers` : 'Active Customers', value: rowsWithRank.length, unit: `${totalOrdersCount} SOCs`, color: AI_TONE.primary },
+      { title: 'Total Ordered Volume', value: formatQty(totalOrderedGross), unit: 'Gross', color: AI_TONE.geekblue },
+      { title: 'Total Dispatched', value: formatQty(totalDispatchedGross), unit: `${formatQty(totalDispatchedCartons)} CTN`, color: AI_TONE.success },
+      { title: 'Pending Balance', value: formatQty(totalPendingGross), unit: `Gross (${overallFulfillmentPct}% Done)`, color: AI_TONE.warning },
     ],
     chartData: {
       type: 'bar',
@@ -5619,8 +5620,8 @@ async function handleCustomerDispatchReport(
         ? `Top ${limitCount} Customers — Ordered vs Dispatched Volume (Gross)`
         : 'Customer-wise Ordered vs Dispatched Volume (Gross)',
       dataKeys: [
-        { key: 'Ordered (Gross)', color: '#3b82f6', name: 'Ordered Volume (Gross)' },
-        { key: 'Dispatched (Gross)', color: '#10b981', name: 'Dispatched Volume (Gross)' },
+        { key: 'Ordered (Gross)', color: AI_TONE.primary, name: 'Ordered Volume (Gross)' },
+        { key: 'Dispatched (Gross)', color: AI_TONE.success, name: 'Dispatched Volume (Gross)' },
       ],
     },
     tableData: { columns, rows: rowsWithRank },
@@ -5677,8 +5678,8 @@ async function handleMaintenanceToolingReport(
     }));
 
     const columns: AiColumn[] = [
-      { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '⚙️ ' + v) },
-      { title: 'Component / Tool', dataIndex: 'component', key: 'component', render: (v: string) => React.createElement('strong', null, '🔧 ' + v) },
+      { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '' + v) },
+      { title: 'Component / Tool', dataIndex: 'component', key: 'component', render: (v: string) => React.createElement('strong', null, '' + v) },
       { title: 'Change Type', dataIndex: 'changeType', key: 'changeType', render: (v: string) => React.createElement(Tag, { color: 'orange' }, v) },
       { title: 'Reason', dataIndex: 'reason', key: 'reason' },
       { title: 'Date', dataIndex: 'date', key: 'date' },
@@ -5686,7 +5687,7 @@ async function handleMaintenanceToolingReport(
 
     return {
       title: `Machine Tooling & Component Changes Report — ${intent.period.label}`,
-      summaryText: `🔧 **Tooling and Machine Component Replacements (${intent.period.label})**:\n\n• Recorded Tool / Die / Motor Changes: ${rows.length} operations` +
+      summaryText: `**Tooling and Machine Component Replacements (${intent.period.label})**:\n\n• Recorded Tool / Die / Motor Changes: ${rows.length} operations` +
         (intent.specificMachine ? `\n• Filtered for Machine: **${intent.specificMachine}**` : ''),
       divisionScope: division.code,
       departmentScope: 'ALL',
@@ -5785,8 +5786,8 @@ async function handleMaintenanceToolingReport(
   const highPriorityCount = rows.filter((r) => ['CRITICAL', 'HIGH'].includes(r.priority?.toUpperCase())).length;
 
   const columns: AiColumn[] = [
-    { title: 'Job Card / Ticket #', dataIndex: 'jobCardNo', key: 'jobCardNo', render: (v: string) => React.createElement(Tag, { color: 'purple' }, '🎫 ' + v) },
-    { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '⚙️ ' + v) },
+    { title: 'Job Card / Ticket #', dataIndex: 'jobCardNo', key: 'jobCardNo', render: (v: string) => React.createElement(Tag, { color: 'purple' }, '' + v) },
+    { title: 'Machine Code', dataIndex: 'machine', key: 'machine', render: (v: string) => React.createElement(Tag, { color: 'blue' }, '' + v) },
     { title: 'Problem Description / Reason', dataIndex: 'problem', key: 'problem' },
     {
       title: 'Priority',
@@ -5812,21 +5813,21 @@ async function handleMaintenanceToolingReport(
 
   return {
     title: reportTitle,
-    summaryText: `⚙️ **${machineLabel} Maintenance & Job Cards Audit (${intent.period.label})**:\n\n` +
+    summaryText: `**${machineLabel} Maintenance & Job Cards Audit (${intent.period.label})**:\n\n` +
       `• **Total Recorded Tickets / Job Cards:** ${rows.length} tickets\n` +
       `• **Open / Pending Tickets:** ${openCount}\n` +
       `• **Resolved / Completed:** ${completedCount}\n` +
       `• **High / Critical Priority Issues:** ${highPriorityCount}` +
-      (targetMachine ? `\n\n🎯 **Specific Query Match:** All records shown specifically for **${targetMachine}** during **${intent.period.label}**.` : ''),
+      (targetMachine ? `\n\n**Specific Query Match:** All records shown specifically for **${targetMachine}** during **${intent.period.label}**.` : ''),
     divisionScope: division.code,
     departmentScope: 'ALL',
     periodLabel: intent.period.label,
     recordsCount: rows.length,
     kpiCards: [
-      { title: 'Total Job Cards', value: rows.length, color: '#3b82f6' },
-      { title: 'Open / Pending', value: openCount, color: openCount > 0 ? '#ef4444' : '#10b981' },
-      { title: 'Completed / Closed', value: completedCount, color: '#10b981' },
-      { title: 'High Priority', value: highPriorityCount, color: highPriorityCount > 0 ? '#f59e0b' : '#6b7280' },
+      { title: 'Total Job Cards', value: rows.length, color: AI_TONE.primary },
+      { title: 'Open / Pending', value: openCount, color: openCount > 0 ? AI_TONE.error : AI_TONE.success },
+      { title: 'Completed / Closed', value: completedCount, color: AI_TONE.success },
+      { title: 'High Priority', value: highPriorityCount, color: highPriorityCount > 0 ? AI_TONE.warning : AI_TONE.textSecondary },
     ],
     tableData: { columns, rows },
     auditTrail: {
@@ -5919,7 +5920,7 @@ async function handleAllDivisionsComparisonReport(
       dataIndex: 'division',
       key: 'division',
       render: (v: string, r: any) => (
-        React.createElement('div', null, React.createElement('strong', { style: { color: isDark ? '#f8fafc' : '#0f172a' } }, v), React.createElement('div', { style: { fontSize: 11, color: isDark ? '#94a3b8' : '#64748b' } }, r.code))
+        React.createElement('div', null, React.createElement('strong', { style: { color: AI_TONE.text } }, v), React.createElement('div', { style: { fontSize: 11, color: AI_TONE.textSecondary } }, r.code))
       ),
     },
     {
@@ -5935,7 +5936,7 @@ async function handleAllDivisionsComparisonReport(
       dataIndex: 'production',
       key: 'production',
       render: (v: number, r: any) => (
-        React.createElement('span', { style: { fontWeight: 700, color: '#3b82f6' } }, formatQty(v) + ' ' + r.uom)
+        React.createElement('span', { style: { fontWeight: 700, color: AI_TONE.primary } }, formatQty(v) + ' ' + r.uom)
       ),
     },
     {
@@ -5966,7 +5967,7 @@ async function handleAllDivisionsComparisonReport(
 
   return {
     title: 'Enterprise Multi-Division Performance Comparison',
-    summaryText: `🏢 **Enterprise Division-wise Production & Separate Units Breakdown**:\n\n` +
+    summaryText: `**Enterprise Division-wise Production & Separate Units Breakdown**:\n\n` +
       `Each manufacturing plant operates with distinct units of measurement (PCS, MTR, KG, Bags). Each operational plant is reported independently below:`,
     divisionScope: 'ALL',
     departmentScope: 'ALL',
@@ -5978,8 +5979,8 @@ async function handleAllDivisionsComparisonReport(
       xKey: 'name',
       title: 'Division Performance (Efficiency % vs Downtime hrs)',
       dataKeys: [
-        { key: 'Efficiency %', color: '#10b981', name: 'Efficiency (%)' },
-        { key: 'Downtime (hrs)', color: '#ef4444', name: 'Downtime (hrs)' },
+        { key: 'Efficiency %', color: AI_TONE.success, name: 'Efficiency (%)' },
+        { key: 'Downtime (hrs)', color: AI_TONE.error, name: 'Downtime (hrs)' },
       ],
     },
     tableData: { columns, rows },
@@ -6390,7 +6391,7 @@ async function handleGranularDailyLedgerReport(
     finalTableRows.push({
       id: `section-hdr-${catName}`,
       isSectionHeader: true,
-      machine: `🏭 ${catName}`,
+      machine: `${catName}`,
       itemDisplay: `${groupRows.length} Machine-Item Entries (${groupRows[0].uom})`,
       targetPerHour: null,
       runtimeDynamicTarget: null,
@@ -6435,7 +6436,7 @@ async function handleGranularDailyLedgerReport(
     finalTableRows.push({
       id: `subtotal-${catName}`,
       isSubtotal: true,
-      machine: `📊 ${catName} Subtotal`,
+      machine: `${catName} Subtotal`,
       itemDisplay: `${new Set(groupRows.map((g) => g.machine)).size} Machines | ${groupRows.length} Items`,
       uom: groupRows[0].uom,
       targetPerHour: subPerHour,
@@ -6466,7 +6467,7 @@ async function handleGranularDailyLedgerReport(
   finalTableRows.push({
     id: `grand-total-${resolvedDateStr}`,
     isGrandTotal: true,
-    machine: `🏛️ GRAND TOTAL (${formattedDateLabel})`,
+    machine: `GRAND TOTAL (${formattedDateLabel})`,
     itemDisplay: `${categoryOrder.length} Categories • ${uniqueMachinesCount} Machines • ${detailedRows.length} Item Lines`,
     uom: targetDivision.uom,
     targetPerHour: grandPerHour,
@@ -6492,25 +6493,25 @@ async function handleGranularDailyLedgerReport(
         if (r?.isSectionHeader) {
           return React.createElement(
             'strong',
-            { style: { color: isDark ? '#38bdf8' : '#0369a1', fontSize: 13, letterSpacing: '0.2px' } },
+            { style: { color: AI_TONE.infoText, fontSize: 13, letterSpacing: '0.2px' } },
             v,
           );
         }
         if (r?.isGrandTotal) {
           return React.createElement(
             'span',
-            { style: { fontWeight: 800, color: isDark ? '#34d399' : '#059669', fontSize: 13 } },
+            { style: { fontWeight: 800, color: AI_TONE.successText, fontSize: 13 } },
             v,
           );
         }
         if (r?.isSubtotal) {
           return React.createElement(
             'span',
-            { style: { fontWeight: 700, color: isDark ? '#93c5fd' : '#1d4ed8', fontSize: 12.5 } },
+            { style: { fontWeight: 700, color: AI_TONE.primaryText, fontSize: 12.5 } },
             v,
           );
         }
-        return React.createElement(Tag, { color: 'blue', style: { fontWeight: 700, fontSize: 12 } }, '⚙️ ' + v);
+        return React.createElement(Tag, { color: 'blue', style: { fontWeight: 700, fontSize: 12 } }, '' + v);
       },
     },
     {
@@ -6532,8 +6533,8 @@ async function handleGranularDailyLedgerReport(
         return React.createElement(
           'div',
           null,
-          React.createElement('strong', { style: { color: isDark ? '#f8fafc' : '#0f172a', fontSize: 12.5 } }, r.itemCode),
-          React.createElement('div', { style: { fontSize: 11.5, color: isDark ? '#94a3b8' : '#475569' } }, r.itemName),
+          React.createElement('strong', { style: { color: AI_TONE.text, fontSize: 12.5 } }, r.itemCode),
+          React.createElement('div', { style: { fontSize: 11.5, color: AI_TONE.textSecondary } }, r.itemName),
         );
       },
     },
@@ -6548,8 +6549,8 @@ async function handleGranularDailyLedgerReport(
           return React.createElement(
             'div',
             null,
-            React.createElement('div', { style: { fontWeight: 700, color: '#10b981' } }, `Dynamic: ${formatQty(r.runtimeDynamicTarget)}`),
-            React.createElement('div', { style: { fontSize: 11, color: isDark ? '#94a3b8' : '#64748b' } }, `Rate Sum: ${formatQty(r.targetPerHour)} /hr`),
+            React.createElement('div', { style: { fontWeight: 700, color: AI_TONE.success } }, `Dynamic: ${formatQty(r.runtimeDynamicTarget)}`),
+            React.createElement('div', { style: { fontSize: 11, color: AI_TONE.textSecondary } }, `Rate Sum: ${formatQty(r.targetPerHour)} /hr`),
           );
         }
         return React.createElement(
@@ -6557,12 +6558,12 @@ async function handleGranularDailyLedgerReport(
           null,
           React.createElement(
             'div',
-            { style: { fontWeight: 700, color: '#10b981', fontSize: 12.5 } },
+            { style: { fontWeight: 700, color: AI_TONE.success, fontSize: 12.5 } },
             `${formatQty(r.runtimeDynamicTarget)} ${r.uom || ''}`,
           ),
           React.createElement(
             'div',
-            { style: { fontSize: 11, color: isDark ? '#94a3b8' : '#64748b' } },
+            { style: { fontSize: 11, color: AI_TONE.textSecondary } },
             `Per-Hr: ${formatQty(r.targetPerHour)}/hr × ${r.runningHours}h run`,
           ),
         );
@@ -6579,7 +6580,7 @@ async function handleGranularDailyLedgerReport(
           'span',
           {
             style: {
-              color: r?.isGrandTotal ? (isDark ? '#34d399' : '#059669') : '#3b82f6',
+              color: r?.isGrandTotal ? (AI_TONE.successText) : AI_TONE.primary,
               fontWeight: 800,
               fontSize: 13,
             },
@@ -6616,7 +6617,7 @@ async function handleGranularDailyLedgerReport(
         const hasScrap = Number(r.productScrapPcs) > 0 || Number(r.productScrapKg) > 0;
         return React.createElement(
           'div',
-          { style: { fontSize: 12, color: hasScrap ? '#ef4444' : (isDark ? '#94a3b8' : '#64748b'), fontWeight: hasScrap ? 700 : 400 } },
+          { style: { fontSize: 12, color: hasScrap ? AI_TONE.error : (AI_TONE.textSecondary), fontWeight: hasScrap ? 700 : 400 } },
           React.createElement('div', null, `${formatQty(r.productScrapPcs)} ${isGrossMode ? 'Gross' : 'PCS'}`),
           React.createElement('div', { style: { fontSize: 11 } }, `${formatQty(r.productScrapKg)} KG`),
         );
@@ -6632,7 +6633,7 @@ async function handleGranularDailyLedgerReport(
         const hasProc = Number(r.processScrapKg) > 0 || Number(r.processScrapPcs) > 0;
         return React.createElement(
           'div',
-          { style: { fontSize: 12, color: hasProc ? '#f59e0b' : (isDark ? '#94a3b8' : '#64748b'), fontWeight: hasProc ? 700 : 400 } },
+          { style: { fontSize: 12, color: hasProc ? AI_TONE.warning : (AI_TONE.textSecondary), fontWeight: hasProc ? 700 : 400 } },
           React.createElement('div', null, `${formatQty(r.processScrapPcs)} ${isGrossMode ? 'Gross' : 'PCS'}`),
           React.createElement('div', { style: { fontSize: 11 } }, `${formatQty(r.processScrapKg)} KG`),
         );
@@ -6651,11 +6652,11 @@ async function handleGranularDailyLedgerReport(
           {
             style: {
               fontSize: 12,
-              color: dtHrs > 0 ? '#ef4444' : (isDark ? '#cbd5e1' : '#475569'),
+              color: dtHrs > 0 ? AI_TONE.error : (AI_TONE.textSecondary),
               fontWeight: dtHrs > 0 ? 600 : 400,
             },
           },
-          dtHrs > 0 ? `⚠️ ${v}` : v,
+          dtHrs > 0 ? `${v}` : v,
         );
       },
     },
@@ -6669,7 +6670,7 @@ async function handleGranularDailyLedgerReport(
       title: 'Actual Production (Total)',
       value: formatQty(grandActual),
       unit: displayUom,
-      color: '#3b82f6',
+      color: AI_TONE.primary,
       subtitle: isGrossMode
         ? `${detailedRows.length} item lines (1 Gross = 144 PCS)`
         : `${detailedRows.length} item lines across ${uniqueMachinesCount} machines`,
@@ -6678,33 +6679,33 @@ async function handleGranularDailyLedgerReport(
       title: 'Runtime Dynamic Target',
       value: formatQty(grandDynTarget),
       unit: displayUom,
-      color: '#10b981',
+      color: AI_TONE.success,
       subtitle: `Per-Hour Rate Sum: ${formatQty(grandPerHour)} ${displayUom}/hr`,
     },
     {
       title: 'Overall % Achieved',
       value: `${grandAch}%`,
-      color: grandAch >= 90 ? '#10b981' : '#f59e0b',
+      color: grandAch >= 90 ? AI_TONE.success : AI_TONE.warning,
       subtitle: 'Actual vs Runtime Dynamic Target',
     },
     {
       title: 'Product Scrap (Rejects)',
       value: `${formatQty(grandProdScrapPcs)} ${isGrossMode ? 'Gross' : 'PCS'}`,
       unit: `(${formatQty(grandProdScrapKg)} KG)`,
-      color: '#ef4444',
+      color: AI_TONE.error,
       subtitle: 'Dimensional / QC product rejects',
     },
     {
       title: 'Process Cutting Scrap',
       value: `${formatQty(grandProcScrapKg)} KG`,
       unit: `(${formatQty(grandProcScrapPcs)} ${isGrossMode ? 'Gross' : 'PCS'})`,
-      color: '#f59e0b',
+      color: AI_TONE.warning,
       subtitle: 'Setup filings & wire trimmings',
     },
     {
       title: 'Total Downtime',
       value: `${grandDowntime} hrs`,
-      color: grandDowntime > 0 ? '#ef4444' : '#10b981',
+      color: grandDowntime > 0 ? AI_TONE.error : AI_TONE.success,
       subtitle: `${categoryOrder.length} active division/department groups`,
     },
   ];
@@ -6712,7 +6713,7 @@ async function handleGranularDailyLedgerReport(
   return {
     title: `Machine-Wise & Item-Wise Production Report — ${formattedDateLabel}${isGrossMode ? ' [Gross: 144 PCS]' : ''}`,
     summaryText:
-      `📋 **Detailed Category-Wise, Department-Wise, Machine-Wise & Item-Wise Production Ledger (${formattedDateLabel})${isGrossMode ? ' — Converted to Gross (1 Gross = 144 PCS)' : ''}**\n` +
+      `**Detailed Category-Wise, Department-Wise, Machine-Wise & Item-Wise Production Ledger (${formattedDateLabel})${isGrossMode ? ' — Converted to Gross (1 Gross = 144 PCS)' : ''}**\n` +
       `Grouped logically by **Division & Department** (${categoryOrder.join(' • ')}) with machines sorted in ascending order (` +
       `${uniqueMachinesCount} active machines, ${detailedRows.length} item entries). Summary KPI cards are attached at the bottom for quick reference.`,
     divisionScope: intent.divisionCode || targetDivision.code,
@@ -6726,8 +6727,8 @@ async function handleGranularDailyLedgerReport(
       xKey: 'name',
       title: `${formattedDateLabel} — Machine & Item Actual Output vs Runtime Dynamic Target (${displayUom})`,
       dataKeys: [
-        { key: 'Actual', color: '#3b82f6', name: `Actual Production (${displayUom})` },
-        { key: 'Dynamic Target', color: '#10b981', name: `Runtime Dynamic Target (${displayUom})` },
+        { key: 'Actual', color: AI_TONE.primary, name: `Actual Production (${displayUom})` },
+        { key: 'Dynamic Target', color: AI_TONE.success, name: `Runtime Dynamic Target (${displayUom})` },
       ],
     },
     kpiCards: kpis,

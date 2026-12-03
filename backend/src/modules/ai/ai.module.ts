@@ -16,6 +16,7 @@ import { TextToSqlService } from './services/text-to-sql.service';
 import { WhisperSttService } from './services/whisper-stt.service';
 import { UniversalLlmService } from './services/universal-llm.service';
 import { AiProviderConfigService } from './services/ai-provider-config.service';
+import { AiAccessService } from './services/ai-access.service';
 
 /**
  * AI ASSISTANT MODULE — Text-to-SQL + Voice + Multi-Provider BYOK Engine.
@@ -38,6 +39,7 @@ import { AiProviderConfigService } from './services/ai-provider-config.service';
     EmptyResultAdvisorService,
     UniversalLlmService,
     AiProviderConfigService,
+    AiAccessService,
     TextToSqlService,
   ],
   exports: [TextToSqlService, SchemaCatalogService, UniversalLlmService, AiProviderConfigService],
