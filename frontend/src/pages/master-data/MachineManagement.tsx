@@ -3306,8 +3306,8 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                     allLabel="All Divisions"
                     allSubtitle="View machines across all divisions"
                     icon={<ShopOutlined />}
-                    badgeBg="#fef9c3"
-                    badgeColor="#854d0e"
+                    badgeBg={token.colorWarningBg}
+                    badgeColor={token.colorWarningText}
                     options={divisions.map((d) => ({
                       id: d.id,
                       name: d.name,
@@ -3331,8 +3331,8 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                     allLabel="All Sections"
                     allSubtitle="View machines across all sections"
                     icon={<ApartmentOutlined />}
-                    badgeBg="#e0f2fe"
-                    badgeColor="#0369a1"
+                    badgeBg={token.colorInfoBg}
+                    badgeColor={token.colorInfoText}
                     options={sectionsForDivision(fDivision).map((s) => ({
                       id: s.id,
                       name: s.name,
@@ -3356,8 +3356,8 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                     allLabel="All Departments"
                     allSubtitle="View machines across all departments"
                     icon={<SubnodeOutlined />}
-                    badgeBg="#fae8ff"
-                    badgeColor="#86198f"
+                    badgeBg={token.colorPrimaryBg}
+                    badgeColor={token.colorPrimaryText}
                     options={(fSection
                       ? departmentsForSection(fSection)
                       : fDivision
@@ -3383,8 +3383,8 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                     allLabel="All Statuses"
                     allSubtitle="Include all operational states"
                     icon={<CheckCircleOutlined />}
-                    badgeBg="#ecfdf5"
-                    badgeColor="#047857"
+                    badgeBg={token.colorSuccessBg}
+                    badgeColor={token.colorSuccessText}
                     options={[
                       { id: 'ACTIVE', name: 'Active', subtext: 'In active production' },
                       { id: 'MAINTENANCE', name: 'Maintenance', subtext: 'Under preventive or breakdown repair' },
@@ -3406,8 +3406,8 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                     allLabel="All Criticalities"
                     allSubtitle="Include all criticality levels"
                     icon={<AlertOutlined />}
-                    badgeBg="#fef2f2"
-                    badgeColor="#b91c1c"
+                    badgeBg={token.colorErrorBg}
+                    badgeColor={token.colorErrorText}
                     options={[
                       { id: 'CRITICAL', name: 'Critical', subtext: 'Single point of failure' },
                       { id: 'HIGH', name: 'High Impact', subtext: 'High line priority' },
@@ -3432,16 +3432,15 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                     gap: 8,
                     marginTop: 14,
                     paddingTop: 10,
-                    borderTop: '1px solid var(--theme-border, #e2e8f0)',
+                    borderTop: `1px solid ${token.colorBorderSecondary}`,
                   }}
                 >
                   <Button
                     icon={<ClearOutlined />}
                     onClick={resetFilters}
-                    danger={activeFilterCount > 0}
+                    disabled={activeFilterCount === 0}
                     style={{
                       borderRadius: 8,
-                      fontWeight: 600,
                     }}
                   >
                     Clear Filters
@@ -3458,7 +3457,10 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                     style={{
                       fontWeight: 600,
                       borderRadius: 8,
-                      minWidth: 120,
+                      minWidth: 130,
+                      background: token.colorSuccess,
+                      borderColor: token.colorSuccess,
+                      color: token.colorTextLightSolid,
                     }}
                   >
                     Apply Filters

@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
-import { ReloadOutlined, CalendarOutlined, ThunderboltOutlined, CheckCircleOutlined, StopOutlined, ToolOutlined, MoreOutlined, WarningOutlined } from '@ant-design/icons';
+import { Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Typography, theme } from 'antd';
+import { ReloadOutlined, CalendarOutlined, ThunderboltOutlined, CheckCircleOutlined, StopOutlined, ToolOutlined, MoreOutlined, WarningOutlined, ClearOutlined, SearchOutlined, FlagOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import { askReason } from '../../utils/askReason';
 import apiService from '../../services/api';
 import { EmptyState, LoadingState } from '../../components/shared';
 import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
+import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
 import { usePermission } from '../../hooks/usePermission';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { panelCard, shadowSm } from './maintTheme';
@@ -31,6 +32,7 @@ const statusColor = (status: string) => {
 };
 
 export const PmSchedules: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = AntApp.useApp();
   const { can, isAdmin } = usePermission();
   const [alarms, setAlarms] = useState<any[]>([]);
@@ -393,24 +395,82 @@ export const PmSchedules: React.FC = () => {
           showClearAll={hasActiveFilter || !!search}
         />
         {showFilters && (
-        <Space wrap style={{ marginTop: 12 }}>
-          <Select
-            allowClear
-            placeholder="Filter by Plan"
-            value={filterPlanId}
-            onChange={setFilterPlanId}
-            options={plans.map(p => ({ value: p.id, label: `${p.planCode} - ${p.planName}` }))}
-            style={{ minWidth: 220 }}
-          />
-          <Select
-            allowClear
-            placeholder="Filter by Status"
-            value={filterStatus}
-            onChange={setFilterStatus}
-            options={['SCHEDULED', 'DUE', 'OVERDUE', 'COMPLETED', 'SKIPPED', 'CANCELLED'].map(s => ({ value: s, label: label(s) }))}
-            style={{ minWidth: 160 }}
-          />
-        </Space>
+          <div
+            style={{
+              marginTop: 12,
+              borderTop: `1px solid ${token.colorBorderSecondary}`,
+              paddingTop: 12,
+            }}
+          >
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: 10,
+                alignItems: 'stretch',
+              }}
+            >
+              <CardSelectDropdown
+                label="PM Plan"
+                title="Select PM Plan"
+                allLabel="All PM Plans"
+                icon={<CalendarOutlined />}
+                options={plans.map(p => ({ id: p.id, name: `${p.planCode} - ${p.planName}` }))}
+                activeId={filterPlanId}
+                onSelect={v => setFilterPlanId(v || undefined)}
+                badgeBg={token.colorInfoBg}
+                badgeColor={token.colorInfoText}
+              />
+              <CardSelectDropdown
+                label="Status"
+                title="Select Status"
+                allLabel="All Statuses"
+                icon={<FlagOutlined />}
+                options={['SCHEDULED', 'DUE', 'OVERDUE', 'COMPLETED', 'SKIPPED', 'CANCELLED'].map(s => ({ id: s, name: label(s) }))}
+                activeId={filterStatus}
+                onSelect={v => setFilterStatus(v || undefined)}
+                badgeBg={token.colorSuccessBg}
+                badgeColor={token.colorSuccessText}
+              />
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                paddingTop: 10,
+                marginTop: 10,
+                borderTop: `1px solid ${token.colorBorderSecondary}`,
+              }}
+            >
+              <Button
+                icon={<ClearOutlined />}
+                onClick={clearAllFilters}
+                disabled={!hasActiveFilter && !search}
+                style={{ borderRadius: 8 }}
+              >
+                Clear Filters
+              </Button>
+              <Button
+                type="primary"
+                icon={<SearchOutlined />}
+                onClick={() => setShowFilters(false)}
+                style={{
+                  fontWeight: 600,
+                  borderRadius: 8,
+                  minWidth: 130,
+                  background: token.colorSuccess,
+                  borderColor: token.colorSuccess,
+                  color: token.colorTextLightSolid,
+                }}
+              >
+                Apply Filters
+              </Button>
+            </div>
+          </div>
         )}
       </Card>
 

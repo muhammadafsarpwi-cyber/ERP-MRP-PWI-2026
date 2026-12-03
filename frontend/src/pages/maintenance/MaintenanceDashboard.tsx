@@ -710,8 +710,8 @@ const MaintenanceDashboard: React.FC = () => {
                 }))}
                 activeId={divisionId}
                 onSelect={onDivisionChange}
-                badgeBg="#fef9c3"
-                badgeColor="#854d0e"
+                badgeBg={token.colorWarningBg}
+                badgeColor={token.colorWarningText}
               />
 
               {/* 2. Section */}
@@ -732,8 +732,8 @@ const MaintenanceDashboard: React.FC = () => {
                 onSelect={onSectionChange}
                 disabled={!divisionId && sections.length === 0}
                 disabledReason="Please select a Division first"
-                badgeBg="#e0f2fe"
-                badgeColor="#0369a1"
+                badgeBg={token.colorInfoBg}
+                badgeColor={token.colorInfoText}
               />
 
               {/* 3. Department */}
@@ -754,8 +754,8 @@ const MaintenanceDashboard: React.FC = () => {
                 onSelect={onDepartmentChange}
                 disabled={!divisionId && !sectionId && departments.length === 0}
                 disabledReason="Please select Division or Section first"
-                badgeBg="#f3e8ff"
-                badgeColor="#7e22ce"
+                badgeBg={token.colorPrimaryBg}
+                badgeColor={token.colorPrimaryText}
               />
 
               {/* 4. Machine */}
@@ -778,12 +778,12 @@ const MaintenanceDashboard: React.FC = () => {
                 })}
                 activeId={machineId}
                 onSelect={onMachineChange}
-                badgeBg="#ffedd5"
-                badgeColor="#c2410c"
+                badgeBg={token.colorSuccessBg}
+                badgeColor={token.colorSuccessText}
               />
             </div>
 
-            {/* ── Action Footer: Clear Filters on Left | Apply Filters on Right (Matches Main Dashboard) ── */}
+            {/* ── Action Footer: Clear Filters on Left | Apply Filters on Right ── */}
             <div
               style={{
                 display: 'flex',
@@ -793,14 +793,13 @@ const MaintenanceDashboard: React.FC = () => {
                 gap: 8,
                 paddingTop: 10,
                 marginTop: 10,
-                borderTop: '1px solid var(--theme-border, #e2e8f0)',
+                borderTop: `1px solid ${token.colorBorderSecondary}`,
               }}
             >
               <Button
                 icon={<ClearOutlined />}
                 onClick={clearAllFilters}
                 disabled={activeFilterCount === 0}
-                danger={activeFilterCount > 0}
                 style={{ borderRadius: 8 }}
               >
                 Clear Filters
@@ -813,7 +812,10 @@ const MaintenanceDashboard: React.FC = () => {
                 style={{
                   fontWeight: 600,
                   borderRadius: 8,
-                  minWidth: 120,
+                  minWidth: 130,
+                  background: token.colorSuccess,
+                  borderColor: token.colorSuccess,
+                  color: token.colorTextLightSolid,
                 }}
               >
                 Apply Filters

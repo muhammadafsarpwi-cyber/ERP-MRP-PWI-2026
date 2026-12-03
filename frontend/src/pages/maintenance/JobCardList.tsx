@@ -9,6 +9,7 @@ import {
   EyeOutlined, DeleteOutlined, PlayCircleOutlined, CheckCircleOutlined, TeamOutlined,
   AppstoreOutlined, ToolOutlined, AuditOutlined, RollbackOutlined,
   EditOutlined, StopOutlined, CloseCircleOutlined, UndoOutlined, ClockCircleOutlined, UnorderedListOutlined, TableOutlined,
+  ShopOutlined, ApartmentOutlined, BuildOutlined, FlagOutlined, CalendarOutlined, ClearOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
@@ -16,6 +17,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
 import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
+import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
 import dayjs from 'dayjs';
 import { StatusBadge, PriorityBadge, MaintenanceTypeBadge, ERPTable, GlobalLoading } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
@@ -382,6 +384,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
   });
   const [showFilters, setShowFilters] = useState(false);
   const [searchInput, setSearchInput] = useState('');
+  const [datePreset, setDatePreset] = useState<'ALL' | 'THIS_MONTH' | 'THIS_WEEK' | 'TODAY' | 'LAST_MONTH' | 'CUSTOM'>('ALL');
   const [machines, setMachines] = useState<OrgOption[]>([]);
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768);
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -658,7 +661,26 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     debounceTimer.current = setTimeout(() => { setPage(1); setFilters(f => ({ ...f, search: value })); }, 400);
   };
 
-  const resetAll = () => { setPage(1); setSearchInput(''); setFilters(emptyFilters(user?.defaultCompanyId)); setShowFilters(false); setSearchParams({}); };
+  const resetAll = () => { setPage(1); setSearchInput(''); setDatePreset('ALL'); setFilters(emptyFilters(user?.defaultCompanyId)); setShowFilters(false); setSearchParams({}); };
+
+  const handleDatePresetChange = (val?: string) => {
+    const preset = (val as 'ALL' | 'THIS_MONTH' | 'THIS_WEEK' | 'TODAY' | 'LAST_MONTH' | 'CUSTOM') || 'ALL';
+    setDatePreset(preset);
+    const now = dayjs();
+    if (preset === 'TODAY') {
+      const d = now.format('YYYY-MM-DD');
+      setFilter({ dateFrom: d, dateTo: d });
+    } else if (preset === 'THIS_WEEK') {
+      setFilter({ dateFrom: now.startOf('week').format('YYYY-MM-DD'), dateTo: now.endOf('day').format('YYYY-MM-DD') });
+    } else if (preset === 'THIS_MONTH') {
+      setFilter({ dateFrom: now.startOf('month').format('YYYY-MM-DD'), dateTo: now.endOf('day').format('YYYY-MM-DD') });
+    } else if (preset === 'LAST_MONTH') {
+      const prev = now.subtract(1, 'month');
+      setFilter({ dateFrom: prev.startOf('month').format('YYYY-MM-DD'), dateTo: prev.endOf('month').format('YYYY-MM-DD') });
+    } else if (preset === 'ALL') {
+      setFilter({ dateFrom: undefined, dateTo: undefined });
+    }
+  };
 
   const LOCKED_CARD_STATUSES = ['CLOSED', 'CANCELLED', 'APPROVED'];
   const isCardLocked = (r: JobCard) => LOCKED_CARD_STATUSES.includes(String((r as any).currentStatus || '').toUpperCase());
@@ -2149,71 +2171,179 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       </Row>
 
       {showFilters && (
-        <Row gutter={[12, 12]} style={{ marginTop: 12, borderTop: `1px solid ${token.colorBorderSecondary}`, paddingTop: 16 }}>
-          <Col xs={24} sm={12} md={8} lg={6}>
-            <Select
-              showSearch
-              aria-label="Filter Division"
-              placeholder="All Divisions ▼"
-              value={filters.divisionId || ALL}
-              onChange={v => onDivisionChange(v === ALL ? undefined : v)}
-              optionFilterProp="label"
-              filterOption={(input, option) => ((option?.label as string) || '').toLowerCase().includes(input.toLowerCase())}
-              options={[ALL_OPTION, ...divisions.map(d => ({ value: d.id, label: divisionLabel(d) }))]}
-              style={{ width: '100%', minWidth: 160 }}
+        <div
+          style={{
+            marginTop: 12,
+            borderTop: `1px solid ${token.colorBorderSecondary}`,
+            paddingTop: 12,
+          }}
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+              gap: 10,
+              alignItems: 'stretch',
+            }}
+          >
+            <CardSelectDropdown
+              label="Division"
+              title="Select Division"
+              allLabel="All Divisions"
+              icon={<ShopOutlined />}
+              options={divisions.map(d => ({ id: d.id, name: divisionLabel(d) }))}
+              activeId={filters.divisionId}
+              onSelect={v => onDivisionChange(v || undefined)}
+              badgeBg={token.colorWarningBg}
+              badgeColor={token.colorWarningText}
             />
-          </Col>
-          <Col xs={24} sm={12} md={8} lg={6}>
-            <Select
-              showSearch
-              aria-label="Filter Section"
-              placeholder="All Sections ▼"
-              value={filters.sectionId || ALL}
-              onChange={v => onSectionChange(v === ALL ? undefined : v)}
+            <CardSelectDropdown
+              label="Section"
+              title="Select Section"
+              allLabel="All Sections"
+              icon={<ApartmentOutlined />}
+              options={sections.map(s => ({ id: s.id, name: sectionLabel(s) }))}
+              activeId={filters.sectionId}
+              onSelect={v => onSectionChange(v || undefined)}
               disabled={!filters.divisionId}
-              optionFilterProp="label"
-              filterOption={(input, option) => ((option?.label as string) || '').toLowerCase().includes(input.toLowerCase())}
-              options={[ALL_OPTION, ...sections.map(s => ({ value: s.id, label: sectionLabel(s) }))]}
-              style={{ width: '100%', minWidth: 160 }}
+              disabledReason="Please select a Division first"
+              badgeBg={token.colorInfoBg}
+              badgeColor={token.colorInfoText}
             />
-          </Col>
-          <Col xs={24} sm={12} md={8} lg={6}>
-            <Select
-              showSearch
-              aria-label="Filter Department"
-              placeholder="All Departments ▼"
-              value={filters.assignedDepartmentId || ALL}
-              onChange={v => onDepartmentChange(v === ALL ? undefined : v)}
+            <CardSelectDropdown
+              label="Department"
+              title="Select Department"
+              allLabel="All Departments"
+              icon={<BuildOutlined />}
+              options={departments.map(d => ({ id: d.id, name: departmentLabel(d) }))}
+              activeId={filters.assignedDepartmentId}
+              onSelect={v => onDepartmentChange(v || undefined)}
               disabled={!filters.sectionId}
-              optionFilterProp="label"
-              filterOption={(input, option) => ((option?.label as string) || '').toLowerCase().includes(input.toLowerCase())}
-              options={[ALL_OPTION, ...departments.map(d => ({ value: d.id, label: departmentLabel(d) }))]}
-              style={{ width: '100%', minWidth: 160 }}
+              disabledReason="Please select a Section first"
+              badgeBg={token.colorPrimaryBg}
+              badgeColor={token.colorPrimaryText}
             />
-          </Col>
-          <Col xs={24} sm={12} md={8} lg={6}>
-            <Select
-              showSearch
-              aria-label="Filter Machine Number"
-              placeholder="All Machine Numbers ▼"
-              value={filters.machineId || ALL}
-              onChange={v => onMachineChange(v === ALL ? undefined : v)}
-              optionFilterProp="label"
-              filterOption={(input, option) => ((option?.label as string) || '').toLowerCase().includes(input.toLowerCase())}
-              options={[ALL_OPTION, ...machines.map(v => ({ value: v.id, label: machineOptionLabel(v), title: machineOptionLabel(v) }))]}
-              style={{ width: '100%', minWidth: 160 }}
+            <CardSelectDropdown
+              label="Machine"
+              title="Select Machine"
+              allLabel="All Machines"
+              icon={<ToolOutlined />}
+              options={machines.map(v => ({ id: v.id, name: machineOptionLabel(v) }))}
+              activeId={filters.machineId}
+              onSelect={v => onMachineChange(v || undefined)}
+              badgeBg={token.colorSuccessBg}
+              badgeColor={token.colorSuccessText}
             />
-          </Col>
-          <Col xs={24} sm={12} md={8} lg={6}>{filterSelect('priority', 'Priority', JOB_CARD_PRIORITIES.map(v => ({ value: v, label: label(v) })))}</Col>
-          <Col xs={24} sm={12} md={8} lg={6}>{filterSelect('maintenanceType', 'Maintenance Type', MAINTENANCE_TYPES.map(v => ({ value: v, label: label(v) })))}</Col>
-          <Col xs={24} sm={12} md={8} lg={6}><Select allowClear placeholder="Status" value={filters.statuses && filters.statuses.length === 1 ? filters.statuses[0] : undefined} onChange={v => setFilterWithUrl({ statuses: v ? [v] : undefined })} options={JOB_CARD_STATUSES.map(v => ({ value: v, label: label(v) }))} style={{ width: '100%', minWidth: 160 }} /></Col>
-          <Col xs={24} sm={12} md={8} lg={6}>
-            <Space.Compact style={{ width: '100%' }}>
-              <Input type="date" allowClear value={filters.dateFrom} onChange={e => setFilter({ dateFrom: e.target.value || undefined })} placeholder="Date From" style={{ minWidth: 120 }} />
-              <Input type="date" allowClear value={filters.dateTo} onChange={e => setFilter({ dateTo: e.target.value || undefined })} placeholder="Date To" style={{ minWidth: 120 }} />
-            </Space.Compact>
-          </Col>
-        </Row>
+            <CardSelectDropdown
+              label="Priority"
+              title="Select Priority"
+              allLabel="All Priorities"
+              icon={<FlagOutlined />}
+              options={JOB_CARD_PRIORITIES.map(v => ({ id: v, name: label(v) }))}
+              activeId={filters.priority}
+              onSelect={v => setFilter({ priority: v || undefined })}
+              badgeBg={token.colorErrorBg}
+              badgeColor={token.colorErrorText}
+            />
+            <CardSelectDropdown
+              label="Maintenance Type"
+              title="Select Maintenance Type"
+              allLabel="All Types"
+              icon={<ToolOutlined />}
+              options={MAINTENANCE_TYPES.map(v => ({ id: v, name: label(v) }))}
+              activeId={filters.maintenanceType}
+              onSelect={v => setFilter({ maintenanceType: v || undefined })}
+              badgeBg={token.colorInfoBg}
+              badgeColor={token.colorInfoText}
+            />
+            <CardSelectDropdown
+              label="Status"
+              title="Select Status"
+              allLabel="All Statuses"
+              icon={<CheckCircleOutlined />}
+              options={JOB_CARD_STATUSES.map(v => ({ id: v, name: label(v) }))}
+              activeId={filters.statuses && filters.statuses.length === 1 ? filters.statuses[0] : undefined}
+              onSelect={v => setFilterWithUrl({ statuses: v ? [v] : undefined })}
+              badgeBg={token.colorSuccessBg}
+              badgeColor={token.colorSuccessText}
+            />
+            <CardSelectDropdown
+              label="Date Range"
+              title="Select Date Range"
+              allLabel="All Dates"
+              icon={<CalendarOutlined />}
+              options={[
+                { id: 'THIS_MONTH', name: 'This Month' },
+                { id: 'THIS_WEEK', name: 'This Week' },
+                { id: 'TODAY', name: 'Today' },
+                { id: 'LAST_MONTH', name: 'Last Month' },
+                { id: 'CUSTOM', name: 'Custom' },
+              ]}
+              activeId={datePreset === 'ALL' ? undefined : datePreset}
+              onSelect={handleDatePresetChange}
+              badgeBg={token.colorInfoBg}
+              badgeColor={token.colorInfoText}
+            />
+          </div>
+
+          {datePreset === 'CUSTOM' && (
+            <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Input
+                type="date"
+                allowClear
+                aria-label="Date From"
+                value={filters.dateFrom || ''}
+                onChange={e => setFilter({ dateFrom: e.target.value || undefined })}
+                style={{ width: 170 }}
+              />
+              <Input
+                type="date"
+                allowClear
+                aria-label="Date To"
+                value={filters.dateTo || ''}
+                onChange={e => setFilter({ dateTo: e.target.value || undefined })}
+                style={{ width: 170 }}
+              />
+            </div>
+          )}
+
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8,
+              paddingTop: 10,
+              marginTop: 10,
+              borderTop: `1px solid ${token.colorBorderSecondary}`,
+            }}
+          >
+            <Button
+              icon={<ClearOutlined />}
+              onClick={resetAll}
+              disabled={activeFilterCount === 0 && !filters.search}
+              style={{ borderRadius: 8 }}
+            >
+              Clear Filters
+            </Button>
+            <Button
+              type="primary"
+              icon={<SearchOutlined />}
+              onClick={() => setShowFilters(false)}
+              style={{
+                fontWeight: 600,
+                borderRadius: 8,
+                minWidth: 130,
+                background: token.colorSuccess,
+                borderColor: token.colorSuccess,
+                color: token.colorTextLightSolid,
+              }}
+            >
+              Apply Filters
+            </Button>
+          </div>
+        </div>
       )}
     </Card>
 
