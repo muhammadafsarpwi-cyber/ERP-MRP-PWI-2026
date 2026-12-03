@@ -76,7 +76,8 @@ export function resolveStoreDateRange(preset: StoreDatePreset, custom?: [Dayjs, 
 
 export interface StoreFilterBarProps {
   fields: StoreFilterField[];
-  /** Search box inside the panel; `value` is the applied search text. */
+  /** Search box, first control on the top row; `value` is the applied search text.
+   *  Typing applies after a short pause; Enter applies at once. */
   search?: { label?: string; placeholder: string; value: string };
   onApply: (values: StoreFilterValues, search: string) => void;
   /** DATE RANGE preset on the right of the top row (applied immediately). */
@@ -143,9 +144,8 @@ const StoreFilterBar: React.FC<StoreFilterBarProps> = ({
       const opt = optionsOf(f, applied).find((o) => o.value === f.value);
       list.push({ key: f.key, label: f.label, value: opt?.label || f.value });
     }
-    if (search && appliedSearch.trim()) list.push({ key: '__search', label: 'Search', value: appliedSearch.trim() });
     return list;
-  }, [fields, applied, search, appliedSearch]);
+  }, [fields, applied]);
 
   const hasDraftChanges = JSON.stringify(draft) !== appliedKey || draftSearch !== appliedSearch;
   const removableKeys = fields.filter((f) => !f.required).map((f) => f.key);
@@ -158,10 +158,6 @@ const StoreFilterBar: React.FC<StoreFilterBarProps> = ({
   };
 
   const removeChip = (key: string) => {
-    if (key === '__search') {
-      onApply(applied, '');
-      return;
-    }
     const next: StoreFilterValues = { ...applied, [key]: undefined };
     (fields.find((f) => f.key === key)?.clears || []).forEach((k) => {
       next[k] = undefined;
@@ -176,6 +172,22 @@ const StoreFilterBar: React.FC<StoreFilterBarProps> = ({
   };
 
   const apply = () => onApply(draft, draftSearch.trim());
+
+  // Top-row search applies on its own (with the applied filters) after a short pause.
+  const appliedRef = useRef(applied);
+  appliedRef.current = applied;
+  const onApplyRef = useRef(onApply);
+  onApplyRef.current = onApply;
+  useEffect(() => {
+    const text = draftSearch.trim();
+    if (text === appliedSearch.trim()) return undefined;
+    const t = setTimeout(() => onApplyRef.current(appliedRef.current, text), 400);
+    return () => clearTimeout(t);
+  }, [draftSearch, appliedSearch]);
+  const applySearchNow = () => {
+    const text = draftSearch.trim();
+    if (text !== appliedSearch.trim()) onApply(applied, text);
+  };
 
   const setField = (f: StoreFilterField, value?: string) => {
     setDraft((prev) => {
@@ -214,7 +226,19 @@ const StoreFilterBar: React.FC<StoreFilterBarProps> = ({
           marginBottom: open ? 12 : 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: '1 1 auto', minWidth: 0 }}>
+          {search && (
+            <Input
+              allowClear
+              aria-label={search.label || 'Search'}
+              prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
+              placeholder={search.placeholder}
+              value={draftSearch}
+              onChange={(e) => setDraftSearch(e.target.value)}
+              onPressEnter={applySearchNow}
+              style={{ flex: '1 1 220px', width: 280, maxWidth: 320, minWidth: 0, borderRadius: token.borderRadius }}
+            />
+          )}
           <Button
             icon={<FilterOutlined />}
             onClick={() => setOpen((v) => !v)}
@@ -257,7 +281,7 @@ const StoreFilterBar: React.FC<StoreFilterBarProps> = ({
               <strong>{chip.label}:</strong> {chip.value}
             </Tag>
           ))}
-          {chips.length > 0 && (
+          {(chips.length > 0 || !!appliedSearch.trim()) && (
             <Button type="link" size="small" onClick={clearAll} style={{ fontSize: 12, padding: '0 4px', color: token.colorError }}>
               Clear all
             </Button>
@@ -338,43 +362,6 @@ const StoreFilterBar: React.FC<StoreFilterBarProps> = ({
               );
             })}
 
-            {search && (
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'center',
-                  background: token.colorBgContainer,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  borderRadius: 10,
-                  padding: '6px 10px',
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 700,
-                    color: token.colorTextSecondary,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
-                    marginBottom: 2,
-                  }}
-                >
-                  {search.label || 'Search'}
-                </div>
-                <Input
-                  size="small"
-                  allowClear
-                  variant="borderless"
-                  prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
-                  placeholder={search.placeholder}
-                  value={draftSearch}
-                  onChange={(e) => setDraftSearch(e.target.value)}
-                  onPressEnter={apply}
-                  style={{ padding: 0, fontSize: 12.5, fontWeight: 600 }}
-                />
-              </div>
-            )}
           </div>
 
           <div

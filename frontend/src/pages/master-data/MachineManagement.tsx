@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Alert, App, Badge, Button, Card, Checkbox, Col, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber,
-  Modal, Popover, Row, Segmented, Select, Space, Table, Tag, Tooltip, Typography, Upload, Switch, Grid,
+  Modal, Popover, Row, Segmented, Select, Space, Table, Tag, Tooltip, Typography, Upload, Switch, Grid, theme,
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   PlusOutlined, EditOutlined, SearchOutlined, ReloadOutlined, QrcodeOutlined,
-  EyeOutlined, MoreOutlined, PrinterOutlined, ClearOutlined, FilterOutlined,
+  EyeOutlined, MoreOutlined, PrinterOutlined, ClearOutlined,
   ToolOutlined, DeleteOutlined, TagOutlined, SettingOutlined, DesktopOutlined,
   ApartmentOutlined, ShopOutlined, SubnodeOutlined, TeamOutlined, EnvironmentOutlined,
   TagsOutlined, AlertOutlined, CheckCircleOutlined, ScanOutlined,
@@ -36,6 +36,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { CardSelectDropdown } from '../../components/dashboard/CardSelectDropdown';
+import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -1567,6 +1568,7 @@ const EXPORT_HEADERS = [
 
 const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMachineId }) => {
   const screens = useBreakpoint();
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const cachedMaster = useMemo(() => tabSessionCache.get<MachineMasterCache>(MASTER_MACHINE_MASTER_TAB_ID), []);
 
@@ -3174,10 +3176,10 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
             style={{
               marginTop: 12,
               paddingTop: 12,
-              borderTop: '1px solid var(--theme-border, #f0f0f0)',
+              borderTop: `1px solid ${token.colorBorderSecondary}`,
             }}
           >
-            {/* Top Header Row: Filter Toggle & Active Chips on Left | Search & Columns on Right */}
+            {/* Top Header Row: Search, Filters toggle and chips on Left | Columns on Right */}
             <div
               style={{
                 display: 'flex',
@@ -3186,88 +3188,31 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                 flexWrap: 'wrap',
                 gap: 10,
                 paddingBottom: showFilters ? 10 : 0,
-                borderBottom: showFilters ? '1px solid var(--theme-border, #e2e8f0)' : 'none',
+                borderBottom: showFilters ? `1px solid ${token.colorBorderSecondary}` : 'none',
                 marginBottom: showFilters ? 12 : 0,
               }}
             >
-              {/* Left: Filter Toggle Button + Active Chips */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <Button
-                  type={showFilters ? 'primary' : 'default'}
-                  icon={<FilterOutlined />}
-                  onClick={() => setShowFilters((prev) => !prev)}
-                  data-testid="toggle-filters-btn"
-                  style={{
-                    fontWeight: 600,
-                    borderRadius: 8,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <span>{showFilters ? 'Close Filters' : 'Filters'}</span>
-                  {activeFilterCount > 0 && (
-                    <Badge
-                      count={activeFilterCount}
-                      style={{
-                        backgroundColor: showFilters ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                        color: showFilters ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
-                        fontWeight: 700,
-                      }}
-                    />
-                  )}
-                </Button>
+              {/* Left: Search first, then Filters toggle, active chips and Clear all */}
+              <FilterToolbarLead
+                search={{
+                  value: search,
+                  onChange: (v) => { setSearch(v); setPage(1); },
+                  placeholder: 'Search Machine Register...',
+                  width: 280,
+                }}
+                toggle={{
+                  open: showFilters,
+                  onToggle: () => setShowFilters((prev) => !prev),
+                  count: activeFilterCount,
+                  testId: 'toggle-filters-btn',
+                }}
+                chips={chips}
+                onRemoveChip={onRemoveChip}
+                onClearAll={resetFilters}
+              />
 
-                {chips.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                    {chips.map((chip) => (
-                      <Tag
-                        key={chip.key}
-                        closable
-                        onClose={(e) => {
-                          e.preventDefault();
-                          onRemoveChip(chip.key);
-                        }}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          padding: '2px 8px',
-                          borderRadius: 6,
-                          fontSize: 12,
-                          fontWeight: 500,
-                          background: 'var(--theme-surface-subtle, #f1f5f9)',
-                          border: '1px solid var(--theme-border, #cbd5e1)',
-                          color: 'var(--theme-text, #1e293b)',
-                        }}
-                      >
-                        <span style={{ color: 'var(--theme-text-muted, #64748b)', fontWeight: 600 }}>{chip.label}:</span>
-                        <span>{chip.value}</span>
-                      </Tag>
-                    ))}
-                    <Button
-                      type="link"
-                      size="small"
-                      danger
-                      onClick={resetFilters}
-                      style={{ padding: '0 4px', height: 'auto', fontSize: 12, fontWeight: 600 }}
-                    >
-                      Clear all
-                    </Button>
-                  </div>
-                )}
-              </div>
-
-              {/* Right: Quick Search, Columns Dropdown & Sort Info */}
+              {/* Right: Columns Dropdown & Sort Info */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <Input
-                  allowClear
-                  prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted, #94a3b8)' }} />}
-                  placeholder="Search Machine Register..."
-                  style={{ width: 260, borderRadius: 8 }}
-                  value={search}
-                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-                />
 
                 {/* Columns Toggle Dropdown */}
                 <Dropdown
@@ -3276,12 +3221,12 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                   popupRender={() => (
                     <div
                       style={{
-                        background: 'var(--theme-surface, #ffffff)',
+                        background: token.colorBgElevated,
                         padding: '12px 16px',
-                        borderRadius: 8,
-                        boxShadow: '0 10px 30px rgba(0, 0, 0, 0.15)',
+                        borderRadius: token.borderRadiusLG,
+                        boxShadow: token.boxShadowSecondary,
                         minWidth: 200,
-                        border: '1px solid var(--theme-border, #e2e8f0)',
+                        border: `1px solid ${token.colorBorderSecondary}`,
                       }}
                     >
                       <div
@@ -3291,10 +3236,10 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                           justifyContent: 'space-between',
                           marginBottom: 10,
                           paddingBottom: 8,
-                          borderBottom: '1px solid var(--theme-border, #f1f5f9)',
+                          borderBottom: `1px solid ${token.colorBorderSecondary}`,
                         }}
                       >
-                        <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
+                        <span style={{ fontWeight: 700, fontSize: 13, color: token.colorText }}>
                           Table Columns
                         </span>
                         <Button
@@ -3320,7 +3265,7 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
                               setVisibleCols(next);
                               try { localStorage.setItem('pwi_machine_table_columns_v1', JSON.stringify(next)); } catch { }
                             }}
-                            style={{ fontSize: 13, color: 'var(--theme-text, #334155)' }}
+                            style={{ fontSize: 13, color: token.colorText }}
                           >
                             {label}
                           </Checkbox>

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Button, Card, Col, Grid, Input, Row, Select, Space, Statistic, Table, Tag, Tooltip, Typography, Badge,
+  Alert, Button, Card, Col, Grid, Row, Select, Space, Statistic, Table, Tag, Tooltip, Typography, theme,
 } from 'antd';
 import {
   ShopOutlined,
@@ -15,7 +15,6 @@ import {
   CloseOutlined,
   DollarOutlined,
   ExclamationCircleOutlined,
-  FilterOutlined,
   InfoCircleOutlined,
   MinusCircleOutlined,
   PauseCircleOutlined,
@@ -40,6 +39,7 @@ import { label, OrgOption } from './jobCards.types';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { JobCardCreate } from './JobCardCreate';
 import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
+import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
 import MaintenanceKpiCharts from './MaintenanceKpiCharts';
 import {
   useMaintenanceHierarchy, divisionLabel, sectionLabel, departmentLabel,
@@ -348,6 +348,7 @@ const { useBreakpoint } = Grid;
 
 const MaintenanceDashboard: React.FC = () => {
   const screens = useBreakpoint();
+  const { token } = theme.useToken();
   const { user, can } = usePermission();
   const navigate = useNavigate();
   const defaultCompanyId = user?.defaultCompanyId as string | undefined;
@@ -643,15 +644,15 @@ const MaintenanceDashboard: React.FC = () => {
         className="erp-filter-bar"
         aria-label="Maintenance filters"
         style={{
-          background: 'var(--theme-surface, #ffffff)',
-          border: '1px solid var(--theme-border, #e2e8f0)',
-          borderRadius: 12,
+          background: token.colorBgContainer,
+          border: `1px solid ${token.colorBorderSecondary}`,
+          borderRadius: token.borderRadiusLG,
           padding: '12px 16px',
           marginBottom: 14,
-          boxShadow: '0 1px 3px 0 rgba(0, 0, 0, 0.04)',
+          boxShadow: token.boxShadowTertiary,
         }}
       >
-        {/* Top Header Row: Filter Toggle & Active Chips on Left | Search Bar on Right */}
+        {/* Top Header Row: Search first, then Filters toggle, active chips and Clear all */}
         <div
           style={{
             display: 'flex',
@@ -660,82 +661,22 @@ const MaintenanceDashboard: React.FC = () => {
             flexWrap: 'wrap',
             gap: 10,
             paddingBottom: showFilters ? 10 : 0,
-            borderBottom: showFilters ? '1px solid var(--theme-border, #e2e8f0)' : 'none',
+            borderBottom: showFilters ? `1px solid ${token.colorBorderSecondary}` : 'none',
             marginBottom: showFilters ? 12 : 0,
           }}
         >
-          {/* Left: Filter Toggle Button + Active Filter Chips */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Button
-              type={showFilters ? 'primary' : 'default'}
-              icon={<FilterOutlined />}
-              onClick={() => setShowFilters((prev) => !prev)}
-              style={{
-                fontWeight: 600,
-                borderRadius: 8,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              <span>{showFilters ? 'Close Filters' : 'Filters'}</span>
-              {activeFilterCount > 0 && (
-                <Badge
-                  count={activeFilterCount}
-                  style={{
-                    backgroundColor: showFilters ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                    color: showFilters ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
-                    fontWeight: 700,
-                  }}
-                />
-              )}
-            </Button>
-
-            {chips.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                {chips.map((chip) => (
-                  <Tag
-                    key={chip.key}
-                    closable
-                    onClose={(e) => {
-                      e.preventDefault();
-                      onRemoveChip(chip.key);
-                    }}
-                    style={{
-                      borderRadius: 12,
-                      padding: '2px 8px',
-                      fontSize: 12,
-                      background: 'var(--theme-accent-soft, #eff6ff)',
-                      borderColor: 'var(--theme-accent, #bfdbfe)',
-                      color: 'var(--theme-accent-dark, #1d4ed8)',
-                    }}
-                  >
-                    <strong>{chip.label}:</strong> {chip.value}
-                  </Tag>
-                ))}
-                <Button
-                  type="link"
-                  size="small"
-                  onClick={clearAllFilters}
-                  style={{ fontSize: 12, padding: '0 4px', color: 'var(--theme-danger, #ef4444)' }}
-                >
-                  Clear all
-                </Button>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Search Box */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 280px', maxWidth: 400, justifyContent: 'flex-end' }}>
-            <Input
-              allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted)' }} />}
-              placeholder="Search job cards, machines, complaints, codes..."
-              value={searchInput}
-              onChange={(e) => onSearchChange(e.target.value)}
-              style={{ width: '100%', maxWidth: 360, borderRadius: 8 }}
-            />
-          </div>
+          <FilterToolbarLead
+            search={{
+              value: searchInput,
+              onChange: onSearchChange,
+              placeholder: 'Search job cards, machines, complaints, codes...',
+              width: 340,
+            }}
+            toggle={{ open: showFilters, onToggle: () => setShowFilters((prev) => !prev), count: activeFilterCount }}
+            chips={chips}
+            onRemoveChip={onRemoveChip}
+            onClearAll={clearAllFilters}
+          />
         </div>
 
         {/* ── Main 4 Filters Row & Actions (Visible when Filters button is open) ── */}

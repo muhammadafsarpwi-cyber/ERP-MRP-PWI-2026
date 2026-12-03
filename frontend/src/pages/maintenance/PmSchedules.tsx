@@ -5,6 +5,7 @@ import dayjs, { Dayjs } from 'dayjs';
 import { askReason } from '../../utils/askReason';
 import apiService from '../../services/api';
 import { EmptyState, LoadingState } from '../../components/shared';
+import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
 import { usePermission } from '../../hooks/usePermission';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { panelCard, shadowSm } from './maintTheme';
@@ -46,6 +47,8 @@ export const PmSchedules: React.FC = () => {
   const [generating, setGenerating] = useState(false);
   const [filterPlanId, setFilterPlanId] = useState<string | undefined>(undefined);
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
+  const [search, setSearch] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
 
   const loadSchedules = useCallback(async () => {
     setLoading(true); setError('');
@@ -193,6 +196,14 @@ export const PmSchedules: React.FC = () => {
   const filtered = schedules.filter(s => {
     if (filterPlanId && s.pmPlanId !== filterPlanId) return false;
     if (filterStatus && s.status !== filterStatus) return false;
+    const q = search.trim().toLowerCase();
+    if (q) {
+      const hay = [
+        s.pmPlan?.planCode, s.pmPlan?.planName, s.machine?.machineCode, s.machine?.name,
+        s.status, label(s.status || ''), s.generatedJobCard?.jobCardNo,
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
     return true;
   }).sort((a, b) => {
     const aDone = a.status === 'COMPLETED' || a.status === 'SKIPPED' || a.status === 'CANCELLED';
@@ -202,6 +213,19 @@ export const PmSchedules: React.FC = () => {
   });
 
   const hasActiveFilter = !!(filterPlanId || filterStatus);
+  const filterChips = [
+    ...(filterPlanId ? [{
+      key: 'plan',
+      label: 'Plan',
+      value: (() => { const p = plans.find(x => x.id === filterPlanId); return p ? p.planCode : filterPlanId; })(),
+    }] : []),
+    ...(filterStatus ? [{ key: 'status', label: 'Status', value: label(filterStatus) }] : []),
+  ];
+  const removeFilterChip = (key: string) => {
+    if (key === 'plan') setFilterPlanId(undefined);
+    if (key === 'status') setFilterStatus(undefined);
+  };
+  const clearAllFilters = () => { setFilterPlanId(undefined); setFilterStatus(undefined); setSearch(''); };
   const openGenerate = () => { setSelectedPlanId(''); setGenerateOpen(true); };
 
   const completeSchedule = async (scheduleId: string) => {
@@ -359,7 +383,17 @@ export const PmSchedules: React.FC = () => {
   return (
     <div className="maint-table-scroll" style={{ width: '100%' }}>
       <Card style={{ ...panelCard, marginBottom: 12, boxShadow: shadowSm }}>
-        <Space wrap>
+        {/* Search first, then Filters / Close Filters (N) toggle, active chips and Clear all */}
+        <FilterToolbarLead
+          search={{ value: search, onChange: setSearch, placeholder: 'Search plans, machines, status...', width: 320 }}
+          toggle={{ open: showFilters, onToggle: () => setShowFilters(v => !v), count: filterChips.length }}
+          chips={filterChips}
+          onRemoveChip={removeFilterChip}
+          onClearAll={clearAllFilters}
+          showClearAll={hasActiveFilter || !!search}
+        />
+        {showFilters && (
+        <Space wrap style={{ marginTop: 12 }}>
           <Select
             allowClear
             placeholder="Filter by Plan"
@@ -376,8 +410,8 @@ export const PmSchedules: React.FC = () => {
             options={['SCHEDULED', 'DUE', 'OVERDUE', 'COMPLETED', 'SKIPPED', 'CANCELLED'].map(s => ({ value: s, label: label(s) }))}
             style={{ minWidth: 160 }}
           />
-          {hasActiveFilter && <Button type="text" onClick={() => { setFilterPlanId(undefined); setFilterStatus(undefined); }}>Clear</Button>}
         </Space>
+        )}
       </Card>
 
       {alarms.length > 0 && (

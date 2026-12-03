@@ -4,8 +4,8 @@ import {
   Space, Tag, Tooltip, Typography, theme, Checkbox,
 } from 'antd';
 import {
-  PlusOutlined, ReloadOutlined, SearchOutlined, DownloadOutlined,
-  FilePdfOutlined, PrinterOutlined, FilterOutlined, ClearOutlined, CaretDownOutlined, ImportOutlined,
+  PlusOutlined, ReloadOutlined, DownloadOutlined,
+  FilePdfOutlined, PrinterOutlined, CaretDownOutlined, ImportOutlined,
   EyeOutlined, DeleteOutlined, PlayCircleOutlined, CheckCircleOutlined, TeamOutlined,
   AppstoreOutlined, ToolOutlined, AuditOutlined, RollbackOutlined,
   EditOutlined, StopOutlined, CloseCircleOutlined, UndoOutlined, ClockCircleOutlined, UnorderedListOutlined, TableOutlined,
@@ -15,6 +15,7 @@ import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
+import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
 import dayjs from 'dayjs';
 import { StatusBadge, PriorityBadge, MaintenanceTypeBadge, ERPTable, GlobalLoading } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
@@ -2051,22 +2052,20 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
 
     <Card styles={{ body: { padding: '12px 16px' } }} style={{ marginBottom: 12 }}>
       <Row gutter={[8, 12]} align="middle">
-        <Col>
-          <Button icon={<FilterOutlined />} onClick={() => setShowFilters(v => !v)} type={showFilters ? 'primary' : 'default'}>
-            <span style={{ color: showFilters ? 'var(--theme-on-accent)' : undefined }}>Filters</span>
-          </Button>
-        </Col>
-        {activeFilterCount > 0 && <Col><Tag color="blue">{activeFilterCount}</Tag></Col>}
-        <Col style={{ minWidth: 220, flex: '1 1 260px' }}>
-          <Input
-            allowClear prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted)' }} />}
-            placeholder="Search job cards, machines, complaints, codes..."
-            value={searchInput}
-            onChange={e => onSearchChange(e.target.value)}
-            style={{ width: '100%' }}
+        <Col flex="auto" style={{ minWidth: 0 }}>
+          {/* Search first, then Filters / Close Filters (N) toggle and Clear all */}
+          <FilterToolbarLead
+            search={{
+              value: searchInput,
+              onChange: onSearchChange,
+              placeholder: 'Search job cards, machines, complaints, codes...',
+              width: 340,
+            }}
+            toggle={{ open: showFilters, onToggle: () => setShowFilters(v => !v), count: activeFilterCount }}
+            onClearAll={resetAll}
+            showClearAll={activeFilterCount > 0 || !!filters.search}
           />
         </Col>
-        <Col flex="auto" />
         <Col>
           <div className="jc-view-switcher" role="group" aria-label="View Mode Switcher">
             <button
@@ -2099,8 +2098,8 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                   style={{
                     background: token.colorBgElevated,
                     padding: '12px 16px',
-                    borderRadius: 8,
-                    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.15)',
+                    borderRadius: token.borderRadiusLG,
+                    boxShadow: token.boxShadowSecondary,
                     minWidth: 200,
                     border: `1px solid ${token.colorBorderSecondary}`,
                   }}
@@ -2147,11 +2146,10 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
             </Dropdown>
           </Col>
         )}
-        {(activeFilterCount > 0 || filters.search) && <Col><Button type="text" icon={<ClearOutlined />} onClick={resetAll}>Clear</Button></Col>}
       </Row>
 
       {showFilters && (
-        <Row gutter={[12, 12]} style={{ marginTop: 12, borderTop: '1px solid var(--theme-border)', paddingTop: 16 }}>
+        <Row gutter={[12, 12]} style={{ marginTop: 12, borderTop: `1px solid ${token.colorBorderSecondary}`, paddingTop: 16 }}>
           <Col xs={24} sm={12} md={8} lg={6}>
             <Select
               showSearch
