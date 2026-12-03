@@ -31,7 +31,26 @@ import {
 } from './sales-order-command.util';
 import { CustomerCreditService } from './customer-credit.service';
 import { CreditOverrideDto } from '../dto/customer-receipt.dto';
-import { Optional } from '@nestjs/common';
+import { Optional, ForbiddenException } from '@nestjs/common';
+import { EntityManager } from 'typeorm';
+import { MIN_OVERRIDE_REASON_LENGTH, normalizeSoc } from './sales-delivery-packing-gate';
+import { isDispatchedDnStatus, recomputeSocFulfilment } from './soc-fulfilment.util';
+
+/** Options for an audited Sales Order lifecycle action (cancel, close, reopen, revert, delete). */
+export interface SocLifecycleOptions {
+  reason?: string;
+  /** Administrator: proceed although downstream documents exist, cascading what can be cascaded. */
+  forceCascade?: boolean;
+}
+
+interface SocDependencies {
+  dispatchedDns: Array<{ id: string; number: string; status: string }>;
+  draftDns: Array<{ id: string; number: string }>;
+  draftProductionOrders: Array<{ id: string; number: string }>;
+  activeProductionOrders: Array<{ id: string; number: string; status: string }>;
+  packingEntries: number;
+  liveInvoices: string[];
+}
 
 @Injectable()
 export class SalesOrderService implements OnModuleInit {
@@ -614,7 +633,7 @@ export class SalesOrderService implements OnModuleInit {
       return bTime - aTime;
     });
 
-    const confirmedStatuses = new Set(['CONFIRMED', 'SHIPPED', 'DELIVERED']);
+    const confirmedStatuses = new Set(['CONFIRMED', 'SHIPPED', 'DELIVERED', 'DISPATCHED']);
     const deliveredByOrderItemId = new Map<string, number>();
     for (const item of order.items || []) {
       deliveredByOrderItemId.set(item.id, 0);
@@ -935,31 +954,20 @@ export class SalesOrderService implements OnModuleInit {
           const prev = shippedByItemId.get(ex.itemId) || 0;
           shippedByItemId.set(ex.itemId, prev + Number(ex.shippedQuantity || 0));
         }
-        // Reconcile actual delivered quantities from committed deliveries linked to this SOC
+        // Reconcile actual dispatched quantities from this SOC's dispatched
+        // delivery notes (SOC numbers normalised: SOC-2026-5810 === SOC-2026-05810).
         try {
-          const delRows = await this.repo.manager.query(
-            `SELECT dl.item_id, COALESCE(SUM(dl.quantity), 0) AS delivered_qty
-             FROM erp_sales.sales_delivery_lines dl
-             JOIN erp_sales.sales_deliveries d ON d.id = dl.delivery_id
-             WHERE (
-                     dl.description ILIKE $2
-                     -- header-linked lines count only when they carry no other SOC tag
-                     OR (d.sales_order_id = $1 AND COALESCE(dl.description, '') NOT ILIKE '%[SOC:%')
-                   )
-               AND UPPER(COALESCE(d.status, 'DRAFT')) NOT IN ('DRAFT', 'CANCELLED', 'VOID')
-               AND dl.item_id IS NOT NULL
-             GROUP BY dl.item_id`,
-            [order.id, `%[SOC: ${order.orderNumber}]%`],
-          );
-          for (const row of delRows || []) {
-            const dItemId = String(row.item_id || '');
-            const dQty = Number(row.delivered_qty || 0);
-            if (dItemId && dQty > (shippedByItemId.get(dItemId) || 0)) {
-              shippedByItemId.set(dItemId, dQty);
-            }
+          const { deliveredByOrderItemId } = await this.resolveOrderDeliveriesAndFulfillment(order);
+          const byItem = new Map<string, number>();
+          for (const ex of existingItems) {
+            if (!ex?.id || !ex.itemId) continue;
+            byItem.set(ex.itemId, (byItem.get(ex.itemId) || 0) + (deliveredByOrderItemId.get(ex.id) || 0));
+          }
+          for (const [dItemId, dQty] of byItem.entries()) {
+            if (dQty > (shippedByItemId.get(dItemId) || 0)) shippedByItemId.set(dItemId, dQty);
           }
         } catch {
-          // Fallback to existing item shippedQuantity if query unavailable in unit tests
+          // Fallback to existing item shippedQuantity if the lookup is unavailable in unit tests
         }
 
         const newQtyByItemId = new Map<string, number>();
@@ -1224,17 +1232,162 @@ export class SalesOrderService implements OnModuleInit {
     return saved;
   }
 
+  // ---------------------------------------------------------------------------
+  // Sales Order lifecycle (C3 / C4): cancel, close, reopen, revert, delete.
+  //
+  // Every action needs a reason and is written to activity_logs in the same
+  // transaction as the status change. A regular user may act only when the order
+  // has no dispatched delivery notes and no active production / packing links.
+  // An Administrator / Super Administrator may act on any order: with
+  // `forceCascade`, draft delivery notes and draft production orders are
+  // cancelled with it; dispatched delivery notes are never silently reversed
+  // (goods are with the customer) and stay listed in the audit entry.
+  // ---------------------------------------------------------------------------
+
+  private requireReason(reason: string | undefined, action: string): string {
+    const r = String(reason || '').trim();
+    if (r.length < MIN_OVERRIDE_REASON_LENGTH) {
+      throw new BadRequestException(
+        `A reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters is required to ${action} a sales order.`,
+      );
+    }
+    return r;
+  }
+
+  private async collectDependencies(order: any): Promise<SocDependencies> {
+    const deps: SocDependencies = {
+      dispatchedDns: [],
+      draftDns: [],
+      draftProductionOrders: [],
+      activeProductionOrders: [],
+      packingEntries: 0,
+      liveInvoices: [],
+    };
+    const { linkedDeliveries } = await this.resolveOrderDeliveriesAndFulfillment(order);
+    for (const dn of linkedDeliveries) {
+      const st = String(dn.status || '').toUpperCase();
+      if (isDispatchedDnStatus(st)) deps.dispatchedDns.push({ id: dn.id, number: dn.deliveryNumber, status: st });
+      else if (st === 'DRAFT' && dn.salesOrderId === order.id) deps.draftDns.push({ id: dn.id, number: dn.deliveryNumber });
+    }
+    const q = this.repo.manager?.query?.bind(this.repo.manager);
+    if (!q) return deps;
+    const itemIds = (order.items || []).map((it: any) => it.id).filter(Boolean);
+    if (itemIds.length > 0) {
+      const pos: any[] = await q(
+        `SELECT id, order_number, status FROM production_orders
+          WHERE sales_order_item_id = ANY($1::uuid[]) AND UPPER(COALESCE(status, '')) NOT IN ('CANCELLED', 'COMPLETED')`,
+        [itemIds],
+      ).catch(() => []);
+      for (const po of pos) {
+        if (String(po.status).toUpperCase() === 'DRAFT') deps.draftProductionOrders.push({ id: po.id, number: po.order_number });
+        else deps.activeProductionOrders.push({ id: po.id, number: po.order_number, status: po.status });
+      }
+    }
+    const soc = String(order.orderNumber || '');
+    if (soc) {
+      const packed: any[] = await q(
+        `SELECT COUNT(*)::int AS n FROM production_entries
+          WHERE company_id = $1 AND is_active = true AND machine_no ILIKE 'HAND-PACK%'
+            AND (remarks ILIKE $2 OR remarks ILIKE $3)`,
+        [order.companyId, `%${soc}%`, `%${normalizeSoc(soc)}%`],
+      ).catch(() => [{ n: 0 }]);
+      deps.packingEntries = Number(packed?.[0]?.n || 0);
+    }
+    const inv: any[] = await q(
+      `SELECT invoice_no FROM erp_sales.sales_invoices
+        WHERE sales_order_id = $1 AND deleted_at IS NULL AND UPPER(COALESCE(status, '')) NOT IN ('CANCELLED', 'VOID')`,
+      [order.id],
+    ).catch(() => []);
+    deps.liveInvoices = inv.map((r) => String(r.invoice_no));
+    return deps;
+  }
+
+  private describeDependencies(d: SocDependencies): string {
+    const parts: string[] = [];
+    if (d.dispatchedDns.length) parts.push(`dispatched delivery notes ${d.dispatchedDns.map((x) => x.number).join(', ')}`);
+    if (d.activeProductionOrders.length) parts.push(`active production orders ${d.activeProductionOrders.map((x) => x.number).join(', ')}`);
+    if (d.packingEntries) parts.push(`${d.packingEntries} packing entr${d.packingEntries === 1 ? 'y' : 'ies'}`);
+    return parts.join('; ');
+  }
+
+  /** Throws unless the caller may act on an order with these dependencies. Returns true for an Administrator. */
+  private async assertLifecycleAuthority(
+    req: any,
+    deps: SocDependencies,
+    actionLabel: string,
+    opts?: SocLifecycleOptions,
+  ): Promise<boolean> {
+    const isAdmin = req ? await isAdministratorRequest(req, this.repo.manager) : false;
+    const blocking = this.describeDependencies(deps);
+    if (!blocking) return isAdmin;
+    if (!isAdmin) {
+      throw new ForbiddenException(
+        `This sales order cannot be ${actionLabel} because it has ${blocking}. Only an Administrator or Super Administrator can do this.`,
+      );
+    }
+    if (opts?.forceCascade !== true) {
+      throw new BadRequestException(
+        `This sales order has ${blocking}. Confirm the forced action to proceed as an Administrator.`,
+      );
+    }
+    return true;
+  }
+
+  /** Cancels draft delivery notes and draft production orders linked to the order (inside a transaction). */
+  private async cascadeDrafts(manager: EntityManager, deps: SocDependencies, userId?: string | null): Promise<string[]> {
+    const done: string[] = [];
+    for (const dn of deps.draftDns) {
+      await manager.query(
+        `UPDATE erp_sales.sales_deliveries SET status = 'CANCELLED', updated_by = $2, updated_at = NOW()
+          WHERE id = $1 AND UPPER(status) = 'DRAFT'`,
+        [dn.id, userId || null],
+      );
+      done.push(`delivery note ${dn.number} cancelled`);
+    }
+    for (const po of deps.draftProductionOrders) {
+      await manager.query(
+        `UPDATE production_orders SET status = 'CANCELLED', updated_at = NOW() WHERE id = $1 AND UPPER(status) = 'DRAFT'`,
+        [po.id],
+      );
+      done.push(`production order ${po.number} cancelled`);
+    }
+    return done;
+  }
+
+  private async writeLifecycle(
+    order: any,
+    req: any,
+    action: string,
+    details: string,
+    work: (manager: EntityManager) => Promise<void>,
+  ): Promise<void> {
+    const previousStatus = String(order.status || '');
+    await this.repo.manager.transaction(async (manager: EntityManager) => {
+      await work(manager);
+      await recordAdminOverrideAudit(manager, {
+        actor: extractAuditActor(req),
+        action,
+        targetType: 'SALES_ORDER',
+        targetId: order.id,
+        targetName: order.orderNumber,
+        previousStatus,
+        details,
+      });
+    });
+  }
+
   /**
-   * Admin-only recovery action: reverts a prematurely Delivered / Shipped / Closed
-   * Sales Order back to Processing (when confirmed deliveries exist) or Confirmed
-   * (when zero confirmed deliveries exist), recalculating each line's shippedQuantity
-   * and status strictly from actual non-cancelled confirmed Sales Deliveries.
+   * Reverts a Delivered / Shipped / Closed Sales Order back to Processing (when
+   * dispatched deliveries exist) or Confirmed, re-deriving every line's shipped
+   * quantity and status from the dispatched delivery notes.
    */
   async revertDeliveredOrder(
     id: string,
     userId?: string,
     companyId?: string,
     allowedDivisionIds?: DivisionAccess,
+    opts?: SocLifecycleOptions,
+    req?: any,
   ): Promise<SalesOrder> {
     const order = await this.findOne(id, companyId, allowedDivisionIds);
     const currentStatus = String(order.status || '').trim().toLowerCase();
@@ -1243,87 +1396,188 @@ export class SalesOrderService implements OnModuleInit {
         `Only Delivered, Shipped, or Closed orders can be reverted (current status: ${order.status || 'Unknown'}).`,
       );
     }
+    const reason = this.requireReason(opts?.reason, 'revert');
+    const deps = await this.collectDependencies(order);
+    await this.assertLifecycleAuthority(req, deps, 'reverted', opts);
 
-    const {
-      confirmedDeliveryCount,
-      deliveredByOrderItemId,
-      totalConfirmedDeliveredQty,
-    } = await this.resolveOrderDeliveriesAndFulfillment(order);
-
-    const orderItems: SalesOrderItem[] = Array.isArray(order.items) ? [...order.items] : [];
-    for (const it of orderItems) {
-      const orderedQty = Number(it.quantity || 0);
-      const actualDelivered = Math.max(0, deliveredByOrderItemId.get(it.id) || 0);
-      const cappedShipped = orderedQty > 0 ? Math.min(orderedQty, actualDelivered) : actualDelivered;
-      const nextItemStatus =
-        cappedShipped <= 0.0001
-          ? 'Pending'
-          : orderedQty > 0 && cappedShipped >= orderedQty - 0.001
-            ? 'Delivered'
-            : 'Partial';
-
-      it.shippedQuantity = Math.round(cappedShipped * 10000) / 10000;
-      it.status = nextItemStatus;
-      delete (it as any).item;
-      delete (it as any).uom;
-      delete (it as any).salesOrder;
-      delete (it as any).producedQuantity;
-      delete (it as any).deliveredQuantity;
-      delete (it as any).availableStock;
-      delete (it as any).remainingDeliveryQuantity;
-      await this.itemRepo.save(it);
-    }
-
-    const nextOrderStatus =
-      confirmedDeliveryCount > 0 || totalConfirmedDeliveredQty > 0.0001 ? 'Processing' : 'Confirmed';
-
-    this.detachHydratedOrderRelations(order);
-    order.status = nextOrderStatus;
-    order.updatedBy = userId || null;
-    await this.repo.save(order);
-
+    await this.writeLifecycle(order, req, 'SALES_ORDER_REVERTED', `Reverted from ${order.status}. Reason: ${reason}`, async (m) => {
+      await m.query(`UPDATE erp_sales.sales_orders SET status = 'Confirmed', updated_by = $2, updated_at = NOW() WHERE id = $1`, [
+        order.id,
+        userId || null,
+      ]);
+      await recomputeSocFulfilment(m, [order.id]);
+    });
     return this.findOne(id, companyId, allowedDivisionIds);
   }
 
-  async close(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesOrder> {
+  async close(
+    id: string,
+    userId?: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    opts?: SocLifecycleOptions,
+    req?: any,
+  ): Promise<SalesOrder> {
     const order = await this.findOne(id, companyId, allowedDivisionIds);
-    if (order.status !== 'Delivered') throw new BadRequestException('Can only close orders in Delivered status');
-    order.status = 'Closed';
-    order.updatedBy = userId || null;
-    return this.repo.save(order);
+    const st = String(order.status || '').toUpperCase();
+    if (st === 'CLOSED' || st === 'CANCELLED' || st === 'DRAFT') {
+      throw new BadRequestException(`A ${order.status} sales order cannot be closed.`);
+    }
+    const reason = String(opts?.reason || '').trim();
+    let cascade: string[] = [];
+    let detail: string;
+    if (st === 'DELIVERED') {
+      detail = `Closed after full delivery.${reason ? ` Reason: ${reason}` : ''}`;
+    } else {
+      // Short-close of an order with an open balance: Administrator only.
+      const isAdmin = req ? await isAdministratorRequest(req, this.repo.manager) : false;
+      if (!isAdmin) {
+        throw new ForbiddenException(
+          'Only a fully delivered sales order can be closed. An Administrator or Super Administrator can short-close an order with an open balance.',
+        );
+      }
+      const r = this.requireReason(reason, 'short-close');
+      detail = `Administrator short-closed the order from ${order.status} with an open balance. Reason: ${r}`;
+    }
+    const deps = await this.collectDependencies(order);
+    await this.writeLifecycle(order, req, 'SALES_ORDER_CLOSED', detail, async (m) => {
+      cascade = await this.cascadeDrafts(m, deps, userId);
+      await m.query(`UPDATE erp_sales.sales_orders SET status = 'Closed', updated_by = $2, updated_at = NOW() WHERE id = $1`, [
+        order.id,
+        userId || null,
+      ]);
+    });
+    if (cascade.length) this.logger.log(`Closed ${order.orderNumber}: ${cascade.join(', ')}`);
+    return this.findOne(id, companyId, allowedDivisionIds);
   }
 
-  async cancel(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesOrder> {
+  async cancel(
+    id: string,
+    userId?: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    opts?: SocLifecycleOptions,
+    req?: any,
+  ): Promise<SalesOrder> {
     const order = await this.findOne(id, companyId, allowedDivisionIds);
     if (order.status === 'Cancelled' || order.status === 'Closed') {
       throw new BadRequestException('Cannot cancel an order that is already cancelled or closed');
     }
-    order.status = 'Cancelled';
-    order.updatedBy = userId || null;
-    return this.repo.save(order);
+    const reason = this.requireReason(opts?.reason, 'cancel');
+    const deps = await this.collectDependencies(order);
+    if (deps.liveInvoices.length) {
+      throw new BadRequestException(
+        `This sales order is invoiced (${deps.liveInvoices.join(', ')}). Cancel the invoice(s) first.`,
+      );
+    }
+    const isAdmin = await this.assertLifecycleAuthority(req, deps, 'cancelled', opts);
+    const remaining = this.describeDependencies(deps);
+
+    await this.writeLifecycle(
+      order,
+      req,
+      isAdmin && remaining ? 'ADMIN_SALES_ORDER_CANCELLED' : 'SALES_ORDER_CANCELLED',
+      `Cancelled from ${order.status}. Reason: ${reason}` +
+        (remaining ? ` Left in place (reverse individually if required): ${remaining}.` : ''),
+      async (m) => {
+        const cascade = await this.cascadeDrafts(m, deps, userId);
+        await m.query(`UPDATE erp_sales.sales_orders SET status = 'Cancelled', updated_by = $2, updated_at = NOW() WHERE id = $1`, [
+          order.id,
+          userId || null,
+        ]);
+        if (cascade.length) this.logger.log(`Cancelled ${order.orderNumber}: ${cascade.join(', ')}`);
+      },
+    );
+    return this.findOne(id, companyId, allowedDivisionIds);
+  }
+
+  /** Administrator only: reopens a Cancelled or Closed order and re-derives its fulfilment status. */
+  async reopen(
+    id: string,
+    userId?: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    opts?: SocLifecycleOptions,
+    req?: any,
+  ): Promise<SalesOrder> {
+    const order = await this.findOne(id, companyId, allowedDivisionIds);
+    if (order.status !== 'Cancelled' && order.status !== 'Closed') {
+      throw new BadRequestException('Only Cancelled or Closed sales orders can be reopened.');
+    }
+    const isAdmin = req ? await isAdministratorRequest(req, this.repo.manager) : false;
+    if (!isAdmin) {
+      throw new ForbiddenException('Only an Administrator or Super Administrator can reopen a sales order.');
+    }
+    const reason = this.requireReason(opts?.reason, 'reopen');
+    await this.writeLifecycle(order, req, 'ADMIN_SALES_ORDER_REOPENED', `Reopened from ${order.status}. Reason: ${reason}`, async (m) => {
+      await m.query(`UPDATE erp_sales.sales_orders SET status = 'Confirmed', updated_by = $2, updated_at = NOW() WHERE id = $1`, [
+        order.id,
+        userId || null,
+      ]);
+      await recomputeSocFulfilment(m, [order.id]);
+    });
+    return this.findOne(id, companyId, allowedDivisionIds);
   }
 
   /**
-   * Move a Customer Purchase Order to the Recycle Bin.
+   * Move a Sales Order to the Recycle Bin (reversible).
    *
-   * Draft-only, exactly like the Sales Quotation screen: a confirmed order is
-   * a commitment the ERP may have already propagated downstream (a delivery
-   * raised from it, a production order spawned from it). Those documents must
-   * be cancelled on their own screens first, so the operator gets a refusal
-   * that names the reason rather than an order that vanishes while its
-   * deliveries still reference it.
+   * Anyone with the permission may recycle a Draft order. An Administrator may
+   * recycle an order in any status, with a reason, once it has no dispatched
+   * delivery notes and no live invoices (those must be reversed first so no live
+   * document points at a deleted order); draft delivery notes and draft
+   * production orders are cancelled with it.
    */
-  async remove(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesOrder> {
+  async remove(
+    id: string,
+    userId?: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    opts?: SocLifecycleOptions,
+    req?: any,
+  ): Promise<SalesOrder> {
     const order = await this.findOne(id, companyId, allowedDivisionIds);
-    if ((order.status || '').toLowerCase() !== 'draft') {
-      throw new BadRequestException(
-        `A ${order.status || 'confirmed'} order has already been committed and cannot be recycled. ` +
-          'Cancel it, and cancel any delivery raised from it, first.',
-      );
+    const isDraft = (order.status || '').toLowerCase() === 'draft';
+    const deps = await this.collectDependencies(order);
+    let reason = String(opts?.reason || '').trim();
+    if (!isDraft) {
+      const isAdmin = req ? await isAdministratorRequest(req, this.repo.manager) : false;
+      if (!isAdmin) {
+        throw new BadRequestException(
+          `A ${order.status || 'confirmed'} order has already been committed and cannot be recycled. ` +
+            'Cancel it instead, or ask an Administrator.',
+        );
+      }
+      reason = this.requireReason(reason, 'delete');
+      if (deps.dispatchedDns.length || deps.liveInvoices.length) {
+        throw new BadRequestException(
+          'This sales order still has ' +
+            [
+              deps.dispatchedDns.length ? `dispatched delivery notes (${deps.dispatchedDns.map((d) => d.number).join(', ')})` : '',
+              deps.liveInvoices.length ? `live invoices (${deps.liveInvoices.join(', ')})` : '',
+            ]
+              .filter(Boolean)
+              .join(' and ') +
+            '. Reverse them first (forced reversal / invoice cancellation), or cancel the order instead.',
+        );
+      }
     }
+    await this.writeLifecycle(
+      order,
+      req,
+      isDraft ? 'SALES_ORDER_DELETED' : 'ADMIN_SALES_ORDER_DELETED',
+      `Moved to the Recycle Bin from ${order.status}.${reason ? ` Reason: ${reason}` : ''}`,
+      async (m) => {
+        await this.cascadeDrafts(m, deps, userId);
+        await m.query(`UPDATE erp_sales.sales_orders SET deleted_at = NOW(), deleted_by = $2 WHERE id = $1`, [
+          order.id,
+          userId || null,
+        ]);
+      },
+    );
     order.deletedAt = new Date();
     order.deletedBy = userId || null;
-    return this.repo.save(order);
+    return order;
   }
 
   async convertToDelivery(

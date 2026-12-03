@@ -360,7 +360,7 @@ export function buildOrderCommandOverview(params: {
   }
 
   // 2. Index Delivery Lines & Header Deliveries per SOC and per (SOC, Item)
-  const shippedStatuses = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED']);
+  const shippedStatuses = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED']);
   const dnDispatchedBySocItem = new Map<string, number>();
   const dnValueByOrder = new Map<string, number>();
   const deliveriesByOrder = new Map<string, Map<string, OrderCommandLinkedDelivery>>();

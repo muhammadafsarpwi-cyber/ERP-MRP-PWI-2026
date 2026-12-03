@@ -60,6 +60,10 @@ import {
 } from './sales-invoice.util';
 import { customerNameMatchKeys } from './customer-match.util';
 import { CustomerCreditService, decideCreditBlock } from './customer-credit.service';
+import { isDispatchedDnStatus, recomputeSocFulfilment, resolveAffectedOrderIds } from './soc-fulfilment.util';
+
+/** Error code returned when a delivery would take finished-goods stock below zero. */
+export const INSUFFICIENT_FG_STOCK = 'INSUFFICIENT_FG_STOCK';
 
 const isUuid = (val?: string | null): boolean =>
   typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
@@ -203,7 +207,7 @@ export class SalesDeliveryService implements OnModuleInit {
          LEFT JOIN public.uoms u ON u.id = sdl.uom_id
          LEFT JOIN public.items i ON i.id = sdl.item_id
         WHERE sd.company_id = $1 AND sd.deleted_at IS NULL
-          AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+          AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
           AND (so.order_number = ANY($2::text[]) OR sdl.description ILIKE ANY($3::text[]))${exclude}`,
       params,
     );
@@ -647,7 +651,7 @@ export class SalesDeliveryService implements OnModuleInit {
     if (!rawDeliveries || rawDeliveries.length === 0) return [];
 
     const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
-    const shippedStatuses = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED']);
+    const shippedStatuses = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED']);
 
     // 1. Collect all distinct SOC numbers referenced across the deliveries
     const allSocNumbers = new Set<string>();
@@ -1640,8 +1644,8 @@ export class SalesDeliveryService implements OnModuleInit {
 
   async deliver(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
-    if (delivery.status !== 'SHIPPED' && delivery.status !== 'DRAFT') {
-      throw new BadRequestException('Can only mark deliveries as delivered when in SHIPPED or DRAFT status');
+    if (!['SHIPPED', 'DISPATCHED', 'DRAFT'].includes(String(delivery.status || '').toUpperCase())) {
+      throw new BadRequestException('Can only mark deliveries as delivered when in SHIPPED, DISPATCHED or DRAFT status');
     }
     delivery.status = 'DELIVERED';
     delivery.updatedBy = userId || null;
@@ -1660,6 +1664,8 @@ export class SalesDeliveryService implements OnModuleInit {
       creditOverrideReason?: string;
       packingOverride?: boolean;
       packingOverrideReason?: string;
+      stockOverride?: boolean;
+      stockOverrideReason?: string;
     },
     req?: any,
   ): Promise<SalesDelivery> {
@@ -1667,9 +1673,26 @@ export class SalesDeliveryService implements OnModuleInit {
     if (delivery.status === 'CONFIRMED') {
       return delivery;
     }
-    if (delivery.status !== 'DELIVERED' && delivery.status !== 'SHIPPED') {
+    if (!['DELIVERED', 'SHIPPED', 'DISPATCHED'].includes(String(delivery.status || '').toUpperCase())) {
       throw new BadRequestException('Can only confirm deliveries in DELIVERED or SHIPPED status');
     }
+
+    // Stock override (negative finished-goods stock) is an Administrator decision with a reason.
+    let stockOverrideAllowed = false;
+    if (overrideOptions?.stockOverride === true) {
+      const isAdmin = req ? await isAdministratorRequest(req, this.repo.manager) : false;
+      if (!isAdmin) {
+        throw new ForbiddenException('Only an Administrator or Super Administrator can override insufficient finished-goods stock.');
+      }
+      const reason = String(overrideOptions.stockOverrideReason || '').trim();
+      if (reason.length < MIN_OVERRIDE_REASON_LENGTH) {
+        throw new BadRequestException(
+          `An override reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters is required to dispatch without sufficient stock.`,
+        );
+      }
+      stockOverrideAllowed = true;
+    }
+    const stockShortfalls: string[] = [];
 
     // SOC Packing Checkpoint (hard gate), unless an older confirm already posted this stock.
     let packingGate: { overridden: PackingShortfall[] } = { overridden: [] };
@@ -1727,7 +1750,7 @@ export class SalesDeliveryService implements OnModuleInit {
       if (locked.status === 'CONFIRMED') {
         return false;
       }
-      if (locked.status !== 'DELIVERED' && locked.status !== 'SHIPPED') {
+      if (!['DELIVERED', 'SHIPPED', 'DISPATCHED'].includes(String(locked.status || '').toUpperCase())) {
         throw new BadRequestException('Can only confirm deliveries in DELIVERED or SHIPPED status');
       }
 
@@ -1764,6 +1787,14 @@ export class SalesDeliveryService implements OnModuleInit {
       });
 
       if (existingLedgerCount === 0) {
+        const postings: Array<{
+          line: SalesDeliveryLine;
+          lineWarehouse: string;
+          baseQty: number;
+          baseUomId: string;
+          notesStr: string;
+          txDate: Date;
+        }> = [];
         for (const line of orderedLines) {
           if (!line.itemId) {
             throw new BadRequestException(`Delivery line ${line.lineNumber} has no item assigned`);
@@ -1837,39 +1868,80 @@ export class SalesDeliveryService implements OnModuleInit {
             }
           }
 
-          const safeUserIdForLedger = isUuid(userId) ? userId : undefined;
           const txDate = delivery.deliveryDate ? new Date(delivery.deliveryDate) : new Date();
           const customerName = delivery.customer?.companyName || (delivery.customer as any)?.name || '';
           const notesStr = customerName
             ? `Sales delivery to ${customerName} (${delivery.deliveryNumber}) confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`
             : `Sales delivery ${delivery.deliveryNumber} confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`;
 
+          postings.push({ line, lineWarehouse, baseQty, baseUomId, notesStr, txDate });
+        }
+
+        // C5: never take finished-goods stock below zero without an audited
+        // Administrator override. Checked per item + warehouse (all lines added
+        // together) against the total on hand across batch and unbatched rows.
+        const need = new Map<string, { itemId: string; warehouseId: string; qty: number; label: string }>();
+        for (const p of postings) {
+          const key = `${p.line.itemId}|${p.lineWarehouse}`;
+          const cur = need.get(key) || { itemId: String(p.line.itemId), warehouseId: p.lineWarehouse, qty: 0, label: String(p.line.description || p.line.itemId) };
+          cur.qty += p.baseQty;
+          need.set(key, cur);
+        }
+        if (typeof (manager as any).query === 'function') {
+          for (const n of need.values()) {
+            const rows: any[] = await manager.query(
+              `SELECT COALESCE(SUM(on_hand), 0)::float AS on_hand
+                 FROM inventory_balances
+                WHERE company_id = $1 AND item_id = $2 AND warehouse_id = $3 AND status = 'ACTIVE'`,
+              [delivery.companyId, n.itemId, n.warehouseId],
+            );
+            if (!Array.isArray(rows)) continue; // balance not readable here (e.g. isolated tests)
+            const onHand = Number(rows[0]?.on_hand ?? 0);
+            if (Number.isFinite(onHand) && onHand + 0.0001 < n.qty) {
+              const codeRows: any = await manager.query(`SELECT item_code FROM items WHERE id = $1`, [n.itemId]);
+              const it = Array.isArray(codeRows) ? codeRows[0] : undefined;
+              stockShortfalls.push(
+                `Item ${it?.item_code || n.label}: on hand ${Math.round(onHand * 100) / 100}, required ${Math.round(n.qty * 100) / 100} (base units).`,
+              );
+            }
+          }
+        }
+        if (stockShortfalls.length > 0 && !stockOverrideAllowed) {
+          throw new BadRequestException({
+            code: INSUFFICIENT_FG_STOCK,
+            message: `Insufficient finished-goods stock to confirm ${delivery.deliveryNumber}. ${stockShortfalls.join(' ')}`,
+            shortfalls: stockShortfalls,
+          });
+        }
+
+        for (const p of postings) {
           await this.ledgerService.create({
             companyId: delivery.companyId,
             transactionType: 'SALES_DELIVERY',
-            transactionDate: txDate,
-            itemId: line.itemId,
-            warehouseId: lineWarehouse,
-            quantity: baseQty,
-            uomId: baseUomId,
+            transactionDate: p.txDate,
+            itemId: p.line.itemId as string,
+            warehouseId: p.lineWarehouse,
+            quantity: p.baseQty,
+            uomId: p.baseUomId,
             direction: 'OUT',
             referenceType: 'SALES_DELIVERY',
             referenceId: delivery.id,
             referenceNumber: delivery.deliveryNumber,
-            notes: notesStr,
-            createdBy: safeUserIdForLedger,
+            notes: p.notesStr,
+            createdBy: isUuid(userId) ? userId : undefined,
           }, manager);
 
           await this.balanceService.updateBalance(
             delivery.companyId,
-            line.itemId,
-            lineWarehouse,
+            p.line.itemId as string,
+            p.lineWarehouse,
             null,
             null,
-            baseUomId,
-            baseQty,
+            p.baseUomId,
+            p.baseQty,
             'OUT',
             manager,
+            stockOverrideAllowed && stockShortfalls.length > 0,
           );
         }
       } else {
@@ -1884,6 +1956,28 @@ export class SalesDeliveryService implements OnModuleInit {
         updatedBy: safeUserId,
         ...(creditOverrideNote ? { notes: delivery.notes } : {}),
       });
+
+      // C2: SOC shipped quantities, line and order statuses are re-derived from
+      // the dispatched delivery lines in THIS transaction. Any failure rolls the
+      // whole confirmation back; nothing is incremented, so nothing can double count.
+      if (typeof (manager as any).query === 'function') {
+        const orderIds = await resolveAffectedOrderIds(manager, delivery.companyId, delivery.salesOrderId, lines);
+        await recomputeSocFulfilment(manager, orderIds);
+      }
+
+      if (stockOverrideAllowed && stockShortfalls.length > 0) {
+        await recordAdminOverrideAudit(manager, {
+          actor: extractAuditActor(req),
+          action: 'ADMIN_OVERRIDE_STOCK',
+          targetType: 'SALES_DELIVERY',
+          targetId: delivery.id,
+          targetName: delivery.deliveryNumber,
+          previousStatus: String(locked.status || ''),
+          details:
+            `Administrator confirmed ${delivery.deliveryNumber} without sufficient finished-goods stock. ` +
+            `Reason: ${String(overrideOptions?.stockOverrideReason || '').trim()}. ${stockShortfalls.join(' ')}`,
+        });
+      }
       return true;
     });
 
@@ -1902,50 +1996,6 @@ export class SalesDeliveryService implements OnModuleInit {
       packingGate.overridden,
       'confirm',
     );
-
-    // Update parent Sales Order(s) line items shipped quantities (supports multi-SOC lines via [SOC: ...])
-    try {
-      const affectedOrderIds = new Set<string>();
-      if (delivery.salesOrderId) affectedOrderIds.add(delivery.salesOrderId);
-
-      for (const line of lines) {
-        let targetOrderId = delivery.salesOrderId;
-        const socMatch = line.description?.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
-        if (socMatch) {
-          const lineSoc = socMatch[1].trim();
-          const lineOrder = await this.orderRepo.findOne({
-            where: { orderNumber: lineSoc, companyId: delivery.companyId },
-          });
-          if (lineOrder) {
-            targetOrderId = lineOrder.id;
-          }
-        }
-        if (!targetOrderId) continue;
-        affectedOrderIds.add(targetOrderId);
-
-        const orderItems = await this.orderItemRepo.find({ where: { salesOrderId: targetOrderId } });
-        const matched = orderItems.find((oi) => oi.itemId === line.itemId);
-        if (matched) {
-          matched.shippedQuantity = Number(matched.shippedQuantity || 0) + Number(line.quantity);
-          if (matched.shippedQuantity >= Number(matched.quantity)) {
-            matched.status = 'Delivered';
-          }
-          await this.orderItemRepo.save(matched);
-        }
-      }
-
-      for (const orderId of affectedOrderIds) {
-        const orderItems = await this.orderItemRepo.find({ where: { salesOrderId: orderId } });
-        const parentOrder = await this.orderRepo.findOne({ where: { id: orderId } });
-        if (parentOrder && parentOrder.status !== 'Closed' && orderItems.length > 0) {
-          const allDelivered = orderItems.every((oi) => Number(oi.shippedQuantity || 0) >= Number(oi.quantity));
-          parentOrder.status = allDelivered ? 'Delivered' : 'Processing';
-          await this.orderRepo.save(parentOrder);
-        }
-      }
-    } catch (err: any) {
-      this.logger.warn(`Failed to update sales order shipment tracking: ${err.message}`);
-    }
 
     return delivery;
   }
@@ -2099,53 +2149,118 @@ export class SalesDeliveryService implements OnModuleInit {
     });
   }
 
-  async cancel(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesDelivery> {
+  /**
+   * Cancel a delivery note.
+   *
+   * A DRAFT note with no posted stock is cancelled by anyone holding the
+   * permission. A note that has been dispatched (SHIPPED / DISPATCHED /
+   * DELIVERED / CONFIRMED) or has posted stock can only be cancelled by an
+   * Administrator / Super Administrator as a forced reversal with a reason:
+   * the stock is returned, SOC fulfilment is re-derived and the action is
+   * audited, all in ONE transaction. A note with a live sales invoice must have
+   * that invoice cancelled first.
+   */
+  async cancel(
+    id: string,
+    userId?: string,
+    companyId?: string,
+    allowedDivisionIds?: DivisionAccess,
+    options?: { forceReversal?: boolean; reason?: string },
+    req?: any,
+  ): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
-    if (delivery.status === 'CANCELLED' || delivery.status === 'CONFIRMED') {
-      throw new BadRequestException('Cannot cancel a delivery that is already cancelled or confirmed');
+    const statusUpper = String(delivery.status || '').toUpperCase();
+    if (statusUpper === 'CANCELLED') {
+      throw new BadRequestException('This delivery note is already cancelled.');
     }
 
-    // Reverse any previously posted SALES_DELIVERY stock ledger movements so a cancelled delivery never retains phantom stock deductions
     const existingLedgers = await this.ledgerService?.findAll?.({
       companyId: delivery.companyId,
       referenceType: 'SALES_DELIVERY',
       referenceId: delivery.id,
     });
-    const postedRows = existingLedgers?.data || [];
-    if (postedRows.length > 0) {
-      const grouped = new Map<string, { itemId: string; warehouseId: string; uomId: string; netOut: number }>();
-      for (const row of postedRows) {
-        const qty = Number(row.quantity || 0);
-        if (qty <= 0 || !row.itemId || !row.warehouseId || !row.uomId) continue;
-        const key = `${row.itemId}|${row.warehouseId}|${row.uomId}`;
-        const prev = grouped.get(key) || {
-          itemId: row.itemId,
-          warehouseId: row.warehouseId,
-          uomId: row.uomId,
-          netOut: 0,
-        };
-        prev.netOut += String(row.direction).toUpperCase() === 'OUT' ? qty : -qty;
-        grouped.set(key, prev);
+    const postedRows: any[] = existingLedgers?.data || [];
+    const requiresForcedReversal = isDispatchedDnStatus(statusUpper) || postedRows.length > 0;
+    const reason = String(options?.reason || '').trim();
+
+    if (requiresForcedReversal) {
+      const isAdmin = req ? await isAdministratorRequest(req, this.repo.manager) : false;
+      if (!isAdmin) {
+        throw new ForbiddenException(
+          `Delivery note ${delivery.deliveryNumber} has already been dispatched and cannot be cancelled. ` +
+            'Record a Sales Return, or ask an Administrator to perform a forced reversal.',
+        );
+      }
+      if (options?.forceReversal !== true) {
+        throw new BadRequestException(
+          `Delivery note ${delivery.deliveryNumber} has already been dispatched. Cancelling it is a forced reversal that returns its stock; please confirm the forced reversal.`,
+        );
+      }
+      if (reason.length < MIN_OVERRIDE_REASON_LENGTH) {
+        throw new BadRequestException(
+          `A reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters is required for a forced reversal.`,
+        );
+      }
+      if (typeof this.repo.manager?.query === 'function') {
+        const invoices: any[] = await this.repo.manager
+          .query(
+            `SELECT invoice_no FROM erp_sales.sales_invoices
+              WHERE sales_delivery_id = $1 AND deleted_at IS NULL
+                AND UPPER(COALESCE(status, '')) NOT IN ('CANCELLED', 'VOID')`,
+            [delivery.id],
+          )
+          .catch(() => []);
+        if (invoices.length > 0) {
+          throw new BadRequestException(
+            `Delivery note ${delivery.deliveryNumber} is invoiced (${invoices.map((r) => r.invoice_no).join(', ')}). Cancel the invoice first.`,
+          );
+        }
+      }
+    }
+
+    const grouped = new Map<string, { itemId: string; warehouseId: string; uomId: string; netOut: number }>();
+    for (const row of postedRows) {
+      const qty = Number(row.quantity || 0);
+      if (qty <= 0 || !row.itemId || !row.warehouseId || !row.uomId) continue;
+      const key = `${row.itemId}|${row.warehouseId}|${row.uomId}`;
+      const prev = grouped.get(key) || { itemId: row.itemId, warehouseId: row.warehouseId, uomId: row.uomId, netOut: 0 };
+      prev.netOut += String(row.direction).toUpperCase() === 'OUT' ? qty : -qty;
+      grouped.set(key, prev);
+    }
+
+    const safeUserId = isUuid(userId) ? userId : null;
+    await this.repo.manager.transaction(async (manager: EntityManager) => {
+      const locked = await manager
+        .getRepository(SalesDelivery)
+        .createQueryBuilder('d')
+        .setLock('pessimistic_write')
+        .where('d.id = :id', { id: delivery.id })
+        .getOne();
+      if (!locked) throw new NotFoundException(`Delivery ${delivery.deliveryNumber} not found`);
+      if (String(locked.status || '').toUpperCase() === 'CANCELLED') {
+        throw new BadRequestException('This delivery note is already cancelled.');
       }
 
-      const safeUserIdForLedger = isUuid(userId) ? userId : undefined;
       for (const entry of grouped.values()) {
         if (entry.netOut <= 0.0001) continue;
-        await this.ledgerService.create({
-          companyId: delivery.companyId,
-          transactionType: 'RETURN_IN',
-          transactionDate: new Date(),
-          itemId: entry.itemId,
-          warehouseId: entry.warehouseId,
-          quantity: entry.netOut,
-          uomId: entry.uomId,
-          direction: 'IN',
-          referenceType: 'SALES_DELIVERY',
-          referenceId: delivery.id,
-          referenceNumber: delivery.deliveryNumber,
-          notes: `Stock reversal for cancelled sales delivery ${delivery.deliveryNumber}`,
-          createdBy: safeUserIdForLedger,
-        });
+        await this.ledgerService.create(
+          {
+            companyId: delivery.companyId,
+            transactionType: 'RETURN_IN',
+            transactionDate: new Date(),
+            itemId: entry.itemId,
+            warehouseId: entry.warehouseId,
+            quantity: entry.netOut,
+            uomId: entry.uomId,
+            direction: 'IN',
+            referenceType: 'SALES_DELIVERY',
+            referenceId: delivery.id,
+            referenceNumber: delivery.deliveryNumber,
+            notes: `Stock reversal for cancelled sales delivery ${delivery.deliveryNumber}`,
+            createdBy: safeUserId || undefined,
+          },
+          manager,
+        );
         await this.balanceService.updateBalance(
           delivery.companyId,
           entry.itemId,
@@ -2155,13 +2270,36 @@ export class SalesDeliveryService implements OnModuleInit {
           entry.uomId,
           entry.netOut,
           'IN',
+          manager,
         );
       }
-    }
+
+      await manager.update(SalesDelivery, delivery.id, { status: 'CANCELLED', updatedBy: safeUserId });
+
+      if (typeof (manager as any).query === 'function') {
+        const lines = await manager.getRepository(SalesDeliveryLine).find({ where: { deliveryId: delivery.id } });
+        const orderIds = await resolveAffectedOrderIds(manager, delivery.companyId, delivery.salesOrderId, lines || []);
+        await recomputeSocFulfilment(manager, orderIds);
+      }
+
+      if (requiresForcedReversal) {
+        await recordAdminOverrideAudit(manager, {
+          actor: extractAuditActor(req),
+          action: 'ADMIN_FORCED_REVERSAL',
+          targetType: 'SALES_DELIVERY',
+          targetId: delivery.id,
+          targetName: delivery.deliveryNumber,
+          previousStatus: String(locked.status || statusUpper),
+          details:
+            `Administrator forced reversal of ${delivery.deliveryNumber}: delivery cancelled, ` +
+            `${grouped.size} stock movement(s) returned and SOC fulfilment re-derived. Reason: ${reason}`,
+        });
+      }
+    });
 
     delivery.status = 'CANCELLED';
-    delivery.updatedBy = isUuid(userId) ? userId : null;
-    return this.repo.save(delivery);
+    delivery.updatedBy = safeUserId;
+    return delivery;
   }
 
   async restoreToDraft(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesDelivery> {

@@ -67,7 +67,7 @@ export interface DashboardTopCustomersResponse {
 
 const UNCOMMITTED_ORDER_STATUSES = new Set(['DRAFT', 'CANCELLED', 'VOID']);
 const CLOSED_ORDER_STATUSES = new Set(['CLOSED', 'COMPLETED', 'DELIVERED']);
-const COMMITTED_DELIVERY_STATUSES = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED']);
+const COMMITTED_DELIVERY_STATUSES = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED']);
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 

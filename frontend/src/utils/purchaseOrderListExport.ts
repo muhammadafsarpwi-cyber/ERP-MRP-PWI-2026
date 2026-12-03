@@ -21,6 +21,41 @@ export interface PurchaseOrderListExportRow {
   paymentStatus: string;
 }
 
+/**
+ * Effective division of a purchase order. Legacy POs were saved without a
+ * division, so fall back to the target warehouse's division, then to the
+ * linked purchase requisition's division.
+ */
+export function resolvePoDivisionId(po: any): string | undefined {
+  if (!po) return undefined;
+  return (
+    po.divisionId ||
+    po.division_id ||
+    po.division?.id ||
+    po.warehouse?.divisionId ||
+    po.warehouse?.division_id ||
+    po.warehouse?.division?.id ||
+    po.requisition?.divisionId ||
+    po.requisition?.division?.id ||
+    po.purchaseRequisition?.divisionId ||
+    po.purchaseRequisition?.division?.id ||
+    undefined
+  );
+}
+
+/** Display name of a PO's effective division, or '—' when none can be resolved. */
+export function resolvePoDivisionName(
+  po: any,
+  divisions: Array<{ id: string; name: string }> = [],
+): string {
+  if (!po) return '—';
+  const explicit = po.division?.name || po.divisionName;
+  if (explicit) return String(explicit);
+  const id = resolvePoDivisionId(po);
+  const found = id ? divisions.find((d) => d.id === id) : undefined;
+  return found?.name || po.warehouse?.division?.name || po.requisition?.division?.name || '—';
+}
+
 export interface PurchaseOrderListExportOptions {
   rows: PurchaseOrderListExportRow[];
   activeFilters: string[];

@@ -275,4 +275,13 @@ export class CreditOverrideDto {
   @IsString()
   @IsOptional()
   packingOverrideReason?: string;
+
+  /** Sales Delivery confirm: Administrator override of insufficient finished-goods stock. */
+  @IsBoolean()
+  @IsOptional()
+  stockOverride?: boolean;
+
+  @IsString()
+  @IsOptional()
+  stockOverrideReason?: string;
 }

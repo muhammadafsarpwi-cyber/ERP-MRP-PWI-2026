@@ -33,6 +33,8 @@ import {
   downloadPurchaseOrdersPdf,
   downloadPurchaseOrdersXlsx,
   downloadPurchaseOrdersCsv,
+  resolvePoDivisionId,
+  resolvePoDivisionName,
   type PurchaseOrderListExportRow,
   type PurchaseOrderListExportOptions,
 } from '../../utils/purchaseOrderListExport';
@@ -589,7 +591,7 @@ const PurchaseOrderManagement: React.FC = () => {
         return { itemCode, itemName, quantity, uom, unitPrice, totalPrice };
       });
 
-      const resolvedDivId = fullPo.divisionId || (record as any).divisionId || fullPo.warehouse?.divisionId;
+      const resolvedDivId = resolvePoDivisionId(fullPo) || resolvePoDivisionId(record);
       const divObj = divisions.find((d) => d.id === resolvedDivId);
       const divisionLabel = fullPo.division?.name
         ? `${fullPo.division.name}${fullPo.division.code || fullPo.division.divisionCode ? ` (${fullPo.division.code || fullPo.division.divisionCode})` : ''}`
@@ -903,7 +905,7 @@ const PurchaseOrderManagement: React.FC = () => {
       if (filterDivision) {
         const divObj = divisions.find((d) => d.id === filterDivision);
         loaded = loaded.filter((po) => {
-          const poDivId = (po as any).divisionId || (po as any).division?.id || (po as any).warehouse?.divisionId;
+          const poDivId = resolvePoDivisionId(po);
           if (poDivId) return poDivId === filterDivision;
           if (divObj?.name && po.divisionName) {
             return po.divisionName.toLowerCase().includes(divObj.name.toLowerCase());
@@ -1081,13 +1083,12 @@ const PurchaseOrderManagement: React.FC = () => {
           : st.paid > 0
             ? 'Partially Paid'
             : 'Due';
-      const divObj = divisions.find((d) => d.id === ((po as any).divisionId || (po as any).division?.id));
       return {
         poCode: po.poCode || '—',
         orderDate: po.orderDate ? dayjs(po.orderDate).format('DD-MMM-YYYY') : '—',
         expectedDeliveryDate: po.expectedDeliveryDate ? dayjs(po.expectedDeliveryDate).format('DD-MMM-YYYY') : '—',
         supplierName: po.supplier?.name || po.supplierName || '—',
-        divisionName: po.divisionName || divObj?.name || '—',
+        divisionName: resolvePoDivisionName(po, divisions),
         origin: String((po as any).purchaseOrigin || (po as any).purchaseType || 'LOCAL').toUpperCase(),
         status: String(po.status || 'DRAFT').replace(/_/g, ' '),
         currencyCode: po.currencyCode || 'PKR',
@@ -1727,6 +1728,10 @@ const PurchaseOrderManagement: React.FC = () => {
       const originVal = String(values.purchaseOrigin || modalOrigin || 'LOCAL').toUpperCase() === 'IMPORT' ? 'IMPORT' : 'LOCAL';
       const currency = originVal === 'IMPORT' ? (values.currencyCode || 'USD') : 'PKR';
       const div = divisions.find((d) => d.id === values.divisionId);
+      if (!values.divisionId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(values.divisionId))) {
+        message.warning('Division is required. Please select a valid division before saving.');
+        return;
+      }
       const sup = suppliers.find((x) => x.id === (values.supplierId || editingItem?.supplierId));
       const wh = warehouses.find((w) => w.id === (values.warehouseId || selectedWarehouseId));
       setPendingPoSave({
@@ -2011,7 +2016,7 @@ const PurchaseOrderManagement: React.FC = () => {
       date: fullPo.expectedDeliveryDate ? dayjs(fullPo.expectedDeliveryDate).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
       time: dayjs().format('hh:mm A'),
       partyName: fullPo.supplier?.name || fullPo.supplierName || 'Authorized Vendor',
-      divisionName: fullPo.divisionName || divisions.find(d => d.id === fullPo.divisionId)?.name || 'Wire Drawing Division',
+      divisionName: resolvePoDivisionName(fullPo, divisions),
       vehicleNumber: 'Truck / Logistics Carrier',
       driverName: 'Driver on Duty',
       transporter: 'Vendor Logistics / Freight Service',

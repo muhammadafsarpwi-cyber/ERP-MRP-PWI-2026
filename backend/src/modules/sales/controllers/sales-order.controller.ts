@@ -9,6 +9,12 @@ import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guar
 import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
 import { divisionScopeFromRequest } from '../../../common/division-scope.util';
 
+type SocLifecycleBody = { reason?: string; forceCascade?: boolean };
+const lifecycleOpts = (body?: SocLifecycleBody) => ({
+  reason: typeof body?.reason === 'string' ? body.reason : undefined,
+  forceCascade: body?.forceCascade === true,
+});
+
 @ApiTags('sales/orders')
 @Controller('sales/orders')
 // PROMPT #27 — `DivisionScopeGuard` rejects an explicit out-of-scope
@@ -208,10 +214,10 @@ export class SalesOrderController {
   @RequirePermission('sales.orders.revert_delivery')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Admin-only: Revert a Delivered or Shipped sales order back to Processing or Confirmed' })
-  async revertDelivery(@Req() req: any, @Param('id') id: string) {
+  async revertDelivery(@Req() req: any, @Param('id') id: string, @Body() body?: SocLifecycleBody) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const order = await this.service.revertDeliveredOrder(id, userId, companyId, this.divisionScope(req));
+    const order = await this.service.revertDeliveredOrder(id, userId, companyId, this.divisionScope(req), lifecycleOpts(body), req);
     return {
       success: true,
       data: order,
@@ -225,11 +231,24 @@ export class SalesOrderController {
   @RequirePermission('sales.orders.approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Close sales order' })
-  async close(@Req() req: any, @Param('id') id: string) {
+  async close(@Req() req: any, @Param('id') id: string, @Body() body?: SocLifecycleBody) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const order = await this.service.close(id, userId, companyId, this.divisionScope(req));
+    const order = await this.service.close(id, userId, companyId, this.divisionScope(req), lifecycleOpts(body), req);
     return { success: true, data: order, message: 'Sales order closed' };
+  }
+
+  @Patch(':id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.orders.approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Administrator: reopen a Cancelled or Closed sales order (reason required)' })
+  async reopen(@Req() req: any, @Param('id') id: string, @Body() body?: SocLifecycleBody) {
+    const userId = req.user?.id;
+    const companyId = req.erpUser?.defaultCompanyId;
+    const order = await this.service.reopen(id, userId, companyId, this.divisionScope(req), lifecycleOpts(body), req);
+    return { success: true, data: order, message: `Sales order reopened (${order.status})` };
   }
 
   @Patch(':id/cancel')
@@ -238,10 +257,10 @@ export class SalesOrderController {
   @RequirePermission('sales.orders.approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel sales order' })
-  async cancel(@Req() req: any, @Param('id') id: string) {
+  async cancel(@Req() req: any, @Param('id') id: string, @Body() body?: SocLifecycleBody) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const order = await this.service.cancel(id, userId, companyId, this.divisionScope(req));
+    const order = await this.service.cancel(id, userId, companyId, this.divisionScope(req), lifecycleOpts(body), req);
     return { success: true, data: order, message: 'Sales order cancelled' };
   }
 
@@ -309,10 +328,10 @@ export class SalesOrderController {
   @RequirePermission('sales.orders.delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Move a Draft sales order to the Recycle Bin (reversible)' })
-  async remove(@Req() req: any, @Param('id') id: string) {
+  async remove(@Req() req: any, @Param('id') id: string, @Body() body?: SocLifecycleBody) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const order = await this.service.remove(id, userId, companyId, this.divisionScope(req));
+    const order = await this.service.remove(id, userId, companyId, this.divisionScope(req), lifecycleOpts(body), req);
     return { success: true, data: order, message: 'Sales order moved to the Recycle Bin' };
   }
 }

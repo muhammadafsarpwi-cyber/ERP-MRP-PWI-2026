@@ -66,7 +66,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
 
   it('update() with lines stores the true total when DB numerics arrive as strings', async () => {
     const { service, saved } = makeService({
-      id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT',
+      id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT', divisionId: 'd-1',
       taxPercent: '18.00', discountPercent: '0.00', shippingCost: '0.000000',
     });
     await service.update('po-1', {
@@ -80,7 +80,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
 
   it('update() re-derives totals when only shipping changes (no lines sent)', async () => {
     const { service, saved } = makeService({
-      id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT',
+      id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT', divisionId: 'd-1',
       subtotal: '1000.000000', taxPercent: '18.00', discountPercent: '0.00', shippingCost: '0.000000',
     });
     await service.update('po-1', { shippingCost: 50 } as any);
@@ -91,7 +91,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
     const { service, repo } = makeService({});
     repo.findOne.mockResolvedValueOnce(null);
     await service.create({
-      companyId: 'c-1', poCode: 'PO-NEW', supplierId: 's-1', purchaseOrigin: 'IMPORT', importStage: 'ORDER_PLACED',
+      companyId: 'c-1', divisionId: 'd-1', poCode: 'PO-NEW', supplierId: 's-1', purchaseOrigin: 'IMPORT', importStage: 'ORDER_PLACED',
     } as any);
     expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ status: 'DRAFT', importStage: null }));
   });
@@ -117,7 +117,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
     const { service, repo } = makeService({});
     repo.findOne.mockResolvedValueOnce(null);
     await service.create({
-      companyId: 'c-1', poCode: 'PO-CNY', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'CNY', exchangeRate: 40,
+      companyId: 'c-1', divisionId: 'd-1', poCode: 'PO-CNY', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'CNY', exchangeRate: 40,
       lines: [{ itemId: 'item-1', uomId: 'uom-1', quantity: 10, unitPrice: 3 }],
     } as any);
     expect(repo.manager.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE items SET cost_price'), [120, 'item-1']);
@@ -125,7 +125,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
     repo.manager.query.mockClear();
     repo.findOne.mockResolvedValueOnce(null);
     await service.create({
-      companyId: 'c-1', poCode: 'PO-USD', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'USD',
+      companyId: 'c-1', divisionId: 'd-1', poCode: 'PO-USD', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'USD',
       lines: [{ itemId: 'item-1', uomId: 'uom-1', quantity: 10, unitPrice: 3 }],
     } as any);
     expect(repo.manager.query).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE items SET cost_price'), expect.anything());
@@ -134,7 +134,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
   describe('PO Number (division-prefixed, editable)', () => {
     it('create() accepts a custom PO Number, trimming whitespace', async () => {
       const { service, repo } = makeService({});
-      await service.create({ companyId: 'c-1', poNumber: '  PO-SPD-2026-0042  ', supplierId: 's-1' } as any);
+      await service.create({ companyId: 'c-1', divisionId: 'd-1', poNumber: '  PO-SPD-2026-0042  ', supplierId: 's-1' } as any);
       expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ poCode: 'PO-SPD-2026-0042' }));
       expect(repo.create.mock.calls[0][0]).not.toHaveProperty('poNumber');
     });
@@ -164,6 +164,40 @@ describe('PurchaseOrderService - totals & import stage', () => {
       const { service, repo } = makeService({ id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT' });
       repo.duplicate = { id: 'po-2', poCode: 'PO-CCD-2026-0001' };
       await expect(service.update('po-1', { poNumber: 'PO-CCD-2026-0001' } as any)).rejects.toThrow(/already used/);
+    });
+  });
+  describe('Division is mandatory', () => {
+    it('create() rejects a PO with no division and no warehouse division', async () => {
+      const { service, repo } = makeService({});
+      repo.findOne.mockResolvedValueOnce(null);
+      await expect(service.create({ companyId: 'c-1', poCode: 'PO-X', supplierId: 's-1' } as any)).rejects.toThrow(
+        /Division is required/,
+      );
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it('create() derives the division from the target warehouse when omitted', async () => {
+      const { service, repo } = makeService({});
+      repo.findOne.mockResolvedValueOnce(null);
+      repo.manager.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM warehouses') ? [{ division_id: 'div-wh' }] : [],
+      );
+      await service.create({ companyId: 'c-1', poCode: 'PO-X', supplierId: 's-1', warehouseId: 'wh-1' } as any);
+      expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ divisionId: 'div-wh' }));
+    });
+
+    it('update() rejects clearing the division', async () => {
+      const { service } = makeService({ id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT', divisionId: 'd-1' });
+      await expect(service.update('po-1', { divisionId: '' } as any)).rejects.toThrow(/Division is required/);
+    });
+
+    it('update() backfills a legacy PO division from its warehouse', async () => {
+      const { service, repo, saved } = makeService({ id: 'po-1', companyId: 'c-1', poCode: 'PO-1', status: 'DRAFT', warehouseId: 'wh-1', divisionId: null });
+      repo.manager.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM warehouses') ? [{ division_id: 'div-wh' }] : [],
+      );
+      await service.update('po-1', { notes: 'x' } as any);
+      expect(saved[saved.length - 1].divisionId).toBe('div-wh');
     });
   });
 });

@@ -278,7 +278,7 @@ export class InventoryBalanceService {
          LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
          LEFT JOIN public.uoms u ON u.id = sdl.uom_id
          WHERE sd.deleted_at IS NULL
-           AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+           AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
            AND sdl.item_id = ANY($1)`,
         [fgItemIds],
       );

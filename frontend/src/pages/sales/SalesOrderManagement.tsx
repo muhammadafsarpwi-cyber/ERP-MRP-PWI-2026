@@ -623,6 +623,18 @@ const SalesOrderManagement: React.FC = () => {
     items: any[];
   } | null>(null);
   const [confirmActionLoading, setConfirmActionLoading] = useState(false);
+  // Audited lifecycle actions (cancel / close / reopen / revert / delete) need a reason;
+  // an Administrator may also force the action past downstream documents.
+  const [lifecycleReason, setLifecycleReason] = useState('');
+  const [lifecycleForce, setLifecycleForce] = useState(false);
+  const LIFECYCLE_ACTIONS = ['cancel', 'close', 'reopen', 'revert-delivery', 'delete'];
+  /** Closing a fully delivered order and recycling a draft are routine; every other lifecycle action needs a reason. */
+  const lifecycleReasonRequired = (t: { action: string; record: SalesOrder }) => {
+    const st = String(t.record.status || '').toLowerCase();
+    if (t.action === 'close') return st !== 'delivered';
+    if (t.action === 'delete') return st !== 'draft';
+    return true;
+  };
 
   useEffect(() => {
     const erpUser = localStorage.getItem('erp_user');
@@ -1184,23 +1196,31 @@ const SalesOrderManagement: React.FC = () => {
     }
   };
 
-  const handleAction = async (id: string, action: string, overrideOptions?: { creditOverride?: boolean; creditOverrideReason?: string }) => {
+  const handleAction = async (
+    id: string,
+    action: string,
+    overrideOptions?: { creditOverride?: boolean; creditOverrideReason?: string; reason?: string; forceCascade?: boolean },
+  ) => {
     setSaveResultOpen(true);
     setSaveResultPhase('loading');
     setSaveResultError(undefined);
 
     try {
-      const res: any = await apiService.patch(`/sales/orders/${id}/${action}`, overrideOptions || {});
+      const res: any =
+        action === 'delete'
+          ? await apiService.delete(`/sales/orders/${id}`, overrideOptions || {})
+          : await apiService.patch(`/sales/orders/${id}/${action}`, overrideOptions || {});
       const updatedOrder = res?.data || res;
       const isRevert = action === 'revert-delivery';
       const revertedStatus = updatedOrder?.status || 'Processing';
-      const displayLabel = isRevert
-        ? `Reverted to ${revertedStatus}`
-        : action === 'confirm'
-          ? 'Confirmed'
-          : action === 'cancel'
-            ? 'Cancelled'
-            : action.toUpperCase();
+      const ACTION_LABELS: Record<string, string> = {
+        confirm: 'Confirmed',
+        cancel: 'Cancelled',
+        close: 'Closed',
+        reopen: 'Reopened',
+        delete: 'Moved to Recycle Bin',
+      };
+      const displayLabel = isRevert ? `Reverted to ${revertedStatus}` : ACTION_LABELS[action] || action.toUpperCase();
 
       setSaveResultPhase('success');
       setSaveResultSuccessTitle(
@@ -1245,7 +1265,7 @@ const SalesOrderManagement: React.FC = () => {
       const msg = errData?.message || err?.message || `Failed to ${fallbackActionLabel} order`;
       setSaveResultPhase('error');
       setSaveResultError(Array.isArray(msg) ? msg.join(', ') : msg);
-      setSaveResultRetry(() => () => handleAction(id, action));
+      setSaveResultRetry(() => () => handleAction(id, action, overrideOptions));
     }
   };
 
@@ -1277,6 +1297,8 @@ const SalesOrderManagement: React.FC = () => {
       color,
       items,
     });
+    setLifecycleReason('');
+    setLifecycleForce(false);
     setConfirmModalVisible(true);
   };
 
@@ -2134,13 +2156,51 @@ const SalesOrderManagement: React.FC = () => {
                 </button>
               </Tooltip>
             )}
-            {!['cancelled', 'closed', 'delivered', 'shipped'].includes(s) && canApprove && (
+            {canApprove && (s === 'delivered' || (isAdmin && ['confirmed', 'processing', 'shipped'].includes(s))) && (
+              <Tooltip title={s === 'delivered' ? 'Close Order' : 'Short-Close Order (Administrator)'}>
+                <button
+                  type="button"
+                  className="inv-action-btn"
+                  aria-label="Close Order"
+                  style={{ backgroundColor: token.colorSuccess, color: token.colorWhite }}
+                  onClick={() => confirmWorkflowAction(record, 'close', 'Close Order', token.colorSuccess)}
+                >
+                  <CheckCircleOutlined />
+                </button>
+              </Tooltip>
+            )}
+            {canApprove && isAdmin && ['cancelled', 'closed'].includes(s) && (
+              <Tooltip title="Reopen Order (Administrator)">
+                <button
+                  type="button"
+                  className="inv-action-btn"
+                  aria-label="Reopen Order"
+                  style={{ backgroundColor: token.colorPrimary, color: token.colorWhite }}
+                  onClick={() => confirmWorkflowAction(record, 'reopen', 'Reopen Order', token.colorPrimary)}
+                >
+                  <ReloadOutlined />
+                </button>
+              </Tooltip>
+            )}
+            {!['cancelled', 'closed'].includes(s) && canApprove && (isAdmin || !['delivered', 'shipped'].includes(s)) && (
               <Tooltip title="Cancel Order">
                 <button
                   className="inv-action-btn inv-btn-cancel"
-                  onClick={() => confirmWorkflowAction(record, 'cancel', 'Cancel Order', '#ef4444')}
+                  onClick={() => confirmWorkflowAction(record, 'cancel', 'Cancel Order', token.colorError)}
                 >
                   <StopOutlined />
+                </button>
+              </Tooltip>
+            )}
+            {canDelete && (s === 'draft' || isAdmin) && (
+              <Tooltip title={s === 'draft' ? 'Move to Recycle Bin' : 'Move to Recycle Bin (Administrator)'}>
+                <button
+                  type="button"
+                  className="inv-action-btn inv-btn-cancel"
+                  aria-label="Move to Recycle Bin"
+                  onClick={() => confirmWorkflowAction(record, 'delete', 'Move to Recycle Bin', token.colorError)}
+                >
+                  <CloseCircleOutlined />
                 </button>
               </Tooltip>
             )}
@@ -4173,11 +4233,23 @@ const SalesOrderManagement: React.FC = () => {
             style={{ backgroundColor: confirmTarget?.color || '#2563eb', borderColor: confirmTarget?.color || '#2563eb', fontWeight: 700 }}
             onClick={async () => {
               if (!confirmTarget) return;
+              const isLifecycle = LIFECYCLE_ACTIONS.includes(confirmTarget.action);
+              const reason = lifecycleReason.trim();
+              if (isLifecycle && lifecycleReasonRequired(confirmTarget) && reason.length < 10) {
+                message.error('Please enter a reason of at least 10 characters. It is recorded in the audit trail.');
+                return;
+              }
               setConfirmActionLoading(true);
               try {
-                await handleAction(confirmTarget.record.id, confirmTarget.action);
+                await handleAction(
+                  confirmTarget.record.id,
+                  confirmTarget.action,
+                  isLifecycle ? { reason: reason || undefined, forceCascade: isAdmin && lifecycleForce } : undefined,
+                );
                 setConfirmModalVisible(false);
                 setConfirmTarget(null);
+                setLifecycleReason('');
+                setLifecycleForce(false);
               } finally {
                 setConfirmActionLoading(false);
               }
@@ -4189,6 +4261,40 @@ const SalesOrderManagement: React.FC = () => {
       >
         {confirmTarget && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {LIFECYCLE_ACTIONS.includes(confirmTarget.action) && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  padding: 12,
+                  borderRadius: token.borderRadiusLG,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  background: token.colorFillQuaternary,
+                }}
+              >
+                <div style={{ fontWeight: 600, color: token.colorText }}>
+                  Reason{lifecycleReasonRequired(confirmTarget) ? ' (required)' : ' (optional)'}
+                </div>
+                <Input.TextArea
+                  rows={2}
+                  maxLength={500}
+                  showCount
+                  value={lifecycleReason}
+                  onChange={(e) => setLifecycleReason(e.target.value)}
+                  placeholder="Explain why this action is being taken. The reason is recorded in the activity log."
+                />
+                {isAdmin && ['cancel', 'revert-delivery'].includes(confirmTarget.action) && (
+                  <Checkbox checked={lifecycleForce} onChange={(e) => setLifecycleForce(e.target.checked)}>
+                    <span style={{ color: token.colorTextSecondary }}>
+                      Force as Administrator: proceed even if dispatched delivery notes, production orders or packing
+                      entries exist. Draft delivery notes and draft production orders are cancelled with the order;
+                      dispatched delivery notes stay in place and must be reversed individually.
+                    </span>
+                  </Checkbox>
+                )}
+              </div>
+            )}
             {confirmTarget.action === 'revert-delivery' && (
               <Alert
                 type="warning"

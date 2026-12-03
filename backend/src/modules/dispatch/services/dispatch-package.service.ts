@@ -763,14 +763,35 @@ export class DispatchPackageService {
       pkg.remarks = (pkg.remarks ? `${pkg.remarks}\n` : '') + dto.remarks;
     }
 
-    const saved = await this.packageRepo.save(pkg);
-
-    // If linked to SalesDelivery, update delivery status
-    if (saved.salesDeliveryId) {
-      await this.deliveryRepo
-        .update(saved.salesDeliveryId, { status: 'DISPATCHED' })
-        .catch(() => {});
-    }
+    // C1: the package exit and its delivery note's gate status are written in
+    // ONE transaction. Gate exit maps to SHIPPED (a status every SOC fulfilment
+    // and packing calculation recognises); a delivery already CONFIRMED or
+    // DELIVERED keeps its status, and a cancelled delivery blocks the exit.
+    const saved = await withTransaction(this.dataSource, async (manager) => {
+      if (pkg.salesDeliveryId) {
+        const dn = await manager
+          .getRepository(SalesDelivery)
+          .createQueryBuilder('d')
+          .setLock('pessimistic_write')
+          .where('d.id = :id', { id: pkg.salesDeliveryId })
+          .getOne();
+        if (!dn) {
+          throw new BadRequestException(
+            `Cannot authorize gate exit: the delivery note linked to package ${pkg.packageNo} was not found.`,
+          );
+        }
+        const dnStatus = String(dn.status || '').toUpperCase();
+        if (dnStatus === 'CANCELLED') {
+          throw new BadRequestException(
+            `Cannot authorize gate exit: delivery note ${dn.deliveryNumber} linked to package ${pkg.packageNo} is cancelled.`,
+          );
+        }
+        if (dnStatus === 'DRAFT' || dnStatus === 'DISPATCHED') {
+          await manager.update(SalesDelivery, dn.id, { status: 'SHIPPED' });
+        }
+      }
+      return manager.getRepository(DispatchPackage).save(pkg);
+    });
 
     await this.recordAudit(
       saved.id,

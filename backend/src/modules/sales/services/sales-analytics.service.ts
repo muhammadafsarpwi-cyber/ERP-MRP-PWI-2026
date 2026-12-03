@@ -1951,7 +1951,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
            FROM erp_sales.sales_delivery_lines sdl
            JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
            LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
-           WHERE sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')`
+           WHERE sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')`
         )
       : [];
     const shippedBySocItem = new Map<string, number>();
@@ -2114,7 +2114,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
                  LEFT JOIN public.items i ON i.id = sdl.item_id
                 WHERE sd.company_id = $1
                   AND sd.deleted_at IS NULL
-                  AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+                  AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
                   AND ($2::text[] IS NULL OR COALESCE(so.division_id, i.division_id)::text = ANY($2::text[]))
                   AND ($3::date IS NULL OR sd.delivery_date::date >= $3::date)
                   AND ($4::date IS NULL OR sd.delivery_date::date <= $4::date)`,
@@ -2213,7 +2213,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
            JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
            LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
           WHERE sd.company_id = $1 AND sd.deleted_at IS NULL
-            AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')`,
+            AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')`,
         [companyId],
       ),
       manager.query(

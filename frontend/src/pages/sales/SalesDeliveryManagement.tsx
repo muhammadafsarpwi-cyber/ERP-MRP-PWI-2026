@@ -55,6 +55,11 @@ import {
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
 
+/** Delivery Note statuses whose goods have left stock (DISPATCHED is treated exactly like SHIPPED). */
+const DISPATCHED_DN_STATUSES = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED']);
+/** Minimum length of an Administrator reason (matches the backend). */
+const MIN_ADMIN_REASON_LENGTH = 10;
+
 dayjs.extend(isSameOrBefore);
 dayjs.extend(isSameOrAfter);
 
@@ -1216,6 +1221,15 @@ const SalesDeliveryManagement: React.FC = () => {
     payload?: any;
   } | null>(null);
   const [packingOverrideReason, setPackingOverrideReason] = useState('');
+  // Administrator reason prompt: forced reversal of a dispatched DN, or a
+  // finished-goods stock shortfall override on confirm.
+  const [adminReasonModal, setAdminReasonModal] = useState<{
+    open: boolean;
+    kind: 'reversal' | 'stock';
+    message?: string;
+    carry?: Record<string, any>;
+  } | null>(null);
+  const [adminReason, setAdminReason] = useState('');
   const [form] = Form.useForm();
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const draftSocKey = useMemo(
@@ -1558,7 +1572,7 @@ const SalesDeliveryManagement: React.FC = () => {
     return {
       all: reconciledData.length,
       draft: reconciledData.filter(d => (d.status || '').toUpperCase() === 'DRAFT').length,
-      shipped: reconciledData.filter(d => (d.status || '').toUpperCase() === 'SHIPPED').length,
+      shipped: reconciledData.filter(d => ['SHIPPED', 'DISPATCHED'].includes((d.status || '').toUpperCase())).length,
       delivered: reconciledData.filter(d => ['DELIVERED', 'CONFIRMED'].includes((d.status || '').toUpperCase())).length,
       cancelled: reconciledData.filter(d => (d.status || '').toUpperCase() === 'CANCELLED').length,
     };
@@ -1598,7 +1612,7 @@ const SalesDeliveryManagement: React.FC = () => {
       const status = (d.status || '').toUpperCase();
       // Chevron filter
       if (activeChevron === 'DRAFT' && status !== 'DRAFT') return false;
-      if (activeChevron === 'SHIPPED' && status !== 'SHIPPED') return false;
+      if (activeChevron === 'SHIPPED' && status !== 'SHIPPED' && status !== 'DISPATCHED') return false;
       if (activeChevron === 'DELIVERED' && !['DELIVERED', 'CONFIRMED'].includes(status)) return false;
       if (activeChevron === 'CANCELLED' && status !== 'CANCELLED') return false;
 
@@ -1810,7 +1824,7 @@ const SalesDeliveryManagement: React.FC = () => {
       }
     };
 
-    const shippedStatuses = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED']);
+    const shippedStatuses = DISPATCHED_DN_STATUSES;
 
     // Build accurate per-SOC chronological dispatch sequences from backend summary & delivery register
     const summaryBySoc = new Map<string, any>();
@@ -2537,7 +2551,7 @@ const SalesDeliveryManagement: React.FC = () => {
           data.forEach((del: any) => {
             if (del.id === fullDelivery.id) return;
             const st = String(del?.status || '').toUpperCase();
-            if (!['CONFIRMED', 'SHIPPED', 'DELIVERED'].includes(st)) return;
+            if (!DISPATCHED_DN_STATUSES.has(st)) return;
             (del.lines || []).forEach((dl: any) => {
               const dlSoc = dl.socNumber || dl.salesOrderNumber || dl.description?.match(/\[SOC:\s*([^\]]+)\]/i)?.[1]?.trim() || del.salesOrder?.orderNumber;
               if (!dlSoc || dlSoc.toUpperCase() !== lineSocNo.toUpperCase()) return;
@@ -2548,7 +2562,7 @@ const SalesDeliveryManagement: React.FC = () => {
           });
         }
         const soDbShipped = Number(lineOrderItem?.shippedQuantity ?? 0);
-        const isCurrentShipped = ['CONFIRMED', 'SHIPPED', 'DELIVERED'].includes(String(fullDelivery.status || '').toUpperCase());
+        const isCurrentShipped = DISPATCHED_DN_STATUSES.has(String(fullDelivery.status || '').toUpperCase());
         const pastShipped = Math.max(priorOtherShipped, isCurrentShipped ? Math.max(0, soDbShipped - resolvedQty) : soDbShipped);
         const preDispatchBalance = lineOrderQty != null ? Math.max(0, lineOrderQty - pastShipped) : undefined;
 
@@ -3063,15 +3077,29 @@ const SalesDeliveryManagement: React.FC = () => {
           iconBg: 'rgba(220, 38, 38, 0.15)',
           iconColor: '#dc2626',
           record,
-          question: `Are you sure you want to CANCEL Delivery Note ${dnNo}?`,
-          description: `This will mark the delivery order as CANCELLED and void any pending dispatch operations. Please confirm if you wish to proceed.`,
-          impactDetails: [
-            `Delivery Note: ${dnNo}`,
-            `Customer: ${custName}`,
-            `Status will change to CANCELLED.`,
-            `Dispatch operations for this note will be voided.`,
-          ],
-          confirmBtnText: 'Yes, Cancel Delivery Note',
+          question: DISPATCHED_DN_STATUSES.has(String(record.status || '').toUpperCase())
+            ? `Delivery Note ${dnNo} has already been dispatched. Perform an Administrator forced reversal?`
+            : `Are you sure you want to CANCEL Delivery Note ${dnNo}?`,
+          description: DISPATCHED_DN_STATUSES.has(String(record.status || '').toUpperCase())
+            ? 'A forced reversal returns the dispatched quantities to finished-goods stock, re-derives the linked Sales Order quantities and is recorded in the activity log. A reason is required on the next step.'
+            : 'This will mark the delivery order as CANCELLED and void any pending dispatch operations. Please confirm if you wish to proceed.',
+          impactDetails: DISPATCHED_DN_STATUSES.has(String(record.status || '').toUpperCase())
+            ? [
+                `Delivery Note: ${dnNo}`,
+                `Customer: ${custName}`,
+                `Current status: ${String(record.status || '').toUpperCase()}. Status will change to CANCELLED.`,
+                'Dispatched quantities will be returned to finished-goods stock.',
+                'Refused if a live Sales Invoice exists for this delivery note.',
+              ]
+            : [
+                `Delivery Note: ${dnNo}`,
+                `Customer: ${custName}`,
+                `Status will change to CANCELLED.`,
+                `Dispatch operations for this note will be voided.`,
+              ],
+          confirmBtnText: DISPATCHED_DN_STATUSES.has(String(record.status || '').toUpperCase())
+            ? 'Continue to Forced Reversal'
+            : 'Yes, Cancel Delivery Note',
           confirmBtnColor: '#dc2626',
           isDanger: true,
           loading: false,
@@ -3154,9 +3182,25 @@ const SalesDeliveryManagement: React.FC = () => {
     creditOverrideReason?: string;
     packingOverride?: boolean;
     packingOverrideReason?: string;
+    stockOverride?: boolean;
+    stockOverrideReason?: string;
+    forceReversal?: boolean;
+    reversalReason?: string;
   }) => {
     if (!confirmModal.record || !confirmModal.actionKey) return;
     const { actionKey, record } = confirmModal;
+
+    // A dispatched Delivery Note can only be cancelled through an Administrator
+    // forced reversal, which needs a recorded reason.
+    if (
+      actionKey === 'cancel' &&
+      DISPATCHED_DN_STATUSES.has(String(record.status || '').toUpperCase()) &&
+      overrideOptions?.forceReversal !== true
+    ) {
+      setAdminReason('');
+      setAdminReasonModal({ open: true, kind: 'reversal' });
+      return;
+    }
 
     setConfirmModal(prev => ({
       ...prev,
@@ -3187,16 +3231,24 @@ const SalesDeliveryManagement: React.FC = () => {
             : `Updating delivery note status to ${targetLabel}...`,
         }));
         const patchBody =
-          actionKey === 'confirm' && (overrideOptions?.creditOverride === true || overrideOptions?.packingOverride === true)
-            ? {
-                ...(overrideOptions?.creditOverride === true
-                  ? { creditOverride: true, creditOverrideReason: overrideOptions.creditOverrideReason }
-                  : {}),
-                ...(overrideOptions?.packingOverride === true
-                  ? { packingOverride: true, packingOverrideReason: overrideOptions.packingOverrideReason }
-                  : {}),
-              }
-            : undefined;
+          actionKey === 'cancel' && overrideOptions?.forceReversal === true
+            ? { forceReversal: true, reason: overrideOptions.reversalReason }
+            : actionKey === 'confirm' &&
+                (overrideOptions?.creditOverride === true ||
+                  overrideOptions?.packingOverride === true ||
+                  overrideOptions?.stockOverride === true)
+              ? {
+                  ...(overrideOptions?.creditOverride === true
+                    ? { creditOverride: true, creditOverrideReason: overrideOptions.creditOverrideReason }
+                    : {}),
+                  ...(overrideOptions?.packingOverride === true
+                    ? { packingOverride: true, packingOverrideReason: overrideOptions.packingOverrideReason }
+                    : {}),
+                  ...(overrideOptions?.stockOverride === true
+                    ? { stockOverride: true, stockOverrideReason: overrideOptions.stockOverrideReason }
+                    : {}),
+                }
+              : undefined;
         await apiService.patch(`/sales/deliveries/${record.id}/${actionKey}`, patchBody);
         tabSessionCache.remove(SALES_ORDERS_MODAL_CACHE_KEY);
         await fetchData({ forceRefresh: true });
@@ -3280,6 +3332,18 @@ const SalesDeliveryManagement: React.FC = () => {
         setConfirmModal(prev => ({ ...prev, loading: false, completed: false }));
         setPackingOverrideReason('');
         setPackingOverrideModal({ open: true, mode: 'confirm', message: resp.message });
+        return;
+      }
+      if (resp?.code === 'INSUFFICIENT_FG_STOCK' && actionKey === 'confirm' && (isAdmin || isSuperAdmin)) {
+        setConfirmModal(prev => ({ ...prev, loading: false, completed: false }));
+        setAdminReason('');
+        setAdminReasonModal({
+          open: true,
+          kind: 'stock',
+          message: Array.isArray(resp.message) ? resp.message[0] : resp.message,
+          // Keep any override already granted in this attempt (credit / packing).
+          carry: overrideOptions,
+        });
         return;
       }
       const msg = resp?.message || error?.message || 'Failed to complete action.';
@@ -3850,7 +3914,7 @@ const SalesDeliveryManagement: React.FC = () => {
         const s = (record.status || '').toUpperCase();
         let cls = 'status-pending';
         if (s === 'DELIVERED' || s === 'CONFIRMED') cls = 'status-paid';
-        else if (s === 'SHIPPED') cls = 'status-partial';
+        else if (s === 'SHIPPED' || s === 'DISPATCHED') cls = 'status-partial';
         else if (s === 'CANCELLED') cls = 'status-cancelled';
 
         return (
@@ -3972,7 +4036,7 @@ const SalesDeliveryManagement: React.FC = () => {
                 </button>
               </Tooltip>
             )}
-            {s === 'SHIPPED' && canUpdate && (
+            {(s === 'SHIPPED' || s === 'DISPATCHED') && canUpdate && (
               <Tooltip title="Mark Delivered">
                 <button
                   className="inv-action-btn inv-btn-pay"
@@ -3994,7 +4058,7 @@ const SalesDeliveryManagement: React.FC = () => {
                 </button>
               </Tooltip>
             )}
-            {['CONFIRMED', 'DELIVERED', 'SHIPPED'].includes(s) && (
+            {DISPATCHED_DN_STATUSES.has(s) && (
               (record.isInvoiced || record.invoicedInvoiceNo || record.invoicedInvoice?.invoiceNo) ? (
                 <Tooltip title={`Already Invoiced (${record.invoicedInvoiceNo || record.invoicedInvoice?.invoiceNo})`}>
                   <button
@@ -4022,8 +4086,8 @@ const SalesDeliveryManagement: React.FC = () => {
                 </Tooltip>
               ) : null
             )}
-            {s !== 'CANCELLED' && s !== 'CONFIRMED' && (canUpdate || canDelete) && (
-              <Tooltip title="Cancel Delivery">
+            {s !== 'CANCELLED' && (canUpdate || canDelete) && (!DISPATCHED_DN_STATUSES.has(s) || isAdmin || isSuperAdmin) && (
+              <Tooltip title={DISPATCHED_DN_STATUSES.has(s) ? 'Forced Reversal (Administrator)' : 'Cancel Delivery'}>
                 <button
                   className="inv-action-btn inv-btn-cancel"
                   onClick={() => requestActionConfirmation(record, 'cancel')}
@@ -5788,7 +5852,7 @@ const SalesDeliveryManagement: React.FC = () => {
               Print Outward Gate Pass
             </Button>
           ),
-          detailItem && canConfirm && ['DRAFT', 'SHIPPED', 'DELIVERED'].includes((detailItem.status || '').toUpperCase()) && (
+          detailItem && canConfirm && ['DRAFT', 'SHIPPED', 'DISPATCHED', 'DELIVERED'].includes((detailItem.status || '').toUpperCase()) && (
             <Button
               key="confirm"
               type="primary"
@@ -5801,7 +5865,7 @@ const SalesDeliveryManagement: React.FC = () => {
               Post & Deduct Inventory
             </Button>
           ),
-          detailItem && canCreateInvoice && ['CONFIRMED', 'DELIVERED', 'SHIPPED'].includes((detailItem.status || '').toUpperCase()) && (
+          detailItem && canCreateInvoice && DISPATCHED_DN_STATUSES.has((detailItem.status || '').toUpperCase()) && (
             <Button
               key="invoice"
               type="primary"
@@ -5873,7 +5937,7 @@ const SalesDeliveryManagement: React.FC = () => {
                       Print Outward Gate Pass
                     </Button>
                   )}
-                  {['CONFIRMED', 'DELIVERED', 'SHIPPED'].includes((detailItem.status || '').toUpperCase()) && (
+                  {DISPATCHED_DN_STATUSES.has((detailItem.status || '').toUpperCase()) && (
                     (detailItem.isInvoiced || detailItem.invoicedInvoiceNo || detailItem.invoicedInvoice?.invoiceNo) ? (
                       <Button
                         icon={<CheckCircleOutlined />}
@@ -6502,6 +6566,58 @@ const SalesDeliveryManagement: React.FC = () => {
             </div>
           )}
         </div>
+      </Modal>
+
+      <Modal
+        title={adminReasonModal?.kind === 'stock' ? 'Insufficient Finished-Goods Stock: Administrator Override' : 'Forced Reversal of Dispatched Delivery Note'}
+        open={Boolean(adminReasonModal?.open)}
+        zIndex={2600}
+        width={640}
+        onCancel={() => setAdminReasonModal(null)}
+        okText={adminReasonModal?.kind === 'stock' ? 'Override and Confirm' : 'Reverse and Cancel'}
+        cancelText="Cancel"
+        okButtonProps={{ danger: true }}
+        onOk={() => {
+          const reason = adminReason.trim();
+          if (reason.length < MIN_ADMIN_REASON_LENGTH) {
+            message.error(`Enter a reason of at least ${MIN_ADMIN_REASON_LENGTH} characters`);
+            return;
+          }
+          const ctx = adminReasonModal;
+          setAdminReasonModal(null);
+          if (ctx?.kind === 'stock') {
+            void executeConfirmedAction({ ...(ctx.carry || {}), stockOverride: true, stockOverrideReason: reason });
+          } else {
+            void executeConfirmedAction({ forceReversal: true, reversalReason: reason });
+          }
+        }}
+      >
+        {adminReasonModal && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginSM }}>
+            <Alert
+              type={adminReasonModal.kind === 'stock' ? 'error' : 'warning'}
+              showIcon
+              message={
+                adminReasonModal.kind === 'stock'
+                  ? adminReasonModal.message || 'Finished-goods stock is insufficient for this delivery note.'
+                  : `Delivery Note ${confirmModal.record?.deliveryNumber || ''} has already been dispatched.`
+              }
+            />
+            <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+              {adminReasonModal.kind === 'stock'
+                ? 'Confirming will post the delivery even though on-hand stock does not cover it, which can leave a negative balance. The override and your reason are recorded in the activity log as ADMIN_OVERRIDE_STOCK.'
+                : 'The dispatched quantities will be returned to finished-goods stock, the linked Sales Order quantities will be re-derived and the delivery note will be cancelled. The reversal and your reason are recorded in the activity log as ADMIN_FORCED_REVERSAL.'}
+            </div>
+            <Input.TextArea
+              rows={3}
+              value={adminReason}
+              onChange={(e) => setAdminReason(e.target.value)}
+              placeholder={`Reason (required, at least ${MIN_ADMIN_REASON_LENGTH} characters)`}
+              maxLength={500}
+              showCount
+            />
+          </div>
+        )}
       </Modal>
 
       <Modal

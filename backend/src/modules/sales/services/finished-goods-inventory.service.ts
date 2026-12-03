@@ -286,7 +286,7 @@ export class FinishedGoodsInventoryService {
        JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
        LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
        WHERE sd.deleted_at IS NULL
-         AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+         AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
          AND sdl.item_id = ANY($1)`,
       [itemIds],
     );
@@ -762,7 +762,7 @@ export class FinishedGoodsInventoryService {
            JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
            LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
            WHERE sd.deleted_at IS NULL
-             AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+             AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
              AND sdl.item_id = $1
              AND (sdl.description ILIKE $2 OR so.order_number = $3)`,
           [itemId, `%${cleanSoc}%`, cleanSoc],
@@ -858,7 +858,7 @@ export class FinishedGoodsInventoryService {
        JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
        LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
        WHERE sd.deleted_at IS NULL
-         AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+         AND UPPER(sd.status) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
          AND sdl.item_id = $1`,
       [itemId],
     );

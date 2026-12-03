@@ -421,6 +421,37 @@ describe('DispatchPackageService', () => {
     expect(res.vehicleNo).toBe('LEA-1234');
   });
 
+  const gateExitManager = (dnStatus: string): any => {
+    const packageSave = jest.fn(async (p: any) => p);
+    return {
+      packageSave,
+      update: jest.fn(),
+      getRepository: jest.fn((entity: any) =>
+        entity === SalesDelivery
+          ? {
+              createQueryBuilder: () => {
+                const qb: any = {
+                  setLock: () => qb,
+                  where: () => qb,
+                  getOne: async () => ({ id: 'deliv-1', deliveryNumber: 'DN-2026-00001', status: dnStatus }),
+                };
+                return qb;
+              },
+            }
+          : { save: packageSave },
+      ),
+    };
+  };
+  const queryRunnerWith = (manager: any) => ({
+    connect: jest.fn(),
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    rollbackTransaction: jest.fn(),
+    release: jest.fn(),
+    isTransactionActive: true,
+    manager,
+  });
+
   // 10. Final Gate Exit & Dispatch
   it('10. should mark package as DISPATCHED and record gate exit timestamp', async () => {
     packageRepo.findOne
@@ -436,6 +467,9 @@ describe('DispatchPackageService', () => {
         gatePassNo: 'GP-OUT-2026-001',
       });
 
+    const txManager = gateExitManager('DRAFT');
+    dataSource.createQueryRunner.mockReturnValueOnce(queryRunnerWith(txManager));
+
     const exited = await service.gateExit(
       mockOpenPackage.id,
       { gateName: 'Main Factory Gate 1' },
@@ -445,8 +479,38 @@ describe('DispatchPackageService', () => {
     );
 
     expect(exited.status).toBe(DispatchPackageStatus.DISPATCHED);
-    expect(deliveryRepo.update).toHaveBeenCalledWith('deliv-1', { status: 'DISPATCHED' });
+    // C1: gate exit maps the delivery note to SHIPPED, in the same transaction as the package.
+    expect(txManager.update).toHaveBeenCalledWith(SalesDelivery, 'deliv-1', { status: 'SHIPPED' });
+    expect(deliveryRepo.update).not.toHaveBeenCalledWith('deliv-1', { status: 'DISPATCHED' });
     expect(auditRepo.save).toHaveBeenCalledTimes(2); // GATE_PASS_EXITED and PACKAGE_DISPATCHED
+  });
+
+  it('10b. C1: keeps a CONFIRMED delivery note CONFIRMED on gate exit (never downgrades it)', async () => {
+    packageRepo.findOne
+      .mockResolvedValueOnce({
+        ...mockOpenPackage,
+        status: DispatchPackageStatus.FINALIZED,
+        gatePassNo: 'GP-OUT-2026-001',
+        salesDeliveryId: 'deliv-1',
+      })
+      .mockResolvedValueOnce({ ...mockOpenPackage, status: DispatchPackageStatus.DISPATCHED });
+    const txManager = gateExitManager('CONFIRMED');
+    dataSource.createQueryRunner.mockReturnValueOnce(queryRunnerWith(txManager));
+    await service.gateExit(mockOpenPackage.id, {}, COMPANY_ID, USER_ID, USER_NAME);
+    expect(txManager.update).not.toHaveBeenCalled();
+  });
+
+  it('10c. C1: blocks gate exit when the linked delivery note is cancelled (nothing is saved)', async () => {
+    packageRepo.findOne.mockResolvedValueOnce({
+      ...mockOpenPackage,
+      status: DispatchPackageStatus.FINALIZED,
+      gatePassNo: 'GP-OUT-2026-001',
+      salesDeliveryId: 'deliv-1',
+    });
+    const txManager = gateExitManager('CANCELLED');
+    dataSource.createQueryRunner.mockReturnValueOnce(queryRunnerWith(txManager));
+    await expect(service.gateExit(mockOpenPackage.id, {}, COMPANY_ID, USER_ID, USER_NAME)).rejects.toThrow(/cancelled/);
+    expect(txManager.packageSave).not.toHaveBeenCalled();
   });
 
   // 11. Traceability cross-lookup

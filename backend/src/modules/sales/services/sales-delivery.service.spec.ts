@@ -6,7 +6,7 @@ import { SalesDelivery, SalesDeliveryLine, SalesCustomer, SalesOrder, SalesOrder
 import { Item, Uom, UomConversion } from '../../item/entities';
 import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
-import { NotFoundException, BadRequestException } from '@nestjs/common';
+import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { CustomerCreditService } from './customer-credit.service';
 
 describe('SalesDeliveryService', () => {
@@ -24,6 +24,7 @@ describe('SalesDeliveryService', () => {
   const UUID_WH = 'c0000000-0000-0000-0000-000000000060';
   const UUID_LINE = 'c0000000-0000-0000-0000-000000000070';
   const UUID_NOT_FOUND = 'c0000000-0000-0000-0000-000000000099';
+  const UUID_SO = 'c0000000-0000-0000-0000-000000000080';
 
   const mockCustomer: SalesCustomer = {
     id: UUID_CUST, companyId: UUID_COMPANY, customerCode: 'CUST-0001', companyName: 'Test Customer',
@@ -264,10 +265,67 @@ describe('SalesDeliveryService', () => {
         uomId: UUID_UOM,
       }), txManager);
       expect(balanceService.updateBalance).toHaveBeenCalledWith(
-        UUID_COMPANY, UUID_ITEM, UUID_WH, null, null, UUID_UOM, 10, 'OUT', txManager,
+        UUID_COMPANY, UUID_ITEM, UUID_WH, null, null, UUID_UOM, 10, 'OUT', txManager, false,
       );
       expect(txManager.update).toHaveBeenCalledWith(SalesDelivery, UUID_DN, expect.objectContaining({ status: 'CONFIRMED' }));
       expect(result.status).toBe('CONFIRMED');
+    });
+
+    describe('C5 stock guard and C2 in-transaction SOC update', () => {
+      const adminReq = { user: { roles: [{ name: 'Administrator', roleCode: 'ADMIN' }] } };
+      const withQuery = (onHand: number) => {
+        const calls: string[] = [];
+        txManager.query = jest.fn(async (sql: string) => {
+          calls.push(sql);
+          if (sql.includes('FROM inventory_balances')) return [{ on_hand: onHand }];
+          if (sql.includes('SELECT item_code FROM items')) return [{ item_code: 'SPI-FG-SPK-006' }];
+          return [];
+        });
+        return calls;
+      };
+      afterEach(() => {
+        delete txManager.query;
+      });
+
+      it('C5: refuses to confirm when finished-goods stock is insufficient (no stock moves)', async () => {
+        repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'DELIVERED' });
+        lineRepo.find.mockResolvedValue([mockLine]);
+        withQuery(4);
+        await expect(service.confirm(UUID_DN, UUID_USER)).rejects.toThrow(/Insufficient finished-goods stock/);
+        expect(ledgerService.create).not.toHaveBeenCalled();
+        expect(balanceService.updateBalance).not.toHaveBeenCalled();
+      });
+
+      it('C5: only an Administrator with a reason may override; the override is audited in the transaction', async () => {
+        repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'DELIVERED' });
+        lineRepo.find.mockResolvedValue([mockLine]);
+        await expect(
+          service.confirm(UUID_DN, UUID_USER, undefined, undefined, { stockOverride: true, stockOverrideReason: 'urgent customer order' }),
+        ).rejects.toThrow(ForbiddenException);
+
+        const calls = withQuery(4);
+        await service.confirm(
+          UUID_DN,
+          UUID_USER,
+          undefined,
+          undefined,
+          { stockOverride: true, stockOverrideReason: 'Physical count confirms stock on the floor' },
+          adminReq,
+        );
+        expect(balanceService.updateBalance).toHaveBeenCalledWith(
+          UUID_COMPANY, UUID_ITEM, UUID_WH, null, null, UUID_UOM, 10, 'OUT', txManager, true,
+        );
+        expect(calls.some((q) => q.includes('INSERT INTO activity_logs'))).toBe(true);
+      });
+
+      it('C2: re-derives the SOC shipped quantities on the transaction manager (no separate save)', async () => {
+        repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'DELIVERED', salesOrderId: UUID_SO });
+        lineRepo.find.mockResolvedValue([mockLine]);
+        const calls = withQuery(1000);
+        await service.confirm(UUID_DN, UUID_USER);
+        expect(calls.some((q) => q.includes('FROM erp_sales.sales_orders WHERE id = $1 FOR UPDATE'))).toBe(true);
+        expect(((service as any).orderItemRepo.save as jest.Mock)).not.toHaveBeenCalled();
+      });
     });
 
     it('should throw if delivery has no lines', async () => {
@@ -289,16 +347,52 @@ describe('SalesDeliveryService', () => {
   });
 
   describe('cancel', () => {
-    it('should cancel a SHIPPED delivery', async () => {
-      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'SHIPPED' });
-      repo.save.mockResolvedValue({ ...mockDelivery, status: 'CANCELLED' });
+    // Cancel runs in repo.manager.transaction with the delivery row locked.
+    const cancelTx = (status: string): any => ({
+      queryRunner: { isTransactionActive: true },
+      update: jest.fn(),
+      query: jest.fn().mockResolvedValue([]),
+      getRepository: jest.fn((entity: any) =>
+        entity === SalesDelivery
+          ? {
+              createQueryBuilder: () => {
+                const qb: any = { setLock: () => qb, where: () => qb, getOne: async () => ({ id: UUID_DN, status }) };
+                return qb;
+              },
+            }
+          : { find: jest.fn().mockResolvedValue([]) },
+      ),
+    });
+    const adminReq = { user: { roles: [{ name: 'Administrator', roleCode: 'ADMIN' }] }, erpUser: { roles: [{ name: 'Administrator', roleCode: 'ADMIN' }] } };
+    const useTx = (tx: any) => {
+      (repo as any).manager = { transaction: jest.fn((cb: any) => cb(tx)), query: jest.fn().mockResolvedValue([]) };
+    };
+
+    it('cancels a DRAFT delivery with no posted stock for a regular user', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'DRAFT' });
+      const tx = cancelTx('DRAFT');
+      useTx(tx);
       const result = await service.cancel(UUID_DN, UUID_USER);
       expect(result.status).toBe('CANCELLED');
+      expect(tx.update).toHaveBeenCalledWith(SalesDelivery, UUID_DN, expect.objectContaining({ status: 'CANCELLED' }));
     });
 
-    it('should throw if already CONFIRMED', async () => {
-      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CONFIRMED' });
-      await expect(service.cancel(UUID_DN)).rejects.toThrow(BadRequestException);
+    it('C1: refuses a regular user cancelling a SHIPPED / DISPATCHED / CONFIRMED delivery', async () => {
+      for (const status of ['SHIPPED', 'DISPATCHED', 'DELIVERED', 'CONFIRMED']) {
+        repo.findOne.mockResolvedValue({ ...mockDelivery, status });
+        useTx(cancelTx(status));
+        await expect(service.cancel(UUID_DN, UUID_USER)).rejects.toThrow(ForbiddenException);
+      }
+      expect(ledgerService.create).not.toHaveBeenCalled();
+    });
+
+    it('C1: an Administrator must confirm the forced reversal and give a reason', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'SHIPPED' });
+      useTx(cancelTx('SHIPPED'));
+      await expect(service.cancel(UUID_DN, UUID_USER, undefined, undefined, {}, adminReq)).rejects.toThrow(/forced reversal/);
+      await expect(
+        service.cancel(UUID_DN, UUID_USER, undefined, undefined, { forceReversal: true, reason: 'short' }, adminReq),
+      ).rejects.toThrow(/reason of at least/);
     });
 
     it('should throw if already CANCELLED', async () => {
@@ -306,9 +400,10 @@ describe('SalesDeliveryService', () => {
       await expect(service.cancel(UUID_DN)).rejects.toThrow(BadRequestException);
     });
 
-    it('reverses any active SALES_DELIVERY ledger entries when cancelling', async () => {
-      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'SHIPPED' });
-      repo.save.mockResolvedValue({ ...mockDelivery, status: 'CANCELLED' });
+    it('C1: Administrator forced reversal returns posted stock in the same transaction and is audited', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CONFIRMED' });
+      const tx = cancelTx('CONFIRMED');
+      useTx(tx);
       (ledgerService as any).findAll = jest.fn().mockResolvedValue({
         data: [
           {
@@ -323,7 +418,14 @@ describe('SalesDeliveryService', () => {
         total: 1,
       });
 
-      const result = await service.cancel(UUID_DN, UUID_USER);
+      const result = await service.cancel(
+        UUID_DN,
+        UUID_USER,
+        undefined,
+        undefined,
+        { forceReversal: true, reason: 'Customer refused the consignment at the gate' },
+        adminReq,
+      );
       expect(result.status).toBe('CANCELLED');
       expect(ledgerService.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -333,16 +435,14 @@ describe('SalesDeliveryService', () => {
           referenceType: 'SALES_DELIVERY',
           referenceId: UUID_DN,
         }),
+        tx,
       );
       expect(balanceService.updateBalance).toHaveBeenCalledWith(
-        UUID_COMPANY,
-        UUID_ITEM,
-        UUID_WH,
-        null,
-        null,
-        UUID_UOM,
-        76003.2,
-        'IN',
+        UUID_COMPANY, UUID_ITEM, UUID_WH, null, null, UUID_UOM, 76003.2, 'IN', tx,
+      );
+      expect(tx.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO activity_logs'),
+        expect.arrayContaining(['ADMIN_FORCED_REVERSAL', 'SALES_DELIVERY', UUID_DN]),
       );
     });
   });

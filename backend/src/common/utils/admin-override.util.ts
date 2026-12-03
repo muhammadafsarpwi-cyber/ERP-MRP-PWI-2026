@@ -212,8 +212,11 @@ export async function recordAdminOverrideAudit(
         params.actor?.userAgent || null,
       ],
     );
-  } catch {
-    // Non-blocking audit log write
+  } catch (err) {
+    // Non-blocking outside a transaction. Inside one, a failed INSERT has
+    // already aborted the transaction (COMMIT would silently roll back), so the
+    // error must surface and the whole action must fail with its audit entry.
+    if ((manager as any)?.queryRunner?.isTransactionActive) throw err;
   }
 }
 

@@ -116,10 +116,33 @@ export class PurchaseOrderService {
     }
   }
 
+  /**
+   * Division is mandatory on a purchase order. When the client omits it, it is
+   * derived from the target warehouse's division; if that also yields nothing
+   * the request is rejected.
+   */
+  private async resolveRequiredDivisionId(divisionId: unknown, warehouseId: unknown): Promise<string> {
+    const explicit = typeof divisionId === 'string' ? divisionId.trim() : '';
+    if (explicit) return explicit;
+    const whId = typeof warehouseId === 'string' ? warehouseId.trim() : '';
+    if (whId && typeof (this.repo.manager as any)?.query === 'function') {
+      try {
+        const rows = await this.repo.manager.query('SELECT division_id FROM warehouses WHERE id = $1 LIMIT 1', [whId]);
+        const derived = rows?.[0]?.division_id;
+        if (derived) return String(derived);
+      } catch {
+        /* fall through to the validation error below */
+      }
+    }
+    throw new BadRequestException('Division is required on a purchase order. Please select a division.');
+  }
+
   async create(dto: CreatePurchaseOrderDto, userId?: string): Promise<PurchaseOrder> {
     const entered = normalizePoNumber(dto.poNumber ?? dto.poCode);
+    if (entered) await this.assertPoNumberFree(entered, dto.companyId);
+    dto.divisionId = await this.resolveRequiredDivisionId(dto.divisionId, (dto as any).warehouseId);
     const poCode = entered || (await this.suggestPoNumber(dto.companyId, dto.divisionId));
-    await this.assertPoNumberFree(poCode, dto.companyId);
+    if (!entered) await this.assertPoNumberFree(poCode, dto.companyId);
 
     const { lines, purchaseType, divisionId, purchaseOrigin, poNumber: _poNumber, ...rest } = dto;
     const restDto = { ...rest, poCode };
@@ -250,7 +273,12 @@ export class PurchaseOrderService {
 
     if (dto.supplierId !== undefined) po.supplierId = dto.supplierId;
     if (dto.warehouseId !== undefined) po.warehouseId = dto.warehouseId;
-    if (dto.divisionId !== undefined) po.divisionId = dto.divisionId || null;
+    if (dto.divisionId !== undefined || !po.divisionId) {
+      po.divisionId = await this.resolveRequiredDivisionId(
+        dto.divisionId !== undefined ? dto.divisionId : po.divisionId,
+        po.warehouseId,
+      );
+    }
     if (dto.orderDate !== undefined) po.orderDate = dto.orderDate;
     if (dto.expectedDeliveryDate !== undefined) po.expectedDeliveryDate = dto.expectedDeliveryDate;
     if (dto.deliveryAddress !== undefined) po.deliveryAddress = dto.deliveryAddress;

@@ -487,9 +487,9 @@ class ApiService {
     return response.data;
   }
 
-  async delete<T>(url: string): Promise<T> {
+  async delete<T>(url: string, data?: unknown): Promise<T> {
     invalidateEtagByPrefix(url);
-    const response = await this.api.delete<T>(url);
+    const response = await this.api.delete<T>(url, data !== undefined ? { data } : undefined);
     return response.data;
   }
 

@@ -7,7 +7,7 @@ import { ProductionOrder } from '../../production/entities/production-order.enti
 import { ProductionOrderService } from '../../production/services/production-order.service';
 import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
 import { NotificationsService } from '../../notification/notifications.service';
-import { NotFoundException, BadRequestException } from '@nestjs/common';
+import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 
 describe('SalesOrderService', () => {
   let service: SalesOrderService;
@@ -218,103 +218,6 @@ describe('SalesOrderService', () => {
       );
     });
 
-    it('revertDeliveredOrder restores prematurely Delivered order to Processing and recalculates multi-SOC item shipped balances', async () => {
-      const deliveryRepo = (service as any).deliveryRepo as jest.Mocked<Repository<SalesDelivery>>;
-      const itemRepo = (service as any).itemRepo as jest.Mocked<Repository<SalesOrderItem>>;
-      const itemFull: any = { id: 'soi-1', itemId: 'ccd-fgr-001', quantity: 24500, shippedQuantity: 24500, status: 'Delivered' };
-      const itemCorrupted: any = { id: 'soi-2', itemId: 'ccd-fgr-011', quantity: 144500, shippedQuantity: 144500, status: 'Delivered' };
-
-      const deliveredSoc: SalesOrder = {
-        ...mockOrder,
-        orderNumber: 'SOC-2026-05298',
-        status: 'Delivered',
-        items: [itemFull, itemCorrupted],
-      };
-
-      repo.findOne
-        .mockResolvedValueOnce(deliveredSoc)
-        .mockResolvedValueOnce({
-          ...deliveredSoc,
-          status: 'Processing',
-          items: [
-            { ...itemFull, shippedQuantity: 24500, status: 'Delivered' },
-            { ...itemCorrupted, shippedQuantity: 25500, status: 'Partial' },
-          ],
-        });
-
-      deliveryRepo.find.mockResolvedValue([
-        {
-          id: 'dn-52',
-          salesOrderId: UUID_SO,
-          status: 'CONFIRMED',
-          lines: [
-            { id: 'l-1', itemId: 'ccd-fgr-001', quantity: 24500, description: '5 MM PVC [SOC: SOC-2026-05298]' },
-            { id: 'l-2', itemId: 'ccd-fgr-001', quantity: 5500, description: '5 MM PVC [SOC: SOC-2026-05555]' },
-          ],
-        } as any,
-        {
-          id: 'dn-69',
-          salesOrderId: UUID_SO,
-          status: 'CONFIRMED',
-          lines: [
-            { id: 'l-3', itemId: 'ccd-fgr-011', quantity: 25500, description: '7 MM PVC [SOC: SOC-2026-5298]' },
-          ],
-        } as any,
-      ]);
-      repo.save.mockImplementation(async (o: any) => o);
-      itemRepo.save.mockImplementation(async (it: any) => it);
-
-      const reverted = await service.revertDeliveredOrder(UUID_SO, UUID_USER, UUID_COMPANY);
-
-      expect(reverted.status).toBe('Processing');
-      expect(itemRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'soi-1', shippedQuantity: 24500, status: 'Delivered' }),
-      );
-      expect(itemRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'soi-2', shippedQuantity: 25500, status: 'Partial' }),
-      );
-      expect(repo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ id: UUID_SO, status: 'Processing', updatedBy: UUID_USER }),
-      );
-    });
-
-    it('revertDeliveredOrder restores zero-delivery Delivered order to Confirmed with 0 shipped quantities', async () => {
-      const deliveryRepo = (service as any).deliveryRepo as jest.Mocked<Repository<SalesDelivery>>;
-      const itemRepo = (service as any).itemRepo as jest.Mocked<Repository<SalesOrderItem>>;
-      const item1: any = { id: 'soi-zero', itemId: 'prod-1', quantity: 1000, shippedQuantity: 1000, status: 'Delivered' };
-
-      repo.findOne
-        .mockResolvedValueOnce({ ...mockOrder, status: 'Delivered', items: [item1] })
-        .mockResolvedValueOnce({
-          ...mockOrder,
-          status: 'Confirmed',
-          items: [{ ...item1, shippedQuantity: 0, status: 'Pending' }],
-        });
-      deliveryRepo.find.mockResolvedValue([]);
-      repo.save.mockImplementation(async (o: any) => o);
-      itemRepo.save.mockImplementation(async (it: any) => it);
-
-      const reverted = await service.revertDeliveredOrder(UUID_SO, UUID_USER, UUID_COMPANY);
-      expect(reverted.status).toBe('Confirmed');
-      expect(itemRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'soi-zero', shippedQuantity: 0, status: 'Pending' }),
-      );
-    });
-
-    it('Delivered -> Closed', async () => {
-      repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Delivered' });
-      repo.save.mockResolvedValue({ ...mockOrder, status: 'Closed' });
-      const result = await service.close(UUID_SO, UUID_USER);
-      expect(result.status).toBe('Closed');
-    });
-
-    it('cancel from Draft', async () => {
-      repo.findOne.mockResolvedValue(mockOrder);
-      repo.save.mockResolvedValue({ ...mockOrder, status: 'Cancelled' });
-      const result = await service.cancel(UUID_SO, UUID_USER);
-      expect(result.status).toBe('Cancelled');
-    });
-
     it('should throw when canceling Closed order', async () => {
       repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Closed' });
       await expect(service.cancel(UUID_SO)).rejects.toThrow(BadRequestException);
@@ -326,43 +229,180 @@ describe('SalesOrderService', () => {
     });
 
     it('should throw when processing non-Confirmed order', async () => {
-      repo.findOne.mockResolvedValue(mockOrder);
+      repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Draft' });
       await expect(service.process(UUID_SO)).rejects.toThrow(BadRequestException);
     });
 
     it('should throw when shipping non-Processing order', async () => {
-      repo.findOne.mockResolvedValue(mockOrder);
+      repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Draft' });
       await expect(service.ship(UUID_SO)).rejects.toThrow(BadRequestException);
     });
 
     it('should throw when delivering non-Shipped order', async () => {
-      repo.findOne.mockResolvedValue(mockOrder);
+      repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Draft' });
       await expect(service.deliver(UUID_SO)).rejects.toThrow(BadRequestException);
     });
 
     it('should throw when closing non-Delivered order', async () => {
-      repo.findOne.mockResolvedValue(mockOrder);
+      repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Draft' });
       await expect(service.close(UUID_SO)).rejects.toThrow(BadRequestException);
     });
   });
 
-  describe('remove (Recycle Bin)', () => {
-    it('recycles a Draft order and stamps who did it', async () => {
-      repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Draft' });
-      repo.save.mockImplementation(async (row: any) => row);
+  describe('C3 / C4 — audited Sales Order lifecycle', () => {
+    const REASON = 'Customer withdrew the order in writing';
+    const adminReq = { user: { roles: [{ name: 'Administrator', roleCode: 'ADMIN' }] } };
+    const userReq = { user: { roles: [{ name: 'Sales Officer', roleCode: 'SALES' }] } };
 
-      const result = await service.remove(UUID_SO, UUID_USER, UUID_COMPANY);
+    /** In-memory stand-in for the SQL the lifecycle and fulfilment code runs. */
+    const setup = (opts: {
+      order: any;
+      dnLines?: any[];
+      productionOrders?: any[];
+      packingEntries?: number;
+      invoices?: string[];
+      deliveries?: any[];
+    }) => {
+      const writes: Array<{ sql: string; params: any[] }> = [];
+      const audits: any[][] = [];
+      const db = { status: opts.order.status, items: new Map<string, any>() };
+      (opts.order.items || []).forEach((it: any) => db.items.set(it.id, { ...it }));
+      const query = jest.fn(async (sql: string, params: any[] = []) => {
+        if (sql.includes('INSERT INTO activity_logs')) { audits.push(params); return []; }
+        if (sql.startsWith('UPDATE erp_sales.sales_order_items')) { db.items.get(params[0]).shippedQuantity = params[1]; db.items.get(params[0]).status = params[2]; return []; }
+        if (sql.includes('UPDATE erp_sales.sales_orders SET status')) {
+          const m = sql.match(/status = '([A-Za-z]+)'/);
+          db.status = m ? m[1] : params[1];
+          writes.push({ sql, params });
+          return [];
+        }
+        if (sql.startsWith('UPDATE') ) { writes.push({ sql, params }); return []; }
+        if (sql.includes('FROM erp_sales.sales_orders WHERE id = $1 FOR UPDATE')) {
+          return [{ id: opts.order.id, company_id: opts.order.companyId, order_number: opts.order.orderNumber, status: db.status }];
+        }
+        if (sql.includes('FROM erp_sales.sales_delivery_lines l')) return opts.dnLines || [];
+        if (sql.includes('FROM erp_sales.sales_order_items WHERE sales_order_id')) {
+          return Array.from(db.items.values()).map((it: any, i: number) => ({ id: it.id, item_id: it.itemId, quantity: it.quantity, line_number: i + 1 }));
+        }
+        if (sql.includes('FROM production_orders')) return opts.productionOrders || [];
+        if (sql.includes('FROM production_entries')) return [{ n: opts.packingEntries || 0 }];
+        if (sql.includes('FROM erp_sales.sales_invoices')) return (opts.invoices || []).map((n) => ({ invoice_no: n }));
+        return [];
+      });
+      const manager: any = { query, queryRunner: { isTransactionActive: true } };
+      (repo as any).manager = { query, transaction: jest.fn(async (cb: any) => cb(manager)) };
+      repo.findOne.mockImplementation(async () => ({ ...opts.order, status: db.status, items: Array.from(db.items.values()) }));
+      ((service as any).deliveryRepo.find as jest.Mock).mockResolvedValue(opts.deliveries || []);
+      return { db, writes, audits };
+    };
+    const confirmedDn = { id: 'dn-1', deliveryNumber: 'DN-2026-00001', salesOrderId: UUID_SO, status: 'CONFIRMED', lines: [] };
 
-      expect(result.deletedAt).toBeInstanceOf(Date);
-      expect(result.deletedBy).toBe(UUID_USER);
+    it('cancel requires a reason', async () => {
+      setup({ order: { ...mockOrder, status: 'Confirmed' } });
+      await expect(service.cancel(UUID_SO, UUID_USER)).rejects.toThrow(/reason of at least/);
     });
 
-    it('REFUSES a confirmed order — it may already have downstream deliveries', async () => {
-      for (const status of ['Confirmed', 'Processing', 'Shipped', 'Delivered', 'Closed', 'Cancelled']) {
-        repo.findOne.mockResolvedValue({ ...mockOrder, status });
-        await expect(service.remove(UUID_SO, UUID_USER)).rejects.toThrow(BadRequestException);
+    it('a regular user cancels an order with no downstream links; status and audit are written together', async () => {
+      const { db, audits } = setup({ order: { ...mockOrder, status: 'Confirmed' } });
+      const result = await service.cancel(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, userReq);
+      expect(result.status).toBe('Cancelled');
+      expect(db.status).toBe('Cancelled');
+      expect(audits[0]).toEqual(expect.arrayContaining(['SALES_ORDER_CANCELLED', 'SALES_ORDER', UUID_SO]));
+    });
+
+    it('blocks a regular user from cancelling an order with dispatched deliveries or active production / packing', async () => {
+      setup({ order: { ...mockOrder, status: 'Processing' }, deliveries: [confirmedDn] });
+      await expect(service.cancel(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, userReq)).rejects.toThrow(ForbiddenException);
+      setup({ order: { ...mockOrder, status: 'Processing', items: [{ id: 'soi-1', itemId: 'it-1', quantity: 10 }] }, productionOrders: [{ id: 'po-1', order_number: 'PRD-1', status: 'IN_PROGRESS' }] });
+      await expect(service.cancel(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, userReq)).rejects.toThrow(ForbiddenException);
+      setup({ order: { ...mockOrder, status: 'Processing' }, packingEntries: 3 });
+      await expect(service.cancel(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, userReq)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('an Administrator must confirm the forced action, then cancels and cascades draft documents in one transaction', async () => {
+      const draftDn = { id: 'dn-2', deliveryNumber: 'DN-2026-00002', salesOrderId: UUID_SO, status: 'DRAFT', lines: [] };
+      setup({ order: { ...mockOrder, status: 'Processing' }, deliveries: [confirmedDn, draftDn] });
+      await expect(service.cancel(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, adminReq)).rejects.toThrow(/Confirm the forced action/);
+
+      const { db, writes, audits } = setup({ order: { ...mockOrder, status: 'Processing' }, deliveries: [confirmedDn, draftDn] });
+      await service.cancel(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON, forceCascade: true }, adminReq);
+      expect(db.status).toBe('Cancelled');
+      expect(writes.some((w) => w.sql.includes('erp_sales.sales_deliveries') && w.params[0] === 'dn-2')).toBe(true);
+      expect(audits[0]).toEqual(expect.arrayContaining(['ADMIN_SALES_ORDER_CANCELLED']));
+      expect(String(audits[0][6])).toContain('DN-2026-00001');
+    });
+
+    it('refuses to cancel an invoiced order', async () => {
+      setup({ order: { ...mockOrder, status: 'Processing' }, invoices: ['SI-2026-0001'] });
+      await expect(service.cancel(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON, forceCascade: true }, adminReq)).rejects.toThrow(/invoiced/);
+    });
+
+    it('Delivered -> Closed for any user; short-close of an open order is Administrator only with a reason', async () => {
+      let ctx = setup({ order: { ...mockOrder, status: 'Delivered' } });
+      await service.close(UUID_SO, UUID_USER, undefined, undefined, {}, userReq);
+      expect(ctx.db.status).toBe('Closed');
+
+      setup({ order: { ...mockOrder, status: 'Processing' } });
+      await expect(service.close(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, userReq)).rejects.toThrow(ForbiddenException);
+      ctx = setup({ order: { ...mockOrder, status: 'Processing' } });
+      await service.close(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, adminReq);
+      expect(ctx.db.status).toBe('Closed');
+      expect(ctx.audits[0]).toEqual(expect.arrayContaining(['SALES_ORDER_CLOSED']));
+    });
+
+    it('reopen is Administrator only and re-derives the status from dispatched deliveries', async () => {
+      const items = [{ id: 'soi-1', itemId: 'it-1', quantity: 100, shippedQuantity: 0 }];
+      setup({ order: { ...mockOrder, status: 'Cancelled', items } });
+      await expect(service.reopen(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, userReq)).rejects.toThrow(ForbiddenException);
+
+      const { db, audits } = setup({
+        order: { ...mockOrder, orderNumber: 'SOC-2026-05810', status: 'Cancelled', items },
+        dnLines: [{ item_id: 'it-1', qty: 40, description: 'Spoke [SOC: SOC-2026-5810]', sales_order_id: null }],
+      });
+      await service.reopen(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, adminReq);
+      expect(db.status).toBe('Processing');
+      expect(db.items.get('soi-1')).toEqual(expect.objectContaining({ shippedQuantity: 40, status: 'Partial' }));
+      expect(audits[0]).toEqual(expect.arrayContaining(['ADMIN_SALES_ORDER_REOPENED']));
+    });
+
+    it('revert re-derives shipped quantities from dispatched deliveries (SOC numbers normalised)', async () => {
+      const items = [
+        { id: 'soi-1', itemId: 'ccd-fgr-001', quantity: 24500, shippedQuantity: 24500, status: 'Delivered' },
+        { id: 'soi-2', itemId: 'ccd-fgr-011', quantity: 144500, shippedQuantity: 144500, status: 'Delivered' },
+      ];
+      const { db } = setup({
+        order: { ...mockOrder, orderNumber: 'SOC-2026-05298', status: 'Delivered', items },
+        deliveries: [confirmedDn],
+        dnLines: [
+          { item_id: 'ccd-fgr-001', qty: 24500, description: '5 MM PVC [SOC: SOC-2026-05298]', sales_order_id: UUID_SO },
+          { item_id: 'ccd-fgr-001', qty: 5500, description: '5 MM PVC [SOC: SOC-2026-05555]', sales_order_id: UUID_SO },
+          { item_id: 'ccd-fgr-011', qty: 25500, description: '7 MM PVC [SOC: SOC-2026-5298]', sales_order_id: UUID_SO },
+        ],
+      });
+      await service.revertDeliveredOrder(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON, forceCascade: true }, adminReq);
+      expect(db.status).toBe('Processing');
+      expect(db.items.get('soi-1')).toEqual(expect.objectContaining({ shippedQuantity: 24500, status: 'Delivered' }));
+      expect(db.items.get('soi-2')).toEqual(expect.objectContaining({ shippedQuantity: 25500, status: 'Partial' }));
+    });
+
+    it('recycles a Draft order and stamps who did it', async () => {
+      const { writes } = setup({ order: { ...mockOrder, status: 'Draft' } });
+      const result = await service.remove(UUID_SO, UUID_USER, UUID_COMPANY);
+      expect(result.deletedAt).toBeInstanceOf(Date);
+      expect(result.deletedBy).toBe(UUID_USER);
+      expect(writes.some((w) => w.sql.includes('deleted_at = NOW()'))).toBe(true);
+    });
+
+    it('a regular user cannot recycle a committed order; an Administrator can, once nothing is dispatched', async () => {
+      for (const status of ['Confirmed', 'Processing', 'Delivered', 'Closed', 'Cancelled']) {
+        setup({ order: { ...mockOrder, status } });
+        await expect(service.remove(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, userReq)).rejects.toThrow(BadRequestException);
       }
-      expect(repo.save).not.toHaveBeenCalled();
+      setup({ order: { ...mockOrder, status: 'Processing' }, deliveries: [confirmedDn] });
+      await expect(service.remove(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, adminReq)).rejects.toThrow(/dispatched delivery notes/);
+      const { audits } = setup({ order: { ...mockOrder, status: 'Cancelled' } });
+      await service.remove(UUID_SO, UUID_USER, undefined, undefined, { reason: REASON }, adminReq);
+      expect(audits[0]).toEqual(expect.arrayContaining(['ADMIN_SALES_ORDER_DELETED']));
     });
   });
 

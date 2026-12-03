@@ -2029,7 +2029,7 @@ export class DashboardService {
         LEFT JOIN public.uoms bu ON bu.id = i.base_uom_id
         WHERE sd.company_id = $1
           AND sd.deleted_at IS NULL
-          AND UPPER(COALESCE(sd.status, '')) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED')
+          AND UPPER(COALESCE(sd.status, '')) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
         `,
         [companyId],
       ),
