@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   App,
   Card,
+  Dropdown,
   Table,
   Select,
   Tag,
@@ -35,14 +36,37 @@ import {
   StopOutlined,
   RollbackOutlined,
   DeleteOutlined,
+  EyeOutlined,
+  EyeInvisibleOutlined,
+  WarningOutlined,
+  ExclamationCircleOutlined,
+  DollarOutlined,
+  PlusOutlined,
+  FileTextOutlined,
+  PrinterOutlined,
+  FilePdfOutlined,
+  FileExcelOutlined,
+  WhatsAppOutlined,
+  DownOutlined,
 } from '@ant-design/icons';
 import ArAdminActions from '../../components/sales/ArAdminActions';
 import type { ColumnsType } from 'antd/es/table';
+import { useNavigate, useLocation } from 'react-router-dom';
 import apiService from '../../services/api';
+import { usePermission } from '../../hooks/usePermission';
+import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { NON_STORE_ITEM_TYPES } from '../../utils/storeItemScope';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreFilterBar from './components/StoreFilterBar';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
+import {
+  printStoreItemsReport,
+  downloadStoreItemsPdf,
+  downloadStoreItemsXlsx,
+  shareStoreItemsWhatsApp,
+  type StoreItemExportRow,
+  type StoreItemsExportOptions,
+} from '../../utils/storeItemsExport';
 
 const { Text } = Typography;
 
@@ -92,6 +116,7 @@ interface ItemDetail {
   categoryName?: string;
   uomCode?: string;
   uomName?: string;
+  costPrice?: number;
 }
 
 interface StoreItemRecord {
@@ -119,13 +144,63 @@ interface StoreItemRecord {
 const StoreItems: React.FC = () => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { can, isAdmin, user: permissionUser } = usePermission();
+
+  // Claim top-right header action slot so stale buttons from other modules never bleed into Store Items
+  const routeTabId = location.pathname || '/store/items';
+  useEffect(() => {
+    const store = useHeaderActions.getState();
+    store.claimActionsSlot(routeTabId);
+    return () => store.releaseActionsSlot(routeTabId);
+  }, [routeTabId]);
+
+  const canRevealInventoryValue = useMemo(() => {
+    if (isAdmin || can('store.value.view')) return true;
+    const u = permissionUser as any;
+    const roleStrings: string[] = [];
+    if (u?.roleName) roleStrings.push(String(u.roleName));
+    if (u?.roleCode) roleStrings.push(String(u.roleCode));
+    if (typeof u?.role === 'string') {
+      roleStrings.push(u.role);
+    } else if (u?.role) {
+      if (u.role.name) roleStrings.push(String(u.role.name));
+      if (u.role.roleCode) roleStrings.push(String(u.role.roleCode));
+    }
+    if (Array.isArray(u?.roles)) {
+      for (const r of u.roles) {
+        if (typeof r === 'string') roleStrings.push(r);
+        else if (r) {
+          if (r.name) roleStrings.push(String(r.name));
+          if (r.roleCode) roleStrings.push(String(r.roleCode));
+        }
+      }
+    }
+    const allowed = [
+      'super admin',
+      'super_admin',
+      'superadmin',
+      'administrator',
+      'admin',
+      'store manager',
+      'store_manager',
+      'finance manager',
+      'finance_manager',
+      'director',
+    ];
+    return roleStrings
+      .map((s) => s.trim().toLowerCase())
+      .some((r) => allowed.some((tok) => r === tok || r.includes(tok)));
+  }, [isAdmin, can, permissionUser]);
+  const [showInventoryValue, setShowInventoryValue] = useState(false);
 
   // Master lookups
   const [divisions, setDivisions] = useState<Division[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [stores, setStores] = useState<Store[]>([]);
-  const [itemMasterMap, setItemMasterMap] = useState<Map<string, { itemCode: string; name: string; itemType?: string; categoryName?: string; uomCode?: string }>>(new Map());
+  const [itemMasterMap, setItemMasterMap] = useState<Map<string, { itemCode: string; name: string; itemType?: string; categoryName?: string; uomCode?: string; costPrice?: number }>>(new Map());
   const [allGeneralItems, setAllGeneralItems] = useState<StoreItemRecord[]>([]);
   const [balanceByWarehouse, setBalanceByWarehouse] = useState<Map<string, Map<string, number>>>(new Map());
 
@@ -139,6 +214,8 @@ const StoreItems: React.FC = () => {
   const [searchText, setSearchText] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [stockHealthFilter, setStockHealthFilter] = useState<'ALL' | 'HEALTHY' | 'LOW' | 'OUT'>('ALL');
+  const [exporting, setExporting] = useState<boolean>(false);
 
   // Data & loading states
   const [items, setItems] = useState<StoreItemRecord[]>([]);
@@ -200,7 +277,7 @@ const StoreItems: React.FC = () => {
       if (itemRes.status === 'fulfilled') {
         const raw = itemRes.value;
         const list = Array.isArray(raw) ? raw : raw?.data || [];
-        const map = new Map<string, { itemCode: string; name: string; itemType?: string; categoryName?: string; uomCode?: string }>();
+        const map = new Map<string, { itemCode: string; name: string; itemType?: string; categoryName?: string; uomCode?: string; costPrice?: number }>();
         const generalRecords: StoreItemRecord[] = [];
         list.forEach((it: any) => {
           const itemType = String(it.itemType || 'OTHER').toUpperCase();
@@ -209,12 +286,16 @@ const StoreItems: React.FC = () => {
             const uomCode = it.baseUom?.code || it.uom?.code || it.uomCode;
             const categoryName = it.category?.name || it.categoryName;
             const storageLocation = it.storageLocation || it.storage_location || null;
+            const costPrice = Number(
+              it.standardCost ?? it.costPrice ?? it.unitCost ?? it.averageCost ?? it.purchasePrice ?? 0,
+            );
             map.set(it.id, {
               itemCode: it.itemCode,
               name: it.name,
               itemType,
               categoryName,
               uomCode,
+              costPrice: Number.isFinite(costPrice) ? costPrice : 0,
             });
             generalRecords.push({
               id: `master-${it.id}`,
@@ -229,6 +310,7 @@ const StoreItems: React.FC = () => {
                 categoryName,
                 uomCode,
                 uomName: it.baseUom?.name || it.uom?.name,
+                costPrice: Number.isFinite(costPrice) ? costPrice : 0,
               },
               bin: null,
               rack: null,
@@ -405,7 +487,24 @@ const StoreItems: React.FC = () => {
     setSearchText('');
     setCategoryFilter('ALL');
     setStatusFilter('ALL');
+    setStockHealthFilter('ALL');
   };
+
+  const getItemStockHealth = useCallback((item: StoreItemRecord): 'OUT' | 'LOW' | 'HEALTHY' => {
+    const qty = Number(item.onHandStock || 0);
+    if (qty <= 0) return 'OUT';
+    const threshold = Math.max(Number(item.reorderLevel || 0), Number(item.minimumStock || 0));
+    if (threshold > 0 && qty <= threshold) return 'LOW';
+    return 'HEALTHY';
+  }, []);
+
+  const getItemCostPrice = useCallback(
+    (item: StoreItemRecord): number => {
+      const master = itemMasterMap.get(item.itemId);
+      return Number(item.item?.costPrice ?? master?.costPrice ?? 0) || 0;
+    },
+    [itemMasterMap],
+  );
 
   // Find active selected store record
   const currentStore = useMemo(() => {
@@ -424,8 +523,8 @@ const StoreItems: React.FC = () => {
     return Array.from(types).sort();
   }, [items, itemMasterMap]);
 
-  // Filtered & sorted items (live in-hand stock items first)
-  const filteredItems = useMemo(() => {
+  // Base filtered items (before KPI stockHealthFilter) so all 5 KPI cards stay visible & clickable
+  const baseFilteredItems = useMemo(() => {
     return items
       .filter((item) => {
         const master = itemMasterMap.get(item.itemId);
@@ -473,6 +572,173 @@ const StoreItems: React.FC = () => {
         return codeA.localeCompare(codeB);
       });
   }, [items, searchText, categoryFilter, statusFilter, itemMasterMap]);
+
+  const kpiMetrics = useMemo(() => {
+    let healthyCount = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    let totalValue = 0;
+    baseFilteredItems.forEach((item) => {
+      const health = getItemStockHealth(item);
+      if (health === 'OUT') outOfStockCount += 1;
+      else if (health === 'LOW') lowStockCount += 1;
+      else healthyCount += 1;
+      const qty = Math.max(0, Number(item.onHandStock || 0));
+      totalValue += qty * getItemCostPrice(item);
+    });
+    return {
+      totalItems: baseFilteredItems.length,
+      healthyCount,
+      lowStockCount,
+      outOfStockCount,
+      totalValue,
+    };
+  }, [baseFilteredItems, getItemStockHealth, getItemCostPrice]);
+
+  const formatCompactCurrency = (val: number): string => {
+    const abs = Math.abs(val);
+    const sign = val < 0 ? '-' : '';
+    if (abs >= 1_000_000) {
+      return `Rs ${sign}${(abs / 1_000_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Mn`;
+    }
+    if (abs >= 1_000) {
+      return `Rs ${sign}${(abs / 1_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} K`;
+    }
+    return `Rs ${sign}${abs.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  };
+
+  // Filtered & sorted items including KPI card stockHealthFilter
+  const filteredItems = useMemo(() => {
+    if (stockHealthFilter === 'ALL') return baseFilteredItems;
+    return baseFilteredItems.filter((item) => getItemStockHealth(item) === stockHealthFilter);
+  }, [baseFilteredItems, stockHealthFilter, getItemStockHealth]);
+
+  const buildExportOptions = useCallback((): StoreItemsExportOptions => {
+    const activeFilters: string[] = [];
+    if (selectedDivisionId) {
+      const d = divisions.find((x) => x.id === selectedDivisionId);
+      activeFilters.push(`Division: ${d ? d.name : selectedDivisionId}`);
+    }
+    if (selectedSectionId) {
+      const s = sections.find((x) => x.id === selectedSectionId);
+      activeFilters.push(`Section: ${s ? s.name : selectedSectionId}`);
+    }
+    if (selectedDepartmentId) {
+      const dp = departments.find((x) => x.id === selectedDepartmentId);
+      activeFilters.push(`Department: ${dp ? dp.name : selectedDepartmentId}`);
+    }
+    if (currentStore) {
+      activeFilters.push(`Store: ${currentStore.storeCode} - ${currentStore.storeName}`);
+    }
+    if (categoryFilter !== 'ALL') {
+      activeFilters.push(`Item Type: ${categoryFilter.replace(/_/g, ' ')}`);
+    }
+    if (statusFilter !== 'ALL') {
+      activeFilters.push(`Status: ${statusFilter}`);
+    }
+    if (stockHealthFilter !== 'ALL') {
+      const lbl =
+        stockHealthFilter === 'HEALTHY'
+          ? 'Healthy Stock'
+          : stockHealthFilter === 'LOW'
+            ? 'Low Stock / Reorder'
+            : 'Out of Stock';
+      activeFilters.push(`Stock Health: ${lbl}`);
+    }
+    if (searchText.trim()) {
+      activeFilters.push(`Search: "${searchText.trim()}"`);
+    }
+
+    const exportRows: StoreItemExportRow[] = filteredItems.map((r) => {
+      const master = itemMasterMap.get(r.itemId);
+      const qty = Number(r.onHandStock || 0);
+      const costPrice = getItemCostPrice(r);
+      const locParts = [
+        r.bin ? `Bin ${r.bin}` : '',
+        r.rack ? `Rack ${r.rack}` : '',
+        r.shelf ? `Shelf ${r.shelf}` : '',
+        r.locationDetail && r.locationDetail !== 'Auto-linked from Item Master / Ledger'
+          ? r.locationDetail
+          : '',
+      ].filter(Boolean);
+      return {
+        itemCode: r.item?.itemCode || master?.itemCode || r.itemId || '',
+        itemName: r.item?.name || master?.name || '',
+        category: String(r.item?.categoryName || master?.categoryName || r.item?.itemType || master?.itemType || '—').replace(/_/g, ' '),
+        uom: r.item?.uomCode || master?.uomCode || '',
+        location: locParts.join(' · ') || '—',
+        onHandQty: qty,
+        minStock: Number(r.minimumStock || 0),
+        reorderLevel: Number(r.reorderLevel || 0),
+        maxStock: Number(r.maximumStock || 0),
+        stockHealth: getItemStockHealth(r),
+        status: r.status || 'ACTIVE',
+        costPrice,
+        stockValue: Math.max(0, qty) * costPrice,
+      };
+    });
+
+    const filteredValue = exportRows.reduce((s, r) => s + r.stockValue, 0);
+    return {
+      rows: exportRows,
+      activeFilters,
+      storeTitle: currentStore ? `${currentStore.storeCode} (${currentStore.storeName})` : undefined,
+      summary: {
+        totalItems: exportRows.length,
+        healthyCount: exportRows.filter((r) => r.stockHealth === 'HEALTHY').length,
+        lowStockCount: exportRows.filter((r) => r.stockHealth === 'LOW').length,
+        outOfStockCount: exportRows.filter((r) => r.stockHealth === 'OUT').length,
+        totalValue: filteredValue,
+        includeValue: canRevealInventoryValue && showInventoryValue,
+      },
+    };
+  }, [
+    filteredItems,
+    selectedDivisionId,
+    selectedSectionId,
+    selectedDepartmentId,
+    divisions,
+    sections,
+    departments,
+    currentStore,
+    categoryFilter,
+    statusFilter,
+    stockHealthFilter,
+    searchText,
+    itemMasterMap,
+    getItemCostPrice,
+    getItemStockHealth,
+    canRevealInventoryValue,
+    showInventoryValue,
+  ]);
+
+  const handleExportAction = async (action: 'print' | 'pdf' | 'xlsx' | 'whatsapp') => {
+    if (filteredItems.length === 0) {
+      message.warning('No store items match the current filters to export.');
+      return;
+    }
+    setExporting(true);
+    try {
+      const opts = buildExportOptions();
+      if (action === 'print') {
+        printStoreItemsReport(opts);
+      } else if (action === 'pdf') {
+        await downloadStoreItemsPdf(opts);
+        message.success('Store Items PDF downloaded.');
+      } else if (action === 'xlsx') {
+        downloadStoreItemsXlsx(opts);
+        message.success('Store Items Excel (.xlsx) downloaded.');
+      } else if (action === 'whatsapp') {
+        shareStoreItemsWhatsApp(opts);
+        message.success('Store Items summary copied and WhatsApp opened.');
+      }
+    } catch (err) {
+      console.error('Store Items export error:', err);
+      message.error('Failed to export Store Items report.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Export to CSV
   const handleExportCSV = () => {
@@ -735,23 +1001,47 @@ const StoreItems: React.FC = () => {
       title: 'In-Hand Qty',
       dataIndex: 'onHandStock',
       key: 'onHandStock',
-      width: 130,
+      width: 165,
       align: 'right',
       render: (v: number, record: StoreItemRecord) => {
         const master = itemMasterMap.get(record.itemId);
         const uomCode = record.item?.uomCode || master?.uomCode || '';
         const qty = Number(v || 0);
+        const health = getItemStockHealth(record);
+        const threshold = Math.max(Number(record.reorderLevel || 0), Number(record.minimumStock || 0));
+        const qtyColor =
+          health === 'OUT'
+            ? token.colorError
+            : health === 'LOW'
+              ? token.colorWarningText
+              : token.colorSuccess;
         return (
-          <Text
-            strong
-            style={{
-              fontVariantNumeric: 'tabular-nums',
-              color: qty > 0 ? token.colorSuccess : token.colorTextTertiary,
-              fontSize: 13,
-            }}
-          >
-            {qty.toLocaleString()}{uomCode ? ` ${uomCode}` : ''}
-          </Text>
+          <Space size={6} style={{ justifyContent: 'flex-end' }}>
+            <Text
+              strong
+              style={{
+                fontVariantNumeric: 'tabular-nums',
+                color: qtyColor,
+                fontSize: 13,
+              }}
+            >
+              {qty.toLocaleString()}{uomCode ? ` ${uomCode}` : ''}
+            </Text>
+            {health === 'OUT' && (
+              <Tooltip title="Out of stock (0 in hand)">
+                <Tag color="error" style={{ margin: 0, fontSize: 10, fontWeight: 700, lineHeight: '16px', padding: '0 5px' }}>
+                  Out
+                </Tag>
+              </Tooltip>
+            )}
+            {health === 'LOW' && (
+              <Tooltip title={`Low stock: at or below Min / Reorder threshold (${threshold.toLocaleString()})`}>
+                <Tag color="warning" style={{ margin: 0, fontSize: 10, fontWeight: 700, lineHeight: '16px', padding: '0 5px' }}>
+                  Low
+                </Tag>
+              </Tooltip>
+            )}
+          </Space>
         );
       },
     },
@@ -760,7 +1050,7 @@ const StoreItems: React.FC = () => {
         fieldKey === 'minimumStock'
           ? { title: 'Min Stock', width: 115, color: undefined, weight: 500 }
           : fieldKey === 'reorderLevel'
-          ? { title: 'Reorder Level', width: 120, color: token.colorWarningText || '#d97706', weight: 600 }
+          ? { title: 'Reorder Level', width: 120, color: token.colorWarningText, weight: 600 }
           : { title: 'Max Stock', width: 115, color: undefined, weight: 500 };
 
       return {
@@ -923,7 +1213,20 @@ const StoreItems: React.FC = () => {
         icon={<AppstoreOutlined />}
         title="Store Items"
         extra={
-          <Space>
+          <Space wrap size={8}>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => navigate('/master-data/items')}
+            >
+              New Store Item
+            </Button>
+            <Button
+              icon={<FileTextOutlined />}
+              onClick={() => navigate('/store/material-requests')}
+            >
+              Material Request
+            </Button>
             <Button
               icon={<ReloadOutlined />}
               onClick={() => {
@@ -934,18 +1237,224 @@ const StoreItems: React.FC = () => {
             >
               Refresh
             </Button>
-            <Button
-              icon={<DownloadOutlined />}
-              onClick={handleExportCSV}
-              disabled={filteredItems.length === 0}
+            <Dropdown
+              disabled={filteredItems.length === 0 || exporting}
+              menu={{
+                items: [
+                  {
+                    key: 'print',
+                    label: 'Print View',
+                    icon: <PrinterOutlined />,
+                    onClick: () => void handleExportAction('print'),
+                  },
+                  {
+                    key: 'pdf',
+                    label: 'Download PDF',
+                    icon: <FilePdfOutlined />,
+                    onClick: () => void handleExportAction('pdf'),
+                  },
+                  {
+                    key: 'xlsx',
+                    label: 'Download Excel (.xlsx)',
+                    icon: <FileExcelOutlined />,
+                    onClick: () => void handleExportAction('xlsx'),
+                  },
+                  {
+                    type: 'divider',
+                  },
+                  {
+                    key: 'whatsapp',
+                    label: 'Share on WhatsApp',
+                    icon: <WhatsAppOutlined />,
+                    onClick: () => void handleExportAction('whatsapp'),
+                  },
+                ],
+              }}
             >
-              Export CSV
-            </Button>
+              <Button icon={<DownloadOutlined />} loading={exporting} disabled={filteredItems.length === 0}>
+                Export <DownOutlined style={{ fontSize: 11 }} />
+              </Button>
+            </Dropdown>
           </Space>
         }
       />
 
       <div style={{ padding: '0 24px' }}>
+        {/* 5 Clickable KPI Cards (100% Ant Design theme tokens) */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
+            gap: 12,
+            marginBottom: 14,
+          }}
+        >
+          {/* Card 1: Total Store Items */}
+          <Card
+            size="small"
+            hoverable
+            onClick={() => setStockHealthFilter('ALL')}
+            style={{
+              cursor: 'pointer',
+              borderRadius: 10,
+              borderLeft: `3px solid ${token.colorPrimary}`,
+              borderColor: stockHealthFilter === 'ALL' ? token.colorPrimary : token.colorBorderSecondary,
+            }}
+            styles={{ body: { padding: '12px 14px' } }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <Text type="secondary" style={{ fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Total Store Items
+              </Text>
+              <AppstoreOutlined style={{ color: token.colorPrimary, fontSize: 16 }} />
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: token.colorText, fontVariantNumeric: 'tabular-nums', lineHeight: 1.2 }}>
+              {kpiMetrics.totalItems.toLocaleString()}
+            </div>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              Click to view all items
+            </Text>
+          </Card>
+
+          {/* Card 2: Healthy Stock */}
+          <Card
+            size="small"
+            hoverable
+            onClick={() => setStockHealthFilter((prev) => (prev === 'HEALTHY' ? 'ALL' : 'HEALTHY'))}
+            style={{
+              cursor: 'pointer',
+              borderRadius: 10,
+              borderLeft: `3px solid ${token.colorSuccess}`,
+              borderColor: stockHealthFilter === 'HEALTHY' ? token.colorSuccess : token.colorBorderSecondary,
+            }}
+            styles={{ body: { padding: '12px 14px' } }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <Text type="secondary" style={{ fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Healthy Stock
+              </Text>
+              <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 16 }} />
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: token.colorSuccess, fontVariantNumeric: 'tabular-nums', lineHeight: 1.2 }}>
+              {kpiMetrics.healthyCount.toLocaleString()}
+            </div>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              Above Min / Reorder level
+            </Text>
+          </Card>
+
+          {/* Card 3: Low Stock / Reorder */}
+          <Card
+            size="small"
+            hoverable
+            onClick={() => setStockHealthFilter((prev) => (prev === 'LOW' ? 'ALL' : 'LOW'))}
+            style={{
+              cursor: 'pointer',
+              borderRadius: 10,
+              borderLeft: `3px solid ${token.colorWarning}`,
+              borderColor: stockHealthFilter === 'LOW' ? token.colorWarning : token.colorBorderSecondary,
+            }}
+            styles={{ body: { padding: '12px 14px' } }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <Text type="secondary" style={{ fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Low Stock / Reorder
+              </Text>
+              <WarningOutlined style={{ color: token.colorWarning, fontSize: 16 }} />
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: token.colorWarningText, fontVariantNumeric: 'tabular-nums', lineHeight: 1.2 }}>
+              {kpiMetrics.lowStockCount.toLocaleString()}
+            </div>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              At or below Min / Reorder
+            </Text>
+          </Card>
+
+          {/* Card 4: Out of Stock */}
+          <Card
+            size="small"
+            hoverable
+            onClick={() => setStockHealthFilter((prev) => (prev === 'OUT' ? 'ALL' : 'OUT'))}
+            style={{
+              cursor: 'pointer',
+              borderRadius: 10,
+              borderLeft: `3px solid ${token.colorError}`,
+              borderColor: stockHealthFilter === 'OUT' ? token.colorError : token.colorBorderSecondary,
+            }}
+            styles={{ body: { padding: '12px 14px' } }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <Text type="secondary" style={{ fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Out of Stock
+              </Text>
+              <ExclamationCircleOutlined style={{ color: token.colorError, fontSize: 16 }} />
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: token.colorError, fontVariantNumeric: 'tabular-nums', lineHeight: 1.2 }}>
+              {kpiMetrics.outOfStockCount.toLocaleString()}
+            </div>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              Zero in-hand quantity
+            </Text>
+          </Card>
+
+          {/* Card 5: Store Inventory Value (Management-Only Eye Toggle) */}
+          <Card
+            size="small"
+            style={{
+              borderRadius: 10,
+              borderLeft: `3px solid ${token.colorInfo}`,
+              borderColor: token.colorBorderSecondary,
+            }}
+            styles={{ body: { padding: '12px 14px' } }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <Text type="secondary" style={{ fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Store Inventory Value
+              </Text>
+              {canRevealInventoryValue ? (
+                <Tooltip title={showInventoryValue ? 'Hide inventory value' : 'Reveal inventory value'}>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={showInventoryValue ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                    onClick={() => setShowInventoryValue((prev) => !prev)}
+                    aria-label={showInventoryValue ? 'Hide inventory value' : 'Reveal inventory value'}
+                    style={{
+                      color: token.colorTextSecondary,
+                      width: 24,
+                      height: 24,
+                      minWidth: 24,
+                      padding: 0,
+                    }}
+                  />
+                </Tooltip>
+              ) : (
+                <DollarOutlined style={{ color: token.colorInfo, fontSize: 16 }} />
+              )}
+            </div>
+            <div
+              title={
+                canRevealInventoryValue && showInventoryValue
+                  ? `Rs ${kpiMetrics.totalValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} PKR`
+                  : undefined
+              }
+              style={{
+                fontSize: 20,
+                fontWeight: 800,
+                color: token.colorText,
+                fontVariantNumeric: 'tabular-nums',
+                lineHeight: 1.25,
+              }}
+            >
+              {canRevealInventoryValue && showInventoryValue
+                ? formatCompactCurrency(kpiMetrics.totalValue)
+                : 'Rs •••••••'}
+            </div>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              {canRevealInventoryValue && showInventoryValue ? 'In-hand qty × unit cost' : 'Restricted financial value'}
+            </Text>
+          </Card>
+        </div>
         <StoreFilterBar
           loading={loading || lookupsLoading}
           fields={[
