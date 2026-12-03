@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   Alert, Table, Button, Input, Select, DatePicker, App, Modal, Tooltip,
@@ -17,7 +17,10 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
-import { ProcurementAdminActions, ProcurementDocActions } from '../../components/procurement/procurementActions';
+import { ProcurementAdminActions, ProcurementDocActions, useProcurementErrorDialog } from '../../components/procurement/procurementActions';
+import ProcurementSaveSuccess from '../../components/procurement/ProcurementSaveSuccess';
+import PoSaveConfirmSummary, { PoSaveSummary } from '../../components/procurement/PoSaveConfirmSummary';
+import { divisionPoPrefix } from '../../utils/poNumber';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { formatDecimal } from '../../utils/numberFormat';
 import { usePermission } from '../../hooks/usePermission';
@@ -454,6 +457,18 @@ const PurchaseOrderManagement: React.FC = () => {
   const [modalOrigin, setModalOrigin] = useState<'LOCAL' | 'IMPORT'>('LOCAL');
   const [linkedPrId, setLinkedPrId] = useState<string | undefined>(undefined);
   const [linkedQtId, setLinkedQtId] = useState<string | undefined>(undefined);
+
+  // PO Number: suggested from the division (PO-<DIV>-YYYY-XXXX) until the user edits it.
+  const poNumberEditedRef = useRef(false);
+  const poSuggestSeqRef = useRef(0);
+  const [poNumberSuggesting, setPoNumberSuggesting] = useState(false);
+
+  // Pre-save confirmation summary and auto-closing success pop-up.
+  const [pendingPoSave, setPendingPoSave] = useState<{ summary: PoSaveSummary; values: any } | null>(null);
+  const [poSaving, setPoSaving] = useState(false);
+  const [savedPoSuccess, setSavedPoSuccess] = useState<{ isEdit: boolean; poNumber: string; details: Array<{ label: string; value: React.ReactNode }> } | null>(null);
+  const closePoSuccess = useCallback(() => setSavedPoSuccess(null), []);
+  const showSaveError = useProcurementErrorDialog();
 
   // Global Confirmation Modal State (required for EVERY button action)
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({
@@ -892,20 +907,48 @@ const PurchaseOrderManagement: React.FC = () => {
   }, [searchParams]);
 
   // Open Create PO Modal
+  /** Fill the PO Number with the next division-prefixed number, unless the user has edited it. */
+  const suggestPoNumber = async (divisionId?: string) => {
+    if (poNumberEditedRef.current) return;
+    const seq = ++poSuggestSeqRef.current;
+    const div = divisions.find((d) => d.id === divisionId);
+    const prefix = div ? divisionPoPrefix(div.name, div.code) : '';
+    const year = dayjs().format('YYYY');
+    let suggested = prefix ? `PO-${prefix}-${year}-0001` : `PO-${year}-0001`;
+    setPoNumberSuggesting(true);
+    try {
+      const params = new URLSearchParams();
+      if (divisionId && /^[0-9a-f-]{36}$/i.test(divisionId)) params.set('divisionId', divisionId);
+      if (companyId) params.set('companyId', companyId);
+      const res: any = await apiService.get(`/procurement/orders/next-number?${params.toString()}`);
+      const fromServer = res?.data?.poNumber || res?.poNumber;
+      if (fromServer) suggested = fromServer;
+    } catch {
+      // Keep the locally built suggestion; the server still numbers the PO if this one is taken.
+    } finally {
+      if (seq === poSuggestSeqRef.current) setPoNumberSuggesting(false);
+    }
+    if (seq === poSuggestSeqRef.current && !poNumberEditedRef.current) {
+      form.setFieldsValue({ poCode: suggested });
+    }
+  };
+
   const handleOpenCreateModal = () => {
     setEditingItem(null);
     form.resetFields();
-    const nextPoNum = String(data.length + 1).padStart(4, '0');
+    poNumberEditedRef.current = false;
     const defaultWh = warehouses.find(w => w.name?.toLowerCase().includes('spi main') || w.warehouseCode === 'WH-002') || warehouses[0];
     const whId = defaultWh?.id || '';
     setSelectedWarehouseId(whId);
     setModalOrigin('LOCAL');
     setLinkedPrId(undefined);
     setLinkedQtId(undefined);
+    const initialDivisionId = (defaultWh as any)?.divisionId || divisions[0]?.id || 'div-wd';
+    void suggestPoNumber(initialDivisionId);
     form.setFieldsValue({
-      divisionId: (defaultWh as any)?.divisionId || divisions[0]?.id || 'div-wd',
+      divisionId: initialDivisionId,
       warehouseId: whId,
-      poCode: `PO-${nextPoNum}`,
+      poCode: '',
       purchaseOrigin: 'LOCAL',
       currencyCode: 'PKR',
       portOfDischarge: 'Karachi Port (KICT / PICT / QICT)',
@@ -943,6 +986,7 @@ const PurchaseOrderManagement: React.FC = () => {
     setModalOrigin(recOrigin);
     setLinkedPrId((record as any).requisitionId || undefined);
     setLinkedQtId((record as any).quotationId || undefined);
+    poNumberEditedRef.current = true;
     form.setFieldsValue({
       divisionId: (record as any).divisionId || (defaultWh as any)?.divisionId || divisions[0]?.id || 'div-wd',
       warehouseId: whId,
@@ -1288,16 +1332,45 @@ const PurchaseOrderManagement: React.FC = () => {
         return;
       }
 
-      setConfirmModal({
-        open: true,
-        title: editingItem ? 'Update Purchase Order' : 'Save Purchase Order',
-        message: `Are you sure you want to ${editingItem ? 'update' : 'create'} Purchase Order ${values.poCode}?`,
-        confirmText: 'Confirm & Save',
-        cancelText: 'Cancel',
-        isDanger: false,
-        onConfirm: async () => {
-          setConfirmModal((prev) => ({ ...prev, open: false }));
-          await executeSave(values);
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i].itemId) {
+          message.warning(`Please select a product for line #${i + 1}`);
+          return;
+        }
+      }
+
+      const originVal = String(values.purchaseOrigin || modalOrigin || 'LOCAL').toUpperCase() === 'IMPORT' ? 'IMPORT' : 'LOCAL';
+      const currency = originVal === 'IMPORT' ? (values.currencyCode || 'USD') : 'PKR';
+      const div = divisions.find((d) => d.id === values.divisionId);
+      const sup = suppliers.find((x) => x.id === (values.supplierId || editingItem?.supplierId));
+      const wh = warehouses.find((w) => w.id === (values.warehouseId || selectedWarehouseId));
+      setPendingPoSave({
+        values,
+        summary: {
+          isEdit: Boolean(editingItem),
+          poNumber: String(values.poCode || '').trim(),
+          divisionLabel: div ? div.name : '—',
+          supplierLabel: sup ? `${sup.supplierCode ? `${sup.supplierCode} — ` : ''}${sup.name}` : (editingItem?.supplier?.name || '—'),
+          origin: originVal,
+          currencyCode: currency,
+          exchangeRate: values.exchangeRate ? Number(values.exchangeRate) : undefined,
+          warehouseLabel: wh ? `${wh.warehouseCode} — ${wh.name}` : '—',
+          lines: lines.map((l, idx) => {
+            const it: any = itemsCatalog.find((c) => c.id === l.itemId);
+            return {
+              key: l.id || String(idx),
+              itemCode: l.itemCode || it?.itemCode || 'ITEM',
+              itemName: l.itemName || it?.name || it?.itemName || '—',
+              quantity: Number(l.quantity) || 0,
+              unit: l.uomCode || l.uomName || it?.uomCode || 'PCS',
+              rate: Number(l.unitPrice) || 0,
+              total: Number(l.lineTotal) || (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0),
+            };
+          }),
+          subtotal,
+          gstAmount,
+          discountAmount,
+          grandTotal,
         },
       });
     } catch {
@@ -1326,7 +1399,9 @@ const PurchaseOrderManagement: React.FC = () => {
       }
 
       const selectedSupplierId = values.supplierId || editingItem?.supplierId || suppliers[0]?.id;
-      const finalPoCode = values.poCode || editingItem?.poCode || `PO-${dayjs().format('YYYY')}-${Date.now().toString().slice(-4)}`;
+      // Blank PO Number: the server generates the division-prefixed number.
+      const enteredPoNumber = String(values.poCode || '').trim();
+      const finalPoCode = enteredPoNumber || editingItem?.poCode || undefined;
       const selectedWh = (values.warehouseId || selectedWarehouseId || '').trim() || undefined;
 
       const originVal = (values.purchaseOrigin || modalOrigin || 'LOCAL').toUpperCase();
@@ -1338,6 +1413,7 @@ const PurchaseOrderManagement: React.FC = () => {
         quotationId: linkedQtId || undefined,
         warehouseId: selectedWh,
         poCode: finalPoCode,
+        poNumber: finalPoCode,
         supplierId: selectedSupplierId,
         orderDate: values.orderDate ? dayjs(values.orderDate).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
         expectedDeliveryDate: values.expectedDeliveryDate
@@ -1381,25 +1457,47 @@ const PurchaseOrderManagement: React.FC = () => {
         }),
       };
 
+      let res: any;
       if (editingItem) {
-        await apiService.patch(`/procurement/orders/${editingItem.id}`, payload);
+        res = await apiService.patch(`/procurement/orders/${editingItem.id}`, payload);
       } else {
-        await apiService.post('/procurement/orders', payload);
+        res = await apiService.post('/procurement/orders', payload);
       }
+      const savedPo = res?.data || res || {};
+      const summary = pendingPoSave?.summary;
 
+      setPendingPoSave(null);
       setModalVisible(false);
       fetchData(page);
-
-      // Show the framed green checkmark result popup matching media_1790357129841.png!
-      setResultModal({
-        open: true,
-        title: 'Saved',
-        subtitle: `Purchase order ${finalPoCode} saved successfully`,
+      setSavedPoSuccess({
+        isEdit: Boolean(editingItem),
+        poNumber: savedPo.poCode || finalPoCode || '',
+        details: summary ? [
+          { label: 'Division', value: summary.divisionLabel },
+          { label: 'Supplier', value: summary.supplierLabel },
+          { label: 'Items', value: summary.lines.length },
+          {
+            label: 'Grand Total',
+            value: `${summary.currencyCode === 'PKR' ? 'Rs' : summary.currencyCode} ${summary.grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          },
+        ] : [],
       });
     } catch (error: any) {
-      const msg = error?.response?.data?.message;
-      const detail = Array.isArray(msg) ? msg.join(', ') : (msg || error?.message || 'Failed to save purchase order');
-      message.error(detail);
+      showSaveError(
+        editingItem ? 'Purchase order could not be updated' : 'Purchase order could not be saved',
+        error,
+        'Failed to save purchase order. Please try again.',
+      );
+    }
+  };
+
+  const confirmPoSave = async () => {
+    if (!pendingPoSave || poSaving) return;
+    setPoSaving(true);
+    try {
+      await executeSave(pendingPoSave.values);
+    } finally {
+      setPoSaving(false);
     }
   };
 
@@ -2229,7 +2327,34 @@ const PurchaseOrderManagement: React.FC = () => {
               description="Editing a confirmed document will recalculate order totals and receiving balances. Line quantities cannot be reduced below already received quantities. This override is recorded in the audit log."
             />
           )}
-          <Form form={form} layout="vertical">
+          <Form
+            form={form}
+            layout="vertical"
+            onValuesChange={(changed) => {
+              if ('divisionId' in changed) void suggestPoNumber(changed.divisionId);
+            }}
+          >
+            <Form.Item
+              name="poCode"
+              label={<span style={{ fontWeight: 600 }}><FileTextOutlined style={{ marginRight: 4 }} /> PO Number</span>}
+              extra={editingItem
+                ? 'Edit the number if needed. It must be unique within the company.'
+                : 'Suggested from the division (PO-<DIV>-YYYY-XXXX). You can change any part of it; leave blank to number it automatically.'}
+              rules={[{ max: 50, message: 'PO Number can be at most 50 characters' }]}
+              normalize={(v: string) => (typeof v === 'string' ? v.toUpperCase() : v)}
+            >
+              <Input
+                placeholder="PO-SPD-2026-0001"
+                maxLength={50}
+                allowClear
+                style={{ fontFamily: 'monospace', fontWeight: 700, maxWidth: 360 }}
+                suffix={poNumberSuggesting ? <Spin size="small" /> : null}
+                onChange={(e) => {
+                  poNumberEditedRef.current = Boolean(e.target.value.trim());
+                  if (!poNumberEditedRef.current && !editingItem) void suggestPoNumber(form.getFieldValue('divisionId'));
+                }}
+              />
+            </Form.Item>
             {/* Auto-load Reference Selector Card */}
             {!editingItem && (
               <div
@@ -2897,6 +3022,22 @@ const PurchaseOrderManagement: React.FC = () => {
           </Button>
         </div>
       </Modal>
+
+      {/* Centered pre-save summary and auto-closing (2.2 s) branded success pop-up */}
+      <PoSaveConfirmSummary
+        summary={pendingPoSave?.summary || null}
+        saving={poSaving}
+        onCancel={() => setPendingPoSave(null)}
+        onConfirm={() => void confirmPoSave()}
+      />
+      <ProcurementSaveSuccess
+        open={Boolean(savedPoSuccess)}
+        onClose={closePoSuccess}
+        title={savedPoSuccess?.isEdit ? 'Purchase Order Updated Successfully' : 'Purchase Order Saved Successfully'}
+        referenceLabel="PO #"
+        referenceNumber={savedPoSuccess?.poNumber || ''}
+        details={savedPoSuccess?.details || []}
+      />
 
       {/* 8. Framed Green Checkmark Result Dialog (Matches media_1790356963164 & 1790357129841) */}
       <Modal

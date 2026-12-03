@@ -63,6 +63,16 @@ export class PurchaseOrderController {
     return { success: true, ...result };
   }
 
+  @Get('next-number')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('procurement.order.view')
+  @ApiOperation({ summary: 'Suggested division-prefixed PO number (PO-<DIV>-YYYY-XXXX)' })
+  async nextNumber(@Req() req: any, @Query('divisionId') divisionId?: string, @Query('companyId') companyId?: string) {
+    const scopedCompanyId = resolveScopedCompanyId(req, companyId);
+    const poNumber = await this.service.suggestPoNumber(scopedCompanyId, divisionId || null);
+    return { success: true, data: { poNumber } };
+  }
+
   @Get('item-rates/latest')
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.order.view')

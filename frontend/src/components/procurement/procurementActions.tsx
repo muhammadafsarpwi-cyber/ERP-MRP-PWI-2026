@@ -49,6 +49,7 @@ export function useProcurementErrorDialog() {
     (title: string, err: unknown, fallback: string) => {
       modal.error({
         ...CENTERED_DIALOG,
+        zIndex: 2200,
         title,
         content: apiErrorMessage(err, fallback),
         okText: 'Close',

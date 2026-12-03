@@ -10,19 +10,20 @@ import {
   PlusOutlined, EditOutlined, SearchOutlined, SendOutlined, CheckOutlined,
   CloseOutlined, ReloadOutlined, ApartmentOutlined, ShopOutlined, GlobalOutlined,
   FileDoneOutlined, InfoCircleOutlined, PartitionOutlined, DeleteOutlined, EyeOutlined,
-  PrinterOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined,
+  PrinterOutlined, CalendarOutlined, ClockCircleOutlined,
   FileTextOutlined, ThunderboltOutlined, AlertOutlined, SlidersOutlined,
   RiseOutlined, DollarCircleOutlined, WarningOutlined, SyncOutlined, ShoppingOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import ProcurementSaveSuccess from '../../components/procurement/ProcurementSaveSuccess';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
-import { getLogoUrl, printHtmlContent } from '../../utils/printTemplates';
+import { printHtmlContent } from '../../utils/printTemplates';
 
 interface PurchaseRequisition {
   id: string;
@@ -171,6 +172,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
     currencyCode: string;
     totalEstimatedAmount: number;
   } | null>(null);
+  const closePrSuccess = useCallback(() => setSavedPrSuccess(null), []);
   const [form] = Form.useForm();
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
@@ -2608,96 +2610,23 @@ const PurchaseRequisitionManagement: React.FC = () => {
         )}
       </Modal>
 
-      {/* Branded Centered Success Modal with Company Logo */}
-      <Modal
-        centered
+      {/* Branded centered success pop-up: closes itself after 2.2 seconds */}
+      <ProcurementSaveSuccess
         open={Boolean(savedPrSuccess)}
-        onCancel={() => setSavedPrSuccess(null)}
-        width={460}
-        title={null}
-        footer={[
-          <div key="ok-wrap" style={{ display: 'flex', justifyContent: 'center', width: '100%' }}>
-            <Button
-              type="primary"
-              onClick={() => setSavedPrSuccess(null)}
-              style={{ minWidth: 120, fontWeight: 600 }}
-            >
-              OK
-            </Button>
-          </div>,
-        ]}
-      >
-        {savedPrSuccess && (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 12, padding: '8px 4px 4px' }}>
-            {getLogoUrl() && (
-              <img
-                src={getLogoUrl()}
-                alt="Company Logo"
-                style={{ height: 44, width: 'auto', objectFit: 'contain' }}
-              />
-            )}
-            <CheckCircleOutlined style={{ fontSize: 40, color: token.colorSuccess }} />
-            <div style={{ fontSize: 17, fontWeight: 800, color: token.colorText }}>
-              {savedPrSuccess.isEdit
-                ? 'Purchase Requisition Updated Successfully'
-                : 'Purchase Requisition Saved Successfully'}
-            </div>
-            <Tag
-              color="success"
-              style={{
-                fontSize: 14,
-                fontWeight: 800,
-                fontFamily: 'monospace',
-                padding: '4px 14px',
-                borderRadius: 6,
-                margin: 0,
-              }}
-            >
-              PR #: {savedPrSuccess.requisitionCode}
-            </Tag>
-            <div
-              style={{
-                width: '100%',
-                textAlign: 'left',
-                padding: '10px 14px',
-                borderRadius: 8,
-                background: token.colorFillAlter,
-                border: `1px solid ${token.colorBorderSecondary}`,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-                fontSize: 13,
-                color: token.colorText,
-              }}
-            >
-              <div>
-                <span style={{ color: token.colorTextSecondary }}>Division: </span>
-                <strong>{savedPrSuccess.divisionLabel}</strong>
-              </div>
-              <div>
-                <span style={{ color: token.colorTextSecondary }}>Store / Warehouse: </span>
-                <strong>{savedPrSuccess.warehouseLabel}</strong>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <span>
-                  <span style={{ color: token.colorTextSecondary }}>Items: </span>
-                  <strong>{savedPrSuccess.itemCount}</strong>
-                </span>
-                <span>
-                  <span style={{ color: token.colorTextSecondary }}>Total Estimated: </span>
-                  <strong style={{ color: token.colorSuccess, fontVariantNumeric: 'tabular-nums' }}>
-                    {savedPrSuccess.currencyCode === 'PKR' ? 'Rs ' : `${savedPrSuccess.currencyCode} `}
-                    {savedPrSuccess.totalEstimatedAmount.toLocaleString(undefined, {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </strong>
-                </span>
-              </div>
-            </div>
-          </div>
-        )}
-      </Modal>
+        onClose={closePrSuccess}
+        title={savedPrSuccess?.isEdit ? 'Purchase Requisition Updated Successfully' : 'Purchase Requisition Saved Successfully'}
+        referenceLabel="PR #"
+        referenceNumber={savedPrSuccess?.requisitionCode || ''}
+        details={savedPrSuccess ? [
+          { label: 'Division', value: savedPrSuccess.divisionLabel },
+          { label: 'Store / Warehouse', value: savedPrSuccess.warehouseLabel },
+          { label: 'Items', value: savedPrSuccess.itemCount },
+          {
+            label: 'Total Estimated',
+            value: `${savedPrSuccess.currencyCode === 'PKR' ? 'Rs' : savedPrSuccess.currencyCode} ${savedPrSuccess.totalEstimatedAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          },
+        ] : []}
+      />
     </Card>
   );
 };

@@ -7,6 +7,7 @@ import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { Item, Uom } from '../../item/entities';
 import { normalizeCurrency, resolveExchangeRate, isBaseCurrency, BASE_CURRENCY } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
+import { divisionPoPrefix, nextPoNumber, normalizePoNumber, poNumberStem } from '../utils/po-number.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 import { GoodsReceiptService } from './goods-receipt.service';
 import { PurchaseInvoiceService } from './purchase-invoice.service';
@@ -79,15 +80,49 @@ export class PurchaseOrderService {
     };
   }
 
-  async create(dto: CreatePurchaseOrderDto, userId?: string): Promise<PurchaseOrder> {
-    const existing = await this.repo.findOne({
-      where: { poCode: dto.poCode, companyId: dto.companyId },
-    });
-    if (existing) {
-      throw new ConflictException(`PO code '${dto.poCode}' already exists`);
+  /**
+   * Suggested next PO number for a division: PO-<DIV>-YYYY-XXXX
+   * (e.g. PO-SPD-2026-0007). The sequence continues from the highest number
+   * already used with the same prefix in the company.
+   */
+  async suggestPoNumber(companyId: string, divisionId?: string | null, year = new Date().getFullYear()): Promise<string> {
+    let prefix = '';
+    if (divisionId) {
+      const rows: any[] = await this.repo.manager.query(
+        `SELECT name, division_code FROM divisions WHERE id = $1 LIMIT 1`,
+        [divisionId],
+      ).catch(() => []);
+      if (rows?.[0]) prefix = divisionPoPrefix(rows[0].name, rows[0].division_code);
     }
+    const stem = poNumberStem(prefix, year);
+    const rows: any[] = await this.repo.manager.query(
+      `SELECT po_code FROM purchase_orders WHERE company_id = $1 AND UPPER(po_code) LIKE $2`,
+      [companyId, `${stem.toUpperCase()}%`],
+    ).catch(() => []);
+    return nextPoNumber(stem, (rows || []).map((r) => String(r.po_code)));
+  }
 
-    const { lines, purchaseType, divisionId, purchaseOrigin, ...restDto } = dto;
+  /** Rejects a PO number already used by another purchase order of the same company. */
+  private async assertPoNumberFree(poCode: string, companyId: string, exceptId?: string): Promise<void> {
+    const existing = await this.repo
+      .createQueryBuilder('po')
+      .where('po.companyId = :companyId', { companyId })
+      .andWhere('UPPER(TRIM(po.poCode)) = UPPER(:poCode)', { poCode })
+      .getOne();
+    if (existing && existing.id !== exceptId) {
+      throw new ConflictException(
+        `PO Number '${poCode}' is already used by another purchase order in this company. Enter a different PO Number.`,
+      );
+    }
+  }
+
+  async create(dto: CreatePurchaseOrderDto, userId?: string): Promise<PurchaseOrder> {
+    const entered = normalizePoNumber(dto.poNumber ?? dto.poCode);
+    const poCode = entered || (await this.suggestPoNumber(dto.companyId, dto.divisionId));
+    await this.assertPoNumberFree(poCode, dto.companyId);
+
+    const { lines, purchaseType, divisionId, purchaseOrigin, poNumber: _poNumber, ...rest } = dto;
+    const restDto = { ...rest, poCode };
     const origin = (purchaseOrigin || purchaseType || 'LOCAL').toUpperCase();
     const currencyCode = normalizeCurrency(restDto.currencyCode);
     const po = this.repo.create({
@@ -207,14 +242,10 @@ export class PurchaseOrderService {
       }
     }
 
-    if (dto.poCode && dto.poCode !== po.poCode) {
-      const existing = await this.repo.findOne({
-        where: { poCode: dto.poCode, companyId: po.companyId },
-      });
-      if (existing && existing.id !== id) {
-        throw new ConflictException(`PO code '${dto.poCode}' already exists`);
-      }
-      po.poCode = dto.poCode;
+    const enteredPoNumber = normalizePoNumber(dto.poNumber ?? dto.poCode);
+    if (enteredPoNumber && enteredPoNumber !== po.poCode) {
+      await this.assertPoNumberFree(enteredPoNumber, po.companyId, id);
+      po.poCode = enteredPoNumber;
     }
 
     if (dto.supplierId !== undefined) po.supplierId = dto.supplierId;

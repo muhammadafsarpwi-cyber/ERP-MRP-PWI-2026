@@ -130,11 +130,17 @@ export class CreatePurchaseOrderDto {
   @IsNotEmpty()
   companyId: string;
 
-  @ApiProperty({ description: 'PO code' })
+  @ApiPropertyOptional({ description: 'PO number (e.g. PO-SPD-2026-0001). Generated from the division when omitted.' })
   @IsString()
-  @IsNotEmpty()
+  @IsOptional()
   @MaxLength(50)
-  poCode: string;
+  poCode?: string;
+
+  @ApiPropertyOptional({ description: 'Alias of poCode: the PO number entered by the user.' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(50)
+  poNumber?: string;
 
   @ApiProperty({ description: 'Supplier ID' })
   @IsString()
@@ -307,6 +313,12 @@ export class UpdatePurchaseOrderDto {
   @IsOptional()
   @MaxLength(50)
   poCode?: string;
+
+  @ApiPropertyOptional({ description: 'Alias of poCode: the PO number entered by the user.' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(50)
+  poNumber?: string;
 
   @ApiPropertyOptional({ description: 'Supplier ID' })
   @IsString()
