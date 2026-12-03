@@ -2387,9 +2387,9 @@ const PurchaseOrderManagement: React.FC = () => {
           </Dropdown>
         ),
       },
-    ]);
-    return () => clearHeaderActions();
-  }, [canCreate, loading, page, data.length, exportingList, fetchData, handlePoListExport]);
+    ], routeTabId);
+    return () => clearHeaderActions(routeTabId);
+  }, [routeTabId, canCreate, loading, page, data.length, exportingList, fetchData, handlePoListExport]);
 
   return (
     <div className="po-page-container">
