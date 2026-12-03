@@ -1,0 +1,475 @@
+import dayjs from 'dayjs';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { buildZipUint8Array } from './openingStockSpreadsheet';
+import { getLogoUrl, printHtmlContent } from './printTemplates';
+import { triggerDownloadBlob } from './storeIssueExport';
+import { DEFAULT_COMPANY_NAME } from './whatsappTemplateRenderer';
+
+export interface PurchaseOrderListExportRow {
+  poCode: string;
+  orderDate: string;
+  expectedDeliveryDate: string;
+  supplierName: string;
+  divisionName: string;
+  origin: string;
+  status: string;
+  currencyCode: string;
+  totalAmount: number;
+  paidAmount: number;
+  dueAmount: number;
+  paymentStatus: string;
+}
+
+export interface PurchaseOrderListExportOptions {
+  rows: PurchaseOrderListExportRow[];
+  activeFilters: string[];
+}
+
+const COMPANY_SUBTITLE =
+  'Plot No. 23, Sector 16, Korangi Industrial Area, Karachi · NTN: 0819234-7 | STRN: 17-00-9812-001';
+
+const escHtml = (v: unknown): string =>
+  String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+const escXml = (v: unknown): string =>
+  String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+
+const fmtNum = (n: number, decimals = 2): string =>
+  Number(n || 0).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+
+async function loadLogoAsDataUrl(): Promise<string | null> {
+  try {
+    const logoUrl = getLogoUrl();
+    if (!logoUrl) return null;
+    const res = await fetch(logoUrl);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Logo read error'));
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/* ── 1. Print View ──────────────────────────────────────────────────────── */
+export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions): void {
+  const logoUrl = getLogoUrl();
+  const generatedAt = dayjs().format('DD-MMM-YYYY hh:mm A');
+  const filterText =
+    opts.activeFilters.length > 0
+      ? opts.activeFilters.join('  |  ')
+      : 'All Purchase Orders (No Active Filters)';
+
+  const totalAmountSum = opts.rows.reduce((s, r) => s + Number(r.totalAmount || 0), 0);
+  const totalPaidSum = opts.rows.reduce((s, r) => s + Number(r.paidAmount || 0), 0);
+  const totalDueSum = opts.rows.reduce((s, r) => s + Number(r.dueAmount || 0), 0);
+
+  const rowsHtml = opts.rows
+    .map(
+      (r, idx) => `
+      <tr>
+        <td style="text-align:center;">${idx + 1}</td>
+        <td style="font-family:monospace;font-weight:700;">${escHtml(r.poCode)}</td>
+        <td>${escHtml(r.orderDate)}</td>
+        <td>${escHtml(r.supplierName)}</td>
+        <td>${escHtml(r.divisionName)}</td>
+        <td style="text-align:center;">${escHtml(r.origin)}</td>
+        <td style="text-align:center;font-weight:600;">${escHtml(r.status)}</td>
+        <td style="text-align:right;font-weight:700;">${escHtml(r.currencyCode)} ${fmtNum(r.totalAmount)}</td>
+        <td style="text-align:right;">${fmtNum(r.paidAmount)}</td>
+        <td style="text-align:right;font-weight:600;">${fmtNum(r.dueAmount)}</td>
+        <td style="text-align:center;">${escHtml(r.paymentStatus)}</td>
+      </tr>`,
+    )
+    .join('');
+
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Purchase Orders Register</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; padding: 0; font-size: 10.5px; }
+    .hdr { display: flex; align-items: center; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 10px; }
+    .hdr-left { display: flex; align-items: center; gap: 12px; }
+    .hdr-logo { height: 42px; width: auto; object-fit: contain; }
+    .co-name { font-size: 16px; font-weight: 800; letter-spacing: 0.4px; }
+    .co-sub { font-size: 9.5px; color: #475569; margin-top: 2px; }
+    .doc-title { text-align: right; }
+    .doc-title h2 { margin: 0; font-size: 14px; font-weight: 800; color: #0f172a; }
+    .doc-meta { font-size: 9.5px; color: #475569; margin-top: 3px; }
+    .filters-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; margin-bottom: 10px; font-size: 10px; }
+    .kpi-row { display: flex; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    .kpi-pill { border: 1px solid #cbd5e1; border-radius: 6px; padding: 5px 10px; font-size: 10px; background: #ffffff; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: #0f172a; color: #ffffff; font-weight: 700; text-align: left; padding: 6px 7px; font-size: 9.5px; border: 1px solid #0f172a; }
+    td { padding: 5px 7px; border: 1px solid #cbd5e1; vertical-align: middle; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .ftr { margin-top: 10px; font-size: 9px; color: #64748b; display: flex; justify-content: space-between; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="hdr-left">
+      ${logoUrl ? `<img class="hdr-logo" src="${escHtml(logoUrl)}" alt="Company Logo" />` : ''}
+      <div>
+        <div class="co-name">${escHtml(DEFAULT_COMPANY_NAME.toUpperCase())}</div>
+        <div class="co-sub">${escHtml(COMPANY_SUBTITLE)}</div>
+      </div>
+    </div>
+    <div class="doc-title">
+      <h2>PURCHASE ORDERS REGISTER</h2>
+      <div class="doc-meta">Generated: ${escHtml(generatedAt)} &nbsp;|&nbsp; Records: ${opts.rows.length}</div>
+    </div>
+  </div>
+  <div class="filters-box"><strong>Active Filters:</strong> ${escHtml(filterText)}</div>
+  <div class="kpi-row">
+    <div class="kpi-pill"><strong>Total Orders:</strong> ${opts.rows.length}</div>
+    <div class="kpi-pill"><strong>Total Value:</strong> ${fmtNum(totalAmountSum)}</div>
+    <div class="kpi-pill"><strong>Total Paid:</strong> ${fmtNum(totalPaidSum)}</div>
+    <div class="kpi-pill"><strong>Total Due:</strong> ${fmtNum(totalDueSum)}</div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:28px;text-align:center;">#</th>
+        <th style="width:118px;">PO Number</th>
+        <th style="width:76px;">Order Date</th>
+        <th>Supplier</th>
+        <th style="width:125px;">Division</th>
+        <th style="width:55px;text-align:center;">Origin</th>
+        <th style="width:92px;text-align:center;">Status</th>
+        <th style="width:105px;text-align:right;">Total Amount</th>
+        <th style="width:88px;text-align:right;">Paid</th>
+        <th style="width:88px;text-align:right;">Due</th>
+        <th style="width:72px;text-align:center;">Settlement</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <div class="ftr">
+    <span>Procurement Department · PWI ERP System</span>
+    <span>Printed on ${escHtml(generatedAt)}</span>
+  </div>
+</body>
+</html>`;
+
+  printHtmlContent(html, 'Purchase Orders Register');
+}
+
+/* ── 2. Professional PDF (jsPDF + Company Logo) ─────────────────────────── */
+export async function downloadPurchaseOrdersPdf(opts: PurchaseOrderListExportOptions): Promise<void> {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const logoDataUrl = await loadLogoAsDataUrl();
+
+  let textX = 12;
+  if (logoDataUrl) {
+    try {
+      doc.addImage(logoDataUrl, 'PNG', 12, 8, 22, 13);
+      textX = 37;
+    } catch {
+      textX = 12;
+    }
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(15, 23, 42);
+  doc.text(DEFAULT_COMPANY_NAME.toUpperCase(), textX, 13);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(COMPANY_SUBTITLE, textX, 18);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text('PURCHASE ORDERS REGISTER', pageWidth - 12, 13, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Generated: ${dayjs().format('DD-MMM-YYYY hh:mm A')}  |  Records: ${opts.rows.length}`,
+    pageWidth - 12,
+    18,
+    { align: 'right' },
+  );
+
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.line(12, 23, pageWidth - 12, 23);
+
+  const filterText = `Filters: ${opts.activeFilters.length > 0 ? opts.activeFilters.join(' | ') : 'All Purchase Orders'}`;
+  const filterLines = doc.splitTextToSize(filterText, pageWidth - 24);
+  doc.setFontSize(8);
+  doc.setTextColor(51, 65, 85);
+  doc.text(filterLines, 12, 28);
+
+  const startY = 28 + filterLines.length * 4 + 3;
+  autoTable(doc, {
+    startY,
+    head: [
+      ['#', 'PO Number', 'Date', 'Supplier', 'Division', 'Origin', 'Status', 'Total Amount', 'Paid', 'Due', 'Settlement'],
+    ],
+    body: opts.rows.map((r, i) => [
+      String(i + 1),
+      r.poCode,
+      r.orderDate,
+      r.supplierName,
+      r.divisionName,
+      r.origin,
+      r.status,
+      `${r.currencyCode} ${fmtNum(r.totalAmount)}`,
+      fmtNum(r.paidAmount),
+      fmtNum(r.dueAmount),
+      r.paymentStatus,
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 1.8, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 9 },
+      5: { halign: 'center' },
+      6: { halign: 'center' },
+      7: { halign: 'right' },
+      8: { halign: 'right' },
+      9: { halign: 'right' },
+      10: { halign: 'center' },
+    },
+    margin: { left: 12, right: 12 },
+  });
+
+  doc.save(`Purchase-Orders-Register-${dayjs().format('YYYYMMDD-HHmm')}.pdf`);
+}
+
+/* ── 3. Formatted Excel (.xlsx) ─────────────────────────────────────────── */
+function colLetters(idx: number): string {
+  let n = idx + 1;
+  let s = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+export function downloadPurchaseOrdersXlsx(opts: PurchaseOrderListExportOptions): void {
+  const headers = [
+    '#',
+    'PO Number',
+    'Order Date',
+    'Expected Delivery',
+    'Supplier',
+    'Division',
+    'Origin',
+    'Status',
+    'Currency',
+    'Total Amount',
+    'Paid Amount',
+    'Due Amount',
+    'Settlement',
+  ];
+
+  const filterSummary =
+    opts.activeFilters.length > 0 ? opts.activeFilters.join(' | ') : 'All Purchase Orders';
+  const generatedStr = dayjs().format('DD-MMM-YYYY hh:mm A');
+
+  const sheetRows: string[] = [];
+  const addTextRow = (rowNum: number, values: string[], styleIdx: number) => {
+    const cells = values
+      .map(
+        (v, c) =>
+          `<c r="${colLetters(c)}${rowNum}" t="inlineStr" s="${styleIdx}"><is><t>${escXml(v)}</t></is></c>`,
+      )
+      .join('');
+    sheetRows.push(`<row r="${rowNum}">${cells}</row>`);
+  };
+
+  addTextRow(1, [`${DEFAULT_COMPANY_NAME.toUpperCase()} — PURCHASE ORDERS REGISTER`], 1);
+  addTextRow(2, [COMPANY_SUBTITLE], 2);
+  addTextRow(3, [`Generated: ${generatedStr} | Records: ${opts.rows.length} | Filters: ${filterSummary}`], 2);
+  addTextRow(4, [''], 0);
+  addTextRow(5, headers, 3);
+
+  opts.rows.forEach((r, idx) => {
+    const rowNum = 6 + idx;
+    const vals: Array<{ type: 'str' | 'num'; val: string | number }> = [
+      { type: 'num', val: idx + 1 },
+      { type: 'str', val: r.poCode },
+      { type: 'str', val: r.orderDate },
+      { type: 'str', val: r.expectedDeliveryDate },
+      { type: 'str', val: r.supplierName },
+      { type: 'str', val: r.divisionName },
+      { type: 'str', val: r.origin },
+      { type: 'str', val: r.status },
+      { type: 'str', val: r.currencyCode },
+      { type: 'num', val: r.totalAmount },
+      { type: 'num', val: r.paidAmount },
+      { type: 'num', val: r.dueAmount },
+      { type: 'str', val: r.paymentStatus },
+    ];
+    const cells = vals
+      .map((cell, c) => {
+        const ref = `${colLetters(c)}${rowNum}`;
+        if (cell.type === 'num') {
+          return `<c r="${ref}" s="4"><v>${Number.isFinite(Number(cell.val)) ? Number(cell.val) : 0}</v></c>`;
+        }
+        return `<c r="${ref}" t="inlineStr" s="5"><is><t>${escXml(cell.val)}</t></is></c>`;
+      })
+      .join('');
+    sheetRows.push(`<row r="${rowNum}">${cells}</row>`);
+  });
+
+  const colWidths = [6, 20, 14, 16, 30, 22, 10, 16, 10, 16, 16, 16, 14];
+  const colsXml = colWidths
+    .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
+    .join('');
+
+  const lastCol = colLetters(headers.length - 1);
+  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cols>${colsXml}</cols>
+  <sheetData>${sheetRows.join('')}</sheetData>
+  <mergeCells count="3">
+    <mergeCell ref="A1:${lastCol}1"/>
+    <mergeCell ref="A2:${lastCol}2"/>
+    <mergeCell ref="A3:${lastCol}3"/>
+  </mergeCells>
+</worksheet>`;
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="4">
+    <font><sz val="10"/><name val="Calibri"/></font>
+    <font><b/><sz val="13"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
+    <font><sz val="9"/><color rgb="FF475569"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="thin"><color rgb="FFCBD5E1"/></top>
+      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="6">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyNumberFormat="1"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+  </cellXfs>
+</styleSheet>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Purchase Orders" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`;
+
+  const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const zipBytes = buildZipUint8Array([
+    { name: '[Content_Types].xml', content: contentTypesXml },
+    { name: '_rels/.rels', content: relsXml },
+    { name: 'xl/workbook.xml', content: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', content: wbRelsXml },
+    { name: 'xl/styles.xml', content: stylesXml },
+    { name: 'xl/worksheets/sheet1.xml', content: sheetXml },
+  ]);
+
+  const blob = new Blob([zipBytes as BlobPart], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerDownloadBlob(blob, `Purchase-Orders-Register-${dayjs().format('YYYYMMDD-HHmm')}.xlsx`);
+}
+
+/* ── 4. Download CSV ────────────────────────────────────────────────────── */
+export function downloadPurchaseOrdersCsv(opts: PurchaseOrderListExportOptions): void {
+  const headers = [
+    'PO Number',
+    'Order Date',
+    'Expected Delivery',
+    'Supplier',
+    'Division',
+    'Origin',
+    'Status',
+    'Currency',
+    'Total Amount',
+    'Paid Amount',
+    'Due Amount',
+    'Settlement',
+  ];
+  const csvEsc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [
+    headers.map(csvEsc).join(','),
+    ...opts.rows.map((r) =>
+      [
+        r.poCode,
+        r.orderDate,
+        r.expectedDeliveryDate,
+        r.supplierName,
+        r.divisionName,
+        r.origin,
+        r.status,
+        r.currencyCode,
+        r.totalAmount.toFixed(2),
+        r.paidAmount.toFixed(2),
+        r.dueAmount.toFixed(2),
+        r.paymentStatus,
+      ]
+        .map(csvEsc)
+        .join(','),
+    ),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  triggerDownloadBlob(blob, `Purchase-Orders-Register-${dayjs().format('YYYYMMDD-HHmm')}.csv`);
+}

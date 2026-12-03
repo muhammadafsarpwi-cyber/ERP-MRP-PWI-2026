@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import {
-  Alert, Table, Button, Checkbox, Input, Select, DatePicker, App, Modal, Tooltip,
+  Alert, Table, Button, Checkbox, Dropdown, Input, Select, DatePicker, App, Modal, Tooltip,
   Row, Col, Form, InputNumber, Tag, Badge, Progress, Spin, Card, Space, Segmented, theme,
 } from 'antd';
 import {
@@ -13,6 +13,7 @@ import {
   BarcodeOutlined, CarOutlined, WalletOutlined, UserOutlined,
   ClearOutlined, ApartmentOutlined, SafetyCertificateOutlined,
   ShopOutlined, CheckCircleOutlined, GlobalOutlined, WhatsAppOutlined,
+  DownloadOutlined, DownOutlined, FileExcelOutlined, FilePdfOutlined, NumberOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -24,6 +25,17 @@ import { divisionPoPrefix } from '../../utils/poNumber';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { formatDecimal } from '../../utils/numberFormat';
 import { usePermission } from '../../hooks/usePermission';
+import { useHeaderActions } from '../../components/layout/headerActionsStore';
+import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
+import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
+import {
+  printPurchaseOrdersReport,
+  downloadPurchaseOrdersPdf,
+  downloadPurchaseOrdersXlsx,
+  downloadPurchaseOrdersCsv,
+  type PurchaseOrderListExportRow,
+  type PurchaseOrderListExportOptions,
+} from '../../utils/purchaseOrderListExport';
 import { printPurchaseOrderDocument, printTableList, printGatePassDocument } from '../../utils/printTemplates';
 import {
   DEFAULT_COMPANY_NAME,
@@ -414,23 +426,26 @@ const PurchaseOrderManagement: React.FC = () => {
 
   // Filters state
   const [showFilters, setShowFilters] = useState(false);
+  const [filterPoCode, setFilterPoCode] = useState<string | undefined>(undefined);
+  const [filterDivision, setFilterDivision] = useState<string | undefined>(undefined);
   const [filterSupplier, setFilterSupplier] = useState<string | undefined>(undefined);
   const [filterPayment, setFilterPayment] = useState<string | undefined>(undefined);
+  const [datePreset, setDatePreset] = useState<'ALL' | 'THIS_WEEK' | 'THIS_MONTH' | 'TODAY' | 'LAST_MONTH' | 'CUSTOM'>('ALL');
   const [filterDateFrom, setFilterDateFrom] = useState<dayjs.Dayjs | null>(null);
   const [filterDateTo, setFilterDateTo] = useState<dayjs.Dayjs | null>(null);
-
-  const activeFilterCount = useMemo(() => {
-    let count = 0;
-    if (filterSupplier) count++;
-    if (filterPayment) count++;
-    if (filterDateFrom) count++;
-    if (filterDateTo) count++;
-    return count;
-  }, [filterSupplier, filterPayment, filterDateFrom, filterDateTo]);
+  const [exportingList, setExportingList] = useState(false);
 
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { token } = theme.useToken();
+  const routeTabId = location.pathname || '/procurement/orders';
+
+  useEffect(() => {
+    const store = useHeaderActions.getState();
+    store.claimActionsSlot(routeTabId);
+    return () => store.releaseActionsSlot(routeTabId);
+  }, [routeTabId]);
   const [quotationsList, setQuotationsList] = useState<any[]>([]);
   const [requisitionsList, setRequisitionsList] = useState<any[]>([]);
 
@@ -881,7 +896,21 @@ const PurchaseOrderManagement: React.FC = () => {
       const response = await apiService.get<{ data: PurchaseOrder[]; total: number }>('/procurement/orders', params);
       let loaded = response.data || [];
 
-      // Client-side date and payment filtering if specified
+      // Client-side PO #, division, date, and payment filtering if specified
+      if (filterPoCode) {
+        loaded = loaded.filter((po) => String(po.poCode || '').toUpperCase() === filterPoCode.toUpperCase());
+      }
+      if (filterDivision) {
+        const divObj = divisions.find((d) => d.id === filterDivision);
+        loaded = loaded.filter((po) => {
+          const poDivId = (po as any).divisionId || (po as any).division?.id || (po as any).warehouse?.divisionId;
+          if (poDivId) return poDivId === filterDivision;
+          if (divObj?.name && po.divisionName) {
+            return po.divisionName.toLowerCase().includes(divObj.name.toLowerCase());
+          }
+          return false;
+        });
+      }
       if (filterDateFrom) {
         loaded = loaded.filter((po) => po.orderDate && dayjs(po.orderDate).isAfter(filterDateFrom.subtract(1, 'day')));
       }
@@ -905,11 +934,105 @@ const PurchaseOrderManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, filterSupplier, filterPayment, filterDateFrom, filterDateTo, activeChevron, originFilter, pageSize, message]);
+  }, [search, filterPoCode, filterDivision, filterSupplier, filterPayment, filterDateFrom, filterDateTo, activeChevron, originFilter, pageSize, divisions, message]);
 
   useEffect(() => {
     fetchData(page);
   }, [page, fetchData]);
+
+  const handleDatePresetChange = useCallback(
+    (val?: string) => {
+      const preset = (val as 'ALL' | 'THIS_WEEK' | 'THIS_MONTH' | 'TODAY' | 'LAST_MONTH' | 'CUSTOM') || 'ALL';
+      setDatePreset(preset);
+      const now = dayjs();
+      if (preset === 'TODAY') {
+        setFilterDateFrom(now.startOf('day'));
+        setFilterDateTo(now.endOf('day'));
+      } else if (preset === 'THIS_WEEK') {
+        setFilterDateFrom(now.startOf('week'));
+        setFilterDateTo(now.endOf('day'));
+      } else if (preset === 'THIS_MONTH') {
+        setFilterDateFrom(now.startOf('month'));
+        setFilterDateTo(now.endOf('day'));
+      } else if (preset === 'LAST_MONTH') {
+        const prev = now.subtract(1, 'month');
+        setFilterDateFrom(prev.startOf('month'));
+        setFilterDateTo(prev.endOf('month'));
+      } else if (preset === 'ALL') {
+        setFilterDateFrom(null);
+        setFilterDateTo(null);
+      }
+      setPage(1);
+    },
+    [],
+  );
+
+  const availablePoNumbers = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    data.forEach((po) => {
+      const code = String(po.poCode || '').trim();
+      if (code && !seen.has(code)) {
+        seen.add(code);
+        out.push(code);
+      }
+    });
+    return out;
+  }, [data]);
+
+  const filterChips = useMemo(() => {
+    const chips: Array<{ key: string; label: string; value: string }> = [];
+    if (filterPoCode) chips.push({ key: 'poCode', label: 'PO #', value: filterPoCode });
+    if (originFilter !== 'ALL') chips.push({ key: 'origin', label: 'Origin', value: originFilter === 'LOCAL' ? 'Local' : 'Import' });
+    if (filterSupplier) {
+      const s = suppliers.find((x) => x.id === filterSupplier);
+      chips.push({ key: 'supplier', label: 'Supplier', value: s?.name || filterSupplier });
+    }
+    if (filterDivision) {
+      const d = divisions.find((x) => x.id === filterDivision);
+      chips.push({ key: 'division', label: 'Division', value: d?.name || filterDivision });
+    }
+    if (filterPayment) {
+      chips.push({ key: 'payment', label: 'Payment', value: filterPayment === 'Partial' ? 'Partially Paid' : filterPayment });
+    }
+    if (datePreset !== 'ALL') {
+      const presetLabels: Record<string, string> = {
+        THIS_WEEK: 'This Week',
+        THIS_MONTH: 'This Month',
+        TODAY: 'Today',
+        LAST_MONTH: 'Last Month',
+        CUSTOM: 'Custom',
+      };
+      const rangeVal =
+        datePreset === 'CUSTOM' && (filterDateFrom || filterDateTo)
+          ? `${filterDateFrom ? filterDateFrom.format('DD-MMM') : '...'} to ${filterDateTo ? filterDateTo.format('DD-MMM') : '...'}`
+          : presetLabels[datePreset] || datePreset;
+      chips.push({ key: 'date', label: 'Date', value: rangeVal });
+    } else if (filterDateFrom || filterDateTo) {
+      chips.push({
+        key: 'date',
+        label: 'Date',
+        value: `${filterDateFrom ? filterDateFrom.format('DD-MMM') : '...'} to ${filterDateTo ? filterDateTo.format('DD-MMM') : '...'}`,
+      });
+    }
+    return chips;
+  }, [filterPoCode, originFilter, filterSupplier, filterDivision, filterPayment, datePreset, filterDateFrom, filterDateTo, suppliers, divisions]);
+
+  const activeFilterCount = filterChips.length;
+
+  const handleRemoveFilterChip = (key: string) => {
+    if (key === 'poCode') setFilterPoCode(undefined);
+    else if (key === 'origin') setOriginFilter('ALL');
+    else if (key === 'supplier') setFilterSupplier(undefined);
+    else if (key === 'division') setFilterDivision(undefined);
+    else if (key === 'payment') setFilterPayment(undefined);
+    else if (key === 'date') {
+      setDatePreset('ALL');
+      setFilterDateFrom(null);
+      setFilterDateTo(null);
+    }
+    setPage(1);
+  };
 
   // Compute status counts for Chevrons
   const statusCounts = useMemo(() => {
@@ -931,14 +1054,82 @@ const PurchaseOrderManagement: React.FC = () => {
 
   // Reset all filters
   const handleClearFilters = () => {
+    setFilterPoCode(undefined);
+    setFilterDivision(undefined);
+    setOriginFilter('ALL');
     setFilterSupplier(undefined);
     setFilterPayment(undefined);
+    setDatePreset('ALL');
     setFilterDateFrom(null);
     setFilterDateTo(null);
     setSearch('');
     setActiveChevron('ALL');
     setPage(1);
   };
+
+  const buildPoListExportOptions = useCallback((): PurchaseOrderListExportOptions => {
+    const activeFilters: string[] = [];
+    if (activeChevron !== 'ALL') activeFilters.push(`Stage: ${activeChevron}`);
+    filterChips.forEach((c) => activeFilters.push(`${c.label}: ${c.value}`));
+    if (search.trim()) activeFilters.push(`Search: "${search.trim()}"`);
+
+    const rows: PurchaseOrderListExportRow[] = data.map((po) => {
+      const st = getPoSettlement(po);
+      const paymentStatus =
+        st.due <= 0.005 && Number(po.totalAmount || 0) > 0
+          ? 'Paid'
+          : st.paid > 0
+            ? 'Partially Paid'
+            : 'Due';
+      const divObj = divisions.find((d) => d.id === ((po as any).divisionId || (po as any).division?.id));
+      return {
+        poCode: po.poCode || '—',
+        orderDate: po.orderDate ? dayjs(po.orderDate).format('DD-MMM-YYYY') : '—',
+        expectedDeliveryDate: po.expectedDeliveryDate ? dayjs(po.expectedDeliveryDate).format('DD-MMM-YYYY') : '—',
+        supplierName: po.supplier?.name || po.supplierName || '—',
+        divisionName: po.divisionName || divObj?.name || '—',
+        origin: String((po as any).purchaseOrigin || (po as any).purchaseType || 'LOCAL').toUpperCase(),
+        status: String(po.status || 'DRAFT').replace(/_/g, ' '),
+        currencyCode: po.currencyCode || 'PKR',
+        totalAmount: Number(po.totalAmount || 0),
+        paidAmount: st.paid,
+        dueAmount: st.due,
+        paymentStatus,
+      };
+    });
+    return { rows, activeFilters };
+  }, [data, activeChevron, filterChips, search, divisions]);
+
+  const handlePoListExport = useCallback(
+    async (kind: 'print' | 'pdf' | 'xlsx' | 'csv') => {
+      if (data.length === 0) {
+        message.warning('No purchase orders match the current filters to export.');
+        return;
+      }
+      setExportingList(true);
+      try {
+        const opts = buildPoListExportOptions();
+        if (kind === 'print') {
+          printPurchaseOrdersReport(opts);
+        } else if (kind === 'pdf') {
+          await downloadPurchaseOrdersPdf(opts);
+          message.success('Purchase Orders PDF downloaded.');
+        } else if (kind === 'xlsx') {
+          downloadPurchaseOrdersXlsx(opts);
+          message.success('Purchase Orders Excel (.xlsx) downloaded.');
+        } else {
+          downloadPurchaseOrdersCsv(opts);
+          message.success('Purchase Orders CSV downloaded.');
+        }
+      } catch (err) {
+        console.error('PO list export error:', err);
+        message.error('Failed to export Purchase Orders.');
+      } finally {
+        setExportingList(false);
+      }
+    },
+    [data.length, buildPoListExportOptions, message],
+  );
 
   const handleQuotationSelect = async (quotationId: string | null) => {
     setLinkedQtId(quotationId || undefined);
@@ -2119,57 +2310,90 @@ const PurchaseOrderManagement: React.FC = () => {
     },
   ];
 
-  return (
-    <div className="po-page-container">
-      {/* 1. Top Bar with Breadcrumbs & Action Buttons */}
-      <div className="po-top-bar">
-        <div className="po-breadcrumb-section">
-          <h2 className="po-page-title-row">
-            <ShoppingCartOutlined className="po-page-title-icon" /> Purchase Orders
-          </h2>
-          <div className="po-breadcrumb-links">
-            <span>🏠 Home</span>
-            <span>/</span>
-            <span>Purchase Orders</span>
-          </div>
-        </div>
-
-        <div className="po-top-actions">
-          {canCreate && (
-            <Button
-              type="primary"
-              className="btn-new-po"
-              icon={<PlusOutlined />}
-              onClick={handleOpenCreateModal}
-            >
-              + New Purchase Order
-            </Button>
-          )}
+  // Register + New Purchase Order, Refresh, and Export ▾ in the top main page header
+  useEffect(() => {
+    const { setHeaderActions, clearHeaderActions } = useHeaderActions.getState();
+    setHeaderActions([
+      ...(canCreate
+        ? [
+            {
+              key: 'po-new',
+              node: (
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={handleOpenCreateModal}
+                  style={{ fontWeight: 600 }}
+                >
+                  New Purchase Order
+                </Button>
+              ),
+            },
+          ]
+        : []),
+      {
+        key: 'po-refresh',
+        node: (
           <Button
-            className="btn-top-util"
             icon={<ReloadOutlined />}
-            onClick={() => fetchData(page)}
+            loading={loading}
+            onClick={() => void fetchData(page)}
           >
             Refresh
           </Button>
-          <Button
-            className="btn-top-util"
-            icon={<FileTextOutlined />}
-            onClick={handleExportCSV}
+        ),
+      },
+      {
+        key: 'po-export',
+        node: (
+          <Dropdown
+            disabled={data.length === 0 || exportingList}
+            menu={{
+              items: [
+                {
+                  key: 'print',
+                  label: 'Print View',
+                  icon: <PrinterOutlined />,
+                  onClick: () => void handlePoListExport('print'),
+                },
+                {
+                  key: 'pdf',
+                  label: 'Download PDF',
+                  icon: <FilePdfOutlined />,
+                  onClick: () => void handlePoListExport('pdf'),
+                },
+                {
+                  key: 'xlsx',
+                  label: 'Download Excel (.xlsx)',
+                  icon: <FileExcelOutlined />,
+                  onClick: () => void handlePoListExport('xlsx'),
+                },
+                {
+                  key: 'csv',
+                  label: 'Download CSV',
+                  icon: <FileTextOutlined />,
+                  onClick: () => void handlePoListExport('csv'),
+                },
+              ],
+            }}
           >
-            CSV
-          </Button>
-          <Button
-            className="btn-top-util"
-            icon={<PrinterOutlined />}
-            onClick={handlePrintList}
-          >
-            Print
-          </Button>
-        </div>
-      </div>
+            <Button
+              icon={<DownloadOutlined />}
+              loading={exportingList}
+              disabled={data.length === 0}
+            >
+              Export <DownOutlined style={{ fontSize: 11 }} />
+            </Button>
+          </Dropdown>
+        ),
+      },
+    ]);
+    return () => clearHeaderActions();
+  }, [canCreate, loading, page, data.length, exportingList, fetchData, handlePoListExport]);
 
-      {/* 2. Process Chevrons Workflow Tracker (Exact copy of media_1790356757915.png) */}
+  return (
+    <div className="po-page-container">
+      {/* 1. Process Chevrons Workflow Tracker */}
       <div className="po-chevron-container">
         <div
           className={`po-chevron-step po-chevron-all ${activeChevron === 'ALL' ? 'active' : ''}`}
@@ -2203,214 +2427,297 @@ const PurchaseOrderManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* 4. Table Section Container */}
+      {/* 2. Table Section Container */}
       <div className="po-table-card">
-        <div className="po-table-toolbar">
-          <div className="po-search-control">
-            <span>Search:</span>
-            <Input
-              className="po-search-input"
-              placeholder="Search purchase orders..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onPressEnter={() => fetchData(1)}
-              allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-            />
-          </div>
-
-          <Button
-            icon={<FilterOutlined />}
-            onClick={() => setShowFilters((prev) => !prev)}
-            type={showFilters ? 'primary' : 'default'}
-            style={{ fontWeight: 600 }}
-          >
-            Filters
-            {activeFilterCount > 0 && (
-              <Badge
-                count={activeFilterCount}
-                style={{
-                  marginLeft: 6,
-                  backgroundColor: showFilters ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                  color: showFilters ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
-                }}
-              />
-            )}
-          </Button>
-
-          <Segmented
-            value={originFilter}
-            onChange={(val) => setOriginFilter(val as 'ALL' | 'LOCAL' | 'IMPORT')}
-            options={[
-              { label: 'All POs', value: 'ALL' },
-              { label: 'Local', value: 'LOCAL' },
-              { label: 'Import', value: 'IMPORT' },
-            ]}
-          />
-
-          <div style={{ flex: 1 }} />
-
-          <div className="po-entries-control">
-            <span>Show</span>
-            <Select
-              value={pageSize}
-              onChange={(val) => { setPageSize(val); setPage(1); }}
-              options={[
-                { value: 10, label: '10' },
-                { value: 25, label: '25' },
-                { value: 50, label: '50' },
-                { value: 100, label: '100' },
-              ]}
-              style={{ width: 72 }}
-            />
-            <span>entries</span>
-          </div>
-        </div>
-
-        {/* Collapsible Panel with ALL Filters */}
-        {showFilters && (
+        {/* Standardized Command Center Filter Toolbar (Search First -> Filters Button Second) */}
+        <section
+          aria-label="Purchase Order Filters"
+          style={{
+            background: token.colorBgContainer,
+            borderBottom: `1px solid ${token.colorBorderSecondary}`,
+            padding: '12px 16px',
+          }}
+        >
           <div
             style={{
               display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-              padding: '12px 14px',
-              background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
-              border: '1px solid var(--theme-border, #e2e8f0)',
-              borderRadius: 8,
-              margin: '0 16px 14px 16px',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              paddingBottom: showFilters ? 10 : 0,
+              borderBottom: showFilters ? `1px solid ${token.colorBorderSecondary}` : 'none',
+              marginBottom: showFilters ? 12 : 0,
             }}
           >
-            {/* Header: Title + Active Count + Close */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
-                <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
-                  Filter Purchase Orders
-                </span>
-                {activeFilterCount > 0 && (
-                  <Tag color="blue" style={{ margin: 0, borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
-                    {activeFilterCount} Active
-                  </Tag>
-                )}
-              </div>
-              <Button
-                type="text"
-                size="small"
-                icon={<CloseOutlined />}
-                onClick={() => setShowFilters(false)}
-                style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 12 }}
-                title="Close Filters"
-              >
-                Close
-              </Button>
-            </div>
-
-            {/* Grid of the 4 Filter Items */}
-            <div className="po-filters-grid">
-              <div className="po-filter-item">
-                <label className="po-filter-label">
-                  <CarOutlined style={{ color: '#0284c7' }} /> SUPPLIER
-                </label>
-                <Select
-                  allowClear
-                  placeholder="All suppliers"
-                  className="po-filter-select"
-                  value={filterSupplier}
-                  onChange={setFilterSupplier}
-                  options={[
-                    { value: undefined as any, label: 'All suppliers' },
-                    ...suppliers.map((s) => ({ value: s.id, label: s.name })),
-                  ]}
-                />
-              </div>
-
-              <div className="po-filter-item">
-                <label className="po-filter-label">
-                  <WalletOutlined style={{ color: '#10b981' }} /> PAYMENT
-                </label>
-                <Select
-                  allowClear
-                  placeholder="Any"
-                  className="po-filter-select"
-                  value={filterPayment}
-                  onChange={setFilterPayment}
-                  options={[
-                    { value: undefined as any, label: 'Any' },
-                    { value: 'Paid', label: 'Paid' },
-                    { value: 'Due', label: 'Due' },
-                    { value: 'Partial', label: 'Partially Paid' },
-                  ]}
-                />
-              </div>
-
-              <div className="po-filter-item">
-                <label className="po-filter-label">
-                  <CalendarOutlined style={{ color: '#6366f1' }} /> DATE FROM
-                </label>
-                <DatePicker
-                  format="MM/DD/YYYY"
-                  placeholder="mm/dd/yyyy"
-                  className="po-filter-input"
-                  value={filterDateFrom}
-                  onChange={setFilterDateFrom}
-                />
-              </div>
-
-              <div className="po-filter-item">
-                <label className="po-filter-label">
-                  <CalendarOutlined style={{ color: '#6366f1' }} /> DATE TO
-                </label>
-                <DatePicker
-                  format="MM/DD/YYYY"
-                  placeholder="mm/dd/yyyy"
-                  className="po-filter-input"
-                  value={filterDateTo}
-                  onChange={setFilterDateTo}
-                />
-              </div>
-            </div>
-
-            {/* Footer with Clear Filters and Apply Filters inside */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-                paddingTop: 8,
-                borderTop: '1px solid var(--theme-border, #e2e8f0)',
+            <FilterToolbarLead
+              search={{
+                value: search,
+                onChange: (val) => {
+                  setSearch(val);
+                  setPage(1);
+                },
+                placeholder: 'Search purchase orders, PO #, supplier...',
+                width: 300,
               }}
-            >
-              <Button
-                icon={<ClearOutlined />}
-                onClick={handleClearFilters}
-                danger={activeFilterCount > 0}
-              >
-                Clear Filters
-              </Button>
+              toggle={{
+                open: showFilters,
+                onToggle: () => setShowFilters((prev) => !prev),
+                count: activeFilterCount,
+              }}
+              chips={filterChips}
+              onRemoveChip={handleRemoveFilterChip}
+              onClearAll={handleClearFilters}
+              showClearAll={activeFilterCount > 0 || Boolean(search.trim())}
+            />
 
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Button onClick={() => setShowFilters(false)}>
-                  Close
-                </Button>
-                <Button
-                  type="primary"
-                  icon={<FilterOutlined />}
-                  onClick={() => {
-                    fetchData(1);
-                    setShowFilters(false);
-                  }}
-                  loading={loading}
-                  style={{ fontWeight: 600 }}
-                >
-                  Apply Filters
-                </Button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ minWidth: 195 }}>
+                <CardSelectDropdown
+                  label="Date Range"
+                  title="Select Date Range"
+                  allLabel="All Dates"
+                  icon={<CalendarOutlined />}
+                  options={[
+                    { id: 'THIS_WEEK', name: 'This Week' },
+                    { id: 'THIS_MONTH', name: 'This Month' },
+                    { id: 'TODAY', name: 'Today' },
+                    { id: 'LAST_MONTH', name: 'Last Month' },
+                    { id: 'CUSTOM', name: 'Custom' },
+                  ]}
+                  activeId={datePreset === 'ALL' ? undefined : datePreset}
+                  onSelect={handleDatePresetChange}
+                  badgeBg={token.colorInfoBg}
+                  badgeColor={token.colorInfoText}
+                />
+              </div>
+
+              <div className="po-entries-control">
+                <span>Show</span>
+                <Select
+                  value={pageSize}
+                  onChange={(val) => { setPageSize(val); setPage(1); }}
+                  options={[
+                    { value: 10, label: '10' },
+                    { value: 25, label: '25' },
+                    { value: 50, label: '50' },
+                    { value: 100, label: '100' },
+                  ]}
+                  style={{ width: 72 }}
+                />
+                <span>entries</span>
               </div>
             </div>
           </div>
-        )}
+
+          {/* Expandable Card-Style Filter Grid */}
+          {showFilters && (
+            <>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                  gap: 10,
+                  alignItems: 'stretch',
+                }}
+              >
+                <CardSelectDropdown
+                  label="PO Number"
+                  title="Select PO Number"
+                  allLabel="All PO Numbers"
+                  icon={<NumberOutlined />}
+                  options={availablePoNumbers.map((code) => ({ id: code, name: code }))}
+                  activeId={filterPoCode}
+                  onSelect={(val) => {
+                    setFilterPoCode(val || undefined);
+                    setPage(1);
+                  }}
+                  badgeBg={token.colorPrimaryBg}
+                  badgeColor={token.colorPrimaryText}
+                />
+
+                <CardSelectDropdown
+                  label="Origin"
+                  title="Select Purchase Origin"
+                  allLabel="All POs"
+                  icon={<GlobalOutlined />}
+                  options={[
+                    { id: 'LOCAL', name: 'Local' },
+                    { id: 'IMPORT', name: 'Import' },
+                  ]}
+                  activeId={originFilter === 'ALL' ? undefined : originFilter}
+                  onSelect={(val) => {
+                    setOriginFilter((val as 'LOCAL' | 'IMPORT') || 'ALL');
+                    setPage(1);
+                  }}
+                  badgeBg={token.colorInfoBg}
+                  badgeColor={token.colorInfoText}
+                />
+
+                <CardSelectDropdown
+                  label="Supplier"
+                  title="Select Supplier"
+                  allLabel="All Suppliers"
+                  icon={<CarOutlined />}
+                  options={suppliers.map((s) => ({
+                    id: s.id,
+                    name: s.name,
+                    code: s.supplierCode,
+                  }))}
+                  activeId={filterSupplier}
+                  onSelect={(val) => {
+                    setFilterSupplier(val || undefined);
+                    setPage(1);
+                  }}
+                  badgeBg={token.colorWarningBg}
+                  badgeColor={token.colorWarningText}
+                />
+
+                <CardSelectDropdown
+                  label="Division"
+                  title="Select Division"
+                  allLabel="All Divisions"
+                  icon={<ApartmentOutlined />}
+                  options={divisions.map((d) => ({
+                    id: d.id,
+                    name: d.name,
+                    code: d.code,
+                  }))}
+                  activeId={filterDivision}
+                  onSelect={(val) => {
+                    setFilterDivision(val || undefined);
+                    setPage(1);
+                  }}
+                  badgeBg={token.colorPrimaryBg}
+                  badgeColor={token.colorPrimaryText}
+                />
+
+                <CardSelectDropdown
+                  label="Payment / Settlement"
+                  title="Select Payment Status"
+                  allLabel="Any Settlement"
+                  icon={<WalletOutlined />}
+                  options={[
+                    { id: 'Paid', name: 'Paid' },
+                    { id: 'Due', name: 'Due' },
+                    { id: 'Partial', name: 'Partially Paid' },
+                  ]}
+                  activeId={filterPayment}
+                  onSelect={(val) => {
+                    setFilterPayment(val || undefined);
+                    setPage(1);
+                  }}
+                  badgeBg={token.colorSuccessBg}
+                  badgeColor={token.colorSuccessText}
+                />
+
+                {/* Card 6: DATE FROM / DATE TO */}
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'center',
+                    gap: 4,
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    background: token.colorBgContainer,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      letterSpacing: '0.06em',
+                      textTransform: 'uppercase',
+                      color: token.colorTextSecondary,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                  >
+                    <CalendarOutlined style={{ color: token.colorInfo }} />
+                    DATE FROM / DATE TO
+                  </span>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <DatePicker
+                      size="small"
+                      format="DD-MMM-YYYY"
+                      placeholder="From"
+                      value={filterDateFrom}
+                      onChange={(d) => {
+                        setDatePreset(d || filterDateTo ? 'CUSTOM' : 'ALL');
+                        setFilterDateFrom(d);
+                        setPage(1);
+                      }}
+                      style={{ flex: 1, minWidth: 0 }}
+                    />
+                    <DatePicker
+                      size="small"
+                      format="DD-MMM-YYYY"
+                      placeholder="To"
+                      value={filterDateTo}
+                      onChange={(d) => {
+                        setDatePreset(d || filterDateFrom ? 'CUSTOM' : 'ALL');
+                        setFilterDateTo(d);
+                        setPage(1);
+                      }}
+                      style={{ flex: 1, minWidth: 0 }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Single Clean Bottom Action Row */}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  paddingTop: 10,
+                  marginTop: 10,
+                  borderTop: `1px solid ${token.colorBorderSecondary}`,
+                }}
+              >
+                <Button
+                  icon={<ClearOutlined />}
+                  onClick={handleClearFilters}
+                  disabled={activeFilterCount === 0 && !search.trim()}
+                  style={{ borderRadius: 8 }}
+                >
+                  Clear Filters
+                </Button>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button onClick={() => setShowFilters(false)} style={{ borderRadius: 8 }}>
+                    Close
+                  </Button>
+                  <Button
+                    type="primary"
+                    icon={<FilterOutlined />}
+                    onClick={() => {
+                      void fetchData(1);
+                      setShowFilters(false);
+                    }}
+                    loading={loading}
+                    style={{
+                      fontWeight: 600,
+                      borderRadius: 8,
+                      minWidth: 130,
+                      background: token.colorSuccess,
+                      borderColor: token.colorSuccess,
+                      color: token.colorTextLightSolid,
+                    }}
+                  >
+                    Apply Filters
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
 
         <Table
           columns={columns}
