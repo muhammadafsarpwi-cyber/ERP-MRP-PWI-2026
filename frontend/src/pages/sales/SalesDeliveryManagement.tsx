@@ -375,6 +375,10 @@ interface NormalizedSocOrderMeta {
 
 const roundDelivery2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
+/** SOC-2026-5832 and SOC-2026-05832 are the same order (matches backend normalizeSoc). */
+const normalizeSocKey = (raw?: string | null): string =>
+  String(raw ?? '').toUpperCase().replace(/\s+/g, '').replace(/-0+(\d)/g, '-$1');
+
 const inferCleanPackagingSize = (
   rawSize: any,
   uomCode: string,
@@ -450,7 +454,7 @@ const reconcileDeliveriesPointInTime = (
     const soId = so.id ? String(so.id).trim() : '';
     if (!orderNum && !soId) return;
 
-    const existing = (orderNum ? socOrderByNum.get(orderNum.toUpperCase()) : undefined) || (soId ? socOrderById.get(soId) : undefined);
+    const existing = (orderNum ? socOrderByNum.get(normalizeSocKey(orderNum)) : undefined) || (soId ? socOrderById.get(soId) : undefined);
     const rawItems = Array.isArray(so.items) ? so.items : [];
     if (existing && existing.items.length > 0 && rawItems.length === 0) return;
 
@@ -501,7 +505,7 @@ const reconcileDeliveriesPointInTime = (
       items: normalizedItems.length > 0 ? normalizedItems : (existing?.items || []),
     };
 
-    if (orderNum) socOrderByNum.set(orderNum.toUpperCase(), meta);
+    if (orderNum) socOrderByNum.set(normalizeSocKey(orderNum), meta);
     if (soId) socOrderById.set(soId, meta);
   };
 
@@ -543,7 +547,7 @@ const reconcileDeliveriesPointInTime = (
 
     const headerSocDisplay = rawHeaderSoc ? String(rawHeaderSoc).trim() : '';
     const headerSocKey = headerSocDisplay
-      ? headerSocDisplay.toUpperCase()
+      ? normalizeSocKey(headerSocDisplay)
       : (d.salesOrderId ? `ID:${d.salesOrderId}` : '');
 
     if (headerSocKey) {
@@ -577,7 +581,7 @@ const reconcileDeliveriesPointInTime = (
         extractSocTokenFromText(ln?.description) ||
         headerSocDisplay;
       const socDisplay = lineSocRaw ? String(lineSocRaw).trim() : '';
-      const socKey = socDisplay ? socDisplay.toUpperCase() : headerSocKey;
+      const socKey = socDisplay ? normalizeSocKey(socDisplay) : headerSocKey;
 
       const rawName = sm?.itemName || ln?.item?.name || ln?.itemName || ln?.description || `Item ${idx + 1}`;
       const cleanName = String(rawName)
@@ -686,14 +690,17 @@ const reconcileDeliveriesPointInTime = (
 
   for (const [socKey, sortedDelivs] of deliveriesBySoc.entries()) {
     const firstDeliv = sortedDelivs[0];
+    // A line tagged for another SOC must never borrow the DN header order's quantities.
+    const headerMatchesSoc = headerSocKeyByDelivery.get(firstDeliv?.id)?.socKey === socKey;
     const socOrder =
       socOrderByNum.get(socKey) ||
-      (firstDeliv?.salesOrderId ? socOrderById.get(firstDeliv.salesOrderId) : undefined);
+      (headerMatchesSoc && firstDeliv?.salesOrderId ? socOrderById.get(firstDeliv.salesOrderId) : undefined);
 
     const firstUnits = resolveDeliveryUnits(firstDeliv, divisionsList);
-    const origFirstSocSummary = (firstDeliv?.salesOrdersSummary || []).find(
-      (s: any) => String(s?.socNumber || '').trim().toUpperCase() === socKey,
-    );
+    const findApiSoc = (deliv: SalesDelivery | undefined): any =>
+      ((deliv as any)?.salesOrdersSummary || []).find((s: any) => normalizeSocKey(s?.socNumber) === socKey);
+    const origFirstSocSummary = findApiSoc(firstDeliv);
+    const firstHasSingleSoc = ((firstDeliv as any)?.salesOrdersSummary || []).length <= 1;
 
     let socOrderQty = 0;
     let socOrderPkg = 0;
@@ -702,37 +709,39 @@ const reconcileDeliveriesPointInTime = (
       socOrderPkg = roundDelivery2(socOrder.items.reduce((acc, oi) => acc + oi.packageQuantity, 0));
     } else {
       socOrderQty = roundDelivery2(
-        Number(origFirstSocSummary?.totalOrderQuantity ?? firstDeliv?.totalOrderQuantity ?? 0),
+        Number(origFirstSocSummary?.totalOrderQuantity ?? (firstHasSingleSoc ? firstDeliv?.totalOrderQuantity : 0) ?? 0),
       );
-      const rawOrderPkg = origFirstSocSummary?.totalOrderCartons ?? firstDeliv?.totalOrderCartons;
-      socOrderPkg = calcCleanPackageCount(
-        socOrderQty,
-        firstUnits.defaultPkgSize,
-        firstUnits.uom,
-        rawOrderPkg,
-      );
+      const rawOrderPkg =
+        origFirstSocSummary?.totalOrderCartons ?? (firstHasSingleSoc ? firstDeliv?.totalOrderCartons : undefined);
+      socOrderPkg =
+        socOrderQty > 0 && Number(rawOrderPkg) > 0
+          ? roundDelivery2(Number(rawOrderPkg))
+          : calcCleanPackageCount(socOrderQty, firstUnits.defaultPkgSize, firstUnits.uom, rawOrderPkg);
     }
 
-    // Seed baseline prior dispatch ONLY if the earliest loaded delivery in window explicitly carries prior history
-    let runningSocQty =
-      firstDeliv?.totalPreviousQuantity != null && Number(firstDeliv.totalPreviousQuantity) > 0
-        ? roundDelivery2(Number(firstDeliv.totalPreviousQuantity))
-        : 0;
-    let runningSocPkg =
-      firstDeliv?.totalPreviousCartons != null && Number(firstDeliv.totalPreviousCartons) > 0
-        ? roundDelivery2(Number(firstDeliv.totalPreviousCartons))
-        : 0;
+    // One packaging ratio per SOC: every SOC-level carton figure is derived from its base quantity,
+    // so Ordered, Previous, This, Cumulative and Balance can never mix cartons with base units.
+    const socPkgSize =
+      socOrderQty > 0 && socOrderPkg > 0 ? socOrderQty / socOrderPkg : firstUnits.defaultPkgSize;
+    const socToPkg = (qty: number): number =>
+      socPkgSize > 1 ? roundDelivery2(qty / socPkgSize) : roundDelivery2(qty);
+
+    // Seed prior dispatch from THIS SOC's own point-in-time history (never the DN-wide total across SOCs).
+    const seedPrevQty = Number(
+      origFirstSocSummary?.previousQuantity ?? origFirstSocSummary?.previousDispatchedQuantity ?? 0,
+    );
+    let runningSocQty = Number.isFinite(seedPrevQty) && seedPrevQty > 0 ? roundDelivery2(seedPrevQty) : 0;
 
     const runningItemQty = new Map<string, number>();
-    const runningItemPkg = new Map<string, number>();
 
     sortedDelivs.forEach((deliv, seqIdx) => {
       const pLines = (preparedLinesByDelivery.get(deliv.id) || []).filter((pl) => pl.socKey === socKey);
-      const socPrevQty = roundDelivery2(runningSocQty);
-      const socPrevPkg = roundDelivery2(runningSocPkg);
+      // Prefer the server's point-in-time previous for this SOC: it sees every delivery, not just the loaded page.
+      const apiSoc = seqIdx === 0 ? origFirstSocSummary : findApiSoc(deliv);
+      const apiPrevQty = Number(apiSoc?.previousQuantity ?? apiSoc?.previousDispatchedQuantity);
+      const socPrevQty = roundDelivery2(Number.isFinite(apiPrevQty) && apiPrevQty >= 0 ? apiPrevQty : runningSocQty);
 
       let thisSocQty = 0;
-      let thisSocPkg = 0;
       let primarySocUom = firstUnits.uom;
       let primarySocPkgUnit = firstUnits.pkgUnit;
 
@@ -746,6 +755,7 @@ const reconcileDeliveriesPointInTime = (
         const resolvedUom = matchedSoi?.uomCode || pl.uomCode || firstUnits.uom;
         const resolvedPkgSize = matchedSoi?.packagingSize || pl.packagingSize || firstUnits.defaultPkgSize;
         const resolvedPkgUnit = matchedSoi?.packagingUnit || pl.packagingUnit || firstUnits.pkgUnit;
+        const toPkg = (qty: number): number => calcCleanPackageCount(qty, resolvedPkgSize, resolvedUom);
 
         if (idxInSoc === 0) {
           primarySocUom = resolvedUom;
@@ -759,31 +769,17 @@ const reconcileDeliveriesPointInTime = (
             ? `CODE:${String(matchedSoi?.itemCode || pl.itemCode).toUpperCase()}`
             : `NAME:${pl.itemName.toUpperCase()}`);
 
-        if (seqIdx === 0 && !runningItemQty.has(itemTrackKey) && pl.fallbackPrevQty && pl.fallbackPrevQty > 0) {
-          runningItemQty.set(itemTrackKey, roundDelivery2(pl.fallbackPrevQty));
-          runningItemPkg.set(
-            itemTrackKey,
-            calcCleanPackageCount(pl.fallbackPrevQty, resolvedPkgSize, resolvedUom),
-          );
-        }
-
-        const prevQty = roundDelivery2(runningItemQty.get(itemTrackKey) || 0);
-        const prevPkg = roundDelivery2(runningItemPkg.get(itemTrackKey) || 0);
+        const apiItemPrev = Number(pl.fallbackPrevQty);
+        const prevQty = roundDelivery2(
+          Number.isFinite(apiItemPrev) && apiItemPrev >= 0 ? apiItemPrev : runningItemQty.get(itemTrackKey) || 0,
+        );
         const dispQty = pl.dispatchedQty;
-        const dispPkg = calcCleanPackageCount(dispQty, resolvedPkgSize, resolvedUom, pl.dispatchedPkg);
         const cumQty = roundDelivery2(prevQty + dispQty);
-        const cumPkg = roundDelivery2(prevPkg + dispPkg);
-
         runningItemQty.set(itemTrackKey, cumQty);
-        runningItemPkg.set(itemTrackKey, cumPkg);
-
         thisSocQty = roundDelivery2(thisSocQty + dispQty);
-        thisSocPkg = roundDelivery2(thisSocPkg + dispPkg);
 
         const ordQty = matchedSoi ? matchedSoi.quantity : pl.fallbackOrderedQty;
-        const ordPkg = matchedSoi ? matchedSoi.packageQuantity : pl.fallbackOrderedPkg;
         const balQty = ordQty > 0 ? Math.max(0, roundDelivery2(ordQty - cumQty)) : 0;
-        const balPkg = ordPkg > 0 ? Math.max(0, roundDelivery2(ordPkg - cumPkg)) : 0;
         const pct =
           ordQty > 0
             ? Math.min(100, Math.round((cumQty / ordQty) * 100))
@@ -798,15 +794,15 @@ const reconcileDeliveriesPointInTime = (
           itemName: pl.itemName || matchedSoi?.itemName || 'Item',
           socNumber: pl.socDisplay || socOrder?.orderNumber || undefined,
           orderedQuantity: ordQty,
-          orderedCartons: ordPkg,
+          orderedCartons: toPkg(ordQty),
           previousDispatchedQuantity: prevQty,
-          previousDispatchedCartons: prevPkg,
+          previousDispatchedCartons: toPkg(prevQty),
           dispatchedQuantity: dispQty,
-          dispatchedCartons: dispPkg,
+          dispatchedCartons: toPkg(dispQty),
           totalShippedQuantity: cumQty,
-          totalShippedCartons: cumPkg,
+          totalShippedCartons: toPkg(cumQty),
           balanceQuantity: balQty,
-          balanceCartons: balPkg,
+          balanceCartons: toPkg(balQty),
           completionPercent: pct,
           isCompleted: isDone,
           uom: resolvedUom,
@@ -816,60 +812,44 @@ const reconcileDeliveriesPointInTime = (
       });
 
       if (pLines.length === 0) {
-        const delivUnits = resolveDeliveryUnits(deliv, divisionsList);
-        thisSocQty = roundDelivery2(Number(deliv.totalDispatchQuantity ?? 0));
-        thisSocPkg = calcCleanPackageCount(
-          thisSocQty,
-          delivUnits.defaultPkgSize,
-          delivUnits.uom,
-          deliv.totalDispatchCartons,
-        );
+        thisSocQty = roundDelivery2(Number(apiSoc?.thisDeliveryQuantity ?? deliv.totalDispatchQuantity ?? 0));
       }
 
       const socCumQty = roundDelivery2(socPrevQty + thisSocQty);
-      const socCumPkg = roundDelivery2(socPrevPkg + thisSocPkg);
       runningSocQty = socCumQty;
-      runningSocPkg = socCumPkg;
 
       const socBalQty = socOrderQty > 0 ? Math.max(0, roundDelivery2(socOrderQty - socCumQty)) : 0;
-      const socBalPkg = socOrderPkg > 0 ? Math.max(0, roundDelivery2(socOrderPkg - socCumPkg)) : 0;
-      const socPct =
-        socOrderQty > 0
-          ? Math.min(100, Math.round((socCumQty / socOrderQty) * 100))
-          : socOrderPkg > 0
-            ? Math.min(100, Math.round((socCumPkg / socOrderPkg) * 100))
-            : 100;
-      const socDone =
-        (socOrderQty > 0 && socBalQty <= 0.001) ||
-        (socOrderQty === 0 && socOrderPkg > 0 && socBalPkg <= 0.001);
+      const socPct = socOrderQty > 0 ? Math.min(100, Math.round((socCumQty / socOrderQty) * 100)) : 100;
+      const socDone = socOrderQty > 0 && socBalQty <= 0.001;
 
       const socDisplayLabel =
         socOrder?.orderNumber ||
         pLines[0]?.socDisplay ||
+        apiSoc?.socNumber ||
         headerSocKeyByDelivery.get(deliv.id)?.socDisplay ||
         socKey;
 
       const listForDeliv = computedSocByDeliv.get(deliv.id) || [];
       listForDeliv.push({
         socNumber: socDisplayLabel,
-        salesOrderId: socOrder?.id || deliv.salesOrderId || null,
+        salesOrderId: socOrder?.id || (headerMatchesSoc ? deliv.salesOrderId : null) || apiSoc?.salesOrderId || null,
         uom: primarySocUom,
         packagingUnit: primarySocPkgUnit,
         dispatchOrdinal: seqIdx + 1,
         totalSocDispatches: sortedDelivs.length,
         isFinalDispatch: socDone,
         previousQuantity: socPrevQty,
-        previousCartons: socPrevPkg,
+        previousCartons: socToPkg(socPrevQty),
         previousDispatchedQuantity: socPrevQty,
-        previousDispatchedCartons: socPrevPkg,
+        previousDispatchedCartons: socToPkg(socPrevQty),
         thisDeliveryQuantity: thisSocQty,
-        thisDeliveryCartons: thisSocPkg,
+        thisDeliveryCartons: socToPkg(thisSocQty),
         totalOrderQuantity: socOrderQty,
         totalOrderCartons: socOrderPkg,
         totalShippedQuantity: socCumQty,
-        totalShippedCartons: socCumPkg,
+        totalShippedCartons: socToPkg(socCumQty),
         balanceQuantity: socBalQty,
-        balanceCartons: socBalPkg,
+        balanceCartons: socToPkg(socBalQty),
         completionPercent: socPct,
         isCompleted: socDone,
       });
