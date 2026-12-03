@@ -64,8 +64,8 @@ const PLATFORM_PRESETS: Record<AiProviderPlatform, PlatformPreset> = {
   google_gemini: {
     label: 'Google AI Studio (Gemini)',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-2.0-flash',
-    recommendedModels: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-pro'],
+    defaultModel: 'gemini-2.5-flash',
+    recommendedModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'],
     helperUrl: 'https://aistudio.google.com/apikey',
     helperText: 'Get Google AI Studio API Key ↗',
     placeholderKey: 'AIzaSy...',

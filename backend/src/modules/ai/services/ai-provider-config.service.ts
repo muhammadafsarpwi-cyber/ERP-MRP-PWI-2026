@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, FindOptionsWhere, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, FindOptionsWhere, IsNull, Repository } from 'typeorm';
 import {
   AiProviderConfig,
   AiProviderPlatform,
@@ -92,6 +92,23 @@ export class AiProviderConfigService {
   }
 
   /**
+   * Clear existing primary-default flags safely via QueryBuilder (avoids TypeORM
+   * "Empty criteria(s) are not allowed for the update method" when orgId is absent).
+   */
+  private async clearPrimaryDefaults(manager: EntityManager, orgId?: string): Promise<void> {
+    const qb = manager
+      .createQueryBuilder()
+      .update(AiProviderConfig)
+      .set({ isPrimaryDefault: false });
+    if (orgId) {
+      qb.where('org_id = :orgId OR org_id IS NULL', { orgId });
+    } else {
+      qb.where('is_primary_default = true');
+    }
+    await qb.execute();
+  }
+
+  /**
    * Create a new AI provider config.
    */
   async create(dto: CreateAiProviderConfigDto, orgId?: string): Promise<MaskedAiProviderConfig> {
@@ -99,11 +116,7 @@ export class AiProviderConfigService {
     return this.dataSource.transaction(async (manager) => {
       // If setting as primary, clear any existing primary in this org
       if (dto.isPrimaryDefault) {
-        await manager.update(
-          AiProviderConfig,
-          orgId ? { orgId } : {},
-          { isPrimaryDefault: false },
-        );
+        await this.clearPrimaryDefaults(manager, orgId);
       }
 
       const entity = manager.create(AiProviderConfig, {
@@ -154,11 +167,7 @@ export class AiProviderConfigService {
 
       // If switching to primary, reset other primaries
       if (dto.isPrimaryDefault && !existing.isPrimaryDefault) {
-        await manager.update(
-          AiProviderConfig,
-          orgId ? { orgId } : {},
-          { isPrimaryDefault: false },
-        );
+        await this.clearPrimaryDefaults(manager, orgId);
       }
 
       if (dto.providerPlatform) existing.providerPlatform = dto.providerPlatform;
@@ -191,11 +200,7 @@ export class AiProviderConfigService {
       }
 
       // Unset all existing primaries
-      await manager.update(
-        AiProviderConfig,
-        orgId ? { orgId } : {},
-        { isPrimaryDefault: false },
-      );
+      await this.clearPrimaryDefaults(manager, orgId);
 
       target.isPrimaryDefault = true;
       target.isEnabled = true; // Ensure primary is also enabled
@@ -313,14 +318,21 @@ export class AiProviderConfigService {
    * Map database entity to safe masked DTO.
    */
   private toMasked(entity: AiProviderConfig): MaskedAiProviderConfig {
-    const rawKey = entity.encryptedApiKey ? decryptSecret(entity.encryptedApiKey) : '';
+    let rawKey = '';
+    if (entity.encryptedApiKey) {
+      try {
+        rawKey = decryptSecret(entity.encryptedApiKey);
+      } catch {
+        rawKey = '';
+      }
+    }
     return {
       id: entity.id,
       orgId: entity.orgId,
       providerPlatform: entity.providerPlatform,
       configurationLabel: entity.configurationLabel,
-      maskedApiKey: rawKey ? maskApiKey(rawKey) : 'Not Configured',
-      hasApiKey: Boolean(rawKey),
+      maskedApiKey: rawKey ? maskApiKey(rawKey) : (entity.encryptedApiKey ? '••••••••' : 'Not Configured'),
+      hasApiKey: Boolean(rawKey || entity.encryptedApiKey),
       modelId: entity.modelId,
       baseApiUrl: entity.baseApiUrl,
       temperature: Number(entity.temperature),
