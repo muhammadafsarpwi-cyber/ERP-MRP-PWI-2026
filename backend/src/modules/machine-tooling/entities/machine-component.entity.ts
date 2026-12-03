@@ -100,4 +100,8 @@ export class MachineComponent extends BaseEntity {
 
   @Column({ type: 'text', nullable: true })
   description: string | null;
+
+  /** Raise a Preventive Maintenance job card automatically when the component reaches 100 % of its target life. */
+  @Column({ name: 'auto_pm_on_life_end', type: 'boolean', default: false })
+  autoPmOnLifeEnd: boolean;
 }

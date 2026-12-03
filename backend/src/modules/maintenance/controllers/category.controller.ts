@@ -1,15 +1,17 @@
 import {
-  Controller, Get, Post, Put, Body, Param, Query, UseGuards,
+  Controller, Get, Post, Put, Body, Param, Query, UseGuards, Req,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { SupabaseJwtGuard } from '../../auth/guards';
 import { PermissionGuard, RequirePermission } from '../../auth/guards';
 import { MaintenanceCategoryService } from '../services';
 import { CreateCategoryDto, UpdateCategoryDto } from '../dto';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 
 @ApiTags('Maintenance - Categories')
 @ApiBearerAuth()
-@UseGuards(SupabaseJwtGuard, PermissionGuard)
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, PermissionGuard)
 @Controller('master-data/maintenance/categories')
 export class MaintenanceCategoryController {
   constructor(private readonly categoryService: MaintenanceCategoryService) {}
@@ -17,8 +19,8 @@ export class MaintenanceCategoryController {
   @Get('complaint')
   @RequirePermission('maintenance.category.view')
   @ApiOperation({ summary: 'List complaint categories' })
-  getComplaintCategories(@Query('companyId') companyId?: string) {
-    return this.categoryService.findComplaintCategories(companyId);
+  getComplaintCategories(@Req() req: any, @Query('companyId') companyId?: string) {
+    return this.categoryService.findComplaintCategories(resolveScopedCompanyId(req, companyId));
   }
 
   @Post('complaint')
@@ -38,8 +40,8 @@ export class MaintenanceCategoryController {
   @Get('root-cause')
   @RequirePermission('maintenance.category.view')
   @ApiOperation({ summary: 'List root cause categories' })
-  getRootCauseCategories(@Query('companyId') companyId?: string) {
-    return this.categoryService.findRootCauseCategories(companyId);
+  getRootCauseCategories(@Req() req: any, @Query('companyId') companyId?: string) {
+    return this.categoryService.findRootCauseCategories(resolveScopedCompanyId(req, companyId));
   }
 
   @Post('root-cause')
@@ -59,8 +61,8 @@ export class MaintenanceCategoryController {
   @Get('failure')
   @RequirePermission('maintenance.category.view')
   @ApiOperation({ summary: 'List failure categories' })
-  getFailureCategories(@Query('companyId') companyId?: string) {
-    return this.categoryService.findFailureCategories(companyId);
+  getFailureCategories(@Req() req: any, @Query('companyId') companyId?: string) {
+    return this.categoryService.findFailureCategories(resolveScopedCompanyId(req, companyId));
   }
 
   @Post('failure')

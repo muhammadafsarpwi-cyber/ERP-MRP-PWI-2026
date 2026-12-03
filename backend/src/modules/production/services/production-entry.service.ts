@@ -1,4 +1,4 @@
-import { getMachineBreakdownState, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
+import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
@@ -3471,6 +3471,15 @@ addToDept(org, {
   }
 
   /** C3: machine breakdown state for the Production Entry form banner. */
+  /** Machines under breakdown in an area on the entry date (warning for entries posted without a machine). */
+  async getAreaBreakdowns(
+    companyId: string,
+    area: { divisionId?: string; sectionId?: string; departmentId?: string },
+    entryDate: string,
+  ): Promise<AreaBreakdownMachine[]> {
+    return listMachinesUnderBreakdown(this.entryRepo.manager, companyId, area, entryDate);
+  }
+
   async getMachineBreakdownStatus(companyId: string, machineId: string, entryDate: string): Promise<MachineBreakdownState> {
     if (!machineId) throw new BadRequestException('machineId is required');
     const date = String(entryDate || new Date().toISOString()).slice(0, 10);

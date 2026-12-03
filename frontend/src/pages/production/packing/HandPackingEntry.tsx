@@ -1440,6 +1440,52 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const [selectedSectionId, setSelectedSectionId] = useState<string>('');
   const [selectedPackingDeptId, setSelectedPackingDeptId] = useState<string>('');
 
+  // Open-breakdown warning (matches Production Entry). Hand packing posts no
+  // machine, so the banner lists machines in the selected packing department
+  // (or division) that are under breakdown maintenance on the entry date.
+  const [areaBreakdowns, setAreaBreakdowns] = useState<Array<{ machineId: string; machineCode: string; machineName: string | null; jobCardNos: string[] }>>([]);
+  const breakdownDivisionId = selectedDivisionId || watchedDivisionId || '';
+  const breakdownDate = entryDate && dayjs.isDayjs(entryDate) ? entryDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD');
+  useEffect(() => {
+    if (!breakdownDivisionId && !selectedPackingDeptId) {
+      setAreaBreakdowns([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => apiService.get<any>('/production/entries/area-breakdowns', {
+        entryDate: breakdownDate,
+        ...(selectedPackingDeptId ? { departmentId: selectedPackingDeptId } : { divisionId: breakdownDivisionId }),
+      }))
+      .then((res: any) => { if (!cancelled) setAreaBreakdowns(Array.isArray(res?.data) ? res.data : []); })
+      .catch(() => { if (!cancelled) setAreaBreakdowns([]); });
+    return () => { cancelled = true; };
+  }, [breakdownDivisionId, selectedPackingDeptId, breakdownDate]);
+
+  const areaBreakdownBanner = areaBreakdowns.length ? (
+    <Alert
+      type="error"
+      showIcon
+      style={{ marginBottom: 12, borderRadius: 8 }}
+      message={`${areaBreakdowns.length} machine${areaBreakdowns.length === 1 ? '' : 's'} under breakdown maintenance`}
+      description={
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {areaBreakdowns.slice(0, 6).map((m) => (
+            <span key={m.machineId} style={{ wordBreak: 'break-word' }}>
+              <strong>{m.machineCode}</strong>
+              {m.machineName ? ` - ${m.machineName}` : ''}
+              {m.jobCardNos.length ? ` (open job card ${m.jobCardNos.join(', ')})` : ''}
+            </span>
+          ))}
+          {areaBreakdowns.length > 6 && <span>and {areaBreakdowns.length - 6} more.</span>}
+          <span style={{ fontSize: 12, opacity: 0.85 }}>
+            Production cannot be posted against these machines until their breakdown job cards are closed. Hand packing entries can still be saved.
+          </span>
+        </div>
+      }
+    />
+  ) : null;
+
   const isPackingDepartment = (d: any) =>
     d?.status === 'ACTIVE' && (
       (d.name || '').toLowerCase().includes('pack') ||
@@ -8891,6 +8937,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
     return (
       <div className="erp-hand-packing-executive" style={{ padding: '0', width: '100%' }}>
+        {areaBreakdownBanner}
         {/* ── Top Summary Stat Cards (Full Theme Support with Shaded Gradients & Big Icons) ── */}
         {(() => {
           const completePackingBatches = recentSavedEntries.filter(
@@ -11669,6 +11716,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           />
         </Space>
       </div>
+
+      {areaBreakdownBanner}
 
       <Form
         form={form}

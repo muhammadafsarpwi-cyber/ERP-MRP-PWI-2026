@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsNumber, IsArray, Min, IsDateString } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsArray, Min, IsDateString, MaxLength, Matches } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsUuid } from '../../../common/validators';
@@ -97,4 +97,30 @@ export class GenerateScheduleDto {
   @IsNumber()
   @Min(1)
   monthsAhead: number;
+}
+
+/** Administrator / manager action on a PM schedule or plan that must carry a reason (audited). */
+export class PmReasonDto {
+  @ApiPropertyOptional({ description: 'Reason for the action (at least 5 characters)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+/** Administrator edit of a PM schedule (reschedule) with a mandatory reason. */
+export class AdminUpdatePmScheduleDto extends PmReasonDto {
+  @ApiProperty({ description: 'New scheduled date (YYYY-MM-DD)' })
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'scheduledDate must be YYYY-MM-DD' })
+  scheduledDate: string;
+}
+
+/** Raise a Preventive Maintenance job card (from a PM schedule or a component life alarm). */
+export class RaisePmJobCardDto {
+  @ApiPropertyOptional({ description: 'Administrator override reason when the machine already has an active job card' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminReason?: string;
 }

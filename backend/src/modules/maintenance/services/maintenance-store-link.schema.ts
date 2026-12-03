@@ -94,3 +94,35 @@ export async function dropJobCardCloseoutSchema(runner: Runner): Promise<void> {
       DROP COLUMN IF EXISTS reopen_reason;
   `);
 }
+
+/**
+ * Maintenance Phase 2: usage-based component life alarms and preventive
+ * maintenance job cards.
+ *
+ *   machine_components.auto_pm_on_life_end - raise a PM job card automatically
+ *       when the component reaches 100 % of its target life
+ *   component_changes.pm_job_card_id / pm_raised_at - the PM job card raised for
+ *       a component run, so a run never gets a duplicate
+ *
+ * Idempotent: applied at start-up and by migration 1825000000000.
+ */
+export async function ensureComponentLifePmSchema(runner: Runner): Promise<void> {
+  await runner.query(`
+    ALTER TABLE machine_components ADD COLUMN IF NOT EXISTS auto_pm_on_life_end BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE component_changes ADD COLUMN IF NOT EXISTS pm_job_card_id UUID;
+    ALTER TABLE component_changes ADD COLUMN IF NOT EXISTS pm_raised_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS idx_component_changes_pm_job_card
+      ON component_changes (pm_job_card_id)
+      WHERE pm_job_card_id IS NOT NULL;
+  `);
+}
+
+export async function dropComponentLifePmSchema(runner: Runner): Promise<void> {
+  await runner.query(`
+    DROP INDEX IF EXISTS idx_component_changes_pm_job_card;
+    ALTER TABLE component_changes
+      DROP COLUMN IF EXISTS pm_job_card_id,
+      DROP COLUMN IF EXISTS pm_raised_at;
+    ALTER TABLE machine_components DROP COLUMN IF EXISTS auto_pm_on_life_end;
+  `);
+}

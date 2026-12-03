@@ -39,6 +39,14 @@ import {
   resolveComponentLifeSpec,
 } from './tool-life-calc.helper';
 import { ensureToolRunSlotSchema } from './tool-run-schema';
+import {
+  ComponentLifeUnit,
+  componentLifeAlarm,
+  convertProductionToLifeUnit,
+  normalizeLifeUnit,
+  usedInLifeUnit,
+} from './component-life-alarm.util';
+import { ensureComponentLifePmSchema } from '../../maintenance/services/maintenance-store-link.schema';
 import { classifyComponentType } from './component-type-classifier';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
@@ -104,6 +112,7 @@ export class ToolLifecycleService implements OnModuleInit {
     try {
       // H2: machine + slot on SIN lines, run numbers and one open run per machine + component + slot.
       await ensureToolRunSlotSchema(this.changeRepo.manager);
+      await ensureComponentLifePmSchema(this.changeRepo.manager as any);
     } catch (err: any) {
       this.logger.warn(`Tool run slot schema verification skipped: ${err?.message || err}`);
     }
@@ -1237,7 +1246,7 @@ export class ToolLifecycleService implements OnModuleInit {
 
   async activeTools(
     companyId: string,
-    query: { machineId?: string; componentId?: string; search?: string; page?: number; limit?: number } = {},
+    query: { machineId?: string; componentId?: string; search?: string; page?: number; limit?: number; alarm?: string } = {},
   ): Promise<{ data: any[]; total: number; page: number; limit: number }> {
     const { machineId, componentId, search, page = 1, limit = 50 } = query || {};
     const qb = this.changeRepo.createQueryBuilder('cc');
@@ -1251,7 +1260,7 @@ export class ToolLifecycleService implements OnModuleInit {
         .leftJoin('cc.machine', 'machine')
         .addSelect(['machine.id', 'machine.machineCode', 'machine.machineNumber', 'machine.name'])
         .leftJoin('cc.component', 'component')
-        .addSelect(['component.id', 'component.componentCode', 'component.componentName', 'component.componentType', 'component.expectedLifeQuantity', 'component.minThreshold', 'component.maxThreshold', 'component.uomId', 'component.itemId'])
+        .addSelect(['component.id', 'component.componentCode', 'component.componentName', 'component.componentType', 'component.expectedLifeQuantity', 'component.minThreshold', 'component.maxThreshold', 'component.uomId', 'component.itemId', 'component.autoPmOnLifeEnd'])
         .leftJoin('component.item', 'componentItem')
         .addSelect(['componentItem.id', 'componentItem.itemCode', 'componentItem.name'])
         .leftJoin('component.uom', 'componentUom')
@@ -1298,8 +1307,10 @@ export class ToolLifecycleService implements OnModuleInit {
       fetchComponentLifeSpecs(this.changeRepo.manager, companyId),
     ]);
 
-    // Batched query for live Weight (Kg) produced since each active tool's installDate (eliminates N+1 queries)
-    const weightMap = new Map<string, number>();
+    // Batched query: production since each active tool's install date, grouped by
+    // entry UOM and item factors, so it converts into pieces, metres and kilograms.
+    type SinceInstall = { pieces: number; kg: number; mtr: number; kgMissing: boolean; mtrMissing: boolean };
+    const sinceInstall = new Map<string, SinceInstall>();
     if (changes.length > 0 && typeof this.changeRepo.manager?.query === 'function') {
       try {
         const changeIds = changes.map((c) => c.id);
@@ -1310,27 +1321,48 @@ export class ToolLifecycleService implements OnModuleInit {
              SELECT * FROM UNNEST($2::uuid[], $3::uuid[], $4::date[]) AS t(change_id, machine_id, since_date)
            )
            SELECT t.change_id,
-                  COALESCE(SUM(pe.actual_quantity * COALESCE(i.weight_per_piece, 0)), 0)::numeric(19,4) AS weight_kg
+                  u.code AS uom_code,
+                  i.weight_per_piece, i.weight_per_meter, i.length_per_piece,
+                  COALESCE(SUM(pe.actual_quantity), 0)::numeric(19,4) AS qty
              FROM targets t
-             LEFT JOIN production_entries pe
+             JOIN production_entries pe
                ON pe.company_id = $1
               AND pe.machine_id = t.machine_id
               AND pe.is_active = TRUE
               AND pe.deleted_at IS NULL
               AND pe.entry_date >= t.since_date
              LEFT JOIN items i ON i.id = pe.item_id
-            GROUP BY t.change_id`,
+             LEFT JOIN uoms u ON u.id = pe.uom_id
+            GROUP BY t.change_id, u.code, i.weight_per_piece, i.weight_per_meter, i.length_per_piece`,
           [companyId, changeIds, machineIds, changeDates],
         );
         for (const r of wRows || []) {
-          if (r?.change_id) {
-            weightMap.set(r.change_id, Number((numOrNull(r.weight_kg) ?? 0).toFixed(2)));
-          }
+          if (!r?.change_id) continue;
+          const acc = sinceInstall.get(r.change_id) || { pieces: 0, kg: 0, mtr: 0, kgMissing: false, mtrMissing: false };
+          const input = {
+            quantity: numOrNull(r.qty) ?? 0,
+            entryUomCode: r.uom_code,
+            weightPerPiece: numOrNull(r.weight_per_piece),
+            weightPerMeter: numOrNull(r.weight_per_meter),
+            lengthPerPiece: numOrNull(r.length_per_piece),
+          };
+          acc.pieces += input.quantity;
+          const kg = convertProductionToLifeUnit(input, 'KG');
+          const mtr = convertProductionToLifeUnit(input, 'MTR');
+          // Entries whose item has no weight / length factor cannot be converted;
+          // they are flagged so the screen can ask for the Item Master factor.
+          if (kg !== null) acc.kg += kg;
+          else if (input.quantity !== 0) acc.kgMissing = true;
+          if (mtr !== null) acc.mtr += mtr;
+          else if (input.quantity !== 0) acc.mtrMissing = true;
+          sinceInstall.set(r.change_id, acc);
         }
       } catch {
         // fallback cleanly to 0s
       }
     }
+    const weightMap = new Map<string, number>();
+    for (const [id, v] of sinceInstall) weightMap.set(id, Number(v.kg.toFixed(2)));
 
     const data = changes.map((c) => {
       const installCounter = numOrNull(c.productionCounterAfter);
@@ -1341,8 +1373,19 @@ export class ToolLifecycleService implements OnModuleInit {
       const currentSessionUsed =
         installCounter !== null ? Math.max(0, Number((derived - installCounter).toFixed(4))) : derived;
       const used = computeChangeCumulativeLife(c, counters);
-      const lifeProgressPct =
-        expected !== null && expected > 0 ? Number(((used / expected) * 100).toFixed(1)) : null;
+      // Target life is counted in the component's own unit (PCS / MTR / KG).
+      const uomCode = (c.component as any)?.uom?.code ?? null;
+      const lifeUnit: ComponentLifeUnit = normalizeLifeUnit(uomCode);
+      const since = sinceInstall.get(c.id);
+      const usedUnit = usedInLifeUnit({
+        unit: lifeUnit,
+        usedPieces: used,
+        sinceInstallPieces: since?.pieces ?? 0,
+        sinceInstallInUnit: lifeUnit === 'KG' ? (since ? since.kg : 0) : lifeUnit === 'MTR' ? (since ? since.mtr : 0) : null,
+      });
+      const alarm = componentLifeAlarm(usedUnit, expected);
+      const lifeProgressPct = alarm.percent;
+      const pmCard: any = (c as any).pmJobCard || null;
       const sessions = Array.isArray(c.mountingSessions) ? c.mountingSessions : [];
       return {
         id: c.id,
@@ -1371,12 +1414,23 @@ export class ToolLifecycleService implements OnModuleInit {
         derivedCounter: derived,
         accumulatedLifeBeforeCurrentSession: priorAccumulated,
         currentSessionProduction: currentSessionUsed,
-        usedByInstalled: used,
+        usedByInstalled: usedUnit,
+        usedPieces: used,
+        lifeUnit,
+        lifeConversionMissing:
+          (lifeUnit === 'KG' && !!since?.kgMissing) || (lifeUnit === 'MTR' && !!since?.mtrMissing),
         lifeProgressPct,
+        alarmLevel: alarm.level,
+        alarmLabel: alarm.label,
+        autoPmOnLifeEnd: !!(c.component as any)?.autoPmOnLifeEnd,
+        pmJobCardId: c.pmJobCardId ?? null,
+        pmJobCardNo: pmCard?.jobCardNo ?? null,
+        pmJobCardStatus: pmCard?.currentStatus ?? null,
+        pmRaisedAt: c.pmRaisedAt ?? null,
         sessionCount: sessions.length || 1,
         mountingSessions: sessions,
         liveWeightKg: weightMap.get(c.id) ?? 0,
-        remainingByInstalled: expected !== null ? Math.max(0, Number((expected - used).toFixed(4))) : null,
+        remainingByInstalled: alarm.remaining,
         storeIssueId: c.storeIssueId,
         storeIssueNumber: (c.storeIssue as any)?.issueNumber ?? null,
         operatorName: c.lastOperatorName || (c.storeIssue as any)?.operatorName || null,
@@ -1628,7 +1682,7 @@ export class ToolLifecycleService implements OnModuleInit {
         .leftJoin('cc.machine', 'machine')
         .addSelect(['machine.id', 'machine.machineCode', 'machine.machineNumber', 'machine.name'])
         .leftJoin('cc.component', 'component')
-        .addSelect(['component.id', 'component.componentCode', 'component.componentName', 'component.componentType', 'component.expectedLifeQuantity', 'component.minThreshold', 'component.maxThreshold', 'component.uomId', 'component.itemId'])
+        .addSelect(['component.id', 'component.componentCode', 'component.componentName', 'component.componentType', 'component.expectedLifeQuantity', 'component.minThreshold', 'component.maxThreshold', 'component.uomId', 'component.itemId', 'component.autoPmOnLifeEnd'])
         .leftJoin('component.uom', 'componentUom')
         .addSelect(['componentUom.id', 'componentUom.code'])
         .leftJoin('cc.jobCard', 'jobCard')

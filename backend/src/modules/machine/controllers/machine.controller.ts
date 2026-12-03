@@ -20,10 +20,13 @@ import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { MachineService } from '../services';
+import { MachineActorContext } from '../services/machine.service';
+import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
 import {
   CreateMachineDto,
   UpdateMachineDto,
   ChangeMachineStatusDto,
+  MachineReasonDto,
   MachineQueryDto,
 } from '../dto';
 
@@ -47,6 +50,12 @@ export class MachineController {
 
   private getUserId(req: any): string | undefined {
     return req.erpUser?.id;
+  }
+
+  /** Administrator / Super Administrator context from the authenticated request only. */
+  private async actor(req: any): Promise<MachineActorContext> {
+    const ctx = await buildActorContext(req);
+    return { isAdmin: ctx.isAdmin, actor: ctx.actor };
   }
 
   @Get()
@@ -115,7 +124,7 @@ export class MachineController {
     @Body() dto: UpdateMachineDto,
     @Req() req: any,
   ) {
-    return this.machineService.update(id, dto, this.getCompanyId(req), this.getUserId(req));
+    return this.machineService.update(id, dto, this.getCompanyId(req), this.getUserId(req), await this.actor(req));
   }
 
   @Put(':id')
@@ -128,7 +137,7 @@ export class MachineController {
     @Body() dto: UpdateMachineDto,
     @Req() req: any,
   ) {
-    return this.machineService.update(id, dto, this.getCompanyId(req), this.getUserId(req));
+    return this.machineService.update(id, dto, this.getCompanyId(req), this.getUserId(req), await this.actor(req));
   }
 
   @Patch(':id/status')
@@ -141,7 +150,7 @@ export class MachineController {
     @Body() dto: ChangeMachineStatusDto,
     @Req() req: any,
   ) {
-    return this.machineService.changeStatus(id, dto.status, this.getCompanyId(req), this.getUserId(req));
+    return this.machineService.changeStatus(id, dto.status, this.getCompanyId(req), this.getUserId(req), await this.actor(req), dto.reason);
   }
 
   @Delete(':id')
@@ -150,7 +159,16 @@ export class MachineController {
   @RequirePermission('manufacturing.machine.delete')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Soft-delete a machine' })
-  async remove(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any) {
-    await this.machineService.remove(id, this.getCompanyId(req), this.getUserId(req));
+  async remove(@Param('id', new ParseUUIDPipe()) id: string, @Query('reason') reason: string | undefined, @Req() req: any) {
+    await this.machineService.remove(id, this.getCompanyId(req), this.getUserId(req), await this.actor(req), reason);
+  }
+
+  @Post(':id/restore')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.machine.delete')
+  @ApiOperation({ summary: 'Administrator: restore a deleted machine (reason required, audited)' })
+  async restore(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: MachineReasonDto, @Req() req: any) {
+    return this.machineService.restore(id, this.getCompanyId(req), this.getUserId(req), await this.actor(req), dto?.reason);
   }
 }

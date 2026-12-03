@@ -16,10 +16,12 @@ import {
 } from '../dto';
 import { MaintenanceActorContext } from '../services/maintenance-job-card.service';
 import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
+import { MaintenanceCompanyScopeGuard, MaintenanceScope } from '../guards/maintenance-company-scope.guard';
 
 @ApiTags('Maintenance - Job Cards')
 @ApiBearerAuth()
-@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard, PermissionGuard)
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard, PermissionGuard, MaintenanceCompanyScopeGuard)
+@MaintenanceScope('job_card')
 @Controller('master-data/maintenance/job-cards')
 export class MaintenanceJobCardController {
   constructor(private readonly jobCardService: MaintenanceJobCardService) {}

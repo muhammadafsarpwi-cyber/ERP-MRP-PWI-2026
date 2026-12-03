@@ -4,6 +4,7 @@ import {
   IsNumber,
   IsEnum,
   IsIn,
+  IsBoolean,
   IsArray,
   Matches,
   Min,
@@ -90,6 +91,11 @@ export class CreateMachineComponentDto {
   @IsString()
   @MaxLength(2000)
   description?: string | null;
+
+  @ApiPropertyOptional({ description: 'Raise a Preventive Maintenance job card automatically at 100 % of target life' })
+  @IsOptional()
+  @IsBoolean()
+  autoPmOnLifeEnd?: boolean;
 }
 
 export class UpdateMachineComponentDto {
@@ -105,6 +111,7 @@ export class UpdateMachineComponentDto {
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) maxThreshold?: number;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) unitCost?: number | null;
   @IsOptional() @IsString() @MaxLength(2000) description?: string | null;
+  @IsOptional() @IsBoolean() autoPmOnLifeEnd?: boolean;
 }
 
 export class UpdateComponentUnitCostDto {

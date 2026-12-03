@@ -1,5 +1,7 @@
 import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
 import { ProductionEntryActor } from '../services/production-entry.service';
+import { ModuleRef } from '@nestjs/core';
+import { MaintenancePmService } from '../../maintenance/services/maintenance-pm.service';
 import {
   Controller,
   Get,
@@ -14,6 +16,7 @@ import {
   HttpStatus,
   ParseUUIDPipe,
   UseGuards,
+  Optional,
   BadRequestException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
@@ -39,7 +42,26 @@ import {
 export class ProductionEntryController {
   constructor(
     private readonly entryService: ProductionEntryService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  /**
+   * Usage-based auto-PM: after production is posted on a machine, raise a
+   * Preventive Maintenance job card for any component that reached 100 % of
+   * its target life and has auto-raise switched on. Runs after the response
+   * is decided and never blocks or fails the production entry.
+   */
+  private triggerComponentAutoPm(companyId: string, machineId: string | null | undefined, authUserId: string | undefined): void {
+    if (!machineId || !authUserId || !this.moduleRef) return;
+    let pm: MaintenancePmService | undefined;
+    try {
+      pm = this.moduleRef.get(MaintenancePmService, { strict: false });
+    } catch {
+      return;
+    }
+    if (!pm) return;
+    void pm.autoRaiseComponentPm(companyId, machineId, authUserId).catch(() => undefined);
+  }
 
   /** Administrator / Super Administrator context, from the authenticated request only. */
   private async entryActor(req: any): Promise<ProductionEntryActor> {
@@ -208,6 +230,23 @@ export class ProductionEntryController {
   async machineBreakdown(@Req() req: any, @Query('machineId') machineId: string, @Query('entryDate') entryDate: string) {
     const companyId = this.getCompanyId(req);
     const data = await this.entryService.getMachineBreakdownStatus(companyId, machineId, entryDate);
+    return { success: true, data };
+  }
+
+  @Get('entries/area-breakdowns')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.production.entries.view', 'manufacturing.packing.view')
+  @ApiOperation({ summary: 'Machines under breakdown maintenance in a division / section / department on the entry date' })
+  async areaBreakdowns(
+    @Req() req: any,
+    @Query('entryDate') entryDate?: string,
+    @Query('divisionId') divisionId?: string,
+    @Query('sectionId') sectionId?: string,
+    @Query('departmentId') departmentId?: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    const data = await this.entryService.getAreaBreakdowns(companyId, { divisionId, sectionId, departmentId }, entryDate || '');
     return { success: true, data };
   }
 
@@ -474,6 +513,7 @@ export class ProductionEntryController {
   async create(@Body() dto: CreateProductionEntryDto, @Req() req: any) {
     const companyId = this.getCompanyId(req);
     const entry = await this.entryService.create(dto, companyId, this.getUserId(req), this.divisions(req), await this.entryActor(req));
+    this.triggerComponentAutoPm(companyId, (entry as any)?.machineId, req?.user?.id);
     return { success: true, data: entry, message: 'Production entry saved' };
   }
 

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App as AntApp, Button, Card, Descriptions, Form, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
-import { ReloadOutlined, CalendarOutlined, ThunderboltOutlined, CheckCircleOutlined, StopOutlined } from '@ant-design/icons';
+import { Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
+import { ReloadOutlined, CalendarOutlined, ThunderboltOutlined, CheckCircleOutlined, StopOutlined, ToolOutlined, MoreOutlined, WarningOutlined } from '@ant-design/icons';
+import dayjs, { Dayjs } from 'dayjs';
+import { askReason } from '../../utils/askReason';
 import apiService from '../../services/api';
 import { EmptyState, LoadingState } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
@@ -22,13 +24,19 @@ const statusColor = (status: string) => {
     case 'OVERDUE': return 'red';
     case 'COMPLETED': return 'green';
     case 'SKIPPED': return 'default';
+    case 'CANCELLED': return 'red';
     default: return 'default';
   }
 };
 
 export const PmSchedules: React.FC = () => {
   const { message } = AntApp.useApp();
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
+  const [alarms, setAlarms] = useState<any[]>([]);
+  const [editTarget, setEditTarget] = useState<PmSchedule | null>(null);
+  const [editDate, setEditDate] = useState<Dayjs | null>(null);
+  const [editReason, setEditReason] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
   const [schedules, setSchedules] = useState<PmSchedule[]>([]);
   const [plans, setPlans] = useState<PmPlan[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,7 +63,120 @@ export const PmSchedules: React.FC = () => {
     } catch { /* ignore */ }
   }, []);
 
-  useEffect(() => { loadSchedules(); loadPlans(); }, [loadSchedules, loadPlans]);
+  const loadAlarms = useCallback(async () => {
+    try {
+      const result = await apiService.get<any[]>(PM_BASE + '/component-life-alarms');
+      setAlarms(rowsOf(result));
+    } catch { setAlarms([]); }
+  }, []);
+
+  useEffect(() => { loadSchedules(); loadPlans(); loadAlarms(); }, [loadSchedules, loadPlans, loadAlarms]);
+
+  /** POST that retries once with an Administrator override reason when the machine already has an active job card. */
+  const postWithOverride = async (url: string, successText: (res: any) => string) => {
+    try {
+      const res: any = await apiService.post<any>(url, {});
+      message.success(successText(res));
+      return true;
+    } catch (e: any) {
+      const data = e?.response?.data || {};
+      const msg = Array.isArray(data.message) ? data.message.join(', ') : String(data.message || '');
+      if (data.code === 'ACTIVE_JOB_CARD_EXISTS' && isAdmin) {
+        const reason = await askReason({
+          title: 'Open a second active job card?',
+          warning: msg,
+          description: 'As an Administrator you can still raise this job card. Your reason is recorded in the activity log.',
+          okText: 'Raise with Override',
+        });
+        if (!reason) return false;
+        try {
+          const res: any = await apiService.post<any>(url, { adminReason: reason });
+          message.success(successText(res));
+          return true;
+        } catch (e2) { message.error(errorText(e2)); return false; }
+      }
+      message.error(msg || errorText(e));
+      return false;
+    }
+  };
+
+  const raiseScheduleJobCard = async (r: PmSchedule) => {
+    const ok = await postWithOverride(`${PM_BASE}/schedules/${r.id}/raise-job-card`, (res) => `Job card ${res?.jobCardNo || res?.data?.jobCardNo || ''} raised. Closing it completes this schedule and moves the next due date forward.`);
+    if (ok) loadSchedules();
+  };
+
+  const raiseComponentPm = async (a: any) => {
+    const ok = await postWithOverride(`${PM_BASE}/component-life/${a.id}/raise-job-card`, (res) => `Preventive maintenance job card ${res?.jobCardNo || res?.data?.jobCardNo || ''} raised.`);
+    if (ok) loadAlarms();
+  };
+
+  const cancelSchedule = async (r: PmSchedule) => {
+    const reason = await askReason({
+      title: 'Cancel this PM schedule?',
+      warning: `${r.pmPlan?.planCode || 'PM plan'} due ${r.scheduledDate}`,
+      description: 'The schedule stays on record as Cancelled. Your reason is recorded in the activity log.',
+      okText: 'Cancel Schedule',
+      danger: true,
+    });
+    if (!reason) return;
+    try {
+      await apiService.post(`${PM_BASE}/schedules/${r.id}/cancel`, { reason });
+      message.success('PM schedule cancelled');
+      loadSchedules();
+    } catch (e) { message.error(errorText(e)); }
+  };
+
+  const reopenSchedule = async (r: PmSchedule) => {
+    const reason = await askReason({
+      title: 'Reopen this PM schedule?',
+      warning: `${r.pmPlan?.planCode || 'PM plan'} due ${r.scheduledDate} is ${label(r.status)}.`,
+      description: 'The schedule returns to Scheduled. Your reason is recorded in the activity log.',
+      okText: 'Reopen',
+    });
+    if (!reason) return;
+    try {
+      await apiService.post(`${PM_BASE}/schedules/${r.id}/reopen`, { reason });
+      message.success('PM schedule reopened');
+      loadSchedules();
+    } catch (e) { message.error(errorText(e)); }
+  };
+
+  const deleteSchedule = async (r: PmSchedule) => {
+    const reason = await askReason({
+      title: 'Delete this PM schedule?',
+      warning: `${r.pmPlan?.planCode || 'PM plan'} due ${r.scheduledDate} moves to the Recycle Bin.`,
+      description: r.generatedJobCardId || r.status === 'COMPLETED'
+        ? 'This schedule is maintenance history. Only an Administrator can delete it. Your reason is recorded in the activity log.'
+        : 'Your reason is recorded in the activity log.',
+      okText: 'Delete',
+      danger: true,
+    });
+    if (!reason) return;
+    try {
+      await apiService.delete(`${PM_BASE}/schedules/${r.id}?reason=${encodeURIComponent(reason)}`);
+      message.success('PM schedule moved to the Recycle Bin');
+      loadSchedules();
+    } catch (e) { message.error(errorText(e)); }
+  };
+
+  const openEdit = (r: PmSchedule) => {
+    setEditTarget(r);
+    setEditDate(r.scheduledDate ? dayjs(r.scheduledDate) : null);
+    setEditReason('');
+  };
+
+  const saveEdit = async () => {
+    if (!editTarget || !editDate) return;
+    if (editReason.trim().length < 5) { message.error('Enter a reason of at least 5 characters.'); return; }
+    setEditSaving(true);
+    try {
+      await apiService.put(`${PM_BASE}/schedules/${editTarget.id}`, { scheduledDate: editDate.format('YYYY-MM-DD'), reason: editReason.trim() });
+      message.success('PM schedule rescheduled');
+      setEditTarget(null);
+      loadSchedules();
+    } catch (e) { message.error(errorText(e)); }
+    finally { setEditSaving(false); }
+  };
 
   const generateSchedules = async (values: { monthsAhead: number }) => {
     if (!selectedPlanId) { message.error('Select a PM plan first'); return; }
@@ -74,8 +195,8 @@ export const PmSchedules: React.FC = () => {
     if (filterStatus && s.status !== filterStatus) return false;
     return true;
   }).sort((a, b) => {
-    const aDone = a.status === 'COMPLETED' || a.status === 'SKIPPED';
-    const bDone = b.status === 'COMPLETED' || b.status === 'SKIPPED';
+    const aDone = a.status === 'COMPLETED' || a.status === 'SKIPPED' || a.status === 'CANCELLED';
+    const bDone = b.status === 'COMPLETED' || b.status === 'SKIPPED' || b.status === 'CANCELLED';
     if (aDone !== bDone) return aDone ? 1 : -1;
     return new Date(a.scheduledDate).getTime() - new Date(b.scheduledDate).getTime();
   });
@@ -143,7 +264,12 @@ export const PmSchedules: React.FC = () => {
     {
       title: 'Job Card',
       render: (_: any, r: PmSchedule) => r.generatedJobCard
-        ? <a href={`/maintenance/job-cards/${r.generatedJobCardId}`}>{r.generatedJobCard.jobCardNo || 'View'}</a>
+        ? (
+          <Space direction="vertical" size={0}>
+            <a href={`/maintenance/job-cards/${r.generatedJobCardId}`}>{r.generatedJobCard.jobCardNo || 'View'}</a>
+            {r.generatedJobCard.currentStatus && <Typography.Text type="secondary" style={{ fontSize: 11 }}>{label(r.generatedJobCard.currentStatus)}</Typography.Text>}
+          </Space>
+        )
         : '—',
     },
     {
@@ -153,17 +279,81 @@ export const PmSchedules: React.FC = () => {
     },
     ...(canManage ? [{
       title: 'Actions',
-      render: (_: any, r: PmSchedule) => r.status === 'COMPLETED' || r.status === 'SKIPPED' ? <Tag color={r.status === 'COMPLETED' ? 'green' : 'default'}>{label(r.status)}</Tag> : (
-        <Space wrap size={4}>
-          <Popconfirm title="Mark this schedule as completed?" onConfirm={() => completeSchedule(r.id)} okText="Complete" cancelText="Cancel">
-            <Button size="small" type="primary" icon={<CheckCircleOutlined />}>Complete</Button>
-          </Popconfirm>
-          <Popconfirm title="Skip this schedule?" onConfirm={() => skipSchedule(r.id)} okText="Skip" cancelText="Cancel">
-            <Button size="small" danger icon={<StopOutlined />}>Skip</Button>
-          </Popconfirm>
+      render: (_: any, r: PmSchedule) => {
+        const done = r.status === 'COMPLETED' || r.status === 'SKIPPED' || r.status === 'CANCELLED';
+        const cardOpen = !!r.generatedJobCard && !['CLOSED', 'APPROVED', 'CANCELLED', 'REJECTED'].includes(r.generatedJobCard.currentStatus);
+        const menu = [
+          ...(!done ? [{ key: 'cancel', label: 'Cancel Schedule', onClick: () => cancelSchedule(r) }] : []),
+          ...(isAdmin ? [
+            { key: 'edit', label: 'Edit Date (Administrator)', onClick: () => openEdit(r) },
+            ...(done ? [{ key: 'reopen', label: 'Reopen (Administrator)', onClick: () => reopenSchedule(r) }] : []),
+          ] : []),
+          { key: 'delete', label: 'Delete', danger: true, onClick: () => deleteSchedule(r) },
+        ];
+        return (
+          <Space wrap size={4}>
+            {done ? <Tag color={statusColor(r.status)}>{label(r.status)}</Tag> : (
+              <>
+                {!cardOpen && (
+                  <Button size="small" icon={<ToolOutlined />} onClick={() => raiseScheduleJobCard(r)}>Raise Job Card</Button>
+                )}
+                <Popconfirm title="Mark this schedule as completed?" description="The plan's next due date moves forward from today." onConfirm={() => completeSchedule(r.id)} okText="Complete" cancelText="Cancel">
+                  <Button size="small" type="primary" icon={<CheckCircleOutlined />}>Complete</Button>
+                </Popconfirm>
+                <Popconfirm title="Skip this schedule?" onConfirm={() => skipSchedule(r.id)} okText="Skip" cancelText="Cancel">
+                  <Button size="small" danger icon={<StopOutlined />}>Skip</Button>
+                </Popconfirm>
+              </>
+            )}
+            <Dropdown menu={{ items: menu }} trigger={['click']}>
+              <Button size="small" icon={<MoreOutlined />} aria-label="More actions" />
+            </Dropdown>
+          </Space>
+        );
+      },
+    }] : []),
+  ];
+
+  const alarmColumns = [
+    {
+      title: 'Machine',
+      render: (_: any, a: any) => a.machine?.machineCode || '—',
+    },
+    {
+      title: 'Component',
+      render: (_: any, a: any) => (
+        <Space direction="vertical" size={0}>
+          <Typography.Text strong>{a.component?.componentName || a.component?.componentCode || '—'}</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{a.component?.componentCode || ''}{a.installedToolCode ? ` · ${a.installedToolCode}` : ''}</Typography.Text>
         </Space>
       ),
-    }] : []),
+    },
+    {
+      title: 'Life Used',
+      render: (_: any, a: any) => (
+        <Space direction="vertical" size={0}>
+          <Typography.Text strong>{a.lifeProgressPct ?? 0}%</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {Number(a.usedByInstalled || 0).toLocaleString()} / {Number(a.component?.expectedLifeQuantity || 0).toLocaleString()} {a.lifeUnit || 'PCS'}
+          </Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: 'Alarm',
+      render: (_: any, a: any) => a.alarmLevel === 'CRITICAL'
+        ? <Tag color="error">Life Reached - Replace Component</Tag>
+        : <Tag color="warning">Due Soon</Tag>,
+    },
+    {
+      title: 'PM Job Card',
+      render: (_: any, a: any) => {
+        const open = a.pmJobCardId && !['CLOSED', 'APPROVED', 'CANCELLED', 'REJECTED'].includes(a.pmJobCardStatus);
+        if (a.pmJobCardNo) return <Space direction="vertical" size={0}><span>{a.pmJobCardNo}</span><Typography.Text type="secondary" style={{ fontSize: 11 }}>{label(a.pmJobCardStatus || '')}</Typography.Text></Space>;
+        if (!canManage || open) return '—';
+        return <Button size="small" type="primary" icon={<ToolOutlined />} onClick={() => raiseComponentPm(a)}>Raise PM Job Card</Button>;
+      },
+    },
   ];
 
   return (
@@ -183,12 +373,23 @@ export const PmSchedules: React.FC = () => {
             placeholder="Filter by Status"
             value={filterStatus}
             onChange={setFilterStatus}
-            options={['SCHEDULED', 'DUE', 'OVERDUE', 'COMPLETED', 'SKIPPED'].map(s => ({ value: s, label: label(s) }))}
+            options={['SCHEDULED', 'DUE', 'OVERDUE', 'COMPLETED', 'SKIPPED', 'CANCELLED'].map(s => ({ value: s, label: label(s) }))}
             style={{ minWidth: 160 }}
           />
           {hasActiveFilter && <Button type="text" onClick={() => { setFilterPlanId(undefined); setFilterStatus(undefined); }}>Clear</Button>}
         </Space>
       </Card>
+
+      {alarms.length > 0 && (
+        <Card
+          style={{ ...panelCard, marginBottom: 12, boxShadow: shadowSm }}
+          styles={{ body: { padding: 0 } }}
+          title={<Space><WarningOutlined style={{ color: 'var(--theme-danger, #dc2626)' }} />Component Life Alarms ({alarms.length})</Space>}
+          extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>Due Soon from 85%, Life Reached at 100%</Typography.Text>}
+        >
+          <Table rowKey="id" size="small" columns={alarmColumns} dataSource={alarms} pagination={alarms.length > 10 ? { pageSize: 10, size: 'small' } : false} scroll={{ x: 760 }} />
+        </Card>
+      )}
 
       {error && <Alert type="error" showIcon message="Unable to load schedules" description={error} style={{ marginBottom: 16, borderRadius: 6 }} />}
       {loading ? <LoadingState /> : filtered.length === 0 ? (
@@ -198,6 +399,29 @@ export const PmSchedules: React.FC = () => {
           <Table rowKey="id" columns={columns} dataSource={filtered} pagination={{ pageSize: 50, showSizeChanger: true }} scroll={{ x: 900 }} />
         </Card>
       )}
+
+      <Modal
+        title="Edit PM Schedule Date"
+        open={!!editTarget}
+        width="min(440px, calc(100vw - 24px))"
+        okText="Save"
+        cancelText="Cancel"
+        confirmLoading={editSaving}
+        okButtonProps={{ disabled: !editDate || editReason.trim().length < 5 }}
+        onOk={saveEdit}
+        onCancel={() => setEditTarget(null)}
+        destroyOnHidden
+      >
+        <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="Administrator action" description="The new date and your reason are recorded in the activity log." />
+        <Form layout="vertical">
+          <Form.Item label="Scheduled Date" required>
+            <DatePicker value={editDate} onChange={(d) => setEditDate(d)} style={{ width: '100%' }} format="DD MMM YYYY" />
+          </Form.Item>
+          <Form.Item label="Reason" required help="At least 5 characters">
+            <Input.TextArea rows={3} value={editReason} onChange={(e) => setEditReason(e.target.value)} maxLength={500} placeholder="Why is this schedule being moved?" />
+          </Form.Item>
+        </Form>
+      </Modal>
 
       <Modal
         title={<Space><CalendarOutlined />Generate PM Schedules</Space>}

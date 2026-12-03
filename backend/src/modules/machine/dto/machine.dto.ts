@@ -99,6 +99,12 @@ export class CreateMachineDto {
 }
 
 export class UpdateMachineDto {
+  /** Reason recorded in the audit trail (optional). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(50)
@@ -184,6 +190,20 @@ export class UpdateMachineDto {
 export class ChangeMachineStatusDto {
   @IsIn(Object.values(MachineStatus))
   status!: MachineStatus;
+
+  /** Reason recorded in the audit trail. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+/** Reason for an audited machine action (Administrator delete override, restore). */
+export class MachineReasonDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
 
 export class MachineQueryDto {

@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards,
+  Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { SupabaseJwtGuard } from '../../auth/guards';
@@ -7,10 +7,12 @@ import { PermissionGuard, RequirePermission } from '../../auth/guards';
 import { CurrentUser } from '../../../common/decorators/user.decorator';
 import { MaintenanceTeamService } from '../services';
 import { CreateTeamDto, UpdateTeamDto } from '../dto';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 
 @ApiTags('Maintenance - Teams')
 @ApiBearerAuth()
-@UseGuards(SupabaseJwtGuard, PermissionGuard)
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, PermissionGuard)
 @Controller('master-data/maintenance/teams')
 export class MaintenanceTeamController {
   constructor(private readonly teamService: MaintenanceTeamService) {}
@@ -25,8 +27,8 @@ export class MaintenanceTeamController {
   @Get()
   @RequirePermission('maintenance.team.view')
   @ApiOperation({ summary: 'List maintenance teams' })
-  findAll(@Query('companyId') companyId?: string) {
-    return this.teamService.findAll(companyId);
+  findAll(@Req() req: any, @Query('companyId') companyId?: string) {
+    return this.teamService.findAll(resolveScopedCompanyId(req, companyId));
   }
 
   @Get(':id')

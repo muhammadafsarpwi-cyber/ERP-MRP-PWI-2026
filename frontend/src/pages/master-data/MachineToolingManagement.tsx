@@ -40,6 +40,7 @@ import {
 import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { handleValidationErrors } from '../../utils/formValidationHelper';
+import { askReason } from '../../utils/askReason';
 
 const COMPONENT_TYPES = ['TOOLING', 'DIE', 'BELT', 'BOBBIN', 'BEARING', 'SPARE_CONSUMABLE'] as const;
 const COMPONENT_TYPE_LABELS: Record<string, string> = {
@@ -333,6 +334,13 @@ interface ActiveToolRec {
   installCounter?: number | null; derivedCounter?: number | null;
   usedByInstalled?: number | null; liveWeightKg?: number | null; remainingByInstalled?: number | null;
   lifeProgressPct?: number | null;
+  /** Unit the target life is counted in (component UOM): PCS, MTR or KG. */
+  lifeUnit?: 'PCS' | 'MTR' | 'KG';
+  lifeConversionMissing?: boolean;
+  alarmLevel?: 'OK' | 'WARNING' | 'CRITICAL' | 'NOT_SET';
+  alarmLabel?: string;
+  autoPmOnLifeEnd?: boolean;
+  pmJobCardId?: string | null; pmJobCardNo?: string | null; pmJobCardStatus?: string | null;
   accumulatedLifeBeforeCurrentSession?: number | null; currentSessionProduction?: number | null;
   sessionCount?: number;
   mountingSessions?: Array<{
@@ -411,7 +419,7 @@ interface MachineToolsTabCache {
 
 const MachineToolingManagement: React.FC = () => {
   const { message } = App.useApp();
-  const { can } = usePermission();
+  const { can, isAdmin } = usePermission();
   const { token } = theme.useToken();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
@@ -1030,6 +1038,7 @@ const MachineToolingManagement: React.FC = () => {
       minThreshold: num(record.minThreshold) ?? 300000,
       maxThreshold: num(record.maxThreshold) ?? 600000,
       description: record.description || undefined,
+      autoPmOnLifeEnd: !!(record as any).autoPmOnLifeEnd,
     };
     compForm.setFieldsValue(initialVals);
     setLiveCompValues(initialVals);
@@ -2116,6 +2125,62 @@ const MachineToolingManagement: React.FC = () => {
     [atPageSize, atSearch, fAtMachine, message],
   );
 
+  const raiseComponentPm = useCallback(
+    (r: ActiveToolRec) => {
+      const unit = r.lifeUnit || PRODUCTION_UOM;
+      const label = r.component?.componentName || r.component?.componentCode || r.installedToolCode;
+      Modal.confirm({
+        title: 'Raise Preventive Maintenance job card?',
+        width: 'min(480px, calc(100vw - 24px))' as any,
+        content: (
+          <div style={{ lineHeight: 1.6 }}>
+            <div><strong>{label}</strong> on {r.machine?.machineCode || 'this machine'}</div>
+            <div>
+              Life used: {r.lifeProgressPct ?? 0}% ({fmtNum(r.usedByInstalled)} of {fmtNum(num(r.component?.expectedLifeQuantity))} {unit})
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--theme-text-muted)', marginTop: 6 }}>
+              A PREVENTIVE job card is opened for the machine. If the machine already has an active job card, you are asked to use that card instead.
+            </div>
+          </div>
+        ),
+        okText: 'Raise PM Job Card',
+        cancelText: 'Cancel',
+        onOk: async () => {
+          const send = (adminReason?: string) =>
+            apiService.post<any>(`/master-data/maintenance/pm/component-life/${r.id}/raise-job-card`, adminReason ? { adminReason } : {});
+          try {
+            const res: any = await send();
+            message.success(`Preventive maintenance job card ${res?.jobCardNo || res?.data?.jobCardNo || ''} raised.`);
+          } catch (err: any) {
+            const data = err?.response?.data || {};
+            const msg = Array.isArray(data.message) ? data.message.join(', ') : String(data.message || '');
+            if (data.code === 'ACTIVE_JOB_CARD_EXISTS' && isAdmin) {
+              const reason = await askReason({
+                title: 'Open a second active job card?',
+                warning: msg,
+                description: 'As an Administrator you can still raise this PM job card. Your reason is recorded in the activity log.',
+                okText: 'Raise with Override',
+              });
+              if (!reason) return;
+              try {
+                const res: any = await send(reason);
+                message.success(`Preventive maintenance job card ${res?.jobCardNo || res?.data?.jobCardNo || ''} raised.`);
+              } catch (e2: any) {
+                message.error(extractApiError(e2, 'Could not raise the PM job card'));
+                return;
+              }
+            } else {
+              message.error(msg || extractApiError(err, 'Could not raise the PM job card'));
+              return;
+            }
+          }
+          fetchActiveTools(1);
+        },
+      });
+    },
+    [fetchActiveTools, isAdmin, message],
+  );
+
   useEffect(() => {
     if (activeTab === 'active') fetchActiveTools(atPage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2630,31 +2695,53 @@ const MachineToolingManagement: React.FC = () => {
       render: (_, r) => renderDateValue(r.installDate, r.installTime),
     },
     {
-      title: 'Current Life (Production Qty)', key: 'used', width: 235,
+      title: 'Current Life', key: 'used', width: 250,
       render: (_, r) => {
         const expected = num(r.component?.expectedLifeQuantity);
+        const unit = r.lifeUnit || PRODUCTION_UOM;
         const pct =
           r.lifeProgressPct ??
           (expected && expected > 0 && r.usedByInstalled != null
             ? Number(((r.usedByInstalled / expected) * 100).toFixed(1))
             : null);
+        const level = r.alarmLevel || (pct == null ? 'NOT_SET' : pct >= 100 ? 'CRITICAL' : pct >= 85 ? 'WARNING' : 'OK');
         return (
           <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.35 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--theme-primary)', fontVariantNumeric: 'tabular-nums' }}>
-                {fmtNum(r.usedByInstalled)} {PRODUCTION_UOM}
+                {fmtNum(r.usedByInstalled)} {unit}
               </span>
               {renderLiveBadge()}
             </div>
             {pct != null && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
                 <Tag
-                  color={pct >= 100 ? 'error' : pct >= 80 ? 'warning' : 'success'}
+                  color={level === 'CRITICAL' ? 'error' : level === 'WARNING' ? 'warning' : 'success'}
                   style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 5px', fontWeight: 700 }}
                 >
-                  {pct}% of {fmtNum(expected)} {PRODUCTION_UOM}
+                  {pct}% of {fmtNum(expected)} {unit}
                 </Tag>
+                {level === 'CRITICAL' && (
+                  <Tag color="error" style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 5px', fontWeight: 700 }}>
+                    Life Reached - Replace Component
+                  </Tag>
+                )}
+                {level === 'WARNING' && (
+                  <Tag color="warning" style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 5px', fontWeight: 700 }}>
+                    Due Soon
+                  </Tag>
+                )}
               </div>
+            )}
+            {r.lifeConversionMissing && (
+              <span style={{ fontSize: 11, color: 'var(--theme-warning, #d97706)', marginTop: 2 }}>
+                Some production could not be converted to {unit}. Set the weight / length factors in Item Master.
+              </span>
+            )}
+            {r.pmJobCardNo && (
+              <span style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginTop: 2 }}>
+                PM job card {r.pmJobCardNo}{r.pmJobCardStatus ? ` (${String(r.pmJobCardStatus).replace(/_/g, ' ').toLowerCase()})` : ''}
+              </span>
             )}
             {r.liveWeightKg != null && r.liveWeightKg > 0 && (
               <span style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginTop: 2 }}>
@@ -2673,10 +2760,10 @@ const MachineToolingManagement: React.FC = () => {
           return (
             <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.35 }}>
               <span style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                {fmtNum(r.remainingByInstalled)} {PRODUCTION_UOM} left
+                {fmtNum(r.remainingByInstalled)} {r.lifeUnit || PRODUCTION_UOM} left
               </span>
               <span style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>
-                Target: {fmtNum(expected)} {PRODUCTION_UOM}
+                Target: {fmtNum(expected)} {r.lifeUnit || PRODUCTION_UOM}
               </span>
             </div>
           );
@@ -2700,7 +2787,7 @@ const MachineToolingManagement: React.FC = () => {
       render: () => <StatusBadge status="ACTIVE" />,
     },
     {
-      title: 'Actions', key: 'actions', fixed: 'right', width: 76, align: 'center',
+      title: 'Actions', key: 'actions', fixed: 'right', width: 110, align: 'center',
       render: (_, r) => (
         <div className="pwi-setup-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
           {renderActionPill(
@@ -2710,6 +2797,14 @@ const MachineToolingManagement: React.FC = () => {
             `Unmount or changeover tool ${r.installedToolCode}`,
             () => openChangeover(r),
           )}
+          {(r.alarmLevel === 'WARNING' || r.alarmLevel === 'CRITICAL') && !(r.pmJobCardId && r.pmJobCardStatus && !['CLOSED', 'APPROVED', 'CANCELLED', 'REJECTED'].includes(r.pmJobCardStatus)) && can('maintenance.pm.manage') &&
+            renderActionPill(
+              r.alarmLevel === 'CRITICAL' ? 'red' : 'orange',
+              <ToolOutlined />,
+              `Raise a Preventive Maintenance job card for ${r.component?.componentCode || r.installedToolCode}`,
+              `Raise PM job card for ${r.component?.componentCode || r.installedToolCode}`,
+              () => raiseComponentPm(r),
+            )}
         </div>
       ),
     },
@@ -5804,7 +5899,7 @@ const MachineToolingManagement: React.FC = () => {
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12}>
-                      <Form.Item name="expectedLifeQuantity" label="Expected Life (PCS / Output)" tooltip="Expected productive life in produced quantity">
+                      <Form.Item name="expectedLifeQuantity" label="Target Life (in Production UOM: PCS / MTR / KG)" tooltip="Target life counted in the Production UOM selected above. Warning at 85% (Due Soon), critical at 100% (Life Reached - Replace Component).">
                         <InputNumber min={0.0001} step={0.0001} style={{ width: '100%' }} placeholder="e.g. 50000" size="middle" />
                       </Form.Item>
                     </Col>
@@ -5816,6 +5911,11 @@ const MachineToolingManagement: React.FC = () => {
                     <Col xs={24} sm={12}>
                       <Form.Item name="maxThreshold" label="Max. Threshold">
                         <InputNumber min={0} style={{ width: '100%' }} placeholder="Replacement window upper bound" size="middle" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={24}>
+                      <Form.Item name="autoPmOnLifeEnd" valuePropName="checked" style={{ marginBottom: 8 }}>
+                        <Checkbox>Raise a Preventive Maintenance job card automatically when this component reaches 100% of its target life</Checkbox>
                       </Form.Item>
                     </Col>
                     <Col span={24}>

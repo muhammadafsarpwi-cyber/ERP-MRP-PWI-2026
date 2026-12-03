@@ -345,6 +345,7 @@ export class MachineComponentService implements OnModuleInit {
         'c.minThreshold',
         'c.maxThreshold',
         'c.unitCost',
+        'c.autoPmOnLifeEnd',
         'c.isActive',
         'c.createdAt',
         'c.updatedAt',
@@ -484,6 +485,7 @@ export class MachineComponentService implements OnModuleInit {
       maxThreshold: maxThresh,
       unitCost: dto.unitCost != null ? String(dto.unitCost) : null,
       description: dto.description?.trim() || null,
+      autoPmOnLifeEnd: dto.autoPmOnLifeEnd === true,
       createdBy: userId ?? null,
       updatedBy: userId ?? null,
     });
@@ -533,6 +535,7 @@ export class MachineComponentService implements OnModuleInit {
     if (dto.maxThreshold !== undefined) merged.maxThreshold = dto.maxThreshold != null ? String(dto.maxThreshold) : null;
     if (dto.unitCost !== undefined) merged.unitCost = dto.unitCost != null ? String(dto.unitCost) : null;
     if (dto.description !== undefined) merged.description = dto.description?.trim() || null;
+    if (dto.autoPmOnLifeEnd !== undefined) merged.autoPmOnLifeEnd = dto.autoPmOnLifeEnd === true;
     merged.updatedBy = userId ?? null;
 
     Object.assign(existing, merged);

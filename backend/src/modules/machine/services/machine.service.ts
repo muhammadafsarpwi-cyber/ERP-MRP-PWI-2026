@@ -3,8 +3,19 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { AdminAuditActor } from '../../../common/utils/admin-override.util';
+
+/** Administrator context for audited machine actions. */
+export interface MachineActorContext {
+  isAdmin?: boolean;
+  actor?: AdminAuditActor;
+}
+
+export const MACHINE_REASON_MIN = 5;
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
@@ -194,8 +205,40 @@ export class MachineService {
     }
   }
 
-  async update(id: string, dto: UpdateMachineDto, companyId: string, userId?: string): Promise<Machine> {
+  private requireReason(reason: string | null | undefined, prompt: string): string {
+    const text = String(reason ?? '').trim();
+    if (text.length < MACHINE_REASON_MIN) {
+      throw new BadRequestException(`${prompt} (at least ${MACHINE_REASON_MIN} characters).`);
+    }
+    return text.slice(0, 500);
+  }
+
+  private async audit(
+    machine: Machine,
+    action: string,
+    details: string,
+    userId: string | undefined,
+    ctx: MachineActorContext | undefined,
+    reason?: string | null,
+  ): Promise<void> {
+    try {
+      await recordActivityLog(this.machineRepo.manager, {
+        actor: ctx?.actor ?? null,
+        actorId: userId ?? null,
+        action,
+        targetType: 'machines',
+        targetId: machine.id,
+        targetName: machine.machineCode,
+        details: reason ? `${details} Reason: ${reason}` : details,
+      });
+    } catch (e: any) {
+      this.logger.warn(`Machine audit log failed: ${e?.message || e}`);
+    }
+  }
+
+  async update(id: string, dto: UpdateMachineDto, companyId: string, userId?: string, ctx?: MachineActorContext): Promise<Machine> {
     const machine = await this.findOne(id, companyId);
+    const reason = dto.reason?.trim() ? this.requireReason(dto.reason, 'Enter a reason for editing this machine') : null;
 
     this.validateDates(
       dto.installationDate !== undefined ? dto.installationDate ?? null : machine.installationDate,
@@ -234,36 +277,89 @@ export class MachineService {
     machine.updatedBy = userId ?? null;
     machine.qrPayload = qrPayloadFor(machine.id);
 
+    let saved: Machine;
     try {
-      return await this.machineRepo.save(machine);
+      saved = await this.machineRepo.save(machine);
     } catch (e: any) {
       throw this.mapPgError(e, machine.machineCode);
     }
+    await this.audit(saved, ctx?.isAdmin ? 'ADMIN_MACHINE_EDITED' : 'MACHINE_UPDATED', `Machine ${saved.machineCode} updated.`, userId, ctx, reason);
+    return saved;
   }
 
-  async changeStatus(id: string, status: MachineStatus, companyId: string, userId?: string): Promise<Machine> {
+  async changeStatus(
+    id: string,
+    status: MachineStatus,
+    companyId: string,
+    userId?: string,
+    ctx?: MachineActorContext,
+    reasonInput?: string,
+  ): Promise<Machine> {
     const machine = await this.findOne(id, companyId);
+    const previous = machine.status;
+    const reason = reasonInput?.trim() ? this.requireReason(reasonInput, 'Enter a reason for changing the machine status') : null;
     machine.status = status;
     machine.updatedBy = userId ?? null;
-    return this.machineRepo.save(machine);
+    const saved = await this.machineRepo.save(machine);
+    await this.audit(saved, 'MACHINE_STATUS_CHANGED', `Machine ${saved.machineCode} status changed from ${previous} to ${status}.`, userId, ctx, reason);
+    return saved;
   }
 
-  async remove(id: string, companyId: string, userId?: string): Promise<void> {
+  /**
+   * Soft-delete a machine. A machine referenced by production entries is
+   * normally protected; an Administrator / Super Administrator may still
+   * delete it with a mandatory reason (history rows are kept, the machine is
+   * only deactivated and hidden). Every delete is audited.
+   */
+  async remove(id: string, companyId: string, userId?: string, ctx?: MachineActorContext, reasonInput?: string): Promise<void> {
     const machine = await this.findOne(id, companyId);
     // Reference guard: never break transactional history. If production
     // entries reference this machine, require deactivation instead.
     const refs = await this.productionEntryRepo.count({
       where: { machineId: id, isActive: true },
     });
+    let reason: string | null = reasonInput?.trim() ? this.requireReason(reasonInput, 'Enter a reason for deleting this machine') : null;
     if (refs > 0) {
-      throw new ConflictException(
-        `Machine '${machine.machineCode}' is referenced by ${refs} production entr${refs === 1 ? 'y' : 'ies'} and cannot be deleted. Deactivate it instead.`,
-      );
+      if (!ctx?.isAdmin) {
+        throw new ConflictException(
+          `Machine '${machine.machineCode}' is referenced by ${refs} production entr${refs === 1 ? 'y' : 'ies'} and cannot be deleted. Deactivate it instead, or ask an Administrator to delete it with a reason.`,
+        );
+      }
+      reason = this.requireReason(reasonInput, 'An Administrator reason is required to delete a machine that has production history');
     }
     machine.isActive = false;
     machine.status = MachineStatus.INACTIVE;
     machine.updatedBy = userId ?? null;
     await this.machineRepo.save(machine);
+    await this.audit(
+      machine,
+      refs > 0 ? 'ADMIN_MACHINE_DELETED' : 'MACHINE_DELETED',
+      `Machine ${machine.machineCode} deleted${refs > 0 ? ` (production history of ${refs} entr${refs === 1 ? 'y' : 'ies'} kept)` : ''}.`,
+      userId,
+      ctx,
+      reason,
+    );
+  }
+
+  /** Administrator restore (reopen) of a deleted machine, with a mandatory reason. */
+  async restore(id: string, companyId: string, userId?: string, ctx?: MachineActorContext, reasonInput?: string): Promise<Machine> {
+    if (!ctx?.isAdmin) throw new ForbiddenException('Only an Administrator or Super Administrator can restore a deleted machine.');
+    const reason = this.requireReason(reasonInput, 'Enter a reason for restoring this machine');
+    const machine = await this.machineRepo.findOne({ where: { id, companyId } });
+    if (!machine) throw new NotFoundException(`Machine '${id}' not found`);
+    if (machine.isActive) throw new BadRequestException(`Machine '${machine.machineCode}' is not deleted.`);
+    await this.assertCodeAvailable(companyId, machine.machineCode, machine.departmentId, id);
+    machine.isActive = true;
+    machine.status = MachineStatus.ACTIVE;
+    machine.updatedBy = userId ?? null;
+    let saved: Machine;
+    try {
+      saved = await this.machineRepo.save(machine);
+    } catch (e: any) {
+      throw this.mapPgError(e, machine.machineCode);
+    }
+    await this.audit(saved, 'ADMIN_MACHINE_RESTORED', `Machine ${saved.machineCode} restored.`, userId, ctx, reason);
+    return saved;
   }
 
   async getQr(id: string, companyId: string): Promise<{ payload: string; url: string; dataUrl: string; machine: Machine }> {

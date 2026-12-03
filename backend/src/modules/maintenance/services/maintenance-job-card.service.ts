@@ -33,9 +33,19 @@ import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
 import { StoreService } from '../../store/services/store.service';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
-import { ensureJobCardCloseoutSchema, ensureMaintenanceStoreLinkSchema } from './maintenance-store-link.schema';
+import { ensureComponentLifePmSchema, ensureJobCardCloseoutSchema, ensureMaintenanceStoreLinkSchema } from './maintenance-store-link.schema';
 import { computeJobCardTimeMetrics, JobCardTimeMetrics } from './job-card-time-metrics.util';
 import { syncMachineMaintenanceStatus } from './machine-breakdown.util';
+import { completePmForClosedJobCardTx } from './pm-completion.util';
+import {
+  CLOSED_JOB_CARD_STATUSES,
+  FINISHED_JOB_CARD_STATUSES,
+  UNPLANNED_MAINTENANCE_TYPES,
+  computeMaintenanceKpis,
+  isOpenJobCard,
+  jobCardClosedAtMs,
+  jobCardDowntimeMinutes,
+} from './maintenance-kpi.util';
 import {
   CreateJobCardDto,
   UpdateJobCardDto,
@@ -83,6 +93,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     try {
       await ensureMaintenanceStoreLinkSchema(this.dataSource);
       await ensureJobCardCloseoutSchema(this.dataSource);
+      await ensureComponentLifePmSchema(this.dataSource);
     } catch (err) {
       this.logger.warn(`Could not auto-migrate maintenance_job_card_parts columns: ${err}`);
     }
@@ -1168,6 +1179,11 @@ export class MaintenanceJobCardService implements OnModuleInit {
         actorId: erpUserId,
         source: `job card ${jobCard.jobCardNo} ${String(jobCard.currentStatus).replace(/_/g, ' ').toLowerCase()}`,
       });
+      // Closing a PM job card completes the PM schedule that raised it and
+      // moves the plan's next due date forward, in the same transaction.
+      if (jobCard.currentStatus === JobCardStatus.CLOSED) {
+        await completePmForClosedJobCardTx(manager, jobCard.id);
+      }
     });
   }
 
@@ -2119,6 +2135,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     const total = await this.jobCardRepo.count({ where: { machineId, isActive: true } });
     const approved = await this.jobCardRepo.count({ where: { machineId, isActive: true, currentStatus: JobCardStatus.APPROVED } });
+    const closedOnly = await this.jobCardRepo.count({ where: { machineId, isActive: true, currentStatus: JobCardStatus.CLOSED } });
     const inProgress = await this.jobCardRepo.count({ where: { machineId, isActive: true, currentStatus: JobCardStatus.IN_PROGRESS } });
     const completed = await this.jobCardRepo.count({ where: { machineId, isActive: true, currentStatus: JobCardStatus.COMPLETED } });
 
@@ -2172,20 +2189,14 @@ export class MaintenanceJobCardService implements OnModuleInit {
       take: 10,
     });
 
-    let mtbf = 0;
-    if (approved > 1) {
-      const approvedCards = await this.jobCardRepo.find({
-        where: { machineId, isActive: true, currentStatus: JobCardStatus.APPROVED },
-        order: { requestedAt: 'ASC' },
-      });
-      let totalMinutesBetween = 0;
-      for (let i = 1; i < approvedCards.length; i++) {
-        const prev = new Date(approvedCards[i - 1].requestedAt).getTime();
-        const curr = new Date(approvedCards[i].requestedAt).getTime();
-        totalMinutesBetween += (curr - prev) / 60000;
-      }
-      mtbf = Math.round(totalMinutesBetween / (approvedCards.length - 1) / 60);
-    }
+    // Reliability KPIs: closed = CLOSED (legacy APPROVED counted as closed),
+    // downtime measured from Reported At to Closed At.
+    const kpiCards = await this.jobCardRepo.find({
+      where: { machineId, isActive: true },
+      select: ['id', 'machineId', 'maintenanceType', 'currentStatus', 'requestedAt', 'closedAt', 'approvedAt', 'completedAt'],
+    });
+    const reliability = computeMaintenanceKpis(kpiCards as any);
+    const mtbf = reliability.mtbfMinutes !== null ? Math.round(reliability.mtbfMinutes / 60) : 0;
 
     // Calculate Spare Parts Cost Rollups (Total, This Month, This Pakistani Fiscal Quarter)
     const nowDate = new Date();
@@ -2233,12 +2244,17 @@ export class MaintenanceJobCardService implements OnModuleInit {
       machine,
       total,
       approved,
+      closed: closedOnly + approved,
+      openJobs: reliability.openJobs,
       inProgress,
       completed,
       thisMonthJobCards,
-      totalDowntimeMinutes: parseInt(downtimeResult?.totalDowntimeMinutes || '0', 10),
-      avgDowntimeMinutes: Math.round(parseFloat(downtimeResult?.avgDowntimeMinutes || '0')),
+      totalDowntimeMinutes: reliability.totalDowntimeMinutes || parseInt(downtimeResult?.totalDowntimeMinutes || '0', 10),
+      avgDowntimeMinutes: reliability.averageDowntimeMinutes ?? Math.round(parseFloat(downtimeResult?.avgDowntimeMinutes || '0')),
       mtbfHours: mtbf,
+      mtbfMinutes: reliability.mtbfMinutes,
+      mttrMinutes: reliability.mttrMinutes,
+      availabilityPercent: reliability.availabilityPercent,
       totalCost,
       thisMonthCost,
       thisQuarterCost,
@@ -2274,7 +2290,10 @@ export class MaintenanceJobCardService implements OnModuleInit {
     const rejected = await qb.clone().andWhere('jc.currentStatus = :s', { s: JobCardStatus.REJECTED }).getCount();
     const cancelled = await qb.clone().andWhere('jc.currentStatus = :s', { s: JobCardStatus.CANCELLED }).getCount();
     const approved = await qb.clone().andWhere('jc.currentStatus = :s', { s: JobCardStatus.APPROVED }).getCount();
-    const critical = await qb.clone().andWhere('jc.priority = :p AND jc.currentStatus NOT IN (:...done)', { p: 'CRITICAL', done: [JobCardStatus.APPROVED, JobCardStatus.REJECTED] }).getCount();
+    const critical = await qb.clone().andWhere('jc.priority = :p AND jc.currentStatus NOT IN (:...done)', { p: 'CRITICAL', done: FINISHED_JOB_CARD_STATUSES }).getCount();
+    // Closed = CLOSED plus legacy APPROVED; open = everything not finished.
+    const closedTotal = closed + approved;
+    const openTotal = total - closedTotal - rejected - cancelled;
 
     let byMaintenanceType = await this.jobCardRepo
       .createQueryBuilder('jc')
@@ -2282,7 +2301,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .addSelect('COUNT(*)', 'count')
       .where('jc.companyId = :companyId', { companyId })
       .andWhere('jc.isActive = true')
-      .andWhere('jc.currentStatus NOT IN (:...done)', { done: [JobCardStatus.APPROVED, JobCardStatus.REJECTED] })
+      .andWhere('jc.currentStatus NOT IN (:...done)', { done: FINISHED_JOB_CARD_STATUSES })
       .groupBy('jc.maintenanceType')
       .getRawMany();
 
@@ -2294,7 +2313,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         .addSelect('COUNT(*)', 'count')
         .where('jc.companyId = :companyId' + breakdownFilter.sql, { ...breakdownFilter.params, companyId })
         .andWhere('jc.isActive = true')
-        .andWhere('jc.currentStatus NOT IN (:...done)', { done: [JobCardStatus.APPROVED, JobCardStatus.REJECTED] })
+        .andWhere('jc.currentStatus NOT IN (:...done)', { done: FINISHED_JOB_CARD_STATUSES })
         .groupBy('jc.maintenanceType')
         .getRawMany();
     }
@@ -2312,6 +2331,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
       verified: countForPercent(verified),
       approved: countForPercent(approved),
       closed: countForPercent(closed),
+      closedTotal: countForPercent(closedTotal),
+      openTotal: countForPercent(openTotal),
       rejected: countForPercent(rejected),
       cancelled: countForPercent(cancelled),
     };
@@ -2320,6 +2341,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       total, open, assigned, inProgress, onHold, waitingForParts,
       completed, pendingVerification, verified, closed, rejected, cancelled,
       approved, critical,
+      closedTotal, openTotal,
       byMaintenanceType,
       percentages,
     };
@@ -2370,9 +2392,10 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     const cards = await this.jobCardRepo
       .createQueryBuilder('jc')
-      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.currentStatus'])
+      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.closedAt', 'jc.approvedAt', 'jc.currentStatus'])
       .where('jc.companyId = :companyId AND jc.isActive = true' + f.sql, baseParams)
       .getMany();
+    const reliability = computeMaintenanceKpis(cards as any);
 
     const emptyMetrics = {
       mttrMinutes: null, mtbfMinutes: null, mpbfMinutes: null, availabilityPercent: null,
@@ -2449,32 +2472,28 @@ export class MaintenanceJobCardService implements OnModuleInit {
         }
       }
 
-      const repairDone = hasCompleted || !!card.completedAt;
-      if (repairDone) {
+      // Closed = CLOSED (or legacy APPROVED); downtime runs from Reported At to
+      // Closed At so waiting, parts hold and repair time are all counted.
+      void hasCompleted;
+      const downward = jobCardDowntimeMinutes(card as any);
+      if (downward !== null) {
         completedJobs += 1;
         totalActiveRepair += active;
-        if (card.startedAt && card.completedAt) {
-          const downward = (new Date(card.completedAt).getTime() - new Date(card.startedAt).getTime()) / 60000;
-          if (downward >= 0) {
-            totalDowntime += downward;
-            downtimeCards += 1;
-            const isPlanned = PLANNED_TYPES.includes(card.maintenanceType);
-            const isUnplanned = UNPLANNED_TYPES.includes(card.maintenanceType);
-            if (isPlanned) plannedDowntime += downward;
-            if (isUnplanned) unplannedDowntime += downward;
-            const d = new Date(card.completedAt || card.startedAt);
-            const mk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-            const dm = DOWNTIME_BY_MONTH.get(mk) || { planned: 0, unplanned: 0 };
-            if (isPlanned) dm.planned += downward;
-            if (isUnplanned) dm.unplanned += downward;
-            DOWNTIME_BY_MONTH.set(mk, dm);
-          }
-        }
-        if (card.completedAt) {
-          const d = new Date(card.completedAt);
-          const mk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        totalDowntime += downward;
+        downtimeCards += 1;
+        const isPlanned = PLANNED_TYPES.includes(card.maintenanceType);
+        const isUnplanned = UNPLANNED_TYPES.includes(card.maintenanceType);
+        if (isPlanned) plannedDowntime += downward;
+        if (isUnplanned) unplannedDowntime += downward;
+        const d = new Date(jobCardClosedAtMs(card as any) as number);
+        const mk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const dm = DOWNTIME_BY_MONTH.get(mk) || { planned: 0, unplanned: 0 };
+        if (isPlanned) dm.planned += downward;
+        if (isUnplanned) dm.unplanned += downward;
+        DOWNTIME_BY_MONTH.set(mk, dm);
+        if (isUnplanned) {
           const mt = MTTR_BY_MONTH.get(mk) || { sum: 0, n: 0 };
-          mt.sum += active;
+          mt.sum += downward;
           mt.n += 1;
           MTTR_BY_MONTH.set(mk, mt);
         }
@@ -2494,7 +2513,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       totalWaiting += waiting;
       totalOnHold += onHold;
 
-      if (![JobCardStatus.APPROVED, JobCardStatus.REJECTED, JobCardStatus.CANCELLED, JobCardStatus.CLOSED].includes(card.currentStatus)) {
+      if (isOpenJobCard(card.currentStatus)) {
         openJobs += 1;
       }
     }
@@ -2533,18 +2552,11 @@ export class MaintenanceJobCardService implements OnModuleInit {
       }
       return { avgMin: pairs > 0 ? sum / pairs : null, pairs };
     };
-    const mtbf = meanInterval(failureStartByMachine);
+    void failureStartByMachine;
     const mpbf = meanInterval(failureEndByMachine);
 
-    // ---- Availability % over observed maintenance window ----
-    let availabilityPercent: number | null = null;
-    if (earliestTs !== null && latestTs !== null && unplannedDowntime > 0) {
-      const windowMin = (latestTs - earliestTs) / 60000;
-      if (windowMin > 0) {
-        const avail = ((windowMin - unplannedDowntime) / windowMin) * 100;
-        availabilityPercent = Math.round(Math.max(0, Math.min(100, avail)));
-      }
-    }
+    // ---- Availability % = MTBF / (MTBF + MTTR) ----
+    const availabilityPercent = reliability.availabilityPercent;
 
     const downtimeTrend = Array.from(DOWNTIME_BY_MONTH.entries())
       .sort((a, b) => a[0].localeCompare(b[0]))
@@ -2609,8 +2621,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
 
     return {
-      mttrMinutes: completedJobs > 0 ? Math.round(totalActiveRepair / completedJobs) : null,
-      mtbfMinutes: mtbf.avgMin !== null ? Math.round(mtbf.avgMin) : null,
+      mttrMinutes: reliability.mttrMinutes,
+      mtbfMinutes: reliability.mtbfMinutes,
       mpbfMinutes: mpbf.avgMin !== null ? Math.round(mpbf.avgMin) : null,
       availabilityPercent,
       averageDowntimeMinutes: downtimeCards > 0 ? Math.round(totalDowntime / downtimeCards) : null,
@@ -2653,7 +2665,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .addSelect('COUNT(*)', 'count')
       .where('jc.companyId = :companyId' + mWhere().sql, { ...mWhere().params, companyId })
       .andWhere('jc.isActive = true')
-      .andWhere('jc.currentStatus NOT IN (:...done)', { done: [JobCardStatus.APPROVED, JobCardStatus.REJECTED] })
+      .andWhere('jc.currentStatus NOT IN (:...done)', { done: FINISHED_JOB_CARD_STATUSES })
       .groupBy('jc.maintenanceType')
       .getRawMany();
 
@@ -2663,7 +2675,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .addSelect('COUNT(*)', 'count')
       .where('jc.companyId = :companyId' + mWhere().sql, { ...mWhere().params, companyId })
       .andWhere('jc.isActive = true')
-      .andWhere('jc.currentStatus NOT IN (:...done)', { done: [JobCardStatus.APPROVED, JobCardStatus.REJECTED] })
+      .andWhere('jc.currentStatus NOT IN (:...done)', { done: FINISHED_JOB_CARD_STATUSES })
       .groupBy('jc.priority')
       .getRawMany();
 
@@ -2671,12 +2683,12 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .createQueryBuilder('jc')
       .select("TO_CHAR(jc.requestedAt, 'YYYY-MM')", 'month')
       .addSelect('COUNT(*)', 'count')
-      .addSelect('SUM(CASE WHEN jc.currentStatus = :approved THEN 1 ELSE 0 END)', 'completed')
+      .addSelect('SUM(CASE WHEN jc.currentStatus IN (:...closedStatuses) THEN 1 ELSE 0 END)', 'completed')
       .addSelect('SUM(CASE WHEN jc.maintenanceType = :bt THEN 1 ELSE 0 END)', 'breakdowns')
       .where('jc.companyId = :companyId' + mWhere().sql, { ...mWhere().params, companyId })
       .andWhere('jc.isActive = true')
       .andWhere('jc.requestedAt >= NOW() - INTERVAL \'12 months\'')
-      .setParameters({ approved: JobCardStatus.APPROVED, bt: 'BREAKDOWN' })
+      .setParameters({ closedStatuses: CLOSED_JOB_CARD_STATUSES, bt: 'BREAKDOWN' })
       .groupBy("TO_CHAR(jc.requestedAt, 'YYYY-MM')")
       .orderBy("TO_CHAR(jc.requestedAt, 'YYYY-MM')", 'ASC')
       .getRawMany();
@@ -2752,6 +2764,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     const baseParams = { ...f.params, companyId: opts.companyId };
 
     const mkKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const isOpenOrClosed = (st: string) => st !== JobCardStatus.CANCELLED && st !== JobCardStatus.REJECTED;
     const now = new Date();
     const keys: string[] = [];
     for (let i = monthsBack - 1; i >= 0; i--) keys.push(mkKey(new Date(now.getFullYear(), now.getMonth() - i, 1)));
@@ -2772,10 +2785,11 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     const cards = await this.jobCardRepo
       .createQueryBuilder('jc')
-      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.currentStatus'])
+      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.closedAt', 'jc.approvedAt', 'jc.currentStatus'])
       .where('jc.companyId = :companyId AND jc.isActive = true' + f.sql, baseParams)
       .getMany();
     const cardIds = cards.map(c => c.id);
+    const failuresWithClose = new Map<string, Array<{ reported: number; closed: number | null }>>();
 
     const histories = cardIds.length
       ? await this.historyRepo
@@ -2823,46 +2837,48 @@ export class MaintenanceJobCardService implements OnModuleInit {
         opened.opened += 1;
         if (card.maintenanceType === MaintenanceType.BREAKDOWN) opened.breakdowns += 1;
       }
-      if (card.maintenanceType === MaintenanceType.BREAKDOWN && card.machineId) {
-        const t = card.startedAt || card.requestedAt;
-        if (t) {
-          const arr = failuresByMachine.get(card.machineId) || [];
-          arr.push(new Date(t).getTime());
-          failuresByMachine.set(card.machineId, arr);
-        }
+      void active;
+      const isFailure = UNPLANNED_MAINTENANCE_TYPES.includes(card.maintenanceType);
+      if (isFailure && card.machineId && card.requestedAt && isOpenOrClosed(card.currentStatus)) {
+        const arr = failuresWithClose.get(card.machineId) || [];
+        arr.push({ reported: new Date(card.requestedAt).getTime(), closed: jobCardClosedAtMs(card as any) });
+        failuresWithClose.set(card.machineId, arr);
       }
       if (card.startedAt && card.requestedAt) {
         const wait = (new Date(card.startedAt).getTime() - new Date(card.requestedAt).getTime()) / 60000;
         const b = bucketOf(card.startedAt);
         if (b && wait >= 0) { b.mttaSum += wait; b.mttaN += 1; }
       }
-      if (card.completedAt) {
-        const b = bucketOf(card.completedAt);
+      // Closed per month = CLOSED (legacy APPROVED) by close date; MTTR and
+      // downtime run from Reported At to Closed At.
+      const closedMs = jobCardClosedAtMs(card as any);
+      const down = jobCardDowntimeMinutes(card as any);
+      if (closedMs !== null) {
+        const b = bucketOf(new Date(closedMs));
         if (b) {
           b.closed += 1;
-          b.repairSum += active;
-          b.repairN += 1;
-          if (card.startedAt) {
-            const down = (new Date(card.completedAt).getTime() - new Date(card.startedAt).getTime()) / 60000;
-            if (down >= 0) {
-              if (PLANNED.includes(card.maintenanceType)) b.planned += down;
-              else if (UNPLANNED.includes(card.maintenanceType)) b.unplanned += down;
-            }
+          if (down !== null) {
+            if (isFailure) { b.repairSum += down; b.repairN += 1; }
+            if (PLANNED.includes(card.maintenanceType)) b.planned += down;
+            else if (UNPLANNED.includes(card.maintenanceType)) b.unplanned += down;
           }
         }
       }
       const cost = costByCard.get(card.id);
       if (cost && cost > 0) {
-        const b = bucketOf(card.completedAt || card.requestedAt);
+        const b = bucketOf(closedMs !== null ? new Date(closedMs) : card.requestedAt);
         if (b) { b.cost += cost; b.hasCost = true; }
       }
     }
 
-    for (const times of failuresByMachine.values()) {
-      times.sort((a, b) => a - b);
-      for (let i = 1; i < times.length; i++) {
-        const b = bucketOf(new Date(times[i]));
-        if (b) { b.mtbfSum += (times[i] - times[i - 1]) / 60000; b.mtbfN += 1; }
+    void failuresByMachine;
+    // MTBF per month: running time from one failure's close to the next failure's report.
+    for (const list of failuresWithClose.values()) {
+      list.sort((a, b) => a.reported - b.reported);
+      for (let i = 1; i < list.length; i++) {
+        const backInService = list[i - 1].closed ?? list[i - 1].reported;
+        const b = bucketOf(new Date(list[i].reported));
+        if (b) { b.mtbfSum += Math.max(0, list[i].reported - backInService) / 60000; b.mtbfN += 1; }
       }
     }
 
@@ -2948,9 +2964,10 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .addSelect('machine.machine_name', 'machineName')
       .addSelect('machine.machine_code', 'machineCode')
       .addSelect('COUNT(*)', 'jobCount')
-      .addSelect('SUM(CASE WHEN jc.currentStatus = :approved THEN 1 ELSE 0 END)', 'approvedCount')
+      .addSelect('SUM(CASE WHEN jc.currentStatus IN (:...closedStatuses) THEN 1 ELSE 0 END)', 'approvedCount')
+      .addSelect('SUM(CASE WHEN jc.currentStatus IN (:...closedStatuses) THEN 1 ELSE 0 END)', 'closedCount')
       .addSelect('SUM(jc.downtimeMinutes)', 'totalDowntime')
-      .where('jc.companyId = :companyId' + machineFilter(), { ...params({ approved: JobCardStatus.APPROVED }), companyId })
+      .where('jc.companyId = :companyId' + machineFilter(), { ...params({ closedStatuses: CLOSED_JOB_CARD_STATUSES }), companyId })
       .andWhere('jc.isActive = true')
       .groupBy('machine.id')
       .addGroupBy('machine.machine_name')
@@ -2979,8 +2996,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .addSelect('COUNT(*)', 'totalJobs')
       .where('jc.companyId = :companyId' + machineFilter(), { ...params(), companyId })
       .andWhere('jc.isActive = true')
-      .andWhere('jc.currentStatus = :approved')
-      .setParameters({ approved: JobCardStatus.APPROVED })
+      .andWhere('jc.currentStatus IN (:...closedStatuses)')
+      .setParameters({ ...f.params, companyId, closedStatuses: CLOSED_JOB_CARD_STATUSES })
       .groupBy('machine.id')
       .addGroupBy('machine.machine_name')
       .having('COUNT(*) > 1')

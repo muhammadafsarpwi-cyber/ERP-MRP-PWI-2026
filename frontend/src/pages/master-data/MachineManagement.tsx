@@ -19,6 +19,8 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { Link, useLocation } from 'react-router-dom';
 import apiService from '../../services/api';
+import { usePermission } from '../../hooks/usePermission';
+import { askReason } from '../../utils/askReason';
 import ScannedMachineHistoryModal from '../barcode-management/ScannedMachineHistoryModal';
 import {
   PageHeader, StatusBadge, EmptyState, HeaderCell, HighlightedCell, TableActions,
@@ -2050,6 +2052,8 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
     }
   };
 
+  const { isAdmin: isAdminUser } = usePermission();
+
   const handleStatus = async (m: Machine, status: string) => {
     try {
       await apiService.patch(`/machines/${m.id}/status`, { status });
@@ -2064,9 +2068,39 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
     }
   };
 
-  const handleDelete = async (m: Machine) => {
+  /**
+   * Delete a machine. A machine with production history is protected; an
+   * Administrator / Super Administrator may still delete it after an OK /
+   * Cancel confirmation with a mandatory reason (recorded in the activity log).
+   * Resolves true when deleted.
+   */
+  const deleteMachineWithOverride = async (m: Machine): Promise<boolean> => {
     try {
       await apiService.delete(`/machines/${m.id}`);
+      return true;
+    } catch (error: any) {
+      const status = error?.response?.status;
+      const raw = error?.response?.data?.message;
+      const msg = Array.isArray(raw) ? raw.join(', ') : String(raw || 'Failed to delete machine');
+      if (status === 409 && isAdminUser) {
+        const reason = await askReason({
+          title: `Delete machine ${m.machineCode}?`,
+          warning: msg,
+          description: 'As an Administrator you can delete it anyway. Production history is kept; the machine is deactivated and hidden. Your reason is recorded in the activity log.',
+          okText: 'Delete with Override',
+          danger: true,
+        });
+        if (!reason) return false;
+        await apiService.delete(`/machines/${m.id}?reason=${encodeURIComponent(reason)}`);
+        return true;
+      }
+      throw error;
+    }
+  };
+
+  const handleDelete = async (m: Machine) => {
+    try {
+      if (!(await deleteMachineWithOverride(m))) return;
       message.success(`Machine ${m.machineCode} deleted`);
       fetchMachines();
     } catch (error: any) {
@@ -3790,7 +3824,7 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
           description="Permanent deletion is blocked automatically if this machine is referenced by production entries, maintenance schedules, job cards, or tooling links."
           onConfirm={async () => {
             if (!machineToDelete) return;
-            await apiService.delete(`/machines/${machineToDelete.id}`);
+            if (!(await deleteMachineWithOverride(machineToDelete))) return;
             message.success(`Machine '${machineToDelete.machineCode}' deleted successfully`);
             setDeleteModalVisible(false);
             setMachineToDelete(null);

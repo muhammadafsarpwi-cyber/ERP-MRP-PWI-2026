@@ -8,6 +8,8 @@ import { InventoryModule } from '../inventory/inventory.module';
 import { NotificationsModule } from '../notification/notification.module';
 import { BarcodeModule } from '../barcode/barcode.module';
 import { StoreModule } from '../store/store.module';
+import { MachineToolingModule } from '../machine-tooling/machine-tooling.module';
+import { MaintenanceCompanyScopeGuard } from './guards/maintenance-company-scope.guard';
 import {
   MaintenanceJobCard,
   MaintenanceJobCardTechnician,
@@ -51,6 +53,7 @@ import { MaintenanceTechnicianController } from './controllers/technician.contro
     forwardRef(() => NotificationsModule),
     forwardRef(() => BarcodeModule),
     forwardRef(() => StoreModule),
+    forwardRef(() => MachineToolingModule),
     TypeOrmModule.forFeature([
       MaintenanceJobCard,
       MaintenanceJobCardTechnician,
@@ -87,6 +90,7 @@ import { MaintenanceTechnicianController } from './controllers/technician.contro
     MaintenancePmService,
     MaintenanceUserResolverService,
     MaintenanceTechnicianService,
+    MaintenanceCompanyScopeGuard,
   ],
   exports: [
     MaintenanceJobCardService,

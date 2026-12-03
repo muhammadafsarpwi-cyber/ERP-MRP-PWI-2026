@@ -186,3 +186,54 @@ export async function getMachineBreakdownState(
     message,
   };
 }
+
+export interface AreaBreakdownMachine {
+  machineId: string;
+  machineCode: string;
+  machineName: string | null;
+  jobCardNos: string[];
+}
+
+/**
+ * Machines in a division / section / department that are under breakdown on
+ * `entryDate` (same rule as getMachineBreakdownState: an open BREAKDOWN /
+ * EMERGENCY job card reported on or before that day). Used by screens that
+ * post production without a machine, such as Hand Packing Entry, to warn the
+ * operator about machines down in the same area.
+ */
+export async function listMachinesUnderBreakdown(
+  manager: EntityManager,
+  companyId: string,
+  area: { divisionId?: string | null; sectionId?: string | null; departmentId?: string | null },
+  entryDate: string,
+): Promise<AreaBreakdownMachine[]> {
+  const date = String(entryDate || '').slice(0, 10) || todayLocal();
+  const params: any[] = [companyId, date];
+  const filters: string[] = [];
+  const uuid = /^[0-9a-f-]{36}$/i;
+  if (area.divisionId && uuid.test(area.divisionId)) { params.push(area.divisionId); filters.push(`m.division_id = $${params.length}`); }
+  if (area.sectionId && uuid.test(area.sectionId)) { params.push(area.sectionId); filters.push(`m.section_id = $${params.length}`); }
+  if (area.departmentId && uuid.test(area.departmentId)) { params.push(area.departmentId); filters.push(`m.department_id = $${params.length}`); }
+  const rows: Array<any> = await manager.query(
+    `SELECT m.id AS machine_id, m.machine_code, m.machine_name AS machine_name,
+            ARRAY_AGG(jc.job_card_no ORDER BY jc.requested_at) AS job_card_nos
+       FROM maintenance_job_cards jc
+       JOIN machines m ON m.id = jc.machine_id
+      WHERE jc.company_id = $1 AND jc.deleted_at IS NULL AND jc.is_active = true
+        AND jc.maintenance_type IN (${sqlList(BREAKDOWN_MAINTENANCE_TYPES)})
+        AND jc.current_status <> 'CANCELLED'
+        AND jc.requested_at::date <= $2::date
+        AND NOT (jc.current_status IN ('CLOSED', 'APPROVED') AND COALESCE(jc.closed_at, jc.approved_at) IS NULL)
+        AND (COALESCE(jc.closed_at, jc.approved_at) IS NULL OR COALESCE(jc.closed_at, jc.approved_at)::date > $2::date)
+        ${filters.length ? 'AND ' + filters.join(' AND ') : ''}
+      GROUP BY m.id, m.machine_code, m.machine_name
+      ORDER BY m.machine_code`,
+    params,
+  );
+  return (rows || []).map((r) => ({
+    machineId: r.machine_id,
+    machineCode: r.machine_code,
+    machineName: r.machine_name ?? null,
+    jobCardNos: Array.isArray(r.job_card_nos) ? r.job_card_nos : [],
+  }));
+}

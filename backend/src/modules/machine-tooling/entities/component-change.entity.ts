@@ -104,6 +104,13 @@ export class ComponentChange extends BaseEntity {
   @JoinColumn({ name: 'job_card_id' })
   jobCard: MaintenanceJobCard | null;
 
+  /** Preventive maintenance job card raised when this run reached its life alarm (never duplicated). */
+  @Column({ name: 'pm_job_card_id', type: 'uuid', nullable: true })
+  pmJobCardId: string | null;
+
+  @Column({ name: 'pm_raised_at', type: 'timestamp with time zone', nullable: true })
+  pmRaisedAt: Date | null;
+
   /** Snapshot of the removed tool's code (e.g. TD-011) — kept even if the master is later edited. */
   @Column({ name: 'old_tool_code', type: 'varchar', length: 120, nullable: true })
   oldToolCode: string | null;
