@@ -2547,6 +2547,8 @@ export interface LedgerMasterData {
   allChains: ChainDef[];
   itemNames: Record<string, string>;
   weightMap: Record<string, number | null>;
+  /** Raw Item Master rows (active and inactive) as loaded by `/master-data/items`. */
+  masterItems: any[];
 }
 
 const snapshotLedgerMasterData = (): LedgerMasterData => {
@@ -2556,6 +2558,7 @@ const snapshotLedgerMasterData = (): LedgerMasterData => {
     allChains: cachedAllChainsList ?? mergeChainsByGroups(rawChains, loadMergedFgGroups()),
     itemNames: cachedItemNamesData,
     weightMap: { ...STANDARD_ITEM_WEIGHTS, ...cachedWeightMapData },
+    masterItems: cachedMasterItems ?? [],
   };
 };
 

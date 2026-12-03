@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
-  ApartmentOutlined, CalendarOutlined, CheckCircleFilled, ClearOutlined, DownOutlined, ExportOutlined, FileExcelOutlined,
+  ApartmentOutlined, AppstoreOutlined, CalendarOutlined, CheckCircleFilled, ClearOutlined, DownOutlined, ExportOutlined, FileExcelOutlined,
   FilePdfOutlined, FilterOutlined, LeftOutlined, PrinterOutlined, ReloadOutlined, RightOutlined, SafetyCertificateOutlined,
   SearchOutlined, ShopOutlined, SyncOutlined, ThunderboltOutlined, WhatsAppOutlined,
 } from '@ant-design/icons';
@@ -146,6 +146,74 @@ const computeDeptTotals = (rows: LedgerMetrics[], stage: string): DeptTotals => 
 
 const fmtTotalQty = (v: number, uom: string): string => (uom === 'MIXED' ? fmtDisplayQty(v, 'KG') : fmtDisplayQty(v, uom));
 
+/* ── Ledger mode (period) ─────────────────────────────────────────────── */
+
+type LedgerPeriod = 'daily' | 'mtd' | 'ytd' | 'range';
+
+const PERIOD_OPTIONS: Array<{ id: LedgerPeriod; name: string; code: string; subtext: string }> = [
+  { id: 'daily', name: 'Daily Ledger', code: 'DAY', subtext: 'Single-day rolling balance' },
+  { id: 'mtd', name: 'Month to Date', code: 'MTD', subtext: 'From the 1st of the month' },
+  { id: 'ytd', name: 'Year to Date', code: 'YTD', subtext: 'From 1 January' },
+  { id: 'range', name: 'Custom Date Range', code: 'RNG', subtext: 'Cumulative period window' },
+];
+
+const periodStartFor = (p: LedgerPeriod, end: Dayjs, customStart: Dayjs): Dayjs => {
+  if (p === 'mtd') return end.startOf('month');
+  if (p === 'ytd') return end.startOf('year');
+  if (p === 'range') return customStart.isAfter(end, 'day') ? end : customStart;
+  return end;
+};
+
+/* ── Item Master → department mapping ────────────────────────────────── */
+
+const PRODUCTION_ITEM_TYPES = new Set(['RAW_MATERIAL', 'SEMI_FINISHED', 'WORK_IN_PROGRESS', 'FINISHED_GOOD', 'WIP']);
+
+const isActiveMasterItem = (m: any): boolean =>
+  Boolean(m?.itemCode) &&
+  m.isActive !== false &&
+  m.is_active !== false &&
+  !['INACTIVE', 'DISCONTINUED'].includes(String(m.status ?? 'ACTIVE').toUpperCase());
+
+/**
+ * Stage of an Item Master row, read the same way the Item-Wise ledger reads a
+ * routing department (department name first), then by the item-code series.
+ */
+const classifyMasterItem = (m: any): { stage: string; stageLabel: string } | null => {
+  const code = String(m?.itemCode ?? '').trim().toUpperCase();
+  const type = String(m?.itemType ?? '').trim().toUpperCase();
+  if (type && !PRODUCTION_ITEM_TYPES.has(type)) return null;
+  const deptName = String(m?.department?.name ?? m?.departmentName ?? '').toLowerCase();
+  const byDept = (): string | null => {
+    if (!deptName) return null;
+    if (deptName.includes('store') || deptName.includes('raw material')) return code.startsWith('RM-') || type === 'RAW_MATERIAL' ? 'RM' : null;
+    if (deptName.includes('straight')) return 'ST';
+    if (deptName.includes('swag')) return 'SW';
+    if (deptName.includes('plat')) return 'PL';
+    if (deptName.includes('pack')) return 'FG';
+    if (deptName.includes('spiral') || deptName.includes('spoke')) return 'SP';
+    if (deptName.includes('dispatch')) return 'DP';
+    return null;
+  };
+  const byCode = (): string | null => {
+    if (code.startsWith('RM-') || type === 'RAW_MATERIAL') return 'RM';
+    if (code.startsWith('WIP-ST-')) return 'ST';
+    if (code.startsWith('WIP-SW-')) return 'SW';
+    if (code.startsWith('WIP-SPL-')) return 'PL';
+    if (code.startsWith('WIP-SP-') || code.startsWith('WIP-SPK-') || code.startsWith('WIP-CS-')) return 'SP';
+    if (type === 'FINISHED_GOOD') return 'FG';
+    return null;
+  };
+  const stage = byDept() ?? byCode();
+  if (!stage) return null;
+  const stageLabel = stage === 'FG' ? 'FG / Packing' : stage === 'DP' ? 'DP / Dispatch' : `${stage} Stage`;
+  return { stage, stageLabel };
+};
+
+const masterItemDivision = (m: any): { id: string | null; name: string | null } => ({
+  id: m?.divisionId ?? m?.division?.id ?? m?.department?.divisionId ?? m?.department?.division?.id ?? null,
+  name: m?.division?.name ?? m?.divisionName ?? m?.department?.division?.name ?? null,
+});
+
 const DeptWiseProductionLedger: React.FC = () => {
   const { token } = theme.useToken();
   const screens = Grid.useBreakpoint();
@@ -153,6 +221,10 @@ const DeptWiseProductionLedger: React.FC = () => {
 
   const [date, setDate] = useState<Dayjs>(() => dayjs().subtract(1, 'day'));
   const [draftDate, setDraftDate] = useState<Dayjs>(date);
+  const [period, setPeriod] = useState<LedgerPeriod>('daily');
+  const [draftPeriod, setDraftPeriod] = useState<LedgerPeriod>('daily');
+  const [rangeStart, setRangeStart] = useState<Dayjs>(date);
+  const [draftRangeStart, setDraftRangeStart] = useState<Dayjs>(date);
   const [divisionId, setDivisionId] = useState<string>('ALL');
   const [draftDivisionId, setDraftDivisionId] = useState<string>('ALL');
   const [deptId, setDeptId] = useState<string>('');
@@ -168,6 +240,7 @@ const DeptWiseProductionLedger: React.FC = () => {
     allChains: mergeChainsByGroups(CHAIN_REGISTRY, loadMergedFgGroups()),
     itemNames: {},
     weightMap: {},
+    masterItems: [],
   }));
   const [rows, setRows] = useState<ReportRow[]>([]);
   const [monthScrap, setMonthScrap] = useState<Record<string, number>>({});
@@ -178,9 +251,16 @@ const DeptWiseProductionLedger: React.FC = () => {
   const requestRef = useRef(0);
   const [selectedLedgerItem, setSelectedLedgerItem] = useState<{ itemId?: string | null; itemCode: string; itemName: string } | null>(null);
 
-  const win = useMemo(() => resolveLedgerWindow('daily', date, date), [date]);
+  // Same window engine as the Item-Wise ledger: Daily = rolling single day,
+  // every other mode = the Item-Wise "Date Range" window (Opening before the
+  // start, Production / Issuance / Rejection across the period).
+  const periodFrom = useMemo(() => periodStartFor(period, date, rangeStart), [period, date, rangeStart]);
+  const viewMode: 'daily' | 'range' = period === 'daily' ? 'daily' : 'range';
+  const win = useMemo(() => resolveLedgerWindow(viewMode, periodFrom, date), [viewMode, periodFrom, date]);
   const endDate = win.endDate;
   const monthFrom = win.scrapFrom;
+  const isPeriod = win.isRange;
+  const periodLabel = PERIOD_OPTIONS.find((p) => p.id === period)?.name ?? 'Daily Ledger';
 
   /* ── Divisions (default: Spoke Division) ───────────────────────────── */
   useEffect(() => {
@@ -263,6 +343,50 @@ const DeptWiseProductionLedger: React.FC = () => {
     );
   }, [master.allChains, divisionsList]);
 
+  /**
+   * Every active Item Master row of the division that is NOT already a step of
+   * one of the division's FG chains, wrapped as a one-row chain so it runs
+   * through the very same `buildChainGrid` engine (e.g. WIP-CS-009 before it is
+   * linked to a finished good).
+   */
+  const masterChainsForDivision = useCallback((divId: string, chains: ChainDef[]): ChainDef[] => {
+    const divObj = divId === 'ALL' ? null : divisionsList.find((d) => d.id === divId);
+    const inChains = new Set<string>();
+    chains.forEach((c) => c.rows.forEach((r) => {
+      const code = r.itemCode.trim().toUpperCase();
+      inChains.add(code);
+      if (code.startsWith('WIP-SP-')) inChains.add(code.replace('WIP-SP-', 'WIP-SPK-'));
+      if (code.startsWith('WIP-SPK-')) inChains.add(code.replace('WIP-SPK-', 'WIP-SP-'));
+    }));
+    const out: ChainDef[] = [];
+    const seen = new Set<string>();
+    master.masterItems.forEach((m: any) => {
+      if (!isActiveMasterItem(m)) return;
+      const code = String(m.itemCode).trim();
+      const upper = code.toUpperCase();
+      if (inChains.has(upper) || seen.has(upper)) return;
+      const div = masterItemDivision(m);
+      if (divObj) {
+        const sameId = div.id && div.id === divObj.id;
+        const sameName = div.name && div.name.toLowerCase().trim() === divObj.name.toLowerCase().trim();
+        if (!sameId && !sameName) return;
+      }
+      const cls = classifyMasterItem(m);
+      if (!cls || cls.stage === 'DP') return;
+      seen.add(upper);
+      const divisionNameForItem = div.name ?? divObj?.name ?? null;
+      out.push({
+        key: `MASTER::${code}`,
+        label: `${m.name || code} — ${code}`,
+        fgItemCode: code,
+        divisionId: div.id,
+        divisionName: divisionNameForItem,
+        rows: [{ order: 1, stage: cls.stage, stageLabel: cls.stageLabel, itemCode: code, itemLabel: m.name || undefined }],
+      });
+    });
+    return out;
+  }, [master.masterItems, divisionsList]);
+
   const deptOptionsFor = useCallback((chains: ChainDef[]): DeptOption[] => {
     const seen = new Map<string, DeptOption>();
     chains.forEach((c) => {
@@ -282,8 +406,18 @@ const DeptWiseProductionLedger: React.FC = () => {
   }, [master.itemNames]);
 
   const divisionChains = useMemo(() => chainsForDivision(divisionId), [chainsForDivision, divisionId]);
-  const deptOptions = useMemo(() => deptOptionsFor(divisionChains), [deptOptionsFor, divisionChains]);
-  const draftDeptOptions = useMemo(() => deptOptionsFor(chainsForDivision(draftDivisionId)), [deptOptionsFor, chainsForDivision, draftDivisionId]);
+  const divisionMasterChains = useMemo(
+    () => masterChainsForDivision(divisionId, divisionChains),
+    [masterChainsForDivision, divisionId, divisionChains],
+  );
+  const deptOptions = useMemo(
+    () => deptOptionsFor([...divisionChains, ...divisionMasterChains]),
+    [deptOptionsFor, divisionChains, divisionMasterChains],
+  );
+  const draftDeptOptions = useMemo(() => {
+    const chains = chainsForDivision(draftDivisionId);
+    return deptOptionsFor([...chains, ...masterChainsForDivision(draftDivisionId, chains)]);
+  }, [deptOptionsFor, chainsForDivision, masterChainsForDivision, draftDivisionId]);
 
   useEffect(() => {
     if (deptOptions.length && !deptOptions.some((d) => d.id === deptId)) {
@@ -318,10 +452,25 @@ const DeptWiseProductionLedger: React.FC = () => {
         if (!byCode.has(k)) byCode.set(k, { ...r, key: k });
       });
     });
+    // Unlinked department items: seed zero ledger rows (with Item Master UOM /
+    // weights) for codes the snapshot does not hold, then use the same engine.
+    const deptMasterChains = divisionMasterChains.filter((c) => c.rows[0]?.stage === dept.stage);
+    if (deptMasterChains.length > 0) {
+      const seeded = materializeBulkLedgerItems(rows, deptMasterChains, master.itemNames);
+      deptMasterChains.forEach((c) => {
+        const grid = buildChainGrid(c, seeded, monthScrap, master.weightMap, master.itemNames, new Map());
+        grid.rows.forEach((r) => {
+          const rDept = r.deptLabel ?? resolveStageDepartment(r.stage, r.stageLabel, { itemCode: r.itemCode, itemName: r.itemName });
+          if (r.stage !== dept.stage || rDept !== dept.dept) return;
+          const k = `${r.stage}|${r.itemCode}`;
+          if (!byCode.has(k)) byCode.set(k, { ...r, key: k });
+        });
+      });
+    }
     return Array.from(byCode.values()).sort((a, b) =>
       a.itemCode.localeCompare(b.itemCode, undefined, { numeric: true, sensitivity: 'base' }),
     );
-  }, [dept, divisionChains, rows, monthScrap, master.weightMap, master.itemNames]);
+  }, [dept, divisionChains, divisionMasterChains, rows, monthScrap, master.weightMap, master.itemNames]);
 
   const activeRows = useMemo(
     () => (showIdle
@@ -439,9 +588,13 @@ const DeptWiseProductionLedger: React.FC = () => {
       value: `${stageCode} — ${deptLabel}`,
       sub: `${divisionName} · ${visibleRows.length} active item${visibleRows.length === 1 ? '' : 's'}`,
     },
-    { title: 'PRODUCTION CUTOFF', value: endDate, sub: `Anchored: ${monthFrom}` },
     {
-      title: 'DEPT PRODUCTION (TODAY)',
+      title: isPeriod ? 'DATE RANGE' : 'PRODUCTION CUTOFF',
+      value: endDate,
+      sub: isPeriod ? `${periodLabel}: ${win.periodFrom} to ${endDate}` : `Anchored: ${monthFrom}`,
+    },
+    {
+      title: isPeriod ? 'DEPT PRODUCTION (PERIOD)' : 'DEPT PRODUCTION (TODAY)',
       value: prodQtyText,
       sub: prodSecondary || (totals.uom === 'KG' ? 'Raw material weight' : '—'),
     },
@@ -481,10 +634,10 @@ const DeptWiseProductionLedger: React.FC = () => {
       subtitle: LETTERHEAD.subtitle,
       reportTitle: 'Dept-Wise Production Ledger',
       divisionName,
-      viewMode: 'daily',
+      viewMode,
       endDate,
       monthFrom,
-      rangeStart: endDate,
+      rangeStart: win.periodFrom,
       showAll: false,
       fileStamp: `${endDate}-${dayjs().format('HHmmss')}`,
       fileBaseName: `dept-wise-production-ledger-${(dept?.label ?? 'department').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
@@ -579,7 +732,7 @@ const DeptWiseProductionLedger: React.FC = () => {
       company: LETTERHEAD.company,
       division: divisionName,
       department: `${stageCode} — ${deptLabel}`,
-      date: endDate,
+      date: isPeriod ? `${periodLabel}: ${win.periodFrom} to ${endDate}` : endDate,
       item_count: String(visibleRows.length),
       item_rows: itemRows,
       opening: tq(totals.opBalance),
@@ -678,12 +831,18 @@ const DeptWiseProductionLedger: React.FC = () => {
 
   /* ── Filters ───────────────────────────────────────────────────────── */
   const hasDraftChanges =
-    draftDivisionId !== divisionId || draftDeptId !== deptId || !draftDate.isSame(date, 'day');
+    draftDivisionId !== divisionId ||
+    draftDeptId !== deptId ||
+    !draftDate.isSame(date, 'day') ||
+    draftPeriod !== period ||
+    (draftPeriod === 'range' && !draftRangeStart.isSame(rangeStart, 'day'));
 
   const applyFilters = () => {
     setDivisionId(draftDivisionId);
     setDeptId(draftDeptId);
     setDate(draftDate);
+    setPeriod(draftPeriod);
+    setRangeStart(draftRangeStart);
   };
 
   const clearFilters = () => {
@@ -693,6 +852,10 @@ const DeptWiseProductionLedger: React.FC = () => {
     setDraftDivisionId(spoke?.id ?? 'ALL');
     setDate(yest);
     setDraftDate(yest);
+    setPeriod('daily');
+    setDraftPeriod('daily');
+    setRangeStart(yest);
+    setDraftRangeStart(yest);
     setSearch('');
     setShowIdle(true);
   };
@@ -787,7 +950,7 @@ const DeptWiseProductionLedger: React.FC = () => {
           </div>
           <div className="iwl-lh-right">
             <div className="iwl-lh-date-label">PRODUCTION DATE</div>
-            <div className="iwl-lh-date-val">{endDate}</div>
+            <div className="iwl-lh-date-val">{isPeriod ? `${win.periodFrom} → ${endDate}` : endDate}</div>
           </div>
         </div>
 
@@ -836,6 +999,7 @@ const DeptWiseProductionLedger: React.FC = () => {
               </Button>
               <Tag style={{ margin: 0, borderRadius: 12 }}><strong>Division:</strong> {divisionName}</Tag>
               <Tag style={{ margin: 0, borderRadius: 12 }}><strong>Department:</strong> {stageCode ? `${stageCode} — ${deptLabel}` : '—'}</Tag>
+              <Tag style={{ margin: 0, borderRadius: 12 }}><strong>Ledger Mode:</strong> {periodLabel}</Tag>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginLeft: 'auto' }}>
@@ -856,7 +1020,7 @@ const DeptWiseProductionLedger: React.FC = () => {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: screens.lg ? 'repeat(3, 1fr)' : screens.md ? 'repeat(2, 1fr)' : '1fr',
+                  gridTemplateColumns: screens.lg ? 'repeat(4, 1fr)' : screens.md ? 'repeat(2, 1fr)' : '1fr',
                   gap: 10,
                 }}
               >
@@ -881,6 +1045,20 @@ const DeptWiseProductionLedger: React.FC = () => {
                   activeId={draftDeptId || undefined}
                   onSelect={(v) => v && setDraftDeptId(v)}
                 />
+                <CardSelectDropdown
+                  label="Ledger Mode"
+                  title="Select Ledger Mode"
+                  subtitle="Single-day rolling or period window"
+                  hideAllOption
+                  icon={<AppstoreOutlined />}
+                  options={PERIOD_OPTIONS.map((p) => ({ id: p.id, name: p.name, code: p.code, subtext: p.subtext }))}
+                  activeId={draftPeriod}
+                  onSelect={(v) => {
+                    const next = (v as LedgerPeriod) || 'daily';
+                    setDraftPeriod(next);
+                    if (next === 'range' && draftRangeStart.isAfter(draftDate, 'day')) setDraftRangeStart(draftDate);
+                  }}
+                />
                 <div
                   style={{
                     display: 'flex',
@@ -895,17 +1073,39 @@ const DeptWiseProductionLedger: React.FC = () => {
                   <CalendarOutlined style={{ color: token.colorPrimary, fontSize: 16 }} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      Production Date
+                      {draftPeriod === 'range' ? 'Date Range' : draftPeriod === 'daily' ? 'Production Date' : 'Period End Date'}
                     </div>
-                    <DatePicker
-                      value={draftDate}
-                      allowClear={false}
-                      format="YYYY-MM-DD"
-                      variant="borderless"
-                      size="small"
-                      style={{ width: '100%', padding: 0, fontWeight: 700 }}
-                      onChange={(d) => d && setDraftDate(d)}
-                    />
+                    {draftPeriod === 'range' ? (
+                      <DatePicker.RangePicker
+                        value={[draftRangeStart, draftDate]}
+                        allowClear={false}
+                        format="YYYY-MM-DD"
+                        variant="borderless"
+                        size="small"
+                        style={{ width: '100%', padding: 0, fontWeight: 700 }}
+                        onChange={(v) => {
+                          if (v && v[0] && v[1]) {
+                            setDraftRangeStart(v[0]);
+                            setDraftDate(v[1]);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <DatePicker
+                        value={draftDate}
+                        allowClear={false}
+                        format="YYYY-MM-DD"
+                        variant="borderless"
+                        size="small"
+                        style={{ width: '100%', padding: 0, fontWeight: 700 }}
+                        onChange={(d) => d && setDraftDate(d)}
+                      />
+                    )}
+                    {draftPeriod === 'mtd' || draftPeriod === 'ytd' ? (
+                      <div style={{ fontSize: 10.5, color: token.colorTextTertiary }}>
+                        From {periodStartFor(draftPeriod, draftDate, draftRangeStart).format('YYYY-MM-DD')}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -949,14 +1149,16 @@ const DeptWiseProductionLedger: React.FC = () => {
           {kpiCard(
             token.colorInfo,
             <CalendarOutlined />,
-            'PRODUCTION CUTOFF',
+            isPeriod ? 'DATE RANGE' : 'PRODUCTION CUTOFF',
             monoValue(endDate, token.colorText, 20),
-            <span style={{ color: token.colorInfo }}>Anchored: {monthFrom}</span>,
+            <span style={{ color: token.colorInfo }}>
+              {isPeriod ? `${periodLabel}: ${win.periodFrom} → ${endDate}` : `Anchored: ${monthFrom}`}
+            </span>,
           )}
           {kpiCard(
             token.colorSuccess,
             <ThunderboltOutlined />,
-            'DEPT PRODUCTION (TODAY)',
+            isPeriod ? 'DEPT PRODUCTION (PERIOD)' : 'DEPT PRODUCTION (TODAY)',
             monoValue(prodQtyText, token.colorSuccess, 20),
             prodSecondary || (totals.uom === 'KG' ? 'Raw material weight' : '—'),
           )}
@@ -1020,7 +1222,7 @@ const DeptWiseProductionLedger: React.FC = () => {
           message="Department ledger rules"
           description={
             <>
-              Computed <strong>as-on {endDate}</strong> with the same stock-ledger engine as the Item-Wise Production Ledger.
+              Computed <strong>{isPeriod ? `for ${win.periodFrom} to ${endDate}` : `as-on ${endDate}`}</strong> with the same stock-ledger engine as the Item-Wise Production Ledger.
               <em> Opening</em> covers every prior day, <em>Production</em> this day only, <em>Issuance</em> is the recorded OUT,
               and <strong>Closing = (Opening + Production) − Issuance</strong>. Items shared by several finished-good chains are
               listed once. Part rejection: today vs. cumulative from {monthFrom}.
