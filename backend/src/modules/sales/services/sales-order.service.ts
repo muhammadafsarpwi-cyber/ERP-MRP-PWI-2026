@@ -34,7 +34,14 @@ import { CreditOverrideDto } from '../dto/customer-receipt.dto';
 import { Optional, ForbiddenException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { MIN_OVERRIDE_REASON_LENGTH, normalizeSoc } from './sales-delivery-packing-gate';
-import { isDispatchedDnStatus, recomputeSocFulfilment } from './soc-fulfilment.util';
+import {
+  isDispatchedDnStatus,
+  loadPostedReturnsByItem,
+  recomputeSocFulfilment,
+  socLineTaxRate,
+} from './soc-fulfilment.util';
+
+const round4 = (n: number) => Math.round((Number(n) || 0) * 10000) / 10000;
 
 /** Options for an audited Sales Order lifecycle action (cancel, close, reopen, revert, delete). */
 export interface SocLifecycleOptions {
@@ -686,6 +693,33 @@ export class SalesOrderService implements OnModuleInit {
       }
     }
 
+    // H5: posted Sales Returns give quantity back to the SOC. Deduct them per
+    // item, from the last matching order line backwards (the reverse of the
+    // line-order allocation above).
+    if (typeof (this.repo.manager as any)?.query === 'function' && order.companyId) {
+      try {
+        const returned = await loadPostedReturnsByItem(this.repo.manager, {
+          id: order.id,
+          company_id: order.companyId,
+          order_number: order.orderNumber,
+        });
+        for (const [itemId, qtyBack] of Array.from(returned.entries())) {
+          let left = qtyBack;
+          totalConfirmedDeliveredQty = Math.max(0, totalConfirmedDeliveredQty - qtyBack);
+          const matching = (order.items || []).filter((it) => it.itemId === itemId).reverse();
+          for (const it of matching) {
+            if (left <= 0) break;
+            const cur = deliveredByOrderItemId.get(it.id) || 0;
+            const take = Math.min(cur, left);
+            deliveredByOrderItemId.set(it.id, Math.round((cur - take) * 10000) / 10000);
+            left -= take;
+          }
+        }
+      } catch {
+        // Returns lookup unavailable (unit tests / degraded): keep gross dispatched figures.
+      }
+    }
+
     return {
       linkedDeliveries,
       confirmedDeliveryCount,
@@ -845,7 +879,15 @@ export class SalesOrderService implements OnModuleInit {
       if (statusUpper === 'CANCELLED') {
         throw new BadRequestException('Cancelled orders cannot be edited.');
       }
+      // H7: an Administrator override edit needs a recorded reason.
+      if (String(dto?.adminOverrideReason || '').trim().length < MIN_OVERRIDE_REASON_LENGTH) {
+        throw new BadRequestException(
+          `A reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters is required to edit a ${order.status} sales order.`,
+        );
+      }
     }
+    const adminOverrideReason = String(dto?.adminOverrideReason || '').trim();
+    if (dto && 'adminOverrideReason' in dto) delete dto.adminOverrideReason;
 
     // PROMPT #27 — a client-supplied `divisionId` in the body must not be able
     // to MOVE an order into (or out of) a division the caller does not hold.
@@ -1106,7 +1148,7 @@ export class SalesOrderService implements OnModuleInit {
         targetId: order.id,
         targetName: order.orderNumber,
         previousStatus: String(statusUpper),
-        details: `Admin override edited sales order ${order.orderNumber} (Total: ${order.totalAmount}, Items: ${Array.isArray(dto.items) ? dto.items.length : 'unchanged'})${lineChangeSummary ? ` ${lineChangeSummary}` : ''}`,
+        details: `Admin override edited sales order ${order.orderNumber} (Total: ${order.totalAmount}, Items: ${Array.isArray(dto.items) ? dto.items.length : 'unchanged'}). Reason: ${adminOverrideReason}.${lineChangeSummary ? ` ${lineChangeSummary}` : ''}`,
       });
     }
 
@@ -1641,10 +1683,10 @@ export class SalesOrderService implements OnModuleInit {
       if (deliveryQty <= 0) continue;
 
       const unitPrice = Number(item.unitPrice) || 0;
-      const lineSubtotal = deliveryQty * unitPrice;
-      const taxRate = Number(item.taxAmount || 0) / (Number(item.lineTotal || 1) || 1);
-      const lineTax = lineSubtotal * taxRate;
-      const lineTotal = lineSubtotal + lineTax;
+      const discountFactor = 1 - Math.min(100, Math.max(0, Number(item.discountPercent) || 0)) / 100;
+      const lineSubtotal = round4(deliveryQty * unitPrice * discountFactor);
+      const lineTax = round4(lineSubtotal * socLineTaxRate(item));
+      const lineTotal = round4(lineSubtotal + lineTax);
 
       deliveryLinesToCreate.push({
         itemId: item.itemId,
@@ -1666,7 +1708,11 @@ export class SalesOrderService implements OnModuleInit {
 
     const deliveryNumber = await this.generateDeliveryNumber(order.companyId);
 
-    const delivery = this.deliveryRepo.create({
+    // H4: header, lines and the order status change are written in ONE transaction.
+    const savedDeliveryId = await this.repo.manager.transaction(async (manager: EntityManager) => {
+    const deliveryRepo = manager.getRepository(SalesDelivery);
+    const deliveryLineRepo = manager.getRepository(SalesDeliveryLine);
+    const delivery = deliveryRepo.create({
       companyId: order.companyId,
       salesOrderId: order.id,
       customerId: order.customerId,
@@ -1677,19 +1723,19 @@ export class SalesOrderService implements OnModuleInit {
       shipToAddress: order.shipToAddress || null,
       carrier: dto?.carrier || null,
       trackingNumber: dto?.trackingNumber || null,
-      subtotal: totalSubtotal,
-      taxAmount: totalTax,
-      totalAmount: totalSubtotal + totalTax,
+      subtotal: round4(totalSubtotal),
+      taxAmount: round4(totalTax),
+      totalAmount: round4(totalSubtotal + totalTax),
       status: 'DRAFT',
       notes: dto?.notes || `Created from Sales Order ${order.orderNumber}`,
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const savedDelivery = await this.deliveryRepo.save(delivery);
+    const savedDelivery = await deliveryRepo.save(delivery);
 
     let lineNum = 1;
     for (const dLine of deliveryLinesToCreate) {
-      const line = this.deliveryLineRepo.create({
+      const line = deliveryLineRepo.create({
         deliveryId: savedDelivery.id,
         lineNumber: lineNum++,
         itemId: dLine.itemId,
@@ -1700,16 +1746,17 @@ export class SalesOrderService implements OnModuleInit {
         lineTotal: dLine.lineTotal,
         description: dLine.description,
       });
-      await this.deliveryLineRepo.save(line);
+      await deliveryLineRepo.save(line);
     }
 
     if (order.status === 'Confirmed') {
-      order.status = 'Processing';
-      await this.repo.save(order);
+      await manager.getRepository(SalesOrder).update(order.id, { status: 'Processing' });
     }
+    return savedDelivery.id;
+    });
 
     return this.deliveryRepo.findOne({
-      where: { id: savedDelivery.id },
+      where: { id: savedDeliveryId },
       relations: ['lines', 'lines.item', 'lines.uom', 'customer', 'salesOrder'],
     }) as Promise<SalesDelivery>;
   }

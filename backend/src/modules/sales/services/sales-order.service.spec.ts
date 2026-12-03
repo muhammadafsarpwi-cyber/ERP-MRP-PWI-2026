@@ -141,6 +141,18 @@ describe('SalesOrderService', () => {
       repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Confirmed' });
       await expect(service.update(UUID_SO, { notes: 'x' })).rejects.toThrow(BadRequestException);
     });
+
+    it('H7: an Administrator override edit of a non-draft order requires a reason', async () => {
+      const adminReq = { user: { roles: [{ name: 'Administrator', roleCode: 'ADMIN' }] } };
+      repo.findOne.mockResolvedValue({ ...mockOrder, status: 'Confirmed' });
+      await expect(service.update(UUID_SO, { notes: 'x' }, UUID_USER, undefined, undefined, adminReq)).rejects.toThrow(
+        /reason of at least 10 characters/,
+      );
+      await expect(
+        service.update(UUID_SO, { notes: 'x', adminOverrideReason: 'short' }, UUID_USER, undefined, undefined, adminReq),
+      ).rejects.toThrow(/reason of at least 10 characters/);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
   });
 
   describe('workflow transitions', () => {

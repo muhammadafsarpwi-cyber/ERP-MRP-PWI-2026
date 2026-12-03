@@ -26,6 +26,7 @@ import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { CREDIT_NOTE_ADVANCE_MARKER, splitCreditNoteAmount } from './ar-reversal.util';
 import { customerNameMatchKeys } from './customer-match.util';
 import { isCommittedReturnStatus } from './sales-return-status.util';
+import { recomputeSocFulfilment, resolveAffectedOrderIds } from './soc-fulfilment.util';
 import {
   describeLineChanges,
   extractAuditActor,
@@ -678,6 +679,27 @@ export class SalesReturnService {
       locked.status = locked.creditPosted ? 'COMPLETED' : 'RECEIVED';
       locked.updatedBy = userId || null;
       await manager.getRepository(SalesReturn).save(locked);
+
+      // H5: returned goods give their quantity back to the SOC. Re-derive the
+      // shipped quantities and line statuses of every SOC this return touches,
+      // in this transaction (stock posted + SOC fulfilment are atomic).
+      if (typeof (manager as any).query === 'function') {
+        const orderIds = new Set<string>();
+        if (locked.salesOrderId) orderIds.add(String(locked.salesOrderId));
+        const dnRows: any = await manager.query(
+          `SELECT dl.description, dd.sales_order_id
+             FROM erp_sales.sales_return_lines rl
+             JOIN erp_sales.sales_delivery_lines dl ON dl.id = rl.sales_delivery_line_id
+             JOIN erp_sales.sales_deliveries dd ON dd.id = dl.delivery_id
+            WHERE rl.return_id = $1`,
+          [locked.id],
+        );
+        for (const row of Array.isArray(dnRows) ? dnRows : []) {
+          const ids = await resolveAffectedOrderIds(manager, locked.companyId, row.sales_order_id, [row]);
+          ids.forEach((oid) => orderIds.add(oid));
+        }
+        await recomputeSocFulfilment(manager, Array.from(orderIds));
+      }
     });
 
     return this.findOne(id, companyId);

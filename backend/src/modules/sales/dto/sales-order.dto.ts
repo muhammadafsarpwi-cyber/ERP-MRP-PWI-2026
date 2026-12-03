@@ -70,6 +70,12 @@ export class CreateSalesOrderItemDto {
 }
 
 export class CreateSalesOrderDto {
+  @ApiPropertyOptional({ description: 'Administrator override edit of a non-draft order: mandatory reason (at least 10 characters)' })
+  @IsString()
+  @MaxLength(500)
+  @IsOptional()
+  adminOverrideReason?: string;
+
   @ApiPropertyOptional({ description: 'Company ID (set from JWT if omitted)' })
   @IsUUID()
   @IsOptional()

@@ -487,15 +487,55 @@ describe('SalesDeliveryService', () => {
     });
   });
 
-  describe('restoreToDraft', () => {
-    it('restores a CANCELLED delivery back to DRAFT and refuses non-CANCELLED deliveries', async () => {
-      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CANCELLED' });
-      (repo as any).update = jest.fn().mockResolvedValue({ affected: 1 });
-      const restored = await service.restoreToDraft(UUID_DN, UUID_USER, UUID_COMPANY);
-      expect(restored.status).toBe('DRAFT');
+  describe('restoreToDraft (H7)', () => {
+    const reason = 'Cancelled by mistake, customer still wants it';
+    function restoreTx(postedRows: number, lockedStatus = 'CANCELLED') {
+      const audits: any[] = [];
+      const updates: any[] = [];
+      const tx: any = {
+        query: jest.fn(async (sql: string, params: any[]) => {
+          if (sql.includes('INSERT INTO activity_logs')) audits.push(params);
+          return [];
+        }),
+        getRepository: jest.fn(() => ({
+          createQueryBuilder: () => {
+            const qb: any = { setLock: () => qb, where: () => qb, getOne: async () => ({ id: UUID_DN, status: lockedStatus }) };
+            return qb;
+          },
+          count: jest.fn(async () => postedRows),
+          update: jest.fn(async (id: string, patch: any) => updates.push({ id, patch })),
+        })),
+      };
+      (repo as any).manager = { transaction: jest.fn((cb: any) => cb(tx)), query: jest.fn().mockResolvedValue([]) };
+      return { audits, updates };
+    }
 
-      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CONFIRMED' });
+    it('restores a CANCELLED delivery to DRAFT with a reason and writes SALES_DELIVERY_RESTORED in the transaction', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CANCELLED' });
+      const { audits, updates } = restoreTx(0);
+      const restored = await service.restoreToDraft(UUID_DN, UUID_USER, UUID_COMPANY, undefined, { reason });
+      expect(restored.status).toBe('DRAFT');
+      expect(updates[0].patch).toEqual(expect.objectContaining({ status: 'DRAFT' }));
+      expect(audits).toHaveLength(1);
+      expect(audits[0][2]).toBe('SALES_DELIVERY_RESTORED');
+      expect(audits[0][6]).toContain(reason);
+    });
+
+    it('requires a reason and refuses non-CANCELLED deliveries', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CANCELLED' });
+      restoreTx(0);
       await expect(service.restoreToDraft(UUID_DN, UUID_USER, UUID_COMPANY)).rejects.toThrow(BadRequestException);
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CONFIRMED' });
+      await expect(service.restoreToDraft(UUID_DN, UUID_USER, UUID_COMPANY, undefined, { reason })).rejects.toThrow(BadRequestException);
+    });
+
+    it('refuses to restore a delivery that posted stock and was force-reversed', async () => {
+      repo.findOne.mockResolvedValue({ ...mockDelivery, status: 'CANCELLED' });
+      const { updates } = restoreTx(3);
+      await expect(service.restoreToDraft(UUID_DN, UUID_USER, UUID_COMPANY, undefined, { reason })).rejects.toThrow(
+        /cannot be restored/,
+      );
+      expect(updates).toHaveLength(0);
     });
   });
 });

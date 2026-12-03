@@ -207,7 +207,7 @@ export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions):
 </body>
 </html>`;
 
-  printHtmlContent(html, 'Purchase Orders Register');
+  printHtmlContent('Purchase Orders Register', html);
 }
 
 /* ── 2. Professional PDF (jsPDF + Company Logo) ─────────────────────────── */

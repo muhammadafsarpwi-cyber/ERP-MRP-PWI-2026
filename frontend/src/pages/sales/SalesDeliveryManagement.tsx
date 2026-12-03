@@ -57,6 +57,8 @@ import {
 
 /** Delivery Note statuses whose goods have left stock (DISPATCHED is treated exactly like SHIPPED). */
 const DISPATCHED_DN_STATUSES = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED']);
+/** Backend error code: a delivery would dispatch more than the SOC ordered quantity still open. */
+const SOC_OVER_DISPATCH = 'SOC_OVER_DISPATCH';
 /** Minimum length of an Administrator reason (matches the backend). */
 const MIN_ADMIN_REASON_LENGTH = 10;
 
@@ -1225,7 +1227,7 @@ const SalesDeliveryManagement: React.FC = () => {
   // finished-goods stock shortfall override on confirm.
   const [adminReasonModal, setAdminReasonModal] = useState<{
     open: boolean;
-    kind: 'reversal' | 'stock';
+    kind: 'reversal' | 'stock' | 'edit' | 'restore';
     message?: string;
     carry?: Record<string, any>;
   } | null>(null);
@@ -2612,6 +2614,16 @@ const SalesDeliveryManagement: React.FC = () => {
     if (isSubmitting) return;
     const payload = payloadOverride || pendingSavePayload;
     if (!payload) return;
+    // H7: an Administrator override edit of a non-draft delivery note needs a recorded reason.
+    if (
+      editingItem &&
+      String(editingItem.status || 'DRAFT').toUpperCase() !== 'DRAFT' &&
+      String(payload.adminOverrideReason || '').trim().length < MIN_ADMIN_REASON_LENGTH
+    ) {
+      setAdminReason('');
+      setAdminReasonModal({ open: true, kind: 'edit', carry: payload });
+      return;
+    }
     setIsSubmitting(true);
     try {
       let res: any;
@@ -3186,6 +3198,7 @@ const SalesDeliveryManagement: React.FC = () => {
     stockOverrideReason?: string;
     forceReversal?: boolean;
     reversalReason?: string;
+    restoreReason?: string;
   }) => {
     if (!confirmModal.record || !confirmModal.actionKey) return;
     const { actionKey, record } = confirmModal;
@@ -3199,6 +3212,12 @@ const SalesDeliveryManagement: React.FC = () => {
     ) {
       setAdminReason('');
       setAdminReasonModal({ open: true, kind: 'reversal' });
+      return;
+    }
+    // H7: restoring a cancelled delivery note to DRAFT needs a recorded reason.
+    if (actionKey === 'restore' && !overrideOptions?.restoreReason) {
+      setAdminReason('');
+      setAdminReasonModal({ open: true, kind: 'restore' });
       return;
     }
 
@@ -3233,6 +3252,8 @@ const SalesDeliveryManagement: React.FC = () => {
         const patchBody =
           actionKey === 'cancel' && overrideOptions?.forceReversal === true
             ? { forceReversal: true, reason: overrideOptions.reversalReason }
+            : actionKey === 'restore' && overrideOptions?.restoreReason
+            ? { reason: overrideOptions.restoreReason }
             : actionKey === 'confirm' &&
                 (overrideOptions?.creditOverride === true ||
                   overrideOptions?.packingOverride === true ||
@@ -3328,7 +3349,7 @@ const SalesDeliveryManagement: React.FC = () => {
         });
         return;
       }
-      if (resp?.code === SOC_PACKING_SHORTFALL && actionKey === 'confirm' && isSuperAdmin) {
+      if ((resp?.code === SOC_PACKING_SHORTFALL || resp?.code === SOC_OVER_DISPATCH) && actionKey === 'confirm' && isSuperAdmin) {
         setConfirmModal(prev => ({ ...prev, loading: false, completed: false }));
         setPackingOverrideReason('');
         setPackingOverrideModal({ open: true, mode: 'confirm', message: resp.message });
@@ -6569,14 +6590,30 @@ const SalesDeliveryManagement: React.FC = () => {
       </Modal>
 
       <Modal
-        title={adminReasonModal?.kind === 'stock' ? 'Insufficient Finished-Goods Stock: Administrator Override' : 'Forced Reversal of Dispatched Delivery Note'}
+        title={
+          adminReasonModal?.kind === 'stock'
+            ? 'Insufficient Finished-Goods Stock: Administrator Override'
+            : adminReasonModal?.kind === 'edit'
+            ? 'Administrator Override Edit: Reason Required'
+            : adminReasonModal?.kind === 'restore'
+            ? 'Restore Delivery Note to Draft: Reason Required'
+            : 'Forced Reversal of Dispatched Delivery Note'
+        }
         open={Boolean(adminReasonModal?.open)}
         zIndex={2600}
         width={640}
         onCancel={() => setAdminReasonModal(null)}
-        okText={adminReasonModal?.kind === 'stock' ? 'Override and Confirm' : 'Reverse and Cancel'}
+        okText={
+          adminReasonModal?.kind === 'stock'
+            ? 'Override and Confirm'
+            : adminReasonModal?.kind === 'edit'
+            ? 'Save Changes'
+            : adminReasonModal?.kind === 'restore'
+            ? 'Restore to Draft'
+            : 'Reverse and Cancel'
+        }
         cancelText="Cancel"
-        okButtonProps={{ danger: true }}
+        okButtonProps={{ danger: adminReasonModal?.kind === 'stock' || adminReasonModal?.kind === 'reversal' }}
         onOk={() => {
           const reason = adminReason.trim();
           if (reason.length < MIN_ADMIN_REASON_LENGTH) {
@@ -6587,6 +6624,10 @@ const SalesDeliveryManagement: React.FC = () => {
           setAdminReasonModal(null);
           if (ctx?.kind === 'stock') {
             void executeConfirmedAction({ ...(ctx.carry || {}), stockOverride: true, stockOverrideReason: reason });
+          } else if (ctx?.kind === 'edit') {
+            void executeSave({ ...(ctx.carry || {}), adminOverrideReason: reason });
+          } else if (ctx?.kind === 'restore') {
+            void executeConfirmedAction({ restoreReason: reason });
           } else {
             void executeConfirmedAction({ forceReversal: true, reversalReason: reason });
           }
@@ -6595,17 +6636,25 @@ const SalesDeliveryManagement: React.FC = () => {
         {adminReasonModal && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginSM }}>
             <Alert
-              type={adminReasonModal.kind === 'stock' ? 'error' : 'warning'}
+              type={adminReasonModal.kind === 'stock' ? 'error' : adminReasonModal.kind === 'reversal' ? 'warning' : 'info'}
               showIcon
               message={
                 adminReasonModal.kind === 'stock'
                   ? adminReasonModal.message || 'Finished-goods stock is insufficient for this delivery note.'
+                  : adminReasonModal.kind === 'edit'
+                  ? `Delivery Note ${editingItem?.deliveryNumber || ''} is ${String(editingItem?.status || '').toUpperCase()}.`
+                  : adminReasonModal.kind === 'restore'
+                  ? `Delivery Note ${confirmModal.record?.deliveryNumber || ''} will be restored from CANCELLED to DRAFT.`
                   : `Delivery Note ${confirmModal.record?.deliveryNumber || ''} has already been dispatched.`
               }
             />
             <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
               {adminReasonModal.kind === 'stock'
                 ? 'Confirming will post the delivery even though on-hand stock does not cover it, which can leave a negative balance. The override and your reason are recorded in the activity log as ADMIN_OVERRIDE_STOCK.'
+                : adminReasonModal.kind === 'edit'
+                ? 'This is an Administrator override edit of a delivery note that is no longer a draft. Your reason is recorded in the activity log with the changes.'
+                : adminReasonModal.kind === 'restore'
+                ? 'The delivery note returns to DRAFT so it can be edited and dispatched again. Your reason is recorded in the activity log as SALES_DELIVERY_RESTORED.'
                 : 'The dispatched quantities will be returned to finished-goods stock, the linked Sales Order quantities will be re-derived and the delivery note will be cancelled. The reversal and your reason are recorded in the activity log as ADMIN_FORCED_REVERSAL.'}
             </div>
             <Input.TextArea
@@ -6621,7 +6670,7 @@ const SalesDeliveryManagement: React.FC = () => {
       </Modal>
 
       <Modal
-        title="SOC Packing Check: Emergency Override"
+        title="SOC Dispatch Check: Emergency Override"
         open={Boolean(packingOverrideModal?.open)}
         // Above the Create Sales Delivery window (1060) and the pre-save check (2500).
         zIndex={2600}
@@ -6646,10 +6695,11 @@ const SalesDeliveryManagement: React.FC = () => {
       >
         {packingOverrideModal && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <Alert type="error" showIcon message={packingOverrideModal.message || 'Insufficient packed stock for this SOC.'} />
+            <Alert type="error" showIcon message={packingOverrideModal.message || 'This delivery exceeds what the SOC allows.'} />
             <div style={{ fontSize: 12.5 }}>
-              This delivery takes more than Daily Packing Entry has packed for the SOC. Only a Super Administrator can
-              continue, and the override is recorded in the activity log as ADMIN_OVERRIDE_DISPATCH.
+              This delivery takes more than the SOC allows: either more than Daily Packing Entry has packed for it, or more
+              than the SOC ordered quantity still open. Only a Super Administrator can continue, and the override is recorded
+              in the activity log as ADMIN_OVERRIDE_DISPATCH.
             </div>
             <Input.TextArea
               rows={3}

@@ -52,6 +52,18 @@ export function allocateShipped(
   });
 }
 
+/**
+ * H3: tax rate of a Sales Order line. `line_total` is tax-INCLUSIVE, so the
+ * rate is tax / (line_total - tax): 18% stays 18% (the old tax / line_total
+ * gave about 15.25%). Rounded to 4 decimals; 0 when there is no taxable base.
+ */
+export function socLineTaxRate(item: { taxAmount?: unknown; lineTotal?: unknown }): number {
+  const tax = Number(item?.taxAmount) || 0;
+  const taxable = (Number(item?.lineTotal) || 0) - tax;
+  if (tax <= 0 || taxable <= 0) return 0;
+  return Math.round((tax / taxable) * 10000) / 10000;
+}
+
 /** Order status implied by its line fulfilment, or null to keep the current status. */
 export function deriveOrderStatus(currentStatus: string, lines: SocLineFulfilment[]): string | null {
   const cur = String(currentStatus || '').trim().toUpperCase();
@@ -97,10 +109,178 @@ export async function resolveAffectedOrderIds(
 }
 
 /**
+ * Net dispatched quantity per item for one Sales Order: dispatched Delivery
+ * Note lines (SOC numbers normalised; untagged lines belong to the DN header
+ * SOC) minus Sales Return lines whose stock has been posted (H5). A return line
+ * belongs to the SOC of the delivery line it returns, else to the return's own
+ * Sales Order. `excludeDeliveryId` leaves one delivery note out.
+ */
+export async function loadNetDispatchedByItem(
+  manager: EntityManager,
+  order: { id: string; company_id: string; order_number: string },
+  opts: { excludeDeliveryId?: string } = {},
+): Promise<Map<string, number>> {
+  const socKey = normalizeSoc(order.order_number);
+  const suffix = (String(order.order_number || '').match(/0*(\d+)$/) || [])[1] || '';
+  const belongs = (description: unknown, headerOrderId: unknown) => {
+    const tag = deliveryLineSocTag(description);
+    return tag ? normalizeSoc(tag) === socKey : String(headerOrderId || '') === String(order.id);
+  };
+
+  const dnParams: any[] = [order.company_id, [...SHIPPED_DN_STATUSES], order.id, suffix];
+  let exclude = '';
+  if (opts.excludeDeliveryId) {
+    dnParams.push(opts.excludeDeliveryId);
+    exclude = ` AND d.id <> $${dnParams.length}::uuid`;
+  }
+  const dnLines: any = await manager.query(
+    `SELECT l.item_id, l.quantity::float AS qty, l.description, d.sales_order_id
+       FROM erp_sales.sales_delivery_lines l
+       JOIN erp_sales.sales_deliveries d ON d.id = l.delivery_id
+      WHERE d.company_id = $1 AND d.deleted_at IS NULL
+        AND UPPER(COALESCE(d.status, '')) = ANY($2::text[])
+        AND (d.sales_order_id = $3 OR ($4 <> '' AND l.description ILIKE '%' || $4 || '%'))${exclude}`,
+    dnParams,
+  );
+  const net = new Map<string, number>();
+  for (const l of Array.isArray(dnLines) ? dnLines : []) {
+    if (!l.item_id || !belongs(l.description, l.sales_order_id)) continue;
+    net.set(String(l.item_id), (net.get(String(l.item_id)) || 0) + (Number(l.qty) || 0));
+  }
+
+  const returned = await loadPostedReturnsByItem(manager, order);
+  for (const [itemId, qty] of Array.from(returned.entries())) {
+    net.set(itemId, (net.get(itemId) || 0) - qty);
+  }
+  for (const [k, v] of Array.from(net.entries())) net.set(k, Math.max(0, round4(v)));
+  return net;
+}
+
+/**
+ * H5: quantity per item that posted Sales Returns (stock received) gave back
+ * to one Sales Order. A return line belongs to the SOC of the delivery line it
+ * returns (tag normalised, else that delivery's header SOC), otherwise to the
+ * return's own Sales Order.
+ */
+export async function loadPostedReturnsByItem(
+  manager: EntityManager,
+  order: { id: string; company_id: string; order_number: string },
+): Promise<Map<string, number>> {
+  const socKey = normalizeSoc(order.order_number);
+  const suffix = (String(order.order_number || '').match(/0*(\d+)$/) || [])[1] || '';
+  const belongs = (description: unknown, headerOrderId: unknown) => {
+    const tag = deliveryLineSocTag(description);
+    return tag ? normalizeSoc(tag) === socKey : String(headerOrderId || '') === String(order.id);
+  };
+  const out = new Map<string, number>();
+  const returnLines: any = await manager.query(
+    `SELECT rl.item_id, rl.quantity::float AS qty, r.sales_order_id AS return_order_id,
+            rl.sales_delivery_line_id, dl.description AS dn_description, dd.sales_order_id AS dn_order_id
+       FROM erp_sales.sales_return_lines rl
+       JOIN erp_sales.sales_returns r ON r.id = rl.return_id
+       LEFT JOIN erp_sales.sales_delivery_lines dl ON dl.id = rl.sales_delivery_line_id
+       LEFT JOIN erp_sales.sales_deliveries dd ON dd.id = dl.delivery_id
+      WHERE r.company_id = $1 AND r.stock_posted = true
+        AND UPPER(COALESCE(r.status, '')) NOT IN ('CANCELLED', 'REJECTED')
+        AND (r.sales_order_id = $2 OR dd.sales_order_id = $2 OR ($3 <> '' AND dl.description ILIKE '%' || $3 || '%'))`,
+    [order.company_id, order.id, suffix],
+  );
+  for (const r of Array.isArray(returnLines) ? returnLines : []) {
+    if (!r.item_id) continue;
+    const mine = r.sales_delivery_line_id
+      ? belongs(r.dn_description, r.dn_order_id)
+      : String(r.return_order_id || '') === String(order.id);
+    if (!mine) continue;
+    out.set(String(r.item_id), round4((out.get(String(r.item_id)) || 0) + (Number(r.qty) || 0)));
+  }
+  return out;
+}
+
+export const SOC_OVER_DISPATCH = 'SOC_OVER_DISPATCH';
+
+export interface SocOverDispatch {
+  orderId: string;
+  socNo: string;
+  itemId: string;
+  ordered: number;
+  alreadyDispatched: number;
+  requested: number;
+  remaining: number;
+  message: string;
+}
+
+/**
+ * H1: lines of one delivery note that would dispatch more than a Sales Order
+ * ordered for an item (net of earlier dispatches and posted returns). Covers
+ * every SOC item, not only packing-governed ones. Locks the Sales Orders
+ * (FOR UPDATE, in id order) so concurrent confirmations of the same SOC are
+ * serialised: call it inside the confirm transaction.
+ */
+export async function findSocOverDispatch(
+  manager: EntityManager,
+  companyId: string,
+  headerOrderId: string | null | undefined,
+  deliveryId: string,
+  lines: Array<{ itemId?: string | null; quantity?: any; description?: string | null }>,
+): Promise<SocOverDispatch[]> {
+  const orderIds = (await resolveAffectedOrderIds(manager, companyId, headerOrderId, lines)).sort();
+  if (orderIds.length === 0) return [];
+  const orders: any = await manager.query(
+    `SELECT id, company_id, order_number, status FROM erp_sales.sales_orders
+      WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+    [orderIds],
+  );
+  const out: SocOverDispatch[] = [];
+  for (const order of Array.isArray(orders) ? orders : []) {
+    const socKey = normalizeSoc(order.order_number);
+    const requested = new Map<string, number>();
+    for (const l of lines) {
+      if (!l.itemId || !(Number(l.quantity) > 0)) continue;
+      const tag = deliveryLineSocTag(l.description);
+      const mine = tag ? normalizeSoc(tag) === socKey : String(headerOrderId || '') === String(order.id);
+      if (mine) requested.set(String(l.itemId), (requested.get(String(l.itemId)) || 0) + Number(l.quantity));
+    }
+    if (requested.size === 0) continue;
+    const orderedRows: any = await manager.query(
+      `SELECT soi.item_id, SUM(soi.quantity)::float AS ordered, MAX(i.item_code) AS item_code
+         FROM erp_sales.sales_order_items soi LEFT JOIN public.items i ON i.id = soi.item_id
+        WHERE soi.sales_order_id = $1 GROUP BY soi.item_id`,
+      [order.id],
+    );
+    const ordered = new Map<string, { qty: number; code: string }>();
+    for (const r of Array.isArray(orderedRows) ? orderedRows : []) {
+      ordered.set(String(r.item_id), { qty: Number(r.ordered) || 0, code: String(r.item_code || '') });
+    }
+    const already = await loadNetDispatchedByItem(manager, order, { excludeDeliveryId: deliveryId });
+    for (const [itemId, qty] of Array.from(requested.entries())) {
+      const o = ordered.get(itemId);
+      if (!o) continue; // not an item of this SOC: nothing to measure against
+      const done = already.get(itemId) || 0;
+      const remaining = round4(Math.max(0, o.qty - done));
+      if (round4(qty) <= remaining + EPS) continue;
+      out.push({
+        orderId: String(order.id),
+        socNo: String(order.order_number),
+        itemId,
+        ordered: round4(o.qty),
+        alreadyDispatched: round4(done),
+        requested: round4(qty),
+        remaining,
+        message:
+          `Over-dispatch on SOC ${order.order_number}, item ${o.code || itemId}: ` +
+          `Ordered ${round4(o.qty)}, Already Dispatched ${round4(done)}, Remaining ${remaining} (Requested ${round4(qty)}).`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Re-derives `shipped_quantity` and line status of every line of the given
- * Sales Orders from their dispatched Delivery Note lines, and the order status
- * from those lines. Idempotent: it never increments, so re-running it can never
- * double count. Runs on the caller's transaction manager.
+ * Sales Orders from their dispatched Delivery Note lines net of posted Sales
+ * Returns (H5), and the order status from those lines (H6). Idempotent: it never
+ * increments, so re-running it can never double count. Runs on the caller's
+ * transaction manager.
  */
 export async function recomputeSocFulfilment(manager: EntityManager, orderIds: string[]): Promise<void> {
   for (const orderId of Array.from(new Set(orderIds.filter(Boolean)))) {
@@ -111,25 +291,7 @@ export async function recomputeSocFulfilment(manager: EntityManager, orderIds: s
     const order = Array.isArray(orderRows) ? orderRows[0] : undefined;
     if (!order) continue;
 
-    const socKey = normalizeSoc(order.order_number);
-    const suffix = (String(order.order_number || '').match(/0*(\d+)$/) || [])[1] || '';
-    const dnLines: any[] = await manager.query(
-      `SELECT l.item_id, l.quantity::float AS qty, l.description, d.sales_order_id
-         FROM erp_sales.sales_delivery_lines l
-         JOIN erp_sales.sales_deliveries d ON d.id = l.delivery_id
-        WHERE d.company_id = $1 AND d.deleted_at IS NULL
-          AND UPPER(COALESCE(d.status, '')) = ANY($2::text[])
-          AND (d.sales_order_id = $3 OR ($4 <> '' AND l.description ILIKE '%' || $4 || '%'))`,
-      [order.company_id, [...SHIPPED_DN_STATUSES], order.id, suffix],
-    );
-    const dispatched = new Map<string, number>();
-    for (const l of Array.isArray(dnLines) ? dnLines : []) {
-      if (!l.item_id) continue;
-      const tag = deliveryLineSocTag(l.description);
-      const belongs = tag ? normalizeSoc(tag) === socKey : l.sales_order_id === order.id;
-      if (!belongs) continue;
-      dispatched.set(String(l.item_id), (dispatched.get(String(l.item_id)) || 0) + (Number(l.qty) || 0));
-    }
+    const dispatched = await loadNetDispatchedByItem(manager, order);
 
     const soLines: any[] = await manager.query(
       `SELECT id, item_id, quantity::float AS quantity, line_number

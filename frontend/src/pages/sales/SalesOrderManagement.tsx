@@ -522,6 +522,8 @@ const SalesOrderManagement: React.FC = () => {
 
   // Save confirmation & SaveResultDialog states
   const [confirmOrderVisible, setConfirmOrderVisible] = useState(false);
+  // H7: Administrator override edit of a non-draft order needs a recorded reason.
+  const [adminEditReason, setAdminEditReason] = useState('');
   const [pendingOrderValues, setPendingOrderValues] = useState<any>(null);
   const [saveResultOpen, setSaveResultOpen] = useState(false);
   const [saveResultPhase, setSaveResultPhase] = useState<SaveResultPhase>('loading');
@@ -1106,11 +1108,14 @@ const SalesOrderManagement: React.FC = () => {
         return;
       }
       setPendingOrderValues(values);
+      setAdminEditReason('');
       setConfirmOrderVisible(true);
     } catch {
       // Field validation error shown by form
     }
   };
+
+  const isAdminOverrideEdit = Boolean(editingItem) && String(editingItem?.status || 'Draft').toLowerCase() !== 'draft';
 
   const executeOrderSave = async (values: any, overrideOptions?: { creditOverride?: boolean; creditOverrideReason?: string }) => {
     setConfirmOrderVisible(false);
@@ -1127,6 +1132,7 @@ const SalesOrderManagement: React.FC = () => {
       const payload = {
         ...buildSalesOrderPayload(values, lineItems, editingItem?.orderNumber),
         ...(overrideOptions?.creditOverride ? overrideOptions : {}),
+        ...(isAdminOverrideEdit ? { adminOverrideReason: adminEditReason.trim() } : {}),
       };
       let res: any;
       if (isEdit && editingItem) {
@@ -4374,6 +4380,30 @@ const SalesOrderManagement: React.FC = () => {
         zIndex={10050}
         onCancel={() => setConfirmOrderVisible(false)}
         footer={
+          <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginSM }}>
+          {isAdminOverrideEdit && (
+            <div
+              style={{
+                textAlign: 'left',
+                padding: token.paddingSM,
+                borderRadius: token.borderRadiusLG,
+                border: `1px solid ${token.colorWarningBorder}`,
+                background: token.colorWarningBg,
+              }}
+            >
+              <div style={{ fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorWarningText, marginBottom: token.marginXS }}>
+                Administrator override edit of a {String(editingItem?.status || '')} order. Enter the reason for this change (at least 10 characters). It is recorded in the activity log.
+              </div>
+              <Input.TextArea
+                rows={2}
+                value={adminEditReason}
+                onChange={(e) => setAdminEditReason(e.target.value)}
+                placeholder="Reason for editing this order (required)"
+                maxLength={500}
+                showCount
+              />
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '6px 0' }}>
             <Button
               onClick={() => setConfirmOrderVisible(false)}
@@ -4390,7 +4420,13 @@ const SalesOrderManagement: React.FC = () => {
             <Button
               type="primary"
               icon={<CheckCircleOutlined style={{ fontSize: 16 }} />}
-              onClick={() => executeOrderSave(pendingOrderValues)}
+              onClick={() => {
+                if (isAdminOverrideEdit && adminEditReason.trim().length < 10) {
+                  message.error('Enter a reason of at least 10 characters for this Administrator override edit.');
+                  return;
+                }
+                void executeOrderSave(pendingOrderValues);
+              }}
               style={{
                 height: 48,
                 minWidth: 260,
@@ -4406,6 +4442,7 @@ const SalesOrderManagement: React.FC = () => {
             >
               {editingItem ? 'CONFIRM & UPDATE ORDER ➔' : 'CONFIRM & SAVE ORDER ➔'}
             </Button>
+          </div>
           </div>
         }
       >

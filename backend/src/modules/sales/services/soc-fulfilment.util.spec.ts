@@ -2,8 +2,11 @@ import {
   allocateShipped,
   deriveOrderStatus,
   isDispatchedDnStatus,
+  loadNetDispatchedByItem,
+  loadPostedReturnsByItem,
   recomputeSocFulfilment,
   resolveAffectedOrderIds,
+  socLineTaxRate,
 } from './soc-fulfilment.util';
 
 describe('soc-fulfilment.util (C1 / C2)', () => {
@@ -54,6 +57,45 @@ describe('soc-fulfilment.util (C1 / C2)', () => {
       { description: 'Spoke 13G [SOC: SOC-2026-05817]' },
     ]);
     expect(ids.sort()).toEqual(['so-5810', 'so-5817']);
+  });
+
+  it('H3: tax rate is taken on the tax-exclusive base (18% stays 18%, not 15.25%)', () => {
+    // Live SOC line: 2500 x 24 = 60,000 net, tax 10,800, line_total 70,800 (tax-inclusive).
+    expect(socLineTaxRate({ taxAmount: 10800, lineTotal: 70800 })).toBe(0.18);
+    expect(socLineTaxRate({ taxAmount: 0, lineTotal: 500 })).toBe(0);
+    expect(socLineTaxRate({ taxAmount: 10, lineTotal: 10 })).toBe(0);
+  });
+
+  it('H5: posted Sales Returns give quantity back to the SOC (by delivery line SOC, else return order)', async () => {
+    const manager: any = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('FROM erp_sales.sales_return_lines')) {
+          return [
+            // Returns a line of a DN tagged for this SOC (no leading zero in the tag).
+            { item_id: 'i1', qty: 30, sales_delivery_line_id: 'dl-1', dn_description: 'x [SOC: SOC-2026-5827]', dn_order_id: 'other' },
+            // Returns a line tagged for another SOC: not ours.
+            { item_id: 'i1', qty: 5, sales_delivery_line_id: 'dl-2', dn_description: 'y [SOC: SOC-2026-05831]', dn_order_id: 'so-1' },
+            // No delivery line: belongs to the return's own Sales Order.
+            { item_id: 'i2', qty: 4, sales_delivery_line_id: null, return_order_id: 'so-1' },
+          ];
+        }
+        if (sql.includes('FROM erp_sales.sales_delivery_lines')) {
+          return [
+            { item_id: 'i1', qty: 100, description: 'x [SOC: SOC-2026-05827]', sales_order_id: 'so-1' },
+            { item_id: 'i2', qty: 10, description: 'z', sales_order_id: 'so-1' },
+          ];
+        }
+        return [];
+      }),
+    };
+    const order = { id: 'so-1', company_id: 'co', order_number: 'SOC-2026-05827' };
+    const returned = await loadPostedReturnsByItem(manager, order);
+    expect(Object.fromEntries(returned)).toEqual({ i1: 30, i2: 4 });
+    const net = await loadNetDispatchedByItem(manager, order);
+    expect(Object.fromEntries(net)).toEqual({ i1: 70, i2: 6 });
+    // Recompute then shows the line as Partial again.
+    const [line] = allocateShipped([{ id: 'a', itemId: 'i1', quantity: 100 }], net);
+    expect(line).toEqual(expect.objectContaining({ shipped: 70, status: 'Partial' }));
   });
 
   it('C2: recompute is idempotent — running it twice never double counts (SOC-2026-05827 regression)', async () => {

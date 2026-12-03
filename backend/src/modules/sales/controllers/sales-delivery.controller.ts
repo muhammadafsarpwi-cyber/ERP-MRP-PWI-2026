@@ -199,10 +199,10 @@ export class SalesDeliveryController {
   @RequirePermission('sales.deliveries.confirm')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Restore a cancelled sales delivery back to DRAFT status' })
-  async restore(@Req() req: any, @Param('id') id: string) {
+  async restore(@Req() req: any, @Param('id') id: string, @Body() body?: { reason?: string }) {
     const userId = req.user?.id;
     const companyId = req.erpUser?.defaultCompanyId;
-    const delivery = await this.service.restoreToDraft(id, userId, companyId, this.divisionScope(req));
+    const delivery = await this.service.restoreToDraft(id, userId, companyId, this.divisionScope(req), { reason: body?.reason }, req);
     return { success: true, data: delivery, message: 'Sales delivery restored to DRAFT' };
   }
 

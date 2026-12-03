@@ -20,7 +20,11 @@ describe('SalesDeliveryService - SOC packing checkpoint', () => {
   const plainAdmin = { user: { id: 'u-2' }, erpUser: { id: 'u-2', roles: [{ name: 'Administrator', code: 'ADMIN' }] } };
   const superAdmin = { user: { id: 'u-3' }, erpUser: { id: 'u-3', roles: [{ name: 'Super Administrator', code: 'SUPER_ADMIN' }] } };
 
-  function setup(opts: { packedGrs: number; dispatchedGrs?: number }) {
+  // Thrown by the transaction manager when confirm reaches the stock posting
+  // step, i.e. every SOC check inside the transaction has already passed.
+  const PASSED_CHECKS = new Error('passed SOC checks');
+
+  function setup(opts: { packedGrs: number; dispatchedGrs?: number; orderedQty?: number; itemPacked?: boolean }) {
     const audit: any[] = [];
     const query = jest.fn(async (sql: string, params?: any[]) => {
       if (sql.includes('INSERT INTO activity_logs')) {
@@ -33,12 +37,46 @@ describe('SalesDeliveryService - SOC packing checkpoint', () => {
           : [];
       }
       if (sql.includes('HAND-PACK')) {
-        return [{ id: ITEM, item_code: 'SPI-FG-SPK-002', name: '250X17 Inn / Out Spoke Butted__CD-250X17 Nipple', packed_item: true }];
+        return [{ id: ITEM, item_code: 'SPI-FG-SPK-002', name: '250X17 Inn / Out Spoke Butted__CD-250X17 Nipple', packed_item: opts.itemPacked !== false }];
+      }
+      if (opts.orderedQty !== undefined && sql.includes('FROM erp_sales.sales_orders')) {
+        return [{ id: ORDER, company_id: COMPANY, order_number: SOC, status: 'Processing' }];
+      }
+      if (opts.orderedQty !== undefined && sql.includes('FROM erp_sales.sales_order_items')) {
+        return [{ item_id: ITEM, ordered: opts.orderedQty, item_code: 'SPI-FG-SPK-002' }];
       }
       return [];
     });
+    // Confirm runs its SOC checks inside the transaction: execute the callback
+    // with a manager that locks the DN, reports no posted stock, and stops at
+    // the stock posting step (PASSED_CHECKS) so the test sees only the checks.
+    const txManager: any = {
+      query: jest.fn(async (sql: string, params?: any[]) => {
+        if (sql.includes('inventory_balances')) throw PASSED_CHECKS;
+        return query(sql, params);
+      }),
+      getRepository: jest.fn(() => ({
+        createQueryBuilder: () => {
+          const qb: any = {
+            setLock: () => qb,
+            where: () => qb,
+            getOne: async () => ({ id: DN_ID, status: 'DELIVERED', deliveryNumber: 'DN-2026-09999' }),
+          };
+          return qb;
+        },
+        count: jest.fn(async () => 0),
+      })),
+    };
+    const transaction = jest.fn(async (cb: any) => {
+      try {
+        return await cb(txManager);
+      } catch (e) {
+        if (e === PASSED_CHECKS) return true;
+        throw e;
+      }
+    });
     const repo: any = {
-      manager: { query, transaction: jest.fn(async () => true) },
+      manager: { query, transaction },
       create: jest.fn((v: any) => ({ ...v })),
       save: jest.fn(async (v: any) => ({ id: DN_ID, ...v })),
     };
@@ -51,6 +89,10 @@ describe('SalesDeliveryService - SOC packing checkpoint', () => {
     };
     const orderRepo: any = { findOne: jest.fn(async () => ({ id: ORDER, orderNumber: SOC, status: 'Processing' })), save: jest.fn() };
     const itemRepo: any = {
+      // First call of the confirm stock posting step: every SOC check has passed.
+      findOne: jest.fn(async () => {
+        throw PASSED_CHECKS;
+      }),
       find: jest.fn(async () => [
         { id: ITEM, itemCode: 'SPI-FG-SPK-002', name: '250X17 Inn / Out Spoke Butted__CD-250X17 Nipple', packagingSize: 10, salesUom: { code: 'GRS' } },
       ]),
@@ -122,7 +164,8 @@ describe('SalesDeliveryService - SOC packing checkpoint', () => {
     expect(err.getResponse().message).toBe(
       'Insufficient packed stock for SOC SOC-2026-05826, item SPI-FG-SPK-002: Packed 60 GRS, Already Dispatched 20 GRS, Available 40 GRS (Requested 50 GRS).',
     );
-    expect(repo.manager.transaction).not.toHaveBeenCalled();
+    // H1: the check now runs inside the confirm transaction (under its locks).
+    expect(repo.manager.transaction).toHaveBeenCalled();
   });
 
   it('lets a regular user deliver when the SOC has enough packed stock', async () => {
@@ -146,7 +189,6 @@ describe('SalesDeliveryService - SOC packing checkpoint', () => {
     await expect(c.service.confirm(DN_ID, 'u-2', COMPANY, undefined, reason, plainAdmin)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
-    expect(c.repo.manager.transaction).not.toHaveBeenCalled();
   });
 
   it('lets only a Super Administrator with an explicit reason bypass, logging ADMIN_OVERRIDE_DISPATCH', async () => {
@@ -177,6 +219,32 @@ describe('SalesDeliveryService - SOC packing checkpoint', () => {
     );
     expect(onConfirm.repo.manager.transaction).toHaveBeenCalled();
     expect(onConfirm.audit.map((p) => p[2])).toEqual(['ADMIN_OVERRIDE_DISPATCH']);
+  });
+
+  it('H1: blocks over-dispatch against the SOC ordered quantity for every item, inside the confirm transaction', async () => {
+    // Not a packing-governed item, enough packed, but the SOC only ordered 40.
+    const { service, repo } = setup({ packedGrs: 500, orderedQty: 40, itemPacked: false });
+    const err = await service.confirm(DN_ID, 'u-1', COMPANY, undefined, undefined, regularUser).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toEqual(
+      expect.objectContaining({
+        code: 'SOC_OVER_DISPATCH',
+        message: 'Over-dispatch on SOC SOC-2026-05826, item SPI-FG-SPK-002: Ordered 40, Already Dispatched 0, Remaining 40 (Requested 50).',
+      }),
+    );
+    expect(repo.manager.transaction).toHaveBeenCalled();
+
+    // A plain Administrator cannot bypass it; a Super Administrator with a reason can.
+    const reason = { packingOverride: true, packingOverrideReason: 'Customer agreed to take the extra quantity' };
+    const admin = setup({ packedGrs: 500, orderedQty: 40, itemPacked: false });
+    await expect(admin.service.confirm(DN_ID, 'u-2', COMPANY, undefined, reason, plainAdmin)).rejects.toBeInstanceOf(ForbiddenException);
+    const sa = setup({ packedGrs: 500, orderedQty: 40, itemPacked: false });
+    await expect(sa.service.confirm(DN_ID, 'u-3', COMPANY, undefined, reason, superAdmin)).resolves.toBeDefined();
+  });
+
+  it('H1: lets a delivery through when it stays within the SOC ordered quantity', async () => {
+    const { service } = setup({ packedGrs: 500, orderedQty: 50, itemPacked: false });
+    await expect(service.confirm(DN_ID, 'u-1', COMPANY, undefined, undefined, regularUser)).resolves.toBeDefined();
   });
 
   it('does not gate items that are not packed through Daily Packing Entry', async () => {

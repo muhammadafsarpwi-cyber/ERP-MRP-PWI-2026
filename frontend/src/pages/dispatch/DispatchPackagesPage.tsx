@@ -19,6 +19,8 @@ import {
   Divider,
   Badge,
   Alert,
+  Dropdown,
+  theme,
 } from 'antd';
 import {
   ScanOutlined,
@@ -37,7 +39,13 @@ import {
   CloseOutlined,
   ClearOutlined,
   EditOutlined,
+  DownloadOutlined,
+  DownOutlined,
+  FilePdfOutlined,
+  FileExcelOutlined,
+  WhatsAppOutlined,
 } from '@ant-design/icons';
+import { useLocation } from 'react-router-dom';
 import {
   DispatchPackage,
   DispatchPackageStatus,
@@ -51,6 +59,15 @@ import { GatePassExitModal } from './GatePassExitModal';
 import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { usePermission } from '../../hooks/usePermission';
 import { DocumentDetailsEditModal } from '../../components/shared/DocumentDetailsEditModal';
+import { useHeaderActions } from '../../components/layout/headerActionsStore';
+import {
+  DispatchPackageExportOptions,
+  downloadDispatchPackagesPdf,
+  downloadDispatchPackagesXlsx,
+  printDispatchPackagesReport,
+  shareDispatchPackagesOnWhatsApp,
+  toDispatchPackageExportRow,
+} from '../../utils/dispatchPackageListExport';
 
 const { Title, Text } = Typography;
 
@@ -58,6 +75,9 @@ const DISPATCH_PACKAGES_TAB_ID = '/dispatch/packages';
 
 export const DispatchPackagesPage: React.FC = () => {
   const { can, isAdmin } = usePermission();
+  const { token } = theme.useToken();
+  const location = useLocation();
+  const routeTabId = location.pathname || DISPATCH_PACKAGES_TAB_ID;
   const canUpdatePkg = can('sales.dispatch_packages.update');
   const [editPkg, setEditPkg] = useState<DispatchPackage | null>(null);
   const canCreatePkg = can('sales.dispatch_packages.create');
@@ -204,6 +224,129 @@ export const DispatchPackagesPage: React.FC = () => {
     }
   };
 
+  // Print / PDF / Excel / WhatsApp of every package matching the current search and filters.
+  const [exporting, setExporting] = useState(false);
+  const handleExport = useCallback(
+    async (kind: 'print' | 'pdf' | 'xlsx' | 'whatsapp') => {
+      setExporting(true);
+      try {
+        const res = await dispatchPackageService.list({
+          status: statusFilter,
+          search: searchText.trim() || undefined,
+          page: 1,
+          limit: 1000,
+        });
+        const activeFilters: string[] = [];
+        if (statusFilter) activeFilters.push(`Status: ${statusFilter}`);
+        if (searchText.trim()) activeFilters.push(`Search: ${searchText.trim()}`);
+        const opts: DispatchPackageExportOptions = {
+          rows: (res.data || []).map(toDispatchPackageExportRow),
+          activeFilters,
+        };
+        if (opts.rows.length === 0) {
+          notification.info({ message: 'Nothing to export', description: 'No dispatch packages match the current filters.' });
+          return;
+        }
+        if (kind === 'print') printDispatchPackagesReport(opts);
+        else if (kind === 'pdf') await downloadDispatchPackagesPdf(opts);
+        else if (kind === 'xlsx') downloadDispatchPackagesXlsx(opts);
+        else shareDispatchPackagesOnWhatsApp(opts);
+      } catch (err: any) {
+        notification.error({ message: 'Export failed', description: err?.message || 'Could not export dispatch packages.' });
+      } finally {
+        setExporting(false);
+      }
+    },
+    [statusFilter, searchText],
+  );
+
+  useEffect(() => {
+    const store = useHeaderActions.getState();
+    store.claimActionsSlot(routeTabId);
+    return () => store.releaseActionsSlot(routeTabId);
+  }, [routeTabId]);
+
+  // New Package, gate scan, traceability, Refresh and Export in the top page header.
+  useEffect(() => {
+    const { setHeaderActions, clearHeaderActions } = useHeaderActions.getState();
+    setHeaderActions(
+      [
+        ...(canCreatePkg
+          ? [
+              {
+                key: 'dp-new',
+                node: (
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewPkgModalOpen(true)} style={{ fontWeight: 600 }}>
+                    New Package
+                  </Button>
+                ),
+              },
+            ]
+          : []),
+        {
+          key: 'dp-gate',
+          node: (
+            <Button
+              icon={<CarOutlined />}
+              onClick={() => {
+                setGatePassPkg(null);
+                setGateScanMode(true);
+                setGatePassModalOpen(true);
+              }}
+            >
+              Scan Package at Gate
+            </Button>
+          ),
+        },
+        {
+          key: 'dp-trace',
+          node: (
+            <Button
+              icon={<HistoryOutlined />}
+              onClick={() => {
+                setTraceSearchKey('');
+                setTraceResult(null);
+                setTraceModalOpen(true);
+              }}
+            >
+              Traceability Search
+            </Button>
+          ),
+        },
+        {
+          key: 'dp-refresh',
+          node: (
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void loadPackages()}>
+              Refresh
+            </Button>
+          ),
+        },
+        {
+          key: 'dp-export',
+          node: (
+            <Dropdown
+              disabled={total === 0 || exporting}
+              menu={{
+                items: [
+                  { key: 'print', label: 'Print View', icon: <PrinterOutlined />, onClick: () => void handleExport('print') },
+                  { key: 'pdf', label: 'Download PDF', icon: <FilePdfOutlined />, onClick: () => void handleExport('pdf') },
+                  { key: 'xlsx', label: 'Download Excel (.xlsx)', icon: <FileExcelOutlined />, onClick: () => void handleExport('xlsx') },
+                  { key: 'whatsapp', label: 'Share on WhatsApp', icon: <WhatsAppOutlined />, onClick: () => void handleExport('whatsapp') },
+                ],
+              }}
+            >
+              <Button icon={<DownloadOutlined />} loading={exporting} disabled={total === 0}>
+                Export <DownOutlined style={{ fontSize: token.fontSizeSM }} />
+              </Button>
+            </Dropdown>
+          ),
+        },
+      ],
+      routeTabId,
+    );
+    return () => clearHeaderActions(routeTabId);
+  }, [routeTabId, canCreatePkg, loading, total, exporting, loadPackages, handleExport, token.fontSizeSM]);
+
   const getStatusBadge = (status: DispatchPackageStatus) => {
     switch (status) {
       case DispatchPackageStatus.OPEN:
@@ -235,7 +378,7 @@ export const DispatchPackagesPage: React.FC = () => {
               setSelectedPkgId(r.id);
               setBuilderOpen(true);
             }}
-            style={{ fontWeight: 800, fontSize: 14, color: 'var(--theme-primary, #0284c7)' }}
+            style={{ fontWeight: 800, fontSize: 14, color: token.colorPrimary }}
           >
             {r.packageNo}
           </a>
@@ -250,7 +393,7 @@ export const DispatchPackagesPage: React.FC = () => {
         <div>
           <div style={{ fontWeight: 600 }}>{r.customerName || 'General Dispatch'}</div>
           {r.salesOrderNo && (
-            <div style={{ fontSize: 11, color: '#64748b' }}>SO: {r.salesOrderNo}</div>
+            <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>SO: {r.salesOrderNo}</div>
           )}
         </div>
       ),
@@ -263,7 +406,7 @@ export const DispatchPackagesPage: React.FC = () => {
         <Badge
           count={r.totalUnits}
           overflowCount={999}
-          style={{ backgroundColor: '#0284c7', fontWeight: 800 }}
+          style={{ backgroundColor: token.colorPrimary, fontWeight: 800 }}
         />
       ),
     },
@@ -272,7 +415,7 @@ export const DispatchPackagesPage: React.FC = () => {
       key: 'totalWeight',
       align: 'right' as const,
       render: (_: any, r: DispatchPackage) => (
-        <strong style={{ color: '#059669' }}>{Number(r.totalWeight || 0).toFixed(2)} KG</strong>
+        <strong style={{ color: token.colorSuccess }}>{Number(r.totalWeight || 0).toFixed(2)} KG</strong>
       ),
     },
     {
@@ -295,7 +438,7 @@ export const DispatchPackagesPage: React.FC = () => {
               Not Linked
             </Text>
           )}
-          {r.vehicleNo && <div style={{ fontSize: 11, color: '#475569' }}>{r.vehicleNo}</div>}
+          {r.vehicleNo && <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{r.vehicleNo}</div>}
         </div>
       ),
     },
@@ -303,7 +446,7 @@ export const DispatchPackagesPage: React.FC = () => {
       title: 'Date',
       key: 'packageDate',
       render: (_: any, r: DispatchPackage) => (
-        <span style={{ fontSize: 12, color: '#64748b' }}>
+        <span style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
           {new Date(r.packageDate || r.createdAt).toLocaleDateString()}
         </span>
       ),
@@ -359,7 +502,7 @@ export const DispatchPackagesPage: React.FC = () => {
               <Button
                 size="small"
                 icon={<CarOutlined />}
-                style={{ color: '#7c3aed', borderColor: '#a78bfa' }}
+                style={{ color: token.purple6, borderColor: token.purple3 }}
                 onClick={() => {
                   setGatePassPkg(r);
                   setGateScanMode(false);
@@ -388,7 +531,7 @@ export const DispatchPackagesPage: React.FC = () => {
       >
         <div>
           <Title level={4} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ScanOutlined style={{ color: 'var(--theme-primary, #0284c7)' }} />
+            <ScanOutlined style={{ color: token.colorPrimary }} />
             <span>Dispatch Packages &amp; Mobile QR Scanning</span>
           </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
@@ -396,79 +539,46 @@ export const DispatchPackagesPage: React.FC = () => {
           </Text>
         </div>
 
-        <Space wrap>
-          {canCreatePkg && (
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => setNewPkgModalOpen(true)}
-              style={{ fontWeight: 700 }}
-            >
-              New Package
-            </Button>
-          )}
-          <Button
-            icon={<CarOutlined />}
-            onClick={() => {
-              setGatePassPkg(null);
-              setGateScanMode(true);
-              setGatePassModalOpen(true);
-            }}
-          >
-            Scan Package at Gate
-          </Button>
-          <Button
-            icon={<HistoryOutlined />}
-            onClick={() => {
-              setTraceSearchKey('');
-              setTraceResult(null);
-              setTraceModalOpen(true);
-            }}
-          >
-            Traceability Search
-          </Button>
-          <Button icon={<ReloadOutlined />} onClick={loadPackages} loading={loading} />
-        </Space>
       </div>
 
       {/* 2. Top Metric Cards */}
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
         <Col xs={12} sm={6}>
-          <Card size="small" style={{ background: 'var(--theme-surface-alt, #f8fafc)' }}>
+          <Card size="small" style={{ background: token.colorFillAlter }}>
             <Statistic
               title="Open Packages (Scanning)"
               value={openCount}
-              valueStyle={{ color: '#0284c7', fontWeight: 800 }}
+              valueStyle={{ color: token.colorPrimary, fontWeight: 800 }}
               prefix={<ScanOutlined />}
             />
           </Card>
         </Col>
         <Col xs={12} sm={6}>
-          <Card size="small" style={{ background: 'var(--theme-surface-alt, #f8fafc)' }}>
+          <Card size="small" style={{ background: token.colorFillAlter }}>
             <Statistic
               title="Finalized (Ready For Gate)"
               value={finalizedCount}
-              valueStyle={{ color: '#16a34a', fontWeight: 800 }}
+              valueStyle={{ color: token.colorSuccess, fontWeight: 800 }}
               prefix={<LockOutlined />}
             />
           </Card>
         </Col>
         <Col xs={12} sm={6}>
-          <Card size="small" style={{ background: 'var(--theme-surface-alt, #f8fafc)' }}>
+          <Card size="small" style={{ background: token.colorFillAlter }}>
             <Statistic
               title="Dispatched / Exited"
               value={dispatchedCount}
-              valueStyle={{ color: '#9333ea', fontWeight: 800 }}
+              valueStyle={{ color: token.purple6, fontWeight: 800 }}
               prefix={<CarOutlined />}
             />
           </Card>
         </Col>
         <Col xs={12} sm={6}>
-          <Card size="small" style={{ background: 'var(--theme-surface-alt, #f8fafc)' }}>
+          <Card size="small" style={{ background: token.colorFillAlter }}>
             <Statistic
               title="Total Registered Packages"
               value={total}
-              valueStyle={{ color: '#475569', fontWeight: 800 }}
+              valueStyle={{ color: token.colorTextSecondary, fontWeight: 800 }}
               prefix={<InboxOutlined />}
             />
           </Card>
@@ -487,7 +597,7 @@ export const DispatchPackagesPage: React.FC = () => {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <Input
             placeholder="Search Package #, Customer, SO, Vehicle, Coil, Serial..."
-            prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted, #94a3b8)' }} />}
+            prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             onPressEnter={() => {
@@ -511,15 +621,11 @@ export const DispatchPackagesPage: React.FC = () => {
                 count={1}
                 style={{
                   marginLeft: 6,
-                  backgroundColor: showFilters ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                  color: showFilters ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
+                  backgroundColor: showFilters ? token.colorBgContainer : token.colorPrimary,
+                  color: showFilters ? token.colorPrimary : token.colorTextLightSolid,
                 }}
               />
             ) : null}
-          </Button>
-
-          <Button icon={<ReloadOutlined />} onClick={() => loadPackages()}>
-            Refresh
           </Button>
         </div>
 
@@ -531,17 +637,17 @@ export const DispatchPackagesPage: React.FC = () => {
               flexDirection: 'column',
               gap: 12,
               padding: '12px 14px',
-              background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
-              border: '1px solid var(--theme-border, #e2e8f0)',
-              borderRadius: 8,
+              background: token.colorFillQuaternary,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              borderRadius: token.borderRadiusLG,
               marginTop: 4,
             }}
           >
             {/* Header */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: `1px dashed ${token.colorBorderSecondary}` }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
-                <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
+                <FilterOutlined style={{ color: token.colorPrimary, fontSize: token.fontSize }} />
+                <span style={{ fontWeight: 700, fontSize: token.fontSize, color: token.colorText }}>
                   Filter Dispatch Packages
                 </span>
                 {statusFilter && (
@@ -555,7 +661,7 @@ export const DispatchPackagesPage: React.FC = () => {
                 size="small"
                 icon={<CloseOutlined />}
                 onClick={() => setShowFilters(false)}
-                style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 12 }}
+                style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}
                 title="Close Filters"
               >
                 Close
@@ -564,7 +670,7 @@ export const DispatchPackagesPage: React.FC = () => {
 
             {/* Grid */}
             <div style={{ maxWidth: 320 }}>
-              <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', marginBottom: 4 }}>
+              <label style={{ display: 'block', fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorTextSecondary, marginBottom: token.marginXXS }}>
                 Package Status
               </label>
               <Select
@@ -593,7 +699,7 @@ export const DispatchPackagesPage: React.FC = () => {
                 flexWrap: 'wrap',
                 gap: 8,
                 paddingTop: 8,
-                borderTop: '1px solid var(--theme-border, #e2e8f0)',
+                borderTop: `1px solid ${token.colorBorderSecondary}`,
               }}
             >
               <Button
@@ -713,7 +819,7 @@ export const DispatchPackagesPage: React.FC = () => {
         onCancel={() => setNewPkgModalOpen(false)}
         title={
           <Space>
-            <PlusOutlined style={{ color: 'var(--theme-primary, #0284c7)' }} />
+            <PlusOutlined style={{ color: token.colorPrimary }} />
             <span>Start New Dispatch Package</span>
           </Space>
         }
@@ -782,7 +888,7 @@ export const DispatchPackagesPage: React.FC = () => {
         onCancel={() => setTraceModalOpen(false)}
         title={
           <Space>
-            <HistoryOutlined style={{ color: '#0284c7' }} />
+            <HistoryOutlined style={{ color: token.colorPrimary }} />
             <span>End-to-End Production &bull; Package &bull; Dispatch Traceability</span>
           </Space>
         }
@@ -810,19 +916,19 @@ export const DispatchPackagesPage: React.FC = () => {
           {traceResult && (
             <div
               style={{
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: 8,
+                background: token.colorFillAlter,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                borderRadius: token.borderRadiusLG,
                 padding: 12,
               }}
             >
-              <div style={{ fontWeight: 800, color: '#0f172a', marginBottom: 6 }}>
+              <div style={{ fontWeight: 800, color: token.colorText, marginBottom: token.marginXS }}>
                 Trace Type: <Tag color="blue">{traceResult.type}</Tag>
               </div>
 
               {traceResult.productionUnit && (
-                <div style={{ marginBottom: 10, padding: 8, background: '#fff', borderRadius: 6, border: '1px solid #e2e8f0' }}>
-                  <div style={{ color: '#0284c7', fontWeight: 800, fontSize: 14 }}>
+                <div style={{ marginBottom: token.marginSM, padding: token.paddingXS, background: token.colorBgContainer, borderRadius: token.borderRadius, border: `1px solid ${token.colorBorderSecondary}` }}>
+                  <div style={{ color: token.colorPrimary, fontWeight: 800, fontSize: token.fontSize }}>
                     Coil: {traceResult.productionUnit.coilNo} ({traceResult.productionUnit.unitSerialNo})
                   </div>
                   <div>Item: {traceResult.productionUnit.item?.name || 'Item'}</div>
@@ -834,8 +940,8 @@ export const DispatchPackagesPage: React.FC = () => {
               )}
 
               {traceResult.dispatchPackage ? (
-                <div style={{ padding: 8, background: '#f0fdf4', borderRadius: 6, border: '1px solid #86efac' }}>
-                  <div style={{ color: '#15803d', fontWeight: 800, fontSize: 14 }}>
+                <div style={{ padding: token.paddingXS, background: token.colorSuccessBg, borderRadius: token.borderRadius, border: `1px solid ${token.colorSuccessBorder}` }}>
+                  <div style={{ color: token.colorSuccessText, fontWeight: 800, fontSize: token.fontSize }}>
                     Assigned Package: {traceResult.dispatchPackage.packageNo}
                   </div>
                   <div>Customer: {traceResult.dispatchPackage.customerName || 'N/A'}</div>
