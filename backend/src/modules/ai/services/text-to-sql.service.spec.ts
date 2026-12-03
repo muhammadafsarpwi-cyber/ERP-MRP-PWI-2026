@@ -1,4 +1,4 @@
-import { TextToSqlService } from './text-to-sql.service';
+import { TextToSqlService, TOP_CUSTOMER_RANKING_RE } from './text-to-sql.service';
 
 /**
  * Regression tests for the "machine-wise production" grouping bug: the LLM
@@ -108,21 +108,23 @@ describe('TextToSqlService — machine-wise shape enforcement & chart payload', 
   it('REJECTS a supplier query when the user asks for top customers by sales volume', () => {
     const supplierSql = `SELECT s.id, s.supplier_name, SUM(po.total_amount) AS total_amount
                            FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id GROUP BY s.id, s.supplier_name`;
-    const issue = service.assertKeyphraseShape('Top Customers by sales volume', supplierSql);
-    expect(issue).toMatch(/Customers and Suppliers/i);
+    expect(service.assertKeyphraseShape('Top Customers by sales volume', supplierSql)).toMatch(/ACTUAL DISPATCHED/);
+    expect(service.assertKeyphraseShape('customer sales by month', supplierSql)).toMatch(/Customers and Suppliers/i);
   });
 
-  it('accepts a sales_orders query for top customers', () => {
-    const customerSql = `SELECT c.id, c.name AS customer_name, SUM(so.total_amount) AS total_sales
-                           FROM sales_orders so JOIN customers c ON c.id = so.customer_id GROUP BY c.id, c.name`;
-    expect(service.assertKeyphraseShape('Top Customers by sales volume', customerSql)).toBeNull();
+  it('accepts a dispatched-lines query for top customers, and a sales_orders query for non-ranking customer questions', () => {
+    const dispatchSql = `SELECT customer_name, uom, SUM(dispatched_quantity) AS dispatched_quantity
+                           FROM ai_v_sales_dispatch_lines GROUP BY customer_name, uom ORDER BY 3 DESC LIMIT 5`;
+    expect(service.assertKeyphraseShape('Top Customers by sales volume', dispatchSql)).toBeNull();
+    const orderSql = `SELECT customer_name, COUNT(*) AS order_count FROM ai_v_sales_orders GROUP BY customer_name`;
+    expect(service.assertKeyphraseShape('customer order count', orderSql)).toBeNull();
   });
 
   it('REJECTS a production_entries query when the user asks for top customers by sales volume', () => {
     const prodSql = `SELECT c.name AS customer_name, SUM(pe.actual_quantity) AS total_sales
                        FROM production_entries pe JOIN customers c ON c.id = pe.customer_id GROUP BY c.name`;
-    const issue = service.assertKeyphraseShape('Top Customers by sales volume', prodSql);
-    expect(issue).toMatch(/NEVER query production_entries/);
+    expect(service.assertKeyphraseShape('Top Customers by sales volume', prodSql)).toMatch(/ACTUAL DISPATCHED/);
+    expect(service.assertKeyphraseShape('customer sales volume', prodSql)).toMatch(/NEVER query production_entries/);
   });
 
   it('REJECTS a static items master query when user asks for department production', () => {
@@ -307,7 +309,7 @@ describe('TextToSqlService — machine-wise shape enforcement & chart payload', 
 
     it('returns rows exactly as the database produced them (no post-filter)', async () => {
       const rows = [{ customer_name: 'Pakistan Wire Industries', qty: 1 }, { customer_name: 'Crown', qty: 2 }];
-      const { svc } = build({ sql: 'x' }, rows, 'SELECT customer_name, qty FROM ai_v_sales_orders');
+      const { svc } = build({ sql: 'x' }, rows, 'SELECT customer_name, qty FROM ai_v_sales_dispatch_lines');
       const ans = await svc.ask({ question: 'top customers', allowedDivisionIds: undefined, mode: 'text', access });
       expect(ans.rowCount).toBe(2);
     });
@@ -327,6 +329,35 @@ describe('TextToSqlService — machine-wise shape enforcement & chart payload', 
       expect(entry.actorUserId).toBe(access.erpUserId);
       const details = JSON.parse(entry.details);
       expect(details).toMatchObject({ companyId: access.companyId, uiDivisionId: 'd1', allowedDivisionIds: ['d1'], status: 'success' });
+    });
+  });
+  describe('top-customer ranking uses dispatched volume', () => {
+    it('recognises top / dispatch / sales customer ranking questions', () => {
+      for (const q of [
+        'top dispatch customer',
+        'Top five customers to dispatch',
+        'top 5 customers',
+        'top sales customers this month',
+        'best customers',
+        'customer ranking',
+      ]) {
+        expect(TOP_CUSTOMER_RANKING_RE.test(q)).toBe(true);
+      }
+      expect(TOP_CUSTOMER_RANKING_RE.test('Show dispatch to Crown Fit')).toBe(false);
+    });
+
+    it('rejects a ranking built from ordered volume', () => {
+      const sql =
+        'SELECT customer_name, SUM(total_amount) AS ordered FROM ai_v_sales_orders GROUP BY customer_name ORDER BY 2 DESC LIMIT 5';
+      const hint = service.assertKeyphraseShape('Top five customers to dispatch', sql);
+      expect(hint).toMatch(/ACTUAL DISPATCHED/);
+    });
+
+    it('accepts a ranking built from dispatched lines', () => {
+      const sql =
+        'SELECT customer_name, uom, SUM(dispatched_quantity) AS dispatched_quantity FROM ai_v_sales_dispatch_lines ' +
+        'GROUP BY customer_name, uom HAVING SUM(dispatched_quantity) > 0 ORDER BY dispatched_quantity DESC LIMIT 5';
+      expect(service.assertKeyphraseShape('top dispatch customer', sql)).toBeNull();
     });
   });
 });

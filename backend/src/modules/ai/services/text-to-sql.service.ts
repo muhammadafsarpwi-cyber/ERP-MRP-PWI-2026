@@ -49,6 +49,14 @@ export interface AskInput {
 }
 
 /**
+ * "top customers", "top dispatch customer", "Top five customers to dispatch",
+ * "top 5 sales customers", "best / biggest customers", "customer ranking".
+ * Such rankings must use actually dispatched volume (or dispatched value).
+ */
+export const TOP_CUSTOMER_RANKING_RE =
+  /\b(top|best|biggest|largest|leading|highest)\b(\s+(\d+|three|five|ten|dispatch(ed)?|sales|selling|sold))*\s+(customers?|clients?)\b|\b(customers?|clients?)\s+rank(ing|ings)?\b/i;
+
+/**
  * TEXT-TO-SQL ORCHESTRATOR
  *
  * Pipeline (every step is defensive):
@@ -394,7 +402,8 @@ Tables named ai_v_* (marked [CURATED VIEW — PREFER THIS]) are pre-joined, divi
 - ai_v_job_cards — maintenance job cards with machine, department, status, open flag and downtime.
 - ai_v_customer_credit — customer credit holds, credit terms and outstanding position.
 - ai_v_customer_aging — open sales invoices with days overdue and aging bucket.
-- ai_v_sales_orders / ai_v_sales_deliveries — sales orders and dispatches with customer names.
+- ai_v_sales_orders / ai_v_sales_deliveries — sales orders and dispatch documents with customer names.
+- ai_v_sales_dispatch_lines — one row per dispatched item line: customer, item, uom, dispatched_quantity (actual shipped quantity) and line_total (dispatched sales value).
 - ai_v_purchase_orders — purchase orders with supplier, division, import stage, ETD / ETA.
 - ai_v_purchase_requisitions — purchase requisitions with status and expected dates.
 Sales documents and their customers exist ONLY in these sales views (ai_v_sales_*, ai_v_customer_*).
@@ -430,7 +439,7 @@ Translate the user's question (English, Urdu, or mixed) into ONE PostgreSQL read
     • NEVER query the "production_entries" table for customer sales volume.
     • "Pakistan Wire Industries" (or PWI) is our own company name (the manufacturer/supplier). It must NEVER appear as a customer in any sales report. ALWAYS filter it out:
       WHERE customer_name NOT ILIKE '%Pakistan Wire%' AND customer_name NOT ILIKE '%PWI%'
-    • When asked for "Top Customers by sales volume" or customer rankings, strictly query ai_v_sales_orders, ai_v_sales_deliveries, ai_v_customer_credit or ai_v_customer_aging. Do NOT fetch procurement or master record data.
+    • When asked for "Top Customers", "top dispatch customers", "top sales customers" or any customer ranking, rank by what was actually DISPATCHED: query ai_v_sales_dispatch_lines (SUM(dispatched_quantity), or SUM(line_total) for sales value). NEVER rank by ordered volume from ai_v_sales_orders. Do NOT fetch procurement or master record data.
 13. PRODUCTION VS ITEMS / MACHINES:
     • When a user asks for "Machine Production", "Department Production", "Spoke Division production", or operational throughput, return actual operational production logs (production_entries).
     • Do NOT substitute a production query with a general item list (items) or inventory master data.
@@ -479,7 +488,14 @@ D) "division-wise", "per division", "compare divisions" → GROUP BY division (d
 E) "day-wise"/"daily"/"by date" → GROUP BY pe.entry_date (date_trunc for wider ranges).
 F) "department-wise" → GROUP BY departments.name via pe.department_id.
 G) "top customers", "customers by sales volume", "customer sales", "client sales", "dispatched to <customer>" → CUSTOMER DISPATCH & ORDER BALANCE:
-   • Query ai_v_sales_orders / ai_v_sales_deliveries (they already carry customer_code and customer_name).
+   • RANKING ("top customers", "top dispatch customers", "top sales customers", "best customers", "biggest customers"):
+     rank strictly by ACTUAL DISPATCHED volume — SUM(dispatched_quantity) from ai_v_sales_dispatch_lines — or, when the user
+     asks about sales value / amount / revenue, SUM(line_total) from the same view. NEVER rank by ordered quantity
+     (ai_v_sales_orders) — an unshipped order is not a sale. Keep only customers that really shipped:
+     HAVING SUM(dispatched_quantity) > 0. ORDER BY the dispatched measure DESC, then LIMIT N (default 5).
+     Quantities are in each item's own unit (uom: GRS, M, KG, PCS …): GROUP BY customer_name, uom and never add
+     different units together. Name the columns customer_name, uom, dispatched_quantity, delivery_count.
+   • For order balance / pending questions use ai_v_sales_orders and ai_v_sales_deliveries (they carry customer_code and customer_name).
    • ALWAYS filter out our company: WHERE customer_name NOT ILIKE '%Pakistan Wire%' AND customer_name NOT ILIKE '%PWI%'.
    • If the user names a specific customer (e.g., "Crown", "Crown Fit", "Ali Shah", "SSD Autos"), strictly filter WHERE c.name ILIKE '%<name>%' OR c.customer_code ILIKE '%<name>%' and return item-wise dispatch & pending order breakdown (date/doc #, item code & name, ordered, dispatched, pending balance) instead of listing unrelated customers.
    • NEVER query production_entries, suppliers, or company records.
@@ -842,10 +858,23 @@ ${this.catalogService.renderDepartmentsPrompt(catalog, allowedDivisionIds)}`;
         repairHint: 'SHAPE REPAIR REQUIRED: the user asked for a DAY-wise report — group by the date column (pe.entry_date).',
       },
       {
+        // "top customers", "top dispatch customers", "top sales customers": a ranking must use
+        // what was actually shipped, never ordered volume.
+        pattern: TOP_CUSTOMER_RANKING_RE,
+        requireAll: [/\bai_v_sales_dispatch_lines\b/i],
+        forbidAny: [/\bai_v_sales_orders\b/i],
+        repairHint:
+          'SHAPE REPAIR REQUIRED: a TOP-CUSTOMER ranking must be ranked by ACTUAL DISPATCHED volume, not ordered volume. ' +
+          'Query ai_v_sales_dispatch_lines: SELECT customer_name, uom, SUM(dispatched_quantity) AS dispatched_quantity, ' +
+          'COUNT(DISTINCT delivery_number) AS delivery_count ... GROUP BY customer_name, uom HAVING SUM(dispatched_quantity) > 0 ' +
+          'ORDER BY dispatched_quantity DESC LIMIT N (use SUM(line_total) instead when the user asks for sales value). ' +
+          "Do NOT use ai_v_sales_orders for the ranking, and omit our own company (customer_name NOT ILIKE '%Pakistan Wire%').",
+      },
+      {
         // "customer", "top customers", "customers by sales volume", "sales volume", "client"
         pattern: /\b(top\s+customers?|customer(\s+sales|\s+volume)?|sales\s+volume|client\s+sales|customers?|clients?|گاہک)\b/i,
         requireAll: [
-          /\b(customers|sales_orders|sales_invoices|sales_order_items|ai_v_sales_orders|ai_v_sales_deliveries|ai_v_customer_credit|ai_v_customer_aging)\b/i,
+          /\b(customers|sales_orders|sales_invoices|sales_order_items|ai_v_sales_orders|ai_v_sales_deliveries|ai_v_sales_dispatch_lines|ai_v_customer_credit|ai_v_customer_aging)\b/i,
         ],
         forbidAny: [
           /\b(suppliers|purchase_orders|goods_receipt_notes|grn|production_entries|items)\b/i,

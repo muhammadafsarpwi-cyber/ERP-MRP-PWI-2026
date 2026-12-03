@@ -15,6 +15,7 @@ import {
   buildCustomerSpecificDispatchReport,
   aggregateRawMaterialReceiving,
   aggregateRawMaterialStock,
+  rankCustomersByDispatch,
 } from './reportGenerator';
 import { renderRichText } from './AiAnswerCard';
 
@@ -1078,4 +1079,15 @@ describe('nlQueryParser — Date & Urdu/English Natural Language Resolution', ()
   });
 });
 
-
+describe('reportGenerator — top customers rank by dispatched volume', () => {
+  it('ranks by dispatched Gross, not ordered volume, and keeps zero-dispatch customers last', () => {
+    const rows = [
+      { customer: 'ALI SHAH AUTOS', orderedGross: 90000, dispatchedGross: 22188.12, orderValuePkr: 0 },
+      { customer: 'CROWN FIT PAKISTAN', orderedGross: 40000, dispatchedGross: 35700, orderValuePkr: 0 },
+      { customer: 'Diamond Tyres Ltd', orderedGross: 120000, dispatchedGross: 0, orderValuePkr: 0 },
+    ];
+    const ranked = rankCustomersByDispatch(rows).map((r) => r.customer);
+    expect(ranked).toEqual(['CROWN FIT PAKISTAN', 'ALI SHAH AUTOS', 'Diamond Tyres Ltd']);
+    expect(rankCustomersByDispatch(rows).filter((r) => r.dispatchedGross > 0)).toHaveLength(2);
+  });
+});

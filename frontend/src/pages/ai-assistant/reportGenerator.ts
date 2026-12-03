@@ -5484,13 +5484,16 @@ async function handleCustomerDispatchReport(
       };
     });
 
-  // Sort by highest Sales Volume (Ordered Gross + Dispatched Gross)
-  rows.sort((a, b) => {
-    if (b.orderedGross !== a.orderedGross) return b.orderedGross - a.orderedGross;
-    return b.dispatchedGross - a.dispatchedGross;
-  });
+  // Customers are ranked by what was actually DISPATCHED (shipped), never by
+  // ordered volume: an unfulfilled order is not a sale. Ties fall back to
+  // order value, then the customer name.
+  rows = rankCustomersByDispatch(rows);
 
   const isTopN = typeof intent.limit === 'number' && intent.limit > 0;
+  if (isTopN) {
+    // A "top customers" ranking only includes customers with real dispatches.
+    rows = rows.filter((r) => r.dispatchedGross > 0);
+  }
   const limitCount = isTopN ? intent.limit! : rows.length;
   if (isTopN) {
     rows = rows.slice(0, limitCount);
@@ -5542,6 +5545,17 @@ async function handleCustomerDispatchReport(
       render: (v: number) => React.createElement(Tag, { color: 'cyan' }, `${v} SOCs`),
     },
     {
+      title: 'Dispatched (Gross) — Rank Basis',
+      dataIndex: 'dispatchedGross',
+      key: 'dispatchedGross',
+      render: (v: number, r: any) =>
+        React.createElement(
+          'span',
+          { style: { fontWeight: 700, color: v > 0 ? AI_TONE.success : undefined } },
+          `${formatQty(v)} Gross (${formatQty(r.dispatchedCartons)} CTN)`,
+        ),
+    },
+    {
       title: 'Ordered Volume (Gross)',
       dataIndex: 'orderedGross',
       key: 'orderedGross',
@@ -5550,17 +5564,6 @@ async function handleCustomerDispatchReport(
           'span',
           { style: { fontWeight: 700, color: AI_TONE.primary } },
           `${formatQty(v)} Gross (${formatQty(r.orderedCartons)} CTN)`,
-        ),
-    },
-    {
-      title: 'Dispatched (Gross)',
-      dataIndex: 'dispatchedGross',
-      key: 'dispatchedGross',
-      render: (v: number, r: any) =>
-        React.createElement(
-          'span',
-          { style: { fontWeight: 700, color: v > 0 ? AI_TONE.success : undefined } },
-          `${formatQty(v)} Gross (${formatQty(r.dispatchedCartons)} CTN)`,
         ),
     },
     {
@@ -5584,21 +5587,22 @@ async function handleCustomerDispatchReport(
   ];
 
   const topTitle = isTopN
-    ? `Top ${limitCount} Customers Ranking Report — ${intent.period.label}`
+    ? `Top ${limitCount} Customers by Dispatched Volume — ${intent.period.label}`
     : `Customer-wise Sales Orders & Dispatch Report — ${intent.period.label}`;
 
   const topListMarkdown = rowsWithRank
     .map(
       (r) =>
-        `• **${r.rank} ${r.customer}** (\`${r.customerCode}\`): Ordered **${formatQty(r.orderedGross)} Gross** (${formatQty(r.orderedCartons)} CTN · ${r.ordersCount} SOCs) | Dispatched: **${formatQty(r.dispatchedGross)} Gross** (${formatQty(r.dispatchedCartons)} CTN) | Pending: **${formatQty(r.pendingGross)} Gross** (**${r.fulfillmentPct}%** fulfilled)`,
+        `• **${r.rank} ${r.customer}** (\`${r.customerCode}\`): Dispatched **${formatQty(r.dispatchedGross)} Gross** (${formatQty(r.dispatchedCartons)} CTN) | Ordered: ${formatQty(r.orderedGross)} Gross (${r.ordersCount} SOCs) | Pending: **${formatQty(r.pendingGross)} Gross** (**${r.fulfillmentPct}%** fulfilled)`,
     )
     .join('\n');
 
   return {
     title: topTitle,
     summaryText:
-      `**${isTopN ? `Top ${limitCount} Customers by Sales & Dispatch Volume` : 'Customer-wise Sales & Dispatch Summary'} (${intent.period.label})**:\n\n` +
-      `${topListMarkdown}\n\n` +
+      `**${isTopN ? `Top ${limitCount} Customers by Dispatched Volume` : 'Customer-wise Dispatch & Sales Summary'} (${intent.period.label})**:\n\n` +
+      `Ranked by actual dispatched volume (shipped quantity), not by ordered volume.\n\n` +
+      `${topListMarkdown || 'No customer had a dispatch in this period.'}\n\n` +
       `• **Total Ordered Volume:** **${formatQty(totalOrderedGross)} Gross** (${totalOrdersCount} SOC Orders)\n` +
       `• **Total Dispatched Volume:** **${formatQty(totalDispatchedGross)} Gross** (${formatQty(totalDispatchedCartons)} Cartons)\n` +
       `• **Remaining Pending Balance:** **${formatQty(totalPendingGross)} Gross** (Overall Fulfillment: **${overallFulfillmentPct}%**)`,
@@ -5617,22 +5621,43 @@ async function handleCustomerDispatchReport(
       data: chartData,
       xKey: 'name',
       title: isTopN
-        ? `Top ${limitCount} Customers — Ordered vs Dispatched Volume (Gross)`
-        : 'Customer-wise Ordered vs Dispatched Volume (Gross)',
+        ? `Top ${limitCount} Customers — Dispatched vs Ordered Volume (Gross)`
+        : 'Customer-wise Dispatched vs Ordered Volume (Gross)',
       dataKeys: [
-        { key: 'Ordered (Gross)', color: AI_TONE.primary, name: 'Ordered Volume (Gross)' },
         { key: 'Dispatched (Gross)', color: AI_TONE.success, name: 'Dispatched Volume (Gross)' },
+        { key: 'Ordered (Gross)', color: AI_TONE.primary, name: 'Ordered Volume (Gross)' },
       ],
     },
     tableData: { columns, rows: rowsWithRank },
     auditTrail: {
       dataSource: 'Live ERP Customer Analytics (Sales Orders + Deliveries + Customer Master)',
-      filters: [`Genuine Registered Customers`, `Period: ${intent.period.label}`, ...(isTopN ? [`Rank Limit: Top ${limitCount}`] : [])],
+      filters: [
+        `Genuine Registered Customers`,
+        `Period: ${intent.period.label}`,
+        'Ranked by dispatched volume',
+        ...(isTopN ? [`Rank Limit: Top ${limitCount}`, 'Dispatched > 0'] : []),
+      ],
       period: intent.period.label,
       timestamp: dayjs().format('YYYY-MM-DD HH:mm:ss'),
       recordsExamined: rowsWithRank.length,
     },
   };
+}
+
+/**
+ * Rank customers by actual dispatched (shipped) volume, highest first.
+ * Ordered-but-unshipped volume never lifts a customer's rank.
+ */
+export function rankCustomersByDispatch<
+  T extends { dispatchedGross: number; orderValuePkr?: number; customer?: string },
+>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    if (b.dispatchedGross !== a.dispatchedGross) return b.dispatchedGross - a.dispatchedGross;
+    const av = a.orderValuePkr ?? 0;
+    const bv = b.orderValuePkr ?? 0;
+    if (bv !== av) return bv - av;
+    return String(a.customer ?? '').localeCompare(String(b.customer ?? ''));
+  });
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
