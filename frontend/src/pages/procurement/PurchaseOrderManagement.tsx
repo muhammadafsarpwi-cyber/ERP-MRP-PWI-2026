@@ -40,7 +40,7 @@ import {
 } from '../../utils/purchaseOrderListExport';
 import { printPurchaseOrderDocument, printTableList, printGatePassDocument } from '../../utils/printTemplates';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   renderWhatsAppTemplate,
   buildWhatsAppShareUrl,
 } from '../../utils/whatsappTemplateRenderer';
@@ -655,7 +655,7 @@ const PurchaseOrderManagement: React.FC = () => {
     return renderWhatsAppTemplate(
       '[PO-SHARE]',
       {
-        company: DEFAULT_COMPANY_NAME,
+        company: getCompanyName(),
         supplier: supName,
         doc_no: po.poCode || '',
         date: po.orderDate ? dayjs(po.orderDate).format('DD-MMM-YYYY') : '—',

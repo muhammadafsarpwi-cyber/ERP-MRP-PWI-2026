@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { getCompanyName, getCompanyNameHtml, loadCompanyLogoDataUrl as loadSharedCompanyLogoDataUrl } from '../../../utils/companyProfile';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -27,36 +28,9 @@ export interface ToolExportPayload {
   rows: Array<Record<string, string | number>>;
 }
 
-let cachedLogoDataUrl: string | null | undefined;
-
-async function fetchAsDataUrl(url: string): Promise<string | null> {
-  try {
-    const res = await fetch(url, { cache: 'force-cache' });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return await new Promise<string | null>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
-}
-
+/** Company logo (Settings → Profile & Branding) as a data URL, falling back to `/logo.png`. */
 export async function loadCompanyLogoDataUrl(): Promise<string | null> {
-  if (cachedLogoDataUrl !== undefined) {
-    return cachedLogoDataUrl;
-  }
-  const primary = await fetchAsDataUrl('/logo.png');
-  if (primary) {
-    cachedLogoDataUrl = primary;
-    return primary;
-  }
-  const fallback = await fetchAsDataUrl('/logo-mark.png');
-  cachedLogoDataUrl = fallback;
-  return fallback;
+  return loadSharedCompanyLogoDataUrl();
 }
 
 function escapeCsvCell(val: unknown): string {
@@ -265,7 +239,7 @@ export function exportToolReportPDF(payload: ToolExportPayload, logoDataUrl: str
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Pakistan Wire Industries (Pvt.) LTD · Machine Tools & Components · ${generatedAt}`,
+      `${getCompanyName()} · Machine Tools & Components · ${generatedAt}`,
       marginX,
       pageHeight - 16,
     );
@@ -353,7 +327,7 @@ export function buildToolReportPrintHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(payload.reportTitle)} — Pakistan Wire Industries (Pvt.) LTD</title>
+  <title>${escapeHtml(payload.reportTitle)} — ${getCompanyNameHtml()}</title>
   <style>
     @page {
       size: A4 landscape;
@@ -604,7 +578,7 @@ export function buildToolReportPrintHtml(
       <div class="brand-left">
         ${logoHtml}
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD.</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
           <div class="company-sub">${escapeHtml(payload.subtitle)}</div>
           <div class="report-title">${escapeHtml(payload.reportTitle)}</div>
         </div>
@@ -634,7 +608,7 @@ export function buildToolReportPrintHtml(
     </div>
 
     <div class="footer-note">
-      <span>Pakistan Wire Industries (Pvt.) LTD — PWI ERP &amp; MRP System</span>
+      <span>${getCompanyNameHtml()} — PWI ERP &amp; MRP System</span>
       <span>Report Generated: ${escapeHtml(generatedAt)}</span>
     </div>
   </div>

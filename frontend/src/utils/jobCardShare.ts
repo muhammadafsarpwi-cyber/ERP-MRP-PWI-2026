@@ -4,7 +4,7 @@
  */
 
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   DEFAULT_JOB_CARD_WHATSAPP_TEMPLATE,
   buildWhatsAppShareUrl,
   renderWhatsAppTemplate,
@@ -129,7 +129,7 @@ export function buildJobCardWhatsAppMessage(card: JobCardShareData): string {
   }
 
   return renderWhatsAppTemplate('[MNT-JC]', {
-    company: DEFAULT_COMPANY_NAME,
+    company: getCompanyName(),
     job_card_no: card.jobCardNo || '',
     status: statusLabel,
     priority_line: card.priority ? `*Priority:* ${card.priority}\n` : '',

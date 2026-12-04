@@ -2,7 +2,7 @@ import dayjs from 'dayjs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { printTableList } from './printTemplates';
-import { DEFAULT_COMPANY_NAME, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
+import { getCompanyName, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
 
 /**
  * Print / PDF / WhatsApp export for Store list screens (Stock Balance,
@@ -57,7 +57,7 @@ export function buildStoreReportPdf<T>(spec: StoreExportSpec<T>): jsPDF {
   const width = doc.internal.pageSize.getWidth();
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text(DEFAULT_COMPANY_NAME.toUpperCase(), 10, 12);
+  doc.text(getCompanyName().toUpperCase(), 10, 12);
   doc.setFontSize(11);
   doc.text(spec.title, 10, 19);
   doc.setFont('helvetica', 'normal');
@@ -96,7 +96,7 @@ export function buildStoreReportWhatsAppText<T>(spec: StoreExportSpec<T>): strin
   const rows = spec.rows.slice(0, limit).map((r, i) => `${i + 1}. ${line(r)}`);
   const more = spec.rows.length > limit ? [`...and ${spec.rows.length - limit} more`] : [];
   return [
-    `*${DEFAULT_COMPANY_NAME.toUpperCase()}*`,
+    `*${getCompanyName().toUpperCase()}*`,
     `*${spec.title}*`,
     `Date: ${dayjs().format('DD-MMM-YYYY HH:mm')}`,
     ...(spec.filters?.length ? [spec.filters.join(' | ')] : []),

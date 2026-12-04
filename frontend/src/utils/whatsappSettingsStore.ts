@@ -6,6 +6,7 @@ export {
   WHATSAPP_SETTINGS_STORAGE_KEY,
   WHATSAPP_SETTINGS_UPDATED_EVENT,
   DEFAULT_COMPANY_NAME,
+  getCompanyName,
   WHATSAPP_TEMPLATE_REGISTRY,
   getWhatsAppTemplateDefinition,
   buildDefaultWhatsAppTemplatesMap,

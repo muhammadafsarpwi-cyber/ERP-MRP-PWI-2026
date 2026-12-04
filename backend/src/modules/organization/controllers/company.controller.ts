@@ -1,4 +1,10 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req, ForbiddenException } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
+import { auditActorFromRequest } from '../../../common/utils/activity-log.util';
+import { isAdministratorRequest } from '../../../common/utils/admin-override.util';
+import { COMPANY_BRANDING_FIELDS } from '../helpers/company-branding';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery } from '@nestjs/swagger';
@@ -8,9 +14,12 @@ import { CompanyStatus } from '../entities';
 
 @ApiTags('companies')
 @Controller('companies')
-@UseGuards(SupabaseJwtGuard, PermissionGuard)
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, PermissionGuard)
 export class CompanyController {
-  constructor(private readonly companyService: CompanyService) {}
+  constructor(
+    private readonly companyService: CompanyService,
+    @InjectDataSource() private readonly dataSource: DataSource,
+  ) {}
 
   @Post()
   @RequirePermission('company.create')
@@ -56,8 +65,19 @@ export class CompanyController {
   @ApiParam({ name: 'id', description: 'Company ID' })
   @ApiResponse({ status: 200, description: 'Company updated successfully' })
   @ApiResponse({ status: 404, description: 'Company not found' })
-  async update(@Param('id') id: string, @Body() updateCompanyDto: UpdateCompanyDto) {
-    const company = await this.companyService.update(id, updateCompanyDto);
+  async update(@Param('id') id: string, @Body() updateCompanyDto: UpdateCompanyDto, @Req() req: any) {
+    // Name, logo and tax identifiers appear on every printed document, so only
+    // an Administrator / Super Administrator may change them.
+    const current = await this.companyService.findOne(id);
+    const touchesBranding = COMPANY_BRANDING_FIELDS.some((f) => {
+      const next = (updateCompanyDto as any)[f];
+      if (next === undefined) return false;
+      return String(next ?? '') !== String((current as any)[f] ?? '');
+    });
+    if (touchesBranding && !(await isAdministratorRequest(req, this.dataSource.manager))) {
+      throw new ForbiddenException('Only an Administrator can change the company name, logo, NTN or STRN.');
+    }
+    const company = await this.companyService.updateWithAudit(id, updateCompanyDto, auditActorFromRequest(req));
     return { success: true, data: company, message: 'Company updated successfully' };
   }
 

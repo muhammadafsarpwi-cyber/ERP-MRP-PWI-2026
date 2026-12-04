@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   DEFAULT_FGR_AVAILABLE_REPORT_TEMPLATE,
   DEFAULT_PACKING_CUSTOMER_DISPATCH_TEMPLATE,
   DEFAULT_PACKING_DAILY_REPORT_TEMPLATE,
@@ -79,7 +79,7 @@ export function buildCustomerPackingDispatchWhatsApp(cust: any, generatedBy?: st
 
   const operators = collectPackingOperators((cust.items || []).flatMap((it: any) => it.logs || []));
   return renderPacking('[PKG-CUST]', {
-    company: DEFAULT_COMPANY_NAME,
+    company: getCompanyName(),
     date: dateStr,
     customer: `${cust.customerName} (${cust.customerCode})`,
     soc_line: cust.socNo && cust.socNo !== '—' ? `*SOC #:* ${cust.socNo}\n` : '',
@@ -145,7 +145,7 @@ export function buildTodayPackingWhatsApp(params: {
   });
 
   return renderPacking('[PKG-DAILY]', {
-    company: DEFAULT_COMPANY_NAME,
+    company: getCompanyName(),
     date: dateStr,
     time: timeStr,
     division: 'Spoke Division (DIV-SPD)',
@@ -197,7 +197,7 @@ export function buildFgrStockWhatsApp(params: {
     customerStockData.flatMap((c: any) => (c.items || []).flatMap((it: any) => it.logs || [])),
   );
   return renderPacking('[PKG-FGR]', {
-    company: DEFAULT_COMPANY_NAME,
+    company: getCompanyName(),
     warehouse: 'SPI FG Dispatch Warehouse (SPI-FGDW-001)',
     date: dateStr,
     time: timeStr,
@@ -240,7 +240,7 @@ export function buildNippleDeficitWhatsApp(params: {
   });
 
   return renderPacking('[PKG-NIP]', {
-    company: DEFAULT_COMPANY_NAME.toUpperCase(),
+    company: getCompanyName().toUpperCase(),
     date: dateStr,
     department: 'Packing Division (SPD)',
     distinct_items: String(groupedPendingNippleItems.length),
@@ -339,7 +339,7 @@ export function buildFgrAvailableWhatsApp(params: {
   return renderWhatsAppTemplate(
     'FGR_AVAILABLE_REPORT',
     {
-      company: DEFAULT_COMPANY_NAME,
+      company: getCompanyName(),
       warehouse: params.warehouse || 'FG Dispatch Warehouse',
       date: dayjs().format('DD-MMM-YYYY'),
       time: dayjs().format('hh:mm A'),

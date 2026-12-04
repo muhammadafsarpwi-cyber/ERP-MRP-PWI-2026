@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCompanyName } from '../../utils/companyProfile';
 import {
   Alert, App, Button, Calendar, Card, Col, DatePicker, Descriptions, Empty, Form, Input, Modal, Row,
   Select, Space, Spin, Switch, Table, Tag, Tooltip, Typography,
@@ -968,7 +969,7 @@ export function VisitorManagement() {
       // Header
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(14);
-      doc.text('Pakistan Wire Industries (Pvt.) LTD', 14, 14);
+      doc.text(getCompanyName(), 14, 14);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.text('Visitor Register', 14, 20);

@@ -54,3 +54,60 @@ export function nextPoNumber(stem: string, existingCodes: string[]): string {
 export function normalizePoNumber(value?: string | null): string {
   return String(value ?? '').trim().replace(/\s+/g, ' ');
 }
+
+/** Minimal query surface shared by EntityManager / QueryRunner / DataSource. */
+export interface PoNumberQueryable {
+  query(sql: string, params?: unknown[]): Promise<any>;
+}
+
+/**
+ * Division of a new PO: the explicit division, otherwise the division of the
+ * target warehouse. Returns null when neither is known.
+ */
+export async function resolvePoDivisionId(
+  db: PoNumberQueryable,
+  input: { divisionId?: string | null; warehouseId?: string | null },
+): Promise<string | null> {
+  const explicit = String(input.divisionId || '').trim();
+  if (explicit) return explicit;
+  const wh = String(input.warehouseId || '').trim();
+  if (!wh) return null;
+  try {
+    const rows = await db.query('SELECT division_id FROM warehouses WHERE id = $1 LIMIT 1', [wh]);
+    return rows?.[0]?.division_id ? String(rows[0].division_id) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The single PO number generator used by EVERY purchase-order creation path
+ * (manual PO, quotation award, automated requisition conversion):
+ * `PO-<DIV>-YYYY-XXXX`, or `PO-YYYY-XXXX` when the PO has no division.
+ *
+ * Inside a transaction it takes a transaction-scoped advisory lock on the
+ * company + stem, so two concurrent conversions cannot receive the same number.
+ */
+export async function generateDivisionPoNumber(
+  db: PoNumberQueryable,
+  companyId: string,
+  divisionId?: string | null,
+  year = new Date().getFullYear(),
+): Promise<string> {
+  let prefix = '';
+  if (divisionId) {
+    const rows: any[] = await db
+      .query('SELECT name, division_code FROM divisions WHERE id = $1 LIMIT 1', [divisionId])
+      .catch(() => []);
+    if (rows?.[0]) prefix = divisionPoPrefix(rows[0].name, rows[0].division_code);
+  }
+  const stem = poNumberStem(prefix, year);
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`po-number:${companyId}:${stem.toUpperCase()}`]).catch(() => undefined);
+  const rows: any[] = await db
+    .query('SELECT po_code FROM purchase_orders WHERE company_id = $1 AND UPPER(po_code) LIKE $2', [
+      companyId,
+      `${stem.toUpperCase()}%`,
+    ])
+    .catch(() => []);
+  return nextPoNumber(stem, (rows || []).map((r) => String(r.po_code)));
+}

@@ -21,6 +21,7 @@ import {
   findSettingsNavItem,
   requiredSettingsPermissions,
   settingsRelativePath,
+  isSettingsItemShown,
 } from './settingsNavigationConfig';
 
 jest.mock('../../services/api');
@@ -126,35 +127,41 @@ describe('Settings route architecture (/settings/*)', () => {
     expect(screen.queryByTestId('settings-placeholder-overview')).not.toBeInTheDocument();
   });
 
-  it('5. resolves nested route (/settings/invoice) to InvoiceSettings module', () => {
+  it('5. sends a hidden browser-only category (/settings/invoice) back to the overview', () => {
     renderSettingsAt('/settings/invoice');
 
-    const invoiceSettings = screen.getByTestId('invoice-settings');
-    expect(invoiceSettings).toBeInTheDocument();
-    expect(screen.getByTestId('settings-nav-invoice')).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByTestId('settings-nav-overview')).not.toHaveAttribute('aria-current');
+    expect(screen.queryByTestId('invoice-settings')).not.toBeInTheDocument();
+    expect(screen.getByText('Theme Studio & Appearance')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-invoice')).not.toBeInTheDocument();
   });
 
   it('5b. resolves EVERY registered settings route without crashing', () => {
     seedPermissions(REAL_USER_PERMISSIONS);
     expect(SETTINGS_ROUTE_PATHS.length).toBe(SETTINGS_CATEGORIES.length);
 
-    for (const routePath of SETTINGS_ROUTE_PATHS) {
+    for (const item of SETTINGS_CATEGORIES) {
       cleanup();
-      const slug = routePath.replace('/settings/', '');
-      renderSettingsAt(routePath, REAL_USER_PERMISSIONS);
+      const slug = item.path.replace('/settings/', '');
+      renderSettingsAt(item.path, REAL_USER_PERMISSIONS);
 
+      if (item.availability === 'linked') {
+        // Opens the module that owns the working screen, outside the Settings shell.
+        expect(screen.queryByTestId('settings-shell')).not.toBeInTheDocument();
+        continue;
+      }
       expect(screen.getByTestId('settings-shell')).toBeInTheDocument();
-      if (slug === 'company' || slug === 'profile-branding') {
+      if (item.availability === 'hidden') {
+        expect(screen.getByText('Theme Studio & Appearance')).toBeInTheDocument();
+      } else if (slug === 'company' || slug === 'profile-branding') {
         expect(screen.getByTestId('company-settings')).toBeInTheDocument();
-      } else if (slug === 'invoice') {
-        expect(screen.getByTestId('invoice-settings')).toBeInTheDocument();
+      } else if (slug === 'whatsapp') {
+        expect(screen.getByTestId('whatsapp-settings')).toBeInTheDocument();
       } else if (slug === 'appearance') {
         expect(screen.getByTestId('appearance-settings')).toBeInTheDocument();
       } else if (slug === 'ai-provider') {
         expect(screen.getByText(/Multi-Provider AI/i)).toBeInTheDocument();
       } else {
-        expect(screen.getByTestId(`settings-placeholder-${slug}`)).toBeInTheDocument();
+        throw new Error(`Unexpected live settings category: ${slug}`);
       }
       // Exactly one sidebar is mounted for the whole shell.
       expect(screen.getAllByTestId('settings-navigation')).toHaveLength(1);
@@ -162,11 +169,11 @@ describe('Settings route architecture (/settings/*)', () => {
   });
 
   it('6. active navigation state follows the routed section', () => {
-    renderSettingsAt('/settings/edit-lock', REAL_USER_PERMISSIONS);
+    renderSettingsAt('/settings/whatsapp', REAL_USER_PERMISSIONS);
 
-    expect(screen.getByTestId('settings-nav-edit-lock')).toHaveAttribute('aria-current', 'page');
-    expect(screen.getAllByTestId('settings-nav-edit-lock')).toHaveLength(1);
-    expect(screen.getByTestId('settings-nav-tax')).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('settings-nav-whatsapp')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getAllByTestId('settings-nav-whatsapp')).toHaveLength(1);
+    expect(screen.getByTestId('settings-nav-appearance')).not.toHaveAttribute('aria-current');
   });
 
   it('7a. denies /settings when user lacks any settings.* view permission', () => {
@@ -184,18 +191,14 @@ describe('Settings route architecture (/settings/*)', () => {
     expect(screen.queryByTestId('settings-navigation')).not.toBeInTheDocument();
   });
 
-  it('7c. redirects /settings/payment-details back or denies without settings.payment_details.view, and allows with grant', () => {
-    renderSettingsAt('/settings/payment-details', NO_SETTINGS_USER_PERMISSIONS);
+  it('7c. denies /settings/whatsapp without settings.whatsapp.view, and allows with grant', () => {
+    renderSettingsAt('/settings/whatsapp', NO_SETTINGS_USER_PERMISSIONS);
     expect(screen.getByText('Access Denied')).toBeInTheDocument();
 
     cleanup();
-    renderSettingsAt('/settings/payment-details', REAL_USER_PERMISSIONS);
+    renderSettingsAt('/settings/whatsapp', REAL_USER_PERMISSIONS);
     expect(screen.queryByText('Access Denied')).not.toBeInTheDocument();
-    expect(screen.getByTestId('settings-placeholder-payment-details')).toBeInTheDocument();
-
-    cleanup();
-    renderSettingsAt('/settings/organization', REAL_USER_PERMISSIONS);
-    expect(screen.getByTestId('settings-placeholder-organization')).toBeInTheDocument();
+    expect(screen.getByTestId('whatsapp-settings')).toBeInTheDocument();
   });
 
   it('9. enforces granular settings.* codes across every registered settings route', () => {
@@ -226,36 +229,27 @@ describe('Settings route architecture (/settings/*)', () => {
     ]);
   });
 
-  it('8. every placeholder renders honestly — planned, no fake form or save action', () => {
+  it('8. lists only working sections: no placeholder or browser-only form is offered', () => {
     seedPermissions(REAL_USER_PERMISSIONS);
+    renderSettingsAt('/settings', REAL_USER_PERMISSIONS);
 
-    // Tests remaining planned placeholders (excluding implemented real settings modules)
-    const implementedIds = new Set([
+    const shown = SETTINGS_NAV_ITEMS.filter(isSettingsItemShown).map((item) => item.id);
+    expect(shown).toEqual([
+      'overview',
       'appearance',
-      'company',
       'profile-branding',
       'ai-provider',
-      'invoice',
-      'payment-details',
-      'reminders-alerts',
       'whatsapp',
-      'inventory',
-      'document-options',
-      'document-numbering',
+      'organization',
+      'email',
+      'notifications',
     ]);
-    const pendingCategories = SETTINGS_CATEGORIES.filter((item) => !implementedIds.has(item.id));
-    for (const item of pendingCategories) {
-      cleanup();
-      renderSettingsAt(item.path, REAL_USER_PERMISSIONS);
-
-      const placeholder = screen.getByTestId(`settings-placeholder-${item.id}`);
-      expect(placeholder).toHaveAttribute('data-edit-permission', item.editPermission);
-      expect(placeholder).toHaveTextContent('PLANNED');
-      expect(placeholder).toHaveTextContent('under construction');
-      expect(placeholder).toHaveTextContent('Nothing is stored or changed here.');
-      // No editor affordance is faked for an unimplemented module.
-      expect(screen.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
+    for (const item of SETTINGS_CATEGORIES.filter((c) => c.availability === 'hidden')) {
+      expect(screen.queryByTestId(`settings-nav-${item.id}`)).not.toBeInTheDocument();
     }
+    expect(screen.getByTestId('settings-nav-email')).toHaveAttribute('href', '/communication/email-settings');
+    expect(screen.getByTestId('settings-nav-notifications')).toHaveAttribute('href', '/communication/rules');
+    expect(screen.queryByTestId(/settings-placeholder-/)).not.toBeInTheDocument();
   });
 
   it('8b. resolves /settings/company to the real CompanySettings module', () => {
@@ -277,23 +271,6 @@ describe('Settings route architecture (/settings/*)', () => {
     expect(screen.getByText('Business identity')).toBeInTheDocument();
     expect(screen.getByText('Logo & preview')).toBeInTheDocument();
     expect(screen.getByText('Live preview of your invoice header.')).toBeInTheDocument();
-  });
-
-  it('8d. resolves /settings/invoice to the real InvoiceSettings module with 5 design patterns and live preview', () => {
-    seedPermissions(REAL_USER_PERMISSIONS);
-    renderSettingsAt('/settings/invoice', REAL_USER_PERMISSIONS);
-
-    expect(screen.getByTestId('invoice-settings')).toBeInTheDocument();
-    expect(screen.getByText('Terms & tax')).toBeInTheDocument();
-    expect(screen.getByText('Default wording')).toBeInTheDocument();
-    expect(screen.getByText('Invoice design')).toBeInTheDocument();
-    expect(screen.getByTestId('invoice-pattern-modern')).toBeInTheDocument();
-    expect(screen.getByTestId('invoice-pattern-classic')).toBeInTheDocument();
-    expect(screen.getByTestId('invoice-pattern-corporate')).toBeInTheDocument();
-    expect(screen.getByTestId('invoice-pattern-elegant')).toBeInTheDocument();
-    expect(screen.getByTestId('invoice-pattern-bold')).toBeInTheDocument();
-    expect(screen.getByText('Live Preview')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /save invoice settings/i })).toBeInTheDocument();
   });
 
   it('redirects an unknown settings slug back to the overview', () => {

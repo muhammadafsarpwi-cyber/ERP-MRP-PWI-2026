@@ -33,9 +33,15 @@ describe('SettingsFolderTabs', () => {
     expect(brandingTab).toHaveClass('is-active');
     expect(brandingTab).toHaveAttribute('aria-selected', 'true');
 
-    const invoiceTab = screen.getByTestId('folder-tab-invoice');
-    expect(invoiceTab).not.toHaveClass('is-active');
-    expect(invoiceTab).toHaveAttribute('aria-selected', 'false');
+    const whatsappTab = screen.getByTestId('folder-tab-whatsapp');
+    expect(whatsappTab).not.toHaveClass('is-active');
+    expect(whatsappTab).toHaveAttribute('aria-selected', 'false');
+
+    // Browser-only / undelivered categories are not offered as tabs.
+    expect(screen.queryByTestId('folder-tab-invoice')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('folder-tab-security')).not.toBeInTheDocument();
+    // Email is a link to the Communication Center, which owns the working screen.
+    expect(screen.getByTestId('folder-tab-email')).toHaveAttribute('href', '/communication/email-settings');
   });
 
   it('allows clicking scroll buttons without error', () => {

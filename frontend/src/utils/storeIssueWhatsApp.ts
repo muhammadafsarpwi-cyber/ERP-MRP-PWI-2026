@@ -1,6 +1,6 @@
 import dayjs from 'dayjs';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   openWhatsAppWithTemplate,
   renderWhatsAppTemplate,
 } from './whatsappTemplateRenderer';
@@ -119,7 +119,7 @@ export function buildStoreIssueWhatsAppReplacements(
     .join(' | ');
 
   return {
-    company: input.companyName || DEFAULT_COMPANY_NAME,
+    company: input.companyName || getCompanyName(),
     sin_number: input.sinNumber || 'DRAFT',
     date: formattedDate,
     division: input.divisionName || '—',

@@ -39,9 +39,9 @@
  */
 
 import dayjs from 'dayjs';
+import { getCompanyName } from './companyProfile';
 import {
   SLIP_COMPANY_CITY,
-  SLIP_COMPANY_NAME,
   SLIP_COMPANY_UNIT,
   escapeHtml,
 } from './visitorSlipHtml';
@@ -300,7 +300,7 @@ td.vr-host{font-weight:700;color:#1a237e;}
 @page{
   size:A4 landscape;
   margin:9mm 10mm 12mm 10mm;
-  @bottom-left{content:"Visitor Register — ${SLIP_COMPANY_NAME}";font-family:Arial,sans-serif;
+  @bottom-left{content:"Visitor Register — ${getCompanyName().replace(/"/g, '')}";font-family:Arial,sans-serif;
     font-size:6.5pt;color:#94a3b8;}
   @bottom-right{content:"Page " counter(page) " of " counter(pages);
     font-family:Arial,sans-serif;font-size:6.5pt;color:#94a3b8;}
@@ -338,7 +338,7 @@ export function renderVisitorRegisterHtml(options: VisitorRegisterOptions): stri
     rows,
     rangeLabel,
     printedAt,
-    companyName = SLIP_COMPANY_NAME,
+    companyName = getCompanyName(),
     companyCity = SLIP_COMPANY_CITY,
     companyUnit = SLIP_COMPANY_UNIT,
     emptyMessage = 'No visitor entries match this range within the current filter.',

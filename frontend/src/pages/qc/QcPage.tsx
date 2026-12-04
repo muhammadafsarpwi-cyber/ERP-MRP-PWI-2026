@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { getCompanyLogoUrl } from '../../utils/companyProfile';
 import {
   Card,
   Table,
@@ -809,7 +810,7 @@ const QcPage: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
             <img
-              src="/logo.png"
+              src={getCompanyLogoUrl()}
               alt="PWI Logo"
               style={{
                 width: '46px',

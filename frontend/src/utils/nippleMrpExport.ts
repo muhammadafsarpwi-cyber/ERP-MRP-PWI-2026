@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { getCompanyName, getCompanyNameHtml } from './companyProfile';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { message } from 'antd';
@@ -30,8 +31,12 @@ interface LogoAssetCache {
 
 let cachedLogoPromise: Promise<LogoAssetCache | null> | null = null;
 
+let cachedLogoSource: string | null = null;
+
 async function loadLogoAssets(): Promise<LogoAssetCache | null> {
-  if (cachedLogoPromise) return cachedLogoPromise;
+  // Re-load when the company logo changes in Settings → Profile & Branding.
+  if (cachedLogoPromise && cachedLogoSource === getLogoUrl()) return cachedLogoPromise;
+  cachedLogoSource = getLogoUrl();
   cachedLogoPromise = (async () => {
     try {
       const resp = await fetch(getLogoUrl());
@@ -924,7 +929,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       doc.setFontSize(7);
       doc.setTextColor(100, 116, 139);
       doc.text(
-        'Pakistan Wire Industries (Pvt.) Ltd. — Enterprise ERP & MRP System  |  Unit: GRS (1 GRS = 144 PCS)',
+        `${getCompanyName()} — Enterprise ERP & MRP System  |  Unit: GRS (1 GRS = 144 PCS)`,
         margin,
         pageHeight - 5,
       );
@@ -2109,7 +2114,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
     </div>
 
     <div class="print-footer">
-      <span>Pakistan Wire Industries (Pvt.) Ltd. — Official Nipple MRP &amp; Inventory Control Report</span>
+      <span>${getCompanyNameHtml()} — Official Nipple MRP &amp; Inventory Control Report</span>
       <span>Printed on ${nowStr} · Unit: GRS (1 GRS = 144 PCS)</span>
     </div>
   </div>

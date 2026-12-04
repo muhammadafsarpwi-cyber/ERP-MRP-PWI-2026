@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Card, Row, Col, Form, Select, DatePicker, Input, InputNumber, Button, Space,
@@ -2112,7 +2113,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               <img src="${PWI_LOGO_BASE64}" style="width: 58px; height: 58px; object-fit: contain;" alt="PWI Logo" />
             </td>
             <td style="vertical-align: middle;">
-              <div class="company-title">Pakistan Wire Industries (Pvt.) LTD</div>
+              <div class="company-title">${getCompanyNameHtml()}</div>
               <div class="report-title">WITHOUT NIPPLE PACK · SAFETY STOCK INVENTORY REPORT</div>
               <div style="font-size: 10px; color: #64748b; margin-top: 2px;">Item-Wise Consolidated Inventory Awaiting Store Nipple Arrival</div>
             </td>
@@ -2218,7 +2219,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         </div>
 
         <div class="footer-note">
-          Pakistan Wire Industries (Pvt.) LTD · Enterprise ERP & MRP System · Generated on ${dateStr} at ${timeStr}
+          ${getCompanyNameHtml()} · Enterprise ERP & MRP System · Generated on ${dateStr} at ${timeStr}
         </div>
       </body>
       </html>
@@ -2393,7 +2394,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7);
         doc.setTextColor(148, 163, 184);
-        doc.text(`Pakistan Wire Industries (Pvt.) LTD · Page ${p} of ${totalPages}`, pageWidth / 2, pageHeight - 6, { align: 'center' });
+        doc.text(`${getCompanyName()} · Page ${p} of ${totalPages}`, pageWidth / 2, pageHeight - 6, { align: 'center' });
       }
 
       doc.save(`PWI_Without_Nipple_Pack_Safety_Stock_Summary_${dayjs().format('YYYY-MM-DD')}.pdf`);

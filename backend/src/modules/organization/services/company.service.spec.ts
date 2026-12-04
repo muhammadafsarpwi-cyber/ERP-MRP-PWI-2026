@@ -14,6 +14,8 @@ describe('CompanyService', () => {
     legalName: 'Test Company',
     tradeName: 'Test Co',
     companyCode: 'TEST-001',
+    ntn: null,
+    strn: null,
     registrationNumber: 'REG-123',
     taxRegistrationNumber: 'TAX-456',
     email: 'test@company.com',

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { startCompanySettingsSync } from '../../utils/settingsSync';
 import { Layout, Menu, Drawer, Grid, Button, Avatar, Input } from 'antd';
 import { MenuOutlined, SettingOutlined, LogoutOutlined, UserOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -393,6 +394,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
   React.useEffect(() => {
     useThemeStore.getState().initializeForUser();
     void prefetchAllLookups();
+    // Company profile + WhatsApp templates come from PostgreSQL for every user.
+    return startCompanySettingsSync();
   }, []);
 
   // Sync active route with the Workspace Tab Store.

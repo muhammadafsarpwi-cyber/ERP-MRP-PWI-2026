@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Button, Input, Tag, Tooltip, message, theme } from 'antd';
+import { Alert, Button, Input, Spin, Tag, Tooltip, message, theme } from 'antd';
 import {
   MessageOutlined,
   GlobalOutlined,
@@ -12,13 +12,18 @@ import { SETTINGS_PERMISSIONS } from './settingsNavigationConfig';
 import {
   WHATSAPP_TEMPLATE_REGISTRY,
   buildDefaultWhatsAppTemplatesMap,
-  readWhatsAppSettings,
-  saveWhatsAppSettings,
   upgradeSavedTemplateSignature,
   WHATSAPP_CREDIT_LINE_RE,
   WhatsAppTemplateCategory,
   WhatsAppTemplateKey,
 } from '../../utils/whatsappTemplateRenderer';
+import {
+  fetchWhatsAppSettings,
+  localOnlyCustomTemplates,
+  saveWhatsAppSettingsToServer,
+  type ServerWhatsAppSettings,
+} from '../../utils/whatsappSettingsSync';
+import BrandedSaveModal, { type BrandedSavePhase, serverErrorMessage } from '../shared/BrandedSaveModal';
 import './whatsAppSettings.css';
 
 const { TextArea } = Input;
@@ -57,20 +62,50 @@ export const WhatsAppSettings: React.FC = () => {
   const [initialData, setInitialData] = useState<WhatsAppSettingsData>(DEFAULT_WHATSAPP_SETTINGS);
   const [hasChanges, setHasChanges] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [serverMeta, setServerMeta] = useState<Pick<ServerWhatsAppSettings, 'updatedAt'> | null>(null);
+  const [migratedFromBrowser, setMigratedFromBrowser] = useState(false);
+  const [savePhase, setSavePhase] = useState<BrandedSavePhase>('idle');
+  const [saveError, setSaveError] = useState<string | undefined>();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
 
+  const toEditorData = (countryCode: string | undefined, templates: Record<string, string> | undefined): WhatsAppSettingsData => ({
+    countryCode: countryCode || DEFAULT_WHATSAPP_SETTINGS.countryCode,
+    templates: {
+      ...DEFAULT_WHATSAPP_SETTINGS.templates,
+      ...(templates as Partial<Record<WhatsAppTemplateKey, string>>),
+    },
+  });
+
+  const loadFromServer = async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const server = await fetchWhatsAppSettings();
+      const serverData = toEditorData(server.countryCode, server.templates);
+      setServerMeta({ updatedAt: server.updatedAt });
+      setInitialData(serverData);
+      // Company has never saved: offer templates customised in this browser as an unsaved draft.
+      const local = !server.updatedAt ? localOnlyCustomTemplates() : null;
+      if (local && canEdit) {
+        setData(toEditorData(local.countryCode, local.templates as Record<string, string>));
+        setMigratedFromBrowser(true);
+      } else {
+        setData(serverData);
+        setMigratedFromBrowser(false);
+      }
+    } catch (err) {
+      setLoadError(serverErrorMessage(err, 'WhatsApp settings could not be loaded from the server.'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const parsed = readWhatsAppSettings();
-    const merged: WhatsAppSettingsData = {
-      countryCode: parsed.countryCode || DEFAULT_WHATSAPP_SETTINGS.countryCode,
-      templates: {
-        ...DEFAULT_WHATSAPP_SETTINGS.templates,
-        ...(parsed.templates as Partial<Record<WhatsAppTemplateKey, string>>),
-      },
-    };
-    setData(merged);
-    setInitialData(merged);
+    void loadFromServer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -153,17 +188,37 @@ export const WhatsAppSettings: React.FC = () => {
     message.info('Template restored to default wording. Click Save WhatsApp Settings to apply.');
   };
 
+  const changedTemplateCount = useMemo(
+    () =>
+      Object.keys({ ...data.templates, ...initialData.templates }).filter(
+        (k) => (data.templates as Record<string, string>)[k] !== (initialData.templates as Record<string, string>)[k],
+      ).length,
+    [data, initialData],
+  );
+
   const handleSave = () => {
+    if (!canEdit) return;
+    setSaveError(undefined);
+    setSavePhase('confirm');
+  };
+
+  const performSave = async () => {
+    setSavePhase('saving');
     setSaving(true);
     try {
-      saveWhatsAppSettings(data);
-      setSaving(false);
-      setInitialData(data);
+      const saved = await saveWhatsAppSettingsToServer(data);
+      const savedData = toEditorData(saved.countryCode, saved.templates);
+      setData(savedData);
+      setInitialData(savedData);
+      setServerMeta({ updatedAt: saved.updatedAt });
+      setMigratedFromBrowser(false);
       setHasChanges(false);
-      message.success('WhatsApp templates and settings saved. Changes are active across the ERP immediately.');
-    } catch {
+      setSavePhase('success');
+    } catch (err) {
+      setSaveError(serverErrorMessage(err, 'WhatsApp settings could not be saved.'));
+      setSavePhase('error');
+    } finally {
       setSaving(false);
-      message.error('Failed to save WhatsApp settings.');
     }
   };
 
@@ -198,6 +253,42 @@ export const WhatsAppSettings: React.FC = () => {
             : 'Read-only for your role: requires “settings.whatsapp.update”.'}
         </span>
       </span>
+
+      {loading && (
+        <div style={{ textAlign: 'center', padding: token.paddingLG }}>
+          <Spin tip="Loading company WhatsApp settings…" />
+        </div>
+      )}
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: token.margin }}
+          message="WhatsApp settings could not be loaded"
+          description={loadError}
+          action={<Button size="small" onClick={() => void loadFromServer()}>Retry</Button>}
+        />
+      )}
+      {!loading && !loadError && (
+        <Alert
+          type={migratedFromBrowser ? 'warning' : 'info'}
+          showIcon
+          style={{ marginBottom: token.margin }}
+          data-testid="wa-storage-notice"
+          message={
+            migratedFromBrowser
+              ? 'Templates customised in this browser have not been saved for all users yet'
+              : 'These templates are shared by every user and device in the company'
+          }
+          description={
+            migratedFromBrowser
+              ? 'Review the templates below and click Save WhatsApp Settings to apply them company-wide.'
+              : serverMeta?.updatedAt
+                ? `Last saved ${new Date(serverMeta.updatedAt).toLocaleString()}. Changes apply to every user as soon as they are saved.`
+                : 'No company-wide changes saved yet: the default templates are in use.'
+          }
+        />
+      )}
 
       {/* ── 1. Phone numbers & Country code ── */}
       <div className="wa-settings-card">
@@ -382,13 +473,31 @@ export const WhatsAppSettings: React.FC = () => {
           size="large"
           loading={saving}
           onClick={handleSave}
-          disabled={!canEdit}
+          disabled={!canEdit || loading || !!loadError || (!hasChanges && !migratedFromBrowser)}
           className="wa-save-btn"
           data-testid="wa-save-settings-btn"
         >
           Save WhatsApp Settings
         </Button>
       </div>
+
+      <BrandedSaveModal
+        phase={savePhase}
+        confirmTitle="Save WhatsApp Settings?"
+        confirmDescription="The templates below will be used for every WhatsApp message sent by every user, on every device."
+        summaryRows={[
+          { label: 'Default country code', value: `+${String(data.countryCode || '').replace(/[^\d]/g, '')}` },
+          { label: 'Templates changed', value: migratedFromBrowser ? 'Browser copy to be shared' : String(changedTemplateCount) },
+          { label: 'Applies to', value: 'All users and devices' },
+        ]}
+        confirmText="Confirm & Save"
+        savingText="Saving WhatsApp settings…"
+        successTitle="WhatsApp Settings Saved"
+        successMessage="The new templates are now active for every user."
+        errorMessage={saveError}
+        onConfirm={() => void performSave()}
+        onClose={() => setSavePhase('idle')}
+      />
     </div>
   );
 };

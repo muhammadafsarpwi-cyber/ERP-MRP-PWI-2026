@@ -5,10 +5,10 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import { jsPDF } from 'jspdf';
+import { getCompanyName } from '../../../utils/companyProfile';
 import autoTable from 'jspdf-autotable';
 import { formatNumber } from '../../../utils/numberFormat';
 import {
-  DEFAULT_COMPANY_NAME,
   DEFAULT_RM_BALANCE_ONLY_TEMPLATE,
   DEFAULT_RM_ITEM_WISE_TEMPLATE,
   DEFAULT_RM_SUMMARY_TEMPLATE,
@@ -275,7 +275,7 @@ export function exportReceivingPdf(
       doc.setFontSize(8);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        `Page ${data.pageNumber} of ${totalPages} — Pakistan Wire Industries (Pvt.) Ltd. Raw Material Gate Pass Receiving Report`,
+        `Page ${data.pageNumber} of ${totalPages} — ${getCompanyName()} Raw Material Gate Pass Receiving Report`,
         pageWidth / 2,
         pageHeight - 14,
         { align: 'center' },
@@ -379,7 +379,7 @@ export function exportReceivingPdf(
         doc.setFontSize(8);
         doc.setTextColor(148, 163, 184);
         doc.text(
-          `Page ${data.pageNumber} of ${totalPages} — Pakistan Wire Industries (Pvt.) Ltd. Raw Material Gate Pass Receiving Report`,
+          `Page ${data.pageNumber} of ${totalPages} — ${getCompanyName()} Raw Material Gate Pass Receiving Report`,
           pageWidth / 2,
           pageHeight - 14,
           { align: 'center' },
@@ -649,7 +649,7 @@ export function exportItemWiseReceivingPdf(
       doc.setFontSize(8);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        `Page ${data.pageNumber} of ${totalPages} — Pakistan Wire Industries (Pvt.) Ltd. Item-Wise Raw Material Receiving Audit`,
+        `Page ${data.pageNumber} of ${totalPages} — ${getCompanyName()} Item-Wise Raw Material Receiving Audit`,
         pageWidth / 2,
         pageHeight - 14,
         { align: 'center' },
@@ -911,7 +911,7 @@ export function generateReceivingWhatsAppMessage(
   }
 
   return renderWhatsAppTemplate('[RM-SUMMARY]', {
-    company: DEFAULT_COMPANY_NAME.toUpperCase(),
+    company: getCompanyName().toUpperCase(),
     date: meta.dateRangeStr || todayStr,
     division: meta.divisionName || 'All Divisions',
     warehouse: meta.warehouseName || 'All Warehouses',
@@ -956,7 +956,7 @@ export function generateItemWiseReceivingWhatsAppMessage(
   }
 
   return renderWhatsAppTemplate('[RM-ITEM-WISE]', {
-    company: DEFAULT_COMPANY_NAME.toUpperCase(),
+    company: getCompanyName().toUpperCase(),
     date: meta.dateRangeStr || todayStr,
     division: meta.divisionName || 'All Divisions',
     warehouse: meta.warehouseName || 'All Warehouses',
@@ -1001,7 +1001,7 @@ export function generateItemBalanceOnlyWhatsAppMessage(
   });
 
   return renderWhatsAppTemplate('[RM-BALANCE]', {
-    company: DEFAULT_COMPANY_NAME.toUpperCase(),
+    company: getCompanyName().toUpperCase(),
     date: meta.dateRangeStr || todayStr,
     division: meta.divisionName || 'All Divisions',
     warehouse: meta.warehouseName || 'All Warehouses',

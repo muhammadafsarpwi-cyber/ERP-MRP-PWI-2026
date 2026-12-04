@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { getCompanyAddressTaxHtml, getCompanyNameHtml } from '../../utils/companyProfile';
 import {
   Card,
   Table,
@@ -1251,10 +1252,10 @@ const StoreIssues: React.FC = () => {
     const html = `
       <div class="company-header">
         <div class="company-logo-info">
-          <img class="company-logo" src="${getLogoUrl()}" alt="PWI Logo" onerror="this.style.display='none'" />
+          <img class="company-logo" src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" onerror="this.style.display='none'" />
           <div>
-            <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-            <div class="company-sub">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
+            <div class="company-name">${getCompanyNameHtml()}</div>
+            <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
             <div class="company-tax">Store Department · Status Filter: ${esc(activeTab)}${searchQuery ? ` · Search: "${esc(searchQuery)}"` : ''} · Records: ${rows.length}</div>
           </div>
         </div>

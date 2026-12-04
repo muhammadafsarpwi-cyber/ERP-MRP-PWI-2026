@@ -2,21 +2,15 @@ import React from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import Settings from '../../pages/settings';
 import SettingsShell from './SettingsShell';
-import SettingsPlaceholder from './SettingsPlaceholder';
 import CompanySettings from './CompanySettings';
-import InvoiceSettings from './InvoiceSettings';
-import PaymentDetails from './PaymentDetails';
-import RemindersAlerts from './RemindersAlerts';
 import WhatsAppSettings from './WhatsAppSettings';
-import InventoryOptionsSettings from './InventoryOptionsSettings';
-import DocumentOptionsSettings from './DocumentOptionsSettings';
-import DocumentNumberingSettings from './DocumentNumberingSettings';
 import AppearanceSettings from './AppearanceSettings';
 import AiProviderSettingsPage from '../../pages/ai-assistant/AiProviderSettingsPage';
 import {
   SETTINGS_NAV_ITEMS,
   SETTINGS_OVERVIEW,
   canAccessSettingsItem,
+  settingsNavHref,
   settingsRelativePath,
   visibleSettingsNavItems,
 } from './settingsNavigationConfig';
@@ -30,7 +24,7 @@ const SettingsIndexElement: React.FC = () => {
   }
   const firstPermitted = visibleSettingsNavItems(can)[0];
   if (firstPermitted && !firstPermitted.overview) {
-    return <Navigate to={firstPermitted.path} replace />;
+    return <Navigate to={settingsNavHref(firstPermitted)} replace />;
   }
   return <Settings />;
 };
@@ -52,26 +46,8 @@ const SettingsRoutes: React.FC = () => (
       <Route path="company" element={<CompanySettings />} />
       <Route path="profile-branding" element={<CompanySettings />} />
 
-      {/* `/settings/invoice` — real Invoice Settings module */}
-      <Route path="invoice" element={<InvoiceSettings />} />
-
-      {/* `/settings/payment-details` — real Payment Details module */}
-      <Route path="payment-details" element={<PaymentDetails />} />
-
-      {/* `/settings/reminders-alerts` — real Reminders & Alerts module */}
-      <Route path="reminders-alerts" element={<RemindersAlerts />} />
-
       {/* `/settings/whatsapp` — real WhatsApp Messages module */}
       <Route path="whatsapp" element={<WhatsAppSettings />} />
-
-      {/* `/settings/inventory` — real Inventory Options module */}
-      <Route path="inventory" element={<InventoryOptionsSettings />} />
-
-      {/* `/settings/document-options` — real Document Options module */}
-      <Route path="document-options" element={<DocumentOptionsSettings />} />
-
-      {/* `/settings/document-numbering` — real Document Numbering module */}
-      <Route path="document-numbering" element={<DocumentNumberingSettings />} />
 
       {/* `/settings/appearance` — the theme engine (mode, corner matrix, glass, accent) */}
       <Route path="appearance" element={<AppearanceSettings />} />
@@ -80,24 +56,19 @@ const SettingsRoutes: React.FC = () => (
       <Route path="ai-provider" element={<AiProviderSettingsPage />} />
       <Route path="ai" element={<Navigate to="/settings/ai-provider" replace />} />
 
-      {/* One generated route per remaining category in the canonical registry. */}
-      {SETTINGS_NAV_ITEMS.filter((item) =>
-        !item.overview &&
-        item.id !== 'profile-branding' &&
-        item.id !== 'invoice' &&
-        item.id !== 'payment-details' &&
-        item.id !== 'reminders-alerts' &&
-        item.id !== 'whatsapp' &&
-        item.id !== 'inventory' &&
-        item.id !== 'document-options' &&
-        item.id !== 'document-numbering' &&
-        item.id !== 'appearance' &&
-        item.id !== 'ai-provider'
+      {/*
+        Categories that are not working Settings sections: "linked" ones open
+        the module that really owns them; "hidden" ones (not delivered, or
+        browser-only forms nothing reads) fall back to the overview so no
+        dead-end screen is ever shown.
+      */}
+      {SETTINGS_NAV_ITEMS.filter(
+        (item) => !item.overview && (item.availability === 'linked' || item.availability === 'hidden'),
       ).map((item) => (
         <Route
           key={item.id}
           path={settingsRelativePath(item)}
-          element={<SettingsPlaceholder item={item} />}
+          element={<Navigate to={item.availability === 'linked' && item.externalPath ? item.externalPath : '/settings'} replace />}
         />
       ))}
 

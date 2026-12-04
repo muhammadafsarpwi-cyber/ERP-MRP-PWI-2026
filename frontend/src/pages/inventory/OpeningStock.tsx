@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { getCompanyName, getCompanyNameHtml } from '../../utils/companyProfile';
 import { useNavigate } from 'react-router-dom';
 import {
   Button,
@@ -504,7 +505,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
  <Worksheet ss:Name="Opening Stock">
   <Table>
    <Column ss:Width="35"/><Column ss:Width="110"/><Column ss:Width="240"/><Column ss:Width="60"/><Column ss:Width="85"/><Column ss:Width="105"/><Column ss:Width="110"/><Column ss:Width="90"/><Column ss:Width="90"/><Column ss:Width="140"/>
-   <Row><Cell ss:StyleID="title"><Data ss:Type="String">Pakistan Wire Industries (Pvt.) LTD — Store Opening Stock</Data></Cell></Row>
+   <Row><Cell ss:StyleID="title"><Data ss:Type="String">${getCompanyNameHtml()} — Store Opening Stock</Data></Cell></Row>
    <Row><Cell ss:StyleID="meta"><Data ss:Type="String">Reference #: ${esc(refNum)} | Date: ${esc(dateStr)} | Division: ${esc(divisionName)} | Warehouse: ${esc(warehouseName)}</Data></Cell></Row>
    <Row/>
    <Row>
@@ -559,7 +560,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
     // Header
     doc.setFontSize(18);
     doc.setTextColor(20, 35, 60);
-    doc.text('Pakistan Wire Industries (Pvt.) LTD', 40, 42);
+    doc.text(getCompanyName(), 40, 42);
 
     doc.setFontSize(12);
     doc.setTextColor(37, 99, 235);

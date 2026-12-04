@@ -7,7 +7,7 @@ import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { Item, Uom } from '../../item/entities';
 import { normalizeCurrency, resolveExchangeRate, isBaseCurrency, BASE_CURRENCY } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
-import { divisionPoPrefix, nextPoNumber, normalizePoNumber, poNumberStem } from '../utils/po-number.util';
+import { generateDivisionPoNumber, normalizePoNumber } from '../utils/po-number.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 import { GoodsReceiptService } from './goods-receipt.service';
 import { PurchaseInvoiceService } from './purchase-invoice.service';
@@ -86,20 +86,7 @@ export class PurchaseOrderService {
    * already used with the same prefix in the company.
    */
   async suggestPoNumber(companyId: string, divisionId?: string | null, year = new Date().getFullYear()): Promise<string> {
-    let prefix = '';
-    if (divisionId) {
-      const rows: any[] = await this.repo.manager.query(
-        `SELECT name, division_code FROM divisions WHERE id = $1 LIMIT 1`,
-        [divisionId],
-      ).catch(() => []);
-      if (rows?.[0]) prefix = divisionPoPrefix(rows[0].name, rows[0].division_code);
-    }
-    const stem = poNumberStem(prefix, year);
-    const rows: any[] = await this.repo.manager.query(
-      `SELECT po_code FROM purchase_orders WHERE company_id = $1 AND UPPER(po_code) LIKE $2`,
-      [companyId, `${stem.toUpperCase()}%`],
-    ).catch(() => []);
-    return nextPoNumber(stem, (rows || []).map((r) => String(r.po_code)));
+    return generateDivisionPoNumber(this.repo.manager, companyId, divisionId, year);
   }
 
   /** Rejects a PO number already used by another purchase order of the same company. */

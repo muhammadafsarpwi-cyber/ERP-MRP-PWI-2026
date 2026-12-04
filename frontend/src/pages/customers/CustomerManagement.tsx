@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { getCompanyName } from '../../utils/companyProfile';
 import {
   Button, Card, Form, Input, Select, App, Alert, Statistic,
   InputNumber, Row, Col, Descriptions, DatePicker, Tabs, List, Badge, Tooltip,
@@ -4255,7 +4256,7 @@ const CustomerManagement: React.FC = () => {
         itemName={printModal.customer?.name || ''}
         sku={printModal.customer?.customerCategory || printModal.customer?.customerType}
         barcode={printModal.customer?.customerCode || ''}
-        companyName="Pakistan Wire Industries (Pvt.) LTD"
+        companyName={getCompanyName()}
       />
 
       {/* Enterprise Delete Confirmation Dialog */}

@@ -1,4 +1,5 @@
 import React from 'react';
+import { getCompanyAddressTaxHtml, getCompanyAddressTaxLine, getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { Modal, Button, Table, Tag, Space, Typography, theme } from 'antd';
 import { PrinterOutlined, FilePdfOutlined, CloseOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -143,10 +144,10 @@ export function printStoreVoucherHtml(voucher: StoreVoucherData): void {
 <body>
   <div class="hdr">
     <div class="hdr-left">
-      <img class="hdr-logo" src="${getLogoUrl()}" alt="PWI Logo" onerror="this.style.display='none'" />
+      <img class="hdr-logo" src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" onerror="this.style.display='none'" />
       <div>
         <div class="co">PAKISTAN WIRE INDUSTRIES (PVT.) LTD.</div>
-        <div class="addr">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
+        <div class="addr">${getCompanyAddressTaxHtml()}</div>
       </div>
     </div>
     <div class="badge-box">
@@ -227,7 +228,7 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.8);
-  doc.text('Plot 179, Block E, SITE Superhighway, Karachi, Pakistan', pageWidth / 2, 19, { align: 'center' });
+  doc.text(getCompanyAddressTaxLine(), pageWidth / 2, 19, { align: 'center' });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
@@ -461,7 +462,7 @@ export const StoreVoucherPrintModal: React.FC<StoreVoucherPrintModalProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                 <img
                   src={getLogoUrl()}
-                  alt="PWI Logo"
+                  alt={getCompanyName()}
                   style={{ height: 44, width: 'auto', objectFit: 'contain' }}
                   onError={(e) => {
                     (e.currentTarget as HTMLImageElement).style.display = 'none';
@@ -472,7 +473,7 @@ export const StoreVoucherPrintModal: React.FC<StoreVoucherPrintModalProps> = ({
                     PAKISTAN WIRE INDUSTRIES (PVT.) LTD.
                   </div>
                   <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
-                    Plot 179, Block E, SITE Superhighway, Karachi, Pakistan
+                    {getCompanyAddressTaxLine()}
                   </div>
                 </div>
               </div>

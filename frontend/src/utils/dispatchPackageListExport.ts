@@ -4,7 +4,7 @@ import autoTable from 'jspdf-autotable';
 import { buildZipUint8Array } from './openingStockSpreadsheet';
 import { getLogoUrl, printHtmlContent } from './printTemplates';
 import { triggerDownloadBlob } from './storeIssueExport';
-import { DEFAULT_COMPANY_NAME, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
+import { getCompanyName, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
 
 /** One row of the Dispatch Packages register (Print / PDF / Excel / WhatsApp). */
 export interface DispatchPackageExportRow {
@@ -126,7 +126,7 @@ export function printDispatchPackagesReport(opts: DispatchPackageExportOptions):
     <div class="hdr">
       <div class="hdr-left">
         <img class="hdr-logo" src="${escHtml(logoUrl)}" alt="Company Logo" onerror="this.style.display='none'" />
-        <div class="co-name">${escHtml(DEFAULT_COMPANY_NAME.toUpperCase())}</div>
+        <div class="co-name">${escHtml(getCompanyName().toUpperCase())}</div>
       </div>
       <div class="doc-title">
         <h2>${TITLE}</h2>
@@ -167,7 +167,7 @@ export async function downloadDispatchPackagesPdf(opts: DispatchPackageExportOpt
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(15, 23, 42);
-  doc.text(DEFAULT_COMPANY_NAME.toUpperCase(), textX, 14);
+  doc.text(getCompanyName().toUpperCase(), textX, 14);
   doc.setFontSize(11);
   doc.text(TITLE, pageWidth - 12, 13, { align: 'right' });
   doc.setFont('helvetica', 'normal');
@@ -232,7 +232,7 @@ export function downloadDispatchPackagesXlsx(opts: DispatchPackageExportOptions)
         .map((v, c) => `<c r="${colLetters(c)}${rowNum}" t="inlineStr" s="${style}"><is><t>${escXml(v)}</t></is></c>`)
         .join('')}</row>`,
     );
-  textRow(1, [`${DEFAULT_COMPANY_NAME.toUpperCase()} — ${TITLE}`], 1);
+  textRow(1, [`${getCompanyName().toUpperCase()} — ${TITLE}`], 1);
   textRow(2, [`Generated: ${dayjs().format('DD-MMM-YYYY hh:mm A')} | Packages: ${opts.rows.length} | Filters: ${filterText(opts)}`], 2);
   textRow(3, [''], 0);
   textRow(4, headers, 3);
@@ -340,7 +340,7 @@ export function buildDispatchPackagesWhatsAppText(opts: DispatchPackageExportOpt
   );
   const more = opts.rows.length > maxLines ? `\n...and ${opts.rows.length - maxLines} more package(s).` : '';
   return (
-    `*${DEFAULT_COMPANY_NAME}*\n*Dispatch Packages Register*\n` +
+    `*${getCompanyName()}*\n*Dispatch Packages Register*\n` +
     `Date: ${dayjs().format('DD-MMM-YYYY hh:mm A')}\nFilters: ${filterText(opts)}\n\n` +
     `${lines.join('\n')}${more}\n\n` +
     `*Total:* ${opts.rows.length} package(s), ${t.units} units, ${fmtNum(t.weight)} KG, ${fmtNum(t.length, 0)} M`

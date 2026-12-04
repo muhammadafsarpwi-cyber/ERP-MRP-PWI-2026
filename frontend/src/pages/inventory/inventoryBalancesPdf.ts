@@ -4,6 +4,7 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import { jsPDF } from 'jspdf';
+import { getCompanyName } from '../../utils/companyProfile';
 import autoTable from 'jspdf-autotable';
 import { formatNumber } from '../../utils/numberFormat';
 import { STANDARD_ITEM_WEIGHTS } from '../production/ItemWiseProductionLedger';
@@ -231,7 +232,7 @@ export function exportInventoryBalancesReport(
       doc.setFontSize(8);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        `Page ${data.pageNumber} of ${totalPages} — Pakistan Wire Industries (Pvt.) Ltd. Confidential Inventory Report`,
+        `Page ${data.pageNumber} of ${totalPages} — ${getCompanyName()} Confidential Inventory Report`,
         pageWidth / 2,
         pageHeight - 16,
         { align: 'center' },

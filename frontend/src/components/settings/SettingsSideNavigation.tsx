@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { usePermission } from '../../hooks/usePermission';
-import { visibleSettingsNavItems } from './settingsNavigationConfig';
+import { settingsNavHref, visibleSettingsNavItems } from './settingsNavigationConfig';
 import './settings.css';
 
 export interface SettingsNavigationProps {
@@ -49,7 +49,7 @@ const SettingsNavigation: React.FC<SettingsNavigationProps> = ({
           return (
             <li key={item.id}>
               <Link
-                to={item.path}
+                to={settingsNavHref(item)}
                 className={`erp-settings-nav-item${isActive ? ' is-active' : ''}`}
                 aria-current={isActive ? 'page' : undefined}
                 data-testid={`settings-nav-${item.id}`}

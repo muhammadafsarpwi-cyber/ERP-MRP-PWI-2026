@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { getCompanyName } from '../../utils/companyProfile';
 import { useLocation } from 'react-router-dom';
 import {
   Alert, Descriptions, Table, Button, Form, Input, Select, App, Modal,
@@ -51,7 +52,6 @@ import {
   loadSocPackingAvailability,
 } from '../../utils/socPackingGate';
 import {
-  DEFAULT_COMPANY_NAME,
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
 
@@ -3994,7 +3994,7 @@ const SalesDeliveryManagement: React.FC = () => {
                   openWhatsAppWithTemplate(
                     '[DN-GP]',
                     {
-                      company: DEFAULT_COMPANY_NAME,
+                      company: getCompanyName(),
                       customer: custName,
                       doc_no: record.deliveryNumber || '',
                       gate_pass_no: record.gatePassNumber || '—',
@@ -5900,7 +5900,7 @@ const SalesDeliveryManagement: React.FC = () => {
                 <div className="doc-sidebar-brand">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <ApartmentOutlined style={{ color: '#2563eb', fontSize: 16 }} />
-                    <div className="doc-sidebar-company-title">Pakistan Wire Industries (Pvt.) LTD</div>
+                    <div className="doc-sidebar-company-title">{getCompanyName()}</div>
                   </div>
                   <Tag color="geekblue" style={{ fontWeight: 700, marginTop: 4, width: 'fit-content', padding: '2px 8px' }}>
                     {effectiveDivision}

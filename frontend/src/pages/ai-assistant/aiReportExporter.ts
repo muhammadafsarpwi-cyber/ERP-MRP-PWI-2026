@@ -6,7 +6,7 @@ import { AiAnswer } from '../../services/aiAssistantService';
 import { formatQty } from './reportGenerator';
 import {
   DEFAULT_AI_REPORT_WHATSAPP_TEMPLATE,
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   buildWhatsAppShareUrl,
   renderWhatsAppTemplate,
 } from '../../utils/whatsappTemplateRenderer';
@@ -353,7 +353,7 @@ export function buildAiReportWhatsAppText(msg: ExportableAiMessage): string {
     }
 
     return renderWhatsAppTemplate('[AI-REPORT]', {
-      company: DEFAULT_COMPANY_NAME.toUpperCase(),
+      company: getCompanyName().toUpperCase(),
       title: title.toUpperCase(),
       division: divScope,
       department: deptScope,
@@ -397,7 +397,7 @@ export function buildAiReportWhatsAppText(msg: ExportableAiMessage): string {
     }
 
     return renderWhatsAppTemplate('[AI-REPORT]', {
-      company: DEFAULT_COMPANY_NAME.toUpperCase(),
+      company: getCompanyName().toUpperCase(),
       title: title.toUpperCase(),
       division: divScope,
       department: deptScope,
@@ -456,7 +456,7 @@ export function buildAiReportWhatsAppText(msg: ExportableAiMessage): string {
     }
 
     return renderWhatsAppTemplate('[AI-REPORT]', {
-      company: DEFAULT_COMPANY_NAME.toUpperCase(),
+      company: getCompanyName().toUpperCase(),
       title: title.toUpperCase(),
       division: divScope,
       department: deptScope,
@@ -501,7 +501,7 @@ export function buildAiReportWhatsAppText(msg: ExportableAiMessage): string {
   }
 
   return renderWhatsAppTemplate('[AI-REPORT]', {
-    company: DEFAULT_COMPANY_NAME.toUpperCase(),
+    company: getCompanyName().toUpperCase(),
     title: title.toUpperCase(),
     division: divScope,
     department: deptScope,

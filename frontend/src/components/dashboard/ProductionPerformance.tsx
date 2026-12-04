@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { getCompanyNameHtml } from '../../utils/companyProfile';
 import dayjs from 'dayjs';
 import { Button, Radio, Tooltip } from 'antd';
 import {
@@ -499,7 +500,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
           <table class="header-table">
             <tr>
               <td style="vertical-align: middle;">
-                <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
+                <div class="company-name">${getCompanyNameHtml()}</div>
                 <div class="report-title">Shop Floor Production Performance Report</div>
               </td>
               <td class="meta-info" style="vertical-align: middle;">

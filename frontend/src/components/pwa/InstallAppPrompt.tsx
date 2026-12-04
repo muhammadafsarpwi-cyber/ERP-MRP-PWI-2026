@@ -13,7 +13,7 @@ import {
 } from '@ant-design/icons';
 import { usePwaInstall } from '../../context/PwaInstallContext';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
 
@@ -100,7 +100,7 @@ export const InstallAppPrompt: React.FC = () => {
 
   const handleWhatsAppShare = () => {
     openWhatsAppWithTemplate('[APP-INSTALL]', {
-      company: DEFAULT_COMPANY_NAME,
+      company: getCompanyName(),
       link: mobileInstallUrl,
     });
   };

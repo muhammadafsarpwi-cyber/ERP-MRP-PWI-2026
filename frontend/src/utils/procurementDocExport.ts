@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 import { formatDecimal } from './numberFormat';
 import { getLogoUrl, printHtmlContent } from './printTemplates';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   renderWhatsAppTemplate,
   buildWhatsAppShareUrl,
   type WhatsAppTemplateKey,
@@ -96,7 +96,7 @@ export function buildProcurementDocumentHtml(doc: ProcurementDocument): string {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">${esc(DEFAULT_COMPANY_NAME)}</div>
+          <div class="company-name">${esc(getCompanyName())}</div>
           <div class="company-sub">Procurement | Printed on ${esc(dayjs().format('DD MMM YYYY HH:mm'))}</div>
         </div>
       </div>
@@ -131,7 +131,7 @@ export function downloadProcurementPdf(doc: ProcurementDocument): void {
   const left = 14;
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(13);
-  pdf.text(DEFAULT_COMPANY_NAME, left, 16);
+  pdf.text(getCompanyName(), left, 16);
   pdf.setFontSize(11);
   pdf.text(doc.docType.toUpperCase(), 196, 16, { align: 'right' });
   pdf.setFont('helvetica', 'normal');
@@ -271,7 +271,7 @@ export function buildProcurementWhatsAppText(
     return renderWhatsAppTemplate(
       'purchaseOrder',
       {
-        company: DEFAULT_COMPANY_NAME,
+        company: getCompanyName(),
         supplier: doc.partyName || 'Supplier',
         doc_no: doc.number || '',
         date: fmtDate(doc.date),
@@ -293,7 +293,7 @@ export function buildProcurementWhatsAppText(
   return renderWhatsAppTemplate(
     templateKey,
     {
-      company: DEFAULT_COMPANY_NAME,
+      company: getCompanyName(),
       doc_no: doc.number || '',
       date: fmtDate(doc.date),
       status: statusLabel(doc.status) || '—',

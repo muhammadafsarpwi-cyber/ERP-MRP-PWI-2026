@@ -30,7 +30,7 @@ import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import './SalesInvoiceManagement.css';
 import { printSalesOrderDocument, printTableList, printLoadingAdviceSlip } from '../../utils/printTemplates';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
 
@@ -1450,7 +1450,7 @@ const SalesOrderManagement: React.FC = () => {
                   openWhatsAppWithTemplate(
                     '[DN-GP]',
                     {
-                      company: DEFAULT_COMPANY_NAME,
+                      company: getCompanyName(),
                       customer: custMeta.displayWithCode,
                       doc_no: deliveryData.deliveryNumber || 'Created',
                       gate_pass_no: deliveryData.gatePassNumber || 'Pending',
@@ -2097,7 +2097,7 @@ const SalesOrderManagement: React.FC = () => {
                   openWhatsAppWithTemplate(
                     '[SO-CONFIRM]',
                     {
-                      company: DEFAULT_COMPANY_NAME,
+                      company: getCompanyName(),
                       customer: custMeta.displayWithCode,
                       doc_no: record.orderNumber || '',
                       customer_po: record.customerPo || '—',

@@ -11,7 +11,10 @@ import {
   SETTINGS_VIEW_PERMISSIONS,
   canAccessSettingsItem,
   requiredSettingsPermissions,
+  isSettingsItemShown,
 } from './settingsNavigationConfig';
+
+const SHOWN_ITEMS = SETTINGS_NAV_ITEMS.filter(isSettingsItemShown);
 
 jest.mock('../../services/api');
 
@@ -120,9 +123,9 @@ describe('SettingsShell (Settings foundation)', () => {
       .getAllByRole('listitem')
       .map((li) => li.textContent ?? '');
 
-    // Every canonical entry, in the canonical order, nothing extra.
-    expect(sideNav().getAllByRole('listitem')).toHaveLength(SETTINGS_NAV_ITEMS.length);
-    SETTINGS_NAV_ITEMS.forEach((item, index) => {
+    // Every working (shown) entry, in the canonical order, nothing extra.
+    expect(sideNav().getAllByRole('listitem')).toHaveLength(SHOWN_ITEMS.length);
+    SHOWN_ITEMS.forEach((item, index) => {
       expect(screen.getByTestId(`settings-nav-${item.id}`)).toBeInTheDocument();
       expect(renderedLabels[index]).toContain(item.label);
     });
@@ -131,11 +134,13 @@ describe('SettingsShell (Settings foundation)', () => {
   it('4. shows all categories when settings.* grants are held and hides them when omitted', () => {
     renderShellAt('/settings', REAL_USER_PERMISSIONS);
 
-    expect(renderedCategoryIds()).toEqual(SETTINGS_NAV_ITEMS.map((item) => item.id));
+    expect(renderedCategoryIds()).toEqual(SHOWN_ITEMS.map((item) => item.id));
     expect(screen.getByTestId('settings-nav-profile-branding')).toBeInTheDocument();
-    expect(screen.getByTestId('settings-nav-payment-details')).toBeInTheDocument();
-    expect(screen.getByTestId('settings-nav-organization')).toBeInTheDocument();
-    expect(screen.getByTestId('settings-nav-audit')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-whatsapp')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-organization')).toHaveAttribute('href', '/organization/divisions');
+    // Browser-only forms and undelivered placeholders are hidden.
+    expect(screen.queryByTestId('settings-nav-payment-details')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-audit')).not.toBeInTheDocument();
     expect(
       screen.queryByText(/No settings categories are available for your role\./),
     ).not.toBeInTheDocument();
@@ -172,7 +177,7 @@ describe('SettingsShell (Settings foundation)', () => {
 
     expect(screen.getByTestId('settings-nav-overview')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByTestId('settings-nav-profile-branding')).not.toHaveAttribute('aria-current');
-    expect(screen.getByTestId('settings-nav-invoice')).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('settings-nav-whatsapp')).not.toHaveAttribute('aria-current');
   });
 
   it('7. moves the active section to /settings/profile-branding', () => {
@@ -180,7 +185,7 @@ describe('SettingsShell (Settings foundation)', () => {
 
     expect(screen.getByTestId('settings-nav-profile-branding')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByTestId('settings-nav-overview')).not.toHaveAttribute('aria-current');
-    expect(screen.getByTestId('settings-nav-invoice')).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('settings-nav-whatsapp')).not.toHaveAttribute('aria-current');
   });
 
   it('8. keeps the parent section active on a nested child route', () => {
@@ -191,10 +196,10 @@ describe('SettingsShell (Settings foundation)', () => {
   });
 
   it('9. renders exactly one sidebar — child sections never duplicate it', () => {
-    renderShellAt('/settings/inventory');
+    renderShellAt('/settings/whatsapp');
 
     expect(screen.getAllByTestId('settings-navigation')).toHaveLength(1);
-    expect(screen.getByTestId('settings-nav-inventory')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('settings-nav-whatsapp')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByTestId('settings-shell-content')).toBeInTheDocument();
   });
 

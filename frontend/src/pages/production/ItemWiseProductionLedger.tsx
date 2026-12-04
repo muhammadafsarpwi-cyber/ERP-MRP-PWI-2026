@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCompanyLogoUrl, getCompanyName } from '../../utils/companyProfile';
 import {
   Alert, Badge, Button, Card, Checkbox, Col, DatePicker, Divider, Empty, Grid, Modal, Popconfirm, Row, Select, Space, Spin, Table, Tag, Tooltip,
   Input, Typography, message, theme,
@@ -1721,7 +1722,7 @@ export const buildChainGrid = (
  * banner, the Excel workbook and the PDF all read from here.
  */
 export const LETTERHEAD = {
-  company: 'PWI — Pakistan Wire Industries (Pvt.) LTD',
+  company: getCompanyName(),
   subtitle: 'ERP / MRP Command Center — Manufacturing Division',
   reportTitle: 'Item-Wise Production Ledger Flow',
   division: 'Production & Spoke Department',
@@ -5313,7 +5314,7 @@ const ItemWiseProductionLedger: React.FC = () => {
         <div className="iwl-letterhead">
           <div className="iwl-lh-left">
             <img
-              src={`${process.env.PUBLIC_URL}/logo.png`}
+              src={getCompanyLogoUrl()}
               alt="PWI Logo"
               className="iwl-lh-logo"
             />

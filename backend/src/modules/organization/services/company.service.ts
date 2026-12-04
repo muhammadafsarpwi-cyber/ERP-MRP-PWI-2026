@@ -4,6 +4,11 @@ import { Repository, Not, DataSource } from 'typeorm';
 import { Company, CompanyStatus } from '../entities';
 import { CreateCompanyDto, UpdateCompanyDto } from '../dto';
 import { populateAuditNames } from '../helpers/audit-names';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { AdminAuditActor } from '../../../common/utils/admin-override.util';
+
+/** Fields whose values are summarised (not dumped) in the audit trail. */
+const AUDIT_REDACTED_FIELDS = new Set(['logoUrl']);
 
 /** Standard item type seeds applied to every new company (canonical + legacy). */
 const STANDARD_ITEM_TYPES: Array<{ code: string; name: string; description: string | null; sortOrder: number }> = [
@@ -153,6 +158,48 @@ export class CompanyService {
     return this.companyRepository.save(company);
   }
 
+  /**
+   * Updates a company and writes one `activity_logs` row in the SAME
+   * transaction, listing every field that actually changed. If the audit row
+   * cannot be written the update is rolled back.
+   */
+  async updateWithAudit(
+    id: string,
+    updateCompanyDto: UpdateCompanyDto,
+    actor: AdminAuditActor | null,
+    action = 'company.updated',
+  ): Promise<Company> {
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(Company);
+      const company = await repo.findOne({ where: { id } });
+      if (!company) {
+        throw new NotFoundException(`Company with ID '${id}' not found`);
+      }
+      if (updateCompanyDto.companyCode && updateCompanyDto.companyCode !== company.companyCode) {
+        const clash = await repo.findOne({ where: { companyCode: updateCompanyDto.companyCode, id: Not(id) } });
+        if (clash) {
+          throw new ConflictException(`Company with code '${updateCompanyDto.companyCode}' already exists`);
+        }
+      }
+
+      const changes = describeCompanyChanges(company, updateCompanyDto);
+      Object.assign(company, updateCompanyDto, { updatedBy: actor?.userId || null });
+      const saved = await repo.save(company);
+
+      if (changes.length) {
+        await recordActivityLog(manager, {
+          actor,
+          action,
+          targetType: 'company',
+          targetId: saved.id,
+          targetName: saved.legalName,
+          details: `Changed: ${changes.join('; ')}`.slice(0, 4000),
+        });
+      }
+      return saved;
+    });
+  }
+
   async activate(id: string, userId?: string): Promise<Company> {
     const company = await this.findOne(id);
 
@@ -203,4 +250,22 @@ export class CompanyService {
       throw error;
     }
   }
+}
+
+/** Human-readable list of the fields that a DTO actually changes on a company. */
+export function describeCompanyChanges(company: Company, dto: Record<string, any>): string[] {
+  const out: string[] = [];
+  for (const [key, next] of Object.entries(dto || {})) {
+    if (next === undefined) continue;
+    const prev = (company as any)[key];
+    const prevNorm = prev === undefined || prev === null ? '' : String(prev);
+    const nextNorm = next === null ? '' : String(next);
+    if (prevNorm === nextNorm) continue;
+    if (AUDIT_REDACTED_FIELDS.has(key)) {
+      out.push(`${key}: ${nextNorm ? 'replaced' : 'removed'}`);
+    } else {
+      out.push(`${key}: "${prevNorm.slice(0, 120)}" -> "${nextNorm.slice(0, 120)}"`);
+    }
+  }
+  return out;
 }

@@ -1,10 +1,11 @@
 import dayjs from 'dayjs';
+import { getCompanyAddressTaxLine } from './companyProfile';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { buildZipUint8Array } from './openingStockSpreadsheet';
 import { getLogoUrl, printHtmlContent } from './printTemplates';
 import { triggerDownloadBlob } from './storeIssueExport';
-import { DEFAULT_COMPANY_NAME, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
+import { getCompanyName, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
 
 export interface StoreItemExportRow {
   itemCode: string;
@@ -36,7 +37,8 @@ export interface StoreItemsExportOptions {
   storeTitle?: string;
 }
 
-const COMPANY_SUBTITLE = 'Plot No. 23, Sector 16, Korangi Industrial Area, Karachi · NTN: 0819234-7 | STRN: 17-00-9812-001';
+/** Address · NTN | STRN from Settings → Profile & Branding. */
+const companySubtitle = (): string => getCompanyAddressTaxLine();
 
 const escHtml = (v: unknown): string =>
   String(v ?? '')
@@ -143,8 +145,8 @@ export function printStoreItemsReport(opts: StoreItemsExportOptions): void {
     <div class="hdr-left">
       ${logoUrl ? `<img class="hdr-logo" src="${escHtml(logoUrl)}" alt="Company Logo" />` : ''}
       <div>
-        <div class="co-name">${escHtml(DEFAULT_COMPANY_NAME.toUpperCase())}</div>
-        <div class="co-sub">${escHtml(COMPANY_SUBTITLE)}</div>
+        <div class="co-name">${escHtml(getCompanyName().toUpperCase())}</div>
+        <div class="co-sub">${escHtml(companySubtitle())}</div>
       </div>
     </div>
     <div class="doc-title">
@@ -208,12 +210,12 @@ export async function downloadStoreItemsPdf(opts: StoreItemsExportOptions): Prom
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(15, 23, 42);
-  doc.text(DEFAULT_COMPANY_NAME.toUpperCase(), textX, 13);
+  doc.text(getCompanyName().toUpperCase(), textX, 13);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
-  doc.text(COMPANY_SUBTITLE, textX, 18);
+  doc.text(companySubtitle(), textX, 18);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
@@ -349,8 +351,8 @@ export function downloadStoreItemsXlsx(opts: StoreItemsExportOptions): void {
     sheetRows.push(`<row r="${rowNum}">${cells}</row>`);
   };
 
-  addTextRow(1, [`${DEFAULT_COMPANY_NAME.toUpperCase()} — STORE ITEMS REGISTER`], 1);
-  addTextRow(2, [COMPANY_SUBTITLE], 2);
+  addTextRow(1, [`${getCompanyName().toUpperCase()} — STORE ITEMS REGISTER`], 1);
+  addTextRow(2, [companySubtitle()], 2);
   addTextRow(3, [`Generated: ${generatedStr} | Records: ${opts.rows.length} | Filters: ${filterSummary}`], 2);
   addTextRow(4, [''], 0);
   addTextRow(5, headers, 3);
@@ -482,7 +484,7 @@ export function downloadStoreItemsXlsx(opts: StoreItemsExportOptions): void {
 /* ── 4. Share on WhatsApp ───────────────────────────────────────────────── */
 export function shareStoreItemsWhatsApp(opts: StoreItemsExportOptions): void {
   const lines: string[] = [
-    `*${DEFAULT_COMPANY_NAME.toUpperCase()}*`,
+    `*${getCompanyName().toUpperCase()}*`,
     `*STORE ITEMS SUMMARY REPORT*`,
     `*Date:* ${dayjs().format('DD-MMM-YYYY hh:mm A')}`,
   ];

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { getCompanyAddressLine, getCompanyLogoUrl, getCompanyName, getCompanyProfile, getCompanyTaxLine } from '../../utils/companyProfile';
 import {
   Alert, Table, Button, Form, Input, Select, App,
   InputNumber, Descriptions, DatePicker, Tooltip,
@@ -1110,7 +1111,7 @@ const SalesInvoiceManagement: React.FC = () => {
       templateCode,
       {
         customer: custName,
-        company: 'Pakistan Wire Industries (Pvt.) LTD',
+        company: getCompanyName(),
         doc_no: record.invoiceNo || '',
         soc_no: record.socNumber || record.salesOrder?.orderNumber || '—',
         amount: `Rs ${formatDecimal(record.totalAmount)}`,
@@ -1127,8 +1128,8 @@ const SalesInvoiceManagement: React.FC = () => {
   // Email invoice
   const handleEmail = (record: SalesInvoice) => {
     const custName = getCustomerDisplayName(record);
-    const subject = `Invoice ${record.invoiceNo} from Pakistan Wire Industries (Pvt.) LTD`;
-    const body = `Dear ${custName},\n\nPlease find the details for invoice ${record.invoiceNo}.\nAmount: Rs ${formatDecimal(record.totalAmount)}\nDue Date: ${record.dueDate || 'Immediate'}\n\nThank you for your business.\nPakistan Wire Industries (Pvt.) LTD`;
+    const subject = `Invoice ${record.invoiceNo} from ${getCompanyName()}`;
+    const body = `Dear ${custName},\n\nPlease find the details for invoice ${record.invoiceNo}.\nAmount: Rs ${formatDecimal(record.totalAmount)}\nDue Date: ${record.dueDate || 'Immediate'}\n\nThank you for your business.\n${getCompanyName()}`;
     const mailto = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
     window.location.href = mailto;
   };
@@ -2318,7 +2319,7 @@ const SalesInvoiceManagement: React.FC = () => {
               <div className="inv-split-sidebar">
                 {/* Brand Card */}
                 <div className="inv-sidebar-logo-card">
-                  <div className="inv-sidebar-logo-title">Pakistan Wire Industries (Pvt.) LTD</div>
+                  <div className="inv-sidebar-logo-title">{getCompanyName()}</div>
                   <div className="inv-sidebar-logo-sub">Enterprise Sales & Logistics</div>
                 </div>
 
@@ -2376,10 +2377,11 @@ const SalesInvoiceManagement: React.FC = () => {
                   <div className="inv-sidebar-sec-title">
                     <ShopOutlined /> From
                   </div>
-                  <div className="inv-sidebar-firm-name">Pakistan Wire Industries (Pvt.) LTD</div>
+                  <div className="inv-sidebar-firm-name">{getCompanyName()}</div>
                   <div className="inv-sidebar-firm-text">
-                    Plot 179, Block E, SITE Superhighway, Karachi, Pakistan<br />
-                    NTN: 0819234-7 | STRN: 17-00-9812-001
+                    {getCompanyAddressLine()}
+                    {getCompanyTaxLine() && <br />}
+                    {getCompanyTaxLine()}
                   </div>
                 </div>
 
@@ -3002,20 +3004,20 @@ const SalesInvoiceManagement: React.FC = () => {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
                 <img
-                  src="/logo.png"
-                  alt="Pakistan Wire Industries (Pvt.) LTD Logo"
+                  src={getCompanyLogoUrl()}
+                  alt={`${getCompanyName()} Logo`}
                   style={{ width: 66, height: 66, objectFit: 'contain' }}
                 />
                 <div>
-                  <div className="pwi-print-company-name">Pakistan Wire Industries (Pvt.) LTD</div>
+                  <div className="pwi-print-company-name">{getCompanyName()}</div>
                   <div style={{ fontSize: 11, color: '#333', fontWeight: 600, marginTop: 1 }}>
                     Manufacturer of High Tensile Steel Wires, Galvanized Wires & Engineering Fasteners
                   </div>
                   <div style={{ fontSize: 10, color: '#555' }}>
-                    Factory: Plot 179, Block E, SITE Superhighway, Karachi, Pakistan | Tel: +92 21 36410101
+                    {[getCompanyAddressLine(), getCompanyProfile().phone ? `Tel: ${getCompanyProfile().phone}` : ''].filter(Boolean).join(' | ')}
                   </div>
                   <div style={{ fontSize: 10, color: '#111', fontWeight: 700, marginTop: 1 }}>
-                    NTN: 0819234-7 | STRN: 17-00-9812-001 | Sales Tax Reg. # 17-00-9812-001-99
+                    {getCompanyTaxLine()}
                   </div>
                 </div>
               </div>
@@ -3140,7 +3142,7 @@ const SalesInvoiceManagement: React.FC = () => {
             <div className="pwi-print-sig-line">Prepared By</div>
             <div className="pwi-print-sig-line">Checked & Verified</div>
             <div className="pwi-print-sig-line">Customer Acceptance & Stamp</div>
-            <div className="pwi-print-sig-line" style={{ fontWeight: 700 }}>For Pakistan Wire Industries (Pvt.) LTD</div>
+            <div className="pwi-print-sig-line" style={{ fontWeight: 700 }}>For {getCompanyName()}</div>
           </div>
         </div>
       )}

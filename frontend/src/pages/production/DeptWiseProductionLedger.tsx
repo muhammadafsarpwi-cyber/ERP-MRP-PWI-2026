@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCompanyLogoUrl } from '../../utils/companyProfile';
 import {
   Alert, Badge, Button, Card, Checkbox, Col, DatePicker, Dropdown, Empty, Grid, Input, Row, Space, Spin, Table, Tag, Tooltip,
   Typography, message, theme,
@@ -935,7 +936,7 @@ const DeptWiseProductionLedger: React.FC = () => {
         {/* Letterhead */}
         <div className="iwl-letterhead">
           <div className="iwl-lh-left">
-            <img src={`${process.env.PUBLIC_URL}/logo.png`} alt="Company logo" className="iwl-lh-logo" />
+            <img src={getCompanyLogoUrl()} alt="Company logo" className="iwl-lh-logo" />
             <div className="iwl-lh-titles">
               <div className="iwl-lh-company">{LETTERHEAD.company}</div>
               <div className="iwl-lh-subtitle">{LETTERHEAD.subtitle}</div>

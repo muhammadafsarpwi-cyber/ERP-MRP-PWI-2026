@@ -2,7 +2,7 @@ import React, { useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { usePermission } from '../../hooks/usePermission';
-import { visibleSettingsNavItems, findSettingsNavItem } from './settingsNavigationConfig';
+import { visibleSettingsNavItems, findSettingsNavItem, settingsNavHref } from './settingsNavigationConfig';
 import './settingsFolderTabs.css';
 
 export interface SettingsFolderTabsProps {
@@ -70,7 +70,7 @@ export const SettingsFolderTabs: React.FC<SettingsFolderTabsProps> = ({
           return (
             <Link
               key={item.id}
-              to={item.path}
+              to={settingsNavHref(item)}
               role="tab"
               aria-selected={isActive}
               tabIndex={isActive ? 0 : -1}

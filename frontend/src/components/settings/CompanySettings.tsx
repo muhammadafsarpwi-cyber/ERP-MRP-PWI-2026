@@ -8,6 +8,8 @@ import {
   message,
   Space,
   Spin,
+  Alert,
+  theme,
 } from 'antd';
 import {
   BankOutlined,
@@ -32,13 +34,21 @@ import {
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import {
-  COMPANY_SETTINGS_STORAGE_KEY,
   DEFAULT_WELCOME_PORTAL_CONFIG,
   WelcomePortalConfig,
   normalizeWelcomePortalConfig,
 } from '../../config/companyWelcomeConfig';
 import { useCompanyWelcomeStore } from '../../store/companyWelcomeStore';
 import WelcomeDivisionSettings from './WelcomeDivisionSettings';
+import BrandedSaveModal, { type BrandedSavePhase, serverErrorMessage } from '../shared/BrandedSaveModal';
+import {
+  COMPANY_LOGO_ACCEPT,
+  COMPANY_LOGO_MAX_BYTES,
+  applyCompanyProfile,
+  fetchCompanyProfile,
+  getDefaultLogoUrl,
+  type CompanyProfile,
+} from '../../utils/companyProfile';
 import './companySettings.css';
 
 const { TextArea } = Input;
@@ -68,7 +78,8 @@ export interface CompanySettingsData {
   companyName: string;
   billingEmail: string;
   phone: string;
-  taxNumber: string;
+  ntn: string;
+  strn: string;
   address: string;
   currency: string;
   currencySymbol: string;
@@ -79,146 +90,98 @@ export interface CompanySettingsData {
   welcomePortal: WelcomePortalConfig;
 }
 
-const DEFAULT_SETTINGS: CompanySettingsData = {
-  companyName: 'Pakistan Wire Industries (Pvt.) LTD',
-  billingEmail: 'admin1@demo.com',
-  phone: '03001000000',
-  taxNumber: 'TAX-0001',
-  address: 'Suite 1, Demo Plaza, Demo City',
+const EMPTY_SETTINGS: CompanySettingsData = {
+  companyName: '',
+  billingEmail: '',
+  phone: '',
+  ntn: '',
+  strn: '',
+  address: '',
   currency: 'PKR',
   currencySymbol: 'Rs',
   logoUrl: null,
-  website: 'https://demo.pwi-erp.com',
-  fiscalYearStart: '01-01',
+  website: '',
+  fiscalYearStart: '07-01',
   timezone: 'Asia/Karachi',
   welcomePortal: normalizeWelcomePortalConfig(DEFAULT_WELCOME_PORTAL_CONFIG),
 };
 
-const DEFAULT_COMPANY_ID = '7725aa04-a270-4314-9e82-90949cbe7791';
-const STORAGE_KEY = COMPANY_SETTINGS_STORAGE_KEY;
+const TAX_ID_RE = /^[A-Za-z0-9 -]*$/;
+const symbolFor = (code: string) => CURRENCY_OPTIONS.find((c) => c.value === code)?.symbol || code;
+
+/** Maps the server profile (PostgreSQL) to the editor model. The database is the only source. */
+function fromProfile(p: CompanyProfile, welcomePortal: WelcomePortalConfig): CompanySettingsData {
+  return {
+    id: p.id || undefined,
+    companyName: p.companyName || '',
+    billingEmail: p.email || '',
+    phone: p.phone || '',
+    ntn: p.ntn || '',
+    strn: p.strn || '',
+    address: p.address || '',
+    currency: p.baseCurrency || 'PKR',
+    currencySymbol: symbolFor(p.baseCurrency || 'PKR'),
+    logoUrl: p.logoUrl || null,
+    website: p.website || '',
+    fiscalYearStart: p.fiscalYearStart || '07-01',
+    timezone: p.timezone || 'Asia/Karachi',
+    welcomePortal: normalizeWelcomePortalConfig(welcomePortal),
+  };
+}
 
 export const CompanySettings: React.FC = () => {
-  const { user, can } = usePermission();
+  const { can } = usePermission();
+  const { token } = theme.useToken();
+  const canEdit = can('settings.profile_branding.update');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [loading, setLoading] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
-  const [logoFileName, setLogoFileName] = useState<string>('');
-  const [settings, setSettings] = useState<CompanySettingsData>(DEFAULT_SETTINGS);
-  const [initialSettings, setInitialSettings] = useState<CompanySettingsData>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<CompanySettingsData>(EMPTY_SETTINGS);
+  const [initialSettings, setInitialSettings] = useState<CompanySettingsData>(EMPTY_SETTINGS);
+  const [savePhase, setSavePhase] = useState<BrandedSavePhase>('idle');
+  const [saveError, setSaveError] = useState<string | undefined>();
 
-  // Load existing company details from local storage and backend API
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadData = async () => {
-      setLoading(true);
-
-      // Check localStorage first for saved customized settings
-      const cached = localStorage.getItem(STORAGE_KEY);
-      let localData: CompanySettingsData | null = null;
-      if (cached) {
-        try {
-          localData = JSON.parse(cached);
-        } catch {
-          // ignore parsing error
-        }
-      }
-
-      try {
-        const companyId = user?.defaultCompanyId || (user as any)?.defaultCompany?.id || DEFAULT_COMPANY_ID;
-        let apiCompany: any = null;
-
-        if (companyId) {
-          const res: any = await apiService.get<any>(`/companies/${companyId}`);
-          if (res?.data?.success && res.data.data) {
-            apiCompany = res.data.data;
-          }
-        }
-
-        if (!apiCompany) {
-          // fallback to list first company
-          const listRes: any = await apiService.get<any>('/companies', { params: { limit: 1 } });
-          if (listRes?.data?.success && listRes.data.data?.length > 0) {
-            apiCompany = listRes.data.data[0];
-          }
-        }
-
-        if (apiCompany && isMounted) {
-          // localData takes precedence for user-modified values so saved changes never revert
-          const mapped: CompanySettingsData = {
-            id: apiCompany.id,
-            companyName: localData?.companyName || apiCompany.legalName || apiCompany.tradeName || DEFAULT_SETTINGS.companyName,
-            billingEmail: localData?.billingEmail || apiCompany.email || DEFAULT_SETTINGS.billingEmail,
-            phone: localData?.phone || apiCompany.phone || DEFAULT_SETTINGS.phone,
-            taxNumber: localData?.taxNumber || apiCompany.taxRegistrationNumber || DEFAULT_SETTINGS.taxNumber,
-            address: localData?.address || apiCompany.addressLine1 || DEFAULT_SETTINGS.address,
-            currency: localData?.currency || apiCompany.baseCurrency || DEFAULT_SETTINGS.currency,
-            currencySymbol: localData?.currencySymbol || (apiCompany.baseCurrency === 'PKR' ? 'Rs' : '$'),
-            logoUrl: (localData?.logoUrl !== undefined && localData?.logoUrl !== null) ? localData.logoUrl : (apiCompany.logoUrl || null),
-            website: localData?.website || apiCompany.website || DEFAULT_SETTINGS.website,
-            fiscalYearStart: localData?.fiscalYearStart || apiCompany.fiscalYearStart || DEFAULT_SETTINGS.fiscalYearStart,
-            timezone: localData?.timezone || apiCompany.timezone || DEFAULT_SETTINGS.timezone,
-            welcomePortal: normalizeWelcomePortalConfig(localData?.welcomePortal),
-          };
-          setSettings(mapped);
-          setInitialSettings(mapped);
-          setLoading(false);
-          return;
-        }
-      } catch (err) {
-        // Backend offline or error -> fallback to local cached/default
-      }
-
-      if (isMounted) {
-        const fallback: CompanySettingsData = localData
-          ? {
-              ...DEFAULT_SETTINGS,
-              ...localData,
-              welcomePortal: normalizeWelcomePortalConfig(localData.welcomePortal),
-            }
-          : {
-              ...DEFAULT_SETTINGS,
-              companyName: (user as any)?.defaultCompany?.name || DEFAULT_SETTINGS.companyName,
-              welcomePortal: normalizeWelcomePortalConfig(DEFAULT_WELCOME_PORTAL_CONFIG),
-            };
-        setSettings(fallback);
-        setInitialSettings(fallback);
-        setLoading(false);
-      }
-    };
-
-    loadData();
-    return () => {
-      isMounted = false;
-    };
-  }, [user]);
-
-  // Derive initials for the top avatar (e.g. "Demo Traders" -> "DT")
-  const initials = useMemo(() => {
-    const name = settings.companyName.trim();
-    if (!name) return 'CO';
-    const words = name.split(/\s+/);
-    if (words.length >= 2) {
-      return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  const loadData = async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const profile = await fetchCompanyProfile();
+      const welcomePortal = useCompanyWelcomeStore.getState().config.welcomePortal;
+      const mapped = fromProfile(profile, welcomePortal);
+      setSettings(mapped);
+      setInitialSettings(mapped);
+    } catch (err) {
+      setLoadError(serverErrorMessage(err, 'The company profile could not be loaded from the server.'));
+    } finally {
+      setLoading(false);
     }
-    return name.substring(0, 2).toUpperCase();
-  }, [settings.companyName]);
+  };
+
+  useEffect(() => {
+    void loadData();
+  }, []);
 
   const hasChanges = useMemo(() => {
     return JSON.stringify(settings) !== JSON.stringify(initialSettings);
   }, [settings, initialSettings]);
 
+  const validationError = useMemo(() => {
+    if (!settings.companyName.trim()) return 'Company name is required.';
+    if (!TAX_ID_RE.test(settings.ntn)) return 'NTN may contain only letters, digits, spaces and hyphens.';
+    if (!TAX_ID_RE.test(settings.strn)) return 'STRN may contain only letters, digits, spaces and hyphens.';
+    if (settings.ntn.length > 30 || settings.strn.length > 30) return 'NTN and STRN must be 30 characters or fewer.';
+    if (settings.phone.length > 20) return 'Phone number must be 20 characters or fewer.';
+    if (settings.billingEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(settings.billingEmail)) return 'Enter a valid e-mail address.';
+    return null;
+  }, [settings]);
+
   const handleChange = (key: keyof CompanySettingsData, value: any) => {
+    if (!canEdit && key !== 'welcomePortal') return;
     setSettings((prev) => {
       const next = { ...prev, [key]: value };
-      // auto-fill symbol when currency changes if symbol was default
-      if (key === 'currency') {
-        const option = CURRENCY_OPTIONS.find((c) => c.value === value);
-        if (option) {
-          next.currencySymbol = option.symbol;
-        }
-      }
+      if (key === 'currency') next.currencySymbol = symbolFor(value);
       return next;
     });
   };
@@ -226,27 +189,38 @@ export const CompanySettings: React.FC = () => {
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (fileInputRef.current) fileInputRef.current.value = '';
 
-    if (file.size > 2 * 1024 * 1024) {
-      message.error('Logo file size must be less than 2 MB.');
+    if (!COMPANY_LOGO_ACCEPT.split(',').includes(file.type)) {
+      message.error('Please upload a PNG, JPEG, WebP or SVG image.');
+      return;
+    }
+    if (file.size > COMPANY_LOGO_MAX_BYTES) {
+      message.error(`The logo is ${(file.size / 1024).toFixed(0)} KB. Please upload an image under 500 KB.`);
       return;
     }
 
-    setLogoFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
       const result = reader.result as string;
-      handleChange('logoUrl', result);
-      message.success('Company logo updated (preview). Click Save Changes to apply.');
+      const img = new Image();
+      img.onload = () => {
+        if (img.width < 64 || img.height < 64) {
+          message.error('The logo is too small. Please upload an image at least 64 × 64 pixels.');
+          return;
+        }
+        handleChange('logoUrl', result);
+        message.info('Logo ready. Click Save Changes to apply it to all documents.');
+      };
+      img.onerror = () => message.error('This image could not be read. Please choose another file.');
+      img.src = result;
     };
     reader.readAsDataURL(file);
   };
 
   const handleRemoveLogo = () => {
     handleChange('logoUrl', null);
-    setLogoFileName('');
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    message.info('Logo removed.');
+    message.info('Logo removed. Documents will use the default logo after you save.');
   };
 
   const handleReset = () => {
@@ -254,57 +228,49 @@ export const CompanySettings: React.FC = () => {
     message.info('Changes discarded.');
   };
 
-  const handleSave = async () => {
+  const handleSave = () => {
+    if (validationError) {
+      message.error(validationError);
+      return;
+    }
+    setSaveError(undefined);
+    setSavePhase('confirm');
+  };
+
+  const performSave = async () => {
+    setSavePhase('saving');
     setSaving(true);
     try {
-      // 1. Persist centralized Company + Welcome Divisions config & notify all consumers
-      const normalizedSaved = {
-        ...settings,
-        welcomePortal: normalizeWelcomePortalConfig(settings.welcomePortal),
-      };
-      useCompanyWelcomeStore.getState().saveConfig(normalizedSaved);
+      const res = await apiService.put<{ success: boolean; data: CompanyProfile }>('/settings/company-profile', {
+        companyName: settings.companyName.trim(),
+        billingEmail: settings.billingEmail.trim() || null,
+        phone: settings.phone.trim() || null,
+        address: settings.address.trim() || null,
+        ntn: settings.ntn.trim() || null,
+        strn: settings.strn.trim() || null,
+        website: settings.website.trim() || null,
+        currency: settings.currency,
+        fiscalYearStart: settings.fiscalYearStart,
+        timezone: settings.timezone,
+        logoUrl: settings.logoUrl,
+      });
+      const profile = applyCompanyProfile(res.data);
 
-      // 2. Try persisting to backend if company ID exists
-      const targetCompanyId = settings.id || user?.defaultCompanyId || (user as any)?.defaultCompany?.id || DEFAULT_COMPANY_ID;
-      if (targetCompanyId) {
-        try {
-          await apiService.patch(`/companies/${targetCompanyId}`, {
-            legalName: normalizedSaved.companyName,
-            tradeName: normalizedSaved.companyName,
-            email: normalizedSaved.billingEmail,
-            phone: normalizedSaved.phone,
-            taxRegistrationNumber: normalizedSaved.taxNumber,
-            addressLine1: normalizedSaved.address,
-            baseCurrency: normalizedSaved.currency,
-            website: normalizedSaved.website,
-            fiscalYearStart: normalizedSaved.fiscalYearStart,
-            timezone: normalizedSaved.timezone,
-            logoUrl: normalizedSaved.logoUrl,
-          });
-        } catch (apiErr) {
-          console.warn('Backend update error, saved in local cache:', apiErr);
-        }
-      }
+      // The pre-login Welcome screen cannot call the API, so it keeps a local copy.
+      const normalizedSaved = fromProfile(profile, normalizeWelcomePortalConfig(settings.welcomePortal));
+      useCompanyWelcomeStore.getState().saveConfig({ ...normalizedSaved, taxNumber: profile.ntn || '' });
 
       setSettings(normalizedSaved);
       setInitialSettings(normalizedSaved);
-      message.success({
-        content: 'Company Settings & Welcome Division Lifecycles saved successfully!',
-        icon: <CheckCircleOutlined style={{ color: 'var(--theme-success, #10b981)' }} />,
-      });
-    } catch (err: any) {
-      message.error('Failed to save company settings: ' + (err.message || 'Unknown error'));
+      setSavePhase('success');
+    } catch (err) {
+      setSaveError(serverErrorMessage(err, 'The company profile could not be saved.'));
+      setSavePhase('error');
     } finally {
       setSaving(false);
     }
   };
 
-  const DATE_FORMAT_OPTIONS = [
-    { value: 'YYYY-MM-DD', label: 'YYYY-MM-DD (2026-10-01)' },
-    { value: 'DD/MM/YYYY', label: 'DD/MM/YYYY (01/10/2026)' },
-    { value: 'MM/DD/YYYY', label: 'MM/DD/YYYY (10/01/2026)' },
-    { value: 'DD-MMM-YYYY', label: 'DD-MMM-YYYY (01-Oct-2026)' },
-  ];
 
   return (
     <div
@@ -312,6 +278,26 @@ export const CompanySettings: React.FC = () => {
       data-testid="company-settings"
       data-settings-section="company"
     >
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: token.margin }}
+          message="Company profile could not be loaded"
+          description={loadError}
+          action={<Button size="small" onClick={() => void loadData()}>Retry</Button>}
+        />
+      )}
+      {!loadError && !canEdit && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: token.margin }}
+          message="Read-only"
+          description="Only an Administrator can change the company name, logo, NTN or STRN."
+        />
+      )}
+      <Spin spinning={loading} tip="Loading company profile…">
       {/* ── 3-Column Grid Layout Matching Reference Design ── */}
       <div className="company-settings-grid-layout">
         {/* ── Column 1: Business Identity ── */}
@@ -327,17 +313,34 @@ export const CompanySettings: React.FC = () => {
                 value={settings.companyName}
                 onChange={(e) => handleChange('companyName', e.target.value)}
                 placeholder="Company Name"
+                disabled={!canEdit}
                 className="company-settings-glowing-input"
               />
             </div>
 
             <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Registration Number</label>
+              <label className="company-settings-field-label">NTN (National Tax Number)</label>
               <Input
-                value={settings.taxNumber}
-                onChange={(e) => handleChange('taxNumber', e.target.value)}
-                placeholder="Registration Number"
+                value={settings.ntn}
+                onChange={(e) => handleChange('ntn', e.target.value)}
+                placeholder="e.g. 1234567-8"
+                maxLength={30}
+                disabled={!canEdit}
                 className="company-settings-glowing-input"
+                data-testid="company-ntn"
+              />
+            </div>
+
+            <div className="company-settings-input-group">
+              <label className="company-settings-field-label">STRN (Sales Tax Registration Number)</label>
+              <Input
+                value={settings.strn}
+                onChange={(e) => handleChange('strn', e.target.value)}
+                placeholder="e.g. 32-77-8761-234-56"
+                maxLength={30}
+                disabled={!canEdit}
+                className="company-settings-glowing-input"
+                data-testid="company-strn"
               />
             </div>
 
@@ -346,7 +349,8 @@ export const CompanySettings: React.FC = () => {
               <Input
                 value={settings.address}
                 onChange={(e) => handleChange('address', e.target.value)}
-                placeholder="Address, Attam Name"
+                placeholder="Registered address"
+                disabled={!canEdit}
                 className="company-settings-glowing-input"
               />
             </div>
@@ -358,6 +362,7 @@ export const CompanySettings: React.FC = () => {
                 value={settings.billingEmail}
                 onChange={(e) => handleChange('billingEmail', e.target.value)}
                 placeholder="Email"
+                disabled={!canEdit}
                 className="company-settings-glowing-input"
               />
             </div>
@@ -368,6 +373,7 @@ export const CompanySettings: React.FC = () => {
                 value={settings.phone}
                 onChange={(e) => handleChange('phone', e.target.value)}
                 placeholder="Phone"
+                disabled={!canEdit}
                 className="company-settings-glowing-input"
               />
             </div>
@@ -387,6 +393,7 @@ export const CompanySettings: React.FC = () => {
                 value={settings.currency}
                 onChange={(val) => handleChange('currency', val)}
                 options={CURRENCY_OPTIONS}
+                disabled={!canEdit}
                 className="company-settings-dark-select"
                 style={{ width: '100%' }}
               />
@@ -398,16 +405,7 @@ export const CompanySettings: React.FC = () => {
                 value={settings.timezone}
                 onChange={(val) => handleChange('timezone', val)}
                 options={TIMEZONE_OPTIONS}
-                className="company-settings-dark-select"
-                style={{ width: '100%' }}
-              />
-            </div>
-
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Date Format</label>
-              <Select
-                defaultValue="YYYY-MM-DD"
-                options={DATE_FORMAT_OPTIONS}
+                disabled={!canEdit}
                 className="company-settings-dark-select"
                 style={{ width: '100%' }}
               />
@@ -423,7 +421,7 @@ export const CompanySettings: React.FC = () => {
                 type="file"
                 ref={fileInputRef}
                 onChange={handleLogoUpload}
-                accept="image/png, image/jpeg, image/webp, image/gif, image/svg+xml"
+                accept={COMPANY_LOGO_ACCEPT}
                 style={{ display: 'none' }}
               />
 
@@ -434,6 +432,7 @@ export const CompanySettings: React.FC = () => {
                 <Button
                   type="primary"
                   className="company-settings-upload-btn"
+                  disabled={!canEdit}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   Upload New Logo
@@ -442,17 +441,15 @@ export const CompanySettings: React.FC = () => {
 
               <div className="company-settings-preview-card">
                 <div className="company-settings-preview-thumb">
-                  {settings.logoUrl ? (
-                    <img src={settings.logoUrl} alt="Logo preview" />
-                  ) : (
-                    <span className="company-settings-default-p-icon">P</span>
-                  )}
+                  <img src={settings.logoUrl || getDefaultLogoUrl()} alt="Logo preview" />
                 </div>
-                <span className="company-settings-thumb-caption">PWI Logo</span>
+                <span className="company-settings-thumb-caption">
+                  {settings.logoUrl ? 'Custom logo' : 'Default logo'}
+                </span>
               </div>
             </div>
 
-            {settings.logoUrl && (
+            {settings.logoUrl && canEdit && (
               <Button
                 danger
                 icon={<DeleteOutlined />}
@@ -481,29 +478,30 @@ export const CompanySettings: React.FC = () => {
                 <div className="company-settings-inv-title">INVOICE</div>
                 <div className="company-settings-inv-subtitle">Header</div>
               </div>
-              {settings.logoUrl && (
-                <div className="company-settings-inv-logo-box">
-                  <img src={settings.logoUrl} alt="Company logo" />
-                </div>
-              )}
+              <div className="company-settings-inv-logo-box">
+                <img src={settings.logoUrl || getDefaultLogoUrl()} alt="Company logo" />
+              </div>
             </div>
 
             <div className="company-settings-inv-divider" />
 
             <div className="company-settings-inv-body">
               <div className="company-settings-inv-company">
-                {settings.companyName || 'PWI ERP SYSTEM'}
+                {settings.companyName || 'Company name'}
               </div>
               <div className="company-settings-inv-meta-label">Company Name</div>
               <div className="company-settings-inv-address">
-                {settings.address || '123 Tech Lane, NY 10001'}
+                {settings.address || 'Address not set'}
               </div>
-              <div className="company-settings-inv-contact">
-                {settings.billingEmail || 'info@pwierp.com'}
-              </div>
-              <div className="company-settings-inv-contact">
-                Phone: {settings.phone || '+1 555-0100'}
-              </div>
+              {settings.billingEmail && (
+                <div className="company-settings-inv-contact">{settings.billingEmail}</div>
+              )}
+              {settings.phone && <div className="company-settings-inv-contact">Phone: {settings.phone}</div>}
+              {(settings.ntn || settings.strn) && (
+                <div className="company-settings-inv-contact" data-testid="company-tax-preview">
+                  {[settings.ntn && `NTN: ${settings.ntn}`, settings.strn && `STRN: ${settings.strn}`].filter(Boolean).join('  |  ')}
+                </div>
+              )}
 
               <div className="company-settings-inv-footer-row">
                 <span>Invoice Date</span>
@@ -513,6 +511,8 @@ export const CompanySettings: React.FC = () => {
           </div>
         </div>
       </div>
+
+      </Spin>
 
       {/* ── Centralized Welcome Screen & Division Lifecycles Configuration ── */}
       <WelcomeDivisionSettings
@@ -537,11 +537,31 @@ export const CompanySettings: React.FC = () => {
           size="large"
           loading={saving}
           onClick={handleSave}
+          disabled={!canEdit || loading || !!loadError || !hasChanges}
           className="company-settings-save-btn"
         >
           Save Changes
         </Button>
       </div>
+
+      <BrandedSaveModal
+        phase={savePhase}
+        confirmTitle="Save Company Profile?"
+        confirmDescription="The company name, address, logo, NTN and STRN appear on every printed document, PDF, Excel export and WhatsApp message."
+        summaryRows={[
+          { label: 'Company name', value: settings.companyName || '—' },
+          { label: 'NTN', value: settings.ntn || 'Not set' },
+          { label: 'STRN', value: settings.strn || 'Not set' },
+          { label: 'Logo', value: settings.logoUrl ? 'Custom logo' : 'Default logo' },
+        ]}
+        confirmText="Confirm & Save"
+        savingText="Saving company profile…"
+        successTitle="Company Profile Saved"
+        successMessage="All documents and exports now use the updated profile."
+        errorMessage={saveError}
+        onConfirm={() => void performSave()}
+        onClose={() => setSavePhase('idle')}
+      />
     </div>
   );
 };

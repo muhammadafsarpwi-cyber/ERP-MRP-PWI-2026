@@ -5,6 +5,7 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import { jsPDF } from 'jspdf';
+import { getCompanyName } from '../../utils/companyProfile';
 import autoTable from 'jspdf-autotable';
 import { formatNumber } from '../../utils/numberFormat';
 
@@ -379,7 +380,7 @@ export function exportStockSummaryPdf(
       doc.setFontSize(7.5);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        `Pakistan Wire Industries (Pvt.) Ltd. · Confidential Enterprise Document · Generated: ${todayStr}`,
+        `${getCompanyName()} · Confidential Enterprise Document · Generated: ${todayStr}`,
         marginX,
         pageHeight - 16,
       );

@@ -1,4 +1,5 @@
 import React, { useRef, useCallback, useEffect, useState } from 'react';
+import { getCompanyName } from '../../utils/companyProfile';
 import { Alert, Button, Modal, Space, Typography, Segmented, QRCode } from 'antd';
 import { PrinterOutlined, QrcodeOutlined, BarcodeOutlined, AppstoreOutlined } from '@ant-design/icons';
 import JsBarcode from 'jsbarcode';
@@ -47,7 +48,7 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
   itemName,
   sku,
   barcode,
-  companyName = 'Pakistan Wire Industries (Pvt.) LTD',
+  companyName = getCompanyName(),
   initialFormat = 'BOTH',
 }) => {
   const printRef = useRef<HTMLDivElement>(null);

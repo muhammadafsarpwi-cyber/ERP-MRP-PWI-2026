@@ -11,6 +11,7 @@ import {
 } from '../entities';
 import { CreateQuotationDto, QuotationFilterDto } from '../dto';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
 
 const QUOTATION_OPEN = ['RECEIVED', 'EVALUATED'];
 
@@ -383,9 +384,9 @@ export class QuotationService {
         }
       }
 
-      const year = new Date().getFullYear();
-      const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-      const poCode = `PO-${year}-${randomSuffix}`;
+      // Same PO-<DIV>-YYYY-XXXX numbering as a manually created PO.
+      const divisionId = await resolvePoDivisionId(manager, { warehouseId: options?.warehouseId });
+      const poCode = await generateDivisionPoNumber(manager, quotation.companyId, divisionId);
 
       let subtotal = 0;
       const lineValues = (quotation.lines || []).map((ql) => {
@@ -405,6 +406,7 @@ export class QuotationService {
       const po = manager.create(PurchaseOrder, {
         companyId: quotation.companyId,
         poCode,
+        divisionId,
         supplierId: quotation.supplierId,
         quotationId: quotation.id,
         requisitionId: quotation.rfq?.requisitionId || null,

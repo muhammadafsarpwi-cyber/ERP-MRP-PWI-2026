@@ -43,3 +43,14 @@ export async function recordActivityLog(manager: EntityManager | undefined | nul
     ],
   );
 }
+
+/** Builds the audit actor (ERP user, e-mail, IP, user agent) from an HTTP request. */
+export function auditActorFromRequest(req: any): AdminAuditActor {
+  const forwarded = req?.headers?.['x-forwarded-for'];
+  return {
+    userId: req?.erpUser?.id ?? null,
+    email: req?.erpUser?.email ?? req?.user?.email ?? null,
+    ipAddress: (Array.isArray(forwarded) ? forwarded[0] : forwarded) || req?.ip || null,
+    userAgent: req?.headers?.['user-agent'] ?? null,
+  };
+}

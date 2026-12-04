@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { getCompanyName } from '../../../utils/companyProfile';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import {
   calcActualKg,
@@ -12,7 +13,6 @@ import {
 import { effectiveDowntime, effectiveRunning } from './downtimeHours';
 import { entryOvertimeHours } from './overtimeHours';
 import {
-  DEFAULT_COMPANY_NAME,
   DEFAULT_DAILY_PRODUCTION_REPORT_TEMPLATE,
   DEFAULT_DIRECTOR_SUMMARY_DEPT_TEMPLATE,
   DEFAULT_DIRECTOR_SUMMARY_TEMPLATE,
@@ -2488,7 +2488,7 @@ export function buildDailyProductionWhatsApp(
   const out: string[] = [];
 
   // 1. Header Banner
-  out.push('🏭 *Pakistan Wire Industries (Pvt.) LTD*');
+  out.push(`🏭 *${getCompanyName()}*`);
   out.push(`📊 *DAILY PRODUCTION REPORT — ${model.divisionName.toUpperCase()}*`);
   out.push(`📅 *${model.dateLabel}*${model.shiftLabel ? ` | *Shift:* ${model.shiftLabel}` : ''}`);
   out.push(`⚡ *Audited:* ${model.grand.machines} Machines · ${model.grand.entries} Entries · ${model.sections.length} Depts`);
@@ -2610,7 +2610,7 @@ export function buildDailyProductionWhatsApp(
 
   const bodyLines = out.slice(5, -2).join('\n');
   return renderWhatsAppTemplate('[PROD-FULL]', {
-    company: DEFAULT_COMPANY_NAME,
+    company: getCompanyName(),
     division: model.divisionName.toUpperCase(),
     date: model.dateLabel,
     shift_suffix: model.shiftLabel ? ` | *Shift:* ${model.shiftLabel}` : '',
@@ -2763,7 +2763,7 @@ export function buildDirectorSummaryWhatsApp(
   });
 
   return applyTemplateTokens(mainTemplate, {
-    '{company}': DEFAULT_COMPANY_NAME,
+    '{company}': getCompanyName(),
     '{division}': model.divisionName,
     '{date}': formatDirectorSummaryDate(model.dateLabel),
     '{department_blocks}': deptBlocks.join('\n\n'),

@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { getCompanyName } from './companyProfile';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { message } from 'antd';
@@ -6,7 +7,6 @@ import apiService from '../services/api';
 import { formatNumber } from './numberFormat';
 import type { ItemStockLedgerData, StockLedgerMovement } from '../components/shared/ItemStockLedgerModal';
 import {
-  DEFAULT_COMPANY_NAME,
   DEFAULT_ITEM_LEDGER_WHATSAPP_TEMPLATE,
   buildWhatsAppShareUrl,
   renderWhatsAppTemplate,
@@ -400,7 +400,7 @@ export function exportItemLedgerPdf(data: ItemStockLedgerData, warehouseName?: s
           { align: 'right' }
         );
         doc.text(
-          'Pakistan Wire Industries (Pvt.) Ltd. — Official Stock Movement Audit Ledger',
+          `${getCompanyName()} — Official Stock Movement Audit Ledger`,
           8,
           doc.internal.pageSize.getHeight() - 4
         );
@@ -752,7 +752,7 @@ export function shareItemLedgerWhatsApp(data: ItemStockLedgerData, warehouseName
     : `${formatNumber(openingRaw, 0)} ${uom}`;
 
   const text = renderWhatsAppTemplate('[INV-LEDGER]', {
-    company: DEFAULT_COMPANY_NAME.toUpperCase(),
+    company: getCompanyName().toUpperCase(),
     item_code: itemCode,
     item_name: itemName,
     warehouse: whName,

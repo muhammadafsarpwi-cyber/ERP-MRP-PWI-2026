@@ -29,6 +29,14 @@ export class Company extends BaseEntity {
   @Column({ name: 'tax_registration_number', type: 'varchar', length: 100, nullable: true })
   taxRegistrationNumber: string;
 
+  /** National Tax Number (FBR NTN) printed on documents. */
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  ntn: string | null;
+
+  /** Sales Tax Registration Number (STRN) printed on documents. */
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  strn: string | null;
+
   @Column({ type: 'varchar', length: 100, nullable: true })
   email: string;
 

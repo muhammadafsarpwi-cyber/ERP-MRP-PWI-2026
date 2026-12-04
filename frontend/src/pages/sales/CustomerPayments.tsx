@@ -52,7 +52,7 @@ import apiService from '../../services/api';
 import { formatDecimal } from '../../utils/numberFormat';
 import { printPaymentReceiptVoucher, printTableList } from '../../utils/printTemplates';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
 import { matchesTabRefresh, triggerTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
@@ -919,7 +919,7 @@ const CustomerPayments: React.FC = () => {
                 openWhatsAppWithTemplate(
                   '[PAY-RECEIPT]',
                   {
-                    company: DEFAULT_COMPANY_NAME,
+                    company: getCompanyName(),
                     customer: custName,
                     doc_no: r.receiptNumber || r.voucherNo || '—',
                     date: r.paymentDate ? dayjs(r.paymentDate).format('YYYY-MM-DD') : '—',

@@ -6,6 +6,8 @@ import { PermissionService } from '../../permission/services/permission.service'
 import { ErpUserService } from '../../user/services/erp-user.service';
 import { SupabaseAuthService } from '../../auth/services/supabase-auth.service';
 import { ConfigService } from '@nestjs/config';
+import { getDataSourceToken } from '@nestjs/typeorm';
+import { ForbiddenException } from '@nestjs/common';
 
 describe('CompanyController', () => {
   let controller: CompanyController;
@@ -26,6 +28,7 @@ describe('CompanyController', () => {
       findAll: jest.fn(),
       findOne: jest.fn(),
       update: jest.fn(),
+      updateWithAudit: jest.fn(),
       activate: jest.fn(),
       deactivate: jest.fn(),
       remove: jest.fn(),
@@ -49,6 +52,10 @@ describe('CompanyController', () => {
         {
           provide: SupabaseAuthService,
           useValue: { verifyToken: jest.fn().mockResolvedValue({ sub: 'auth-user' }) },
+        },
+        {
+          provide: getDataSourceToken(),
+          useValue: { manager: { query: jest.fn().mockResolvedValue([]) } },
         },
         {
           provide: ConfigService,
@@ -110,16 +117,36 @@ describe('CompanyController', () => {
   });
 
   describe('update', () => {
-    it('should update a company', async () => {
-      const updateDto = { legalName: 'Updated Company' };
+    const adminReq = { erpUser: { id: 'erp-user', roles: [{ name: 'Administrator' }] }, headers: {} };
+    const plainReq = { erpUser: { id: 'erp-user', roles: [{ name: 'Production' }] }, headers: {} };
+
+    it('lets an Administrator change the company name and audits the change', async () => {
       const updatedCompany = { ...mockCompany, legalName: 'Updated Company' };
+      service.findOne.mockResolvedValue(mockCompany as any);
+      service.updateWithAudit.mockResolvedValue(updatedCompany as any);
 
-      service.update.mockResolvedValue(updatedCompany as any);
-
-      const result = await controller.update('test-id', updateDto);
+      const result = await controller.update('test-id', { legalName: 'Updated Company' }, adminReq);
 
       expect(result.success).toBe(true);
       expect(result.data.legalName).toBe('Updated Company');
+      expect(service.updateWithAudit).toHaveBeenCalledWith(
+        'test-id',
+        { legalName: 'Updated Company' },
+        expect.objectContaining({ userId: 'erp-user' }),
+      );
+    });
+
+    it('blocks a non-administrator from changing branding fields (name, logo, NTN, STRN)', async () => {
+      service.findOne.mockResolvedValue(mockCompany as any);
+      await expect(controller.update('test-id', { ntn: '1234567-8' }, plainReq)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(service.updateWithAudit).not.toHaveBeenCalled();
+    });
+
+    it('lets a non-administrator save other fields when branding values are unchanged', async () => {
+      service.findOne.mockResolvedValue(mockCompany as any);
+      service.updateWithAudit.mockResolvedValue({ ...mockCompany, phone: '0421234567' } as any);
+      const result = await controller.update('test-id', { legalName: 'Test Company', phone: '0421234567' } as any, plainReq);
+      expect(result.success).toBe(true);
     });
   });
 

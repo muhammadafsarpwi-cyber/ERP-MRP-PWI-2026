@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCompanyName } from '../../utils/companyProfile';
 import {
   Alert, Badge, Button, Card, Checkbox, Col, DatePicker, Empty, Input, Modal, Row, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd';
@@ -1533,7 +1534,7 @@ const ProductionInventoryReport: React.FC = () => {
     const deptName = applied.departmentId ? departments.find((d) => d.id === applied.departmentId)?.name : 'All Departments';
     const dateStr = applied.dateFrom || applied.dateTo ? `${applied.dateFrom || 'Start'} to ${applied.dateTo || 'Present'}` : 'All Time';
     return {
-      company: 'Pakistan Wire Industries (Pvt.) LTD',
+      company: getCompanyName(),
       title: 'Production Inventory Report',
       subtitle: `Division: ${divName} | Department: ${deptName} | Date Range: ${dateStr}`,
       divName,

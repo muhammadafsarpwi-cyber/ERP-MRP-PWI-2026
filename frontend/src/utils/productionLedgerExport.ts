@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { getCompanyLogoUrl, getCompanyName } from './companyProfile';
 import autoTable from 'jspdf-autotable';
 import dayjs from 'dayjs';
 
@@ -108,12 +109,15 @@ interface LogoAssetCache {
 let cachedLogoPromise: Promise<LogoAssetCache | null> | null = null;
 
 function getLogoUrl(): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `${origin}/logo.png`;
+  return getCompanyLogoUrl();
 }
 
+let cachedLogoSource: string | null = null;
+
 async function loadLogoAssets(): Promise<LogoAssetCache | null> {
-  if (cachedLogoPromise) return cachedLogoPromise;
+  // Re-load when the company logo changes in Settings → Profile & Branding.
+  if (cachedLogoPromise && cachedLogoSource === getLogoUrl()) return cachedLogoPromise;
+  cachedLogoSource = getLogoUrl();
   cachedLogoPromise = (async () => {
     try {
       const resp = await fetch(getLogoUrl());
@@ -361,7 +365,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 
 export async function exportProductionLedgerPdf(options: ProductionLedgerExportOptions): Promise<void> {
   const {
-    companyName = 'PWI — Pakistan Wire Industries (Pvt.) LTD',
+    companyName = getCompanyName(),
     subtitle = 'ERP / MRP Command Center — Manufacturing Division',
     reportTitle = 'Item-Wise Production Ledger',
     divisionName,
@@ -1141,7 +1145,7 @@ function sanitizeSheetName(raw: string, usedNames: Set<string>): string {
 
 export async function exportProductionLedgerExcel(options: ProductionLedgerExportOptions): Promise<void> {
   const {
-    companyName = 'PWI — Pakistan Wire Industries (Pvt.) LTD',
+    companyName = getCompanyName(),
     reportTitle = 'Item-Wise Production Ledger',
     divisionName,
     viewMode,
@@ -1493,7 +1497,7 @@ export async function exportProductionLedgerExcel(options: ProductionLedgerExpor
 
 export async function printProductionLedgerReport(options: ProductionLedgerExportOptions): Promise<void> {
   const {
-    companyName = 'PWI — Pakistan Wire Industries (Pvt.) LTD',
+    companyName = getCompanyName(),
     subtitle = 'ERP / MRP Command Center — Manufacturing Division',
     reportTitle = 'Item-Wise Production Ledger',
     divisionName,

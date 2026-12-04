@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { getCompanyName } from '../../utils/companyProfile';
 import autoTable from 'jspdf-autotable';
 import { QmsInProcessInspection } from './types';
 import { getFixedQmsDocRef } from './qcSpecsStore';
@@ -307,7 +308,7 @@ export function renderInspectionPage(doc: jsPDF, inspection: QmsInProcessInspect
   doc.setFont('helvetica', 'italic');
   doc.setFontSize(7.5);
   doc.setTextColor(148, 163, 184);
-  doc.text(`Generated via Pakistan Wire Industries (Pvt.) Ltd. Enterprise ERP & QMS System • ${inspection.inspectionNo}`, 36, pageHeight - 16);
+  doc.text(`Generated via ${getCompanyName()} Enterprise ERP & QMS System • ${inspection.inspectionNo}`, 36, pageHeight - 16);
 }
 
 export function exportQmsToPdf(inspection: QmsInProcessInspection): string {

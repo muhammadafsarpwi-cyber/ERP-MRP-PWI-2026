@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getCompanyLogoUrl } from '../../utils/companyProfile';
 import { Alert, App, Button, Modal, Space, Spin, Typography } from 'antd';
 import { PrinterOutlined } from '@ant-design/icons';
 import apiService from '../../services/api';
@@ -57,8 +58,7 @@ export interface VisitorSlipPreviewProps {
 }
 
 function logoUrl(): string | null {
-  if (typeof window === 'undefined' || !window.location?.origin) return '/logo.png';
-  return `${window.location.origin}/logo.png`;
+  return getCompanyLogoUrl();
 }
 
 export function VisitorSlipPreview({

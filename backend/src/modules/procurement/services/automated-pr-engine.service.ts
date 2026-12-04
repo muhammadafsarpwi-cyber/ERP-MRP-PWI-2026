@@ -6,6 +6,7 @@ import { Item, ItemType, Uom } from '../../item/entities';
 import { InventoryBalance } from '../../inventory/entities/inventory-balance.entity';
 import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
 import { Warehouse } from '../../organization/entities/warehouse.entity';
+import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
 
 export interface DeficitItemReport {
   itemId: string;
@@ -93,33 +94,13 @@ export class AutomatedPrEngineService {
   }
 
   /**
-   * Generates next PO Code (e.g. PO-2026-0001)
+   * Next PO number through the shared generator: PO-<DIV>-YYYY-XXXX, with the
+   * division taken from the requisition's target warehouse.
    */
-  private async generatePoCode(companyId: string): Promise<string> {
-    const year = new Date().getFullYear();
-    const existing = await this.poRepo.find({
-      where: { companyId },
-      select: ['poCode'],
-    });
-
-    let maxNum = 0;
-    for (const r of existing) {
-      if (!r.poCode) continue;
-      const m = r.poCode.match(/PO-(\d{4})-(\d+)/i) || r.poCode.match(/PO-(\d+)/i);
-      if (m) {
-        const num = parseInt(m[m.length - 1], 10);
-        if (num > maxNum) maxNum = num;
-      }
-    }
-
-    let nextNum = maxNum + 1;
-    let code = `PO-${year}-${String(nextNum).padStart(4, '0')}`;
-    const codeSet = new Set(existing.map((x) => (x.poCode || '').toUpperCase()));
-    while (codeSet.has(code.toUpperCase())) {
-      nextNum++;
-      code = `PO-${year}-${String(nextNum).padStart(4, '0')}`;
-    }
-    return code;
+  private async generatePoCode(companyId: string, warehouseId?: string | null): Promise<{ poCode: string; divisionId: string | null }> {
+    const divisionId = await resolvePoDivisionId(this.dataSource, { warehouseId });
+    const poCode = await generateDivisionPoNumber(this.dataSource, companyId, divisionId);
+    return { poCode, divisionId };
   }
 
   /**
@@ -548,12 +529,13 @@ export class AutomatedPrEngineService {
     await this.prRepo.save(requisition);
 
     // 4. Generate PO Code and create active Purchase Order
-    const poCode = await this.generatePoCode(requisition.companyId);
+    const { poCode, divisionId } = await this.generatePoCode(requisition.companyId, requisition.lines[0]?.warehouseId || null);
     const todayStr = new Date().toISOString().split('T')[0];
 
     const po = this.poRepo.create({
       companyId: requisition.companyId,
       poCode,
+      divisionId,
       supplierId,
       requisitionId: requisition.id,
       warehouseId: requisition.lines[0]?.warehouseId || null,

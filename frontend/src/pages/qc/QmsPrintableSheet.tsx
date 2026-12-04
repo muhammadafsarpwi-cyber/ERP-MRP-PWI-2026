@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { getCompanyLogoUrl } from '../../utils/companyProfile';
 import { Modal, Button, Space, Tag, Segmented, theme, App } from 'antd';
 import {
   PrinterOutlined,
@@ -69,7 +70,7 @@ const SingleInspectionContent: React.FC<{
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
           <img
-            src="/logo.png"
+            src={getCompanyLogoUrl()}
             alt="PWI Logo"
             style={{
               width: '48px',

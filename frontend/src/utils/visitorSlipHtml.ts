@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { getCompanyName } from './companyProfile';
 
 /**
  * VISITOR SLIP LAYOUT — Prompt #19 §3/§4/§6/§7/§13.
@@ -74,6 +75,7 @@ export interface VisitorSlipData {
  *   has not been supplied, and inventing one on a security document would be
  *   worse than omitting it (#19A §8).
  */
+/** Fallback name; prints use `getCompanyName()` (live Settings → Profile & Branding value). */
 export const SLIP_COMPANY_NAME = 'Pakistan Wire Industries (Pvt.) LTD';
 export const SLIP_COMPANY_CITY = 'Karachi, Pakistan';
 export const SLIP_COMPANY_UNIT = 'Security & Reception';
@@ -457,7 +459,7 @@ export function renderVisitorSlipHtml(
 <div class="visitor-slip" data-testid="visitor-slip-document">
   <div class="vs-header">
     ${logoUrl ? `<img class="vs-logo" src="${escapeHtml(logoUrl)}" alt="" />` : ''}
-    <div class="vs-company">${escapeHtml(SLIP_COMPANY_NAME)}</div>
+    <div class="vs-company">${escapeHtml(getCompanyName())}</div>
     <div class="vs-company-sub">${escapeHtml(SLIP_COMPANY_UNIT)} — ${escapeHtml(SLIP_COMPANY_CITY)}</div>
     <div class="vs-title">VISITOR SLIP</div>
     <div class="vs-headline-note">RETAIN THIS SLIP FOR DEPARTURE</div>

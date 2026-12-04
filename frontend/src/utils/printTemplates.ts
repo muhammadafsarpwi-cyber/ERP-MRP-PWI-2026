@@ -1,12 +1,18 @@
 import dayjs from 'dayjs';
 import { formatDecimal, formatQty } from './numberFormat';
 import { renderVisitorSlipHtml, type VisitorSlipAssets, type VisitorSlipData } from './visitorSlipHtml';
+import {
+  getCompanyAddressHtml,
+  getCompanyAddressTaxHtml,
+  getCompanyContactHtml,
+  getCompanyLogoUrl,
+  getCompanyNameHtml,
+  getCompanyTaxLineHtml,
+} from './companyProfile';
 
+/** Company logo from Settings → Profile & Branding, or `/logo.png` when none was uploaded. */
 export function getLogoUrl(): string {
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}/logo.png`;
-  }
-  return '/logo.png';
+  return getCompanyLogoUrl();
 }
 
 export function printHtmlContent(title: string, bodyContent: string): void {
@@ -392,11 +398,11 @@ export function printInvoiceDocument(inv: any): void {
     <!-- Top Header -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2.5px solid #0f172a; padding-bottom: 12px; margin-bottom: 12px;">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <img src="${getLogoUrl()}" alt="Pakistan Wire Industries (Pvt.) LTD" style="height: 58px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
+        <img src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 58px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
         <div>
-          <div style="font-size: 18px; font-weight: 900; color: #0f172a; line-height: 1.2; text-transform: uppercase;">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div style="font-size: 10.5px; color: #334155; font-weight: 600; margin-top: 2px;">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
-          <div style="font-size: 10px; color: #475569; margin-top: 2px;">NTN: <strong>0819234-7</strong> | STRN: <strong>17-00-9812-001</strong></div>
+          <div style="font-size: 18px; font-weight: 900; color: #0f172a; line-height: 1.2; text-transform: uppercase;">${getCompanyNameHtml()}</div>
+          <div style="font-size: 10.5px; color: #334155; font-weight: 600; margin-top: 2px;">${getCompanyAddressHtml()}</div>
+          <div style="font-size: 10px; color: #475569; margin-top: 2px;">${getCompanyTaxLineHtml()}</div>
         </div>
       </div>
       <div style="text-align: right;">
@@ -531,7 +537,7 @@ export function printInvoiceDocument(inv: any): void {
       </div>
       <div style="text-align: center; width: 220px;">
         <div style="border-top: 1px solid #94a3b8; padding-top: 4px; font-size: 10px; font-weight: 700; color: #0f172a;">
-          For Pakistan Wire Industries (Pvt.) LTD
+          For ${getCompanyNameHtml()}
         </div>
       </div>
     </div>
@@ -606,9 +612,9 @@ export function printPurchaseOrderDocument(po: any): void {
     <!-- Top Header -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 12px;">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <img src="${getLogoUrl()}" alt="Pakistan Wire Industries (Pvt.) LTD" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
+        <img src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
         <div>
-          <div style="font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2;">Pakistan Wire Industries (Pvt.) LTD</div>
+          <div style="font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2;">${getCompanyNameHtml()}</div>
           <div style="font-size: 11px; color: #475569; margin-top: 2px;">State: ${supState}</div>
         </div>
       </div>
@@ -733,7 +739,7 @@ export function printPurchaseOrderDocument(po: any): void {
       </div>
       <div style="text-align: center; width: 230px;">
         <div style="border-top: 1px solid #94a3b8; padding-top: 4px; font-size: 10.5px; font-weight: 700; color: #0f172a;">
-          for Pakistan Wire Industries (Pvt.) LTD
+          for ${getCompanyNameHtml()}
         </div>
       </div>
     </div>
@@ -776,9 +782,9 @@ export function printSalesOrderDocument(order: any): void {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Industrial Wire & Fastener Manufacturers | Lahore, Pakistan</div>
-          <div class="company-tax">Tel: +92 42 35889900 | sales@pwi.com.pk</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">${getCompanyAddressHtml()}</div>
+          <div class="company-tax">${[getCompanyContactHtml(), getCompanyTaxLineHtml()].filter(Boolean).join(' | ')}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -979,8 +985,8 @@ export function printDeliveryNoteDocument(delivery: any): void {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
           <div class="company-tax">Dispatch &amp; Logistics Department | Division: ${divisionName}</div>
         </div>
       </div>
@@ -1345,8 +1351,8 @@ export function printGatePassDocument(data: {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
           <div class="company-tax">Security, Weighbridge &amp; Gate Control | Division: ${divisionDisplay}</div>
         </div>
       </div>
@@ -1489,8 +1495,8 @@ export function printSalesReturnDocument(ret: any): void {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Quality Assurance & Finished Goods Return | Lahore, Pakistan</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">Quality Assurance & Finished Goods Return | ${getCompanyAddressTaxHtml()}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -1588,8 +1594,8 @@ export function printQuotationDocument(q: any): void {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Official Commercial Quotation & Technical Proposal | Lahore, Pakistan</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">Official Commercial Quotation & Technical Proposal | ${getCompanyAddressTaxHtml()}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -1670,7 +1676,7 @@ export function printTableList(title: string, headers: string[], rows: (string |
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
           <div class="company-sub">Enterprise Management Report | Printed on ${new Date().toLocaleDateString()}</div>
         </div>
       </div>
@@ -1776,9 +1782,9 @@ export function printCustomerStatementDocument(customer: any, statementData: any
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
-          <div class="company-tax">Accounts &amp; Receivables Department | NTN: 0819234-7 | STRN: 17-00-9812-001</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">${getCompanyAddressHtml()}</div>
+          <div class="company-tax">Accounts &amp; Receivables Department${getCompanyTaxLineHtml() ? ` | ${getCompanyTaxLineHtml()}` : ''}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -1879,9 +1885,9 @@ export function printPaymentReceiptVoucher(receipt: any): void {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
-          <div class="company-tax">Accounts &amp; Receivables Department | NTN: 0819234-7 | STRN: 17-00-9812-001</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">${getCompanyAddressHtml()}</div>
+          <div class="company-tax">Accounts &amp; Receivables Department${getCompanyTaxLineHtml() ? ` | ${getCompanyTaxLineHtml()}` : ''}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -2056,9 +2062,9 @@ export function printLoadingAdviceSlip(delivery: any, order?: any): void {
         <div style="display: flex; align-items: center; gap: 12px;">
           <img src="${getLogoUrl()}" alt="Logo" style="height: 55px; object-fit: contain;" onerror="this.style.display='none'" />
           <div>
-            <div style="font-size: 18px; font-weight: 900; letter-spacing: 0.5px; color: #0f172a;">Pakistan Wire Industries (Pvt.) LTD</div>
-            <div style="font-size: 10.5px; color: #475569; font-weight: 600;">Plot 14-16, Phase II, Industrial Estate, Hattar, Pakistan</div>
-            <div style="font-size: 10px; color: #64748b;">Tel: +92-995-617150 | Email: dispatch@pwi.com.pk</div>
+            <div style="font-size: 18px; font-weight: 900; letter-spacing: 0.5px; color: #0f172a;">${getCompanyNameHtml()}</div>
+            <div style="font-size: 10.5px; color: #475569; font-weight: 600;">${getCompanyAddressHtml()}</div>
+            <div style="font-size: 10px; color: #64748b;">${[getCompanyContactHtml(), getCompanyTaxLineHtml()].filter(Boolean).join(' | ')}</div>
           </div>
         </div>
         <div style="text-align: right;">
@@ -2221,9 +2227,9 @@ export function printGoodsReceiptDocument(gr: any): void {
     <!-- Top Header -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 12px;">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <img src="${getLogoUrl()}" alt="Pakistan Wire Industries (Pvt.) LTD" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
+        <img src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
         <div>
-          <div style="font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2;">Pakistan Wire Industries (Pvt.) LTD</div>
+          <div style="font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2;">${getCompanyNameHtml()}</div>
           <div style="font-size: 11px; color: #475569; margin-top: 2px;">Inbound Quality & Warehouse Reception System</div>
         </div>
       </div>
@@ -2374,9 +2380,9 @@ export function printFinanceVoucherDocument(voucher: any): void {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
-          <div class="company-tax">Finance &amp; Accounts Department | NTN: 0819234-7 | STRN: 17-00-9812-001</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">${getCompanyAddressHtml()}</div>
+          <div class="company-tax">Finance &amp; Accounts Department${getCompanyTaxLineHtml() ? ` | ${getCompanyTaxLineHtml()}` : ''}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -2503,8 +2509,8 @@ export function printFinancialStatementHtml(opts: {
       <div class="company-logo-info">
         <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Pakistan Wire Industries (Pvt.) LTD</div>
-          <div class="company-sub">Plot 179, Block E, SITE Superhighway, Karachi, Pakistan</div>
+          <div class="company-name">${getCompanyNameHtml()}</div>
+          <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
           <div class="company-tax">Currency: PKR (Pakistani Rupee) | Division: ${opts.divisionLabel || 'All Divisions'}</div>
         </div>
       </div>

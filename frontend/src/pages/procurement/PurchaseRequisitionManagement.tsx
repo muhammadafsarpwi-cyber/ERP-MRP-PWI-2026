@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { getCompanyName, getCompanyNameHtml } from '../../utils/companyProfile';
 import { useNavigate } from 'react-router-dom';
 import './procurementResponsive.css';
 import {
@@ -781,7 +782,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       <div style="font-family: Arial, sans-serif; color: #0f172a; padding: 12px;">
         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0284c7; padding-bottom: 8px; margin-bottom: 14px;">
           <div>
-            <div style="font-size: 18px; font-weight: 800; color: #0284c7;">Pakistan Wire Industries (Pvt.) LTD</div>
+            <div style="font-size: 18px; font-weight: 800; color: #0284c7;">${getCompanyNameHtml()}</div>
             <div style="font-size: 13px; font-weight: 700; color: #334155; margin-top: 2px;">PURCHASE REQUISITION VOUCHER</div>
           </div>
           <div style="text-align: right;">
@@ -1906,7 +1907,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 >
                   <div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', letterSpacing: 1, textTransform: 'uppercase' }}>
-                      Pakistan Wire Industries (Pvt.) LTD • PROCUREMENT
+                      {getCompanyName()} • PROCUREMENT
                     </div>
                     <div style={{ fontSize: 17, fontWeight: 700, color: '#f8fafc', marginTop: 3 }}>
                       {viewingItem.title || 'Purchase Requisition'}

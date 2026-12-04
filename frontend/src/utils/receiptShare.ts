@@ -1,6 +1,6 @@
 import { formatNameWithCode } from './formatEntityLabel';
 import {
-  DEFAULT_COMPANY_NAME,
+  getCompanyName,
   DEFAULT_RM_RECEIPT_ITEM_LINE_TEMPLATE,
   DEFAULT_RM_RECEIPT_TEMPLATE,
   DEFAULT_RM_RETURN_TEMPLATE,
@@ -118,7 +118,7 @@ export function buildReceiptWhatsAppMessage(info: ShareReceiptInfo): string {
   const lineCountLabel = `${info.lines?.length || 0} Line${(info.lines?.length || 0) === 1 ? '' : 's'}`;
 
   return renderWhatsAppTemplate('[RM-GP]', {
-    company: DEFAULT_COMPANY_NAME,
+    company: getCompanyName(),
     receipt_code: info.receiptCode || '—',
     gate_pass_no: info.gatePassNo || '—',
     po_no: info.poCode || '—',
@@ -186,7 +186,7 @@ export function buildReturnWhatsAppMessage(info: ShareReturnInfo): string {
   }
 
   return renderWhatsAppTemplate('[RM-RET]', {
-    company: DEFAULT_COMPANY_NAME,
+    company: getCompanyName(),
     return_code: info.returnCode || '—',
     date,
     source_no: info.sourceNo || '—',

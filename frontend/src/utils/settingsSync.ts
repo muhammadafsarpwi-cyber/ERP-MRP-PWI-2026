@@ -1,0 +1,37 @@
+import { refreshCompanyProfile } from './companyProfile';
+import { syncWhatsAppSettingsFromServer } from './whatsappSettingsSync';
+
+/**
+ * Keeps every browser in step with the company-wide settings stored in
+ * PostgreSQL (company profile/logo/NTN/STRN and WhatsApp templates): once on
+ * start-up, then whenever the window regains focus (at most once a minute)
+ * and every 10 minutes while the app stays open.
+ */
+const MIN_INTERVAL_MS = 60_000;
+const POLL_INTERVAL_MS = 10 * 60_000;
+
+let started = false;
+let lastRun = 0;
+
+export async function syncCompanySettingsNow(): Promise<void> {
+  lastRun = Date.now();
+  await Promise.all([refreshCompanyProfile(), syncWhatsAppSettingsFromServer()]);
+}
+
+export function startCompanySettingsSync(): () => void {
+  if (started || typeof window === 'undefined') return () => undefined;
+  started = true;
+  void syncCompanySettingsNow();
+  const onFocus = () => {
+    if (Date.now() - lastRun >= MIN_INTERVAL_MS) void syncCompanySettingsNow();
+  };
+  window.addEventListener('focus', onFocus);
+  const timer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') void syncCompanySettingsNow();
+  }, POLL_INTERVAL_MS);
+  return () => {
+    started = false;
+    window.removeEventListener('focus', onFocus);
+    window.clearInterval(timer);
+  };
+}

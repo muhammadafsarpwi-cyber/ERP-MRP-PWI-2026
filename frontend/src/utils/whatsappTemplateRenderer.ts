@@ -3,7 +3,9 @@ import { currentUserFullName } from './currentUserName';
 
 export const WHATSAPP_SETTINGS_STORAGE_KEY = 'erp_whatsapp_settings_v1';
 export const WHATSAPP_SETTINGS_UPDATED_EVENT = 'pwi:whatsapp-settings-updated';
+/** Fallback only — exports use `getCompanyName()` (live Settings → Profile & Branding value). */
 export const DEFAULT_COMPANY_NAME = 'Pakistan Wire Industries (Pvt.) LTD';
+export { getCompanyName } from './companyProfile';
 
 export type WhatsAppTemplateCategory =
   | 'Raw Material & Inventory'
@@ -1733,6 +1735,10 @@ function ensureCacheListeners(): void {
  * Reads WhatsApp settings from the 0ms in-memory session cache backed by
  * `localStorage['erp_whatsapp_settings_v1']`. Re-parses JSON ONLY when the
  * underlying serialized payload actually changes.
+ *
+ * The browser copy is a CACHE of the company-wide settings stored in
+ * PostgreSQL (`GET /settings/whatsapp`); `whatsappSettingsSync.ts` refreshes
+ * it on start-up, on window focus and after every save.
  */
 export function readWhatsAppSettings(): StoredWhatsAppSettings {
   ensureCacheListeners();
@@ -1766,8 +1772,9 @@ export function readWhatsAppSettings(): StoredWhatsAppSettings {
 }
 
 /**
- * Saves WhatsApp Settings to `localStorage`, updates the 0ms in-memory cache
- * immediately, and notifies all mounted WhatsApp modals/previews.
+ * Writes WhatsApp Settings into the local cache, updates the 0ms in-memory
+ * cache immediately, and notifies all mounted WhatsApp modals/previews.
+ * Persisting for every user goes through `saveWhatsAppSettingsToServer()`.
  */
 export function saveWhatsAppSettings(input: StoredWhatsAppSettings): void {
   ensureCacheListeners();

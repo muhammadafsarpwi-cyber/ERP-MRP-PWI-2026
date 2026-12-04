@@ -1,4 +1,5 @@
 import { IsString, IsNotEmpty, IsOptional, IsEmail, IsEnum, MaxLength, Matches } from 'class-validator';
+import { COMPANY_LOGO_MAX_LENGTH, COMPANY_LOGO_PATTERN, COMPANY_TAX_ID_PATTERN } from '../helpers/company-branding';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { CompanyStatus } from '../entities';
 
@@ -33,6 +34,20 @@ export class CreateCompanyDto {
   @IsOptional()
   @MaxLength(100)
   taxRegistrationNumber?: string;
+
+  @ApiPropertyOptional({ description: 'National Tax Number (NTN)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(30)
+  @Matches(COMPANY_TAX_ID_PATTERN, { message: 'NTN may contain only letters, digits, spaces and hyphens' })
+  ntn?: string;
+
+  @ApiPropertyOptional({ description: 'Sales Tax Registration Number (STRN)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(30)
+  @Matches(COMPANY_TAX_ID_PATTERN, { message: 'STRN may contain only letters, digits, spaces and hyphens' })
+  strn?: string;
 
   @ApiPropertyOptional({ description: 'Email address' })
   @IsEmail()
@@ -119,9 +134,11 @@ export class CreateCompanyDto {
   @MaxLength(20)
   numberFormat?: string;
 
-  @ApiPropertyOptional({ description: 'Logo URL or data URI' })
+  @ApiPropertyOptional({ description: 'Logo URL, site path or PNG/JPEG/WebP/SVG data URI (max ~500 KB image)' })
   @IsString()
   @IsOptional()
+  @MaxLength(COMPANY_LOGO_MAX_LENGTH, { message: 'Company logo is too large. Please upload an image under 500 KB.' })
+  @Matches(COMPANY_LOGO_PATTERN, { message: 'Company logo must be a PNG, JPEG, WebP or SVG image' })
   logoUrl?: string;
 }
 
@@ -155,6 +172,20 @@ export class UpdateCompanyDto {
   @IsOptional()
   @MaxLength(100)
   taxRegistrationNumber?: string;
+
+  @ApiPropertyOptional({ description: 'National Tax Number (NTN)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(30)
+  @Matches(COMPANY_TAX_ID_PATTERN, { message: 'NTN may contain only letters, digits, spaces and hyphens' })
+  ntn?: string;
+
+  @ApiPropertyOptional({ description: 'Sales Tax Registration Number (STRN)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(30)
+  @Matches(COMPANY_TAX_ID_PATTERN, { message: 'STRN may contain only letters, digits, spaces and hyphens' })
+  strn?: string;
 
   @ApiPropertyOptional({ description: 'Email address' })
   @IsEmail()
@@ -241,8 +272,10 @@ export class UpdateCompanyDto {
   @MaxLength(20)
   numberFormat?: string;
 
-  @ApiPropertyOptional({ description: 'Logo URL or data URI' })
+  @ApiPropertyOptional({ description: 'Logo URL, site path or PNG/JPEG/WebP/SVG data URI (max ~500 KB image)' })
   @IsString()
   @IsOptional()
+  @MaxLength(COMPANY_LOGO_MAX_LENGTH, { message: 'Company logo is too large. Please upload an image under 500 KB.' })
+  @Matches(COMPANY_LOGO_PATTERN, { message: 'Company logo must be a PNG, JPEG, WebP or SVG image' })
   logoUrl?: string;
 }

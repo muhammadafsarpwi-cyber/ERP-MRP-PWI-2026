@@ -154,7 +154,18 @@ export interface SettingsNavItem {
   editPermission: string;
   /** `true` for the `/settings` overview (appearance / audio). */
   overview?: boolean;
+  /**
+   * `live`   — a working section stored in PostgreSQL / the theme engine (shown).
+   * `linked` — the working screen lives elsewhere; the entry links to `externalPath` (shown).
+   * `hidden` — not delivered yet, or a browser-only form nothing reads (hidden, URL redirects to /settings).
+   * Defaults to `live`.
+   */
+  availability?: SettingsAvailability;
+  /** Destination for `linked` entries (e.g. `/communication/email-settings`). */
+  externalPath?: string;
 }
+
+export type SettingsAvailability = 'live' | 'linked' | 'hidden';
 
 /**
  * `/settings` — the pre-existing Theme Studio + Background Audio page is kept
@@ -205,6 +216,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'invoice',
+    availability: 'hidden',
     path: '/settings/invoice',
     label: 'Invoice Settings',
     description: 'Invoice layout, numbering and billing configuration',
@@ -214,6 +226,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'payment-details',
+    availability: 'hidden',
     path: '/settings/payment-details',
     label: 'Payment Details',
     description: 'Bank accounts and payment instructions',
@@ -223,6 +236,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'reminders-alerts',
+    availability: 'hidden',
     path: '/settings/reminders-alerts',
     label: 'Reminders & Alerts',
     description: 'Follow-ups, due dates and escalation alerts',
@@ -241,6 +255,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'inventory',
+    availability: 'hidden',
     path: '/settings/inventory',
     label: 'Inventory Options',
     description: 'Stock behaviour, reservations and costing defaults',
@@ -250,6 +265,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'document-options',
+    availability: 'hidden',
     path: '/settings/document-options',
     label: 'Document Options',
     description: 'Shared document behaviour and defaults',
@@ -259,6 +275,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'edit-lock',
+    availability: 'hidden',
     path: '/settings/edit-lock',
     label: 'Edit Lock',
     description: 'Lock posted documents against further editing',
@@ -268,6 +285,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'late-fees',
+    availability: 'hidden',
     path: '/settings/late-fees',
     label: 'Late Fees',
     description: 'Late payment charges and calculation rules',
@@ -277,6 +295,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'loyalty',
+    availability: 'hidden',
     path: '/settings/loyalty',
     label: 'Loyalty Points',
     description: 'Points earning, redemption and expiry rules',
@@ -286,6 +305,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'document-numbering',
+    availability: 'hidden',
     path: '/settings/document-numbering',
     label: 'Document Numbering',
     description: 'Numbering series for ERP documents',
@@ -295,6 +315,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'tax',
+    availability: 'hidden',
     path: '/settings/tax',
     label: 'Tax Settings',
     description: 'Tax codes, rates and application rules',
@@ -304,6 +325,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'currency',
+    availability: 'hidden',
     path: '/settings/currency',
     label: 'Currency & Exchange',
     description: 'Base currency, exchange rates and rounding',
@@ -313,6 +335,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'payment-terms',
+    availability: 'hidden',
     path: '/settings/payment-terms',
     label: 'Payment Terms',
     description: 'Standard payment terms and due-date rules',
@@ -322,15 +345,18 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'organization',
+    availability: 'linked',
+    externalPath: '/organization/divisions',
     path: '/settings/organization',
     label: 'Branches / Divisions',
-    description: 'Branch and division structure used for scope',
+    description: 'Branch and division structure (opens Organization)',
     icon: ApartmentOutlined,
     viewPermissions: [SETTINGS_PERMISSIONS.organization],
     editPermission: 'settings.organization.update',
   },
   {
     id: 'print-templates',
+    availability: 'hidden',
     path: '/settings/print-templates',
     label: 'Print & PDF Templates',
     description: 'Print layouts and PDF templates',
@@ -340,24 +366,29 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'email',
+    availability: 'linked',
+    externalPath: '/communication/email-settings',
     path: '/settings/email',
     label: 'Email Settings',
-    description: 'SMTP sender, reply-to and delivery defaults',
+    description: 'SMTP sender and delivery settings (opens Communication Center)',
     icon: MailOutlined,
     viewPermissions: [SETTINGS_PERMISSIONS.email],
     editPermission: 'settings.email.update',
   },
   {
     id: 'notifications',
+    availability: 'linked',
+    externalPath: '/communication/rules',
     path: '/settings/notifications',
     label: 'Notification Settings',
-    description: 'Channels, rules and notification preferences',
+    description: 'Notification rules and channels (opens Communication Center)',
     icon: NotificationOutlined,
     viewPermissions: [SETTINGS_PERMISSIONS.notifications],
     editPermission: 'settings.notifications.update',
   },
   {
     id: 'security',
+    availability: 'hidden',
     path: '/settings/security',
     label: 'Security & Access',
     description: 'Sessions, password and access policy',
@@ -367,6 +398,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'audit',
+    availability: 'hidden',
     path: '/settings/audit',
     label: 'Audit & Change History',
     description: 'Configuration change history and audit trail',
@@ -376,6 +408,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'data-tools',
+    availability: 'hidden',
     path: '/settings/data-tools',
     label: 'Backup / Data Tools',
     description: 'Backup, export and maintenance utilities',
@@ -385,6 +418,7 @@ export const SETTINGS_CATEGORIES: SettingsNavItem[] = [
   },
   {
     id: 'install-app',
+    availability: 'hidden',
     path: '/settings/install-app',
     label: 'Install App',
     description: 'Install the ERP as a desktop / mobile app',
@@ -491,9 +525,23 @@ export function canAccessSettingsItem(
   return required.length === 0 || required.some((code) => can(code));
 }
 
-/** Filtered navigation for the caller's permission set. */
+/** `true` when the entry is shown in the Settings navigation. */
+export function isSettingsItemShown(item: SettingsNavItem): boolean {
+  return (item.availability ?? 'live') !== 'hidden';
+}
+
+/** Where a navigation entry points: its own route, or the linked module screen. */
+export function settingsNavHref(item: SettingsNavItem): string {
+  return item.availability === 'linked' && item.externalPath ? item.externalPath : item.path;
+}
+
+/**
+ * Filtered navigation for the caller's permission set. Only genuine, working
+ * sections are listed: hidden categories (not delivered yet, or browser-only
+ * forms that nothing in the ERP reads) are left out.
+ */
 export function visibleSettingsNavItems(
   can: (permissionCode: string) => boolean,
 ): SettingsNavItem[] {
-  return SETTINGS_NAV_ITEMS.filter((item) => canAccessSettingsItem(can, item));
+  return SETTINGS_NAV_ITEMS.filter((item) => isSettingsItemShown(item) && canAccessSettingsItem(can, item));
 }

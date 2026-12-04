@@ -1,4 +1,5 @@
 import React from 'react';
+import { getCompanyNameHtml } from '../../utils/companyProfile';
 import { QRCodeSVG } from '@rc-component/qrcode';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DispatchPackage } from '../../services/dispatchPackageService';
@@ -196,7 +197,7 @@ export function generateDispatchPackageHtml(pkg: DispatchPackage): string {
   <body>
     <div class="header-container">
       <div>
-        <h1 class="brand-title">Pakistan Wire Industries (Pvt.) LTD</h1>
+        <h1 class="brand-title">${getCompanyNameHtml()}</h1>
         <p class="brand-subtitle">Enterprise ERP &amp; MRP System &bull; Dispatch &amp; Package Manifest</p>
         <span class="doc-badge">DISPATCH PACKAGE: ${pkg.packageNo}</span>
       </div>
