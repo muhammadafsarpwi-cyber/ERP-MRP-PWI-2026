@@ -568,6 +568,9 @@ const Dashboard: React.FC = () => {
         onRemove={handleRemoveFilter}
       />
 
+      {/* ━━━ KPI SUMMARY ROW ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+      <KpiStrip summary={summary} loading={loading} nav={navigate} />
+
       {/* ━━━ TOP CUSTOMERS CARDS (Total Order Load & Top Sales by Volume) ━━━ */}
       <TopCustomersRow
         loading={secondaryLoading}
@@ -605,9 +608,6 @@ const Dashboard: React.FC = () => {
           loading={secondaryLoading}
         />
       </div>
-
-      {/* ━━━ KPI SUMMARY ROW ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <KpiStrip summary={summary} loading={loading} nav={navigate} />
 
       {/* ━━━ PRODUCTION PERFORMANCE + ACHIEVEMENT ━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       <div className="erp-row erp-row--a">
