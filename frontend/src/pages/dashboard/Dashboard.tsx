@@ -15,7 +15,6 @@ import MachinePerformance from '../../components/dashboard/MachinePerformance';
 import PurchaseOrdersCard from '../../components/dashboard/PurchaseOrdersCard';
 import SalesOrdersCard from '../../components/dashboard/SalesOrdersCard';
 import ProductionPerformance from '../../components/dashboard/ProductionPerformance';
-import ProductionTrend from '../../components/dashboard/ProductionTrend';
 import QuickActions from '../../components/dashboard/QuickActions';
 import TopCustomersRow from '../../components/dashboard/TopCustomersRow';
 import ShopfloorTouchscreenModal from '../../components/dashboard/ShopfloorTouchscreenModal';
@@ -614,23 +613,8 @@ const Dashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* ━━━ PRODUCTION TREND (WIDE, 8/12) + NIPPLE IMPORT ALERT (NARROW, 4/12) ━ */}
-      <div className="erp-row erp-row--a" style={{ marginBottom: 16 }}>
-        <div className="erp-col erp-col--wide">
-          <ProductionTrend
-            trend={trend}
-            loading={loading}
-            nav={navigate}
-            departments={prodSummary?.departments ?? []}
-            filters={appliedFilters}
-            divisionId={appliedFilters.divisionId}
-            divisionCode={divisions.find((d) => d.id === appliedFilters.divisionId)?.divisionCode}
-          />
-        </div>
-        <div className="erp-col erp-col--narrow">
-          <NippleImportAlertBanner variant="card" marginBottom={0} />
-        </div>
-      </div>
+      {/* ━━━ NIPPLE IMPORT ALERT BANNER ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+      <NippleImportAlertBanner marginBottom={16} />
 
       {/* ━━━ DEPARTMENT PERFORMANCE (FULL WIDTH SCORECARD) ━━━━━━━━━━━━━━━━━ */}
       <div style={{ marginBottom: 16 }}>

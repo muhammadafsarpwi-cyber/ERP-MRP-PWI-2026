@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { getCompanyNameHtml } from '../../utils/companyProfile';
 import dayjs from 'dayjs';
-import { Button, Radio, Tooltip } from 'antd';
+import { Button, Radio, Tooltip, theme } from 'antd';
 import {
   ArrowUpOutlined, RightOutlined, BarChartOutlined, PrinterOutlined,
-  RiseOutlined,
+  RiseOutlined, TrophyOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { sortDepartmentsFloorWise, EmptyState, SkeletonChart } from './dashboardShared';
 import type { ProductionSummary, ProductionTrendDay } from '../../services/dashboardService';
@@ -74,7 +74,9 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   divisionId,
   divisionCode,
 }) => {
+  const { token } = theme.useToken();
   const [metricMode, setMetricMode] = useState<'output' | 'scrap' | 'trend'>('output');
+  const [hoveredTrendIdx, setHoveredTrendIdx] = useState<number | null>(null);
 
   // Strict floor-wise order: Straightener → Swaging → Spoke → Spoke Plating → Packing → Dispatch
   const departments = useMemo(() => {
@@ -738,284 +740,405 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
       </div>
 
       {metricMode === 'trend' ? (
-        /* ━━━ MONTH-TO-DATE PRODUCTION TREND VIEW ━━━ */
+        /* ━━━ EXECUTIVE DUAL-AXIS COMBO CHART (Pure Native SVG, Zero Recharts Recursion) ━━━ */
         trendData.length === 0 ? (
           <EmptyState
             icon={<RiseOutlined />}
             title="No trend data recorded for this month"
             desc="Trend appears once daily production entries exist"
           />
-        ) : (
-          <div
-            style={{
-              flex: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'flex-end',
-              position: 'relative',
-              paddingTop: 45,
-              width: '100%',
-            }}
-          >
-            {/* Horizontal Baseline */}
-            <div
-              style={{
-                position: 'absolute',
-                bottom: 34,
-                left: 0,
-                right: 0,
-                borderBottom: '1px solid var(--theme-border, #e2e8f0)',
-              }}
-            />
+        ) : (() => {
+          const fmtAxis = (v: number): string => {
+            const abs = Math.abs(v);
+            if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+            if (abs >= 1_000) return `${(v / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}K`;
+            return String(Math.round(v));
+          };
+          const buildTopRoundedBar = (x: number, y: number, w: number, h: number, r: number): string => {
+            if (h <= 0 || w <= 0) return '';
+            const rad = Math.min(r, w / 2, h);
+            const right = x + w;
+            const bottom = y + h;
+            return `M ${x.toFixed(1)} ${bottom.toFixed(1)} L ${x.toFixed(1)} ${(y + rad).toFixed(1)} Q ${x.toFixed(1)} ${y.toFixed(1)}, ${(x + rad).toFixed(1)} ${y.toFixed(1)} L ${(right - rad).toFixed(1)} ${y.toFixed(1)} Q ${right.toFixed(1)} ${y.toFixed(1)}, ${right.toFixed(1)} ${(y + rad).toFixed(1)} L ${right.toFixed(1)} ${bottom.toFixed(1)} Z`;
+          };
+          const buildSmoothLine = (pts: Array<{ x: number; y: number }>): string => {
+            if (pts.length === 0) return '';
+            if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+            let path = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+            for (let i = 0; i < pts.length - 1; i++) {
+              const p0 = pts[Math.max(0, i - 1)];
+              const p1 = pts[i];
+              const p2 = pts[i + 1];
+              const p3 = pts[Math.min(pts.length - 1, i + 2)];
+              const c1x = p1.x + (p2.x - p0.x) / 6;
+              const c1y = p1.y + (p2.y - p0.y) / 6;
+              const c2x = p2.x - (p3.x - p1.x) / 6;
+              const c2y = p2.y - (p3.y - p1.y) / 6;
+              path += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+            }
+            return path;
+          };
 
-            {/* Daily Trend Bars */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'flex-end',
-                justifyContent: 'space-around',
-                height: 160,
-                padding: '0 4px',
-                position: 'relative',
-                zIndex: 1,
-              }}
-            >
-              {trendData.map((d) => {
-                const isTop = topTrendDay && topTrendDay.date === d.date;
-                const maxBarHeightPx = 120;
-                const tQty = Number(d.targetQuantity || 0);
-                const aQty = Number(d.actualQuantity || 0);
-                const sQty = Number(d.scrapQuantity || 0);
-                const ach = tQty > 0 ? Number(((aQty / tQty) * 100).toFixed(1)) : 0;
+          const points = trendData.map((d) => {
+            const tQty = Number(d.targetQuantity || 0);
+            const aQty = Number(d.actualQuantity || 0);
+            const sQty = Number(d.scrapQuantity || 0);
+            const ach = tQty > 0 ? Number(((aQty / tQty) * 100).toFixed(1)) : 0;
+            const dateObj = new Date(d.date.length === 10 ? `${d.date}T12:00:00` : d.date);
+            const valid = !Number.isNaN(dateObj.getTime());
+            const dateLabel = valid
+              ? dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+              : d.date.slice(5);
+            const dayLong = valid
+              ? dateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+              : d.date;
+            return {
+              date: d.date,
+              dateLabel,
+              dayLong,
+              target: tQty,
+              actual: aQty,
+              scrap: sQty,
+              ach,
+              entryCount: d.entryCount || 0,
+              isSelected: d.date === selectedDate,
+            };
+          });
 
-                const targetHeightPx = maxTrendVal > 0 ? Math.max(8, Math.round((tQty / maxTrendVal) * maxBarHeightPx)) : 8;
-                const actualHeightPx = maxTrendVal > 0 ? Math.max(8, Math.round((aQty / maxTrendVal) * maxBarHeightPx)) : 8;
+          const avgAch = totalTrendTarget > 0 ? Number(((totalTrendActual / totalTrendTarget) * 100).toFixed(1)) : 0;
+          const maxLeft = Math.max(100, maxTrendVal * 1.12);
+          let maxAch = 100;
+          for (const p of points) {
+            if (p.ach > maxAch) maxAch = Math.ceil(p.ach / 10) * 10;
+          }
+          const achDomain = Math.min(200, Math.max(100, maxAch));
 
-                const dateObj = new Date(d.date.length === 10 ? `${d.date}T12:00:00` : d.date);
-                const dateLabel = Number.isNaN(dateObj.getTime())
-                  ? d.date.slice(5)
-                  : dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-                const dayShort = Number.isNaN(dateObj.getTime())
-                  ? ''
-                  : dateObj.toLocaleDateString('en-US', { weekday: 'short' });
-                const dayLong = Number.isNaN(dateObj.getTime())
-                  ? d.date
-                  : dateObj.toLocaleDateString('en-US', { weekday: 'long' });
+          const vbW = 700;
+          const vbH = 225;
+          const padL = 48;
+          const padR = 44;
+          const padT = 14;
+          const padB = 30;
+          const plotW = vbW - padL - padR;
+          const plotH = vbH - padT - padB;
+          const step = plotW / points.length;
+          const barW = Math.min(26, Math.max(6, step * 0.54));
+          const yLeft = (v: number) => padT + plotH - Math.min(1, Math.max(0, v / maxLeft)) * plotH;
+          const yRight = (v: number) => padT + plotH - Math.min(1, Math.max(0, v / achDomain)) * plotH;
 
-                const trendTooltip = (
-                  <div style={{ fontSize: 11, lineHeight: 1.6, padding: '4px 2px', minWidth: 160, color: 'var(--theme-heading, #0f172a)' }}>
-                    <div style={{ fontWeight: 700, marginBottom: 5, color: 'var(--theme-heading, #0f172a)', borderBottom: '1px solid var(--theme-border, #e2e8f0)', paddingBottom: 3 }}>
-                      {dayLong}, {dateLabel}
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: 'var(--theme-text-muted, #64748b)' }}>
-                        <span style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--theme-border-strong, #cbd5e1)' }} />
-                        Target:
-                      </span>
-                      <strong>{tQty.toLocaleString()} Pcs</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#0d9488' }}>
-                        <span style={{ width: 8, height: 8, borderRadius: 2, background: '#0d9488' }} />
-                        Actual:
-                      </span>
-                      <strong style={{ color: '#0d9488' }}>{aQty.toLocaleString()} Pcs</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#f43f5e' }}>
-                        <span style={{ width: 8, height: 8, borderRadius: 2, background: '#f43f5e' }} />
-                        Scrap:
-                      </span>
-                      <strong style={{ color: '#f43f5e' }}>{sQty.toLocaleString()} Kg</strong>
-                    </div>
-                    <div style={{ marginTop: 4, paddingTop: 4, borderTop: '1px solid var(--theme-border, #e2e8f0)', display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: 'var(--theme-text-muted, #64748b)' }}>Achievement:</span>
-                      <strong style={{ color: ach >= 80 ? '#10b981' : ach >= 70 ? '#f59e0b' : '#ef4444' }}>
-                        {ach}%
-                      </strong>
-                    </div>
-                    {d.entryCount > 0 && (
-                      <div style={{ marginTop: 2, color: 'var(--theme-text-muted, #94a3b8)', fontSize: 10, textAlign: 'right' }}>
-                        {d.entryCount} entries recorded
-                      </div>
-                    )}
-                  </div>
-                );
+          const slots = points.map((pt, idx) => {
+            const cx = padL + step * idx + step / 2;
+            const barY = yLeft(pt.actual);
+            const barH = Math.max(pt.actual > 0 ? 3 : 0, padT + plotH - barY);
+            const targetY = yLeft(pt.target);
+            const achY = yRight(Math.min(achDomain, pt.ach));
+            return { pt, idx, cx, barX: cx - barW / 2, barY, barW, barH, targetY, achY };
+          });
 
-                return (
-                  <Tooltip
-                    key={d.date}
-                    title={trendTooltip}
-                    placement="top"
-                    overlayClassName="erp-dashboard-tooltip"
-                    overlayInnerStyle={{
-                      background: 'var(--theme-card-bg, #ffffff)',
-                      color: 'var(--theme-heading, #0f172a)',
-                      border: '1px solid var(--theme-border, #e2e8f0)',
+          const targetPath = slots
+            .map((s, i) => `${i === 0 ? 'M' : 'L'} ${s.cx.toFixed(1)} ${s.targetY.toFixed(1)}`)
+            .join(' ');
+          const achPath = buildSmoothLine(slots.map((s) => ({ x: s.cx, y: s.achY })));
+          const leftTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => ({
+            y: padT + plotH * (1 - f),
+            label: fmtAxis(maxLeft * f),
+          }));
+          const rightTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => ({
+            y: padT + plotH * (1 - f),
+            label: `${Math.round(achDomain * f)}%`,
+          }));
+          const xEvery = points.length > 18 ? 3 : points.length > 10 ? 2 : 1;
+          const hovered = hoveredTrendIdx !== null ? slots[hoveredTrendIdx] : null;
+          const peakPt = topTrendDay ? points.find((p) => p.date === topTrendDay.date) : null;
+          const achPillColor =
+            avgAch >= 80
+              ? { fg: token.colorSuccessText, bg: token.colorSuccessBg, bd: token.colorSuccessBorder }
+              : avgAch >= 65
+                ? { fg: token.colorWarningText, bg: token.colorWarningBg, bd: token.colorWarningBorder }
+                : { fg: token.colorErrorText, bg: token.colorErrorBg, bd: token.colorErrorBorder };
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
+              {/* Compact Header Summary Pills + Inline Legend */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: achPillColor.fg,
+                      background: achPillColor.bg,
+                      border: `1px solid ${achPillColor.bd}`,
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <ThunderboltOutlined style={{ fontSize: 10 }} />
+                    Avg Achievement: {avgAch}%
+                  </span>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      color: token.colorPrimaryText,
+                      background: token.colorPrimaryBg,
+                      border: `1px solid ${token.colorPrimaryBorder}`,
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    Total Actual: <strong>{totalTrendActual.toLocaleString()}</strong>
+                  </span>
+                  {peakPt && peakPt.actual > 0 && (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: token.colorWarningText,
+                        background: token.colorWarningBg,
+                        border: `1px solid ${token.colorWarningBorder}`,
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      <TrophyOutlined style={{ fontSize: 10 }} />
+                      Peak: <strong>{peakPt.dateLabel}</strong> ({fmtAxis(peakPt.actual)})
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 12,
+                    fontSize: 11,
+                    color: token.colorTextSecondary,
+                    padding: '3px 10px',
+                    borderRadius: 8,
+                    background: token.colorFillAlter,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span style={{ width: 10, height: 10, borderRadius: 3, background: token.colorPrimary, display: 'inline-block' }} />
+                    Actual
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span style={{ width: 14, height: 0, borderTop: `2px dashed ${token.colorTextSecondary}`, display: 'inline-block' }} />
+                    Target
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: token.colorWarning, display: 'inline-block' }} />
+                    Achievement %
+                  </span>
+                </div>
+              </div>
+
+              {/* Dual-Axis SVG Chart */}
+              <div
+                style={{ position: 'relative', width: '100%', minHeight: 215 }}
+                onMouseLeave={() => setHoveredTrendIdx(null)}
+              >
+                <svg
+                  viewBox={`0 0 ${vbW} ${vbH}`}
+                  preserveAspectRatio="xMidYMid meet"
+                  style={{ width: '100%', height: 225, display: 'block', overflow: 'visible' }}
+                  role="img"
+                  aria-label="Production Trend Dual-Axis Chart"
+                >
+                  {leftTicks.map((t, i) => (
+                    <g key={`pp-grid-${i}`}>
+                      <line
+                        x1={padL}
+                        x2={vbW - padR}
+                        y1={t.y}
+                        y2={t.y}
+                        stroke={token.colorBorderSecondary}
+                        strokeDasharray={i === 0 ? undefined : '3 3'}
+                        strokeWidth={1}
+                      />
+                      <text x={padL - 8} y={t.y + 3.5} textAnchor="end" fontSize="10" fill={token.colorTextSecondary}>
+                        {t.label}
+                      </text>
+                    </g>
+                  ))}
+                  {rightTicks.map((t, i) => (
+                    <text key={`pp-rtick-${i}`} x={vbW - padR + 8} y={t.y + 3.5} textAnchor="start" fontSize="10" fill={token.colorWarningText}>
+                      {t.label}
+                    </text>
+                  ))}
+                  {hovered && (
+                    <rect
+                      x={hovered.cx - step / 2}
+                      y={padT}
+                      width={step}
+                      height={plotH}
+                      fill={token.colorFillAlter}
+                      opacity={0.75}
+                      rx={4}
+                    />
+                  )}
+                  {slots.map((s) => (
+                    <path
+                      key={`pp-bar-${s.pt.date}`}
+                      d={buildTopRoundedBar(s.barX, s.barY, s.barW, s.barH, 5)}
+                      fill={s.pt.isSelected ? token.colorSuccess : token.colorPrimary}
+                      fillOpacity={hoveredTrendIdx === s.idx || s.pt.isSelected ? 1 : 0.82}
+                    />
+                  ))}
+                  <path
+                    d={targetPath}
+                    fill="none"
+                    stroke={token.colorTextSecondary}
+                    strokeWidth={1.8}
+                    strokeDasharray="5 4"
+                    pointerEvents="none"
+                  />
+                  <path
+                    d={achPath}
+                    fill="none"
+                    stroke={token.colorWarning}
+                    strokeWidth={2.4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    pointerEvents="none"
+                  />
+                  {slots.map((s) => (
+                    <circle
+                      key={`pp-dot-${s.pt.date}`}
+                      cx={s.cx}
+                      cy={s.achY}
+                      r={hoveredTrendIdx === s.idx ? 5.2 : 3.4}
+                      fill={token.colorWarning}
+                      stroke={token.colorBgContainer}
+                      strokeWidth={hoveredTrendIdx === s.idx ? 2 : 1.5}
+                      pointerEvents="none"
+                    />
+                  ))}
+                  {slots.map((s) => {
+                    if (s.idx % xEvery !== 0 && s.idx !== slots.length - 1) return null;
+                    return (
+                      <text
+                        key={`pp-xlbl-${s.pt.date}`}
+                        x={s.cx}
+                        y={vbH - 8}
+                        textAnchor="middle"
+                        fontSize="10"
+                        fontWeight={s.pt.isSelected ? 700 : 500}
+                        fill={s.pt.isSelected ? token.colorPrimary : token.colorTextSecondary}
+                      >
+                        {s.pt.dateLabel}
+                      </text>
+                    );
+                  })}
+                  {slots.map((s) => (
+                    <rect
+                      key={`pp-hit-${s.pt.date}`}
+                      x={s.cx - step / 2}
+                      y={padT}
+                      width={step}
+                      height={plotH}
+                      fill="transparent"
+                      onMouseEnter={() => setHoveredTrendIdx(s.idx)}
+                    />
+                  ))}
+                </svg>
+
+                {hovered && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 6,
+                      left:
+                        hovered.cx / vbW > 0.65
+                          ? `calc(${((hovered.cx / vbW) * 100).toFixed(1)}% - 196px)`
+                          : `calc(${((hovered.cx / vbW) * 100).toFixed(1)}% + 12px)`,
+                      pointerEvents: 'none',
+                      zIndex: 10,
+                      background: token.colorBgElevated,
+                      border: `1px solid ${token.colorBorderSecondary}`,
                       borderRadius: 10,
-                      padding: '8px 12px',
-                      boxShadow: '0 10px 25px -4px rgba(0, 0, 0, 0.25)',
+                      padding: '9px 12px',
+                      boxShadow: token.boxShadowSecondary,
+                      minWidth: 180,
+                      color: token.colorText,
+                      fontSize: 12,
                     }}
                   >
                     <div
                       style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        flex: 1,
-                        height: '100%',
-                        justifyContent: 'flex-end',
-                        position: 'relative',
-                        cursor: 'pointer',
-                        padding: '0 2px',
-                        transition: 'transform 0.15s ease',
-                      }}
-                      onMouseEnter={(e) => {
-                        (e.currentTarget as HTMLElement).style.filter = 'brightness(1.15)';
-                      }}
-                      onMouseLeave={(e) => {
-                        (e.currentTarget as HTMLElement).style.filter = 'none';
+                        fontWeight: 700,
+                        fontSize: 12.5,
+                        color: token.colorText,
+                        marginBottom: 6,
+                        paddingBottom: 5,
+                        borderBottom: `1px solid ${token.colorBorderSecondary}`,
                       }}
                     >
-                      {/* Floating pill pinned above top trend day */}
-                      {isTop && (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            top: -42,
-                            background: '#0d9488',
-                            color: '#ffffff',
-                            borderRadius: 8,
-                            padding: '3px 8px',
-                            fontSize: 10,
-                            fontWeight: 700,
-                            boxShadow: '0 4px 10px rgba(13, 148, 136, 0.35)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            whiteSpace: 'nowrap',
-                            zIndex: 3,
-                          }}
-                        >
-                          <span>{aQty.toLocaleString()} Pcs</span>
-                          <span style={{ fontSize: 8.5, opacity: 0.9, fontWeight: 500 }}>
-                            {dayShort}, {dateLabel} · Top
-                          </span>
-                          <div
-                            style={{
-                              position: 'absolute',
-                              bottom: -4,
-                              left: '50%',
-                              transform: 'translateX(-50%)',
-                              width: 0,
-                              height: 0,
-                              borderLeft: '4px solid transparent',
-                              borderRight: '4px solid transparent',
-                              borderTop: '4px solid #0d9488',
-                            }}
-                          />
-                        </div>
-                      )}
-
-                      {/* Target & Actual Bars */}
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'flex-end',
-                          justifyContent: 'center',
-                          gap: 3,
-                          height: 120,
-                          width: '100%',
-                        }}
-                      >
-                        {/* Target Bar */}
-                        <div
-                          style={{
-                            width: 8,
-                            height: `${targetHeightPx}px`,
-                            background: 'var(--theme-border-strong, #cbd5e1)',
-                            borderRadius: '3px 3px 0 0',
-                            transition: 'all 0.3s ease',
-                          }}
-                        />
-                        {/* Actual Bar */}
-                        <div
-                          style={{
-                            width: 10,
-                            height: `${actualHeightPx}px`,
-                            background: ach >= 80 ? '#0d9488' : ach >= 70 ? '#f59e0b' : '#ef4444',
-                            borderRadius: '3px 3px 0 0',
-                            transition: 'all 0.3s ease',
-                          }}
-                        />
+                      {hovered.pt.dayLong}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14 }}>
+                        <span style={{ color: token.colorTextSecondary }}>Target:</span>
+                        <strong style={{ color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>
+                          {hovered.pt.target.toLocaleString()}
+                        </strong>
                       </div>
-
-                      {/* X-Axis Date & Day of Week Labels */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14 }}>
+                        <span style={{ color: token.colorTextSecondary }}>Actual:</span>
+                        <strong style={{ color: token.colorPrimary, fontVariantNumeric: 'tabular-nums' }}>
+                          {hovered.pt.actual.toLocaleString()}
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14 }}>
+                        <span style={{ color: token.colorTextSecondary }}>Scrap:</span>
+                        <strong style={{ color: token.colorError, fontVariantNumeric: 'tabular-nums' }}>
+                          {hovered.pt.scrap.toLocaleString()}
+                        </strong>
+                      </div>
                       <div
                         style={{
                           display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'center',
-                          marginTop: 6,
-                          lineHeight: 1.15,
+                          justifyContent: 'space-between',
+                          gap: 14,
+                          paddingTop: 4,
+                          borderTop: `1px solid ${token.colorBorderSecondary}`,
                         }}
                       >
-                        <span
+                        <span style={{ color: token.colorTextSecondary }}>Achievement:</span>
+                        <strong
                           style={{
-                            fontSize: 9,
-                            fontWeight: isTop ? 700 : 600,
-                            color: isTop ? 'var(--theme-heading, #0f172a)' : 'var(--theme-text-muted, #475569)',
-                            whiteSpace: 'nowrap',
+                            color:
+                              hovered.pt.ach >= 80
+                                ? token.colorSuccess
+                                : hovered.pt.ach >= 65
+                                  ? token.colorWarning
+                                  : token.colorError,
+                            fontVariantNumeric: 'tabular-nums',
                           }}
                         >
-                          {dateLabel}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: 8,
-                            fontWeight: isTop ? 700 : 500,
-                            color: isTop ? '#0d9488' : 'var(--theme-text-muted, #94a3b8)',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {dayShort}
-                        </span>
+                          {hovered.pt.ach}%
+                        </strong>
                       </div>
                     </div>
-                  </Tooltip>
-                );
-              })}
-            </div>
-
-            {/* Bottom Trend Legend */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                paddingTop: 10,
-                marginTop: 6,
-                borderTop: '1px dashed var(--theme-border, #f1f5f9)',
-                fontSize: 11,
-                color: 'var(--theme-text-muted, #64748b)',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <div style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--theme-border-strong, #cbd5e1)' }} />
-                  <span>Daily Target</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <div style={{ width: 10, height: 10, borderRadius: 2, background: '#0d9488' }} />
-                  <span>Daily Actual Output</span>
-                </div>
+                  </div>
+                )}
               </div>
-              <span style={{ fontSize: 10, color: 'var(--theme-text-muted, #94a3b8)' }}>
-                {daysCount} Days Active (Month to Date)
-              </span>
             </div>
-          </div>
-        )
+          );
+        })()
       ) : departments.length === 0 ? (
         <EmptyState
           icon={<BarChartOutlined />}
