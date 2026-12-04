@@ -1583,14 +1583,23 @@ export class RawMaterialReceivingService implements OnModuleInit {
       differenceTotal += gp - rc;
     }
 
-    let poCode: string | null = header.reference || null;
-    if (header.purchaseOrderId && !poCode) {
+    // The linked order's own number wins over the free-text reference, so the
+    // WhatsApp "PO Number" and the screen always show the real PO.
+    let poCode: string | null = null;
+    if (header.purchaseOrderId) {
       const poRows = await this.receiptRepo.manager.query(
         `SELECT po_code FROM purchase_orders WHERE id = $1`,
         [header.purchaseOrderId],
       );
-      if (poRows.length > 0) poCode = poRows[0].po_code;
+      if (poRows.length > 0) poCode = poRows[0].po_code || null;
+    } else if ((header as any).productionOrderId) {
+      const prodRows = await this.receiptRepo.manager.query(
+        `SELECT order_number FROM production_orders WHERE id = $1`,
+        [(header as any).productionOrderId],
+      );
+      if (prodRows.length > 0) poCode = prodRows[0].order_number || null;
     }
+    poCode = poCode || header.reference || null;
 
     return {
       ...header,

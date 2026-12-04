@@ -121,6 +121,8 @@ export function buildReceiptWhatsAppMessage(info: ShareReceiptInfo): string {
     company: getCompanyName(),
     receipt_code: info.receiptCode || '—',
     gate_pass_no: info.gatePassNo || '—',
+    // `{po_number}` is the documented placeholder; `{po_no}` keeps older saved templates working.
+    po_number: info.poCode || '—',
     po_no: info.poCode || '—',
     source_no: info.sourceNo || '—',
     doc_no: info.gatePassNo || info.receiptCode || '—',

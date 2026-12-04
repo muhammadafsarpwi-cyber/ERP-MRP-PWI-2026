@@ -1716,6 +1716,12 @@ const RawMaterialReceiving: React.FC = () => {
   const buildShareInfoFromValues = useCallback((receiptCode: string, values: any): ShareReceiptInfo => ({
     receiptCode,
     gatePassNo: values.gatePassNo || undefined,
+    // The PO picker stores the order id in `productionOrderId`; resolve its code
+    // (purchase order or production order), else the saved reference.
+    poCode: (() => {
+      const po = (refData?.productionOrders || []).find((p: any) => p.id === values.productionOrderId);
+      return po?.po_code || po?.order_number || values.reference || undefined;
+    })(),
     sourceNo: values.sourceNo || undefined,
     heatNumber: values.heatNumber || undefined,
     receiptDate: values.receiptDate ? values.receiptDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
@@ -1747,7 +1753,12 @@ const RawMaterialReceiving: React.FC = () => {
   const buildShareInfoFromDetail = useCallback((d: ReceiptHeader): ShareReceiptInfo => ({
     receiptCode: d.receiptCode,
     gatePassNo: d.gatePassNo || undefined,
-    poCode: (d as any).poCode || d.reference || undefined,
+    poCode:
+      (d as any).poCode ||
+      (d as any).purchaseOrder?.poCode ||
+      d.reference ||
+      (refData?.productionOrders || []).find((p: any) => p.id === (d.purchaseOrderId || d.productionOrderId))?.po_code ||
+      undefined,
     sourceNo: d.sourceNo || undefined,
     heatNumber: d.heatNumber || undefined,
     receiptDate: d.receiptDate,
@@ -1770,7 +1781,7 @@ const RawMaterialReceiving: React.FC = () => {
     gatePassTotal: Number(d.gatePassTotal || 0),
     receivedTotal: Number(d.receivedTotal || 0),
     differenceTotal: Number(d.differenceTotal || 0),
-  }), []);
+  }), [refData]);
 
   const openWaShare = useCallback((info: ShareReceiptInfo, receiptId?: string | null) => {
     setWaShareInfo(info);

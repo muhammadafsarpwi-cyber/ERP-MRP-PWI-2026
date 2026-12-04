@@ -105,7 +105,7 @@ export const DEFAULT_RM_RECEIPT_TEMPLATE = `*{company}*
 *Receipt Date:* {date}
 *Receipt Code:* {receipt_code}
 *Gate Pass No:* {gate_pass_no}
-*PO Number:* {po_no}
+*PO Number:* {po_number}
 *Source / DC No:* {source_no}
 *Heat Number:* {heat_number}
 *Warehouse:* {warehouse}
@@ -832,6 +832,7 @@ export const WHATSAPP_TEMPLATE_REGISTRY: readonly WhatsAppTemplateDefinition[] =
       '{date}',
       '{receipt_code}',
       '{gate_pass_no}',
+      '{po_number}',
       '{po_no}',
       '{source_no}',
       '{heat_number}',
