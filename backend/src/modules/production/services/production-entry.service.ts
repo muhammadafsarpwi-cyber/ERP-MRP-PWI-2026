@@ -1682,6 +1682,8 @@ addToDept(org, {
         'pe.targetQuantity',
         'pe.actualQuantity',
         'pe.operatorName',
+        // Remarks / Reason: the fleet WhatsApp report prints it below 70%.
+        'pe.remarks',
         'item.name',
         'uom.code',
         'uom.symbol',

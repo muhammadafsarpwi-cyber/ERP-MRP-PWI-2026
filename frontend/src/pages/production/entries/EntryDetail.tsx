@@ -1870,6 +1870,19 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
         <KpiCell label="Downtime" value={`${formatNumber(totalDowntime, 2)}h`} sub={remaining != null ? `remaining ${formatNumber(remaining, 2)}h` : undefined} accent={totalDowntime > 0 ? 'warn' : undefined} icon={<FieldTimeOutlined />} />
       </Row>
 
+      {/* Remarks / Reason — always visible (required on the form below 70% achievement). */}
+      <Alert
+        type={ach < 70 ? 'warning' : 'info'}
+        showIcon
+        style={{ marginTop: 8, borderRadius: 8 }}
+        message={<Text strong>Remarks / Reason</Text>}
+        description={
+          String(entry.remarks ?? '').trim()
+            ? <span style={{ whiteSpace: 'pre-wrap' }}>{String(entry.remarks).trim()}</span>
+            : <Text type="secondary">Not recorded</Text>
+        }
+      />
+
       {/* ── Step-to-Step Interactive Navigation Ribbon ── */}
       <div
         style={{

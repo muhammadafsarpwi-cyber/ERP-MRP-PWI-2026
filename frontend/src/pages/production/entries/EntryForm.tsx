@@ -2349,6 +2349,12 @@ const EntryForm: React.FC<EntryFormProps> = ({
       // the DTO allows.
       delete payload.downtimeEntries;
       delete payload.productionItems;
+      // Remarks / Reason: read from the form store, not only from onFinish
+      // values (antd leaves out fields that are not mounted at submit time, so
+      // a full-downtime or collapsed layout could drop the operator's reason).
+      // Always sent on create and update; null clears it.
+      const remarksValue = form.getFieldValue('remarks') ?? values.remarks;
+      payload.remarks = String(remarksValue ?? '').trim() || null;
       if (values.downtimeReasonId !== undefined) {
         payload.downtimeReasonId = (values.downtimeReasonId as string | null) ?? null;
       } else {
