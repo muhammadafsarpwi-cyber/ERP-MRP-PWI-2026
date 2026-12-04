@@ -30,7 +30,7 @@ import './dashboard.css';
 import { filterItemOverview } from './itemSearch';
 import dashboardService, {
   ActivityItem, AlertItem, DashboardFilters as DashboardFiltersType, DashboardScheduleItem,
-  DashboardSummary, InventorySummary, ItemOverview as ItemOverviewType, ItemRoute,
+  DashboardSummary, ExecutiveKpis, InventorySummary, ItemOverview as ItemOverviewType, ItemRoute,
   MachinePerformanceItem, ProductionSummary, ProductionTrendDay, PurchaseOrderSummary, SalesOrderSummary,
 } from '../../services/dashboardService';
 import { tabSessionCache } from '../../services/tabSessionCache';
@@ -74,6 +74,7 @@ const findDefaultDivision = (
 
 interface MainDashboardTabCache {
   summary: DashboardSummary | null;
+  execKpis?: ExecutiveKpis | null;
   prodSummary: ProductionSummary | null;
   trend: ProductionTrendDay[];
   machinePerf: MachinePerformanceItem[];
@@ -155,6 +156,7 @@ const Dashboard: React.FC = () => {
   const [secondaryLoading, setSecondaryLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<DashboardSummary | null>(() => cachedTab?.summary ?? null);
+  const [execKpis, setExecKpis] = useState<ExecutiveKpis | null>(() => cachedTab?.execKpis ?? null);
   const [prodSummary, setProdSummary] = useState<ProductionSummary | null>(() => cachedTab?.prodSummary ?? null);
   const [trend, setTrend] = useState<ProductionTrendDay[]>(() => cachedTab?.trend ?? []);
   const [machinePerf, setMachinePerf] = useState<MachinePerformanceItem[]>(() => cachedTab?.machinePerf ?? []);
@@ -247,7 +249,7 @@ const Dashboard: React.FC = () => {
     // Session cache writer — always persists the freshest slice we have.
     const persistCache = (slice: Partial<MainDashboardTabCache>) => {
       tabSessionCache.set<MainDashboardTabCache>(MAIN_DASHBOARD_TAB_ID, {
-        summary, prodSummary, trend, machinePerf, itemOverview, inventory,
+        summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory,
         alerts, activity, poSummary, soSummary,
         appliedFilters: effectiveFilters,
         dateRangePreset,
@@ -261,14 +263,17 @@ const Dashboard: React.FC = () => {
       // Achievement Overview, Production Trend and Department Performance.
       // They are released as soon as they land, without waiting for the heavy
       // lower sections below.
-      const [sumRes, prodRes, trendRes] = await Promise.allSettled([
+      const [sumRes, prodRes, trendRes, execRes] = await Promise.allSettled([
         dashboardService.getSummary(effectiveFilters),
         dashboardService.getProduction(effectiveFilters),
         dashboardService.getProductionTrend(31, effectiveFilters),
+        dashboardService.getExecutiveKpis(effectiveFilters),
       ]);
       if (seq !== fetchSeqRef.current) return; // superseded by a newer request
 
-      const criticalFailed = [sumRes, prodRes, trendRes].some(r => r.status === 'rejected');
+      const criticalFailed = [sumRes, prodRes, trendRes, execRes].some(r => r.status === 'rejected');
+      const nextExecKpis = execRes.status === 'fulfilled' && execRes.value.success ? execRes.value.data : null;
+      setExecKpis(nextExecKpis);
       if (sumRes.status === 'fulfilled' && sumRes.value.success) {
         setSummary(sumRes.value.data);
         if (sumRes.value.data.productionEntries?.lastEntryDate) {
@@ -282,6 +287,7 @@ const Dashboard: React.FC = () => {
       setLoading(false);
       persistCache({
         summary: sumRes.status === 'fulfilled' && sumRes.value.success ? sumRes.value.data : summary,
+        execKpis: nextExecKpis,
         prodSummary: prodRes.status === 'fulfilled' && prodRes.value.success ? prodRes.value.data : prodSummary,
         trend: trendRes.status === 'fulfilled' && trendRes.value.success ? trendRes.value.data : trend,
         lastEntryDate: sumRes.status === 'fulfilled' && sumRes.value.success ? (sumRes.value.data.productionEntries?.lastEntryDate ?? lastEntryDate) : lastEntryDate,
@@ -344,7 +350,7 @@ const Dashboard: React.FC = () => {
       setLoading(false);
       setSecondaryLoading(false);
     }
-  }, [appliedFilters, dateRangePreset, summary, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary]);
+  }, [appliedFilters, dateRangePreset, summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary]);
 
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
@@ -521,7 +527,7 @@ const Dashboard: React.FC = () => {
     <TabKeepAlive
       tabId={MAIN_DASHBOARD_TAB_ID}
       load={loadInitial}
-      serialize={() => ({ summary, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary, appliedFilters, dateRangePreset, lastEntryDate, customRange })}
+      serialize={() => ({ summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary, appliedFilters, dateRangePreset, lastEntryDate, customRange })}
     >
       <div className="erp-dashboard">
         <DashboardHeader
@@ -555,7 +561,14 @@ const Dashboard: React.FC = () => {
       />
 
       {/* ━━━ KPI SUMMARY ROW ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <KpiStrip summary={summary} loading={loading} nav={navigate} />
+      <KpiStrip
+        kpis={execKpis}
+        summary={summary}
+        loading={loading}
+        dateRangePreset={dateRangePreset}
+        divisionLabel={divisions.find((d) => d.id === appliedFilters.divisionId)?.name}
+        nav={navigate}
+      />
 
       {/* ━━━ TOP CUSTOMERS CARDS (Total Order Load & Top Sales by Volume) ━━━ */}
       <TopCustomersRow

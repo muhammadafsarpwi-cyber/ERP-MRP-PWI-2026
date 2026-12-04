@@ -29,6 +29,7 @@ import {
   DashboardTopCustomersResponse,
 } from './dashboard-sales-top.util';
 import { lowStockThresholdFactor } from '../../../common/utils/company-settings.util';
+import { isLooseNippleItem } from '../../sales/services/fgr-available.util';
 
 export interface DashboardFilters {
   divisionId?: string;
@@ -65,6 +66,56 @@ const localToday = (): string => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+
+/** Quantity per canonical unit (PCS, MTR, COIL, KG, …). */
+export type ExecutiveUnitTotals = Record<string, number>;
+
+export interface ExecutiveKpis {
+  /** SPOKE → PCS / GRS · CTN, CABLE → MTR / COIL, ALL → multi-unit summary. */
+  divisionKind: 'SPOKE' | 'CABLE' | 'ALL' | 'OTHER';
+  divisionCode: string | null;
+  dateFrom: string | null;
+  dateTo: string | null;
+  production: {
+    actual: number;
+    target: number;
+    achievementPct: number;
+    entries: number;
+    itemsProduced: number;
+    units: Record<string, { actual: number; target: number }>;
+  };
+  dispatch: {
+    dispatched: ExecutiveUnitTotals;
+    readyStock: ExecutiveUnitTotals;
+    fulfillmentPct: number;
+    customers: number;
+    shipments: number;
+  };
+  maintenance: { created: number; closed: number; open: number; completionPct: number };
+  lowStock: { items: number; outOfStock: number; bufferPercent: number };
+  purchaseOrders: { open: number; overdue: number; onTime: number; onTimePct: number };
+}
+
+/** Folds a UOM code into its canonical unit: GRS / DOZ → PCS, KM → MTR. */
+export function normalizeExecutiveUom(code?: string | null): { unit: string; factor: number } {
+  const c = String(code ?? '').toUpperCase().trim();
+  if (['PCS', 'PC', 'EA', 'NOS', 'PIECE', 'PIECES'].includes(c)) return { unit: 'PCS', factor: 1 };
+  if (c === 'GRS' || c === 'GROSS') return { unit: 'PCS', factor: 144 };
+  if (c === 'DOZ' || c === 'DZ') return { unit: 'PCS', factor: 12 };
+  if (['MTR', 'M', 'METER', 'METRE', 'METERS', 'METRES'].includes(c)) return { unit: 'MTR', factor: 1 };
+  if (c === 'KM') return { unit: 'MTR', factor: 1000 };
+  if (c === 'COIL' || c === 'COILS') return { unit: 'COIL', factor: 1 };
+  if (c === 'KG' || c === 'KGS') return { unit: 'KG', factor: 1 };
+  return { unit: c || 'PCS', factor: 1 };
+}
+
+export function executiveDivisionKind(code?: string | null, name?: string | null, hasDivision = true): ExecutiveKpis['divisionKind'] {
+  if (!hasDivision) return 'ALL';
+  const text = `${code ?? ''} ${name ?? ''}`.toUpperCase();
+  if (text.includes('SPD') || text.includes('SPOKE')) return 'SPOKE';
+  if (text.includes('CCD') || text.includes('CABLE')) return 'CABLE';
+  return 'OTHER';
+}
 
 @Injectable()
 export class DashboardService {
@@ -364,6 +415,251 @@ export class DashboardService {
       inventory: {
         totalStockValue: Number(totalStockValue?.total ?? 0),
         lowStockItems,
+      },
+    };
+  }
+
+  /**
+   * Executive KPI strip — five headline gauges for the Main Dashboard, scoped
+   * by the top Division filter and the Date Range (`dateFrom` / `dateTo`):
+   * production output vs target, dispatch vs ready FG stock, maintenance job
+   * cards, low-stock alerts and open / overdue purchase orders.
+   */
+  async getExecutiveKpis(companyId: string, filters?: DashboardFilters): Promise<ExecutiveKpis> {
+    const allowed = filters?.allowedDivisionIds;
+    const divisionId = filters?.divisionId;
+    const dateFrom = filters?.dateFrom;
+    const dateTo = filters?.dateTo;
+    const manager = this.entryRepo.manager;
+    const today = localToday();
+    const num = (v: unknown) => Number(v ?? 0) || 0;
+    const round2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+    const pct = (a: number, b: number) => (b > 0 ? round2((a / b) * 100) : 0);
+
+    const division = divisionId
+      ? await this.divisionRepo.findOne({ where: { id: divisionId, companyId }, select: ['id', 'divisionCode', 'name'] })
+      : null;
+    const divisionKind = executiveDivisionKind(division?.divisionCode, division?.name, Boolean(divisionId));
+
+    const empty: ExecutiveKpis = {
+      divisionKind,
+      divisionCode: division?.divisionCode ?? null,
+      dateFrom: dateFrom ?? null,
+      dateTo: dateTo ?? null,
+      production: { actual: 0, target: 0, achievementPct: 0, entries: 0, itemsProduced: 0, units: {} },
+      dispatch: { dispatched: {}, readyStock: {}, fulfillmentPct: 0, customers: 0, shipments: 0 },
+      maintenance: { created: 0, closed: 0, open: 0, completionPct: 0 },
+      lowStock: { items: 0, outOfStock: 0, bufferPercent: 0 },
+      purchaseOrders: { open: 0, overdue: 0, onTime: 0, onTimePct: 100 },
+    };
+    if (Array.isArray(allowed) && allowed.length === 0) return empty;
+
+    /** Builds `$n` parameters for one raw query. */
+    const sqlParams = () => {
+      const values: unknown[] = [companyId];
+      const add = (v: unknown) => { values.push(v); return `$${values.length}`; };
+      return { values, add };
+    };
+
+    // ── 1. Production output vs target ──
+    const prod = sqlParams();
+    let prodWhere = `pe.company_id = $1 AND pe.is_active = true`;
+    if (dateFrom) prodWhere += ` AND pe.entry_date >= ${prod.add(dateFrom)}`;
+    if (dateTo) prodWhere += ` AND pe.entry_date <= ${prod.add(dateTo)}`;
+    if (divisionId) { const p = prod.add(divisionId); prodWhere += ` AND (pe.division_id = ${p} OR dep.division_id = ${p})`; }
+    if (allowed) prodWhere += ` AND pe.division_id = ANY(${prod.add(allowed)}::uuid[])`;
+    const prodFrom = `
+      FROM production_entries pe
+      INNER JOIN departments dep ON dep.id = pe.department_id AND dep.is_active = true AND dep.status = 'ACTIVE'
+      LEFT JOIN uoms u ON u.id = pe.uom_id
+      WHERE ${prodWhere}`;
+
+    // ── 2. Dispatch (period) and ready FG stock (now) ──
+    const disp = sqlParams();
+    let dispWhere = `sd.company_id = $1 AND sd.deleted_at IS NULL
+      AND UPPER(COALESCE(sd.status, '')) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')`;
+    if (dateFrom) dispWhere += ` AND COALESCE(sd.delivery_date, sd.created_at::date) >= ${disp.add(dateFrom)}`;
+    if (dateTo) dispWhere += ` AND COALESCE(sd.delivery_date, sd.created_at::date) <= ${disp.add(dateTo)}`;
+    if (divisionId) dispWhere += ` AND COALESCE(hso.division_id, i.division_id) = ${disp.add(divisionId)}`;
+    if (allowed) dispWhere += ` AND COALESCE(hso.division_id, i.division_id) = ANY(${disp.add(allowed)}::uuid[])`;
+    const dispFrom = `
+      FROM erp_sales.sales_delivery_lines sdl
+      INNER JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
+      LEFT JOIN erp_sales.sales_orders hso ON hso.id = sd.sales_order_id AND hso.deleted_at IS NULL
+      LEFT JOIN items i ON i.id = sdl.item_id
+      LEFT JOIN uoms u ON u.id = sdl.uom_id
+      LEFT JOIN uoms su ON su.id = i.sales_uom_id
+      LEFT JOIN uoms bu ON bu.id = i.base_uom_id
+      WHERE ${dispWhere}`;
+
+    const fg = sqlParams();
+    let fgWhere = `ib.company_id = $1 AND ib.status = 'ACTIVE' AND ib.on_hand > 0
+      AND w.is_active = true
+      AND (w.warehouse_type = 'FINISHED_GOODS' OR UPPER(w.warehouse_code) LIKE '%FGDW%')`;
+    if (divisionId) fgWhere += ` AND COALESCE(i.division_id, w.division_id) = ${fg.add(divisionId)}`;
+    if (allowed) fgWhere += ` AND COALESCE(i.division_id, w.division_id) = ANY(${fg.add(allowed)}::uuid[])`;
+
+    // ── 3. Maintenance job cards ──
+    const mnt = sqlParams();
+    let mntScope = `jc.company_id = $1`;
+    if (divisionId) mntScope += ` AND jc.division_id = ${mnt.add(divisionId)}`;
+    if (allowed) mntScope += ` AND jc.division_id = ANY(${mnt.add(allowed)}::uuid[])`;
+    const inPeriod = (col: string) => {
+      const parts: string[] = [];
+      if (dateFrom) parts.push(`${col}::date >= ${mnt.add(dateFrom)}`);
+      if (dateTo) parts.push(`${col}::date <= ${mnt.add(dateTo)}`);
+      return parts.length ? parts.join(' AND ') : 'true';
+    };
+    const doneStatuses = `('COMPLETED', 'CLOSED', 'PENDING_VERIFICATION', 'VERIFIED', 'APPROVED')`;
+    const createdCond = inPeriod('jc.requested_at');
+    const closedCond = `jc.current_status IN ${doneStatuses} AND ${inPeriod('COALESCE(jc.closed_at, jc.verified_at, jc.approved_at, jc.completed_at, jc.requested_at)')}`;
+
+    // ── 5. Purchase orders ──
+    const po = sqlParams();
+    let poWhere = `po.company_id = $1 AND UPPER(po.status::text) <> ALL(${po.add(CLOSED_PO_STATUSES)}::text[])`;
+    const todayParam = po.add(today);
+    if (divisionId) poWhere += ` AND po.division_id = ${po.add(divisionId)}`;
+    if (allowed) poWhere += ` AND po.division_id = ANY(${po.add(allowed)}::uuid[])`;
+
+    // ── 4. Low stock (same rule as the summary KPI + Settings buffer) ──
+    const lowStockFactor = await lowStockThresholdFactor(manager, companyId);
+    const lowStockQb = this.inventoryBalanceRepo
+      .createQueryBuilder('ib')
+      .innerJoin(Item, 'i', 'i.id = ib.itemId')
+      .where('ib."company_id" = :companyId', { companyId })
+      .andWhere('ib.status = :status', { status: 'ACTIVE' })
+      .andWhere('i."minimum_stock_level" IS NOT NULL')
+      .andWhere('ib.on_hand <= i."minimum_stock_level" * :lowStockFactor', { lowStockFactor });
+    if (divisionId) lowStockQb.andWhere('i."division_id" = :divisionId', { divisionId });
+    applyDivisionScopeFilter(lowStockQb, 'i.divisionId', allowed);
+
+    type UomRow = { uom: string | null; actual?: string; target?: string; qty?: string };
+    const [prodRows, prodTotals, dispRows, dispCounts, fgRows, mntRow, poRow, lowRow] = await Promise.all([
+      manager.query(
+        `SELECT UPPER(COALESCE(u.code, dep.reporting_uom, 'PCS')) AS uom,
+                COALESCE(SUM(pe.actual_quantity), 0) AS actual,
+                COALESCE(SUM(pe.target_quantity), 0) AS target
+         ${prodFrom}
+         GROUP BY 1`,
+        prod.values,
+      ) as Promise<UomRow[]>,
+      manager.query(
+        `SELECT COUNT(*) AS entries, COUNT(DISTINCT pe.item_id) AS items,
+                COALESCE(SUM(pe.actual_quantity), 0) AS actual,
+                COALESCE(SUM(pe.target_quantity), 0) AS target
+         ${prodFrom}`,
+        prod.values,
+      ) as Promise<Array<{ entries: string; items: string; actual: string; target: string }>>,
+      manager.query(
+        `SELECT UPPER(COALESCE(u.code, su.code, bu.code, 'GRS')) AS uom, COALESCE(SUM(sdl.quantity), 0) AS qty
+         ${dispFrom}
+         GROUP BY 1`,
+        disp.values,
+      ) as Promise<UomRow[]>,
+      manager.query(
+        `SELECT COUNT(DISTINCT sd.customer_id) AS customers, COUNT(DISTINCT sd.id) AS shipments
+         ${dispFrom}`,
+        disp.values,
+      ) as Promise<Array<{ customers: string; shipments: string }>>,
+      manager.query(
+        `SELECT UPPER(COALESCE(u.code, bu.code, 'PCS')) AS uom, i.item_code AS "itemCode", i.name AS "itemName",
+                COALESCE(SUM(ib.on_hand), 0) AS qty
+         FROM inventory_balances ib
+         INNER JOIN warehouses w ON w.id = ib.warehouse_id
+         LEFT JOIN items i ON i.id = ib.item_id
+         LEFT JOIN uoms u ON u.id = ib.uom_id
+         LEFT JOIN uoms bu ON bu.id = i.base_uom_id
+         WHERE ${fgWhere}
+         GROUP BY 1, 2, 3`,
+        fg.values,
+      ) as Promise<Array<UomRow & { itemCode: string | null; itemName: string | null }>>,
+      manager.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE ${createdCond}) AS created,
+           COUNT(*) FILTER (WHERE ${closedCond}) AS closed,
+           COUNT(*) FILTER (WHERE jc.current_status NOT IN ${doneStatuses} AND jc.current_status NOT IN ('CANCELLED', 'REJECTED')) AS open
+         FROM maintenance_job_cards jc
+         WHERE ${mntScope}`,
+        mnt.values,
+      ) as Promise<Array<{ created: string; closed: string; open: string }>>,
+      manager.query(
+        `SELECT COUNT(*) AS open,
+                COUNT(*) FILTER (WHERE po.expected_delivery_date IS NOT NULL AND po.expected_delivery_date < ${todayParam}::date) AS overdue
+         FROM purchase_orders po
+         WHERE ${poWhere}`,
+        po.values,
+      ) as Promise<Array<{ open: string; overdue: string }>>,
+      lowStockQb
+        .select('COUNT(DISTINCT ib.item_id)', 'count')
+        .addSelect('COUNT(DISTINCT ib.item_id) FILTER (WHERE ib.on_hand <= 0)', 'outOfStock')
+        .getRawOne<{ count: string; outOfStock: string }>(),
+    ]);
+
+    const addUnits = (target: ExecutiveUnitTotals, uom: string | null, qty: number) => {
+      const { unit, factor } = normalizeExecutiveUom(uom);
+      target[unit] = round2((target[unit] ?? 0) + qty * factor);
+    };
+
+    const prodUnits: Record<string, { actual: number; target: number }> = {};
+    for (const r of prodRows) {
+      const { unit, factor } = normalizeExecutiveUom(r.uom);
+      const cur = prodUnits[unit] ?? { actual: 0, target: 0 };
+      cur.actual = round2(cur.actual + num(r.actual) * factor);
+      cur.target = round2(cur.target + num(r.target) * factor);
+      prodUnits[unit] = cur;
+    }
+    const pt = prodTotals[0];
+    const prodActual = num(pt?.actual);
+    const prodTarget = num(pt?.target);
+
+    const dispatched: ExecutiveUnitTotals = {};
+    for (const r of dispRows) addUnits(dispatched, r.uom, num(r.qty));
+    const readyStock: ExecutiveUnitTotals = {};
+    for (const r of fgRows) {
+      if (isLooseNippleItem(r.itemCode, r.itemName)) continue;
+      addUnits(readyStock, r.uom, num(r.qty));
+    }
+    const dispatchedSum = Object.values(dispatched).reduce((s, v) => s + v, 0);
+    const readySum = Object.values(readyStock).reduce((s, v) => s + v, 0);
+
+    const created = num(mntRow[0]?.created);
+    const closed = num(mntRow[0]?.closed);
+    const openPos = num(poRow[0]?.open);
+    const overduePos = num(poRow[0]?.overdue);
+
+    return {
+      ...empty,
+      production: {
+        actual: round2(prodActual),
+        target: round2(prodTarget),
+        achievementPct: pct(prodActual, prodTarget),
+        entries: num(pt?.entries),
+        itemsProduced: num(pt?.items),
+        units: prodUnits,
+      },
+      dispatch: {
+        dispatched,
+        readyStock,
+        fulfillmentPct: pct(dispatchedSum, dispatchedSum + readySum),
+        customers: num(dispCounts[0]?.customers),
+        shipments: num(dispCounts[0]?.shipments),
+      },
+      maintenance: {
+        created,
+        closed,
+        open: num(mntRow[0]?.open),
+        completionPct: pct(closed, created),
+      },
+      lowStock: {
+        items: num(lowRow?.count),
+        outOfStock: num(lowRow?.outOfStock),
+        bufferPercent: round2((lowStockFactor - 1) * 100),
+      },
+      purchaseOrders: {
+        open: openPos,
+        overdue: overduePos,
+        onTime: Math.max(0, openPos - overduePos),
+        onTimePct: openPos > 0 ? pct(openPos - overduePos, openPos) : 100,
       },
     };
   }

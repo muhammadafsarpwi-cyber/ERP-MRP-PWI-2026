@@ -23,6 +23,35 @@ export interface DashboardSummary {
   inventory: { totalStockValue: number; lowStockItems: number };
 }
 
+/** Quantity per canonical unit (PCS, MTR, COIL, KG, …). */
+export type ExecutiveUnitTotals = Record<string, number>;
+
+/** Executive KPI gauges — `/dashboard/executive-kpis`. */
+export interface ExecutiveKpis {
+  divisionKind: 'SPOKE' | 'CABLE' | 'ALL' | 'OTHER';
+  divisionCode: string | null;
+  dateFrom: string | null;
+  dateTo: string | null;
+  production: {
+    actual: number;
+    target: number;
+    achievementPct: number;
+    entries: number;
+    itemsProduced: number;
+    units: Record<string, { actual: number; target: number }>;
+  };
+  dispatch: {
+    dispatched: ExecutiveUnitTotals;
+    readyStock: ExecutiveUnitTotals;
+    fulfillmentPct: number;
+    customers: number;
+    shipments: number;
+  };
+  maintenance: { created: number; closed: number; open: number; completionPct: number };
+  lowStock: { items: number; outOfStock: number; bufferPercent: number };
+  purchaseOrders: { open: number; overdue: number; onTime: number; onTimePct: number };
+}
+
 export interface ProductionSummary {
   dateRange: { dateFrom: string | null; dateTo: string | null };
   totalEntries: number;
@@ -386,6 +415,14 @@ class DashboardService {
 
   async getSummary(filters?: DashboardFilters): Promise<{ success: boolean; data: DashboardSummary }> {
     return apiService.get('/dashboard/summary', this.buildParams(filters), { useEtag: true });
+  }
+
+  async getExecutiveKpis(filters?: DashboardFilters): Promise<{ success: boolean; data: ExecutiveKpis }> {
+    const params: Record<string, string> = {};
+    if (filters?.divisionId) params.divisionId = filters.divisionId;
+    if (filters?.dateFrom) params.dateFrom = filters.dateFrom;
+    if (filters?.dateTo) params.dateTo = filters.dateTo;
+    return apiService.get('/dashboard/executive-kpis', params, { useEtag: true });
   }
 
   async getLastEntryDate(filters?: DashboardFilters): Promise<{ success: boolean; data: { lastEntryDate: string | null } }> {

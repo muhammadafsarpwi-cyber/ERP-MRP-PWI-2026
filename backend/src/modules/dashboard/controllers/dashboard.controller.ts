@@ -56,6 +56,28 @@ export class DashboardController {
     return { success: true, data };
   }
 
+  @Get('executive-kpis')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('workspace.dashboard.view', 'manufacturing.dashboard.view')
+  @ApiQuery({ name: 'divisionId', required: false })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiOperation({ summary: 'Executive KPI gauges — production, dispatch, maintenance, low stock and purchase orders' })
+  async executiveKpis(
+    @Req() req: any,
+    @Query('divisionId') divisionId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    const data = await this.dashboardService.getExecutiveKpis(companyId, {
+      divisionId, dateFrom, dateTo,
+      allowedDivisionIds: this.divisions(req),
+    });
+    return { success: true, data };
+  }
+
   @Get('last-entry-date')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()
