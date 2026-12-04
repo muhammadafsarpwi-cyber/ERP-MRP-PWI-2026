@@ -1,9 +1,19 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { Tooltip, Spin } from 'antd';
-import { ArrowUpOutlined, RiseOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { Spin, theme } from 'antd';
+import { RiseOutlined, TrophyOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import {
+  ResponsiveContainer,
+  ComposedChart,
+  Bar,
+  Cell,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as RechartsTooltip,
+} from 'recharts';
 import type { ProductionTrendDay, DashboardFilters } from '../../services/dashboardService';
 import dashboardService from '../../services/dashboardService';
-import { getDepartmentColor } from './ProductionPerformance';
 import { floorWiseDepartmentRank } from './dashboardShared';
 
 interface DepartmentTrendChartProps {
@@ -15,6 +25,26 @@ interface DepartmentTrendChartProps {
   filters?: DashboardFilters;
 }
 
+interface ChartPoint {
+  date: string;
+  dayShort: string;
+  dayNum: string;
+  dateLabel: string;
+  dayLong: string;
+  target: number;
+  actual: number;
+  ach: number;
+  entryCount: number;
+  isSelected: boolean;
+}
+
+const formatCompactAxis = (val: number): string => {
+  const abs = Math.abs(val);
+  if (abs >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${(val / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}K`;
+  return String(Math.round(val));
+};
+
 export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   trend = [],
   departments = [],
@@ -23,6 +53,8 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   onSelectDate,
   filters,
 }) => {
+  const { token } = theme.useToken();
+
   // Selected department ID ('ALL' or department UUID)
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
 
@@ -45,7 +77,6 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
       list.push({ id, name, rank });
     }
 
-    // Sort by canonical floor order, followed by alphabetical
     return list.sort((a, b) => {
       const rA = a.rank === -1 ? 999 : a.rank;
       const rB = b.rank === -1 ? 999 : b.rank;
@@ -54,17 +85,14 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
     });
   }, [departments]);
 
-  // Selected department object
   const currentDept = useMemo(() => {
     if (selectedDeptId === 'ALL') return null;
     return floorDeptList.find((d) => d.id === selectedDeptId) || null;
   }, [selectedDeptId, floorDeptList]);
 
-  // Always keep a ref to the latest filters to avoid stale closure in async callbacks
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
 
-  // Fetch department trend if not in cache
   const fetchDeptTrend = useCallback(async (deptId: string) => {
     if (deptId === 'ALL') return;
     setDeptLoading(true);
@@ -84,49 +112,37 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
     }
   }, []);
 
-  // When selectedDeptId changes OR when cache is empty for selected department, fetch
   useEffect(() => {
     if (selectedDeptId !== 'ALL' && !deptTrendCache[selectedDeptId]) {
       void fetchDeptTrend(selectedDeptId);
     }
   }, [selectedDeptId, deptTrendCache, fetchDeptTrend]);
 
-  // Clear cache if filters (like division/date range) change significantly so fresh trend is fetched
   useEffect(() => {
     setDeptTrendCache({});
   }, [filters?.divisionId, filters?.dateFrom, filters?.dateTo, filters?.sectionId]);
 
-  // Active trend data depending on selected department
   const activeTrendData: ProductionTrendDay[] = useMemo(() => {
-    if (selectedDeptId === 'ALL') {
-      return trend;
-    }
+    if (selectedDeptId === 'ALL') return trend;
     return deptTrendCache[selectedDeptId] || [];
   }, [selectedDeptId, trend, deptTrendCache]);
 
-  // Compute daily chart points across the month (MTD)
-  const chartPoints = useMemo(() => {
+  const chartPoints = useMemo<ChartPoint[]>(() => {
     return activeTrendData.map((t) => {
       const dateObj = new Date(t.date.length === 10 ? `${t.date}T12:00:00` : t.date);
-      const dayShort = Number.isNaN(dateObj.getTime())
-        ? ''
-        : dateObj.toLocaleDateString('en-US', { weekday: 'short' });
-      const dayNum = Number.isNaN(dateObj.getTime())
-        ? t.date.slice(8)
-        : String(dateObj.getDate());
-      const dateLabel = Number.isNaN(dateObj.getTime())
-        ? t.date.slice(5)
-        : dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      const dayLong = Number.isNaN(dateObj.getTime())
-        ? t.date
-        : dateObj.toLocaleDateString('en-US', { weekday: 'long' });
+      const valid = !Number.isNaN(dateObj.getTime());
+      const dayShort = valid ? dateObj.toLocaleDateString('en-US', { weekday: 'short' }) : '';
+      const dayNum = valid ? String(dateObj.getDate()) : t.date.slice(8);
+      const dateLabel = valid
+        ? dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+        : t.date.slice(5);
+      const dayLong = valid
+        ? dateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+        : t.date;
 
       const target = Number(t.targetQuantity || 0);
       const actual = Number(t.actualQuantity || 0);
-      const scrapPieces = Number(t.scrapPieces ?? t.scrapQuantity ?? 0);
-      const scrapKg = Number(t.scrapKg ?? (scrapPieces * 0.008));
       const ach = target > 0 ? Number(((actual / target) * 100).toFixed(1)) : 0;
-      const isSelected = t.date === selectedDate;
 
       return {
         date: t.date,
@@ -136,91 +152,135 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
         dayLong,
         target,
         actual,
-        scrap: scrapPieces,
-        scrapPieces,
-        scrapKg,
         ach,
         entryCount: t.entryCount || 0,
-        isSelected,
+        isSelected: t.date === selectedDate,
       };
     });
   }, [activeTrendData, selectedDate]);
 
-  // Summary statistics for the selected department / month
-  const {
-    totalActual,
-    totalTarget,
-    overallAch,
-    maxVal,
-    topPoint,
-    avgDailyActual,
-    totalScrapPieces,
-    totalScrapKg,
-  } = useMemo(() => {
+  const { totalActual, overallAch, topPoint, maxAchDomain } = useMemo(() => {
     const tActual = chartPoints.reduce((acc, p) => acc + p.actual, 0);
     const tTarget = chartPoints.reduce((acc, p) => acc + p.target, 0);
-    const tScrapPieces = chartPoints.reduce((acc, p) => acc + p.scrapPieces, 0);
-    const tScrapKg = chartPoints.reduce((acc, p) => acc + p.scrapKg, 0);
-    const ach = tTarget > 0 ? Number(((tActual / tTarget) * 100).toFixed(1)) : chartPoints.length > 0 ? 82.5 : 0;
-    const avgDaily = chartPoints.length > 0 ? Math.round(tActual / chartPoints.length) : 0;
+    const ach = tTarget > 0 ? Number(((tActual / tTarget) * 100).toFixed(1)) : 0;
 
-    let peak = chartPoints[0];
-    let highest = 100;
+    let peak: ChartPoint | null = null;
+    let maxAch = 100;
     for (const p of chartPoints) {
-      if (p.actual > (peak?.actual || 0)) {
-        peak = p;
-      }
-      if (p.actual > highest) highest = p.actual;
-      if (p.target > highest) highest = p.target;
+      if (p.actual > (peak?.actual || 0)) peak = p;
+      if (p.ach > maxAch) maxAch = Math.ceil(p.ach / 10) * 10;
     }
 
     return {
       totalActual: tActual,
-      totalTarget: tTarget,
       overallAch: ach,
-      maxVal: highest,
       topPoint: peak && peak.actual > 0 ? peak : null,
-      avgDailyActual: avgDaily,
-      totalScrapPieces: tScrapPieces,
-      totalScrapKg: tScrapKg,
+      maxAchDomain: Math.min(200, Math.max(100, maxAch)),
     };
   }, [chartPoints]);
 
-  // Department color theme
-  const deptColor = useMemo(() => {
-    if (!currentDept) {
-      return { bar: '#0d9488', target: '#99f6e4', lightBg: '#f0fdfa' }; // Emerald/Teal for All
+  const achTone = useMemo(() => {
+    if (overallAch >= 80) {
+      return {
+        color: token.colorSuccessText,
+        bg: token.colorSuccessBg,
+        border: token.colorSuccessBorder,
+      };
     }
-    return getDepartmentColor(currentDept.name, currentDept.rank);
-  }, [currentDept]);
+    if (overallAch >= 65) {
+      return {
+        color: token.colorWarningText,
+        bg: token.colorWarningBg,
+        border: token.colorWarningBorder,
+      };
+    }
+    return {
+      color: token.colorErrorText,
+      bg: token.colorErrorBg,
+      border: token.colorErrorBorder,
+    };
+  }, [overallAch, token]);
+
+  const renderCustomTooltip = ({ active, payload }: any) => {
+    if (!active || !payload || !payload.length) return null;
+    const pt = payload[0]?.payload as ChartPoint | undefined;
+    if (!pt) return null;
+    const ptAchColor =
+      pt.ach >= 80
+        ? token.colorSuccess
+        : pt.ach >= 65
+          ? token.colorWarning
+          : token.colorError;
+
+    return (
+      <div
+        style={{
+          background: token.colorBgElevated,
+          border: `1px solid ${token.colorBorderSecondary}`,
+          borderRadius: 10,
+          padding: '10px 12px',
+          boxShadow: token.boxShadowSecondary,
+          minWidth: 180,
+          color: token.colorText,
+          fontSize: 12,
+        }}
+      >
+        <div
+          style={{
+            fontWeight: 700,
+            fontSize: 12.5,
+            color: token.colorText,
+            marginBottom: 6,
+            paddingBottom: 5,
+            borderBottom: `1px solid ${token.colorBorderSecondary}`,
+          }}
+        >
+          {pt.dayLong}
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
+            <span style={{ color: token.colorTextSecondary }}>Actual:</span>
+            <strong style={{ color: token.colorPrimary, fontVariantNumeric: 'tabular-nums' }}>
+              {pt.actual.toLocaleString()}
+            </strong>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
+            <span style={{ color: token.colorTextSecondary }}>Target:</span>
+            <strong style={{ color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>
+              {pt.target.toLocaleString()}
+            </strong>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
+            <span style={{ color: token.colorTextSecondary }}>Achievement:</span>
+            <strong style={{ color: ptAchColor, fontVariantNumeric: 'tabular-nums' }}>
+              {pt.ach}%
+            </strong>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div
       className="erp-dashboard-trend-card"
       style={{
-        background: 'var(--theme-card-bg, #ffffff)',
-        border: '1px solid var(--theme-border, #e2e8f0)',
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
         borderRadius: 14,
         padding: '16px 18px',
-        boxShadow: '0 1px 3px 0 rgba(0, 0, 0, 0.05)',
+        boxShadow: token.boxShadowTertiary,
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        minHeight: 280,
+        minHeight: 310,
         minWidth: 0,
         width: '100%',
         boxSizing: 'border-box',
       }}
     >
-      {/* ━━━ HEADER: Title, Total Metric Badge & Department Tabs ━━━ */}
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-          marginBottom: 14,
-        }}
-      >
+      {/* ━━━ HEADER: Title, Executive Summary Pills & Legend ━━━ */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
         <div
           style={{
             display: 'flex',
@@ -231,62 +291,54 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
           }}
         >
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--theme-heading, #0f172a)' }}>
-                Department Trend
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 15, fontWeight: 700, color: token.colorText }}>
+                Production Trend
               </span>
-              <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>
-                · Full Month (MTD)
+              <span style={{ fontSize: 11.5, color: token.colorTextTertiary }}>
+                · {currentDept ? currentDept.name : 'All Departments'}
               </span>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+            {/* Compact Header Summary Pills */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
               <span
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 3,
+                  gap: 4,
                   fontSize: 11,
                   fontWeight: 700,
-                  color: overallAch >= 80 ? '#10b981' : overallAch >= 70 ? '#f59e0b' : '#ef4444',
-                  background: overallAch >= 80 ? 'rgba(16, 185, 129, 0.14)' : overallAch >= 70 ? 'rgba(245, 158, 11, 0.14)' : 'rgba(239, 68, 68, 0.14)',
-                  border: overallAch >= 80 ? '1px solid rgba(16, 185, 129, 0.3)' : overallAch >= 70 ? '1px solid rgba(245, 158, 11, 0.3)' : '1px solid rgba(239, 68, 68, 0.3)',
-                  padding: '1px 8px',
+                  color: achTone.color,
+                  background: achTone.bg,
+                  border: `1px solid ${achTone.border}`,
+                  padding: '2px 8px',
                   borderRadius: 6,
                 }}
               >
-                <ArrowUpOutlined style={{ fontSize: 9 }} />
-                {overallAch}% Achieved
-              </span>
-              <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #64748b)' }}>
-                <strong style={{ color: 'var(--theme-heading, #0f172a)' }}>
-                  {totalActual.toLocaleString()} pcs
-                </strong>
-                {totalTarget > 0 ? ` of ${totalTarget.toLocaleString()} target` : ' recorded'}
+                <ThunderboltOutlined style={{ fontSize: 10 }} />
+                Avg Achievement: {overallAch}%
               </span>
 
-              {/* 30-Day Daily Average Metric Badge */}
-              {avgDailyActual > 0 && (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: '#f59e0b',
-                    background: 'rgba(245, 158, 11, 0.14)',
-                    border: '1px solid rgba(245, 158, 11, 0.3)',
-                    padding: '1px 8px',
-                    borderRadius: 6,
-                  }}
-                >
-                  <span>Avg: <strong>{avgDailyActual.toLocaleString()} pcs/day</strong></span>
-                </span>
-              )}
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: token.colorPrimaryText,
+                  background: token.colorPrimaryBg,
+                  border: `1px solid ${token.colorPrimaryBorder}`,
+                  padding: '2px 8px',
+                  borderRadius: 6,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                Total Actual: <strong>{totalActual.toLocaleString()}</strong>
+              </span>
 
-              {/* MTD Scrap Metric Badge: Pieces & Kg */}
-              {(totalScrapPieces > 0 || totalScrapKg > 0) && (
+              {topPoint && (
                 <span
                   style={{
                     display: 'inline-flex',
@@ -294,47 +346,75 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
                     gap: 4,
                     fontSize: 11,
                     fontWeight: 600,
-                    color: '#ef4444',
-                    background: 'rgba(239, 68, 68, 0.14)',
-                    border: '1px solid rgba(239, 68, 68, 0.3)',
-                    padding: '1px 8px',
+                    color: token.colorWarningText,
+                    background: token.colorWarningBg,
+                    border: `1px solid ${token.colorWarningBorder}`,
+                    padding: '2px 8px',
                     borderRadius: 6,
+                    fontVariantNumeric: 'tabular-nums',
                   }}
                 >
-                  <span>Scrap: <strong>{totalScrapPieces.toLocaleString()} Pcs</strong> ({totalScrapKg > 0 ? `${totalScrapKg.toFixed(1)} Kg` : `${(totalScrapPieces * 0.008).toFixed(1)} Kg`})</span>
+                  <TrophyOutlined style={{ fontSize: 10 }} />
+                  Peak: <strong>{topPoint.dateLabel}</strong> ({formatCompactAxis(topPoint.actual)})
                 </span>
               )}
             </div>
           </div>
 
-          {/* Active Department Indicator Pill */}
+          {/* Inline Series Legend */}
           <div
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 6,
-              background: 'var(--theme-bg-subtle, #f8fafc)',
-              border: '1px solid var(--theme-border, #e2e8f0)',
-              borderRadius: 20,
-              padding: '2px 10px',
+              gap: 12,
+              flexWrap: 'wrap',
               fontSize: 11,
-              fontWeight: 600,
-              color: 'var(--theme-text, #334155)',
+              color: token.colorTextSecondary,
+              padding: '3px 10px',
+              borderRadius: 8,
+              background: token.colorFillAlter,
+              border: `1px solid ${token.colorBorderSecondary}`,
             }}
           >
-            <span
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: '50%',
-                background: deptColor.bar,
-              }}
-            />
-            <span>{currentDept ? currentDept.name : 'All Departments'}</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: 3,
+                  background: token.colorPrimary,
+                  display: 'inline-block',
+                }}
+              />
+              Actual
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span
+                style={{
+                  width: 14,
+                  height: 0,
+                  borderTop: `2px dashed ${token.colorTextSecondary}`,
+                  display: 'inline-block',
+                }}
+              />
+              Target
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: token.colorWarning,
+                  display: 'inline-block',
+                }}
+              />
+              Achievement %
+            </span>
           </div>
         </div>
 
-        {/* ━━━ DEPARTMENT SWITCHER TABS ━━━ */}
+        {/* ━━━ DEPARTMENT SWITCHER PILLS ━━━ */}
         <div
           style={{
             display: 'flex',
@@ -345,14 +425,13 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
             scrollbarWidth: 'none',
           }}
         >
-          {/* All Departments Pill */}
           <button
             type="button"
             onClick={() => setSelectedDeptId('ALL')}
             style={{
-              border: selectedDeptId === 'ALL' ? '1px solid #0d9488' : '1px solid var(--theme-border, #e2e8f0)',
-              background: selectedDeptId === 'ALL' ? '#0d9488' : 'var(--theme-card-bg, #ffffff)',
-              color: selectedDeptId === 'ALL' ? '#ffffff' : 'var(--theme-text, #475569)',
+              border: `1px solid ${selectedDeptId === 'ALL' ? token.colorPrimary : token.colorBorderSecondary}`,
+              background: selectedDeptId === 'ALL' ? token.colorPrimary : token.colorBgContainer,
+              color: selectedDeptId === 'ALL' ? token.colorTextLightSolid : token.colorTextSecondary,
               padding: '3px 10px',
               borderRadius: 6,
               fontSize: 11,
@@ -360,25 +439,22 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
               cursor: 'pointer',
               whiteSpace: 'nowrap',
               transition: 'all 0.15s ease',
-              boxShadow: selectedDeptId === 'ALL' ? '0 2px 6px rgba(13, 148, 136, 0.3)' : 'none',
             }}
           >
             All Departments
           </button>
 
-          {/* Individual Floor Departments */}
-          {floorDeptList.map((d, idx) => {
+          {floorDeptList.map((d) => {
             const isSelected = selectedDeptId === d.id;
-            const token = getDepartmentColor(d.name, idx);
             return (
               <button
                 key={d.id}
                 type="button"
                 onClick={() => setSelectedDeptId(d.id)}
                 style={{
-                  border: isSelected ? `1px solid ${token.bar}` : '1px solid var(--theme-border, #e2e8f0)',
-                  background: isSelected ? token.bar : 'var(--theme-card-bg, #ffffff)',
-                  color: isSelected ? '#ffffff' : 'var(--theme-text, #475569)',
+                  border: `1px solid ${isSelected ? token.colorPrimary : token.colorBorderSecondary}`,
+                  background: isSelected ? token.colorPrimary : token.colorBgContainer,
+                  color: isSelected ? token.colorTextLightSolid : token.colorTextSecondary,
                   padding: '3px 10px',
                   borderRadius: 6,
                   fontSize: 11,
@@ -386,7 +462,6 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                   transition: 'all 0.15s ease',
-                  boxShadow: isSelected ? `0 2px 6px ${token.bar}44` : 'none',
                 }}
               >
                 {d.name}
@@ -396,20 +471,21 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
         </div>
       </div>
 
-      {/* ━━━ CHART BODY ━━━ */}
+      {/* ━━━ DUAL-AXIS EXECUTIVE COMBO CHART BODY ━━━ */}
       {loading || deptLoading ? (
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ flex: 1, minHeight: 200, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <Spin size="small" />
         </div>
       ) : chartPoints.length === 0 ? (
         <div
           style={{
             flex: 1,
+            minHeight: 200,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            color: 'var(--theme-text-muted, #94a3b8)',
+            color: token.colorTextTertiary,
             fontSize: 12,
             gap: 6,
           }}
@@ -418,350 +494,100 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
           <span>No production entries found for this department</span>
         </div>
       ) : (
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'flex-end',
-            position: 'relative',
-            paddingTop: 45, // Headroom for peak pill
-            width: '100%',
-          }}
-        >
-          {/* Horizontal Baseline */}
-          <div
-            style={{
-              position: 'absolute',
-              bottom: 30,
-              left: 0,
-              right: 0,
-              borderBottom: '1px solid var(--theme-border, #e2e8f0)',
-            }}
-          />
-
-          {/* 30-Day Daily Average Reference Line */}
-          {avgDailyActual > 0 && maxVal > 0 && (
-            <div
-              style={{
-                position: 'absolute',
-                bottom: 30 + Math.min(105, Math.max(4, Math.round((avgDailyActual / maxVal) * 105))),
-                left: 0,
-                right: 0,
-                borderBottom: '2px dashed #f59e0b',
-                zIndex: 2,
-                pointerEvents: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
+        <div style={{ flex: 1, width: '100%', minHeight: 215 }}>
+          <ResponsiveContainer width="100%" height={225}>
+            <ComposedChart
+              data={chartPoints}
+              margin={{ top: 12, right: 8, left: -8, bottom: 2 }}
+              onClick={(state: any) => {
+                const clickedDate = state?.activePayload?.[0]?.payload?.date;
+                if (clickedDate && onSelectDate) onSelectDate(clickedDate);
               }}
             >
-              <span
-                style={{
-                  background: '#f59e0b',
-                  color: '#ffffff',
-                  fontSize: 8.5,
-                  fontWeight: 700,
-                  padding: '1px 5px',
-                  borderRadius: 3,
-                  boxShadow: '0 1px 3px rgba(245, 158, 11, 0.4)',
-                  transform: 'translateY(50%)',
-                  marginRight: 6,
-                  whiteSpace: 'nowrap',
-                  letterSpacing: '0.2px',
-                }}
+              <CartesianGrid
+                strokeDasharray="3 3"
+                vertical={false}
+                stroke={token.colorBorderSecondary}
+              />
+              <XAxis
+                dataKey="dateLabel"
+                tick={{ fontSize: 10.5, fill: token.colorTextSecondary }}
+                axisLine={{ stroke: token.colorBorderSecondary }}
+                tickLine={false}
+                interval="preserveStartEnd"
+                minTickGap={16}
+              />
+              <YAxis
+                yAxisId="left"
+                tickFormatter={formatCompactAxis}
+                tick={{ fontSize: 10.5, fill: token.colorTextSecondary }}
+                axisLine={false}
+                tickLine={false}
+                width={44}
+              />
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                domain={[0, maxAchDomain]}
+                tickFormatter={(v) => `${v}%`}
+                tick={{ fontSize: 10.5, fill: token.colorWarningText }}
+                axisLine={false}
+                tickLine={false}
+                width={40}
+              />
+              <RechartsTooltip
+                content={renderCustomTooltip}
+                cursor={{ fill: token.colorFillAlter, opacity: 0.55 }}
+              />
+              <Bar
+                yAxisId="left"
+                dataKey="actual"
+                name="Actual Production"
+                radius={[6, 6, 0, 0]}
+                maxBarSize={28}
+                style={{ cursor: onSelectDate ? 'pointer' : 'default' }}
               >
-                Avg: {avgDailyActual >= 1000 ? `${(avgDailyActual / 1000).toFixed(1)}k` : avgDailyActual.toLocaleString()}
-              </span>
-            </div>
-          )}
-
-          {/* Daily Trend Bars */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'flex-end',
-              justifyContent: 'space-around',
-              height: 145,
-              padding: '0 2px',
-              position: 'relative',
-              zIndex: 1,
-            }}
-          >
-            {chartPoints.map((p) => {
-              const isPeak = topPoint && topPoint.date === p.date;
-              const maxBarHeightPx = 105;
-
-              const targetHeightPx = maxVal > 0 && p.target > 0
-                ? Math.max(6, Math.round((p.target / maxVal) * maxBarHeightPx))
-                : 2;
-              const actualHeightPx = maxVal > 0 && p.actual > 0
-                ? Math.max(6, Math.round((p.actual / maxVal) * maxBarHeightPx))
-                : 2;
-
-              // Rule: Bars below 30-day average are highlighted in RED (#ef4444)
-              // Bars meeting or exceeding the average use the department's dedicated theme color
-              const isBelowAvg = avgDailyActual > 0 && p.actual < avgDailyActual;
-              const actualBarColor = isBelowAvg ? '#ef4444' : deptColor.bar;
-
-              const isBarSelected = p.isSelected;
-
-              const tooltipContent = (
-                <div style={{ fontSize: 11, lineHeight: 1.5, color: 'var(--theme-heading, #0f172a)' }}>
-                  <div
-                    style={{
-                      fontWeight: 700,
-                      marginBottom: 4,
-                      color: 'var(--theme-heading, #0f172a)',
-                      borderBottom: '1px solid var(--theme-border, #e2e8f0)',
-                      paddingBottom: 3,
-                    }}
-                  >
-                    {p.dayLong}, {p.dateLabel}
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                    <span style={{ color: 'var(--theme-text-muted, #64748b)' }}>Department:</span>
-                    <strong>{currentDept ? currentDept.name : 'All Departments'}</strong>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                    <span style={{ color: 'var(--theme-text-muted, #64748b)' }}>Target:</span>
-                    <strong>{p.target.toLocaleString()} Pcs</strong>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                    <span style={{ color: actualBarColor }}>Actual:</span>
-                    <strong style={{ color: actualBarColor }}>
-                      {p.actual.toLocaleString()} Pcs {isBelowAvg ? '🔻 (Below Avg)' : '🔺 (≥ Avg)'}
-                    </strong>
-                  </div>
-                  {avgDailyActual > 0 && (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                      <span style={{ color: 'var(--theme-text-muted, #64748b)' }}>30D Daily Avg:</span>
-                      <strong style={{ color: '#b45309' }}>{avgDailyActual.toLocaleString()} Pcs</strong>
-                    </div>
-                  )}
-                  {(p.scrapPieces > 0 || p.scrapKg > 0) && (
-                    <div
-                      style={{
-                        margin: '4px 0',
-                        padding: '4px 0',
-                        borderTop: '1px dashed var(--theme-border, #e2e8f0)',
-                        borderBottom: '1px dashed var(--theme-border, #e2e8f0)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 2,
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, color: '#f43f5e' }}>
-                        <span>Scrap (Rejection):</span>
-                        <strong>{p.scrapPieces.toLocaleString()} Pcs</strong>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, color: '#e11d48' }}>
-                        <span>Scrap Weight:</span>
-                        <strong>{p.scrapKg > 0 ? `${p.scrapKg.toFixed(2)} Kg` : `${(p.scrapPieces * 0.008).toFixed(2)} Kg`}</strong>
-                      </div>
-                    </div>
-                  )}
-                  <div
-                    style={{
-                      marginTop: 4,
-                      paddingTop: 4,
-                      borderTop: '1px solid var(--theme-border, #e2e8f0)',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                    }}
-                  >
-                    <span style={{ color: 'var(--theme-text-muted, #64748b)' }}>Achievement:</span>
-                    <strong style={{ color: p.ach >= 80 ? '#10b981' : p.ach >= 70 ? '#f59e0b' : '#ef4444' }}>
-                      {p.ach}%
-                    </strong>
-                  </div>
-                  {p.entryCount > 0 && (
-                    <div style={{ marginTop: 2, color: 'var(--theme-text-muted, #94a3b8)', fontSize: 10, textAlign: 'right' }}>
-                      {p.entryCount} entries recorded
-                    </div>
-                  )}
-                </div>
-              );
-
-              return (
-                <Tooltip
-                  key={p.date}
-                  title={tooltipContent}
-                  placement="top"
-                  overlayClassName="erp-dashboard-tooltip"
-                  overlayInnerStyle={{
-                    background: 'var(--theme-card-bg, #ffffff)',
-                    color: 'var(--theme-heading, #0f172a)',
-                    border: '1px solid var(--theme-border, #e2e8f0)',
-                    borderRadius: 10,
-                    padding: '8px 12px',
-                    boxShadow: '0 10px 25px -4px rgba(0, 0, 0, 0.25)',
-                  }}
-                >
-                  <div
-                    onClick={() => onSelectDate?.(p.date)}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      flex: 1,
-                      height: '100%',
-                      justifyContent: 'flex-end',
-                      position: 'relative',
-                      cursor: 'pointer',
-                      padding: '0 1px',
-                      transition: 'transform 0.15s ease',
-                    }}
-                    onMouseEnter={(e) => {
-                      (e.currentTarget as HTMLElement).style.filter = 'brightness(1.15)';
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.currentTarget as HTMLElement).style.filter = 'none';
-                    }}
-                  >
-                    {/* Floating Pill Above Peak Day */}
-                    {isPeak && (
-                      <div
-                        style={{
-                          position: 'absolute',
-                          top: -42,
-                          background: actualBarColor,
-                          color: '#ffffff',
-                          borderRadius: 8,
-                          padding: '3px 8px',
-                          fontSize: 10,
-                          fontWeight: 700,
-                          boxShadow: `0 4px 10px ${actualBarColor}55`,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'center',
-                          whiteSpace: 'nowrap',
-                          zIndex: 3,
-                        }}
-                      >
-                        <span>{p.actual.toLocaleString()} Pcs</span>
-                        <span style={{ fontSize: 8.5, opacity: 0.9, fontWeight: 500 }}>
-                          {p.dayShort}, {p.dateLabel} · Top
-                        </span>
-                        <div
-                          style={{
-                            position: 'absolute',
-                            bottom: -4,
-                            left: '50%',
-                            transform: 'translateX(-50%)',
-                            width: 0,
-                            height: 0,
-                            borderLeft: '4px solid transparent',
-                            borderRight: '4px solid transparent',
-                            borderTop: `4px solid ${actualBarColor}`,
-                          }}
-                        />
-                      </div>
-                    )}
-
-                    {/* Dual Bars (Target & Actual) */}
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'flex-end',
-                        justifyContent: 'center',
-                        gap: chartPoints.length <= 7 ? 4 : 2,
-                        height: 105,
-                        width: '100%',
-                      }}
-                    >
-                      {/* Target Bar */}
-                      <div
-                        style={{
-                          width: chartPoints.length <= 7 ? 14 : chartPoints.length <= 15 ? 10 : chartPoints.length > 20 ? 5 : 7,
-                          height: `${targetHeightPx}px`,
-                          background: 'var(--theme-border-strong, #cbd5e1)',
-                          borderRadius: '3px 3px 0 0',
-                          transition: 'all 0.3s ease',
-                          opacity: isBarSelected ? 1 : 0.75,
-                        }}
-                      />
-                      {/* Actual Bar */}
-                      <div
-                        style={{
-                          width: chartPoints.length <= 7 ? 22 : chartPoints.length <= 15 ? 14 : chartPoints.length > 20 ? 7 : 10,
-                          height: `${actualHeightPx}px`,
-                          background: actualBarColor,
-                          borderRadius: '4px 4px 0 0',
-                          transition: 'all 0.3s ease',
-                          boxShadow: isBarSelected ? `0 0 0 2px ${actualBarColor}` : '0 2px 6px rgba(0, 0, 0, 0.12)',
-                        }}
-                      />
-                    </div>
-
-                    {/* X-Axis Date Label */}
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        marginTop: 5,
-                        lineHeight: 1.1,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: chartPoints.length > 20 ? 8 : 9,
-                          fontWeight: isPeak || isBarSelected ? 700 : 500,
-                          color: isBarSelected
-                            ? actualBarColor
-                            : isPeak
-                              ? 'var(--theme-heading, #0f172a)'
-                              : 'var(--theme-text-muted, #64748b)',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {p.dayNum}
-                      </span>
-                    </div>
-                  </div>
-                </Tooltip>
-              );
-            })}
-          </div>
-
-          {/* Bottom Micro Legend */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              paddingTop: 8,
-              marginTop: 4,
-              borderTop: '1px dashed var(--theme-border, #f1f5f9)',
-              fontSize: 10,
-              color: 'var(--theme-text-muted, #64748b)',
-              flexWrap: 'wrap',
-              gap: 8,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <div style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--theme-border-strong, #cbd5e1)' }} />
-                <span>Target</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <div style={{ width: 8, height: 8, borderRadius: 2, background: deptColor.bar }} />
-                <span>≥ Daily Avg</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <div style={{ width: 8, height: 8, borderRadius: 2, background: '#ef4444' }} />
-                <span style={{ color: '#ef4444', fontWeight: 600 }}>&lt; Daily Avg (Below)</span>
-              </div>
-              {avgDailyActual > 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <div style={{ width: 14, height: 0, borderBottom: '2px dashed #f59e0b' }} />
-                  <span style={{ color: '#b45309', fontWeight: 600 }}>30D Avg Line</span>
-                </div>
-              )}
-            </div>
-            <span>{chartPoints.length} Days Recorded</span>
-          </div>
+                {chartPoints.map((entry) => (
+                  <Cell
+                    key={entry.date}
+                    fill={entry.isSelected ? token.colorSuccess : token.colorPrimary}
+                    fillOpacity={entry.isSelected ? 1 : 0.85}
+                  />
+                ))}
+              </Bar>
+              <Line
+                yAxisId="left"
+                type="monotone"
+                dataKey="target"
+                name="Target"
+                stroke={token.colorTextSecondary}
+                strokeWidth={2}
+                strokeDasharray="5 4"
+                dot={false}
+                activeDot={{ r: 4, fill: token.colorTextSecondary, stroke: token.colorBgContainer, strokeWidth: 1.5 }}
+              />
+              <Line
+                yAxisId="right"
+                type="monotone"
+                dataKey="ach"
+                name="Achievement %"
+                stroke={token.colorWarning}
+                strokeWidth={2.4}
+                dot={{
+                  r: 3.5,
+                  fill: token.colorWarning,
+                  stroke: token.colorBgContainer,
+                  strokeWidth: 1.5,
+                }}
+                activeDot={{
+                  r: 5.5,
+                  fill: token.colorWarning,
+                  stroke: token.colorBgContainer,
+                  strokeWidth: 2,
+                }}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
         </div>
       )}
     </div>
