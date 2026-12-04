@@ -570,7 +570,7 @@ const Dashboard: React.FC = () => {
         onQuickAction={() => navigate('/customers/analytics')}
       />
 
-      {/* ━━━ INTELLIGENCE & SCHEDULE ROW (Activity Chart + Today's Schedule + Mini Calendar) ━━━ */}
+      {/* ━━━ INTELLIGENCE & SCHEDULE ROW (Production Trend + Today's Schedule + Calendar & Achievement) ━━━ */}
       <div className="erp-dashboard-intel-row">
         <DepartmentTrendChart
           trend={trend}
@@ -587,30 +587,28 @@ const Dashboard: React.FC = () => {
           onViewAll={() => navigate('/sales/orders')}
           onItemClick={() => navigate('/sales/orders')}
         />
-        <MiniCalendarWidget
-          selectedDate={effectiveCalendarDate}
-          activeDates={calendarActivityDates}
-          onSelectDate={handleSelectSingleDate}
-          loading={secondaryLoading}
-        />
-      </div>
-
-      {/* ━━━ PRODUCTION PERFORMANCE + ACHIEVEMENT ━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <div className="erp-row erp-row--a">
-        <div className="erp-col erp-col--wide">
-          <ProductionPerformance
-            data={prodSummary}
-            trend={trend}
-            loading={loading}
-            nav={navigate}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+          <MiniCalendarWidget
             selectedDate={effectiveCalendarDate}
-            divisionId={appliedFilters.divisionId}
-            divisionCode={divisions.find((d) => d.id === appliedFilters.divisionId)?.divisionCode}
+            activeDates={calendarActivityDates}
+            onSelectDate={handleSelectSingleDate}
+            loading={secondaryLoading}
           />
-        </div>
-        <div className="erp-col erp-col--narrow">
           <AchievementCard data={prodSummary} loading={loading} />
         </div>
+      </div>
+
+      {/* ━━━ PRODUCTION PERFORMANCE (FULL WIDTH) ━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+      <div style={{ marginBottom: 16 }}>
+        <ProductionPerformance
+          data={prodSummary}
+          trend={trend}
+          loading={loading}
+          nav={navigate}
+          selectedDate={effectiveCalendarDate}
+          divisionId={appliedFilters.divisionId}
+          divisionCode={divisions.find((d) => d.id === appliedFilters.divisionId)?.divisionCode}
+        />
       </div>
 
       {/* ━━━ NIPPLE IMPORT ALERT BANNER ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
