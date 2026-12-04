@@ -20,6 +20,7 @@ import { useEntryDockStore, type EntryContextParams } from './entryDockStore';
 import ProductionEntryDetailModal from './ProductionEntryDetailModal';
 import {
   buildDepartmentFleetWhatsAppText,
+  isFleetMachine,
   openWhatsAppDirect,
   type DeptFleetWhatsAppParams,
 } from './deptFleetWhatsApp';
@@ -94,9 +95,6 @@ interface MachineCacheEntry {
 }
 const machineStatusCache = new Map<string, MachineCacheEntry>();
 
-/** Active machines and machines under maintenance (open breakdown job card). */
-const isFleetMachine = (m: { machineStatus?: string }): boolean =>
-  !m.machineStatus || m.machineStatus === 'ACTIVE' || m.machineStatus === 'MAINTENANCE';
 
 const formatDivLabel = (d: { name: string; divisionCode?: string }) => {
   const code = d.divisionCode || '';

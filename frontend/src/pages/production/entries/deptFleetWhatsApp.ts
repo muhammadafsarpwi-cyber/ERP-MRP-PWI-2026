@@ -47,6 +47,14 @@ export interface MachineStatusRow {
   entries: MachineEntryMini[];
 }
 
+/**
+ * Machines that belong in the fleet (wizard, counts and WhatsApp report):
+ * ACTIVE machines and machines under MAINTENANCE (open breakdown job card),
+ * which still get production and downtime entries.
+ */
+export const isFleetMachine = (m: { machineStatus?: string }): boolean =>
+  !m.machineStatus || m.machineStatus === 'ACTIVE' || m.machineStatus === 'MAINTENANCE';
+
 export interface DeptFleetWhatsAppParams {
   department: {
     id: string;
@@ -137,9 +145,9 @@ export function getStoredFleetTemplate(): string | null {
 export function buildDepartmentFleetWhatsAppText(params: DeptFleetWhatsAppParams): string {
   const { department, divisionName, sectionName, shiftName, shiftTiming, dateStr, machines } = params;
 
-  // Filter active machines for this department
+  // Every fleet machine of this department, including machines under maintenance
   const deptMachines = (machines || [])
-    .filter((m) => m.departmentId === department.id && (m.machineStatus ? m.machineStatus === 'ACTIVE' : true))
+    .filter((m) => m.departmentId === department.id && isFleetMachine(m))
     .sort(naturalSortMachines);
 
   const formattedDate = dateStr
