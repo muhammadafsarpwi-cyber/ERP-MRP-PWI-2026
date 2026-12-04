@@ -1,17 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Spin, theme } from 'antd';
 import { RiseOutlined, TrophyOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import {
-  ResponsiveContainer,
-  ComposedChart,
-  Bar,
-  Cell,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip as RechartsTooltip,
-} from 'recharts';
 import type { ProductionTrendDay, DashboardFilters } from '../../services/dashboardService';
 import dashboardService from '../../services/dashboardService';
 import { floorWiseDepartmentRank } from './dashboardShared';
@@ -45,6 +34,42 @@ const formatCompactAxis = (val: number): string => {
   return String(Math.round(val));
 };
 
+/** Smooth Catmull-Rom-style cubic bezier path through points. */
+function buildSmoothPath(pts: Array<{ x: number; y: number }>): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+/** Rounded-top-only SVG rectangle path. */
+function buildTopRoundedBarPath(x: number, y: number, w: number, h: number, r: number): string {
+  if (h <= 0 || w <= 0) return '';
+  const radius = Math.min(r, w / 2, h);
+  const right = x + w;
+  const bottom = y + h;
+  return [
+    `M ${x.toFixed(1)} ${bottom.toFixed(1)}`,
+    `L ${x.toFixed(1)} ${(y + radius).toFixed(1)}`,
+    `Q ${x.toFixed(1)} ${y.toFixed(1)}, ${(x + radius).toFixed(1)} ${y.toFixed(1)}`,
+    `L ${(right - radius).toFixed(1)} ${y.toFixed(1)}`,
+    `Q ${right.toFixed(1)} ${y.toFixed(1)}, ${right.toFixed(1)} ${(y + radius).toFixed(1)}`,
+    `L ${right.toFixed(1)} ${bottom.toFixed(1)}`,
+    'Z',
+  ].join(' ');
+}
+
 export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   trend = [],
   departments = [],
@@ -57,6 +82,7 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
 
   // Selected department ID ('ALL' or department UUID)
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
   // Local cache of department trends: { [deptId]: ProductionTrendDay[] }
   const [deptTrendCache, setDeptTrendCache] = useState<Record<string, ProductionTrendDay[]>>({});
@@ -159,15 +185,18 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
     });
   }, [activeTrendData, selectedDate]);
 
-  const { totalActual, overallAch, topPoint, maxAchDomain } = useMemo(() => {
+  const { totalActual, overallAch, topPoint, maxLeftVal, maxAchDomain } = useMemo(() => {
     const tActual = chartPoints.reduce((acc, p) => acc + p.actual, 0);
     const tTarget = chartPoints.reduce((acc, p) => acc + p.target, 0);
     const ach = tTarget > 0 ? Number(((tActual / tTarget) * 100).toFixed(1)) : 0;
 
     let peak: ChartPoint | null = null;
+    let highest = 0;
     let maxAch = 100;
     for (const p of chartPoints) {
       if (p.actual > (peak?.actual || 0)) peak = p;
+      if (p.actual > highest) highest = p.actual;
+      if (p.target > highest) highest = p.target;
       if (p.ach > maxAch) maxAch = Math.ceil(p.ach / 10) * 10;
     }
 
@@ -175,6 +204,7 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
       totalActual: tActual,
       overallAch: ach,
       topPoint: peak && peak.actual > 0 ? peak : null,
+      maxLeftVal: highest > 0 ? highest * 1.12 : 100,
       maxAchDomain: Math.min(200, Math.max(100, maxAch)),
     };
   }, [chartPoints]);
@@ -201,65 +231,54 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
     };
   }, [overallAch, token]);
 
-  const renderCustomTooltip = ({ active, payload }: any) => {
-    if (!active || !payload || !payload.length) return null;
-    const pt = payload[0]?.payload as ChartPoint | undefined;
-    if (!pt) return null;
-    const ptAchColor =
-      pt.ach >= 80
-        ? token.colorSuccess
-        : pt.ach >= 65
-          ? token.colorWarning
-          : token.colorError;
+  // SVG coordinate system (scales smoothly via viewBox)
+  const vbW = 700;
+  const vbH = 225;
+  const padL = 48;
+  const padR = 44;
+  const padT = 14;
+  const padB = 30;
+  const plotW = vbW - padL - padR;
+  const plotH = vbH - padT - padB;
 
-    return (
-      <div
-        style={{
-          background: token.colorBgElevated,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          borderRadius: 10,
-          padding: '10px 12px',
-          boxShadow: token.boxShadowSecondary,
-          minWidth: 180,
-          color: token.colorText,
-          fontSize: 12,
-        }}
-      >
-        <div
-          style={{
-            fontWeight: 700,
-            fontSize: 12.5,
-            color: token.colorText,
-            marginBottom: 6,
-            paddingBottom: 5,
-            borderBottom: `1px solid ${token.colorBorderSecondary}`,
-          }}
-        >
-          {pt.dayLong}
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-            <span style={{ color: token.colorTextSecondary }}>Actual:</span>
-            <strong style={{ color: token.colorPrimary, fontVariantNumeric: 'tabular-nums' }}>
-              {pt.actual.toLocaleString()}
-            </strong>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-            <span style={{ color: token.colorTextSecondary }}>Target:</span>
-            <strong style={{ color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>
-              {pt.target.toLocaleString()}
-            </strong>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-            <span style={{ color: token.colorTextSecondary }}>Achievement:</span>
-            <strong style={{ color: ptAchColor, fontVariantNumeric: 'tabular-nums' }}>
-              {pt.ach}%
-            </strong>
-          </div>
-        </div>
-      </div>
-    );
-  };
+  const geometry = useMemo(() => {
+    const n = chartPoints.length;
+    if (n === 0) return null;
+    const step = plotW / n;
+    const barW = Math.min(26, Math.max(6, step * 0.54));
+
+    const yLeft = (v: number) => padT + plotH - Math.min(1, Math.max(0, v / maxLeftVal)) * plotH;
+    const yRight = (v: number) => padT + plotH - Math.min(1, Math.max(0, v / maxAchDomain)) * plotH;
+
+    const slots = chartPoints.map((pt, idx) => {
+      const cx = padL + step * idx + step / 2;
+      const barY = yLeft(pt.actual);
+      const barH = Math.max(pt.actual > 0 ? 3 : 0, padT + plotH - barY);
+      const targetY = yLeft(pt.target);
+      const achY = yRight(Math.min(maxAchDomain, pt.ach));
+      return { pt, idx, cx, barX: cx - barW / 2, barY, barW, barH, targetY, achY };
+    });
+
+    const targetPath = slots
+      .map((s, i) => `${i === 0 ? 'M' : 'L'} ${s.cx.toFixed(1)} ${s.targetY.toFixed(1)}`)
+      .join(' ');
+    const achPath = buildSmoothPath(slots.map((s) => ({ x: s.cx, y: s.achY })));
+
+    const leftTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
+      y: padT + plotH * (1 - frac),
+      label: formatCompactAxis(maxLeftVal * frac),
+    }));
+    const rightTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
+      y: padT + plotH * (1 - frac),
+      label: `${Math.round(maxAchDomain * frac)}%`,
+    }));
+
+    const xLabelEvery = n > 18 ? 3 : n > 10 ? 2 : 1;
+
+    return { slots, step, targetPath, achPath, leftTicks, rightTicks, xLabelEvery };
+  }, [chartPoints, maxLeftVal, maxAchDomain, plotW, plotH]);
+
+  const hoveredSlot = hoveredIndex !== null && geometry ? geometry.slots[hoveredIndex] : null;
 
   return (
     <div
@@ -280,7 +299,7 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
       }}
     >
       {/* ━━━ HEADER: Title, Executive Summary Pills & Legend ━━━ */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 10 }}>
         <div
           style={{
             display: 'flex',
@@ -471,16 +490,16 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
         </div>
       </div>
 
-      {/* ━━━ DUAL-AXIS EXECUTIVE COMBO CHART BODY ━━━ */}
+      {/* ━━━ DUAL-AXIS EXECUTIVE COMBO CHART BODY (Pure Native SVG) ━━━ */}
       {loading || deptLoading ? (
-        <div style={{ flex: 1, minHeight: 200, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ flex: 1, minHeight: 205, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <Spin size="small" />
         </div>
-      ) : chartPoints.length === 0 ? (
+      ) : !geometry || chartPoints.length === 0 ? (
         <div
           style={{
             flex: 1,
-            minHeight: 200,
+            minHeight: 205,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -494,100 +513,222 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
           <span>No production entries found for this department</span>
         </div>
       ) : (
-        <div style={{ flex: 1, width: '100%', minHeight: 215 }}>
-          <ResponsiveContainer width="100%" height={225}>
-            <ComposedChart
-              data={chartPoints}
-              margin={{ top: 12, right: 8, left: -8, bottom: 2 }}
-              onClick={(state: any) => {
-                const clickedDate = state?.activePayload?.[0]?.payload?.date;
-                if (clickedDate && onSelectDate) onSelectDate(clickedDate);
+        <div
+          style={{ position: 'relative', flex: 1, width: '100%', minHeight: 215 }}
+          onMouseLeave={() => setHoveredIndex(null)}
+        >
+          <svg
+            viewBox={`0 0 ${vbW} ${vbH}`}
+            preserveAspectRatio="xMidYMid meet"
+            style={{ width: '100%', height: 225, display: 'block', overflow: 'visible' }}
+            role="img"
+            aria-label="Production Trend Dual-Axis Chart"
+          >
+            {/* Horizontal grid lines + Left & Right Y-Axis ticks */}
+            {geometry.leftTicks.map((t, i) => (
+              <g key={`grid-${i}`}>
+                <line
+                  x1={padL}
+                  x2={vbW - padR}
+                  y1={t.y}
+                  y2={t.y}
+                  stroke={token.colorBorderSecondary}
+                  strokeDasharray={i === 0 ? undefined : '3 3'}
+                  strokeWidth={1}
+                />
+                <text
+                  x={padL - 8}
+                  y={t.y + 3.5}
+                  textAnchor="end"
+                  fontSize="10"
+                  fill={token.colorTextSecondary}
+                >
+                  {t.label}
+                </text>
+              </g>
+            ))}
+
+            {geometry.rightTicks.map((t, i) => (
+              <text
+                key={`rtick-${i}`}
+                x={vbW - padR + 8}
+                y={t.y + 3.5}
+                textAnchor="start"
+                fontSize="10"
+                fill={token.colorWarningText}
+              >
+                {t.label}
+              </text>
+            ))}
+
+            {/* Hover column band */}
+            {hoveredSlot && (
+              <rect
+                x={hoveredSlot.cx - geometry.step / 2}
+                y={padT}
+                width={geometry.step}
+                height={plotH}
+                fill={token.colorFillAlter}
+                opacity={0.75}
+                rx={4}
+              />
+            )}
+
+            {/* Primary Rounded-Top Bars (Actual Production, Left Y-Axis) */}
+            {geometry.slots.map((s) => {
+              const isHovered = hoveredIndex === s.idx;
+              const barColor = s.pt.isSelected ? token.colorSuccess : token.colorPrimary;
+              return (
+                <path
+                  key={`bar-${s.pt.date}`}
+                  d={buildTopRoundedBarPath(s.barX, s.barY, s.barW, s.barH, 5)}
+                  fill={barColor}
+                  fillOpacity={isHovered || s.pt.isSelected ? 1 : 0.82}
+                  style={{ transition: 'fill-opacity 0.12s ease', cursor: onSelectDate ? 'pointer' : 'default' }}
+                />
+              );
+            })}
+
+            {/* Dashed Target Reference Line (Left Y-Axis) */}
+            <path
+              d={geometry.targetPath}
+              fill="none"
+              stroke={token.colorTextSecondary}
+              strokeWidth={1.8}
+              strokeDasharray="5 4"
+              pointerEvents="none"
+            />
+
+            {/* Smooth Achievement % Line (Right Y-Axis) */}
+            <path
+              d={geometry.achPath}
+              fill="none"
+              stroke={token.colorWarning}
+              strokeWidth={2.4}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              pointerEvents="none"
+            />
+
+            {/* Circular Data Point Markers on Achievement % Line */}
+            {geometry.slots.map((s) => {
+              const isHovered = hoveredIndex === s.idx;
+              return (
+                <circle
+                  key={`dot-${s.pt.date}`}
+                  cx={s.cx}
+                  cy={s.achY}
+                  r={isHovered ? 5.2 : 3.4}
+                  fill={token.colorWarning}
+                  stroke={token.colorBgContainer}
+                  strokeWidth={isHovered ? 2 : 1.5}
+                  pointerEvents="none"
+                />
+              );
+            })}
+
+            {/* X-Axis Labels */}
+            {geometry.slots.map((s) => {
+              const showLabel =
+                s.idx % geometry.xLabelEvery === 0 || s.idx === geometry.slots.length - 1;
+              if (!showLabel) return null;
+              return (
+                <text
+                  key={`xlbl-${s.pt.date}`}
+                  x={s.cx}
+                  y={vbH - 8}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fontWeight={s.pt.isSelected ? 700 : 500}
+                  fill={s.pt.isSelected ? token.colorPrimary : token.colorTextSecondary}
+                >
+                  {s.pt.dateLabel}
+                </text>
+              );
+            })}
+
+            {/* Full-height invisible hit targets for smooth hover & click */}
+            {geometry.slots.map((s) => (
+              <rect
+                key={`hit-${s.pt.date}`}
+                x={s.cx - geometry.step / 2}
+                y={padT}
+                width={geometry.step}
+                height={plotH}
+                fill="transparent"
+                style={{ cursor: onSelectDate ? 'pointer' : 'default' }}
+                onMouseEnter={() => setHoveredIndex(s.idx)}
+                onClick={() => onSelectDate?.(s.pt.date)}
+              />
+            ))}
+          </svg>
+
+          {/* Rich Themed Hover Tooltip */}
+          {hoveredSlot && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 6,
+                left:
+                  hoveredSlot.cx / vbW > 0.65
+                    ? `calc(${((hoveredSlot.cx / vbW) * 100).toFixed(1)}% - 196px)`
+                    : `calc(${((hoveredSlot.cx / vbW) * 100).toFixed(1)}% + 12px)`,
+                pointerEvents: 'none',
+                zIndex: 10,
+                background: token.colorBgElevated,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                borderRadius: 10,
+                padding: '9px 12px',
+                boxShadow: token.boxShadowSecondary,
+                minWidth: 178,
+                color: token.colorText,
+                fontSize: 12,
               }}
             >
-              <CartesianGrid
-                strokeDasharray="3 3"
-                vertical={false}
-                stroke={token.colorBorderSecondary}
-              />
-              <XAxis
-                dataKey="dateLabel"
-                tick={{ fontSize: 10.5, fill: token.colorTextSecondary }}
-                axisLine={{ stroke: token.colorBorderSecondary }}
-                tickLine={false}
-                interval="preserveStartEnd"
-                minTickGap={16}
-              />
-              <YAxis
-                yAxisId="left"
-                tickFormatter={formatCompactAxis}
-                tick={{ fontSize: 10.5, fill: token.colorTextSecondary }}
-                axisLine={false}
-                tickLine={false}
-                width={44}
-              />
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                domain={[0, maxAchDomain]}
-                tickFormatter={(v) => `${v}%`}
-                tick={{ fontSize: 10.5, fill: token.colorWarningText }}
-                axisLine={false}
-                tickLine={false}
-                width={40}
-              />
-              <RechartsTooltip
-                content={renderCustomTooltip}
-                cursor={{ fill: token.colorFillAlter, opacity: 0.55 }}
-              />
-              <Bar
-                yAxisId="left"
-                dataKey="actual"
-                name="Actual Production"
-                radius={[6, 6, 0, 0]}
-                maxBarSize={28}
-                style={{ cursor: onSelectDate ? 'pointer' : 'default' }}
+              <div
+                style={{
+                  fontWeight: 700,
+                  fontSize: 12.5,
+                  color: token.colorText,
+                  marginBottom: 6,
+                  paddingBottom: 5,
+                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                }}
               >
-                {chartPoints.map((entry) => (
-                  <Cell
-                    key={entry.date}
-                    fill={entry.isSelected ? token.colorSuccess : token.colorPrimary}
-                    fillOpacity={entry.isSelected ? 1 : 0.85}
-                  />
-                ))}
-              </Bar>
-              <Line
-                yAxisId="left"
-                type="monotone"
-                dataKey="target"
-                name="Target"
-                stroke={token.colorTextSecondary}
-                strokeWidth={2}
-                strokeDasharray="5 4"
-                dot={false}
-                activeDot={{ r: 4, fill: token.colorTextSecondary, stroke: token.colorBgContainer, strokeWidth: 1.5 }}
-              />
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="ach"
-                name="Achievement %"
-                stroke={token.colorWarning}
-                strokeWidth={2.4}
-                dot={{
-                  r: 3.5,
-                  fill: token.colorWarning,
-                  stroke: token.colorBgContainer,
-                  strokeWidth: 1.5,
-                }}
-                activeDot={{
-                  r: 5.5,
-                  fill: token.colorWarning,
-                  stroke: token.colorBgContainer,
-                  strokeWidth: 2,
-                }}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
+                {hoveredSlot.pt.dayLong}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14 }}>
+                  <span style={{ color: token.colorTextSecondary }}>Actual:</span>
+                  <strong style={{ color: token.colorPrimary, fontVariantNumeric: 'tabular-nums' }}>
+                    {hoveredSlot.pt.actual.toLocaleString()}
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14 }}>
+                  <span style={{ color: token.colorTextSecondary }}>Target:</span>
+                  <strong style={{ color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>
+                    {hoveredSlot.pt.target.toLocaleString()}
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14 }}>
+                  <span style={{ color: token.colorTextSecondary }}>Achievement:</span>
+                  <strong
+                    style={{
+                      color:
+                        hoveredSlot.pt.ach >= 80
+                          ? token.colorSuccess
+                          : hoveredSlot.pt.ach >= 65
+                            ? token.colorWarning
+                            : token.colorError,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {hoveredSlot.pt.ach}%
+                  </strong>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
