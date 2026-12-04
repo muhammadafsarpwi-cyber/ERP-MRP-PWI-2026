@@ -206,6 +206,16 @@ export function buildDepartmentFleetWhatsAppText(params: DeptFleetWhatsAppParams
     machineRows.push(`   *Actual:* ${formatNumber(actual, 0)} ${uom}`);
     machineRows.push(`   *Achievement:* ${achievement.toFixed(2)}% ${achTone}`);
 
+    // Below 70%: explain the shortfall right under Achievement (entry and
+    // downtime remarks). At 70% or above the Remarks line is left out.
+    if (achievement < 70) {
+      const remarkLines = formatMachineRemarks([
+        m.remarks,
+        ...(m.entries || []).map((e) => e.remarks),
+      ]);
+      machineRows.push(`   *Remarks:* ${remarkLines.length > 0 ? remarkLines.join('; ') : 'Not recorded'}`);
+    }
+
     // Items Breakdown & Item totals accumulation - multi-line bullet list without forced emojis
     if (hasEntries) {
       machineRows.push('   *Items:*');
@@ -224,21 +234,6 @@ export function buildDepartmentFleetWhatsAppText(params: DeptFleetWhatsAppParams
         }
 
         machineRows.push(`   * ${iName} (${formatNumber(eQty, 0)} ${eUom})`);
-      });
-    }
-
-    // Machine-wise Remarks (only if non-empty)
-    const remarkLines = formatMachineRemarks([
-      m.remarks,
-      ...(m.entries || []).map((e) => e.remarks),
-    ]);
-    if (remarkLines.length === 1) {
-      machineRows.push('   *Remarks:*');
-      machineRows.push(`     ${remarkLines[0]}`);
-    } else if (remarkLines.length > 1) {
-      machineRows.push('   *Remarks:*');
-      remarkLines.forEach((line) => {
-        machineRows.push(`     - ${line}`);
       });
     }
 

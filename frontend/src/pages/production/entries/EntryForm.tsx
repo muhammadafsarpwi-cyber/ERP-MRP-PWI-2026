@@ -4651,8 +4651,21 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     }}
                 </Form.List>
 
-                <Form.Item name="remarks" label="Remarks" style={{ marginTop: 12 }}>
-                  <Input.TextArea rows={2} maxLength={500} showCount placeholder="Notes about this shift's production" />
+                <Form.Item
+                  name="remarks"
+                  label="Remarks / Reason"
+                  style={{ marginTop: 12 }}
+                  required={achievement !== null && achievement < 70}
+                  extra={achievement !== null && achievement < 70 ? 'Achievement is below 70% of target. Enter the reason before saving.' : undefined}
+                  rules={[
+                    {
+                      required: achievement !== null && achievement < 70,
+                      whitespace: true,
+                      message: 'Achievement is below 70% of target. Enter the remarks or reason.',
+                    },
+                  ]}
+                >
+                  <Input.TextArea rows={2} maxLength={500} showCount placeholder="Notes about this shift's production, or the reason for low output" />
                 </Form.Item>
               </Card>
 
