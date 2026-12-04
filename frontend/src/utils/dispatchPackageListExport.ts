@@ -4,7 +4,7 @@ import autoTable from 'jspdf-autotable';
 import { buildZipUint8Array } from './openingStockSpreadsheet';
 import { getLogoUrl, printHtmlContent } from './printTemplates';
 import { triggerDownloadBlob } from './storeIssueExport';
-import { getCompanyName, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
+import { getCompanyName, buildWhatsAppShareUrl, renderWhatsAppTemplate } from './whatsappTemplateRenderer';
 
 /** One row of the Dispatch Packages register (Print / PDF / Excel / WhatsApp). */
 export interface DispatchPackageExportRow {
@@ -339,12 +339,17 @@ export function buildDispatchPackagesWhatsAppText(opts: DispatchPackageExportOpt
       `${r.totalUnits} units, ${fmtNum(r.totalWeight)} KG${r.gatePassNo ? `, Gate Pass ${r.gatePassNo}` : ''}`,
   );
   const more = opts.rows.length > maxLines ? `\n...and ${opts.rows.length - maxLines} more package(s).` : '';
-  return (
-    `*${getCompanyName()}*\n*Dispatch Packages Register*\n` +
-    `Date: ${dayjs().format('DD-MMM-YYYY hh:mm A')}\nFilters: ${filterText(opts)}\n\n` +
-    `${lines.join('\n')}${more}\n\n` +
-    `*Total:* ${opts.rows.length} package(s), ${t.units} units, ${fmtNum(t.weight)} KG, ${fmtNum(t.length, 0)} M`
-  );
+  // Rendered from Settings → WhatsApp Messages (`[DSP-PKG]`).
+  return renderWhatsAppTemplate('[DSP-PKG]', {
+    company: getCompanyName(),
+    date: dayjs().format('DD-MMM-YYYY hh:mm A'),
+    filters: filterText(opts),
+    packages: lines.length ? `${lines.join('\n')}${more}` : 'No packages.',
+    package_count: opts.rows.length,
+    total_units: t.units,
+    total_weight: fmtNum(t.weight),
+    total_length: fmtNum(t.length, 0),
+  });
 }
 
 export function shareDispatchPackagesOnWhatsApp(opts: DispatchPackageExportOptions): void {

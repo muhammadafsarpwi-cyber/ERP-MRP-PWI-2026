@@ -106,7 +106,7 @@
 
 .company-settings-plan-icon {
   font-size: 24px;
-  color: #d97706;
+  color: var(--theme-warning);
   flex-shrink: 0;
 }
 

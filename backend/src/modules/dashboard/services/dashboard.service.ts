@@ -28,6 +28,7 @@ import {
   DashboardSalesOrderRow,
   DashboardTopCustomersResponse,
 } from './dashboard-sales-top.util';
+import { lowStockThresholdFactor } from '../../../common/utils/company-settings.util';
 
 export interface DashboardFilters {
   divisionId?: string;
@@ -276,7 +277,10 @@ export class DashboardService {
       .where('ib."company_id" = :companyId', { companyId })
       .andWhere('ib.status = :status', { status: 'ACTIVE' })
       .andWhere('i."minimum_stock_level" IS NOT NULL')
-      .andWhere('ib.on_hand <= i."minimum_stock_level"');
+      // Settings → Inventory & Store Options may add a buffer above minimum stock.
+      .andWhere('ib.on_hand <= i."minimum_stock_level" * :lowStockFactor', {
+        lowStockFactor: await lowStockThresholdFactor(this.inventoryBalanceRepo.manager, companyId),
+      });
     if (filters?.departmentId) lowStockQb.andWhere('i."department_id" = :departmentId', { departmentId: filters.departmentId });
     applyDivisionScopeFilter(lowStockQb, 'i.divisionId', allowedDivisionIds);
     const lowStockItems = await lowStockQb.getCount();

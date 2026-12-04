@@ -148,4 +148,72 @@ export class SystemSettingsController {
     const data = await this.service.saveBusinessSetting('print_templates', body, auditActorFromRequest(req), this.companyIdOf(req));
     return { success: true, data, message: 'Print template settings saved.' };
   }
+
+  // ── Phase 3 ────────────────────────────────────────────────────────────
+
+  @Get('inventory-store')
+  @ApiOperation({ summary: 'Inventory & store options (negative stock, low-stock buffer)' })
+  async getInventoryStore(@Req() req: any) {
+    return { success: true, data: await this.service.getBusinessSetting('inventory_store', this.companyIdOf(req)) };
+  }
+
+  @Put('inventory-store')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('settings.inventory.update')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Save inventory & store options (negative stock, low-stock buffer) (Administrator only, audited)' })
+  async saveInventoryStore(@Body() body: any, @Req() req: any) {
+    await this.assertAdministrator(req);
+    const data = await this.service.saveBusinessSetting('inventory_store', body, auditActorFromRequest(req), this.companyIdOf(req));
+    return { success: true, data, message: 'Inventory & store options saved.' };
+  }
+
+  @Get('edit-lock')
+  @ApiOperation({ summary: 'Closed period and Administrator edit window for posted documents' })
+  async getEditLock(@Req() req: any) {
+    return { success: true, data: await this.service.getBusinessSetting('edit_lock', this.companyIdOf(req)) };
+  }
+
+  @Put('edit-lock')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('settings.edit_lock.update')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Save closed period and administrator edit window for posted documents (Administrator only, audited)' })
+  async saveEditLock(@Body() body: any, @Req() req: any) {
+    await this.assertAdministrator(req);
+    const data = await this.service.saveBusinessSetting('edit_lock', body, auditActorFromRequest(req), this.companyIdOf(req));
+    return { success: true, data, message: 'Edit lock rules saved.' };
+  }
+
+  @Get('security-session')
+  @ApiOperation({ summary: 'Idle sign-out policy' })
+  async getSecuritySession(@Req() req: any) {
+    return { success: true, data: await this.service.getBusinessSetting('security_session', this.companyIdOf(req)) };
+  }
+
+  @Put('security-session')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('settings.security.update')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Save idle sign-out policy (Administrator only, audited)' })
+  async saveSecuritySession(@Body() body: any, @Req() req: any) {
+    await this.assertAdministrator(req);
+    const data = await this.service.saveBusinessSetting('security_session', body, auditActorFromRequest(req), this.companyIdOf(req));
+    return { success: true, data, message: 'Security policy saved.' };
+  }
+
+  // ── Personal appearance (theme follows the user across browsers) ───────
+
+  @Get('my-appearance')
+  @ApiOperation({ summary: "The signed-in user's saved theme (light, dark, system, Crystal glass, palette)" })
+  async getMyAppearance(@Req() req: any) {
+    return { success: true, data: await this.service.getUserAppearance(req?.user?.id) };
+  }
+
+  @Put('my-appearance')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Save the signed-in user's theme to their profile" })
+  async saveMyAppearance(@Body() body: any, @Req() req: any) {
+    return { success: true, data: await this.service.saveUserAppearance(req?.user?.id, body) };
+  }
 }

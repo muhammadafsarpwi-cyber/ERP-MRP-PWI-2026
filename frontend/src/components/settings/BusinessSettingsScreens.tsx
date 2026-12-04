@@ -548,3 +548,159 @@ export const PrintTemplateSettings: React.FC = () => (
     )}
   </BusinessSettingFrame>
 );
+
+// ── Inventory & Store Options ──────────────────────────────────────────────
+
+export const InventoryStoreSettings: React.FC = () => (
+  <BusinessSettingFrame
+    settingKey="inventory_store"
+    title="Inventory & Store Options"
+    description="Company-wide stock rules applied by the Store and Inventory modules."
+    editPermission="settings.inventory.update"
+    confirmTitle="Save Inventory & Store Options?"
+    summary={(v) => [
+      { label: 'Negative stock', value: v.allowNegativeStock ? 'Allowed' : 'Blocked' },
+      { label: 'Low-stock buffer', value: `${v.lowStockBufferPercent}% above minimum` },
+    ]}
+  >
+    {({ draft, setDraft, readOnly }) => (
+      <>
+        <Card title="Negative Stock">
+          <Space align="start">
+            <Switch checked={draft.allowNegativeStock} disabled={readOnly} onChange={(v) => setDraft({ ...draft, allowNegativeStock: v })} />
+            <div>
+              <Text strong>Allow stock to go below zero</Text>
+              <Note>
+                When off, an issue, dispatch or adjustment that would take an item below zero is refused. An inventory
+                policy set for a specific item and warehouse still overrides this company default.
+              </Note>
+            </div>
+          </Space>
+        </Card>
+        <Card title="Low-Stock Alerts">
+          <Space direction="vertical">
+            <Text>Flag an item as low stock when its balance is within this percentage above its minimum stock level:</Text>
+            <InputNumber
+              min={0}
+              max={500}
+              addonAfter="%"
+              value={draft.lowStockBufferPercent}
+              disabled={readOnly}
+              onChange={(v) => setDraft({ ...draft, lowStockBufferPercent: Number(v) || 0 })}
+            />
+            <Note>
+              0% flags items at or below their minimum stock (the previous behaviour). Used by the dashboard low-stock
+              count and the Store replenishment queue.
+            </Note>
+          </Space>
+        </Card>
+      </>
+    )}
+  </BusinessSettingFrame>
+);
+
+// ── Edit Lock & Approval Rules ─────────────────────────────────────────────
+
+export const EditLockSettings: React.FC = () => (
+  <BusinessSettingFrame
+    settingKey="edit_lock"
+    title="Edit Lock & Approval Rules"
+    description="Protect posted documents and closed accounting periods from later changes."
+    editPermission="settings.edit_lock.update"
+    confirmTitle="Save Edit Lock Rules?"
+    summary={(v) => [
+      { label: 'Closed period up to', value: v.periodLockDate ? dayjs(v.periodLockDate).format('DD MMM YYYY') : 'Not set' },
+      { label: 'Administrator edit window', value: v.adminEditWindowDays ? `${v.adminEditWindowDays} days` : 'No limit' },
+    ]}
+  >
+    {({ draft, setDraft, readOnly }) => (
+      <>
+        <Card title="Closed Period">
+          <Space direction="vertical">
+            <Text>Sales invoices and purchase orders dated on or before this day cannot be edited or cancelled by anyone:</Text>
+            <Space>
+              <Input
+                type="date"
+                style={{ width: 200 }}
+                value={draft.periodLockDate || ''}
+                max={dayjs().format('YYYY-MM-DD')}
+                disabled={readOnly}
+                onChange={(e) => setDraft({ ...draft, periodLockDate: e.target.value || null })}
+              />
+              {!readOnly && draft.periodLockDate && (
+                <Button onClick={() => setDraft({ ...draft, periodLockDate: null })}>Clear</Button>
+              )}
+            </Space>
+            <Note>Leave empty when no period is closed.</Note>
+          </Space>
+        </Card>
+        <Card title="Administrator Edit Window">
+          <Space direction="vertical">
+            <Text>Administrators may change or cancel posted documents only within this many days of the document date:</Text>
+            <InputNumber
+              min={0}
+              max={3650}
+              precision={0}
+              addonAfter="days"
+              value={draft.adminEditWindowDays}
+              disabled={readOnly}
+              onChange={(v) => setDraft({ ...draft, adminEditWindowDays: Number(v) || 0 })}
+            />
+            <Note>0 means no limit. Draft and pending documents are not affected by the window.</Note>
+          </Space>
+        </Card>
+      </>
+    )}
+  </BusinessSettingFrame>
+);
+
+// ── Security & Session Policy ──────────────────────────────────────────────
+
+export const SecuritySessionSettings: React.FC = () => (
+  <BusinessSettingFrame
+    settingKey="security_session"
+    title="Security & Session Policy"
+    description="Sign users out automatically when a signed-in screen is left unattended."
+    editPermission="settings.security.update"
+    confirmTitle="Save Security Policy?"
+    summary={(v) => [
+      { label: 'Idle sign-out', value: v.idleTimeoutMinutes ? `${v.idleTimeoutMinutes} minutes` : 'Off' },
+      { label: 'Warning before sign-out', value: `${v.warningSeconds} seconds` },
+    ]}
+  >
+    {({ draft, setDraft, readOnly }) => (
+      <Card title="Idle Sign-Out">
+        <Space size="large" wrap align="start">
+          <div>
+            <Text type="secondary">Sign out after inactivity (minutes)</Text>
+            <br />
+            <InputNumber
+              min={0}
+              max={720}
+              precision={0}
+              value={draft.idleTimeoutMinutes}
+              disabled={readOnly}
+              onChange={(v) => setDraft({ ...draft, idleTimeoutMinutes: Number(v) || 0 })}
+            />
+          </div>
+          <div>
+            <Text type="secondary">Warning shown before sign-out (seconds)</Text>
+            <br />
+            <InputNumber
+              min={15}
+              max={300}
+              precision={0}
+              value={draft.warningSeconds}
+              disabled={readOnly}
+              onChange={(v) => setDraft({ ...draft, warningSeconds: Number(v) || 60 })}
+            />
+          </div>
+        </Space>
+        <Note>
+          0 turns automatic sign-out off. Otherwise use at least 5 minutes. Users see a countdown and can stay signed
+          in; any mouse, keyboard or touch activity resets the timer in every open tab.
+        </Note>
+      </Card>
+    )}
+  </BusinessSettingFrame>
+);

@@ -29,6 +29,7 @@ import {
   isUuid,
   resolvePaymentTermsAndDueDate,
 } from './sales-invoice.util';
+import { assertDocumentEditable } from '../../../common/utils/company-settings.util';
 
 @Injectable()
 export class SalesInvoiceService implements OnModuleInit {
@@ -601,6 +602,14 @@ export class SalesInvoiceService implements OnModuleInit {
         throw new BadRequestException('Cancelled invoices cannot be edited.');
       }
     }
+    // Settings → Edit Lock & Approval Rules (closed period, Administrator edit window).
+    await assertDocumentEditable(this.repo.manager, {
+      companyId: invoice.companyId,
+      documentLabel: `Sales invoice ${invoice.invoiceNo}`,
+      documentDate: invoice.invoiceDate,
+      isDraft: isDraftOrPending,
+      isAdmin,
+    });
 
     const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
     const previousTotal = round2(Number(invoice.totalAmount || 0));
@@ -1094,6 +1103,17 @@ export class SalesInvoiceService implements OnModuleInit {
       throw new BadRequestException(
         `Invoice ${invoice.invoiceNo} already has payments recorded against it and cannot be cancelled.`,
       );
+    }
+    {
+      const st = String(invoice.status || '').toUpperCase();
+      await assertDocumentEditable(this.repo.manager, {
+        companyId: invoice.companyId,
+        documentLabel: `Sales invoice ${invoice.invoiceNo}`,
+        documentDate: invoice.invoiceDate,
+        isDraft: st === 'PENDING' || st === 'DRAFT',
+        isAdmin: true,
+        action: 'cancelled',
+      });
     }
     // A posted invoice already sits in the customer ledger and the GL;
     // flipping its status would leave that debit behind.

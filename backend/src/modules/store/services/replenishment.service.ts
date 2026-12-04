@@ -14,6 +14,7 @@ import {
   DivisionAccess,
 } from '../../../common/division-scope.util';
 import { storeItemCondition } from '../../../common/store-item-scope.util';
+import { lowStockThresholdFactor } from '../../../common/utils/company-settings.util';
 
 const ACTIVE_MR_STATUSES = ['DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED', 'FULLY_CONVERTED'];
 const SYSTEM_ACTOR_USERNAME = 'system.replenishment';
@@ -565,6 +566,8 @@ export class ReplenishmentService {
     opts: { userId: string | null; runReference: string; autoCreateMr: boolean },
   ): Promise<boolean> {
     const pipeline = await this.computePipeline(companyId, store, storeItem);
+    // Settings → Inventory & Store Options: optional buffer above minimum stock.
+    const lowStockFactor = await lowStockThresholdFactor(this.dataSource, companyId);
 
     const existing = await this.replenishmentRepo.findOne({
       where: { companyId, storeId: store.id, itemId: storeItem.itemId },
@@ -645,6 +648,7 @@ export class ReplenishmentService {
       deferredActive,
       available: pipeline.available,
       minimumStock: Number(storeItem.minimumStock || 0),
+      lowStockFactor,
       reorderLevel: Number(storeItem.reorderLevel || 0),
       poOutstanding: pipeline.poOutstanding,
       pendingReceipt: pipeline.pendingReceipt,
@@ -897,6 +901,8 @@ export class ReplenishmentService {
     deferredActive: boolean;
     available: number;
     minimumStock: number;
+    /** 1 = at or below minimum; >1 adds the Settings low-stock buffer. */
+    lowStockFactor?: number;
     reorderLevel: number;
     poOutstanding: number;
     pendingReceipt: number;
@@ -926,7 +932,7 @@ export class ReplenishmentService {
       return 'PR_PENDING'; // DRAFT / other
     }
 
-    if (ctx.available <= ctx.minimumStock) return 'LOW_STOCK';
+    if (ctx.available <= ctx.minimumStock * (ctx.lowStockFactor ?? 1)) return 'LOW_STOCK';
     if (ctx.available <= ctx.reorderLevel) return 'REORDER_REQUIRED';
     if (ctx.postedReceiptCount > 0) return 'RECEIVED';
     return 'NORMAL';

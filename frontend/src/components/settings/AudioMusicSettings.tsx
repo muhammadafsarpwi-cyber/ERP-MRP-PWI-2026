@@ -14,6 +14,7 @@ import {
   Empty,
   Popconfirm,
   Tooltip,
+  theme,
 } from 'antd';
 import {
   SoundFilled,
@@ -42,6 +43,7 @@ const { Title, Text, Paragraph } = Typography;
 const { Dragger } = Upload;
 
 export const AudioMusicSettings: React.FC = () => {
+  const { token } = theme.useToken();
   const isPlaying = useMusicStore((state) => state.isPlaying);
   const volume = useMusicStore((state) => state.volume);
   const activeTrackId = useMusicStore((state) => state.activeTrackId);
@@ -131,9 +133,9 @@ export const AudioMusicSettings: React.FC = () => {
                   alignItems: 'center',
                   justifyContent: 'center',
                   background: isPlaying
-                    ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                    : 'var(--theme-border, #e2e8f0)',
-                  color: isPlaying ? '#ffffff' : 'var(--theme-text-muted, #64748b)',
+                    ? `linear-gradient(135deg, ${token.colorSuccess} 0%, ${token.colorSuccessActive} 100%)`
+                    : token.colorBorderSecondary,
+                  color: isPlaying ? token.colorTextLightSolid : token.colorTextSecondary,
                   fontSize: 26,
                   boxShadow: isPlaying ? '0 0 20px rgba(16, 185, 129, 0.4)' : 'none',
                   transition: 'all 0.3s ease',
@@ -210,10 +212,10 @@ export const AudioMusicSettings: React.FC = () => {
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 8,
-                  background: 'var(--theme-bg-subtle, #f8fafc)',
+                  background: token.colorFillAlter,
                   padding: '6px 12px',
                   borderRadius: 8,
-                  border: '1px solid var(--theme-border, #e2e8f0)',
+                  border: `1px solid ${token.colorBorderSecondary}`,
                 }}
               >
                 <Text style={{ fontSize: 12, fontWeight: 600 }}>Continuous Loop:</Text>
@@ -232,7 +234,7 @@ export const AudioMusicSettings: React.FC = () => {
           style={{
             marginTop: 20,
             paddingTop: 16,
-            borderTop: '1px solid var(--theme-border, #e2e8f0)',
+            borderTop: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
           <Row gutter={[16, 12]} align="middle">
@@ -241,13 +243,13 @@ export const AudioMusicSettings: React.FC = () => {
                 <Button
                   type="text"
                   shape="circle"
-                  icon={volume > 0 ? <SoundFilled style={{ color: '#10b981', fontSize: 18 }} /> : <SoundOutlined style={{ color: '#94a3b8', fontSize: 18 }} />}
+                  icon={volume > 0 ? <SoundFilled style={{ color: token.colorSuccess, fontSize: 18 }} /> : <SoundOutlined style={{ color: token.colorTextQuaternary, fontSize: 18 }} />}
                   onClick={() => setVolume(volume > 0 ? 0 : 0.65)}
                   title={volume > 0 ? 'Mute' : 'Unmute'}
                 />
                 <div>
                   <div style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>Master Volume</div>
-                  <strong style={{ fontSize: 15, color: 'var(--theme-primary, #2563eb)' }}>
+                  <strong style={{ fontSize: 15, color: token.colorPrimary }}>
                     {percent}%
                   </strong>
                 </div>
@@ -262,7 +264,7 @@ export const AudioMusicSettings: React.FC = () => {
                 onChange={(val) => setVolume(val / 100)}
                 tooltip={{ formatter: (v) => `${v}%` }}
                 styles={{
-                  track: { background: 'linear-gradient(90deg, #10b981, #059669)' },
+                  track: { background: `linear-gradient(90deg, ${token.colorSuccess}, ${token.colorSuccessActive})` },
                 }}
               />
             </Col>
@@ -286,7 +288,7 @@ export const AudioMusicSettings: React.FC = () => {
           <Card
             title={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <CustomerServiceOutlined style={{ color: '#10b981' }} />
+                <CustomerServiceOutlined style={{ color: token.colorSuccess }} />
                 <span>Audio Library & Soundtracks</span>
               </div>
             }
@@ -303,8 +305,8 @@ export const AudioMusicSettings: React.FC = () => {
                 padding: '14px 16px',
                 borderRadius: 10,
                 border: activeTrackId === BUILT_IN_TRACK_ID
-                  ? '2px solid #10b981'
-                  : '1px solid var(--theme-border, #e2e8f0)',
+                  ? `2px solid ${token.colorSuccess}`
+                  : `1px solid ${token.colorBorderSecondary}`,
                 background: activeTrackId === BUILT_IN_TRACK_ID
                   ? 'rgba(16, 185, 129, 0.06)'
                   : 'var(--theme-bg-card, var(--theme-surface-elevated))',
@@ -321,8 +323,8 @@ export const AudioMusicSettings: React.FC = () => {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    background: '#10b981',
-                    color: '#ffffff',
+                    background: token.colorSuccess,
+                    color: token.colorTextLightSolid,
                     fontSize: 20,
                     flexShrink: 0,
                   }}
@@ -410,8 +412,8 @@ export const AudioMusicSettings: React.FC = () => {
                           padding: '12px 14px',
                           borderRadius: 8,
                           border: isSelected
-                            ? '2px solid #10b981'
-                            : '1px solid var(--theme-border, #e2e8f0)',
+                            ? `2px solid ${token.colorSuccess}`
+                            : `1px solid ${token.colorBorderSecondary}`,
                           background: isSelected
                             ? 'rgba(16, 185, 129, 0.06)'
                             : 'var(--theme-bg-card, var(--theme-surface-elevated))',
@@ -427,8 +429,8 @@ export const AudioMusicSettings: React.FC = () => {
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'center',
-                              background: isTrackPlaying ? '#10b981' : 'var(--theme-border, #e2e8f0)',
-                              color: isTrackPlaying ? '#ffffff' : 'var(--theme-text-muted, #64748b)',
+                              background: isTrackPlaying ? token.colorSuccess : token.colorBorderSecondary,
+                              color: isTrackPlaying ? token.colorTextLightSolid : token.colorTextSecondary,
                               fontSize: 16,
                               flexShrink: 0,
                             }}
@@ -521,7 +523,7 @@ export const AudioMusicSettings: React.FC = () => {
           <Card
             title={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <UploadOutlined style={{ color: '#2563eb' }} />
+                <UploadOutlined style={{ color: token.colorPrimary }} />
                 <span>Upload Music Track</span>
               </div>
             }
@@ -537,12 +539,12 @@ export const AudioMusicSettings: React.FC = () => {
               style={{
                 padding: '24px 16px',
                 borderRadius: 12,
-                border: '2px dashed var(--theme-border, #cbd5e1)',
-                background: 'var(--theme-bg-subtle, #f8fafc)',
+                border: `2px dashed ${token.colorBorder}`,
+                background: token.colorFillAlter,
               }}
             >
               <p className="ant-upload-drag-icon">
-                <InboxOutlined style={{ color: '#10b981', fontSize: 44 }} />
+                <InboxOutlined style={{ color: token.colorSuccess, fontSize: 44 }} />
               </p>
               <p className="ant-upload-text" style={{ fontSize: 14, fontWeight: 600 }}>
                 Click or drag audio file to upload
@@ -565,8 +567,8 @@ export const AudioMusicSettings: React.FC = () => {
                 marginTop: 24,
                 padding: '16px',
                 borderRadius: 8,
-                background: 'var(--theme-bg-subtle, #f8fafc)',
-                border: '1px solid var(--theme-border, #e2e8f0)',
+                background: token.colorFillAlter,
+                border: `1px solid ${token.colorBorderSecondary}`,
               }}
             >
               <Title level={5} style={{ margin: '0 0 8px 0', fontSize: 13 }}>

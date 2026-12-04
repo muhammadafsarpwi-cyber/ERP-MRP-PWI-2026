@@ -22,7 +22,14 @@ import {
  * input with a clear English message, and a short audit summary.
  */
 
-export type BusinessSettingKey = 'document_numbering' | 'tax_currency' | 'payment_terms' | 'print_templates';
+export type BusinessSettingKey =
+  | 'document_numbering'
+  | 'tax_currency'
+  | 'payment_terms'
+  | 'print_templates'
+  | 'inventory_store'
+  | 'edit_lock'
+  | 'security_session';
 
 export interface BusinessSettingDefinition<T> {
   key: BusinessSettingKey;
@@ -362,11 +369,132 @@ export const printTemplatesSetting: BusinessSettingDefinition<PrintTemplateSetti
   },
 };
 
+// ── Inventory & Store Options ───────────────────────────────────────────
+
+export interface InventoryStoreSettings {
+  /** Company-wide default; an item / warehouse inventory policy still overrides it. */
+  allowNegativeStock: boolean;
+  /** Items count as low stock up to this % above their minimum stock level (0 = at or below minimum). */
+  lowStockBufferPercent: number;
+}
+
+function inventoryDefaults(): InventoryStoreSettings {
+  return { allowNegativeStock: false, lowStockBufferPercent: 0 };
+}
+
+export const inventoryStoreSetting: BusinessSettingDefinition<InventoryStoreSettings> = {
+  key: 'inventory_store',
+  label: 'Inventory & Store Options',
+  permission: 'settings.inventory.update',
+  defaults: inventoryDefaults,
+  coerce: (raw) => {
+    const d = inventoryDefaults();
+    if (!isObject(raw)) return d;
+    const pct = raw.lowStockBufferPercent;
+    return {
+      allowNegativeStock: typeof raw.allowNegativeStock === 'boolean' ? raw.allowNegativeStock : d.allowNegativeStock,
+      lowStockBufferPercent: typeof pct === 'number' && pct >= 0 && pct <= 500 ? pct : d.lowStockBufferPercent,
+    };
+  },
+  normalize: (raw) => {
+    if (!isObject(raw)) bad('Inventory & Store settings are missing.');
+    return {
+      allowNegativeStock: bool(raw.allowNegativeStock, 'Allow negative stock'),
+      lowStockBufferPercent: num(raw.lowStockBufferPercent, 'Low-stock alert buffer', 0, 500),
+    };
+  },
+};
+
+// ── Edit Lock & Approval Rules ──────────────────────────────────────────
+
+export interface EditLockSettings {
+  /** Documents dated on or before this day (YYYY-MM-DD) cannot be edited or cancelled. null = no closed period. */
+  periodLockDate: string | null;
+  /** Administrators may change posted documents only within this many days of the document date. 0 = no limit. */
+  adminEditWindowDays: number;
+}
+
+function editLockDefaults(): EditLockSettings {
+  return { periodLockDate: null, adminEditWindowDays: 0 };
+}
+
+const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+export const editLockSetting: BusinessSettingDefinition<EditLockSettings> = {
+  key: 'edit_lock',
+  label: 'Edit Lock & Approval Rules',
+  permission: 'settings.edit_lock.update',
+  defaults: editLockDefaults,
+  coerce: (raw) => {
+    const d = editLockDefaults();
+    if (!isObject(raw)) return d;
+    const days = raw.adminEditWindowDays;
+    return {
+      periodLockDate: typeof raw.periodLockDate === 'string' && ISO_DATE.test(raw.periodLockDate) ? raw.periodLockDate : null,
+      adminEditWindowDays: Number.isInteger(days) && days >= 0 && days <= 3650 ? days : d.adminEditWindowDays,
+    };
+  },
+  normalize: (raw) => {
+    if (!isObject(raw)) bad('Edit lock settings are missing.');
+    let periodLockDate: string | null = null;
+    if (raw.periodLockDate !== null && raw.periodLockDate !== undefined && raw.periodLockDate !== '') {
+      periodLockDate = text(raw.periodLockDate, 'Closed period date', 10);
+      if (!ISO_DATE.test(periodLockDate)) bad('Closed period date must be a valid date (YYYY-MM-DD).');
+      if (periodLockDate > new Date().toISOString().slice(0, 10)) bad('Closed period date cannot be in the future.');
+    }
+    const adminEditWindowDays = num(raw.adminEditWindowDays ?? 0, 'Administrator edit window', 0, 3650);
+    if (!Number.isInteger(adminEditWindowDays)) bad('Administrator edit window must be a whole number of days.');
+    return { periodLockDate, adminEditWindowDays };
+  },
+};
+
+// ── Security & Session Policy ───────────────────────────────────────────
+
+export interface SecuritySessionSettings {
+  /** Sign users out after this many minutes without activity. 0 = never. */
+  idleTimeoutMinutes: number;
+  /** Seconds of warning shown before the automatic sign-out. */
+  warningSeconds: number;
+}
+
+function securityDefaults(): SecuritySessionSettings {
+  return { idleTimeoutMinutes: 0, warningSeconds: 60 };
+}
+
+export const securitySessionSetting: BusinessSettingDefinition<SecuritySessionSettings> = {
+  key: 'security_session',
+  label: 'Security & Session Policy',
+  permission: 'settings.security.update',
+  defaults: securityDefaults,
+  coerce: (raw) => {
+    const d = securityDefaults();
+    if (!isObject(raw)) return d;
+    const idle = raw.idleTimeoutMinutes;
+    const warn = raw.warningSeconds;
+    return {
+      idleTimeoutMinutes: Number.isInteger(idle) && (idle === 0 || (idle >= 5 && idle <= 720)) ? idle : d.idleTimeoutMinutes,
+      warningSeconds: Number.isInteger(warn) && warn >= 15 && warn <= 300 ? warn : d.warningSeconds,
+    };
+  },
+  normalize: (raw) => {
+    if (!isObject(raw)) bad('Security settings are missing.');
+    const idleTimeoutMinutes = num(raw.idleTimeoutMinutes ?? 0, 'Idle sign-out', 0, 720);
+    if (!Number.isInteger(idleTimeoutMinutes)) bad('Idle sign-out must be a whole number of minutes.');
+    if (idleTimeoutMinutes !== 0 && idleTimeoutMinutes < 5) bad('Idle sign-out must be 0 (off) or at least 5 minutes.');
+    const warningSeconds = num(raw.warningSeconds ?? 60, 'Warning time', 15, 300);
+    if (!Number.isInteger(warningSeconds)) bad('Warning time must be a whole number of seconds.');
+    return { idleTimeoutMinutes, warningSeconds };
+  },
+};
+
 export const BUSINESS_SETTINGS: Record<BusinessSettingKey, BusinessSettingDefinition<any>> = {
   document_numbering: documentNumberingSetting,
   tax_currency: taxCurrencySetting,
   payment_terms: paymentTermsSetting,
   print_templates: printTemplatesSetting,
+  inventory_store: inventoryStoreSetting,
+  edit_lock: editLockSetting,
+  security_session: securitySessionSetting,
 };
 
 // Keep the shared key constant and this registry in step.

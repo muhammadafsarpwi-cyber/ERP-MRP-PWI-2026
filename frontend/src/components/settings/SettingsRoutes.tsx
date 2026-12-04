@@ -8,6 +8,9 @@ import AppearanceSettings from './AppearanceSettings';
 import AiProviderSettingsPage from '../../pages/ai-assistant/AiProviderSettingsPage';
 import {
   DocumentNumberingSettings,
+  EditLockSettings,
+  InventoryStoreSettings,
+  SecuritySessionSettings,
   PaymentTermsSettings,
   PrintTemplateSettings,
   TaxCurrencySettings,
@@ -67,6 +70,11 @@ const SettingsRoutes: React.FC = () => (
       <Route path="tax" element={<TaxCurrencySettings />} />
       <Route path="payment-terms" element={<PaymentTermsSettings />} />
       <Route path="print-templates" element={<PrintTemplateSettings />} />
+
+      {/* Phase 3 — operational and security rules enforced by the backend / app shell */}
+      <Route path="inventory" element={<InventoryStoreSettings />} />
+      <Route path="edit-lock" element={<EditLockSettings />} />
+      <Route path="security" element={<SecuritySessionSettings />} />
 
       {/*
         Categories that are not working Settings sections: "linked" ones open

@@ -154,3 +154,40 @@ describe('SystemSettingsService — Phase 2 save', () => {
     expect(activity).toHaveLength(0);
   });
 });
+
+describe('Settings Phase 3 rules', () => {
+  // Imported lazily to keep the Phase 2 imports above unchanged.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const p3 = require('./business-settings');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const lock = require('../../../common/utils/company-settings.util');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const themePref = require('./theme-preference');
+
+  it('validates inventory, edit lock and security settings', () => {
+    expect(p3.inventoryStoreSetting.normalize({ allowNegativeStock: true, lowStockBufferPercent: 25 })).toEqual({
+      allowNegativeStock: true,
+      lowStockBufferPercent: 25,
+    });
+    expect(() => p3.editLockSetting.normalize({ periodLockDate: '2999-01-01', adminEditWindowDays: 0 })).toThrow(/future/);
+    expect(() => p3.securitySessionSetting.normalize({ idleTimeoutMinutes: 3, warningSeconds: 60 })).toThrow(/at least 5 minutes/);
+    expect(p3.securitySessionSetting.normalize({ idleTimeoutMinutes: 0, warningSeconds: 60 }).idleTimeoutMinutes).toBe(0);
+  });
+
+  it('blocks edits inside the closed period and outside the Administrator window', () => {
+    const today = new Date('2026-12-04T10:00:00Z');
+    const base = { documentLabel: 'Sales invoice SI-1', isDraft: false, isAdmin: true };
+    expect(lock.editLockViolation({ periodLockDate: '2026-11-30' }, { ...base, documentDate: '2026-11-15' }, today)).toMatch(/closed period/);
+    expect(lock.editLockViolation({ periodLockDate: '2026-11-30' }, { ...base, documentDate: '2026-12-01' }, today)).toBeNull();
+    expect(lock.editLockViolation({ adminEditWindowDays: 7 }, { ...base, documentDate: '2026-11-20' }, today)).toMatch(/within 7 days/);
+    expect(lock.editLockViolation({ adminEditWindowDays: 7 }, { ...base, isDraft: true, documentDate: '2026-11-20' }, today)).toBeNull();
+    expect(lock.editLockViolation(null, { ...base, documentDate: '2020-01-01' }, today)).toBeNull();
+  });
+
+  it('validates a user theme preference', () => {
+    const ok = { mode: 'dark', paletteId: 'ocean', cornerStyle: 'standard', glass: true, glassBlur: 12, glassOpacity: 0.6, customAccent: null };
+    expect(themePref.normalizeThemePreference(ok)).toEqual(ok);
+    expect(() => themePref.normalizeThemePreference({ ...ok, mode: 'neon' })).toThrow(/light, dark or system/);
+    expect(themePref.coerceThemePreference({ ...ok, customAccent: 'red' })).toBeNull();
+  });
+});

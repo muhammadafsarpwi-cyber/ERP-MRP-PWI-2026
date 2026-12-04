@@ -83,6 +83,31 @@ const writePrefsForScope = (scope: string, prefs: ThemePrefs): void => {
   } catch {}
 };
 
+/**
+ * Called whenever a signed-in user's theme is saved, so `utils/themeSync`
+ * can store it on the user's profile and the theme follows them to every
+ * browser and device. Guest (signed-out) changes stay local.
+ */
+type ThemePersistListener = (prefs: ThemePrefs) => void;
+let persistListener: ThemePersistListener | null = null;
+export const setThemePersistListener = (fn: ThemePersistListener | null): void => {
+  persistListener = fn;
+};
+
+const persistPrefs = (scope: string, prefs: ThemePrefs): void => {
+  writePrefsForScope(scope, prefs);
+  if (scope !== GUEST_SCOPE && persistListener) {
+    try {
+      persistListener(prefs);
+    } catch {
+      /* syncing is best-effort; the local copy is already saved */
+    }
+  }
+};
+
+/** Validates a theme payload (e.g. one loaded from the server). */
+export const sanitizeThemePrefs = (value: unknown): ThemePrefs | null => sanitizePrefs(value);
+
 const readPrefsForScope = (scope: string): ThemePrefs | null => {
   const v3 = sanitizePrefs(readMapFrom(STORAGE_KEY_V3)[scope]);
   if (v3) return v3;
@@ -121,6 +146,8 @@ interface ThemeStoreState {
   resetDraft: () => void;
   /** Immediate "factory reset" used by the Theme Studio. Persists at once. */
   resetToDefaults: () => void;
+  /** Applies the theme saved on the user's profile (does not push it back). */
+  applyServerPrefs: (prefs: ThemePrefs) => void;
 }
 
 const initialScope =
@@ -173,7 +200,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const nextGlass = !saved.glass;
     const nextSaved = { ...saved, glass: nextGlass };
     const nextDraft = { ...draft, glass: nextGlass };
-    writePrefsForScope(scopeKey, nextSaved);
+    persistPrefs(scopeKey, nextSaved);
     set({ saved: nextSaved, draft: nextDraft });
   },
 
@@ -183,7 +210,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
       saved.mode === 'light' ? 'dark' : saved.mode === 'dark' ? 'system' : 'light';
     const nextSaved = { ...saved, mode: nextMode };
     const nextDraft = { ...draft, mode: nextMode };
-    writePrefsForScope(scopeKey, nextSaved);
+    persistPrefs(scopeKey, nextSaved);
     set({ saved: nextSaved, draft: nextDraft });
   },
 
@@ -191,13 +218,13 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const { scopeKey, saved, draft } = get();
     const nextSaved = { ...saved, mode };
     const nextDraft = { ...draft, mode };
-    writePrefsForScope(scopeKey, nextSaved);
+    persistPrefs(scopeKey, nextSaved);
     set({ saved: nextSaved, draft: nextDraft });
   },
 
   applyDraft: () => {
     const { scopeKey, draft } = get();
-    writePrefsForScope(scopeKey, draft);
+    persistPrefs(scopeKey, draft);
     set({ saved: draft, draft });
   },
 
@@ -211,8 +238,18 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
 
   resetToDefaults: () => {
     const { scopeKey } = get();
-    writePrefsForScope(scopeKey, DEFAULT_THEME_PREFS);
+    persistPrefs(scopeKey, DEFAULT_THEME_PREFS);
     set({ saved: DEFAULT_THEME_PREFS, draft: DEFAULT_THEME_PREFS });
+  },
+
+  applyServerPrefs: (prefs) => {
+    const clean = sanitizePrefs(prefs);
+    if (!clean) return;
+    const { scopeKey, saved, draft } = get();
+    if (same(clean, saved)) return;
+    writePrefsForScope(scopeKey, clean);
+    // Keep an unsaved preview the user is working on; otherwise show the profile theme.
+    set({ saved: clean, draft: same(draft, saved) ? clean : draft });
   },
 }));
 

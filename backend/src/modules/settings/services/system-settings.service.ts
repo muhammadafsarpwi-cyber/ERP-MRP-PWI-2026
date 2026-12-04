@@ -8,6 +8,7 @@ import { CompanyService } from '../../organization/services/company.service';
 import { SystemSetting } from '../entities/system-setting.entity';
 import { UpdateCompanyProfileDto, UpdateWhatsAppSettingsDto } from '../dto/settings.dto';
 import { BUSINESS_SETTINGS, BusinessSettingKey, diffSettingFields } from './business-settings';
+import { ThemePreference, coerceThemePreference, normalizeThemePreference } from './theme-preference';
 
 export const WHATSAPP_SETTING_KEY = 'whatsapp';
 
@@ -262,6 +263,36 @@ export class SystemSettingsService {
       });
     });
     return this.getBusinessSetting<T>(key, preferredCompanyId);
+  }
+
+  // ── Personal appearance (erp_users.ui_preferences -> 'theme') ────────────
+
+  async getUserAppearance(authUserId?: string | null): Promise<{ theme: ThemePreference | null; updatedAt: string | null }> {
+    if (!authUserId) throw new BadRequestException('No signed-in user.');
+    const rows = await this.dataSource.query(
+      `SELECT ui_preferences -> 'theme' AS theme, ui_preferences ->> 'themeUpdatedAt' AS updated_at
+         FROM erp_users WHERE auth_user_id = $1 LIMIT 1`,
+      [authUserId],
+    );
+    const theme = rows?.[0]?.theme;
+    return { theme: theme ? coerceThemePreference(theme) : null, updatedAt: rows?.[0]?.updated_at ?? null };
+  }
+
+  async saveUserAppearance(authUserId: string | null | undefined, input: unknown) {
+    if (!authUserId) throw new BadRequestException('No signed-in user.');
+    const theme = normalizeThemePreference(input);
+    const updatedAt = new Date().toISOString();
+    const rows = await this.dataSource.query(
+      `UPDATE erp_users
+          SET ui_preferences = COALESCE(ui_preferences, '{}'::jsonb)
+                || jsonb_build_object('theme', $2::jsonb, 'themeUpdatedAt', $3::text)
+        WHERE auth_user_id = $1
+        RETURNING id`,
+      [authUserId, JSON.stringify(theme), updatedAt],
+    );
+    const updated = Array.isArray(rows?.[0]) ? rows[0] : rows;
+    if (!updated?.length) throw new NotFoundException('User profile not found.');
+    return { theme, updatedAt };
   }
 
   // ── Company profile (name, address, phone, logo, NTN, STRN) ──────────────

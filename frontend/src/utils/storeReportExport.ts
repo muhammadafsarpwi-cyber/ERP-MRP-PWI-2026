@@ -2,7 +2,7 @@ import dayjs from 'dayjs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { printTableList } from './printTemplates';
-import { getCompanyName, buildWhatsAppShareUrl } from './whatsappTemplateRenderer';
+import { getCompanyName, buildWhatsAppShareUrl, renderWhatsAppTemplate } from './whatsappTemplateRenderer';
 
 /**
  * Print / PDF / WhatsApp export for Store list screens (Stock Balance,
@@ -95,16 +95,18 @@ export function buildStoreReportWhatsAppText<T>(spec: StoreExportSpec<T>): strin
     ((r: T) => spec.columns.slice(0, 3).map((c) => cell(c.value(r))).join(' | '));
   const rows = spec.rows.slice(0, limit).map((r, i) => `${i + 1}. ${line(r)}`);
   const more = spec.rows.length > limit ? [`...and ${spec.rows.length - limit} more`] : [];
-  return [
-    `*${getCompanyName().toUpperCase()}*`,
-    `*${spec.title}*`,
-    `Date: ${dayjs().format('DD-MMM-YYYY HH:mm')}`,
-    ...(spec.filters?.length ? [spec.filters.join(' | ')] : []),
-    ...(spec.summary?.length ? ['', ...spec.summary.map((s) => `• ${s}`)] : []),
-    '',
-    ...(rows.length ? rows : ['No records.']),
-    ...more,
-  ].join('\n');
+  // Rendered from Settings → WhatsApp Messages (`[STORE-LIST]`); used by
+  // Material Returns, Store Issues, Stock Balance and the other Store lists.
+  const text = renderWhatsAppTemplate('[STORE-LIST]', {
+    company: getCompanyName().toUpperCase(),
+    title: spec.title,
+    date: dayjs().format('DD-MMM-YYYY HH:mm'),
+    filters: spec.filters?.length ? spec.filters.join(' | ') : '',
+    summary: spec.summary?.length ? spec.summary.map((s) => `• ${s}`).join('\n') : '',
+    rows: [...(rows.length ? rows : ['No records.']), ...more].join('\n'),
+  });
+  // Optional blocks (filters / summary) leave empty lines behind: collapse them.
+  return text.replace(/\n{2,}(?=━)/g, '\n').replace(/\n{3,}/g, '\n\n');
 }
 
 export function shareStoreReportWhatsApp<T>(spec: StoreExportSpec<T>): string {

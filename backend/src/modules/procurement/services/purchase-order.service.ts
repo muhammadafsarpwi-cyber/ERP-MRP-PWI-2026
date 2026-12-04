@@ -17,6 +17,7 @@ import {
   isAdministratorRequest,
   recordAdminOverrideAudit,
 } from '../../../common/utils/admin-override.util';
+import { assertDocumentEditable } from '../../../common/utils/company-settings.util';
 
 /** Round a money value to 2 decimal places (half away from zero). */
 const round2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
@@ -251,6 +252,14 @@ export class PurchaseOrderService {
         throw new BadRequestException('Cancelled purchase orders cannot be edited.');
       }
     }
+    // Settings → Edit Lock & Approval Rules (closed period, Administrator edit window).
+    await assertDocumentEditable(this.repo.manager, {
+      companyId: po.companyId,
+      documentLabel: `Purchase order ${po.poCode}`,
+      documentDate: po.orderDate || po.createdAt,
+      isDraft,
+      isAdmin,
+    });
 
     const enteredPoNumber = normalizePoNumber(dto.poNumber ?? dto.poCode);
     if (enteredPoNumber && enteredPoNumber !== po.poCode) {
@@ -642,6 +651,14 @@ export class PurchaseOrderService {
     const po = await this.findOne(id);
     const previousStatus = po.status;
     if (po.status === 'CANCELLED') throw new BadRequestException('Purchase order is already cancelled');
+    await assertDocumentEditable(this.repo.manager, {
+      companyId: po.companyId,
+      documentLabel: `Purchase order ${po.poCode}`,
+      documentDate: po.orderDate || po.createdAt,
+      isDraft: String(po.status || '').toUpperCase() === 'DRAFT',
+      isAdmin: true,
+      action: 'cancelled',
+    });
     const ds = await this.downstream(id);
     const received = (po.lines || []).some((l) => Number(l.receivedQuantity || 0) > 0);
     const hasDownstream = ds.activeGrns.length + ds.activeInvoices.length + ds.activeReturns.length + ds.rmReceipts.length > 0;

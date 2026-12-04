@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { startCompanySettingsSync } from '../../utils/settingsSync';
+import IdleSignOutGuard from './IdleSignOutGuard';
 import { Layout, Menu, Drawer, Grid, Button, Avatar, Input } from 'antd';
 import { MenuOutlined, SettingOutlined, LogoutOutlined, UserOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -535,6 +536,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
+      {/* Settings → Security & Session Policy (idle sign-out) */}
+      <IdleSignOutGuard onSignOut={handleLogout} />
       {!isMobile && (
         <Sider
           collapsible

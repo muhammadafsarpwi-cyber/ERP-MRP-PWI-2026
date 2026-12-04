@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager, In, IsNull } from 'typeorm';
 import { InventoryBalance, InventoryPolicy } from '../entities';
 import { storeItemCondition } from '../../../common/store-item-scope.util';
+import { companyAllowsNegativeStock } from '../../../common/utils/company-settings.util';
 
 @Injectable()
 export class InventoryBalanceService {
@@ -598,7 +599,8 @@ export class InventoryBalanceService {
         const policy = await policyRepo.findOne({
           where: { companyId, itemId, warehouseId },
         });
-        if (!policy || !policy.allowNegativeStock) {
+        // Item / warehouse policy wins; otherwise Settings → Inventory & Store Options.
+        if (policy ? !policy.allowNegativeStock : !(await companyAllowsNegativeStock(manager ?? this.repo.manager, companyId))) {
           throw new BadRequestException(
             `Insufficient stock. On hand: ${totalOnHand}, requested: ${quantityChange}`,
           );
@@ -706,7 +708,8 @@ export class InventoryBalanceService {
         const policy = await policyRepo.findOne({
           where: { companyId, itemId, warehouseId },
         });
-        if (!policy || !policy.allowNegativeStock) {
+        // Item / warehouse policy wins; otherwise Settings → Inventory & Store Options.
+        if (policy ? !policy.allowNegativeStock : !(await companyAllowsNegativeStock(manager ?? this.repo.manager, companyId))) {
           throw new BadRequestException(
             `Insufficient stock. Available: ${balance.onHand}, requested: ${quantityChange}`,
           );

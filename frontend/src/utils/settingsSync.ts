@@ -1,5 +1,6 @@
 import { refreshBusinessSettings } from './businessSettings';
 import { refreshCompanyProfile } from './companyProfile';
+import { pullThemeFromServer, startThemeSync } from './themeSync';
 import { syncWhatsAppSettingsFromServer } from './whatsappSettingsSync';
 
 /**
@@ -17,12 +18,14 @@ let lastRun = 0;
 
 export async function syncCompanySettingsNow(): Promise<void> {
   lastRun = Date.now();
-  await Promise.all([refreshCompanyProfile(), syncWhatsAppSettingsFromServer(), refreshBusinessSettings()]);
+  await Promise.all([refreshCompanyProfile(), syncWhatsAppSettingsFromServer(), refreshBusinessSettings(), pullThemeFromServer()]);
 }
 
 export function startCompanySettingsSync(): () => void {
   if (started || typeof window === 'undefined') return () => undefined;
   started = true;
+  // The user's own theme is also kept on their profile (follows them across devices).
+  startThemeSync();
   void syncCompanySettingsNow();
   const onFocus = () => {
     if (Date.now() - lastRun >= MIN_INTERVAL_MS) void syncCompanySettingsNow();

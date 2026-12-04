@@ -13,7 +13,14 @@ import apiService from '../services/api';
  * The defaults are exactly what the ERP used before these settings existed.
  */
 
-export type BusinessSettingKey = 'document_numbering' | 'tax_currency' | 'payment_terms' | 'print_templates';
+export type BusinessSettingKey =
+  | 'document_numbering'
+  | 'tax_currency'
+  | 'payment_terms'
+  | 'print_templates'
+  | 'inventory_store'
+  | 'edit_lock'
+  | 'security_session';
 
 export const BUSINESS_SETTINGS_UPDATED_EVENT = 'pwi:business-settings-updated';
 const CACHE_PREFIX = 'erp_business_setting_v1:';
@@ -23,6 +30,9 @@ const ENDPOINTS: Record<BusinessSettingKey, string> = {
   tax_currency: '/settings/tax-currency',
   payment_terms: '/settings/payment-terms',
   print_templates: '/settings/print-templates',
+  inventory_store: '/settings/inventory-store',
+  edit_lock: '/settings/edit-lock',
+  security_session: '/settings/security-session',
 };
 
 // ── Shapes (mirror backend/src/modules/settings/services/business-settings.ts) ──
@@ -87,11 +97,29 @@ export interface PrintTemplateSettings {
   quotationTerms: string;
 }
 
+export interface InventoryStoreSettings {
+  allowNegativeStock: boolean;
+  lowStockBufferPercent: number;
+}
+
+export interface EditLockSettings {
+  periodLockDate: string | null;
+  adminEditWindowDays: number;
+}
+
+export interface SecuritySessionSettings {
+  idleTimeoutMinutes: number;
+  warningSeconds: number;
+}
+
 export interface BusinessSettingsMap {
   document_numbering: DocumentNumberingSettings;
   tax_currency: TaxCurrencySettings;
   payment_terms: PaymentTermsSettings;
   print_templates: PrintTemplateSettings;
+  inventory_store: InventoryStoreSettings;
+  edit_lock: EditLockSettings;
+  security_session: SecuritySessionSettings;
 }
 
 export interface BusinessSettingEnvelope<K extends BusinessSettingKey> {
@@ -167,6 +195,9 @@ export const BUSINESS_SETTING_DEFAULTS: BusinessSettingsMap = {
     },
     quotationTerms: '',
   },
+  inventory_store: { allowNegativeStock: false, lowStockBufferPercent: 0 },
+  edit_lock: { periodLockDate: null, adminEditWindowDays: 0 },
+  security_session: { idleTimeoutMinutes: 0, warningSeconds: 60 },
 };
 
 const memo: Partial<{ [K in BusinessSettingKey]: BusinessSettingEnvelope<K> }> = {};
@@ -311,4 +342,8 @@ export function getPrintFooter(type: PrintFooterType): string {
 export function exampleDocumentNumber(rule: DocumentNumberRule, year = new Date().getFullYear()): string {
   const stem = rule.includeYear ? `${rule.prefix}-${year}-` : `${rule.prefix}-`;
   return `${stem}${String(1).padStart(rule.padding, '0')}`;
+}
+
+export function getSecuritySessionSettings(): SecuritySessionSettings {
+  return getBusinessSetting('security_session');
 }

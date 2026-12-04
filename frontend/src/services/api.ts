@@ -475,9 +475,9 @@ class ApiService {
     return response.data;
   }
 
-  async put<T>(url: string, data?: any): Promise<T> {
+  async put<T>(url: string, data?: any, config?: any): Promise<T> {
     invalidateEtagByPrefix(url);
-    const response = await this.api.put<T>(url, data);
+    const response = await this.api.put<T>(url, data, config);
     return response.data;
   }
 

@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 import apiService from '../services/api';
 import { formatDecimal } from './numberFormat';
 import { getLogoUrl, printHtmlContent } from './printTemplates';
+import { renderWhatsAppTemplate } from './whatsappTemplateRenderer';
 
 /**
  * Customer Statement of Account: Print, PDF and WhatsApp.
@@ -329,38 +330,36 @@ export async function downloadCustomerStatementPdf(stmt: any): Promise<void> {
   pdf.save(`Statement-${safe(customer.customerCode) || 'Customer'}-${from}-${to}.pdf`);
 }
 
-/** WhatsApp statement summary (plain, professional English). */
+/**
+ * WhatsApp statement summary, rendered from Settings → WhatsApp Messages
+ * (`[CUST-SOA]` Customer Statement of Account).
+ */
 export function buildCustomerStatementWhatsAppText(stmt: any): string {
   const company = companyOf(stmt);
   const customer = stmt?.customer || {};
   const currency = customer.currencyCode || 'PKR';
   const aging = stmt?.aging || {};
   const amt = (n: number) => `${currency} ${money(n)}`;
-  return [
-    company.name ? `*${company.name}*` : '',
-    '*Statement of Account*',
-    `Customer: ${customer.name || '-'} (${customer.customerCode || '-'})`,
-    `Period: ${statementPeriodLabel(stmt)}`,
-    '',
-    `Opening Balance: ${amt(Number(stmt?.openingBalance || 0))}`,
-    `Total Debits: ${currency} ${formatDecimal(stmt?.periodDebit || 0)}`,
-    `Total Credits: ${currency} ${formatDecimal(stmt?.periodCredit || 0)}`,
-    `*Closing Balance: ${amt(Number(stmt?.closingBalance || 0))}*`,
-    '',
-    '*Overdue Aging*',
-    `Current: ${currency} ${formatDecimal(aging.current || 0)}`,
-    `1-30 Days: ${currency} ${formatDecimal(aging.days1to30 || 0)}`,
-    `31-60 Days: ${currency} ${formatDecimal(aging.days31to60 || 0)}`,
-    `61-90 Days: ${currency} ${formatDecimal(aging.days61to90 || 0)}`,
-    `Over 90 Days: ${currency} ${formatDecimal(aging.days90Plus || 0)}`,
-    `Total Overdue: ${currency} ${formatDecimal(aging.overdueAmount || 0)} (${aging.overdueInvoiceCount || 0} invoice(s))`,
-    '',
-    'Please contact our Accounts Department for any query. Thank you for your business.',
-  ]
-    .filter((l, i, arr) => !(l === '' && arr[i - 1] === ''))
-    .filter((l, i) => !(i === 0 && l === ''))
-    .join('\n');
+  const dec = (n: number) => `${currency} ${formatDecimal(n || 0)}`;
+  return renderWhatsAppTemplate('[CUST-SOA]', {
+    company: company.name || '',
+    customer: customer.name || '-',
+    customer_code: customer.customerCode || '-',
+    period: statementPeriodLabel(stmt),
+    opening_balance: amt(Number(stmt?.openingBalance || 0)),
+    total_debits: dec(stmt?.periodDebit),
+    total_credits: dec(stmt?.periodCredit),
+    closing_balance: amt(Number(stmt?.closingBalance || 0)),
+    aging_current: dec(aging.current),
+    aging_1_30: dec(aging.days1to30),
+    aging_31_60: dec(aging.days31to60),
+    aging_61_90: dec(aging.days61to90),
+    aging_90_plus: dec(aging.days90Plus),
+    overdue_total: dec(aging.overdueAmount),
+    overdue_count: aging.overdueInvoiceCount || 0,
+  });
 }
+
 
 export function shareCustomerStatementWhatsApp(stmt: any, phone?: string | null): void {
   const text = buildCustomerStatementWhatsAppText(stmt);

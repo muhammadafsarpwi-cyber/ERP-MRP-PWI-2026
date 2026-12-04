@@ -173,6 +173,12 @@ describe('Settings route architecture (/settings/*)', () => {
         expect(screen.getByTestId('business-settings-payment_terms')).toBeInTheDocument();
       } else if (slug === 'print-templates') {
         expect(screen.getByTestId('business-settings-print_templates')).toBeInTheDocument();
+      } else if (slug === 'inventory') {
+        expect(screen.getByTestId('business-settings-inventory_store')).toBeInTheDocument();
+      } else if (slug === 'edit-lock') {
+        expect(screen.getByTestId('business-settings-edit_lock')).toBeInTheDocument();
+      } else if (slug === 'security') {
+        expect(screen.getByTestId('business-settings-security_session')).toBeInTheDocument();
       } else {
         throw new Error(`Unexpected live settings category: ${slug}`);
       }
@@ -253,6 +259,8 @@ describe('Settings route architecture (/settings/*)', () => {
       'profile-branding',
       'ai-provider',
       'whatsapp',
+      'inventory',
+      'edit-lock',
       'document-numbering',
       'tax',
       'currency',
@@ -261,6 +269,7 @@ describe('Settings route architecture (/settings/*)', () => {
       'print-templates',
       'email',
       'notifications',
+      'security',
     ]);
     for (const item of SETTINGS_CATEGORIES.filter((c) => c.availability === 'hidden')) {
       expect(screen.queryByTestId(`settings-nav-${item.id}`)).not.toBeInTheDocument();
