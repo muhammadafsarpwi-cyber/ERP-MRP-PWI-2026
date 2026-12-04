@@ -189,7 +189,13 @@ export class DashboardService {
     if (filters?.divisionId) machineCountQb.andWhere('(m.division_id = :divisionId OR d.division_id = :divisionId)', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(machineCountQb, 'm.divisionId', allowedDivisionIds);
     let totalMachines = await machineCountQb.getCount();
-    let activeMachines = await machineCountQb.clone().andWhere('m.status = :machineStatus', { machineStatus: 'ACTIVE' }).getCount();
+    // Fleet = active machines in ACTIVE or MAINTENANCE status (same rule as the
+    // Production Entry Wizard: machines under a breakdown job card still run shifts).
+    let activeMachines = await machineCountQb
+      .clone()
+      .andWhere('m.is_active = true')
+      .andWhere('m.status IN (:...fleetStatuses)', { fleetStatuses: ['ACTIVE', 'MAINTENANCE'] })
+      .getCount();
     const machineStatusMap: Record<string, number> = {};
 
     if (filters?.departmentId || filters?.divisionId || filters?.sectionId) {
@@ -206,7 +212,9 @@ export class DashboardService {
       applyDivisionScopeFilter(deptStatusQb, 'm.divisionId', allowedDivisionIds);
       const statusRows = await deptStatusQb.getRawMany();
       totalMachines = statusRows.reduce((s, r) => s + parseInt(r.count, 10), 0);
-      activeMachines = statusRows.find(r => r.status === 'ACTIVE') ? parseInt(statusRows.find(r => r.status === 'ACTIVE').count, 10) : 0;
+      activeMachines = statusRows
+        .filter((r) => r.status === 'ACTIVE' || r.status === 'MAINTENANCE')
+        .reduce((sum, r) => sum + parseInt(r.count, 10), 0);
       for (const row of statusRows) machineStatusMap[row.status] = parseInt(row.count, 10);
     } else {
       const allStatusQb = this.machineRepo
@@ -269,7 +277,12 @@ export class DashboardService {
       this.salesOrderRepo.count({ where: { companyId } }),
     ]);
 
-    const totalBomLines = await this.bomLineRepo.count({});
+    // bom_lines has no company column: scope through the BOM header.
+    const totalBomLines = await this.bomLineRepo
+      .createQueryBuilder('bl')
+      .innerJoin('bl.bom', 'bom')
+      .where('bom.company_id = :companyId', { companyId })
+      .getCount();
 
     const lowStockQb = this.inventoryBalanceRepo
       .createQueryBuilder('ib')
@@ -281,26 +294,45 @@ export class DashboardService {
       .andWhere('ib.on_hand <= i."minimum_stock_level" * :lowStockFactor', {
         lowStockFactor: await lowStockThresholdFactor(this.inventoryBalanceRepo.manager, companyId),
       });
+    if (filters?.divisionId) lowStockQb.andWhere('i."division_id" = :divisionId', { divisionId: filters.divisionId });
     if (filters?.departmentId) lowStockQb.andWhere('i."department_id" = :departmentId', { departmentId: filters.departmentId });
     applyDivisionScopeFilter(lowStockQb, 'i.divisionId', allowedDivisionIds);
-    const lowStockItems = await lowStockQb.getCount();
+    // One item low in several warehouses is still one low-stock item.
+    const lowStockRow = await lowStockQb.select('COUNT(DISTINCT ib.item_id)', 'count').getRawOne();
+    const lowStockItems = Number(lowStockRow?.count ?? 0);
 
     const stockValueQb = this.inventoryBalanceRepo
       .createQueryBuilder('ib')
-      .select('COALESCE(SUM(ib.on_hand), 0)', 'total')
+      // Money, not mixed KG + PCS quantities: on hand × cost (average cost,
+      // then unit cost, then the item's cost price).
+      .select(
+        'COALESCE(SUM(ib.on_hand * COALESCE(NULLIF(ib.average_cost, 0), NULLIF(ib.unit_cost, 0), svItem.cost_price, 0)), 0)',
+        'total',
+      )
       .where('ib."company_id" = :companyId', { companyId })
       .andWhere('ib.status = :status', { status: 'ACTIVE' });
     // inventory_balances carries no division_id — scope it through the item.
     stockValueQb.leftJoin(Item, 'svItem', 'svItem.id = ib.item_id');
+    if (filters?.divisionId) stockValueQb.andWhere('svItem.division_id = :divisionId', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(stockValueQb, 'svItem.divisionId', allowedDivisionIds);
     const totalStockValue = await stockValueQb.getRawOne();
 
-    const activePOs = await this.purchaseOrderRepo.count({
-      where: { companyId, status: In(['DRAFT', 'APPROVED', 'PARTIAL']) },
-    });
-    const activeSOs = await this.salesOrderRepo.count({
-      where: { companyId, status: In(['Draft', 'CONFIRMED', 'PARTIAL']) },
-    });
+    // Open orders. Statuses are matched case-insensitively (sales orders are
+    // stored as `Confirmed`, `Processing`, …; purchase orders in upper case).
+    const activePOs = await this.purchaseOrderRepo
+      .createQueryBuilder('po')
+      .where('po.company_id = :companyId', { companyId })
+      .andWhere('UPPER(po.status::text) IN (:...poStatuses)', {
+        poStatuses: ['DRAFT', 'APPROVED', 'PARTIAL', 'PARTIALLY_RECEIVED'],
+      })
+      .getCount();
+    const activeSOs = await this.salesOrderRepo
+      .createQueryBuilder('so')
+      .where('so.company_id = :companyId', { companyId })
+      .andWhere('UPPER(so.status::text) IN (:...soStatuses)', {
+        soStatuses: ['DRAFT', 'CONFIRMED', 'PROCESSING', 'PARTIAL', 'PARTIALLY DISPATCHED', 'PARTIALLY_DISPATCHED'],
+      })
+      .getCount();
 
     return {
       items: { total: totalItems, active: activeItems },

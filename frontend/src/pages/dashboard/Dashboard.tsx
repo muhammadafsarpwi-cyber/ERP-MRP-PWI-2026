@@ -528,7 +528,8 @@ const Dashboard: React.FC = () => {
     date: po.orderDate,
   }));
 
-  const poTotal = (poSummary?.recentOrders.length ?? 0) + (poSummary?.statusBreakdown.reduce((s, b) => s + b.count, 0) ?? 0);
+  // The status breakdown already counts every PO (recent ones included).
+  const poTotal = poSummary?.statusBreakdown.reduce((s, b) => s + b.count, 0) ?? 0;
 
   return (
     <TabKeepAlive
