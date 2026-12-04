@@ -570,15 +570,16 @@ const Dashboard: React.FC = () => {
         onQuickAction={() => navigate('/customers/analytics')}
       />
 
-      {/* ━━━ INTELLIGENCE ROW (Production Trend + Achievement Overview + Mini Calendar) ━━━ */}
+      {/* ━━━ INTELLIGENCE ROW (Production Performance + Achievement Overview + Mini Calendar) ━━━ */}
       <div className="erp-dashboard-intel-row" style={{ alignItems: 'stretch' }}>
-        <DepartmentTrendChart
+        <ProductionPerformance
+          data={prodSummary}
           trend={trend}
-          departments={prodSummary?.departments ?? departments}
           loading={loading}
+          nav={navigate}
           selectedDate={effectiveCalendarDate}
-          onSelectDate={handleSelectSingleDate}
-          filters={appliedFilters}
+          divisionId={appliedFilters.divisionId}
+          divisionCode={divisions.find((d) => d.id === appliedFilters.divisionId)?.divisionCode}
         />
         <AchievementCard data={prodSummary} loading={loading} />
         <MiniCalendarWidget
@@ -589,17 +590,16 @@ const Dashboard: React.FC = () => {
         />
       </div>
 
-      {/* ━━━ PRODUCTION PERFORMANCE (LEFT/CENTER) + TODAY'S SCHEDULE (RIGHT) ━━━ */}
+      {/* ━━━ PRODUCTION TREND (WIDE LEFT/CENTER) + TODAY'S SCHEDULE (RIGHT) ━━━ */}
       <div className="erp-row erp-row--a" style={{ marginBottom: 16 }}>
         <div className="erp-col erp-col--wide">
-          <ProductionPerformance
-            data={prodSummary}
+          <DepartmentTrendChart
             trend={trend}
+            departments={prodSummary?.departments ?? departments}
             loading={loading}
-            nav={navigate}
             selectedDate={effectiveCalendarDate}
-            divisionId={appliedFilters.divisionId}
-            divisionCode={divisions.find((d) => d.id === appliedFilters.divisionId)?.divisionCode}
+            onSelectDate={handleSelectSingleDate}
+            filters={appliedFilters}
           />
         </div>
         <div className="erp-col erp-col--narrow">
