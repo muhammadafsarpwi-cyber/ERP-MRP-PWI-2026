@@ -34,8 +34,11 @@ interface GaugeCardDef {
   tone: Tone;
   primaryLabel: string;
   primary: UnitFigure[];
+  primaryTone: Tone;
   secondaryLabel: string;
   secondary: UnitFigure[];
+  secondaryTone: Tone;
+  secondaryUnitTone?: Tone;
   pills: Array<{ text: string; tone: Tone | 'neutral'; tooltip?: string }>;
   nav: string;
   navLabel: string;
@@ -130,8 +133,11 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
       tone: achievementTone(prodPct, prodHasData),
       primaryLabel: 'Actual',
       primary: k ? unitFigures(kind, productionTotals(k, 'actual'), 'production') : [],
+      primaryTone: 'success',
       secondaryLabel: 'Target',
       secondary: k ? unitFigures(kind, productionTotals(k, 'target'), 'production') : [],
+      secondaryTone: 'error',
+      secondaryUnitTone: 'warning',
       pills: [
         { text: `${prod?.itemsProduced ?? 0} items produced`, tone: 'neutral' },
         { text: `${prod?.entries ?? 0} entries`, tone: 'neutral' },
@@ -149,8 +155,11 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
       tone: dispatchedSum + readySum > 0 ? achievementTone(dispPct, true) : 'info',
       primaryLabel: 'Dispatched',
       primary: disp ? unitFigures(kind, disp.dispatched, 'dispatch') : [],
+      primaryTone: 'success',
       secondaryLabel: 'Ready Stock',
       secondary: disp ? unitFigures(kind, disp.readyStock, 'dispatch') : [],
+      secondaryTone: 'info',
+      secondaryUnitTone: 'warning',
       pills: [
         { text: `${disp?.customers ?? 0} customers`, tone: 'info', tooltip: 'Customers dispatched to in the selected period' },
         { text: `${disp?.shipments ?? 0} shipments`, tone: 'neutral' },
@@ -168,8 +177,10 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
       tone: (mnt?.created ?? 0) > 0 ? achievementTone(mntPct, true) : 'info',
       primaryLabel: 'Created',
       primary: [{ value: mnt?.created ?? 0, unit: 'cards' }],
+      primaryTone: 'error',
       secondaryLabel: 'Closed',
       secondary: [{ value: mnt?.closed ?? 0, unit: 'cards' }],
+      secondaryTone: 'success',
       pills: [
         {
           text: `${mnt?.open ?? 0} open`,
@@ -190,8 +201,10 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
       tone: lowItems > 0 ? 'error' : 'success',
       primaryLabel: 'Needs Replenishment',
       primary: [{ value: lowItems, unit: lowItems === 1 ? 'item' : 'items' }],
+      primaryTone: 'warning',
       secondaryLabel: 'Out of Stock',
       secondary: [{ value: outOfStock, unit: outOfStock === 1 ? 'item' : 'items' }],
+      secondaryTone: outOfStock > 0 ? 'error' : 'success',
       pills: [
         lowItems > 0
           ? { text: 'Action required', tone: 'error' }
@@ -213,8 +226,10 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
       tone: overduePos > 0 ? (onTimePct >= 70 ? 'warning' : 'error') : openPos > 0 ? 'success' : 'info',
       primaryLabel: 'Open POs',
       primary: [{ value: openPos, unit: 'orders' }],
+      primaryTone: 'error',
       secondaryLabel: 'On Time',
       secondary: [{ value: Math.max(0, openPos - overduePos), unit: 'orders' }],
+      secondaryTone: 'success',
       pills: overduePos > 0
         ? [{ text: `${overduePos} overdue`, tone: 'error', tooltip: 'Past expected delivery date' }]
         : [{ text: 'No overdue POs', tone: 'success' }],
@@ -313,7 +328,7 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, loading, dateRangePr
     ?? (kpis?.dateFrom && kpis?.dateTo ? `${kpis.dateFrom} – ${kpis.dateTo}` : 'Selected Period');
   const scopeLabel = `${divisionLabel ?? 'All Divisions'} · ${periodLabel}`;
 
-  const figureLine = (figs: UnitFigure[], strong: boolean) => {
+  const figureLine = (figs: UnitFigure[], strong: boolean, valueColor: string, secondaryUnitColor?: string) => {
     if (!figs.length) return <span style={{ color: token.colorTextQuaternary }}>—</span>;
     const [first, ...rest] = figs;
     return (
@@ -321,8 +336,8 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, loading, dateRangePr
         <span
           style={{
             fontSize: strong ? token.fontSizeHeading4 : token.fontSize,
-            fontWeight: strong ? 700 : 600,
-            color: strong ? token.colorTextHeading : token.colorText,
+            fontWeight: 700,
+            color: valueColor,
             fontVariantNumeric: 'tabular-nums',
             lineHeight: 1.2,
           }}
@@ -331,7 +346,15 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, loading, dateRangePr
           <span style={{ fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorTextSecondary, marginLeft: 4 }}>{first.unit}</span>
         </span>
         {rest.map((f) => (
-          <span key={f.unit} style={{ fontSize: token.fontSizeSM, color: token.colorTextTertiary, fontVariantNumeric: 'tabular-nums' }}>
+          <span
+            key={f.unit}
+            style={{
+              fontSize: token.fontSizeSM,
+              fontWeight: 600,
+              color: secondaryUnitColor ?? token.colorWarning,
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
             · {fmtQty(f.value)} {f.unit}
           </span>
         ))}
@@ -423,12 +446,22 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, loading, dateRangePr
               />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
                 <div>
-                  <div style={{ fontSize: token.fontSizeSM, color: token.colorTextTertiary, lineHeight: 1.3 }}>{card.primaryLabel}</div>
-                  {figureLine(card.primary, true)}
+                  <div style={{ fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorTextSecondary, lineHeight: 1.3 }}>{card.primaryLabel}</div>
+                  {figureLine(
+                    card.primary,
+                    true,
+                    toneColor(card.primaryTone),
+                    card.secondaryUnitTone ? toneColor(card.secondaryUnitTone) : undefined,
+                  )}
                 </div>
                 <div>
-                  <div style={{ fontSize: token.fontSizeSM, color: token.colorTextTertiary, lineHeight: 1.3 }}>{card.secondaryLabel}</div>
-                  {figureLine(card.secondary, false)}
+                  <div style={{ fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorTextSecondary, lineHeight: 1.3 }}>{card.secondaryLabel}</div>
+                  {figureLine(
+                    card.secondary,
+                    false,
+                    toneColor(card.secondaryTone),
+                    card.secondaryUnitTone ? toneColor(card.secondaryUnitTone) : undefined,
+                  )}
                 </div>
               </div>
             </div>
