@@ -15,8 +15,6 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
-import { usePermission } from '../../../hooks/usePermission';
-import { askReason } from '../../../utils/askReason';
 import { useUserStore } from '../../../store/userStore';
 import { formatNumber, formatDimension, toNum } from '../../../utils/numberFormat';
 import { useLookups, ItemLk } from './lookups';
@@ -372,7 +370,6 @@ const EntryForm: React.FC<EntryFormProps> = ({
   }, [form]);
 
   // ── C3: machine under breakdown maintenance on the entry date ──────────────
-  const { isAdmin } = usePermission();
   const [machineBreakdown, setMachineBreakdown] = useState<{ inBreakdown: boolean; message: string | null; machineCode?: string | null } | null>(null);
 
   // Auto-fill Supervisor Name from currently logged-in user
@@ -2803,7 +2800,6 @@ const EntryForm: React.FC<EntryFormProps> = ({
     const { payload, values } = pendingSaveData;
     setSaving(true);
     setSavedOpen(true);
-    const BREAKDOWN_OVERRIDE_MARKER = 'An Administrator can post it with an override reason.';
     const sendEntry = (body: typeof payload) =>
       mode === 'create'
         ? apiService.post<{ success: boolean; data: ProductionEntrySaved }>('/production/entries', body)
@@ -2813,28 +2809,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
       if (mode === 'create') {
         payload.postToInventory = !!(values as { postToInventory?: boolean }).postToInventory;
       }
-      let res: { success: boolean; data: ProductionEntrySaved };
-      try {
-        res = await sendEntry(payload);
-      } catch (first: unknown) {
-        // C3: a machine under breakdown needs an Administrator override with a reason.
-        const fe = first as { response?: { data?: { message?: string | string[] } } };
-        const raw = fe.response?.data?.message;
-        const firstMsg = Array.isArray(raw) ? raw.join(', ') : String(raw ?? '');
-        if (!isAdmin || !firstMsg.includes(BREAKDOWN_OVERRIDE_MARKER)) throw first;
-        setPreSaveOpen(false);
-        const reason = await askReason({
-          title: 'Post production on a machine under breakdown?',
-          warning: firstMsg.replace(BREAKDOWN_OVERRIDE_MARKER, '').trim(),
-          description: 'As an Administrator you can post this entry anyway. The override and your reason are recorded in the activity log.',
-          okText: 'Post with Override',
-        });
-        if (!reason) {
-          setSavedOpen(false);
-          return;
-        }
-        res = await sendEntry({ ...payload, breakdownOverrideReason: reason });
-      }
+      // An open breakdown job card on the machine is an advisory warning only
+      // (see the banner): production for the hours the machine ran is saved normally.
+      const res = await sendEntry(payload);
       setPreSaveOpen(false);
       setPendingSaveData(null);
       showSavedSuccess(res.data, payload, values);
@@ -2850,7 +2827,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
     } finally {
       setSaving(false);
     }
-  }, [pendingSaveData, mode, id, showSavedSuccess, isAdmin]);
+  }, [pendingSaveData, mode, id, showSavedSuccess]);
 
   // C3: look up open breakdown job cards for the machine + entry date.
   const breakdownMachineId = mode === 'edit' ? entry?.machineId ?? undefined : ctxIds.machineId;
@@ -2873,16 +2850,14 @@ const EntryForm: React.FC<EntryFormProps> = ({
 
   const breakdownBanner = machineBreakdown?.inBreakdown ? (
     <Alert
-      type="error"
+      type="warning"
       showIcon
       style={{ marginTop: 12, marginBottom: 12, borderRadius: 8 }}
-      message="Machine under breakdown maintenance"
+      message="Open breakdown job card on this machine"
       description={
         <span>
           {machineBreakdown.message}{' '}
-          {isAdmin
-            ? 'As an Administrator you can save this entry with an override reason, which is recorded in the activity log.'
-            : 'Production cannot be posted against this machine until its breakdown job card is closed. Contact an Administrator if an override is required.'}
+          You can still save production for the hours the machine ran. Remember to record the breakdown hours as downtime.
         </span>
       }
     />

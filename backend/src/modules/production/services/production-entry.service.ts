@@ -312,8 +312,6 @@ export interface ProductionEntryActor {
   actor?: AdminAuditActor;
 }
 
-/** Marker the frontend uses to offer an Administrator override on a machine under breakdown. */
-export const MACHINE_BREAKDOWN_OVERRIDE_MARKER = 'An Administrator can post it with an override reason.';
 
 @Injectable()
 export class ProductionEntryService {
@@ -2082,8 +2080,9 @@ addToDept(org, {
       manualTargetQuantity: dto.targetQuantity,
     });
 
-    // C3: a machine under breakdown needs an Administrator override (with reason).
-    const breakdownOverride = await this.assertMachineAvailableForEntry(
+    // C3: an open breakdown job card is advisory only. The entry is saved and
+    // the posting is noted in the activity log.
+    const breakdownOverride = await this.noteMachineBreakdownForEntry(
       companyId,
       dto.machineId ?? null,
       dto.entryDate,
@@ -2319,12 +2318,12 @@ addToDept(org, {
       }
     }
 
-    // C3: moving an entry onto a machine or date under breakdown needs an
-    // Administrator override. Editing other fields of an existing entry does not.
+    // C3: moving an entry onto a machine or date under breakdown is advisory
+    // only and is noted in the activity log. Editing other fields is not.
     const mergedDateStr = String((merged.entryDate as any) instanceof Date ? (merged.entryDate as any).toISOString() : merged.entryDate).slice(0, 10);
     const breakdownOverride =
       merged.machineId && (merged.machineId !== entry.machineId || mergedDateStr !== prevEntryDateStr)
-        ? await this.assertMachineAvailableForEntry(companyId, merged.machineId, mergedDateStr, actor, dto.breakdownOverrideReason)
+        ? await this.noteMachineBreakdownForEntry(companyId, merged.machineId, mergedDateStr, actor, dto.breakdownOverrideReason)
         : null;
 
     // ERP-00016: re-resolve the target when machine/shift/date/hours changed.
@@ -3487,32 +3486,23 @@ addToDept(org, {
   }
 
   /**
-   * C3: throws when production is posted against a machine under breakdown on
-   * the entry date, unless an Administrator / Super Administrator gives an
-   * override reason. Returns the override to audit, or null.
+   * C3: an open breakdown job card on the machine for the entry date is an
+   * advisory warning only. Operators can always save production for the hours
+   * the machine ran before or after the breakdown. Returns the breakdown to
+   * note in the activity log, or null when the machine is not under breakdown.
    */
-  private async assertMachineAvailableForEntry(
+  private async noteMachineBreakdownForEntry(
     companyId: string,
     machineId: string | null | undefined,
     entryDate: string | Date | null | undefined,
-    actor: ProductionEntryActor | undefined,
+    _actor: ProductionEntryActor | undefined,
     overrideReason: string | null | undefined,
   ): Promise<{ state: MachineBreakdownState; reason: string } | null> {
     if (!machineId || !entryDate) return null;
     const date = String(entryDate instanceof Date ? entryDate.toISOString() : entryDate).slice(0, 10);
     const state = await getMachineBreakdownState(this.entryRepo.manager, companyId, machineId, date);
     if (!state.inBreakdown) return null;
-    if (!actor?.isAdmin) {
-      throw new BadRequestException(
-        `${state.message} Production cannot be posted against a machine under breakdown. ${MACHINE_BREAKDOWN_OVERRIDE_MARKER}`,
-      );
-    }
     const reason = String(overrideReason ?? '').trim();
-    if (reason.length < 5) {
-      throw new BadRequestException(
-        `${state.message} ${MACHINE_BREAKDOWN_OVERRIDE_MARKER} Enter an override reason of at least 5 characters.`,
-      );
-    }
     return { state, reason: reason.slice(0, 500) };
   }
 
@@ -3529,13 +3519,13 @@ addToDept(org, {
     await recordActivityLog(manager, {
       actor: actor?.actor ?? null,
       actorId: userId ?? null,
-      action: 'ADMIN_OVERRIDE_MACHINE_BREAKDOWN',
+      action: 'PRODUCTION_ON_MACHINE_UNDER_BREAKDOWN',
       targetType: 'production_entries',
       targetId: entry.id,
       targetName: `${override.state.machineCode ?? ''} ${override.state.entryDate}`.trim(),
       details:
         `Production entry ${verb} against machine ${override.state.machineCode} under breakdown on ${override.state.entryDate}` +
-        `${cards ? ` (Job Card ${cards})` : ''}. Reason: ${override.reason}`,
+        `${cards ? ` (Job Card ${cards})` : ''}.${override.reason ? ` Note: ${override.reason}` : ''}`,
     });
   }
 
