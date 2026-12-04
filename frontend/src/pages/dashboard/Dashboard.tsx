@@ -570,7 +570,7 @@ const Dashboard: React.FC = () => {
         onQuickAction={() => navigate('/customers/analytics')}
       />
 
-      {/* ━━━ INTELLIGENCE & SCHEDULE ROW (Production Trend + Today's Schedule + Calendar & Achievement) ━━━ */}
+      {/* ━━━ INTELLIGENCE & SCHEDULE ROW (Production Trend + Achievement Overview + Calendar & Schedule) ━━━ */}
       <div className="erp-dashboard-intel-row">
         <DepartmentTrendChart
           trend={trend}
@@ -580,13 +580,7 @@ const Dashboard: React.FC = () => {
           onSelectDate={handleSelectSingleDate}
           filters={appliedFilters}
         />
-        <TodayScheduleCard
-          items={scheduleItems}
-          loading={secondaryLoading}
-          onAddSchedule={() => navigate('/sales/orders')}
-          onViewAll={() => navigate('/sales/orders')}
-          onItemClick={() => navigate('/sales/orders')}
-        />
+        <AchievementCard data={prodSummary} loading={loading} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
           <MiniCalendarWidget
             selectedDate={effectiveCalendarDate}
@@ -594,7 +588,13 @@ const Dashboard: React.FC = () => {
             onSelectDate={handleSelectSingleDate}
             loading={secondaryLoading}
           />
-          <AchievementCard data={prodSummary} loading={loading} />
+          <TodayScheduleCard
+            items={scheduleItems}
+            loading={secondaryLoading}
+            onAddSchedule={() => navigate('/sales/orders')}
+            onViewAll={() => navigate('/sales/orders')}
+            onItemClick={() => navigate('/sales/orders')}
+          />
         </div>
       </div>
 
