@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { SalesInvoice } from '../entities/sales-invoice.entity';
+import { documentNumberSqlPattern, documentNumberStem, formatDocumentNumber, loadDocumentNumberRule } from '../../../common/utils/document-number.util';
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -181,20 +182,23 @@ export function computeDeliveryInvoiceTotalsAndLines(delivery: any): {
 
 export async function generateNextSalesInvoiceNo(
   invoiceRepo: Repository<SalesInvoice>,
+  companyId?: string | null,
 ): Promise<string> {
-  const year = new Date().getFullYear();
-  const prefix = `SI-${year}-`;
+  // The numbering rule is per company; the uniqueness check stays global
+  // because `sales_invoices_invoice_no_key` is unique across companies.
+  const rule = await loadDocumentNumberRule((invoiceRepo as any)?.manager, companyId, 'salesInvoice');
+  const prefix = documentNumberStem(rule);
   // `sales_invoices_invoice_no_key` is globally unique across companies and includes soft-deleted rows.
   const qb = invoiceRepo.createQueryBuilder('si');
   if (typeof (qb as any).withDeleted === 'function') {
     (qb as any).withDeleted();
   }
   const result = await qb
-    .select("MAX(CAST(SUBSTRING(si.invoiceNo FROM 'SI-[0-9]{4}-([0-9]+)') AS INT))", 'maxNum')
-    .where('si.invoiceNo LIKE :prefix', { prefix: `${prefix}%` })
+    .select('MAX(CAST(SUBSTRING(si.invoiceNo FROM :numPattern) AS INT))', 'maxNum')
+    .where('si.invoiceNo LIKE :prefix', { prefix: `${prefix}%`, numPattern: documentNumberSqlPattern(prefix) })
     .getRawOne();
   const maxNum = Number(result?.maxNum || result?.maxnum || 0);
-  return `${prefix}${String(maxNum + 1).padStart(5, '0')}`;
+  return formatDocumentNumber(prefix, maxNum + 1, rule);
 }
 
 export async function ensureSalesInvoiceSchema(manager: any, logger?: Logger): Promise<void> {

@@ -1,6 +1,18 @@
+import { applyCompanyProfile } from './companyProfile';
 import { printGatePassDocument, printDeliveryNoteDocument } from './printTemplates';
 
 describe('Outward Gate Pass & Delivery Challan print templates', () => {
+  // Address and tax numbers now come from Settings → Profile & Branding.
+  beforeEach(() => {
+    applyCompanyProfile({
+      companyName: 'Pakistan Wire Industries (Pvt.) LTD',
+      address: 'Plot 179, Block E, SITE Superhighway',
+      city: 'Karachi',
+      country: 'Pakistan',
+    });
+  });
+  afterAll(() => applyCompanyProfile(null));
+
   afterEach(() => {
     document.body.innerHTML = '';
     jest.restoreAllMocks();

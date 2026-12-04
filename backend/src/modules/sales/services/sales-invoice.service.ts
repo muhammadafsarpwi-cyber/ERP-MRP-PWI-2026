@@ -1175,6 +1175,6 @@ export class SalesInvoiceService implements OnModuleInit {
   }
 
   private async generateInvoiceNumber(_companyId?: string): Promise<string> {
-    return generateNextSalesInvoiceNo(this.repo);
+    return generateNextSalesInvoiceNo(this.repo, _companyId);
   }
 }

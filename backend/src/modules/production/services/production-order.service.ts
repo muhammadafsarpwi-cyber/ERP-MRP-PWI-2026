@@ -18,6 +18,7 @@ import { SalesOrderItem } from '../../sales/entities';
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
 import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
 import { applyDivisionScopeFilter, isUnrestricted } from '../../../common/division-scope.util';
+import { documentNumberStem, formatDocumentNumber, loadDocumentNumberRule, maxSequenceForStem } from '../../../common/utils/document-number.util';
 
 const ISSUE_REFERENCE_TYPE = 'PRODUCTION_ORDER';
 
@@ -826,16 +827,13 @@ await this.assertExists(this.uomRepo, dto.uomId, 'UOM');
   }
 
   private async generateOrderNumber(companyId: string): Promise<string> {
+    const rule = await loadDocumentNumberRule(this.orderRepo, companyId, 'productionOrder');
+    const stem = documentNumberStem(rule);
     const rows = await this.orderRepo.query(
-      `SELECT order_number FROM production_orders WHERE company_id = $1 AND order_number LIKE 'PO-%'
-       ORDER BY created_at DESC LIMIT 200`,
-      [companyId],
+      `SELECT order_number FROM production_orders WHERE company_id = $1 AND order_number LIKE $2`,
+      [companyId, `${stem}%`],
     );
-    let maxSeq = 0;
-    for (const row of rows) {
-      const match = /^PO-(\d+)$/.exec(row.order_number);
-      if (match) maxSeq = Math.max(maxSeq, parseInt(match[1], 10));
-    }
-    return `PO-${String(maxSeq + 1).padStart(6, '0')}`;
+    const maxSeq = maxSequenceForStem(stem, (rows || []).map((r: any) => r.order_number));
+    return formatDocumentNumber(stem, maxSeq + 1, rule);
   }
 }

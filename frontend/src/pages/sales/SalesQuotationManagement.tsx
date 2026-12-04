@@ -30,6 +30,7 @@ import { printQuotationDocument } from '../../utils/printTemplates';
 import {
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
+import { getDefaultCustomerPaymentTerm } from '../../utils/businessSettings';
 
 dayjs.extend(isSameOrBefore);
 dayjs.extend(isSameOrAfter);
@@ -216,7 +217,7 @@ const SalesQuotationManagement: React.FC = () => {
                 phone: cust.phone,
                 email: cust.email,
                 currencyCode: cust.currencyCode || 'PKR',
-                paymentTerms: cust.paymentTerms || 'Net 30',
+                paymentTerms: cust.paymentTerms || getDefaultCustomerPaymentTerm(),
                 creditDays: cust.creditDays || 30,
                 creditLimit: cust.creditLimit || 0,
                 addressLine1: cust.billingAddress || cust.addressLine1,
@@ -243,7 +244,7 @@ const SalesQuotationManagement: React.FC = () => {
                 phone: cust.phone,
                 email: cust.email,
                 currencyCode: cust.currencyCode || 'PKR',
-                paymentTerms: cust.paymentTerms || 'Net 30',
+                paymentTerms: cust.paymentTerms || getDefaultCustomerPaymentTerm(),
                 creditDays: cust.creditDays || 30,
                 creditLimit: cust.creditLimit || 0,
                 addressLine1: cust.addressLine1,

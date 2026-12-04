@@ -7,6 +7,12 @@ import WhatsAppSettings from './WhatsAppSettings';
 import AppearanceSettings from './AppearanceSettings';
 import AiProviderSettingsPage from '../../pages/ai-assistant/AiProviderSettingsPage';
 import {
+  DocumentNumberingSettings,
+  PaymentTermsSettings,
+  PrintTemplateSettings,
+  TaxCurrencySettings,
+} from './BusinessSettingsScreens';
+import {
   SETTINGS_NAV_ITEMS,
   SETTINGS_OVERVIEW,
   canAccessSettingsItem,
@@ -55,6 +61,12 @@ const SettingsRoutes: React.FC = () => (
       {/* `/settings/ai-provider` — Multi-Provider AI (BYOK) Configuration */}
       <Route path="ai-provider" element={<AiProviderSettingsPage />} />
       <Route path="ai" element={<Navigate to="/settings/ai-provider" replace />} />
+
+      {/* Phase 2 — stored in PostgreSQL (system_settings) and used across the ERP */}
+      <Route path="document-numbering" element={<DocumentNumberingSettings />} />
+      <Route path="tax" element={<TaxCurrencySettings />} />
+      <Route path="payment-terms" element={<PaymentTermsSettings />} />
+      <Route path="print-templates" element={<PrintTemplateSettings />} />
 
       {/*
         Categories that are not working Settings sections: "linked" ones open

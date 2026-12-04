@@ -45,6 +45,7 @@ import {
 import { customerNameMatchKeys } from './customer-match.util';
 import { ensureSalesInvoiceSchema, isUuid } from './sales-invoice.util';
 import { CustomerCreditService } from './customer-credit.service';
+import { documentNumberSqlPattern, documentNumberStem, formatDocumentNumber, loadDocumentNumberRule } from '../../../common/utils/document-number.util';
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 const round4 = (n: number): number => Math.round((Number(n) || 0) * 10000) / 10000;
@@ -247,17 +248,17 @@ export class CustomerReceiptService implements OnModuleInit {
 
   async generateNextReceiptNumber(companyId: string, manager?: EntityManager): Promise<string> {
     const repo = manager ? manager.getRepository(CustomerReceipt) : this.receiptRepo;
-    const year = new Date().getFullYear();
-    const prefix = `RCV-${year}-`;
+    const rule = await loadDocumentNumberRule(manager ?? this.dataSource, companyId, 'customerReceipt');
+    const prefix = documentNumberStem(rule);
     const r = await repo
       .createQueryBuilder('r')
       .withDeleted()
-      .select("MAX(CAST(NULLIF(SUBSTRING(r.receipt_number FROM '([0-9]+)$'), '') AS INT))", 'maxNum')
+      .select('MAX(CAST(NULLIF(SUBSTRING(r.receipt_number FROM :numPattern), \'\') AS INT))', 'maxNum')
       .where('r.company_id = :companyId', { companyId })
-      .andWhere('r.receipt_number LIKE :prefix', { prefix: `${prefix}%` })
+      .andWhere('r.receipt_number LIKE :prefix', { prefix: `${prefix}%`, numPattern: documentNumberSqlPattern(prefix) })
       .getRawOne();
-    const nextNum = (Number(r?.maxNum) || 0) + 1;
-    return `${prefix}${String(nextNum).padStart(5, '0')}`;
+    const nextNum = (Number(r?.maxNum || r?.maxnum) || 0) + 1;
+    return formatDocumentNumber(prefix, nextNum, rule);
   }
 
   async getBankCashAccounts(companyId: string) {

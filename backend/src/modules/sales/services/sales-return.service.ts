@@ -38,6 +38,7 @@ import {
   assertDivisionInScope,
   DivisionAccess,
 } from '../../../common/division-scope.util';
+import { documentNumberSqlPattern, documentNumberStem, formatDocumentNumber, loadDocumentNumberRule } from '../../../common/utils/document-number.util';
 
 @Injectable()
 export class SalesReturnService {
@@ -1256,31 +1257,29 @@ export class SalesReturnService {
   }
 
   private async generateReturnNumber(companyId: string): Promise<string> {
-    const year = new Date().getFullYear();
-    const prefix = `SR-${year}-`;
+    const rule = await loadDocumentNumberRule((this.repo as any).manager, companyId, 'salesReturn');
+    const prefix = documentNumberStem(rule);
     const result = await this.repo
       .createQueryBuilder('sr')
-      .select("MAX(CAST(SUBSTRING(sr.returnNumber FROM 'SR-[0-9]{4}-([0-9]+)') AS INT))", 'maxNum')
+      .select('MAX(CAST(SUBSTRING(sr.returnNumber FROM :numPattern) AS INT))', 'maxNum')
       .where('sr.companyId = :companyId', { companyId })
-      .andWhere('sr.returnNumber LIKE :prefix', { prefix: `${prefix}%` })
+      .andWhere('sr.returnNumber LIKE :prefix', { prefix: `${prefix}%`, numPattern: documentNumberSqlPattern(prefix) })
       .getRawOne();
-    const maxNum = result?.maxNum || 0;
-    const nextNum = maxNum + 1;
-    return `${prefix}${String(nextNum).padStart(5, '0')}`;
+    const maxNum = Number(result?.maxNum || result?.maxnum || 0);
+    return formatDocumentNumber(prefix, maxNum + 1, rule);
   }
 
   private async generateCreditNoteNumber(companyId: string, manager?: EntityManager): Promise<string> {
     const repo = manager ? manager.getRepository(SalesReturn) : this.repo;
-    const year = new Date().getFullYear();
-    const prefix = `CN-${year}-`;
+    const rule = await loadDocumentNumberRule(manager ?? (this.repo as any).manager, companyId, 'creditNote');
+    const prefix = documentNumberStem(rule);
     const result = await repo
       .createQueryBuilder('sr')
-      .select("MAX(CAST(SUBSTRING(sr.creditNoteNumber FROM 'CN-[0-9]{4}-([0-9]+)') AS INT))", 'maxNum')
+      .select('MAX(CAST(SUBSTRING(sr.creditNoteNumber FROM :numPattern) AS INT))', 'maxNum')
       .where('sr.companyId = :companyId', { companyId })
-      .andWhere('sr.creditNoteNumber LIKE :prefix', { prefix: `${prefix}%` })
+      .andWhere('sr.creditNoteNumber LIKE :prefix', { prefix: `${prefix}%`, numPattern: documentNumberSqlPattern(prefix) })
       .getRawOne();
-    const maxNum = result?.maxNum || 0;
-    const nextNum = maxNum + 1;
-    return `${prefix}${String(nextNum).padStart(5, '0')}`;
+    const maxNum = Number(result?.maxNum || result?.maxnum || 0);
+    return formatDocumentNumber(prefix, maxNum + 1, rule);
   }
 }

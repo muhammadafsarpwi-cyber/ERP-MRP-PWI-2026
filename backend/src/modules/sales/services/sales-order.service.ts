@@ -40,6 +40,7 @@ import {
   recomputeSocFulfilment,
   socLineTaxRate,
 } from './soc-fulfilment.util';
+import { documentNumberSqlPattern, documentNumberStem, formatDocumentNumber, loadDocumentNumberRule } from '../../../common/utils/document-number.util';
 
 const round4 = (n: number) => Math.round((Number(n) || 0) * 10000) / 10000;
 
@@ -1911,17 +1912,16 @@ export class SalesOrderService implements OnModuleInit {
   }
 
   private async generateDeliveryNumber(companyId: string): Promise<string> {
-    const year = new Date().getFullYear();
-    const prefix = `DN-${year}-`;
+    const rule = await loadDocumentNumberRule((this.deliveryRepo as any).manager, companyId, 'salesDelivery');
+    const prefix = documentNumberStem(rule);
     const result = await this.deliveryRepo
       .createQueryBuilder('sd')
-      .select("MAX(CAST(SUBSTRING(sd.deliveryNumber FROM 'DN-[0-9]{4}-([0-9]+)') AS INT))", 'maxNum')
+      .select('MAX(CAST(SUBSTRING(sd.deliveryNumber FROM :numPattern) AS INT))', 'maxNum')
       .where('sd.companyId = :companyId', { companyId })
-      .andWhere('sd.deliveryNumber LIKE :prefix', { prefix: `${prefix}%` })
+      .andWhere('sd.deliveryNumber LIKE :prefix', { prefix: `${prefix}%`, numPattern: documentNumberSqlPattern(prefix) })
       .getRawOne();
-    const maxNum = result?.maxNum || 0;
-    const nextNum = maxNum + 1;
-    return `${prefix}${String(nextNum).padStart(5, '0')}`;
+    const maxNum = Number(result?.maxNum || result?.maxnum || 0);
+    return formatDocumentNumber(prefix, maxNum + 1, rule);
   }
 
   /**

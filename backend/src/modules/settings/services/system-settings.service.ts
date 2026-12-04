@@ -7,6 +7,7 @@ import { Company } from '../../organization/entities';
 import { CompanyService } from '../../organization/services/company.service';
 import { SystemSetting } from '../entities/system-setting.entity';
 import { UpdateCompanyProfileDto, UpdateWhatsAppSettingsDto } from '../dto/settings.dto';
+import { BUSINESS_SETTINGS, BusinessSettingKey, diffSettingFields } from './business-settings';
 
 export const WHATSAPP_SETTING_KEY = 'whatsapp';
 
@@ -203,6 +204,64 @@ export class SystemSettingsService {
       });
     });
     return this.getWhatsAppSettings(preferredCompanyId);
+  }
+
+  // ── Phase 2: Document Numbering, Tax & Currency, Payment Terms, Print ────
+
+  async getBusinessSetting<T = any>(
+    key: BusinessSettingKey,
+    preferredCompanyId?: string | null,
+  ): Promise<{ companyId: string; value: T; updatedAt: string | null; updatedBy: string | null }> {
+    const def = BUSINESS_SETTINGS[key];
+    const companyId = await this.resolveCompanyId(preferredCompanyId);
+    const row = await this.dataSource.getRepository(SystemSetting).findOne({ where: { companyId, settingKey: key } });
+    return {
+      companyId,
+      value: def.coerce(row?.value ?? null) as T,
+      updatedAt: row?.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+      updatedBy: row?.updatedBy ?? null,
+    };
+  }
+
+  async saveBusinessSetting<T = any>(
+    key: BusinessSettingKey,
+    input: unknown,
+    actor: AdminAuditActor | null,
+    preferredCompanyId?: string | null,
+  ) {
+    const def = BUSINESS_SETTINGS[key];
+    const next = def.normalize(input);
+    await this.dataSource.transaction(async (manager) => {
+      const companyId = await this.resolveCompanyId(preferredCompanyId, manager);
+      const repo = manager.getRepository(SystemSetting);
+      const existing = await repo.findOne({ where: { companyId, settingKey: key } });
+      const before = def.coerce(existing?.value ?? null);
+      const changed = diffSettingFields(before, next);
+      if (existing) {
+        existing.value = next as Record<string, unknown>;
+        existing.updatedBy = actor?.userId || null;
+        await repo.save(existing);
+      } else {
+        await repo.save(
+          repo.create({
+            companyId,
+            settingKey: key,
+            value: next as Record<string, unknown>,
+            createdBy: actor?.userId || null,
+            updatedBy: actor?.userId || null,
+          }),
+        );
+      }
+      await recordActivityLog(manager, {
+        actor,
+        action: `settings.${key}.updated`,
+        targetType: 'system_settings',
+        targetId: companyId,
+        targetName: def.label,
+        details: (changed.length ? `Changed: ${changed.join(', ')}` : 'Saved with no changes').slice(0, 4000),
+      });
+    });
+    return this.getBusinessSetting<T>(key, preferredCompanyId);
   }
 
   // ── Company profile (name, address, phone, logo, NTN, STRN) ──────────────

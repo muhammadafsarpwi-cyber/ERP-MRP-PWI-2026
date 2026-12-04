@@ -144,6 +144,11 @@ describe('Settings route architecture (/settings/*)', () => {
       const slug = item.path.replace('/settings/', '');
       renderSettingsAt(item.path, REAL_USER_PERMISSIONS);
 
+      if (item.availability === 'linked' && item.externalPath?.startsWith('/settings/')) {
+        // Currency & Exchange is edited inside Tax & Currency.
+        expect(screen.getByTestId('business-settings-tax_currency')).toBeInTheDocument();
+        continue;
+      }
       if (item.availability === 'linked') {
         // Opens the module that owns the working screen, outside the Settings shell.
         expect(screen.queryByTestId('settings-shell')).not.toBeInTheDocument();
@@ -160,6 +165,14 @@ describe('Settings route architecture (/settings/*)', () => {
         expect(screen.getByTestId('appearance-settings')).toBeInTheDocument();
       } else if (slug === 'ai-provider') {
         expect(screen.getByText(/Multi-Provider AI/i)).toBeInTheDocument();
+      } else if (slug === 'document-numbering') {
+        expect(screen.getByTestId('business-settings-document_numbering')).toBeInTheDocument();
+      } else if (slug === 'tax') {
+        expect(screen.getByTestId('business-settings-tax_currency')).toBeInTheDocument();
+      } else if (slug === 'payment-terms') {
+        expect(screen.getByTestId('business-settings-payment_terms')).toBeInTheDocument();
+      } else if (slug === 'print-templates') {
+        expect(screen.getByTestId('business-settings-print_templates')).toBeInTheDocument();
       } else {
         throw new Error(`Unexpected live settings category: ${slug}`);
       }
@@ -240,7 +253,12 @@ describe('Settings route architecture (/settings/*)', () => {
       'profile-branding',
       'ai-provider',
       'whatsapp',
+      'document-numbering',
+      'tax',
+      'currency',
+      'payment-terms',
       'organization',
+      'print-templates',
       'email',
       'notifications',
     ]);

@@ -21,6 +21,7 @@ import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components
 import { printGoodsReceiptDocument, printGatePassDocument } from '../../utils/printTemplates';
 import './GoodsReceiptManagement.css';
 import './procurementResponsive.css';
+import { getDefaultPurchaseTaxRate } from '../../utils/businessSettings';
 
 interface GoodsReceipt {
   id: string;
@@ -343,7 +344,7 @@ const GoodsReceiptManagement: React.FC = () => {
           quantity: thisRecQty,
           rate: Number(l.unitPrice || l.rate || 0),
           discountPercent: 0,
-          taxPercent: 18,
+          taxPercent: getDefaultPurchaseTaxRate(),
           lineTotal: Number(l.lineTotal || (thisRecQty * (l.unitPrice || 0))),
           packagingSize: l.packagingSize,
           packagingUnit: l.packagingUnit,
@@ -462,7 +463,7 @@ const GoodsReceiptManagement: React.FC = () => {
             quantity: remainingBalance, // Pre-fill with remaining unfulfilled balance
             rate: Number(pl.unitPrice || pl.rate || 0),
             discountPercent: 0,
-            taxPercent: 18,
+            taxPercent: getDefaultPurchaseTaxRate(),
             lineTotal: Number(remainingBalance * (pl.unitPrice || pl.rate || 0)),
             packagingSize: pSize,
             packagingUnit: pUnit,
@@ -501,7 +502,7 @@ const GoodsReceiptManagement: React.FC = () => {
             quantity: ordQty,
             rate: Number(prl.unitPrice || 0),
             discountPercent: 0,
-            taxPercent: 18,
+            taxPercent: getDefaultPurchaseTaxRate(),
             lineTotal: Number(prl.estimatedAmount || 0),
             salesOrderNumber: prData.requisitionCode,
           };

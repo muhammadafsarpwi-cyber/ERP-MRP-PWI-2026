@@ -9,10 +9,40 @@ import {
   getCompanyNameHtml,
   getCompanyTaxLineHtml,
 } from './companyProfile';
+import { getPrintFooter, getPrintTemplateSettings, type PrintFooterType } from './businessSettings';
 
 /** Company logo from Settings → Profile & Branding, or `/logo.png` when none was uploaded. */
 export function getLogoUrl(): string {
   return getCompanyLogoUrl();
+}
+
+const escapePrintHtml = (v: unknown): string =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+
+/** NTN / STRN line, or '' when Settings → Print & PDF Templates hides tax numbers. */
+function printTaxLineHtml(): string {
+  return getPrintTemplateSettings().showTaxNumbers ? getCompanyTaxLineHtml() : '';
+}
+
+/** Address with NTN / STRN, or the address alone when tax numbers are hidden. */
+function printAddressTaxHtml(): string {
+  return getPrintTemplateSettings().showTaxNumbers ? getCompanyAddressTaxHtml() : getCompanyAddressHtml();
+}
+
+/** Footer note from Settings → Print & PDF Templates ('' when none is set). */
+function printFooterHtml(type: PrintFooterType, style: string): string {
+  const text = getPrintFooter(type).trim();
+  return text ? `<div style="${style}">${escapePrintHtml(text).replace(/\n/g, '<br/>')}</div>` : '';
+}
+
+/** Quotation terms & conditions block ('' when none is set). */
+function quotationTermsHtml(): string {
+  const text = getPrintTemplateSettings().quotationTerms.trim();
+  if (!text) return '';
+  return `<div style="margin-top: 18px; font-size: 10px; color: #334155; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px;">
+      <div style="font-weight: 700; margin-bottom: 4px;">Terms &amp; Conditions</div>
+      <div>${escapePrintHtml(text).replace(/\n/g, '<br/>')}</div>
+    </div>`;
 }
 
 export function printHtmlContent(title: string, bodyContent: string): void {
@@ -243,6 +273,7 @@ export function printHtmlContent(title: string, bodyContent: string): void {
             padding-top: 5px;
           }
         </style>
+      ${getPrintTemplateSettings().showLogo ? '' : '<style>img[data-company-logo]{display:none !important;}</style>'}
       </head>
       <body>
         <div class="pwi-print-container">
@@ -398,11 +429,11 @@ export function printInvoiceDocument(inv: any): void {
     <!-- Top Header -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2.5px solid #0f172a; padding-bottom: 12px; margin-bottom: 12px;">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <img src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 58px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
+        <img data-company-logo="1" src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 58px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
         <div>
           <div style="font-size: 18px; font-weight: 900; color: #0f172a; line-height: 1.2; text-transform: uppercase;">${getCompanyNameHtml()}</div>
           <div style="font-size: 10.5px; color: #334155; font-weight: 600; margin-top: 2px;">${getCompanyAddressHtml()}</div>
-          <div style="font-size: 10px; color: #475569; margin-top: 2px;">${getCompanyTaxLineHtml()}</div>
+          <div style="font-size: 10px; color: #475569; margin-top: 2px;">${printTaxLineHtml()}</div>
         </div>
       </div>
       <div style="text-align: right;">
@@ -543,9 +574,7 @@ export function printInvoiceDocument(inv: any): void {
     </div>
 
     <!-- Footer Disclaimer -->
-    <div style="text-align: center; margin-top: 22px; font-size: 9.5px; color: #64748b;">
-      Goods once dispatched will be accepted back only with formal RMA authorization. Computer-generated Sales Tax Invoice.
-    </div>
+    ${printFooterHtml('salesInvoice', 'text-align: center; margin-top: 22px; font-size: 9.5px; color: #64748b;')}
   `;
 
   printHtmlContent(`Tax Invoice - ${inv.invoiceNo || 'Print'}`, bodyHtml);
@@ -612,7 +641,7 @@ export function printPurchaseOrderDocument(po: any): void {
     <!-- Top Header -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 12px;">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <img src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
+        <img data-company-logo="1" src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
         <div>
           <div style="font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2;">${getCompanyNameHtml()}</div>
           <div style="font-size: 11px; color: #475569; margin-top: 2px;">State: ${supState}</div>
@@ -745,9 +774,7 @@ export function printPurchaseOrderDocument(po: any): void {
     </div>
 
     <!-- Footer Disclaimer -->
-    <div style="text-align: center; margin-top: 24px; font-size: 9.5px; color: #94a3b8;">
-      This is a computer-generated Purchase Order. Supplies are subject to terms and inspection.
-    </div>
+    ${printFooterHtml('purchaseOrder', 'text-align: center; margin-top: 24px; font-size: 9.5px; color: #94a3b8;')}
   `;
 
   printHtmlContent(`Purchase Order - ${po.poCode || 'Print'}`, bodyHtml);
@@ -780,11 +807,11 @@ export function printSalesOrderDocument(order: any): void {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
           <div class="company-sub">${getCompanyAddressHtml()}</div>
-          <div class="company-tax">${[getCompanyContactHtml(), getCompanyTaxLineHtml()].filter(Boolean).join(' | ')}</div>
+          <div class="company-tax">${[getCompanyContactHtml(), printTaxLineHtml()].filter(Boolean).join(' | ')}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -846,6 +873,7 @@ export function printSalesOrderDocument(order: any): void {
       <div class="sig-box">Production Head</div>
       <div class="sig-box">Authorized Signature</div>
     </div>
+    ${printFooterHtml('salesOrder', 'text-align: center; margin-top: 18px; font-size: 9.5px; color: #64748b;')}
   `;
 
   printHtmlContent(`Sales Order - ${order.orderNumber || 'Print'}`, bodyHtml);
@@ -983,10 +1011,10 @@ export function printDeliveryNoteDocument(delivery: any): void {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
-          <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
+          <div class="company-sub">${printAddressTaxHtml()}</div>
           <div class="company-tax">Dispatch &amp; Logistics Department | Division: ${divisionName}</div>
         </div>
       </div>
@@ -1044,6 +1072,7 @@ export function printDeliveryNoteDocument(delivery: any): void {
       <div class="sig-box">Store / Warehouse Incharge<br/><small style="color: #64748b;">(Material Count Verified)</small></div>
       <div class="sig-box">Gate Security Officer<br/><small style="color: #64748b;">(Exit Stamp &amp; Receiver Handover)</small></div>
     </div>
+    ${printFooterHtml('deliveryNote', 'text-align: center; margin-top: 18px; font-size: 9.5px; color: #64748b;')}
   `;
 
   printHtmlContent(`Delivery Challan - ${delivery.deliveryNumber || 'Print'}`, bodyHtml);
@@ -1349,10 +1378,10 @@ export function printGatePassDocument(data: {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
-          <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
+          <div class="company-sub">${printAddressTaxHtml()}</div>
           <div class="company-tax">Security, Weighbridge &amp; Gate Control | Division: ${divisionDisplay}</div>
         </div>
       </div>
@@ -1493,10 +1522,10 @@ export function printSalesReturnDocument(ret: any): void {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
-          <div class="company-sub">Quality Assurance & Finished Goods Return | ${getCompanyAddressTaxHtml()}</div>
+          <div class="company-sub">Quality Assurance & Finished Goods Return | ${printAddressTaxHtml()}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -1592,10 +1621,10 @@ export function printQuotationDocument(q: any): void {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
-          <div class="company-sub">Official Commercial Quotation & Technical Proposal | ${getCompanyAddressTaxHtml()}</div>
+          <div class="company-sub">Official Commercial Quotation & Technical Proposal | ${printAddressTaxHtml()}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -1656,6 +1685,8 @@ export function printQuotationDocument(q: any): void {
       <div class="sig-box">Commercial Manager</div>
       <div class="sig-box">Client Acceptance Stamp & Signature</div>
     </div>
+    ${quotationTermsHtml()}
+    ${printFooterHtml('salesQuotation', 'text-align: center; margin-top: 18px; font-size: 9.5px; color: #64748b;')}
   `;
 
   printHtmlContent(`Quotation - ${q.quotationNumber || 'Print'}`, bodyHtml);
@@ -1674,7 +1705,7 @@ export function printTableList(title: string, headers: string[], rows: (string |
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
           <div class="company-sub">Enterprise Management Report | Printed on ${new Date().toLocaleDateString()}</div>
@@ -1780,11 +1811,11 @@ export function printCustomerStatementDocument(customer: any, statementData: any
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
           <div class="company-sub">${getCompanyAddressHtml()}</div>
-          <div class="company-tax">Accounts &amp; Receivables Department${getCompanyTaxLineHtml() ? ` | ${getCompanyTaxLineHtml()}` : ''}</div>
+          <div class="company-tax">Accounts &amp; Receivables Department${printTaxLineHtml() ? ` | ${printTaxLineHtml()}` : ''}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -1883,11 +1914,11 @@ export function printPaymentReceiptVoucher(receipt: any): void {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
           <div class="company-sub">${getCompanyAddressHtml()}</div>
-          <div class="company-tax">Accounts &amp; Receivables Department${getCompanyTaxLineHtml() ? ` | ${getCompanyTaxLineHtml()}` : ''}</div>
+          <div class="company-tax">Accounts &amp; Receivables Department${printTaxLineHtml() ? ` | ${printTaxLineHtml()}` : ''}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -2060,11 +2091,11 @@ export function printLoadingAdviceSlip(delivery: any, order?: any): void {
       <!-- Header -->
       <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px;">
         <div style="display: flex; align-items: center; gap: 12px;">
-          <img src="${getLogoUrl()}" alt="Logo" style="height: 55px; object-fit: contain;" onerror="this.style.display='none'" />
+          <img data-company-logo="1" src="${getLogoUrl()}" alt="Logo" style="height: 55px; object-fit: contain;" onerror="this.style.display='none'" />
           <div>
             <div style="font-size: 18px; font-weight: 900; letter-spacing: 0.5px; color: #0f172a;">${getCompanyNameHtml()}</div>
             <div style="font-size: 10.5px; color: #475569; font-weight: 600;">${getCompanyAddressHtml()}</div>
-            <div style="font-size: 10px; color: #64748b;">${[getCompanyContactHtml(), getCompanyTaxLineHtml()].filter(Boolean).join(' | ')}</div>
+            <div style="font-size: 10px; color: #64748b;">${[getCompanyContactHtml(), printTaxLineHtml()].filter(Boolean).join(' | ')}</div>
           </div>
         </div>
         <div style="text-align: right;">
@@ -2227,7 +2258,7 @@ export function printGoodsReceiptDocument(gr: any): void {
     <!-- Top Header -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 12px;">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <img src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
+        <img data-company-logo="1" src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
         <div>
           <div style="font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2;">${getCompanyNameHtml()}</div>
           <div style="font-size: 11px; color: #475569; margin-top: 2px;">Inbound Quality & Warehouse Reception System</div>
@@ -2378,11 +2409,11 @@ export function printFinanceVoucherDocument(voucher: any): void {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
           <div class="company-sub">${getCompanyAddressHtml()}</div>
-          <div class="company-tax">Finance &amp; Accounts Department${getCompanyTaxLineHtml() ? ` | ${getCompanyTaxLineHtml()}` : ''}</div>
+          <div class="company-tax">Finance &amp; Accounts Department${printTaxLineHtml() ? ` | ${printTaxLineHtml()}` : ''}</div>
         </div>
       </div>
       <div class="doc-badge-box">
@@ -2507,10 +2538,10 @@ export function printFinancialStatementHtml(opts: {
   const bodyHtml = `
     <div class="company-header">
       <div class="company-logo-info">
-        <img class="company-logo" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
+        <img class="company-logo" data-company-logo="1" src="${getLogoUrl()}" alt="Logo" onerror="this.style.display='none'" />
         <div>
           <div class="company-name">${getCompanyNameHtml()}</div>
-          <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
+          <div class="company-sub">${printAddressTaxHtml()}</div>
           <div class="company-tax">Currency: PKR (Pakistani Rupee) | Division: ${opts.divisionLabel || 'All Divisions'}</div>
         </div>
       </div>

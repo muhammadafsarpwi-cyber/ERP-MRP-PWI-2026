@@ -46,6 +46,7 @@ import {
   printTableList,
 } from '../../utils/printTemplates';
 import { useUserStore } from '../../store/userStore';
+import { getDefaultCustomerPaymentTerm, getPaymentTermDays, getPaymentTermNames } from '../../utils/businessSettings';
 
 const { TabPane } = Tabs;
 
@@ -247,16 +248,6 @@ const STATUS_OPTIONS = ['ACTIVE', 'INACTIVE', 'SUSPENDED', 'BLACKLISTED', 'LEAD'
 const TAX_STATUS_OPTIONS = ['REGISTERED', 'NON_REGISTERED', 'FILER', 'NON_FILER', 'EXEMPT'];
 const OPENING_BALANCE_TYPES = ['DEBIT', 'CREDIT'];
 const PRICE_LISTS = ['Standard Wholesale', 'Retail Standard', 'Dealer Tier 1', 'Distributor Special', 'Export FOB'];
-const PAYMENT_TERMS_OPTIONS = [
-  'Cash / Immediate',
-  'Net 7 Days',
-  'Net 15 Days',
-  'Net 30 Days',
-  'Net 60 Days',
-  'Net 90 Days',
-  'Bill-to-Bill',
-  'Advance Payment',
-];
 const ADDRESS_TYPES = ['BILLING', 'SHIPPING', 'OFFICE', 'BOTH'];
 
 const DEFAULT_STATES = [
@@ -2729,12 +2720,14 @@ const CustomerManagement: React.FC = () => {
                       <AuditOutlined className="reference-field-icon" /> Payment Terms
                     </span>
                   }
-                  initialValue="Net 30 Days"
+                  initialValue={getDefaultCustomerPaymentTerm()}
                 >
                   <Select
                     onChange={(val: string) => {
+                      // Credit days come from Settings → Payment Terms; older free-text terms fall back to the number in the name.
+                      const configured = getPaymentTermDays(val);
                       const low = String(val || '').toLowerCase();
-                      const inferred = low.includes('7')
+                      const inferred = configured !== null ? configured : low.includes('7')
                         ? 7
                         : low.includes('15')
                           ? 15
@@ -2748,7 +2741,7 @@ const CustomerManagement: React.FC = () => {
                       form.setFieldsValue({ creditDays: inferred });
                     }}
                   >
-                    {PAYMENT_TERMS_OPTIONS.map((p) => (
+                    {getPaymentTermNames(form.getFieldValue('paymentTerms')).map((p) => (
                       <Select.Option key={p} value={p}>{p}</Select.Option>
                     ))}
                   </Select>

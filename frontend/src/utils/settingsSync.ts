@@ -1,9 +1,11 @@
+import { refreshBusinessSettings } from './businessSettings';
 import { refreshCompanyProfile } from './companyProfile';
 import { syncWhatsAppSettingsFromServer } from './whatsappSettingsSync';
 
 /**
  * Keeps every browser in step with the company-wide settings stored in
- * PostgreSQL (company profile/logo/NTN/STRN and WhatsApp templates): once on
+ * PostgreSQL (company profile/logo/NTN/STRN, WhatsApp templates, document
+ * numbering, tax & currency, payment terms and print templates): once on
  * start-up, then whenever the window regains focus (at most once a minute)
  * and every 10 minutes while the app stays open.
  */
@@ -15,7 +17,7 @@ let lastRun = 0;
 
 export async function syncCompanySettingsNow(): Promise<void> {
   lastRun = Date.now();
-  await Promise.all([refreshCompanyProfile(), syncWhatsAppSettingsFromServer()]);
+  await Promise.all([refreshCompanyProfile(), syncWhatsAppSettingsFromServer(), refreshBusinessSettings()]);
 }
 
 export function startCompanySettingsSync(): () => void {

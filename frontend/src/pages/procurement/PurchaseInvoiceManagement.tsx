@@ -14,6 +14,7 @@ import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { formatDecimal } from '../../utils/numberFormat';
 import { DraggableResizableModal } from '../../components/shared';
 import './procurementResponsive.css';
+import { getDefaultPurchaseTaxRate } from '../../utils/businessSettings';
 
 interface InvoiceLineRow {
   key: string;
@@ -275,7 +276,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
       companyId,
       currencyCode: 'PKR',
       purchaseType: 'LOCAL',
-      taxPercent: 18,
+      taxPercent: getDefaultPurchaseTaxRate(),
       discountAmount: 0,
       subtotal: 0,
     });
@@ -563,7 +564,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
 
             <Row gutter={[16, 12]}>
               <Col xs={24} sm={12} md={6}>
-                <Form.Item name="taxPercent" label={<span style={{ fontWeight: 600 }}>Tax %</span>} initialValue={18}>
+                <Form.Item name="taxPercent" label={<span style={{ fontWeight: 600 }}>Tax %</span>} initialValue={getDefaultPurchaseTaxRate()}>
                   <InputNumber style={{ width: '100%' }} min={0} max={100} />
                 </Form.Item>
               </Col>

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ProcurementDocActions } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import {
-  Button, Form, Input, Select, App,
+  AutoComplete, Button, Form, Input, Select, App,
   InputNumber, Row, Col, Descriptions, Rate, Badge, Tooltip,
   Modal, Space, Table, Switch, Upload, DatePicker, Tag, Collapse,
 } from 'antd';
@@ -34,6 +34,7 @@ import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionC
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import dayjs from 'dayjs';
 import '../customers/CustomerManagement.css';
+import { getDefaultSupplierPaymentTerm, getPaymentTermOptions } from '../../utils/businessSettings';
 
 interface DivisionOption {
   id: string;
@@ -1459,8 +1460,12 @@ const SupplierManagement: React.FC = () => {
                     </Form.Item>
                   </Col>
                   <Col xs={24} sm={12} md={8}>
-                    <Form.Item name="paymentTerms" label="Payment Terms" initialValue="Net 30">
-                      <Input placeholder="e.g. Net 30, Cash on Delivery" />
+                    <Form.Item name="paymentTerms" label="Payment Terms" initialValue={getDefaultSupplierPaymentTerm()}>
+                      <AutoComplete
+                        options={getPaymentTermOptions()}
+                        placeholder="Choose from Settings → Payment Terms or type a term"
+                        filterOption={(input, option) => String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())}
+                      />
                     </Form.Item>
                   </Col>
                   <Col xs={24} sm={12} md={8}>
@@ -2233,7 +2238,7 @@ const SupplierManagement: React.FC = () => {
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: '#64748b' }}>Payment Terms:</span>
-              <strong>{pendingSupplierValues?.paymentTerms || 'Net 30'}</strong>
+              <strong>{pendingSupplierValues?.paymentTerms || getDefaultSupplierPaymentTerm()}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: '#64748b' }}>Status:</span>

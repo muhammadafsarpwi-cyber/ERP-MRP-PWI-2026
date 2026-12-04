@@ -48,6 +48,7 @@ import { DraggableResizableModal } from '../../components/shared';
 import PoImportTrackingModal, { IMPORT_STAGES } from './components/PoImportTrackingModal';
 import './PurchaseOrderManagement.css';
 import './procurementResponsive.css';
+import { getDefaultPurchaseTaxRate } from '../../utils/businessSettings';
 
 interface DivisionOption {
   id: string;
@@ -1263,7 +1264,7 @@ const PurchaseOrderManagement: React.FC = () => {
             previousRate: unitRate,
             quantity: qty,
             unitPrice: unitRate,
-            gstPercent: 18,
+            gstPercent: getDefaultPurchaseTaxRate(),
             lineTotal: lineTot,
           };
         });
@@ -1352,7 +1353,7 @@ const PurchaseOrderManagement: React.FC = () => {
         id: '1',
         quantity: 1,
         unitPrice: 0,
-        gstPercent: 18,
+        gstPercent: getDefaultPurchaseTaxRate(),
         lineTotal: 0,
       },
     ]);
@@ -1438,7 +1439,7 @@ const PurchaseOrderManagement: React.FC = () => {
               previousRate: prevRate,
               quantity: Number(ln.quantity) || 1,
               unitPrice: Number(ln.unitPrice) || 0,
-              gstPercent: 18,
+              gstPercent: getDefaultPurchaseTaxRate(),
               lineTotal: Number(ln.totalPrice) || (Number(ln.quantity) || 1) * (Number(ln.unitPrice) || 0),
             };
           })
@@ -1459,7 +1460,7 @@ const PurchaseOrderManagement: React.FC = () => {
             previousRate: prevRate,
             quantity: 1,
             unitPrice: Number(record.subtotal || record.totalAmount || defaultItem?.costPrice || prevRate),
-            gstPercent: 18,
+            gstPercent: getDefaultPurchaseTaxRate(),
             lineTotal: Number(record.subtotal || record.totalAmount || defaultItem?.costPrice || prevRate),
           },
         ]);
@@ -1480,7 +1481,7 @@ const PurchaseOrderManagement: React.FC = () => {
           previousRate: prevRate,
           quantity: 1,
           unitPrice: Number(record.subtotal || record.totalAmount || prevRate),
-          gstPercent: 18,
+          gstPercent: getDefaultPurchaseTaxRate(),
           lineTotal: Number(record.subtotal || record.totalAmount || prevRate),
         },
       ]);
@@ -1510,7 +1511,7 @@ const PurchaseOrderManagement: React.FC = () => {
       quantity: 1,
       previousRate: prevRate,
       unitPrice: prevRate,
-      gstPercent: 18,
+      gstPercent: getDefaultPurchaseTaxRate(),
       lineTotal: prevRate,
     };
     setLines([...lines, newLine]);
@@ -1566,7 +1567,7 @@ const PurchaseOrderManagement: React.FC = () => {
         itemName: matched.itemName || matched.name,
         quantity: 1,
         unitPrice: Number(matched.purchasePrice || matched.standardCost || 500),
-        gstPercent: 18,
+        gstPercent: getDefaultPurchaseTaxRate(),
         lineTotal: Number(matched.purchasePrice || matched.standardCost || 500),
       };
       setLines([...lines, newLine]);
@@ -1579,7 +1580,7 @@ const PurchaseOrderManagement: React.FC = () => {
         itemName: scanSkuInput.trim(),
         quantity: 1,
         unitPrice: 100,
-        gstPercent: 18,
+        gstPercent: getDefaultPurchaseTaxRate(),
         lineTotal: 100,
       };
       setLines([...lines, newLine]);
@@ -1605,7 +1606,7 @@ const PurchaseOrderManagement: React.FC = () => {
       itemName: sampleItem.itemName || sampleItem.name,
       quantity: 100,
       unitPrice: Number(sampleItem.purchasePrice || 420),
-      gstPercent: 18,
+      gstPercent: getDefaultPurchaseTaxRate(),
       lineTotal: 100 * Number(sampleItem.purchasePrice || 420),
     };
     setLines((prev) => [...prev, newLine]);
@@ -1663,7 +1664,7 @@ const PurchaseOrderManagement: React.FC = () => {
             id: '1',
             quantity: 1,
             unitPrice: 0,
-            gstPercent: 18,
+            gstPercent: getDefaultPurchaseTaxRate(),
             lineTotal: 0,
           },
         ]);
@@ -1693,7 +1694,7 @@ const PurchaseOrderManagement: React.FC = () => {
           itemName: itemsCatalog[0]?.itemName || 'Product 4 [SKU-0004]',
           quantity: 8,
           unitPrice: 500,
-          gstPercent: 18,
+          gstPercent: getDefaultPurchaseTaxRate(),
           lineTotal: 4000,
         };
 

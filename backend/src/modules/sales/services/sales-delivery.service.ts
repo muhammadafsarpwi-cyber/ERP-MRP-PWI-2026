@@ -68,6 +68,7 @@ import {
   recomputeSocFulfilment,
   resolveAffectedOrderIds,
 } from './soc-fulfilment.util';
+import { documentNumberSqlPattern, documentNumberStem, formatDocumentNumber, loadDocumentNumberRule } from '../../../common/utils/document-number.util';
 
 /** Error code returned when a delivery would take finished-goods stock below zero. */
 export const INSUFFICIENT_FG_STOCK = 'INSUFFICIENT_FG_STOCK';
@@ -2145,7 +2146,7 @@ export class SalesDeliveryService implements OnModuleInit {
     if (delivery.gatePassNumber) defaultNoteParts.push(`Gate Pass: ${delivery.gatePassNumber}`);
     if (socDisplay) defaultNoteParts.push(`SOC: ${socDisplay}`);
 
-    let invoiceNo = await generateNextSalesInvoiceNo(this.invoiceRepo);
+    let invoiceNo = await generateNextSalesInvoiceNo(this.invoiceRepo, delivery.companyId);
     const buildInvoicePayload = (num: string) =>
       this.invoiceRepo.create({
         companyId: delivery.companyId,
@@ -2455,13 +2456,13 @@ export class SalesDeliveryService implements OnModuleInit {
   }
 
   private async generateDeliveryNumber(companyId?: string): Promise<string> {
-    const year = new Date().getFullYear();
-    const prefix = `DN-${year}-`;
+    const rule = await loadDocumentNumberRule((this.repo as any).manager, companyId, 'salesDelivery');
+    const prefix = documentNumberStem(rule);
     const qb = this.repo
       .createQueryBuilder('sd')
       .withDeleted()
-      .select("MAX(CAST(SUBSTRING(sd.delivery_number FROM 'DN-[0-9]{4}-([0-9]+)') AS INT))", 'maxNum')
-      .where('sd.delivery_number LIKE :prefix', { prefix: `${prefix}%` });
+      .select('MAX(CAST(SUBSTRING(sd.delivery_number FROM :numPattern) AS INT))', 'maxNum')
+      .where('sd.delivery_number LIKE :prefix', { prefix: `${prefix}%`, numPattern: documentNumberSqlPattern(prefix) });
 
     if (companyId) {
       qb.andWhere('sd.company_id = :companyId', { companyId });
@@ -2469,7 +2470,6 @@ export class SalesDeliveryService implements OnModuleInit {
 
     const result = await qb.getRawOne();
     const maxNum = Number(result?.maxNum || result?.maxnum || 0);
-    const nextNum = maxNum + 1;
-    return `${prefix}${String(nextNum).padStart(5, '0')}`;
+    return formatDocumentNumber(prefix, maxNum + 1, rule);
   }
 }

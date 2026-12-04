@@ -44,6 +44,7 @@ import { printInvoiceDocument, printPaymentReceiptVoucher, printTableList } from
 import {
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
+import { getDefaultCustomerPaymentTerm, getDefaultSalesTaxRate, getPaymentTermOptions } from '../../utils/businessSettings';
 
 dayjs.extend(isSameOrBefore);
 dayjs.extend(isSameOrAfter);
@@ -198,7 +199,7 @@ const SalesInvoiceManagement: React.FC = () => {
   const [createCustomerId, setCreateCustomerId] = useState<string | undefined>(undefined);
   const [createDate, setCreateDate] = useState<dayjs.Dayjs | null>(dayjs());
   const [createDueDate, setCreateDueDate] = useState<dayjs.Dayjs | null>(dayjs().add(30, 'day'));
-  const [createPaymentTerms, setCreatePaymentTerms] = useState<string>('net 30');
+  const [createPaymentTerms, setCreatePaymentTerms] = useState<string>(() => getDefaultCustomerPaymentTerm());
   const [createReference, setCreateReference] = useState<string>('');
   const [createOverallDiscount, setCreateOverallDiscount] = useState<number>(0);
   const [createShipping, setCreateShipping] = useState<number>(0);
@@ -564,7 +565,7 @@ const SalesInvoiceManagement: React.FC = () => {
     setCreateCustomerId(customers[0]?.id);
     setCreateDate(dayjs());
     setCreateDueDate(dayjs().add(30, 'day'));
-    setCreatePaymentTerms('net 30');
+    setCreatePaymentTerms(getDefaultCustomerPaymentTerm());
     setCreateReference('');
     setCreateOverallDiscount(0);
     setCreateShipping(0);
@@ -578,7 +579,7 @@ const SalesInvoiceManagement: React.FC = () => {
         quantity: 1,
         price: DEFAULT_PRODUCTS[0].price,
         discount: 0,
-        gstRate: 18,
+        gstRate: getDefaultSalesTaxRate(),
         lineTotal: Math.round(DEFAULT_PRODUCTS[0].price * 1.18),
       },
     ]);
@@ -659,7 +660,7 @@ const SalesInvoiceManagement: React.FC = () => {
     setCreateCustomerId(record.customerId);
     setCreateDate(record.invoiceDate ? dayjs(record.invoiceDate) : dayjs());
     setCreateDueDate(record.dueDate ? dayjs(record.dueDate) : dayjs().add(30, 'day'));
-    setCreatePaymentTerms(record.paymentTerms || 'net 30');
+    setCreatePaymentTerms(record.paymentTerms || getDefaultCustomerPaymentTerm());
     setCreateReference(record.notes || '');
     setCreateOverallDiscount(Number(record.discountAmount) || 0);
     setCreateShipping(0);
@@ -704,7 +705,7 @@ const SalesInvoiceManagement: React.FC = () => {
           quantity: 1,
           price: Number(record.subtotal) || Number(record.totalAmount) || 0,
           discount: 0,
-          gstRate: 18,
+          gstRate: getDefaultSalesTaxRate(),
           lineTotal: Number(record.totalAmount) || 0,
         },
       ]);
@@ -718,7 +719,7 @@ const SalesInvoiceManagement: React.FC = () => {
     setCreateDocType('invoice');
     setCreateDate(dayjs());
     setCreateDueDate(dayjs().add(30, 'day'));
-    setCreatePaymentTerms('net 30');
+    setCreatePaymentTerms(getDefaultCustomerPaymentTerm());
     setCreateReference('');
     setCreateOverallDiscount(0);
     setCreateShipping(0);
@@ -732,7 +733,7 @@ const SalesInvoiceManagement: React.FC = () => {
         quantity: 1,
         price: DEFAULT_PRODUCTS[0].price,
         discount: 0,
-        gstRate: 18,
+        gstRate: getDefaultSalesTaxRate(),
         lineTotal: Math.round(DEFAULT_PRODUCTS[0].price * 1.18),
       },
     ]);
@@ -749,7 +750,7 @@ const SalesInvoiceManagement: React.FC = () => {
       quantity: 1,
       price: nextProd.price,
       discount: 0,
-      gstRate: 18,
+      gstRate: getDefaultSalesTaxRate(),
       lineTotal: Math.round(nextProd.price * 1.18),
     };
     setCreateLines(prev => [...prev, newLine]);
@@ -812,7 +813,7 @@ const SalesInvoiceManagement: React.FC = () => {
           quantity: 1,
           price: found.price,
           discount: 0,
-          gstRate: 18,
+          gstRate: getDefaultSalesTaxRate(),
           lineTotal: Math.round(found.price * 1.18),
         };
         setCreateLines(prev => [...prev, newLine]);
@@ -1686,14 +1687,7 @@ const SalesInvoiceManagement: React.FC = () => {
                 value={createPaymentTerms}
                 onChange={(val) => setCreatePaymentTerms(val)}
                 style={{ width: '100%' }}
-                options={[
-                  { value: 'Due on receipt', label: 'Due on receipt' },
-                  { value: 'Net 7', label: 'Net 7' },
-                  { value: 'Net 15', label: 'Net 15' },
-                  { value: 'net 30', label: 'Net 30' },
-                  { value: 'Net 45', label: 'Net 45' },
-                  { value: 'Net 60', label: 'Net 60' },
-                ]}
+                options={getPaymentTermOptions(createPaymentTerms)}
               />
             </div>
 
@@ -2948,7 +2942,7 @@ const SalesInvoiceManagement: React.FC = () => {
                   const taxable = Math.max(0, Number(l.quantity || 0) * Number(l.price || 0) - Number(l.discount || 0));
                   return {
                     ...l,
-                    gstRate: 18,
+                    gstRate: getDefaultSalesTaxRate(),
                     lineTotal: Math.round(taxable * 1.18),
                   };
                 }),
@@ -3040,7 +3034,7 @@ const SalesInvoiceManagement: React.FC = () => {
               </div>
               <div><strong>Invoice #:</strong> {printInvoiceItem.invoiceNo}</div>
               <div><strong>Invoice Date:</strong> {printInvoiceItem.invoiceDate}</div>
-              <div><strong>Payment Terms:</strong> {printInvoiceItem.paymentTerms || 'net 30'}</div>
+              <div><strong>Payment Terms:</strong> {printInvoiceItem.paymentTerms || getDefaultCustomerPaymentTerm()}</div>
               <div><strong>Due Date:</strong> {printInvoiceItem.dueDate || 'Immediate'}</div>
               <div><strong>Originating SOC #:</strong> <span style={{ fontWeight: 700 }}>{printInvoiceItem.socNumber || printInvoiceItem.salesOrder?.orderNumber || 'Direct Order'}</span></div>
               <div><strong>Delivery Note #:</strong> {printInvoiceItem.deliveryNumber || printInvoiceItem.relatedDelivery?.deliveryNumber || 'Direct Dispatch'}</div>

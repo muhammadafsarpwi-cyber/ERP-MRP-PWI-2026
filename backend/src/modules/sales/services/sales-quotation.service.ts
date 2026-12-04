@@ -9,6 +9,7 @@ import {
   isAdministratorRequest,
   recordAdminOverrideAudit,
 } from '../../../common/utils/admin-override.util';
+import { documentNumberSqlPattern, documentNumberStem, formatDocumentNumber, loadDocumentNumberRule } from '../../../common/utils/document-number.util';
 
 @Injectable()
 export class SalesQuotationService {
@@ -448,16 +449,15 @@ export class SalesQuotationService {
   }
 
   private async generateQuotationNumber(companyId: string): Promise<string> {
-    const year = new Date().getFullYear();
-    const prefix = `QT-${year}-`;
+    const rule = await loadDocumentNumberRule((this.repo as any).manager, companyId, 'salesQuotation');
+    const prefix = documentNumberStem(rule);
     const result = await this.repo
       .createQueryBuilder('sq')
-      .select("MAX(CAST(SUBSTRING(sq.quotationNumber FROM 'QT-[0-9]{4}-([0-9]+)') AS INT))", 'maxNum')
+      .select('MAX(CAST(SUBSTRING(sq.quotationNumber FROM :numPattern) AS INT))', 'maxNum')
       .where('sq.companyId = :companyId', { companyId })
-      .andWhere('sq.quotationNumber LIKE :prefix', { prefix: `${prefix}%` })
+      .andWhere('sq.quotationNumber LIKE :prefix', { prefix: `${prefix}%`, numPattern: documentNumberSqlPattern(prefix) })
       .getRawOne();
-    const maxNum = result?.maxNum || 0;
-    const nextNum = maxNum + 1;
-    return `${prefix}${String(nextNum).padStart(5, '0')}`;
+    const maxNum = Number(result?.maxNum || result?.maxnum || 0);
+    return formatDocumentNumber(prefix, maxNum + 1, rule);
   }
 }
