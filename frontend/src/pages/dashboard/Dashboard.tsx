@@ -570,8 +570,8 @@ const Dashboard: React.FC = () => {
         onQuickAction={() => navigate('/customers/analytics')}
       />
 
-      {/* ━━━ INTELLIGENCE & SCHEDULE ROW (Production Trend + Achievement Overview + Calendar & Schedule) ━━━ */}
-      <div className="erp-dashboard-intel-row">
+      {/* ━━━ INTELLIGENCE ROW (Production Trend + Achievement Overview + Mini Calendar) ━━━ */}
+      <div className="erp-dashboard-intel-row" style={{ alignItems: 'stretch' }}>
         <DepartmentTrendChart
           trend={trend}
           departments={prodSummary?.departments ?? departments}
@@ -581,13 +581,28 @@ const Dashboard: React.FC = () => {
           filters={appliedFilters}
         />
         <AchievementCard data={prodSummary} loading={loading} />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
-          <MiniCalendarWidget
+        <MiniCalendarWidget
+          selectedDate={effectiveCalendarDate}
+          activeDates={calendarActivityDates}
+          onSelectDate={handleSelectSingleDate}
+          loading={secondaryLoading}
+        />
+      </div>
+
+      {/* ━━━ PRODUCTION PERFORMANCE (LEFT/CENTER) + TODAY'S SCHEDULE (RIGHT) ━━━ */}
+      <div className="erp-row erp-row--a" style={{ marginBottom: 16 }}>
+        <div className="erp-col erp-col--wide">
+          <ProductionPerformance
+            data={prodSummary}
+            trend={trend}
+            loading={loading}
+            nav={navigate}
             selectedDate={effectiveCalendarDate}
-            activeDates={calendarActivityDates}
-            onSelectDate={handleSelectSingleDate}
-            loading={secondaryLoading}
+            divisionId={appliedFilters.divisionId}
+            divisionCode={divisions.find((d) => d.id === appliedFilters.divisionId)?.divisionCode}
           />
+        </div>
+        <div className="erp-col erp-col--narrow">
           <TodayScheduleCard
             items={scheduleItems}
             loading={secondaryLoading}
@@ -596,19 +611,6 @@ const Dashboard: React.FC = () => {
             onItemClick={() => navigate('/sales/orders')}
           />
         </div>
-      </div>
-
-      {/* ━━━ PRODUCTION PERFORMANCE (FULL WIDTH) ━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <div style={{ marginBottom: 16 }}>
-        <ProductionPerformance
-          data={prodSummary}
-          trend={trend}
-          loading={loading}
-          nav={navigate}
-          selectedDate={effectiveCalendarDate}
-          divisionId={appliedFilters.divisionId}
-          divisionCode={divisions.find((d) => d.id === appliedFilters.divisionId)?.divisionCode}
-        />
       </div>
 
       {/* ━━━ NIPPLE IMPORT ALERT BANNER ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
