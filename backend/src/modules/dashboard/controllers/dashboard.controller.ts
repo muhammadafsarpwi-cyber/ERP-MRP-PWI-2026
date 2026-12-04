@@ -272,9 +272,12 @@ export class DashboardController {
   @RequireOrgScope()
   @RequirePermission('workspace.dashboard.view', 'procurement.order.view')
   @ApiOperation({ summary: 'Purchase order summary — recent POs and status breakdown' })
-  async procurementSummary(@Req() req: any) {
+  async procurementSummary(@Req() req: any, @Query('divisionId') divisionId?: string) {
     const companyId = this.getCompanyId(req);
-    const data = await this.dashboardService.getPurchaseOrderSummary(companyId);
+    const data = await this.dashboardService.getPurchaseOrderSummary(companyId, {
+      divisionId,
+      allowedDivisionIds: this.divisions(req),
+    });
     return { success: true, data };
   }
 
@@ -283,9 +286,12 @@ export class DashboardController {
   @RequireOrgScope()
   @RequirePermission('workspace.dashboard.view', 'sales.analytics.view', 'sales.orders.view')
   @ApiOperation({ summary: 'Sales order summary — recent SOs and status breakdown' })
-  async salesSummary(@Req() req: any) {
+  async salesSummary(@Req() req: any, @Query('divisionId') divisionId?: string) {
     const companyId = this.getCompanyId(req);
-    const data = await this.dashboardService.getSalesOrderSummary(companyId);
+    const data = await this.dashboardService.getSalesOrderSummary(companyId, {
+      divisionId,
+      allowedDivisionIds: this.divisions(req),
+    });
     return { success: true, data };
   }
 

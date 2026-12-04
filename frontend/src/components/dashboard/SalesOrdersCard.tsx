@@ -316,9 +316,14 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
                           <td>
                             <div className="erp-so-row__ident">
                               <span className="erp-so-row__code">{order.orderNumber}</span>
-                              <span className="erp-so-row__meta">
-                                {order.customerName || '—'} · {toShortDate(order.orderDate)}
+                              <span
+                                className="erp-so-row__meta"
+                                title={order.customerName || undefined}
+                                style={{ color: token.colorText, fontWeight: 600, fontSize: token.fontSizeSM }}
+                              >
+                                {order.customerName || 'Customer not set'}
                               </span>
+                              <span className="erp-so-row__meta">{toShortDate(order.orderDate)}</span>
                             </div>
                           </td>
                           <td className="is-center">

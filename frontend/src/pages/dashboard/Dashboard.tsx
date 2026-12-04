@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Descriptions, Divider, Modal, Space, Tag, Typography } from 'antd';
-import { ApartmentOutlined, ArrowRightOutlined, CheckCircleOutlined, InfoCircleOutlined, ShoppingCartOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, ArrowRightOutlined, CheckCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import AchievementCard from '../../components/dashboard/AchievementCard';
 import ActivityFeed from '../../components/dashboard/ActivityFeed';
@@ -12,7 +12,7 @@ import InventoryHealth from '../../components/dashboard/InventoryHealth';
 import ItemOverview from '../../components/dashboard/ItemOverview';
 import KpiStrip from '../../components/dashboard/KpiStrip';
 import MachinePerformance from '../../components/dashboard/MachinePerformance';
-import OrderSummary from '../../components/dashboard/OrderSummary';
+import PurchaseOrdersCard from '../../components/dashboard/PurchaseOrdersCard';
 import SalesOrdersCard from '../../components/dashboard/SalesOrdersCard';
 import ProductionPerformance from '../../components/dashboard/ProductionPerformance';
 import ProductionTrend from '../../components/dashboard/ProductionTrend';
@@ -300,8 +300,8 @@ const Dashboard: React.FC = () => {
           dashboardService.getInventory(effectiveFilters),
           dashboardService.getAlerts(effectiveFilters),
           dashboardService.getActivity(15),
-          dashboardService.getProcurement(),
-          dashboardService.getSales(),
+          dashboardService.getProcurement(effectiveFilters),
+          dashboardService.getSales(effectiveFilters),
           dashboardService.getItemOverview(effectiveFilters),
           dashboardService.getSchedule(),
           dashboardService.getCalendarActivity(),
@@ -518,19 +518,6 @@ const Dashboard: React.FC = () => {
 
   const status: SystemStatus = !hasPartialData && loading ? 'loading' : error ? 'degraded' : 'operational';
 
-  const poRows = (poSummary?.recentOrders ?? []).map(po => ({
-    id: po.id,
-    code: po.poCode,
-    party: po.supplierName,
-    amount: po.totalAmount,
-    currency: po.currencyCode,
-    status: po.status,
-    date: po.orderDate,
-  }));
-
-  // The status breakdown already counts every PO (recent ones included).
-  const poTotal = poSummary?.statusBreakdown.reduce((s, b) => s + b.count, 0) ?? 0;
-
   return (
     <TabKeepAlive
       tabId={MAIN_DASHBOARD_TAB_ID}
@@ -677,16 +664,10 @@ const Dashboard: React.FC = () => {
             loading={secondaryLoading}
             onViewAll={() => navigate('/sales/orders')}
           />
-          <OrderSummary
-            title="Purchase Orders"
-            icon={<ShoppingCartOutlined />}
-            subtitle={`${poTotal} total`}
-            rows={poRows}
-            breakdown={poSummary?.statusBreakdown ?? []}
+          <PurchaseOrdersCard
+            data={poSummary}
             loading={secondaryLoading}
-            emptyTitle="No purchase orders"
-            emptyDesc="Open orders will appear here once procurement is configured"
-            nav={() => navigate('/procurement/orders')}
+            onViewAll={() => navigate('/procurement/orders')}
           />
         </div>
         <div className="erp-col erp-col--narrow" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

@@ -156,6 +156,8 @@ export interface PurchaseOrderSummary {
     totalAmount: number;
     status: string;
     currencyCode: string;
+    /** Open and past its expected delivery date. */
+    isOverdue?: boolean;
   }>;
   statusBreakdown: Array<{
     status: string;
@@ -414,8 +416,9 @@ class DashboardService {
     return apiService.get('/dashboard/inventory', this.buildParams(filters), { useEtag: true });
   }
 
-  async getProcurement(): Promise<{ success: boolean; data: PurchaseOrderSummary }> {
-    return apiService.get('/dashboard/procurement/summary', undefined, { useEtag: true });
+  /** Open purchase orders, filtered by the top Division filter (and the user's division scope on the server). */
+  async getProcurement(filters?: Pick<DashboardFilters, 'divisionId'>): Promise<{ success: boolean; data: PurchaseOrderSummary }> {
+    return apiService.get('/dashboard/procurement/summary', this.buildParams({ divisionId: filters?.divisionId }), { useEtag: true });
   }
 
   private convertQtyToGrs(qty: number, uomCode?: string | null): number {
@@ -435,8 +438,15 @@ class DashboardService {
     return apiService.get('/dashboard/sales/top-customers', this.buildParams(filters), { useEtag: true });
   }
 
-  async getSales(): Promise<{ success: boolean; data: SalesOrderSummary }> {
-    const summaryRes = await apiService.get<{ success: boolean; data: SalesOrderSummary }>('/dashboard/sales/summary', undefined, { useEtag: true });
+  async getSales(filters?: Pick<DashboardFilters, 'divisionId'>): Promise<{ success: boolean; data: SalesOrderSummary }> {
+    const summaryRes = await apiService.get<{ success: boolean; data: SalesOrderSummary }>(
+      '/dashboard/sales/summary',
+      this.buildParams({ divisionId: filters?.divisionId }),
+      { useEtag: true },
+    );
+    // The legacy fallback below reads /sales/orders without a division filter:
+    // never use it while a Division is selected.
+    if (filters?.divisionId) return summaryRes;
     const hasEnrichedPayload =
       summaryRes?.success &&
       summaryRes?.data?.summary &&

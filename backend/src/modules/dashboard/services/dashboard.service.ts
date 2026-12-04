@@ -51,6 +51,21 @@ export interface DashboardFilters {
   allowedDivisionIds?: string[];
 }
 
+/** Purchase orders that are finished: never open, never overdue. */
+const CLOSED_PO_STATUSES = ['FULLY_RECEIVED', 'CLOSED', 'CANCELLED', 'FULLY_INVOICED', 'REJECTED', 'COMPLETED'];
+
+/** Dashboard filters for order cards: the top Division filter plus the user's division scope. */
+export interface DashboardOrderFilters {
+  divisionId?: string;
+  allowedDivisionIds?: string[];
+}
+
+/** Today's calendar date (YYYY-MM-DD) in the server's local time zone. */
+const localToday = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 @Injectable()
 export class DashboardService {
   constructor(
@@ -319,16 +334,19 @@ export class DashboardService {
 
     // Open orders. Statuses are matched case-insensitively (sales orders are
     // stored as `Confirmed`, `Processing`, …; purchase orders in upper case).
-    const activePOs = await this.purchaseOrderRepo
+    const activePOsQb = this.purchaseOrderRepo
       .createQueryBuilder('po')
       .where('po.company_id = :companyId', { companyId })
-      .andWhere('UPPER(po.status::text) IN (:...poStatuses)', {
-        poStatuses: ['DRAFT', 'APPROVED', 'PARTIAL', 'PARTIALLY_RECEIVED'],
-      })
-      .getCount();
-    const activeSOs = await this.salesOrderRepo
+      .andWhere('UPPER(po.status::text) NOT IN (:...closedPoStatuses)', { closedPoStatuses: CLOSED_PO_STATUSES });
+    if (filters?.divisionId) activePOsQb.andWhere('po.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(activePOsQb, 'po.divisionId', allowedDivisionIds);
+    const activePOs = await activePOsQb.getCount();
+    const activeSOsQb = this.salesOrderRepo
       .createQueryBuilder('so')
-      .where('so.company_id = :companyId', { companyId })
+      .where('so.company_id = :companyId', { companyId });
+    if (filters?.divisionId) activeSOsQb.andWhere('so.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(activeSOsQb, 'so.divisionId', allowedDivisionIds);
+    const activeSOs = await activeSOsQb
       .andWhere('UPPER(so.status::text) IN (:...soStatuses)', {
         soStatuses: ['DRAFT', 'CONFIRMED', 'PROCESSING', 'PARTIAL', 'PARTIALLY DISPATCHED', 'PARTIALLY_DISPATCHED'],
       })
@@ -1806,35 +1824,57 @@ export class DashboardService {
     };
   }
 
-  async getPurchaseOrderSummary(companyId: string) {
-    const orders = await this.purchaseOrderRepo
+  async getPurchaseOrderSummary(companyId: string, filters?: DashboardOrderFilters) {
+    // Open purchase orders only (not fully received / closed / cancelled),
+    // most urgent first: earliest expected delivery, then newest.
+    const ordersQb = this.purchaseOrderRepo
       .createQueryBuilder('po')
       .leftJoinAndSelect('po.supplier', 'supplier')
       .where('po."company_id" = :companyId', { companyId })
-      .orderBy('po.created_at', 'DESC')
+      .andWhere('UPPER(po.status::text) NOT IN (:...closedPoStatuses)', { closedPoStatuses: CLOSED_PO_STATUSES });
+    if (filters?.divisionId) ordersQb.andWhere('po.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(ordersQb, 'po.divisionId', filters?.allowedDivisionIds);
+    const orders = await ordersQb
+      .orderBy('po.expected_delivery_date', 'ASC', 'NULLS LAST')
+      .addOrderBy('po.created_at', 'DESC')
       .limit(20)
       .getMany();
 
-    const statusCounts = await this.purchaseOrderRepo
+    const statusQb = this.purchaseOrderRepo
       .createQueryBuilder('po')
       .select('po.status', 'status')
       .addSelect('COUNT(*)', 'count')
       .addSelect('SUM(po.total_amount)', 'totalValue')
-      .where('po."company_id" = :companyId', { companyId })
-      .groupBy('po.status')
-      .getRawMany();
+      .where('po."company_id" = :companyId', { companyId });
+    if (filters?.divisionId) statusQb.andWhere('po.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(statusQb, 'po.divisionId', filters?.allowedDivisionIds);
+    const statusCounts = await statusQb.groupBy('po.status').getRawMany();
+
+    const today = localToday();
+    const dateOnly = (v: unknown): string | null => {
+      if (!v) return null;
+      if (v instanceof Date) {
+        return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+      }
+      return String(v).slice(0, 10);
+    };
 
     return {
-      recentOrders: orders.map(po => ({
-        id: po.id,
-        poCode: po.poCode,
-        supplierName: (po.supplier as any)?.name ?? '',
-        orderDate: po.orderDate,
-        expectedDeliveryDate: po.expectedDeliveryDate,
-        totalAmount: Number(po.totalAmount),
-        status: po.status,
-        currencyCode: po.currencyCode,
-      })),
+      recentOrders: orders.map(po => {
+        const expected = dateOnly(po.expectedDeliveryDate);
+        return {
+          id: po.id,
+          poCode: po.poCode,
+          supplierName: (po.supplier as any)?.name ?? '',
+          orderDate: dateOnly(po.orderDate),
+          expectedDeliveryDate: expected,
+          totalAmount: Number(po.totalAmount),
+          status: po.status,
+          currencyCode: po.currencyCode,
+          // Open (the query excludes finished POs) and past its expected delivery date.
+          isOverdue: Boolean(expected && expected < today),
+        };
+      }),
       statusBreakdown: statusCounts.map(s => ({
         status: s.status,
         count: parseInt(s.count, 10),
@@ -1854,27 +1894,35 @@ export class DashboardService {
     return Math.round(n * 100) / 100;
   }
 
-  async getSalesOrderSummary(companyId: string) {
-    const orders = await this.salesOrderRepo
+  async getSalesOrderSummary(companyId: string, filters?: DashboardOrderFilters) {
+    const ordersQb = this.salesOrderRepo
       .createQueryBuilder('so')
       .leftJoinAndSelect('so.customer', 'customer')
       .leftJoinAndSelect('so.items', 'items')
       .leftJoinAndSelect('items.item', 'item')
       .leftJoinAndSelect('items.uom', 'uom')
-      .where('so."company_id" = :companyId', { companyId })
+      .where('so."company_id" = :companyId', { companyId });
+    if (filters?.divisionId) ordersQb.andWhere('so.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(ordersQb, 'so.divisionId', filters?.allowedDivisionIds);
+    const orders = await ordersQb
       .orderBy('so.createdAt', 'DESC')
       .addOrderBy('items.lineNumber', 'ASC')
       .take(60)
       .getMany();
 
-    const statusCounts = await this.salesOrderRepo
+    const soStatusQb = this.salesOrderRepo
       .createQueryBuilder('so')
       .select('so.status', 'status')
       .addSelect('COUNT(*)', 'count')
       .addSelect('SUM(so.total_amount)', 'totalValue')
-      .where('so."company_id" = :companyId', { companyId })
-      .groupBy('so.status')
-      .getRawMany();
+      .where('so."company_id" = :companyId', { companyId });
+    if (filters?.divisionId) soStatusQb.andWhere('so.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(soStatusQb, 'so.divisionId', filters?.allowedDivisionIds);
+    const statusCounts = await soStatusQb.groupBy('so.status').getRawMany();
+
+    // Same division rules for the raw GRS totals below ($5 = division, $6 = scope).
+    const scope = filters?.allowedDivisionIds;
+    const scopeIds = Array.isArray(scope) ? scope : null;
 
     const now = new Date();
     const thisMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
@@ -1909,8 +1957,10 @@ export class DashboardService {
       LEFT JOIN erp_sales.sales_order_items soi ON soi.sales_order_id = so.id
       LEFT JOIN public.uoms u ON u.id = soi.uom_id
       WHERE so.company_id = $1 AND so.deleted_at IS NULL
+        AND ($5::uuid IS NULL OR so.division_id = $5::uuid)
+        AND ($6::uuid[] IS NULL OR so.division_id = ANY($6::uuid[]))
       `,
-      [companyId, thisMonthStart, nextMonthStart, lastMonthStart],
+      [companyId, thisMonthStart, nextMonthStart, lastMonthStart, filters?.divisionId || null, scopeIds],
     );
 
     const agg = summaryAggRows?.[0] ?? {};
@@ -1968,7 +2018,7 @@ export class DashboardService {
         return {
           id: so.id,
           orderNumber: so.orderNumber,
-          customerName: (so.customer as any)?.customerName ?? '',
+          customerName: (so.customer as any)?.companyName ?? (so.customer as any)?.customerName ?? '',
           orderDate: so.orderDate,
           deliveryDate: so.deliveryDate,
           totalAmount: Number(so.totalAmount),
@@ -2168,6 +2218,7 @@ export class DashboardService {
       .addGroupBy('i.item_code')
       .addGroupBy('i.name')
       .addGroupBy('i."minimum_stock_level"');
+    if (filters?.divisionId) lowStockQb.andWhere('i."division_id" = :divisionId', { divisionId: filters.divisionId });
     if (filters?.departmentId) lowStockQb.andWhere('i."department_id" = :departmentId', { departmentId: filters.departmentId });
     applyDivisionScopeFilter(lowStockQb, 'i.divisionId', filters?.allowedDivisionIds);
     const lowStockItems = await lowStockQb.getRawMany();
@@ -2190,6 +2241,7 @@ export class DashboardService {
       .andWhere('m.is_active = true')
       .andWhere('m.status != :status', { status: 'ACTIVE' })
       .andWhere('m.status != :inactiveStatus', { inactiveStatus: 'INACTIVE' });
+    if (filters?.divisionId) machineQb.andWhere('m."division_id" = :divisionId', { divisionId: filters.divisionId });
     if (filters?.departmentId) machineQb.andWhere('m."department_id" = :departmentId', { departmentId: filters.departmentId });
     applyDivisionScopeFilter(machineQb, 'm.divisionId', filters?.allowedDivisionIds);
     const inactiveMachines = await machineQb.getMany();
@@ -2213,6 +2265,7 @@ export class DashboardService {
       .andWhere('mt.effective_to < :today', { today: new Date().toISOString().slice(0, 10) });
     // MachineTarget has no division_id — inherit it from the target's machine.
     expiredTargetsQb.leftJoin(Machine, 'mtm', 'mtm.id = mt.machine_id');
+    if (filters?.divisionId) expiredTargetsQb.andWhere('mtm.division_id = :divisionId', { divisionId: filters.divisionId });
     if (filters?.departmentId) expiredTargetsQb.andWhere('mt."department_id" = :departmentId', { departmentId: filters.departmentId });
     applyDivisionScopeFilter(expiredTargetsQb, 'mtm.divisionId', filters?.allowedDivisionIds);
     const expiredTargets = await expiredTargetsQb.getCount();
@@ -2229,12 +2282,14 @@ export class DashboardService {
     }
 
     // ── OVERDUE POs ──
-    const overduePOs = await this.purchaseOrderRepo
+    const overduePOsQb = this.purchaseOrderRepo
       .createQueryBuilder('po')
       .where('po."company_id" = :companyId', { companyId })
-      .andWhere('po.status IN (:...statuses)', { statuses: ['DRAFT', 'APPROVED', 'PARTIAL'] })
-      .andWhere('po."expected_delivery_date" < :today', { today: new Date().toISOString().slice(0, 10) })
-      .getCount();
+      .andWhere('UPPER(po.status::text) NOT IN (:...closedPoStatuses)', { closedPoStatuses: CLOSED_PO_STATUSES })
+      .andWhere('po."expected_delivery_date" < :today', { today: localToday() });
+    if (filters?.divisionId) overduePOsQb.andWhere('po.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(overduePOsQb, 'po.divisionId', filters?.allowedDivisionIds);
+    const overduePOs = await overduePOsQb.getCount();
 
     if (overduePOs > 0) {
       alerts.push({
@@ -2254,6 +2309,7 @@ export class DashboardService {
       .andWhere('i.status = :status', { status: 'ACTIVE' })
       .andWhere('i.is_manufacturable = true')
       .select(['i.id', 'i.itemCode', 'i.name']);
+    if (filters?.divisionId) mfgItemsQb.andWhere('i."division_id" = :divisionId', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(mfgItemsQb, 'i.divisionId', filters?.allowedDivisionIds);
     const mfgItems = await mfgItemsQb.getMany();
 
