@@ -94,6 +94,10 @@ interface MachineCacheEntry {
 }
 const machineStatusCache = new Map<string, MachineCacheEntry>();
 
+/** Active machines and machines under maintenance (open breakdown job card). */
+const isFleetMachine = (m: { machineStatus?: string }): boolean =>
+  !m.machineStatus || m.machineStatus === 'ACTIVE' || m.machineStatus === 'MAINTENANCE';
+
 const formatDivLabel = (d: { name: string; divisionCode?: string }) => {
   const code = d.divisionCode || '';
   if (code && d.name.toUpperCase().includes(code.toUpperCase())) {
@@ -549,10 +553,11 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
     }
   };
 
-  // Machines filtered by the active department selected in Step 2
+  // Machines filtered by the active department selected in Step 2. Machines
+  // under maintenance stay listed so production and downtime can be entered.
   const displayedMachines = useMemo(() => {
     const activeFleet = machines.filter(
-      (m) => (m.machineStatus ? m.machineStatus === 'ACTIVE' : true)
+      (m) => isFleetMachine(m)
     );
     if (!selectedDeptId) return activeFleet;
     return activeFleet.filter((m) => m.departmentId === selectedDeptId);
@@ -590,7 +595,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
       if (!params) return;
 
       const deptMachines = (machines || []).filter(
-        (m) => m.departmentId === dept.id && (m.machineStatus ? m.machineStatus === 'ACTIVE' : true)
+        (m) => m.departmentId === dept.id && isFleetMachine(m)
       );
 
       if (deptMachines.length === 0) {
@@ -1407,7 +1412,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                   {activeDepartments.map((dept, idx) => {
                     const isSelected = selectedDeptId === dept.id;
                     const palette = DEPT_COLOR_PALETTES[idx % DEPT_COLOR_PALETTES.length];
-                    const deptMachines = machines.filter((m) => m.departmentId === dept.id && ((m.machineStatus ? m.machineStatus === 'ACTIVE' : true) ));
+                    const deptMachines = machines.filter((m) => m.departmentId === dept.id && isFleetMachine(m));
                     const deptEnteredCount = deptMachines.filter((m) => m.status === 'ENTERED').length;
                     const deptRequiredCount = deptMachines.filter((m) => m.status === 'ENTRY_REQUIRED').length;
 
@@ -1497,7 +1502,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                     {activeDepartments.map((dept, idx) => {
                       const isSelected = selectedDeptId === dept.id;
                       const palette = DEPT_COLOR_PALETTES[idx % DEPT_COLOR_PALETTES.length];
-                      const deptMachines = machines.filter((m) => m.departmentId === dept.id && ((m.machineStatus ? m.machineStatus === 'ACTIVE' : true) ));
+                      const deptMachines = machines.filter((m) => m.departmentId === dept.id && isFleetMachine(m));
                       const deptRequiredCount = deptMachines.filter((m) => m.status === 'ENTRY_REQUIRED').length;
 
                       return (
@@ -1979,6 +1984,26 @@ const HorizontalMachineRow: React.FC<{
                 {machine.departmentName || 'Asset Machinery'}
                 {machine.systemCode && machine.systemCode !== machine.machineCode ? ` • ${machine.systemCode}` : ''}
               </div>
+              {machine.machineStatus === 'MAINTENANCE' && (
+                <Tooltip title="This machine has an open breakdown job card. You can still enter shift production and downtime hours.">
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      marginTop: 3,
+                      padding: '0 6px',
+                      borderRadius: 4,
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      lineHeight: '16px',
+                      color: token.colorWarningText,
+                      backgroundColor: token.colorWarningBg,
+                      border: `1px solid ${token.colorWarningBorder}`,
+                    }}
+                  >
+                    Under Maintenance / Job Card
+                  </span>
+                </Tooltip>
+              )}
             </div>
           </div>
 

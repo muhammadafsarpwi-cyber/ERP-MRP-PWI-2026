@@ -273,7 +273,16 @@ export function useLookups() {
   }, []);
 
   const loadMachines = async (departmentId?: string) => {
-    const list = await fetchList<MachineLk>('/production/machines', departmentId ? { departmentId, status: 'ACTIVE' } : { status: 'ACTIVE' });
+    // Machines under maintenance (open breakdown job card) are listed too, so
+    // production and downtime can still be entered for them.
+    const base = departmentId ? { departmentId } : {};
+    const [active, maintenance] = await Promise.all([
+      fetchList<MachineLk>('/production/machines', { ...base, status: 'ACTIVE' }),
+      fetchList<MachineLk>('/production/machines', { ...base, status: 'MAINTENANCE' }).catch(() => [] as MachineLk[]),
+    ]);
+    const list = [...active, ...maintenance].sort((a, b) =>
+      String(a.machineCode ?? '').localeCompare(String(b.machineCode ?? ''), undefined, { numeric: true }),
+    );
     setMachines(list);
     return list;
   };

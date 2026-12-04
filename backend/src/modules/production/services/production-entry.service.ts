@@ -1661,7 +1661,9 @@ addToDept(org, {
       .leftJoinAndSelect('m.department', 'department')
       .where('m.companyId = :companyId', { companyId })
       .andWhere('m.isActive = true')
-      .andWhere('m.status = :activeStatus', { activeStatus: MachineStatus.ACTIVE });
+      // Machines under maintenance (open breakdown job card) stay in the fleet:
+      // operators still enter production and downtime hours for them.
+      .andWhere('m.status IN (:...fleetStatuses)', { fleetStatuses: [MachineStatus.ACTIVE, MachineStatus.MAINTENANCE] });
     if (divisionId) machinesQb.andWhere('m.divisionId = :divisionId', { divisionId });
     applyDivisionScopeFilter(machinesQb, 'm.divisionId', allowedDivisionIds);
     if (sectionId) machinesQb.andWhere('m.sectionId = :sectionId', { sectionId });
