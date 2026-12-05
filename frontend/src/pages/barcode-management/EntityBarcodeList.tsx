@@ -15,6 +15,7 @@ import {
   Spin,
   QRCode,
   Popover,
+  theme,
 } from 'antd';
 import {
   SearchOutlined,
@@ -50,6 +51,7 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
   resolveEntityInfo,
   renderEntityDetail,
 }) => {
+  const { token } = theme.useToken();
   const [barcodes, setBarcodes] = useState<BarcodeRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -195,7 +197,7 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
       width: 170,
       render: (val: string) => (
         <Space size={4}>
-          <BarcodeOutlined style={{ color: '#888' }} />
+          <BarcodeOutlined style={{ color: token.colorTextSecondary }} />
           <Text code style={{ fontSize: 12 }}>{val}</Text>
         </Space>
       ),
@@ -242,7 +244,7 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
               <Button
                 type="text"
                 size="small"
-                icon={<ToolOutlined style={{ color: '#722ed1', fontSize: 15 }} />}
+                icon={<ToolOutlined style={{ color: token.colorPrimary, fontSize: 15 }} />}
                 onClick={() =>
                   setMachineHistoryModal({
                     open: true,

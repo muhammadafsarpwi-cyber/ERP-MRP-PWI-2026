@@ -80,12 +80,12 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
 
   // ── Downtime category definitions ──────────────────────────────────────────
   const DOWNTIME_CATEGORIES = [
-    { key: 'ELECTRICAL', label: 'Electrical Breakdown', icon: <ThunderboltOutlined />, color: '#fa541c', keywords: ['electrical', 'electric', 'wiring', 'fuse', 'short circuit', 'control panel'] },
-    { key: 'MECHANICAL', label: 'Mechanical Breakdown', icon: <SettingOutlined />, color: '#faad14', keywords: ['mechanical', 'mechanic', 'gear', 'belt', 'bearing', 'shaft', 'breakdown'] },
-    { key: 'POWER', label: 'Power / Utility Failure', icon: <BulbOutlined />, color: '#722ed1', keywords: ['power', 'electricity', 'light', 'load shedding', 'generator', 'bijli', 'uts', 'gas'] },
-    { key: 'MANPOWER', label: 'Manpower Shortage', icon: <TeamOutlined />, color: '#1677ff', keywords: ['manpower', 'man power', 'operator', 'worker', 'labour', 'staff', 'absent', 'shortage of worker'] },
-    { key: 'MATERIAL', label: 'Material Shortage', icon: <InboxOutlined />, color: '#52c41a', keywords: ['material', 'raw material', 'supply', 'stock', 'input'] },
-    { key: 'OTHER', label: 'Other / Uncategorized', icon: <QuestionCircleOutlined />, color: '#8c8c8c', keywords: [] },
+    { key: 'ELECTRICAL', label: 'Electrical Breakdown', icon: <ThunderboltOutlined />, color: token.colorError, keywords: ['electrical', 'electric', 'wiring', 'fuse', 'short circuit', 'control panel'] },
+    { key: 'MECHANICAL', label: 'Mechanical Breakdown', icon: <SettingOutlined />, color: token.colorWarning, keywords: ['mechanical', 'mechanic', 'gear', 'belt', 'bearing', 'shaft', 'breakdown'] },
+    { key: 'POWER', label: 'Power / Utility Failure', icon: <BulbOutlined />, color: token.colorPrimary, keywords: ['power', 'electricity', 'light', 'load shedding', 'generator', 'bijli', 'uts', 'gas'] },
+    { key: 'MANPOWER', label: 'Manpower Shortage', icon: <TeamOutlined />, color: token.colorInfo, keywords: ['manpower', 'man power', 'operator', 'worker', 'labour', 'staff', 'absent', 'shortage of worker'] },
+    { key: 'MATERIAL', label: 'Material Shortage', icon: <InboxOutlined />, color: token.colorSuccess, keywords: ['material', 'raw material', 'supply', 'stock', 'input'] },
+    { key: 'OTHER', label: 'Other / Uncategorized', icon: <QuestionCircleOutlined />, color: token.colorTextSecondary, keywords: [] },
   ];
 
   const classifyDowntimeEntry = (entry: any): string => {
@@ -294,36 +294,36 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
     onClick?: () => void;
   }>> = {
     jobcards: [
-      { label: 'Total Job Cards', value: machineStats?.total ?? jobCards.length, icon: <HistoryOutlined style={{ color: '#1677ff' }} />, color: token.colorTextHeading, borderColor: '#1677ff' },
-      { label: 'This Month', value: machineStats?.thisMonthJobCards ?? 0, icon: <CalendarOutlined style={{ color: '#52c41a' }} />, color: '#52c41a', borderColor: '#52c41a' },
-      { label: 'Breakdowns', value: machineStats?.byType?.breakdown ?? jobCards.filter((j) => j.maintenanceType === 'BREAKDOWN').length, icon: <ExclamationCircleOutlined style={{ color: '#cf1322' }} />, color: '#cf1322', borderColor: '#cf1322' },
-      { label: 'Preventive', value: machineStats?.byType?.preventive ?? jobCards.filter((j) => j.maintenanceType === 'PREVENTIVE').length, icon: <CheckCircleOutlined style={{ color: '#1677ff' }} />, color: '#1677ff', borderColor: '#1677ff' },
-      { label: 'Total Downtime', value: machineStats?.totalDowntimeMinutes ? Math.round(machineStats.totalDowntimeMinutes) : 0, suffix: 'min', icon: <ClockCircleOutlined style={{ color: '#722ed1' }} />, color: '#722ed1', borderColor: '#722ed1', onClick: () => setDowntimeModalOpen(true) },
-      { label: 'Completed', value: machineStats?.byStatus?.completed ?? jobCards.filter((j) => j.currentStatus === 'COMPLETED').length, icon: <CheckCircleOutlined style={{ color: '#52c41a' }} />, color: '#52c41a', borderColor: '#52c41a' },
+      { label: 'Total Job Cards', value: machineStats?.total ?? jobCards.length, icon: <HistoryOutlined style={{ color: token.colorInfo }} />, color: token.colorTextHeading, borderColor: token.colorInfo },
+      { label: 'This Month', value: machineStats?.thisMonthJobCards ?? 0, icon: <CalendarOutlined style={{ color: token.colorSuccess }} />, color: token.colorSuccess, borderColor: token.colorSuccess },
+      { label: 'Breakdowns', value: machineStats?.byType?.breakdown ?? jobCards.filter((j) => j.maintenanceType === 'BREAKDOWN').length, icon: <ExclamationCircleOutlined style={{ color: token.colorError }} />, color: token.colorError, borderColor: token.colorError },
+      { label: 'Preventive', value: machineStats?.byType?.preventive ?? jobCards.filter((j) => j.maintenanceType === 'PREVENTIVE').length, icon: <CheckCircleOutlined style={{ color: token.colorInfo }} />, color: token.colorInfo, borderColor: token.colorInfo },
+      { label: 'Total Downtime', value: machineStats?.totalDowntimeMinutes ? Math.round(machineStats.totalDowntimeMinutes) : 0, suffix: 'min', icon: <ClockCircleOutlined style={{ color: token.colorPrimary }} />, color: token.colorPrimary, borderColor: token.colorPrimary, onClick: () => setDowntimeModalOpen(true) },
+      { label: 'Completed', value: machineStats?.byStatus?.completed ?? jobCards.filter((j) => j.currentStatus === 'COMPLETED').length, icon: <CheckCircleOutlined style={{ color: token.colorSuccess }} />, color: token.colorSuccess, borderColor: token.colorSuccess },
     ],
     tooling: [
-      { label: 'Total Changes', value: toolingChanges.length, icon: <SettingOutlined style={{ color: '#fa8c16' }} />, color: token.colorTextHeading, borderColor: '#fa8c16' },
-      { label: 'Motor Changes', value: motorChangesCount, icon: <ThunderboltOutlined style={{ color: '#eb2f96' }} />, color: '#eb2f96', borderColor: '#eb2f96' },
-      { label: 'Dies / Blades', value: toolingChanges.filter((tc) => { const t = (tc.type || tc.componentType || '').toLowerCase(); return t.includes('die') || t.includes('blade'); }).length, icon: <ToolOutlined style={{ color: '#1677ff' }} />, color: '#1677ff', borderColor: '#1677ff' },
-      { label: 'Worn Parts', value: toolingChanges.filter((tc) => tc.conditionStatus === 'WORN').length, icon: <ExclamationCircleOutlined style={{ color: '#fa8c16' }} />, color: '#fa8c16', borderColor: '#fa8c16' },
-      { label: 'Broken Parts', value: toolingChanges.filter((tc) => tc.conditionStatus === 'BROKEN').length, icon: <ExclamationCircleOutlined style={{ color: '#cf1322' }} />, color: '#cf1322', borderColor: '#cf1322' },
-      { label: 'This Month', value: toolingChanges.filter((tc) => { const d = tc.changeDate || tc.installedAt || tc.createdAt; if (!d) return false; const now = new Date(); const dd = new Date(d); return dd.getMonth() === now.getMonth() && dd.getFullYear() === now.getFullYear(); }).length, icon: <CalendarOutlined style={{ color: '#52c41a' }} />, color: '#52c41a', borderColor: '#52c41a' },
+      { label: 'Total Changes', value: toolingChanges.length, icon: <SettingOutlined style={{ color: token.colorWarning }} />, color: token.colorTextHeading, borderColor: token.colorWarning },
+      { label: 'Motor Changes', value: motorChangesCount, icon: <ThunderboltOutlined style={{ color: token.colorPrimary }} />, color: token.colorPrimary, borderColor: token.colorPrimary },
+      { label: 'Dies / Blades', value: toolingChanges.filter((tc) => { const t = (tc.type || tc.componentType || '').toLowerCase(); return t.includes('die') || t.includes('blade'); }).length, icon: <ToolOutlined style={{ color: token.colorInfo }} />, color: token.colorInfo, borderColor: token.colorInfo },
+      { label: 'Worn Parts', value: toolingChanges.filter((tc) => tc.conditionStatus === 'WORN').length, icon: <ExclamationCircleOutlined style={{ color: token.colorWarning }} />, color: token.colorWarning, borderColor: token.colorWarning },
+      { label: 'Broken Parts', value: toolingChanges.filter((tc) => tc.conditionStatus === 'BROKEN').length, icon: <ExclamationCircleOutlined style={{ color: token.colorError }} />, color: token.colorError, borderColor: token.colorError },
+      { label: 'This Month', value: toolingChanges.filter((tc) => { const d = tc.changeDate || tc.installedAt || tc.createdAt; if (!d) return false; const now = new Date(); const dd = new Date(d); return dd.getMonth() === now.getMonth() && dd.getFullYear() === now.getFullYear(); }).length, icon: <CalendarOutlined style={{ color: token.colorSuccess }} />, color: token.colorSuccess, borderColor: token.colorSuccess },
     ],
     production: [
-      { label: 'Total Entries', value: productionEntries.length, icon: <HistoryOutlined style={{ color: '#1677ff' }} />, color: token.colorTextHeading, borderColor: '#1677ff' },
-      { label: 'Total Produced', value: formatVal(totalProdQty), icon: <CheckCircleOutlined style={{ color: '#52c41a' }} />, color: '#52c41a', borderColor: '#52c41a' },
-      { label: 'Total Target', value: formatVal(totalTargetQty), icon: <CalendarOutlined style={{ color: '#1677ff' }} />, color: '#1677ff', borderColor: '#1677ff' },
-      { label: 'Running Hrs', value: formatVal(totalRunningHrs), suffix: 'h', icon: <ClockCircleOutlined style={{ color: '#722ed1' }} />, color: '#722ed1', borderColor: '#722ed1' },
-      { label: 'Downtime Hrs', value: formatVal(totalDowntimeHrs), suffix: 'h', icon: <PieChartOutlined style={{ color: '#cf1322' }} />, color: '#cf1322', borderColor: '#cf1322', onClick: () => setDowntimeModalOpen(true) },
-      { label: 'Total Scrap', value: formatVal(totalScrap), icon: <ExclamationCircleOutlined style={{ color: '#fa8c16' }} />, color: '#fa8c16', borderColor: '#fa8c16' },
+      { label: 'Total Entries', value: productionEntries.length, icon: <HistoryOutlined style={{ color: token.colorInfo }} />, color: token.colorTextHeading, borderColor: token.colorInfo },
+      { label: 'Total Produced', value: formatVal(totalProdQty), icon: <CheckCircleOutlined style={{ color: token.colorSuccess }} />, color: token.colorSuccess, borderColor: token.colorSuccess },
+      { label: 'Total Target', value: formatVal(totalTargetQty), icon: <CalendarOutlined style={{ color: token.colorInfo }} />, color: token.colorInfo, borderColor: token.colorInfo },
+      { label: 'Running Hrs', value: formatVal(totalRunningHrs), suffix: 'h', icon: <ClockCircleOutlined style={{ color: token.colorPrimary }} />, color: token.colorPrimary, borderColor: token.colorPrimary },
+      { label: 'Downtime Hrs', value: formatVal(totalDowntimeHrs), suffix: 'h', icon: <PieChartOutlined style={{ color: token.colorError }} />, color: token.colorError, borderColor: token.colorError, onClick: () => setDowntimeModalOpen(true) },
+      { label: 'Total Scrap', value: formatVal(totalScrap), icon: <ExclamationCircleOutlined style={{ color: token.colorWarning }} />, color: token.colorWarning, borderColor: token.colorWarning },
     ],
     specs: [
-      { label: 'Total Job Cards', value: machineStats?.total ?? jobCards.length, icon: <HistoryOutlined style={{ color: '#1677ff' }} />, color: token.colorTextHeading, borderColor: '#1677ff' },
-      { label: 'Parts Changed', value: toolingChanges.length, icon: <SettingOutlined style={{ color: '#fa8c16' }} />, color: token.colorTextHeading, borderColor: '#fa8c16' },
-      { label: 'Motor Changes', value: motorChangesCount, icon: <ThunderboltOutlined style={{ color: '#eb2f96' }} />, color: '#eb2f96', borderColor: '#eb2f96' },
-      { label: 'Prod. Entries', value: productionEntries.length, icon: <CheckCircleOutlined style={{ color: '#52c41a' }} />, color: '#52c41a', borderColor: '#52c41a' },
-      { label: 'Breakdowns', value: machineStats?.byType?.breakdown ?? jobCards.filter((j) => j.maintenanceType === 'BREAKDOWN').length, icon: <ExclamationCircleOutlined style={{ color: '#cf1322' }} />, color: '#cf1322', borderColor: '#cf1322' },
-      { label: 'Total Downtime', value: machineStats?.totalDowntimeMinutes ? Math.round(machineStats.totalDowntimeMinutes) : 0, suffix: 'min', icon: <ClockCircleOutlined style={{ color: '#722ed1' }} />, color: '#722ed1', borderColor: '#722ed1', onClick: () => setDowntimeModalOpen(true) },
+      { label: 'Total Job Cards', value: machineStats?.total ?? jobCards.length, icon: <HistoryOutlined style={{ color: token.colorInfo }} />, color: token.colorTextHeading, borderColor: token.colorInfo },
+      { label: 'Parts Changed', value: toolingChanges.length, icon: <SettingOutlined style={{ color: token.colorWarning }} />, color: token.colorTextHeading, borderColor: token.colorWarning },
+      { label: 'Motor Changes', value: motorChangesCount, icon: <ThunderboltOutlined style={{ color: token.colorPrimary }} />, color: token.colorPrimary, borderColor: token.colorPrimary },
+      { label: 'Prod. Entries', value: productionEntries.length, icon: <CheckCircleOutlined style={{ color: token.colorSuccess }} />, color: token.colorSuccess, borderColor: token.colorSuccess },
+      { label: 'Breakdowns', value: machineStats?.byType?.breakdown ?? jobCards.filter((j) => j.maintenanceType === 'BREAKDOWN').length, icon: <ExclamationCircleOutlined style={{ color: token.colorError }} />, color: token.colorError, borderColor: token.colorError },
+      { label: 'Total Downtime', value: machineStats?.totalDowntimeMinutes ? Math.round(machineStats.totalDowntimeMinutes) : 0, suffix: 'min', icon: <ClockCircleOutlined style={{ color: token.colorPrimary }} />, color: token.colorPrimary, borderColor: token.colorPrimary, onClick: () => setDowntimeModalOpen(true) },
     ],
   };
 
@@ -336,7 +336,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
       dataIndex: 'jobCardNo',
       key: 'jobCardNo',
       width: 140,
-      render: (val: string) => <Text strong style={{ color: '#1677ff' }}>{val || '-'}</Text>,
+      render: (val: string) => <Text strong style={{ color: token.colorInfo }}>{val || '-'}</Text>,
     },
     {
       title: 'Date',
@@ -455,7 +455,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
               <Text strong>{name}</Text>
             </Space>
             {(r.componentCode || r.code || r.component?.componentCode) && (
-              <div style={{ fontSize: 11, color: '#888' }}>
+              <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
                 Code: {r.componentCode || r.code || r.component?.componentCode}
               </div>
             )}
@@ -564,7 +564,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
       render: (_: any, r: any) => {
         const tgt = r.targetQuantity ?? r.targetQty;
         const uom = r.uom?.symbol || r.uomName || '';
-        return tgt != null ? <Text strong style={{ color: '#1677ff' }}>{formatVal(tgt)} {uom}</Text> : <Text type="secondary">—</Text>;
+        return tgt != null ? <Text strong style={{ color: token.colorInfo }}>{formatVal(tgt)} {uom}</Text> : <Text type="secondary">—</Text>;
       },
     },
     {
@@ -574,7 +574,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
       render: (_: any, r: any) => {
         const qty = r.actualQuantity ?? r.producedQty ?? r.quantity ?? r.outputQty;
         const uom = r.uom?.symbol || r.uomName || '';
-        return qty != null ? <Text strong style={{ color: '#52c41a' }}>{formatVal(qty)} {uom}</Text> : '-';
+        return qty != null ? <Text strong style={{ color: token.colorSuccess }}>{formatVal(qty)} {uom}</Text> : '-';
       },
     },
     {
@@ -582,7 +582,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
       dataIndex: 'runningHours',
       key: 'runningHours',
       width: 100,
-      render: (val: number) => (val != null ? <Text style={{ color: '#722ed1' }}>{formatVal(val)} h</Text> : '-'),
+      render: (val: number) => (val != null ? <Text style={{ color: token.colorPrimary }}>{formatVal(val)} h</Text> : '-'),
     },
     {
       title: 'Downtime Hrs',
@@ -618,8 +618,8 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            background: 'linear-gradient(90deg, #1e1b4b 0%, #312e81 100%)',
-            color: '#fff',
+            background: token.colorPrimaryBg,
+            color: token.colorText,
             padding: '14px 18px',
             borderRadius: '8px 8px 0 0',
             flexWrap: 'wrap',
@@ -627,19 +627,19 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <ToolOutlined style={{ fontSize: 24, color: '#38bdf8' }} />
+            <ToolOutlined style={{ fontSize: 24, color: token.colorInfo }} />
             <div>
-              <div style={{ fontSize: 17, fontWeight: 700, color: '#fff' }}>
+              <div style={{ fontSize: 17, fontWeight: 700, color: token.colorText }}>
                 {effectiveName}
                 <Tag color="cyan" style={{ marginLeft: 8 }}>
                   {machineData?.status || 'ACTIVE'}
                 </Tag>
               </div>
-              <div style={{ fontSize: 12, color: '#cbd5e1' }}>
-                Machine Code: <Text code style={{ color: '#f8fafc', background: '#334155' }}>{machineCode || machineData?.machineCode || machineData?.code || machineId}</Text>
+              <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                Machine Code: <Text code style={{ color: token.colorText, background: token.colorFillSecondary }}>{machineCode || machineData?.machineCode || machineData?.code || machineId}</Text>
                 {effectiveBarcode && (
                   <span style={{ marginLeft: 12 }}>
-                    Barcode: <Text code style={{ color: '#f8fafc', background: '#334155' }}>{effectiveBarcode}</Text>
+                    Barcode: <Text code style={{ color: token.colorText, background: token.colorFillSecondary }}>{effectiveBarcode}</Text>
                   </span>
                 )}
               </div>
@@ -651,7 +651,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
               type="primary"
               icon={<PrinterOutlined />}
               onClick={() => setPrintOpen(true)}
-              style={{ background: '#4f46e5', borderColor: '#4f46e5' }}
+              style={{ background: token.colorPrimary, borderColor: token.colorPrimary }}
             >
               Print Machine Label
             </Button>
@@ -679,7 +679,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
                       borderColor: kpi.onClick ? kpi.borderColor : token.colorBorderSecondary,
                       textAlign: 'center',
                       borderTop: `3px solid ${kpi.borderColor}`,
-                      boxShadow: kpi.onClick ? `0 4px 14px ${kpi.borderColor}33` : '0 2px 8px rgba(0,0,0,0.1)',
+                      boxShadow: kpi.onClick ? `0 4px 14px ${kpi.borderColor}33` : token.boxShadowTertiary,
                       borderRadius: 8,
                       cursor: kpi.onClick ? 'pointer' : 'default',
                       transition: 'all 0.25s ease',
@@ -914,7 +914,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
                           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
                             <div
                               style={{
-                                background: '#ffffff',
+                                background: token.colorBgContainer,
                                 padding: 12,
                                 borderRadius: 8,
                                 display: 'inline-flex',
@@ -927,8 +927,8 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
                                 value={effectiveBarcode}
                                 size={140}
                                 type="svg"
-                                color="#000000"
-                                bgColor="#ffffff"
+                                color={token.colorText}
+                                bgColor={token.colorBgContainer}
                                 bordered={false}
                               />
                             </div>
@@ -985,7 +985,7 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
         }
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <PieChartOutlined style={{ fontSize: 18, color: '#cf1322' }} />
+            <PieChartOutlined style={{ fontSize: 18, color: token.colorError }} />
             <span>Downtime Analysis — {effectiveName}</span>
             <Tag color="red" style={{ marginLeft: 4 }}>{machineCode || machineData?.machineCode || ''}</Tag>
           </div>
@@ -1020,34 +1020,34 @@ export const MachineLifecycleContent: React.FC<MachineLifecycleContentProps> = (
               {/* Summary KPI row */}
               <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
                 <Col span={8}>
-                  <Card size="small" style={{ textAlign: 'center', borderTop: '3px solid #cf1322', borderRadius: 8, background: token.colorFillAlter }}>
+                  <Card size="small" style={{ textAlign: 'center', borderTop: '3px solid ' + token.colorError, borderRadius: 8, background: token.colorFillAlter }}>
                     <Statistic
                       title={<span style={{ fontSize: 11, fontWeight: 600 }}>Production Downtime ({periodLabel})</span>}
                       value={formatVal(grandTotalHrs)}
                       suffix="hrs"
-                      prefix={<ClockCircleOutlined style={{ color: '#cf1322' }} />}
-                      valueStyle={{ color: '#cf1322', fontWeight: 800, fontSize: 20 }}
+                      prefix={<ClockCircleOutlined style={{ color: token.colorError }} />}
+                      valueStyle={{ color: token.colorError, fontWeight: 800, fontSize: 20 }}
                     />
                   </Card>
                 </Col>
                 <Col span={8}>
-                  <Card size="small" style={{ textAlign: 'center', borderTop: '3px solid #faad14', borderRadius: 8, background: token.colorFillAlter }}>
+                  <Card size="small" style={{ textAlign: 'center', borderTop: '3px solid ' + token.colorWarning, borderRadius: 8, background: token.colorFillAlter }}>
                     <Statistic
                       title={<span style={{ fontSize: 11, fontWeight: 600 }}>Maintenance Downtime ({periodLabel})</span>}
                       value={Math.round(maintDowntimeMin)}
                       suffix="min"
-                      prefix={<SettingOutlined style={{ color: '#faad14' }} />}
-                      valueStyle={{ color: '#faad14', fontWeight: 800, fontSize: 20 }}
+                      prefix={<SettingOutlined style={{ color: token.colorWarning }} />}
+                      valueStyle={{ color: token.colorWarning, fontWeight: 800, fontSize: 20 }}
                     />
                   </Card>
                 </Col>
                 <Col span={8}>
-                  <Card size="small" style={{ textAlign: 'center', borderTop: '3px solid #1677ff', borderRadius: 8, background: token.colorFillAlter }}>
+                  <Card size="small" style={{ textAlign: 'center', borderTop: '3px solid ' + token.colorInfo, borderRadius: 8, background: token.colorFillAlter }}>
                     <Statistic
                       title={<span style={{ fontSize: 11, fontWeight: 600 }}>Production Entries ({periodLabel})</span>}
                       value={filteredEntries.length}
-                      prefix={<HistoryOutlined style={{ color: '#1677ff' }} />}
-                      valueStyle={{ color: '#1677ff', fontWeight: 800, fontSize: 20 }}
+                      prefix={<HistoryOutlined style={{ color: token.colorInfo }} />}
+                      valueStyle={{ color: token.colorInfo, fontWeight: 800, fontSize: 20 }}
                     />
                   </Card>
                 </Col>
@@ -1207,6 +1207,7 @@ export const ScannedMachineHistoryModal: React.FC<{
   machineCode?: string;
   barcodeValue?: string;
 }> = ({ open, onClose, machineId, machineCode, barcodeValue }) => {
+  const { token } = theme.useToken();
   return (
     <DraggableResizableModal
       open={open}
@@ -1228,7 +1229,7 @@ export const ScannedMachineHistoryModal: React.FC<{
       }
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <ToolOutlined style={{ fontSize: 18, color: '#1677ff' }} />
+          <ToolOutlined style={{ fontSize: 18, color: token.colorInfo }} />
           <span>Machine Lifecycle & History Tracking</span>
         </div>
       }

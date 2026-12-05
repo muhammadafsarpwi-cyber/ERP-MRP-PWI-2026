@@ -704,14 +704,18 @@ export class ErpUserService {
     return { user, scopes };
   }
 
+  findActiveOrganizationScopes(userId: string): Promise<UserOrganizationScope[]> {
+    return this.orgScopeRepository.find({
+      where: { userId, status: OrgScopeStatus.ACTIVE },
+      relations: ['company', 'division', 'section', 'department'],
+    });
+  }
+
   async getUserOrganizationScopes(userId: string): Promise<UserOrganizationScope[]> {
     const cached = authLookupCache.getScopesByUserId<UserOrganizationScope>(userId);
     if (cached) return cached;
 
-    let scopes = await this.orgScopeRepository.find({
-      where: { userId, status: OrgScopeStatus.ACTIVE },
-      relations: ['company', 'division', 'section', 'department'],
-    });
+    let scopes = await this.findActiveOrganizationScopes(userId);
 
     // Auto-heal: If user has no active scopes, automatically provision full company scope
     // for their defaultCompanyId or the system's primary active company.

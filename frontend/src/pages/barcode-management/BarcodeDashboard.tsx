@@ -19,7 +19,6 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { apiService } from '../../services/api';
-import { useThemeStore } from '../../theme/themeStore';
 import { BarcodeStats } from './types';
 
 const { Text, Title } = Typography;
@@ -30,8 +29,8 @@ interface KpiConfig {
   subLabel?: string;
   icon: React.ComponentType<any>;
   route: string;
-  accentColor: string;
-  bgColor: string;
+  accentColor: 'colorInfo' | 'colorSuccess' | 'colorWarning' | 'colorPrimary' | 'colorError';
+  bgColor: 'colorInfoBg' | 'colorSuccessBg' | 'colorWarningBg' | 'colorPrimaryBg' | 'colorErrorBg';
   badgeText?: string;
 }
 
@@ -41,8 +40,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'ITEM BARCODES',
     icon: DatabaseOutlined,
     route: '/barcode-management/items',
-    accentColor: '#1890ff',
-    bgColor: '#e6f4ff',
+    accentColor: 'colorInfo',
+    bgColor: 'colorInfoBg',
     badgeText: 'Items Master',
   },
   {
@@ -50,8 +49,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'CUSTOMER BARCODES',
     icon: TeamOutlined,
     route: '/barcode-management/customers',
-    accentColor: '#52c41a',
-    bgColor: '#f6ffed',
+    accentColor: 'colorSuccess',
+    bgColor: 'colorSuccessBg',
     badgeText: 'Client Directory',
   },
   {
@@ -59,8 +58,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'MACHINE BARCODES',
     icon: ToolOutlined,
     route: '/barcode-management/machines',
-    accentColor: '#fa8c16',
-    bgColor: '#fff7e6',
+    accentColor: 'colorWarning',
+    bgColor: 'colorWarningBg',
     badgeText: 'Plant & Equipment',
   },
   {
@@ -68,8 +67,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'WAREHOUSE BARCODES',
     icon: HomeOutlined,
     route: '/barcode-management/warehouses',
-    accentColor: '#722ed1',
-    bgColor: '#f9f0ff',
+    accentColor: 'colorPrimary',
+    bgColor: 'colorPrimaryBg',
     badgeText: 'Storage Locations',
   },
   {
@@ -77,8 +76,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'EMPLOYEE BARCODES',
     icon: UserOutlined,
     route: '/barcode-management/employees',
-    accentColor: '#eb2f96',
-    bgColor: '#fff0f6',
+    accentColor: 'colorPrimary',
+    bgColor: 'colorPrimaryBg',
     badgeText: 'Staff & Operators',
   },
   {
@@ -86,8 +85,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'PRODUCTION BARCODES',
     icon: BuildOutlined,
     route: '/barcode-management/production',
-    accentColor: '#13c2c2',
-    bgColor: '#e6fffb',
+    accentColor: 'colorInfo',
+    bgColor: 'colorInfoBg',
     badgeText: 'Daily Production',
   },
   {
@@ -95,8 +94,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'JOB CARD BARCODES',
     icon: ToolOutlined,
     route: '/barcode-management/job-cards',
-    accentColor: '#fa541c',
-    bgColor: '#fff2e8',
+    accentColor: 'colorError',
+    bgColor: 'colorErrorBg',
     badgeText: 'Maintenance Work',
   },
   {
@@ -104,8 +103,8 @@ const KPI_CARDS: KpiConfig[] = [
     label: 'GATE PASS BARCODES',
     icon: CarOutlined,
     route: '/barcode-management/gate-passes',
-    accentColor: '#b45309',
-    bgColor: '#fef3c7',
+    accentColor: 'colorWarning',
+    bgColor: 'colorWarningBg',
     badgeText: 'Security Permits',
   },
 ];
@@ -113,8 +112,6 @@ const KPI_CARDS: KpiConfig[] = [
 const BarcodeDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { token } = theme.useToken();
-  const draft = useThemeStore((state) => state.draft);
-  const isDark = draft.mode === 'dark';
 
   const [stats, setStats] = useState<BarcodeStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -146,15 +143,18 @@ const BarcodeDashboard: React.FC = () => {
   const handleSyncBackfill = async () => {
     try {
       setSyncing(true);
-      const res = await apiService.post<{ success: boolean; data: any }>('/barcode-management/backfill');
-      if (res?.success) {
-        message.success(
-          `Barcode Sync Complete! Created: ${res.data?.created ?? 0}, Existing: ${res.data?.alreadyExisting ?? 0}`,
-          4
-        );
-      } else {
-        message.info('Barcode sync process triggered successfully.');
+      const response = await apiService.post<{
+        success: boolean;
+        data: { created: number; alreadyExisting: number; failed: number };
+      }>('/barcode-management/backfill');
+      if (!response.success || !response.data) {
+        message.error('Barcode sync did not complete.');
+        return;
       }
+      const { created, alreadyExisting, failed } = response.data;
+      const counts = 'Created: ' + created + ', Existing: ' + alreadyExisting + ', Failed: ' + failed + '.';
+      if (failed) message.warning('Barcode sync completed with failures. ' + counts, 6);
+      else message.success('Barcode sync complete. ' + counts, 4);
       await loadStats();
     } catch (err: any) {
       console.error('Backfill error:', err);
@@ -164,11 +164,11 @@ const BarcodeDashboard: React.FC = () => {
     }
   };
 
-  const cardBg = isDark ? 'var(--theme-surface, #181c33)' : '#ffffff';
-  const labelColor = isDark ? 'rgba(255, 255, 255, 0.65)' : '#64748b';
-  const numberColor = isDark ? '#ffffff' : token.colorTextHeading;
+  const cardBg = token.colorBgContainer;
+  const labelColor = token.colorTextSecondary;
+  const numberColor = token.colorTextHeading;
   const cardBorder = `1px solid ${token.colorBorderSecondary}`;
-  const cardShadow = isDark ? '0 4px 14px rgba(0, 0, 0, 0.35)' : '0 1px 3px rgba(0, 0, 0, 0.04)';
+  const cardShadow = token.boxShadowTertiary;
 
   return (
     <div style={{ maxWidth: 1400, margin: '0 auto', paddingBottom: 24 }}>
@@ -194,7 +194,7 @@ const BarcodeDashboard: React.FC = () => {
             <span style={{ color: numberColor }}>Barcode & QR Code Management</span>
             <Tag color="purple" style={{ fontSize: 11, fontWeight: 600 }}>ENTERPRISE 2027</Tag>
           </Title>
-          <Text style={{ fontSize: 13, color: isDark ? 'rgba(255, 255, 255, 0.6)' : token.colorTextSecondary }}>
+          <Text style={{ fontSize: 13, color: token.colorTextSecondary }}>
             Unified QR Code & Code-128 Barcode generation, real-time scanning, and full machine lifecycle tracking
           </Text>
         </div>
@@ -288,12 +288,12 @@ const BarcodeDashboard: React.FC = () => {
                   width: 52,
                   height: 52,
                   borderRadius: '50%',
-                  background: isDark ? 'rgba(79, 70, 229, 0.22)' : '#eef2ff',
+                  background: token.colorPrimaryBg,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   fontSize: 26,
-                  color: isDark ? '#a5b4fc' : '#4f46e5',
+                  color: token.colorPrimary,
                 }}
               >
                 <ScanOutlined />
@@ -307,7 +307,7 @@ const BarcodeDashboard: React.FC = () => {
               style={{
                 background: cardBg,
                 border: cardBorder,
-                borderTop: '3px solid #16a34a',
+                borderTop: '3px solid ' + token.colorSuccess,
                 borderRadius: 8,
                 padding: '16px 18px',
                 transition: 'all 0.2s ease',
@@ -321,10 +321,10 @@ const BarcodeDashboard: React.FC = () => {
                 <div style={{ fontSize: 11, fontWeight: 700, color: labelColor, letterSpacing: '0.05em' }}>
                   TOTAL ACTIVE BARCODES & QR
                 </div>
-                <div style={{ fontSize: 28, fontWeight: 700, color: isDark ? '#4ade80' : '#16a34a', margin: '4px 0' }}>
+                <div style={{ fontSize: 28, fontWeight: 700, color: token.colorSuccess, margin: '4px 0' }}>
                   {(stats?.total ?? 0).toLocaleString()}
                 </div>
-                <div style={{ fontSize: 12, color: isDark ? '#4ade80' : '#16a34a', display: 'flex', alignItems: 'center', gap: 4, fontWeight: 500 }}>
+                <div style={{ fontSize: 12, color: token.colorSuccess, display: 'flex', alignItems: 'center', gap: 4, fontWeight: 500 }}>
                   <CheckCircleOutlined /> 100% Barcode & QR Active across ERP
                 </div>
               </div>
@@ -333,12 +333,12 @@ const BarcodeDashboard: React.FC = () => {
                   width: 52,
                   height: 52,
                   borderRadius: '50%',
-                  background: isDark ? 'rgba(22, 163, 74, 0.22)' : '#f0fdf4',
+                  background: token.colorSuccessBg,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   fontSize: 26,
-                  color: isDark ? '#4ade80' : '#16a34a',
+                  color: token.colorSuccess,
                 }}
               >
                 <QrcodeOutlined />
@@ -360,7 +360,7 @@ const BarcodeDashboard: React.FC = () => {
                   style={{
                     background: cardBg,
                     border: cardBorder,
-                    borderTop: `3px solid ${kpi.accentColor}`,
+                    borderTop: `3px solid ${token[kpi.accentColor]}`,
                     borderRadius: 8,
                     padding: '14px 16px',
                     cursor: 'pointer',
@@ -373,7 +373,7 @@ const BarcodeDashboard: React.FC = () => {
                   }}
                   onMouseEnter={(e) => {
                     e.currentTarget.style.transform = 'translateY(-2px)';
-                    e.currentTarget.style.boxShadow = `0 6px 14px ${kpi.accentColor}33`;
+                    e.currentTarget.style.boxShadow = token.boxShadowSecondary;
                   }}
                   onMouseLeave={(e) => {
                     e.currentTarget.style.transform = 'none';
@@ -398,12 +398,12 @@ const BarcodeDashboard: React.FC = () => {
                         width: 34,
                         height: 34,
                         borderRadius: '50%',
-                        background: isDark ? `${kpi.accentColor}25` : kpi.bgColor,
+                        background: token[kpi.bgColor],
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         fontSize: 16,
-                        color: kpi.accentColor,
+                        color: token[kpi.accentColor],
                       }}
                     >
                       <Icon />
@@ -427,7 +427,7 @@ const BarcodeDashboard: React.FC = () => {
                   <div
                     style={{
                       fontSize: 12,
-                      color: kpi.accentColor,
+                      color: token[kpi.accentColor],
                       fontWeight: 500,
                       display: 'flex',
                       alignItems: 'center',

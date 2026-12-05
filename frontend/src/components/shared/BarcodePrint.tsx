@@ -1,6 +1,6 @@
 import React, { useRef, useCallback, useEffect, useState } from 'react';
 import { getCompanyName } from '../../utils/companyProfile';
-import { Alert, Button, Modal, Space, Typography, Segmented, QRCode } from 'antd';
+import { Alert, Button, Modal, Space, Typography, Segmented, QRCode, theme } from 'antd';
 import { PrinterOutlined, QrcodeOutlined, BarcodeOutlined, AppstoreOutlined } from '@ant-design/icons';
 import JsBarcode from 'jsbarcode';
 
@@ -19,7 +19,7 @@ interface BarcodePrintProps {
   initialFormat?: BarcodePrintFormat;
 }
 
-const renderBarcode = (svg: SVGSVGElement, value: string): boolean => {
+const renderBarcode = (svg: SVGSVGElement, value: string, ink: { background: string; lineColor: string }): boolean => {
   try {
     JsBarcode(svg, value, {
       format: 'CODE128',
@@ -30,13 +30,12 @@ const renderBarcode = (svg: SVGSVGElement, value: string): boolean => {
       font: 'monospace',
       textMargin: 2,
       margin: 4,
-      background: '#ffffff',
-      lineColor: '#000000',
+      ...ink,
     });
     return true;
   } catch (err) {
     console.error('JsBarcode render error:', err);
-    svg.innerHTML = `<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-family="monospace" font-size="14" fill="#cc0000">Render error: ${value}</text>`;
+    svg.replaceChildren();
     return false;
   }
 };
@@ -51,7 +50,7 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
   companyName = getCompanyName(),
   initialFormat = 'BOTH',
 }) => {
-  const printRef = useRef<HTMLDivElement>(null);
+  const { token } = theme.useToken();
   const svgRef = useRef<SVGSVGElement>(null);
   const qrRef = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -71,10 +70,10 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
     if (!effectiveBarcode) return;
     const svg = svgRef.current;
     if (!svg) return;
-    const ok = renderBarcode(svg, effectiveBarcode);
+    const ok = renderBarcode(svg, effectiveBarcode, { background: token.colorBgContainer, lineColor: token.colorText });
     setRenderError(ok ? null : `Failed to render barcode: ${effectiveBarcode}`);
     renderAttempted.current = true;
-  }, [effectiveBarcode]);
+  }, [effectiveBarcode, token.colorBgContainer, token.colorText]);
 
   useEffect(() => {
     renderAttempted.current = false;
@@ -106,75 +105,63 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
   const handlePrint = useCallback(() => {
     if (!effectiveBarcode) return;
 
-    // Get QR SVG markup if needed
-    let qrSvgMarkup = '';
-    if (qrRef.current) {
-      const svgEl = qrRef.current.querySelector('svg');
-      if (svgEl) {
-        qrSvgMarkup = svgEl.outerHTML;
-      }
+    const qrPreview = qrRef.current?.querySelector('svg');
+    if (format !== 'BARCODE' && !qrPreview) {
+      setRenderError('The QR code is unavailable.');
+      return;
     }
-
-    const printHtml = `<!DOCTYPE html>
-<html><head><title>Label - ${itemCode}</title>
-<style>
-  @page { size: 62mm 45mm; margin: 2mm; }
-  * { box-sizing: border-box; }
-  body { margin: 0; padding: 4px; font-family: 'Courier New', monospace; font-size: 9px; background: #ffffff; color: #000000; }
-  .label { width: 100%; text-align: center; border: 1px solid #999999; padding: 4px; border-radius: 4px; }
-  .company { font-size: 8px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px; color: #000000; }
-  .item-name { font-size: 9px; font-weight: bold; margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; color: #000000; }
-  .codes { font-size: 7.5px; margin: 1px 0; color: #000000; }
-  .codes div { margin: 1px 0; }
-  .codes strong { color: #000000; }
-  .combo-container { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 4px 0; }
-  .qr-box { display: flex; justify-content: center; align-items: center; }
-  .qr-box svg { width: 70px; height: 70px; }
-  .barcode-box { display: flex; justify-content: center; align-items: center; }
-  .barcode-box svg { max-width: 100%; }
-</style></head><body>
-<div class="label">
-  <div class="company">${companyName}</div>
-  <div class="item-name">${itemName}</div>
-  <div class="codes">
-    <div>Code: <strong>${itemCode}</strong></div>
-    ${sku ? `<div>SKU / Cat: <strong>${sku}</strong></div>` : ''}
-    <div>Value: <strong>${effectiveBarcode}</strong></div>
-  </div>
-
-  ${format === 'QR' ? `
-    <div class="qr-box" style="margin: 6px 0;">
-      ${qrSvgMarkup}
-    </div>
-  ` : format === 'BARCODE' ? `
-    <div class="barcode-box" style="margin: 4px 0;">
-      <svg id="print-barcode"></svg>
-    </div>
-  ` : `
-    <div class="combo-container">
-      <div class="qr-box">${qrSvgMarkup}</div>
-      <div class="barcode-box" style="flex: 1;"><svg id="print-barcode"></svg></div>
-    </div>
-  `}
-</div>
-</body></html>`;
-
-    const w = window.open('', '_blank', 'width=450,height=350');
-    if (!w) return;
-    w.document.write(printHtml);
-    w.document.close();
-
-    if (format === 'BARCODE' || format === 'BOTH') {
-      const svgInPrint = w.document.getElementById('print-barcode') as SVGSVGElement | null;
-      if (svgInPrint && effectiveBarcode) {
-        renderBarcode(svgInPrint, effectiveBarcode);
-      }
+    const popup = window.open('', '_blank', 'width=450,height=350');
+    if (!popup) {
+      setRenderError('Allow popups to print the label.');
+      return;
     }
+    popup.opener = null;
 
-    setTimeout(() => {
-      w.print();
-    }, 300);
-  }, [itemCode, itemName, sku, effectiveBarcode, companyName, format]);
+    const doc = popup.document;
+    doc.title = 'Label - ' + itemCode;
+    const styles = doc.createElement('style');
+    styles.textContent = '@page { size: 62mm 45mm; margin: 2mm; }' +
+      'body { margin: 0; padding: 4px; font: 9px monospace; background: #fff; color: #000; text-align: center; }' +
+      '.symbols { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 4px; }' +
+      'svg { max-width: 100%; }';
+    doc.head.append(styles);
+
+    const label = doc.createElement('main');
+    const name = doc.createElement('strong');
+    name.textContent = itemName;
+    const fields = [companyName, 'Code: ' + itemCode, ...(sku ? ['Category / SKU: ' + sku] : []), 'Value: ' + effectiveBarcode];
+    const lines = fields.map((value) => {
+      const line = doc.createElement('div');
+      line.textContent = value;
+      return line;
+    });
+    label.append(lines[0], name, ...lines.slice(1));
+
+    const symbols = doc.createElement('div');
+    symbols.className = 'symbols';
+    if (format !== 'BARCODE' && qrPreview) {
+      const qr = doc.importNode(qrPreview, true);
+      qr.querySelectorAll('[fill]').forEach((part) => {
+        part.setAttribute('fill', part.getAttribute('fill') === token.colorBgContainer ? '#fff' : '#000');
+      });
+      qr.setAttribute('width', '70');
+      qr.setAttribute('height', '70');
+      symbols.append(qr);
+    }
+    if (format !== 'QR') {
+      const barcodeSvg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      if (!renderBarcode(barcodeSvg, effectiveBarcode, { background: '#fff', lineColor: '#000' })) {
+        popup.close();
+        setRenderError('The value cannot be printed as Code 128. Try QR Code.');
+        return;
+      }
+      symbols.append(barcodeSvg);
+    }
+    label.append(symbols);
+    doc.body.replaceChildren(label);
+    setRenderError(null);
+    popup.setTimeout(() => popup.print(), 300);
+  }, [itemCode, itemName, sku, effectiveBarcode, companyName, format, token.colorBgContainer]);
 
   return (
     <Modal
@@ -192,8 +179,8 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
       }
       title={
         <Space>
-          <QrcodeOutlined style={{ color: '#38bdf8' }} />
-          <BarcodeOutlined style={{ color: '#60a5fa' }} />
+          <QrcodeOutlined style={{ color: token.colorPrimary }} />
+          <BarcodeOutlined style={{ color: token.colorPrimary }} />
           <span>Print Barcode & QR Code Label</span>
         </Space>
       }
@@ -208,20 +195,20 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
             renderAttempted.current = false;
           }}
           options={[
-            { label: 'Combo (Both)', value: 'BOTH', icon: <AppstoreOutlined /> },
+            { label: 'Barcode and QR Code', value: 'BOTH', icon: <AppstoreOutlined /> },
             { label: 'QR Code (2D)', value: 'QR', icon: <QrcodeOutlined /> },
-            { label: 'Barcode (1D)', value: 'BARCODE', icon: <BarcodeOutlined /> },
+            { label: 'Code 128 Barcode', value: 'BARCODE', icon: <BarcodeOutlined /> },
           ]}
         />
       </div>
 
-      <div ref={printRef}>
+      <div>
         <div
           style={{
-            background: 'var(--theme-surface-alt, #15182e)',
+            background: token.colorFillAlter,
             padding: 16,
             borderRadius: 8,
-            border: '1px solid var(--theme-border, rgba(255,255,255,0.12))',
+            border: '1px solid ' + token.colorBorderSecondary,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -232,12 +219,12 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
             style={{
               width: '100%',
               maxWidth: 320,
-              background: '#ffffff',
-              color: '#0f172a',
+              background: token.colorBgContainer,
+              color: token.colorText,
               borderRadius: 6,
               padding: '14px 12px',
-              border: '1px solid #cbd5e1',
-              boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
+              border: '1px solid ' + token.colorBorder,
+              boxShadow: token.boxShadowSecondary,
             }}
           >
             <div
@@ -248,7 +235,7 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
                 letterSpacing: 0.5,
                 marginBottom: 3,
                 textAlign: 'center',
-                color: '#475569',
+                color: token.colorTextSecondary,
               }}
             >
               {companyName}
@@ -262,7 +249,7 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                color: '#0f172a',
+                color: token.colorText,
               }}
             >
               {itemName}
@@ -272,14 +259,14 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
                 fontSize: 11,
                 margin: '4px 0',
                 textAlign: 'center',
-                color: '#334155',
+                color: token.colorTextSecondary,
                 lineHeight: 1.4,
               }}
             >
-              <div>Code: <strong style={{ color: '#0f172a' }}>{itemCode}</strong></div>
-              {sku && <div>Category / SKU: <strong style={{ color: '#0f172a' }}>{sku}</strong></div>}
+              <div>Code: <strong style={{ color: token.colorText }}>{itemCode}</strong></div>
+              {sku && <div>Category / SKU: <strong style={{ color: token.colorText }}>{sku}</strong></div>}
               <div style={{ marginTop: 2 }}>
-                Value: <span style={{ fontFamily: 'monospace', background: '#f1f5f9', padding: '1px 6px', borderRadius: 4, color: '#0f172a', fontWeight: 600, border: '1px solid #e2e8f0', fontSize: 10.5 }}>{effectiveBarcode || 'N/A'}</span>
+                Value: <span style={{ fontFamily: 'monospace', background: token.colorFillSecondary, padding: '1px 6px', borderRadius: 4, color: token.colorText, fontWeight: 600, border: '1px solid ' + token.colorBorderSecondary, fontSize: 10.5 }}>{effectiveBarcode || 'N/A'}</span>
               </div>
             </div>
 
@@ -287,7 +274,7 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
             <div style={{ display: 'none' }}>
               {effectiveBarcode && (
                 <div ref={qrRef}>
-                  <QRCode value={effectiveBarcode} type="svg" size={90} bordered={false} color="#000000" bgColor="#ffffff" />
+                  <QRCode value={effectiveBarcode} type="svg" size={90} bordered={false} marginSize={4} color={token.colorText} bgColor={token.colorBgContainer} />
                 </div>
               )}
             </div>
@@ -296,7 +283,7 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
               <div style={{ marginTop: 10 }}>
                 {format === 'QR' && (
                   <div style={{ display: 'flex', justifyContent: 'center', padding: 4 }}>
-                    <QRCode value={effectiveBarcode} type="svg" size={130} color="#000000" bgColor="#ffffff" />
+                    <QRCode value={effectiveBarcode} type="svg" size={130} color={token.colorText} bgColor={token.colorBgContainer} />
                   </div>
                 )}
 
@@ -308,8 +295,8 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
 
                 {format === 'BOTH' && (
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-                    <div style={{ padding: 4, background: '#ffffff', borderRadius: 4 }}>
-                      <QRCode value={effectiveBarcode} type="svg" size={90} color="#000000" bgColor="#ffffff" />
+                    <div style={{ padding: 4, background: token.colorBgContainer, borderRadius: 4 }}>
+                      <QRCode value={effectiveBarcode} type="svg" size={90} color={token.colorText} bgColor={token.colorBgContainer} />
                     </div>
                     <div style={{ width: '100%', display: 'flex', justifyContent: 'center', overflow: 'hidden' }}>
                       <svg ref={svgCallbackRef} style={{ maxWidth: '100%' }} />
@@ -318,13 +305,13 @@ const BarcodePrint: React.FC<BarcodePrintProps> = ({
                 )}
               </div>
             ) : (
-              <div style={{ padding: '12px 0', textAlign: 'center', color: '#64748b', fontSize: 11 }}>
+              <div style={{ padding: '12px 0', textAlign: 'center', color: token.colorTextSecondary, fontSize: 11 }}>
                 No barcode / QR code assigned
               </div>
             )}
 
             {renderError && (
-              <Alert type="error" showIcon message="Barcode Render Error" description={renderError} style={{ marginTop: 8 }} />
+              <Alert type="error" showIcon message="Label Error" description={renderError} style={{ marginTop: 8 }} />
             )}
           </div>
         </div>

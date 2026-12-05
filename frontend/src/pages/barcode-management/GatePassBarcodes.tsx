@@ -12,7 +12,8 @@ const GatePassBarcodes: React.FC = () => {
 
   const renderGatePassDetail = (data: any) => (
     <Descriptions bordered size="small" column={2} labelStyle={{ width: 140 }}>
-      <Descriptions.Item label="Gate Pass / DN">{data.deliveryNumber || data.code || '-'}</Descriptions.Item>
+      <Descriptions.Item label="Gate Pass Number">{data.gatePassNumber || '-'}</Descriptions.Item>
+      <Descriptions.Item label="Delivery Note">{data.deliveryNumber || '-'}</Descriptions.Item>
       <Descriptions.Item label="Customer">{data.customer?.name || data.customerName || '-'}</Descriptions.Item>
       <Descriptions.Item label="Delivery Date">{data.deliveryDate || '-'}</Descriptions.Item>
       <Descriptions.Item label="Status">

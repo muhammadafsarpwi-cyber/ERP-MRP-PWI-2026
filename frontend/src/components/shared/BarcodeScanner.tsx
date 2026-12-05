@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Button, Modal, Space, Alert, Input, Typography, Tooltip } from 'antd';
+import { Button, Modal, Space, Alert, Input, Typography, Tooltip, theme } from 'antd';
 import {
   ScanOutlined, CloseOutlined, SearchOutlined, WarningOutlined,
   CameraOutlined, SyncOutlined, UploadOutlined, QrcodeOutlined,
@@ -42,6 +42,7 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
   title = 'Scan QR Code / Barcode',
   zIndex = 1500,
 }) => {
+  const { token } = theme.useToken();
   const scannerRef = useRef<HTMLDivElement>(null);
   const html5QrCodeRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -292,7 +293,7 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
       }
       title={
         <Space>
-          <QrcodeOutlined style={{ color: 'var(--theme-primary, #4f46e5)' }} />
+          <QrcodeOutlined style={{ color: token.colorPrimary }} />
           <span>{title}</span>
         </Space>
       }
@@ -325,7 +326,7 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
           position: 'relative',
           width: '100%',
           minHeight: 320,
-          background: '#0f172a',
+          background: token.colorBgLayout,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -377,10 +378,10 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
                 }}
               >
                 {/* 4 corner accents */}
-                <div style={{ position: 'absolute', top: 0, left: 0, width: 16, height: 16, borderTop: '4px solid #10b981', borderLeft: '4px solid #10b981', borderRadius: '12px 0 0 0' }} />
-                <div style={{ position: 'absolute', top: 0, right: 0, width: 16, height: 16, borderTop: '4px solid #10b981', borderRight: '4px solid #10b981', borderRadius: '0 12px 0 0' }} />
-                <div style={{ position: 'absolute', bottom: 0, left: 0, width: 16, height: 16, borderBottom: '4px solid #10b981', borderLeft: '4px solid #10b981', borderRadius: '0 0 0 12px' }} />
-                <div style={{ position: 'absolute', bottom: 0, right: 0, width: 16, height: 16, borderBottom: '4px solid #10b981', borderRight: '4px solid #10b981', borderRadius: '0 0 12px 0' }} />
+                <div style={{ position: 'absolute', top: 0, left: 0, width: 16, height: 16, borderTop: '4px solid ' + token.colorSuccess, borderLeft: '4px solid ' + token.colorSuccess, borderRadius: '12px 0 0 0' }} />
+                <div style={{ position: 'absolute', top: 0, right: 0, width: 16, height: 16, borderTop: '4px solid ' + token.colorSuccess, borderRight: '4px solid ' + token.colorSuccess, borderRadius: '0 12px 0 0' }} />
+                <div style={{ position: 'absolute', bottom: 0, left: 0, width: 16, height: 16, borderBottom: '4px solid ' + token.colorSuccess, borderLeft: '4px solid ' + token.colorSuccess, borderRadius: '0 0 0 12px' }} />
+                <div style={{ position: 'absolute', bottom: 0, right: 0, width: 16, height: 16, borderBottom: '4px solid ' + token.colorSuccess, borderRight: '4px solid ' + token.colorSuccess, borderRadius: '0 0 12px 0' }} />
 
                 {/* Animated laser line */}
                 <div
@@ -389,8 +390,8 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
                     left: 4,
                     right: 4,
                     height: 2,
-                    background: '#10b981',
-                    boxShadow: '0 0 12px 3px #10b981',
+                    background: token.colorSuccess,
+                    boxShadow: '0 0 12px 3px ' + token.colorSuccessBorder,
                     animation: 'scanner-laser-sweep 2s infinite ease-in-out',
                   }}
                 />
@@ -405,7 +406,7 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
                 transform: 'translateX(-50%)',
                 background: 'rgba(15, 23, 42, 0.88)',
                 border: '1px solid rgba(255, 255, 255, 0.25)',
-                color: '#fff',
+                color: token.colorText,
                 padding: '6px 16px',
                 borderRadius: 20,
                 fontSize: 12,
@@ -439,7 +440,7 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
                   <Button
                     type="primary"
                     icon={<CameraOutlined />}
-                    style={{ background: '#722ed1', borderColor: '#722ed1', fontWeight: 600 }}
+                    style={{ background: token.colorPrimary, borderColor: token.colorPrimary, fontWeight: 600 }}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     Take Photo with Mobile Camera
@@ -462,8 +463,8 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
       <div
         style={{
           padding: '10px 14px',
-          borderTop: '1px solid var(--theme-border, #e2e8f0)',
-          background: 'var(--theme-bg-secondary, #f8fafc)',
+          borderTop: '1px solid ' + token.colorBorderSecondary,
+          background: token.colorFillAlter,
         }}
       >
         <div style={{ marginBottom: 4 }}>
@@ -477,7 +478,7 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
             value={manualInput}
             onChange={(e) => setManualInput(e.target.value)}
             onPressEnter={handleManualSubmit}
-            prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+            prefix={<SearchOutlined style={{ color: token.colorTextSecondary }} />}
           />
           <Button type="primary" onClick={handleManualSubmit} disabled={!manualInput.trim()}>
             Lookup

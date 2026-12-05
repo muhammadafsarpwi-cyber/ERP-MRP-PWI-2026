@@ -6,6 +6,8 @@ import { deriveUserDivisionIds, DivisionAccess } from '../../../common/division-
 
 export const REQUIRE_ORG_SCOPE_KEY = 'require_org_scope';
 export const RequireOrgScope = () => SetMetadata(REQUIRE_ORG_SCOPE_KEY, true);
+export const READ_ONLY_ORG_SCOPE_KEY = 'read_only_org_scope';
+export const ReadOnlyOrgScope = () => SetMetadata(READ_ONLY_ORG_SCOPE_KEY, true);
 
 /**
  * Request contract populated by this guard (Prompt #16 §14):
@@ -62,7 +64,13 @@ export class OrgScopeGuard implements CanActivate {
       throw new ForbiddenException('User account is inactive');
     }
 
-    const scopes = await this.userService.getUserOrganizationScopes(user.id);
+    const readOnly = this.reflector.getAllAndOverride<boolean>(READ_ONLY_ORG_SCOPE_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    const scopes = readOnly
+      ? await this.userService.findActiveOrganizationScopes(user.id)
+      : await this.userService.getUserOrganizationScopes(user.id);
     if (requireScope && (!scopes || scopes.length === 0)) {
       throw new ForbiddenException('No organizational access scope assigned');
     }

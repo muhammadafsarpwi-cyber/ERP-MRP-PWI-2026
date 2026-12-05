@@ -8,6 +8,16 @@ describe('BarcodeService', () => {
   let service: BarcodeService;
   let repo: Repository<Barcode>;
 
+  const registry = {
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    clone: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    addOrderBy: jest.fn().mockReturnThis(),
+    getOne: jest.fn(),
+    getExists: jest.fn(),
+  };
+  const transaction = { query: jest.fn(), getRepository: jest.fn() };
   const mockRepo = {
     create: jest.fn(),
     save: jest.fn(),
@@ -15,7 +25,8 @@ describe('BarcodeService', () => {
     findOne: jest.fn(),
     findAndCount: jest.fn(),
     query: jest.fn(),
-    createQueryBuilder: jest.fn(),
+    createQueryBuilder: jest.fn().mockReturnValue(registry),
+    manager: { transaction: jest.fn() },
   };
 
   beforeEach(async () => {
@@ -28,6 +39,13 @@ describe('BarcodeService', () => {
 
     service = module.get<BarcodeService>(BarcodeService);
     repo = module.get<Repository<Barcode>>(getRepositoryToken(Barcode));
+  });
+
+  beforeEach(() => {
+    mockRepo.query.mockReset();
+    mockRepo.findOne.mockReset();
+    registry.getOne.mockReset();
+    registry.getExists.mockReset();
   });
 
   afterEach(() => jest.clearAllMocks());
@@ -62,7 +80,8 @@ describe('BarcodeService', () => {
       mockRepo.findOne.mockResolvedValue(null);
       mockRepo.create.mockReturnValue({ id: '1', barcodeValue: '8901000000001' });
       mockRepo.save.mockResolvedValue({ id: '1', barcodeValue: '8901000000001' });
-      mockRepo.query.mockResolvedValue([{ next_value: 8901000000001 }]);
+      mockRepo.query.mockResolvedValueOnce([{ code: 'ITM-001', label: 'Test Item' }])
+        .mockResolvedValueOnce([{ next_value: 8901000000001 }]);
 
       const result = await service.create(
         { entityType: BarcodeEntityType.ITEM, entityId: 'item-1', entityCode: 'ITM-001', entityLabel: 'Test Item' },
@@ -76,6 +95,7 @@ describe('BarcodeService', () => {
       mockRepo.findOne.mockResolvedValue(null);
       mockRepo.create.mockReturnValue({ id: '2', barcodeValue: 'CUSTOM-123' });
       mockRepo.save.mockResolvedValue({ id: '2', barcodeValue: 'CUSTOM-123' });
+      mockRepo.query.mockResolvedValueOnce([{ code: 'C-001', label: 'Test Customer' }]);
 
       const result = await service.create(
         { entityType: BarcodeEntityType.CUSTOMER, entityId: 'cust-1', barcodeValue: 'CUSTOM-123', entityCode: 'C-001', entityLabel: 'Test Customer' },
@@ -86,32 +106,51 @@ describe('BarcodeService', () => {
 
     it('should throw ConflictException for duplicate barcode', async () => {
       mockRepo.findOne.mockResolvedValue({ id: 'existing', barcodeValue: 'DUP-001' });
+      mockRepo.query.mockResolvedValueOnce([{ code: 'ITM-001', label: 'Test Item' }]);
 
       await expect(
         service.create(
           { entityType: BarcodeEntityType.ITEM, entityId: 'item-2', barcodeValue: 'DUP-001' },
           'company-1',
         ),
-      ).rejects.toThrow('already exists');
+      ).rejects.toThrow('already registered');
     });
   });
 
   describe('findByValue', () => {
     it('should find an active barcode by value', async () => {
       const mockBarcode = { id: '1', barcodeValue: '8901000000001', status: BarcodeStatus.ACTIVE };
-      mockRepo.findOne.mockResolvedValue(mockBarcode);
+      registry.getOne.mockResolvedValue(mockBarcode);
 
       const result = await service.findByValue('company-1', '8901000000001');
       expect(result.barcodeValue).toBe('8901000000001');
     });
 
     it('should throw NotFoundException for unknown barcode', async () => {
-      mockRepo.findOne.mockResolvedValue(null);
+      registry.getOne.mockResolvedValue(null);
+      registry.getExists.mockResolvedValue(false);
+      mockRepo.query.mockResolvedValueOnce([]);
 
       await expect(
         service.findByValue('company-1', 'UNKNOWN'),
       ).rejects.toThrow('No barcode found');
     });
+  });
+
+  it('resolves an unregistered gate pass inside the company and division without writing', async () => {
+    registry.getOne.mockResolvedValue(null);
+    registry.getExists.mockResolvedValue(false);
+    mockRepo.query.mockResolvedValueOnce([{
+      id: 'delivery-1', code: 'GP-123', label: 'Outward Gate Pass: GP-123', barcodeValue: 'GP-123',
+      entityType: BarcodeEntityType.GATE_PASS,
+    }]);
+
+    await expect(service.findByValue('company-1', 'GP-123', ['division-1'])).resolves.toMatchObject({
+      id: null, companyId: 'company-1', entityId: 'delivery-1', barcodeValue: 'GP-123',
+    });
+    expect(mockRepo.query).toHaveBeenCalledWith(expect.stringContaining('erp_sales.sales_deliveries'),
+      ['company-1', ['division-1'], ['gp-123'], '']);
+    expect(mockRepo.save).not.toHaveBeenCalled();
   });
 
   describe('findByEntity', () => {
@@ -149,7 +188,7 @@ describe('BarcodeService', () => {
 
   describe('getStats', () => {
     it('should return counts by entity type', async () => {
-      mockRepo.createQueryBuilder = jest.fn().mockReturnValue({
+      mockRepo.createQueryBuilder.mockReturnValueOnce({
         select: jest.fn().mockReturnThis(),
         addSelect: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
@@ -169,43 +208,31 @@ describe('BarcodeService', () => {
   });
 
   describe('backfill', () => {
-    it('should create barcodes for entities without them', async () => {
-      // Mock query for items
-      mockRepo.query.mockResolvedValueOnce([
-        { id: 'item-1', code: 'ITM-001', label: 'Widget' },
-        { id: 'item-2', code: 'ITM-002', label: 'Gadget' },
-      ]);
-      // Mock existing barcodes (empty)
-      mockRepo.find.mockResolvedValue([]);
-      // Mock create
+    const target = {
+      id: 'delivery-1', code: 'GP-123', label: 'Outward Gate Pass: GP-123', barcodeValue: 'GP-123',
+      entityType: BarcodeEntityType.GATE_PASS,
+    };
+
+    it('registers the persisted gate-pass number', async () => {
+      mockRepo.query.mockResolvedValueOnce([target]);
       mockRepo.findOne.mockResolvedValue(null);
       mockRepo.create.mockImplementation((dto) => dto);
-      mockRepo.save.mockImplementation((dto) => Promise.resolve({ id: 'new', ...dto }));
+      mockRepo.save.mockImplementation((dto) => Promise.resolve(dto));
+      transaction.query.mockResolvedValueOnce([]).mockResolvedValueOnce([target]);
+      transaction.getRepository.mockReturnValue(mockRepo);
+      mockRepo.manager.transaction.mockImplementation((run) => run(transaction));
 
-      const result = await service.backfill('company-1', BarcodeEntityType.ITEM);
-      expect(result.totalScanned).toBe(2);
-      expect(result.created).toBe(2);
-      expect(result.alreadyExisting).toBe(0);
+      const result = await service.backfill('company-1', BarcodeEntityType.GATE_PASS);
+      expect(result).toMatchObject({ totalScanned: 1, created: 1, alreadyExisting: 0, failed: 0 });
+      expect(mockRepo.save).toHaveBeenCalledWith(expect.objectContaining({ barcodeValue: 'GP-123' }));
     });
 
-    it('should be idempotent - second run creates no duplicates', async () => {
-      // First run
-      mockRepo.query.mockResolvedValueOnce([{ id: 'item-1', code: 'ITM-001', label: 'Widget' }]);
-      mockRepo.find.mockResolvedValue([]);
-      mockRepo.findOne.mockResolvedValue(null);
-      mockRepo.create.mockImplementation((dto) => dto);
-      mockRepo.save.mockImplementation((dto) => Promise.resolve({ id: 'new', ...dto }));
+    it('counts a registered target as existing', async () => {
+      mockRepo.query.mockResolvedValueOnce([{ ...target, existingBarcode: 'GP-123' }]);
 
-      await service.backfill('company-1', BarcodeEntityType.ITEM);
-
-      // Second run - entity already has barcode
-      mockRepo.query.mockResolvedValueOnce([{ id: 'item-1', code: 'ITM-001', label: 'Widget' }]);
-      mockRepo.find.mockResolvedValue([{ id: 'existing', entityId: 'item-1' }]);
-
-      const result2 = await service.backfill('company-1', BarcodeEntityType.ITEM);
-      expect(result2.totalScanned).toBe(1);
-      expect(result2.created).toBe(0);
-      expect(result2.alreadyExisting).toBe(1);
+      const result = await service.backfill('company-1', BarcodeEntityType.GATE_PASS);
+      expect(result).toMatchObject({ totalScanned: 1, created: 0, alreadyExisting: 1, failed: 0 });
+      expect(mockRepo.save).not.toHaveBeenCalled();
     });
   });
 });

@@ -132,6 +132,7 @@ export function buildMenuItems(
       if (children.length > 0) {
         items.push({
           key: entry.key,
+          className: entry.key === 'barcode-management' ? 'erp-nav-barcode-management' : undefined,
           icon: toNavIcon(entry, 'lg'),
           label: withBadge(entry.key, entry.label),
           children,

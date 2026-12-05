@@ -198,6 +198,19 @@
   line-height: 1.5;
 }
 
+.ant-menu:not(.ant-menu-inline-collapsed) .erp-nav-barcode-management > .ant-menu-submenu-title .ant-menu-title-content,
+.ant-menu:not(.ant-menu-inline-collapsed) .erp-nav-barcode-management > .ant-menu-submenu-title .erp-nav-label-text {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.ant-menu:not(.ant-menu-inline-collapsed) .erp-nav-barcode-management > .ant-menu-submenu-title .ant-menu-title-content {
+  margin-inline-end: 18px;
+  line-height: 1.25;
+}
+
 .erp-nav-chip {
   flex: none;
   display: inline-flex;

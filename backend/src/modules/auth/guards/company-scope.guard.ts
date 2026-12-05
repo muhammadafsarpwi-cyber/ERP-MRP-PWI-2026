@@ -4,6 +4,7 @@ import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { ErpUserService } from '../../user/services/erp-user.service';
 import { isAdministratorRequest } from '../../../common/utils/admin-override.util';
 import { COMPANY_SCOPE_ADMIN_BYPASS, isCompanyAllowed, normalizeCompanyId } from '../../../common/company-scope.util';
+import { READ_ONLY_ORG_SCOPE_KEY } from './org-scope.guard';
 
 const COMPANY_KEYS = ['companyId', 'company_id'];
 
@@ -46,7 +47,13 @@ export class CompanyScopeGuard implements CanActivate {
         throw new ForbiddenException('User account is inactive');
       }
       request.erpUser = user;
-      request.orgScopes = (await this.userService.getUserOrganizationScopes(user.id)) || [];
+      const readOnly = this.reflector.getAllAndOverride<boolean>(READ_ONLY_ORG_SCOPE_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]);
+      request.orgScopes = readOnly
+        ? await this.userService.findActiveOrganizationScopes(user.id)
+        : (await this.userService.getUserOrganizationScopes(user.id)) || [];
     }
 
     if (await isAdministratorRequest(request)) {

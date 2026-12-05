@@ -45,6 +45,10 @@ export interface BarcodeStats {
   GATE_PASS?: number;
 }
 
+export type BarcodeLookup = Omit<BarcodeRecord, 'id' | 'createdAt' | 'updatedAt'> & {
+  id: string | null;
+};
+
 export const ENTITY_TYPE_LABELS: Record<BarcodeEntityType, string> = {
   [BarcodeEntityType.ITEM]: 'Item',
   [BarcodeEntityType.CUSTOMER]: 'Customer',

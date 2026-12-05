@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Card, Typography, Input, Button, Space, Alert, Result, Tag, Divider, QRCode, Row, Col, Table, theme } from 'antd';
 import {
   ScanOutlined,
@@ -23,7 +23,7 @@ import { apiService } from '../../services/api';
 import { productionUnitService } from '../../services/productionUnitService';
 import { dispatchPackageService } from '../../services/dispatchPackageService';
 import { printProductionUnitLabels } from '../production/units/ProductionUnitLabel';
-import { BarcodeRecord, ENTITY_TYPE_LABELS, ENTITY_TYPE_ROUTES, BarcodeEntityType, BarcodeStatus } from './types';
+import { BarcodeLookup, ENTITY_TYPE_LABELS, ENTITY_TYPE_ROUTES, BarcodeEntityType } from './types';
 import { printGatePassDocument } from '../../utils/printTemplates';
 
 const { Title, Text } = Typography;
@@ -34,7 +34,7 @@ const ScanBarcode: React.FC = () => {
   const { token } = theme.useToken();
   const [scannerOpen, setScannerOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
-  const [result, setResult] = useState<BarcodeRecord | null>(null);
+  const [result, setResult] = useState<BarcodeLookup | null>(null);
   const [itemRecord, setItemRecord] = useState<any>(null);
   const [gatePassRecord, setGatePassRecord] = useState<any>(null);
   const [productionUnitRecord, setProductionUnitRecord] = useState<any>(null);
@@ -43,257 +43,73 @@ const ScanBarcode: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [machineModalOpen, setMachineModalOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const scanRequest = useRef(0);
 
   useEffect(() => {
-    // 1. Check URL parameters (e.g. from scanning a physical QR code with phone camera)
-    const params = new URLSearchParams(window.location.search);
-    const codeParam = params.get('code') || params.get('gatePass') || params.get('barcode');
-    if (codeParam) {
-      setSearchValue(codeParam);
-      lookupBarcode(codeParam);
-      return;
+    const params = new URLSearchParams(location.search);
+    const state = location.state as { barcode?: string; entityId?: string; entityType?: BarcodeEntityType } | null;
+    const code = params.get('code') || params.get('gatePass') || params.get('barcode') ||
+      params.get('entityId') || params.get('id') || state?.barcode || state?.entityId;
+    if (code) {
+      setSearchValue(code);
+      lookupBarcode(!location.search && !state?.barcode && state?.entityType === BarcodeEntityType.MACHINE
+        ? '/production/machines/' + code : code);
     }
-
-    // 2. Check location state
-    const state = location.state as any;
-    if (state?.barcode) {
-      setSearchValue(state.barcode);
-      lookupBarcode(state.barcode);
-    } else if (state?.entityId && state?.entityType) {
-      const fakeResult: BarcodeRecord = {
-        id: '',
-        companyId: '',
-        barcodeValue: state.barcode || '',
-        entityType: state.entityType,
-        entityId: state.entityId,
-        barcodeLabel: null,
-        entityLabel: state.entityLabel,
-        entityCode: state.entityCode,
-        status: 'ACTIVE' as any,
-        isPrimary: true,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      setResult(fakeResult);
-    }
-  }, [location.state]);
+  }, [location.search, location.state]);
 
   const lookupBarcode = async (barcodeValue: string) => {
-    if (!barcodeValue || !barcodeValue.trim()) return;
-    let cleanCode = barcodeValue.trim();
-
-    // 1. If scanned a full URL or URL with query params
-    if (cleanCode.includes('://') || cleanCode.includes('?')) {
-      try {
-        const urlStr = cleanCode.includes('://') ? cleanCode : `http://dummy.com${cleanCode.startsWith('/') ? '' : '/'}${cleanCode}`;
-        const parsed = new URL(urlStr);
-        const qCode = parsed.searchParams.get('code') || parsed.searchParams.get('gatePass') || parsed.searchParams.get('barcode');
-        const qEntityId = parsed.searchParams.get('entityId') || parsed.searchParams.get('id');
-        if (qCode) cleanCode = decodeURIComponent(qCode);
-        else if (qEntityId) cleanCode = qEntityId;
-      } catch {
-        const match = cleanCode.match(/[?&](?:code|barcode|gatePass|entityId)=([^&]+)/);
-        if (match) cleanCode = decodeURIComponent(match[1]);
-      }
-    }
-
-    // 2. Check if this is a direct machine route like /production/machines/<uuid> or /machines/<uuid>
-    const machineRouteMatch = cleanCode.match(/(?:\/production\/machines\/|\/machines\/)([0-9a-fA-F-]{36})/i);
-    if (machineRouteMatch) {
-      const machineId = machineRouteMatch[1];
-      try {
-        setLoading(true);
-        setError(null);
-        setResult(null);
-        setGatePassRecord(null);
-
-        const mRes = await apiService.get<any>(`/production/machines/${machineId}`);
-        const mData = mRes?.data || mRes;
-        if (mData && (mData.id || mData.machineCode)) {
-          setResult({
-            id: mData.id,
-            companyId: mData.companyId || '',
-            barcodeValue: mData.barcode || cleanCode,
-            entityType: BarcodeEntityType.MACHINE,
-            entityId: mData.id,
-            barcodeLabel: 'Machine',
-            entityLabel: mData.name || mData.machineName || mData.machineCode,
-            entityCode: mData.machineCode || mData.code,
-            status: 'ACTIVE' as any,
-            isPrimary: true,
-            createdAt: mData.createdAt || new Date().toISOString(),
-            updatedAt: mData.updatedAt || new Date().toISOString(),
-          });
-          setMachineModalOpen(true);
-          setLoading(false);
-          return;
-        }
-      } catch {
-        // fall through to general lookup
-      }
-    }
+    const code = barcodeValue.trim();
+    if (!code) return;
+    const request = ++scanRequest.current;
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    setItemRecord(null);
+    setGatePassRecord(null);
+    setProductionUnitRecord(null);
+    setDispatchPackageRecord(null);
+    setMachineModalOpen(false);
+    setPrintOpen(false);
 
     try {
-      setLoading(true);
-      setError(null);
-      setResult(null);
-      setItemRecord(null);
-      setGatePassRecord(null);
-      setProductionUnitRecord(null);
-      setDispatchPackageRecord(null);
-
-      // Check if this is a Production Unit (Coil / Unit Serial)
-      const isProdUnitCode =
-        cleanCode.startsWith('PWI-PU-') ||
-        cleanCode.startsWith('PU-') ||
-        cleanCode.startsWith('CN-');
-
-      if (isProdUnitCode) {
-        try {
-          const uRes = await productionUnitService.scanLookup(cleanCode);
-          const uData = (uRes as any)?.data || uRes;
-          if (uData && (uData.id || uData.unitSerialNo)) {
-            setProductionUnitRecord(uData);
-            setResult({
-              id: uData.id,
-              companyId: uData.companyId || '',
-              barcodeValue: uData.unitSerialNo || cleanCode,
-              entityType: BarcodeEntityType.PRODUCTION_UNIT,
-              entityId: uData.id,
-              barcodeLabel: `Coil ${uData.coilNo}`,
-              entityLabel: `Production Unit: ${uData.unitSerialNo} (${uData.coilNo})`,
-              entityCode: uData.unitSerialNo,
-              status: (uData.status === 'CANCELLED' || uData.status === 'VOID') ? BarcodeStatus.INACTIVE : BarcodeStatus.ACTIVE,
-              isPrimary: true,
-              createdAt: uData.createdAt || new Date().toISOString(),
-              updatedAt: uData.updatedAt || new Date().toISOString(),
-            });
-            return;
-          }
-        } catch {
-          // fall through to general lookup
-        }
-      }
-
-      // Check if this is a Dispatch Package
-      const isPackageCode = cleanCode.startsWith('PKG-') || cleanCode.startsWith('PWI-PKG-');
-      if (isPackageCode) {
-        try {
-          const pkgRes = await dispatchPackageService.traceLookup(cleanCode);
-          const pkgData = (pkgRes as any)?.data?.package || (pkgRes as any)?.data || pkgRes;
-          if (pkgData && (pkgData.id || pkgData.packageNo)) {
-            setDispatchPackageRecord(pkgData);
-            setResult({
-              id: pkgData.id,
-              companyId: pkgData.companyId || '',
-              barcodeValue: pkgData.packageNo || cleanCode,
-              entityType: BarcodeEntityType.DISPATCH_PACKAGE,
-              entityId: pkgData.id,
-              barcodeLabel: 'Dispatch Package',
-              entityLabel: `Package: ${pkgData.packageNo}`,
-              entityCode: pkgData.packageNo,
-              status: pkgData.status === 'CANCELLED' ? BarcodeStatus.INACTIVE : BarcodeStatus.ACTIVE,
-              isPrimary: true,
-              createdAt: pkgData.createdAt || new Date().toISOString(),
-              updatedAt: pkgData.updatedAt || new Date().toISOString(),
-            });
-            return;
-          }
-        } catch {
-          // fall through to general lookup
-        }
-      }
-
-      // Check if this is an Outward Gate Pass / Delivery Note
-      const isGatePassCode =
-        cleanCode.startsWith('GP-') ||
-        cleanCode.startsWith('DN-') ||
-        cleanCode.toUpperCase().includes('GATE') ||
-        cleanCode.toUpperCase().includes('DRAFTDN');
-
-      if (isGatePassCode) {
-        const cleanRef = cleanCode.replace(/^GP-OUT-|^GP-IN-/, '');
-        try {
-          const delRes = await apiService.get<any>('/sales/deliveries', { search: cleanRef, limit: 1 });
-          const delList = Array.isArray(delRes) ? delRes : delRes?.data || [];
-          if (delList.length > 0) {
-            const delSummary = delList[0];
-            let fullDel = delSummary;
-            try {
-              const fullRes = await apiService.get<any>(`/sales/deliveries/${delSummary.id}`);
-              fullDel = fullRes?.data || fullRes || delSummary;
-            } catch {
-              // fallback to summary
-            }
-
-            setGatePassRecord(fullDel);
-            setResult({
-              id: fullDel.id,
-              companyId: fullDel.companyId,
-              barcodeValue: cleanCode,
-              entityType: BarcodeEntityType.GATE_PASS,
-              entityId: fullDel.id,
-              barcodeLabel: 'Outward Gate Pass',
-              entityLabel: `Gate Pass: ${fullDel.deliveryNumber}`,
-              entityCode: fullDel.deliveryNumber,
-              status: 'ACTIVE' as any,
-              isPrimary: true,
-              createdAt: fullDel.createdAt || new Date().toISOString(),
-              updatedAt: fullDel.updatedAt || new Date().toISOString(),
-            });
-            return;
-          }
-        } catch {
-          // fall through to general lookup
-        }
-      }
-
-      // General Barcode / QR Lookup
-      const res = await apiService.get<{ success: boolean; data: BarcodeRecord }>(
-        `/barcode-management/lookup/${encodeURIComponent(cleanCode)}`
+      const response = await apiService.get<{ success: boolean; data: BarcodeLookup }>(
+        '/barcode-management/lookup/' + encodeURIComponent(code),
       );
-      if (res && (res.success || res.data)) {
-        const data = res.data || (res as any);
-        setResult(data);
-        if (data.entityType === BarcodeEntityType.MACHINE || (data.entityType as any) === 'MACHINE') {
+      if (request !== scanRequest.current) return;
+      const data = response.data;
+      setResult(data);
+
+      try {
+        if (data.entityType === BarcodeEntityType.MACHINE) {
           setMachineModalOpen(true);
-        } else if (data.entityType === BarcodeEntityType.ITEM || (data.entityType as any) === 'ITEM' || (data.entityType as any) === 'PRODUCT') {
-          try {
-            const itemRes = await apiService.get<any>(`/master-data/items/${data.entityId}`);
-            const itemData = itemRes?.data || itemRes;
-            if (itemData && itemData.id) {
-              setItemRecord(itemData);
-            }
-          } catch {}
-        } else if (data.entityType === BarcodeEntityType.PRODUCTION_UNIT || (data.entityType as any) === 'PRODUCTION_UNIT') {
-          try {
-            const puRes = await productionUnitService.scanLookup(data.entityCode || data.barcodeValue || data.entityId);
-            const puData = (puRes as any)?.data || puRes;
-            if (puData && (puData.id || puData.unitSerialNo)) {
-              setProductionUnitRecord(puData);
-            }
-          } catch {}
-        } else if (data.entityType === BarcodeEntityType.DISPATCH_PACKAGE || (data.entityType as any) === 'DISPATCH_PACKAGE') {
-          try {
-            const dpRes = await dispatchPackageService.traceLookup(data.entityCode || data.barcodeValue || data.entityId);
-            const dpData = (dpRes as any)?.data?.package || (dpRes as any)?.data || dpRes;
-            if (dpData && (dpData.id || dpData.packageNo)) {
-              setDispatchPackageRecord(dpData);
-            }
-          } catch {}
+        } else if (data.entityType === BarcodeEntityType.GATE_PASS) {
+          const delivery = await apiService.get<any>('/sales/deliveries/' + data.entityId);
+          if (request === scanRequest.current) setGatePassRecord(delivery?.data || delivery);
+        } else if (data.entityType === BarcodeEntityType.ITEM) {
+          const item = await apiService.get<any>('/master-data/items/' + data.entityId);
+          if (request === scanRequest.current) setItemRecord(item?.data || item);
+        } else if (data.entityType === BarcodeEntityType.PRODUCTION_UNIT) {
+          const unit = (await productionUnitService.scanLookup(data.entityCode || data.barcodeValue)).data;
+          if (request === scanRequest.current && unit?.id === data.entityId) setProductionUnitRecord(unit);
+        } else if (data.entityType === BarcodeEntityType.DISPATCH_PACKAGE) {
+          const response = await dispatchPackageService.traceLookup(data.entityCode || data.barcodeValue);
+          const pkg = response.data?.dispatchPackage || response.data as { id?: string };
+          if (request === scanRequest.current && pkg?.id === data.entityId) setDispatchPackageRecord(pkg);
         }
-      } else {
-        setError(`Barcode / QR Code "${cleanCode}" not found`);
+      } catch {
+        if (request === scanRequest.current && data.entityType === BarcodeEntityType.GATE_PASS) {
+          setError('The gate pass was found, but its delivery details could not be loaded.');
+        }
       }
     } catch (err: any) {
+      if (request !== scanRequest.current) return;
       const status = err?.response?.status;
-      if (status === 404) {
-        setError(`Barcode / QR Code "${cleanCode}" not found in the system`);
-      } else {
-        setError('Failed to look up barcode. Please try again.');
-      }
+      if (status === 404) setError('Barcode or QR code not found.');
+      else if (status === 403) setError('You do not have permission to look up this barcode.');
+      else if (status === 409) setError('This reference matches more than one record. Scan a unique barcode.');
+      else setError('Failed to look up the barcode. Please try again.');
     } finally {
-      setLoading(false);
+      if (request === scanRequest.current) setLoading(false);
     }
   };
 
@@ -327,8 +143,9 @@ const ScanBarcode: React.FC = () => {
 
   // Helper to trigger Gate Pass Print from scanned data
   const handlePrintScannedGatePass = () => {
-    if (!gatePassRecord) return;
     const record = gatePassRecord;
+    const gatePassNumber = record?.gatePassNumber?.trim();
+    if (!gatePassNumber) return;
     const lines = record.lines || [];
 
     const uniqueSocs = Array.from(
@@ -356,7 +173,7 @@ const ScanBarcode: React.FC = () => {
 
     printGatePassDocument({
       passType: 'OUTWARD',
-      gatePassNo: `GP-OUT-${record.deliveryNumber?.replace(/[^a-zA-Z0-9]/g, '') || Date.now().toString().slice(-6)}`,
+      gatePassNo: gatePassNumber,
       referenceNo: record.deliveryNumber,
       customerPo: poDisplay,
       socNumber: socDisplay,
@@ -463,8 +280,8 @@ const ScanBarcode: React.FC = () => {
             marginBottom: 16,
             background: token.colorBgContainer,
             borderColor: token.colorBorderSecondary,
-            borderTop: '4px solid #b45309',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+            borderTop: '4px solid ' + token.colorWarning,
+            boxShadow: token.boxShadowTertiary,
           }}
         >
           <div
@@ -481,7 +298,7 @@ const ScanBarcode: React.FC = () => {
           >
             <div>
               <Space>
-                <Tag color="#b45309" style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
+                <Tag color={token.colorWarning} style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
                   OUTWARD GATE PASS
                 </Tag>
                 <Tag color="green" icon={<CheckCircleOutlined />}>
@@ -489,7 +306,7 @@ const ScanBarcode: React.FC = () => {
                 </Tag>
               </Space>
               <div style={{ fontSize: 18, fontWeight: 800, color: token.colorTextHeading, marginTop: 4 }}>
-                Gate Pass #: {`GP-OUT-${gatePassRecord.deliveryNumber?.replace(/[^a-zA-Z0-9]/g, '')}`}
+                Gate Pass Number: {gatePassRecord.gatePassNumber || 'Unavailable'}
               </div>
             </div>
 
@@ -498,8 +315,9 @@ const ScanBarcode: React.FC = () => {
                 type="primary"
                 size="large"
                 icon={<PrinterOutlined />}
-                style={{ background: '#b45309', borderColor: '#b45309', fontWeight: 700 }}
+                style={{ background: token.colorWarning, borderColor: token.colorWarning, fontWeight: 700 }}
                 onClick={handlePrintScannedGatePass}
+                disabled={!gatePassRecord.gatePassNumber?.trim()}
               >
                 View & Print Official Gate Pass
               </Button>
@@ -575,13 +393,13 @@ const ScanBarcode: React.FC = () => {
                   render: (_: any, r: any) => (
                     <div>
                       <Text strong>{r.itemName || r.description || 'Delivered Item'}</Text>
-                      <span style={{ fontSize: 11, color: '#64748b', marginLeft: 6 }}>[{r.itemCode || '-'}]</span>
+                      <span style={{ fontSize: 11, color: token.colorTextSecondary, marginLeft: 6 }}>[{r.itemCode || '-'}]</span>
                       {r.salesOrderNumber && <Tag color="blue" style={{ marginLeft: 6 }}>📋 SOC: {r.salesOrderNumber}</Tag>}
                       {r.customerPo && <Tag color="gold" style={{ marginLeft: 4 }}>🔖 PO: {r.customerPo}</Tag>}
                       {r.orderQuantity != null && (
-                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                        <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 2 }}>
                           SOC Order: <strong>{r.orderQuantity} {r.uomCode || r.uom || ''}</strong> &nbsp;|&nbsp;
-                          Remaining Balance: <strong style={{ color: (r.orderQuantity - r.quantity) > 0 ? '#ea580c' : '#16a34a' }}>
+                          Remaining Balance: <strong style={{ color: (r.orderQuantity - r.quantity) > 0 ? token.colorWarning : token.colorSuccess }}>
                             {Math.max(0, r.orderQuantity - r.quantity)} {r.uomCode || r.uom || ''}
                           </strong>
                         </div>
@@ -619,8 +437,8 @@ const ScanBarcode: React.FC = () => {
             marginBottom: 16,
             background: token.colorBgContainer,
             borderColor: token.colorBorderSecondary,
-            borderTop: '4px solid #0284c7',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+            borderTop: '4px solid ' + token.colorInfo,
+            boxShadow: token.boxShadowTertiary,
           }}
         >
           <div
@@ -637,7 +455,7 @@ const ScanBarcode: React.FC = () => {
           >
             <div>
               <Space wrap>
-                <Tag color="#0284c7" style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
+                <Tag color={token.colorInfo} style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
                   PRODUCTION UNIT / COIL
                 </Tag>
                 <Tag color="green" icon={<CheckCircleOutlined />}>
@@ -660,7 +478,7 @@ const ScanBarcode: React.FC = () => {
               </Space>
               <div style={{ fontSize: 20, fontWeight: 800, color: token.colorTextHeading, marginTop: 6 }}>
                 Coil #: {productionUnitRecord.coilNo} &nbsp;·&nbsp;{' '}
-                <span style={{ fontSize: 16, color: '#64748b' }}>Serial: {productionUnitRecord.unitSerialNo}</span>
+                <span style={{ fontSize: 16, color: token.colorTextSecondary }}>Serial: {productionUnitRecord.unitSerialNo}</span>
               </div>
             </div>
 
@@ -669,7 +487,7 @@ const ScanBarcode: React.FC = () => {
                 type="primary"
                 size="large"
                 icon={<PrinterOutlined />}
-                style={{ background: '#0284c7', borderColor: '#0284c7', fontWeight: 700 }}
+                style={{ background: token.colorInfo, borderColor: token.colorInfo, fontWeight: 700 }}
                 onClick={() => {
                   printProductionUnitLabels({
                     units: [productionUnitRecord],
@@ -683,7 +501,7 @@ const ScanBarcode: React.FC = () => {
               <Button
                 size="large"
                 icon={<PlusCircleOutlined />}
-                style={{ background: '#059669', borderColor: '#059669', color: '#fff', fontWeight: 600 }}
+                style={{ background: token.colorSuccess, borderColor: token.colorSuccess, color: token.colorTextLightSolid, fontWeight: 600 }}
                 onClick={() => {
                   navigate('/sales/packages', {
                     state: { addSerial: productionUnitRecord.unitSerialNo },
@@ -747,7 +565,7 @@ const ScanBarcode: React.FC = () => {
                   )}
                   <div>
                     <Text strong>Length (Meters):</Text>{' '}
-                    <Text strong style={{ color: '#0284c7' }}>
+                    <Text strong style={{ color: token.colorInfo }}>
                       {productionUnitRecord.lengthMeters != null
                         ? Number(productionUnitRecord.lengthMeters).toLocaleString()
                         : '-'}{' '}
@@ -832,8 +650,8 @@ const ScanBarcode: React.FC = () => {
             marginBottom: 16,
             background: token.colorBgContainer,
             borderColor: token.colorBorderSecondary,
-            borderTop: '4px solid #059669',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+            borderTop: '4px solid ' + token.colorSuccess,
+            boxShadow: token.boxShadowTertiary,
           }}
         >
           <div
@@ -850,7 +668,7 @@ const ScanBarcode: React.FC = () => {
           >
             <div>
               <Space wrap>
-                <Tag color="#059669" style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
+                <Tag color={token.colorSuccess} style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
                   DISPATCH PACKAGE
                 </Tag>
                 <Tag color="green" icon={<CheckCircleOutlined />}>
@@ -878,7 +696,7 @@ const ScanBarcode: React.FC = () => {
                 type="primary"
                 size="large"
                 icon={<InboxOutlined />}
-                style={{ background: '#059669', borderColor: '#059669', fontWeight: 700 }}
+                style={{ background: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 700 }}
                 onClick={() => navigate('/sales/packages')}
               >
                 Open in Dispatch Packages
@@ -991,7 +809,7 @@ const ScanBarcode: React.FC = () => {
                   type="primary"
                   key="item-history"
                   icon={<HistoryOutlined />}
-                  style={{ background: '#059669', borderColor: '#059669', fontWeight: 700 }}
+                  style={{ background: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 700 }}
                   onClick={() => handleNavigateToEntity(true)}
                 >
                   View Complete Item History
@@ -1002,7 +820,7 @@ const ScanBarcode: React.FC = () => {
                   type="primary"
                   key="machine-history"
                   icon={<ToolOutlined />}
-                  style={{ background: '#722ed1', borderColor: '#722ed1', fontWeight: 700 }}
+                  style={{ background: token.colorPrimary, borderColor: token.colorPrimary, fontWeight: 700 }}
                   onClick={() => setMachineModalOpen(true)}
                 >
                   View Machine Lifecycle History
@@ -1013,7 +831,7 @@ const ScanBarcode: React.FC = () => {
                   type="primary"
                   key="customer-history"
                   icon={<HistoryOutlined />}
-                  style={{ background: '#1d4ed8', borderColor: '#1d4ed8', fontWeight: 700 }}
+                  style={{ background: token.colorPrimary, borderColor: token.colorPrimary, fontWeight: 700 }}
                   onClick={() => handleNavigateToEntity(true)}
                 >
                   View Customer 360 & Ledger History
@@ -1114,7 +932,7 @@ const ScanBarcode: React.FC = () => {
                 <div
                   style={{
                     textAlign: 'center',
-                    background: 'var(--theme-bg-secondary, #fafafa)',
+                    background: token.colorFillAlter,
                     padding: 16,
                     borderRadius: 8,
                     display: 'flex',
@@ -1129,13 +947,13 @@ const ScanBarcode: React.FC = () => {
                     <QrcodeOutlined style={{ marginRight: 6 }} />
                     QR Code Preview
                   </Text>
-                  <div style={{ background: '#ffffff', padding: 10, borderRadius: 8, display: 'inline-flex', justifyContent: 'center', alignItems: 'center', boxShadow: '0 2px 8px rgba(0,0,0,0.1)' }}>
+                  <div style={{ background: token.colorBgContainer, padding: 10, borderRadius: 8, display: 'inline-flex', justifyContent: 'center', alignItems: 'center', boxShadow: token.boxShadowTertiary }}>
                     <QRCode
                       value={result.barcodeValue}
                       size={120}
                       type="svg"
-                      color="#000000"
-                      bgColor="#ffffff"
+                      color={token.colorText}
+                      bgColor={token.colorBgContainer}
                       bordered={false}
                     />
                   </div>
@@ -1160,7 +978,7 @@ const ScanBarcode: React.FC = () => {
       {!result && !error && (
         <Card>
           <div style={{ textAlign: 'center', padding: '40px 0' }}>
-            <ScanOutlined style={{ fontSize: 48, color: 'var(--theme-text-tertiary, #d9d9d9)', marginBottom: 16 }} />
+            <ScanOutlined style={{ fontSize: 48, color: token.colorTextTertiary, marginBottom: 16 }} />
             <div>
               <Text type="secondary">
                 Scan a barcode or QR code with your camera (or upload an image) to verify Gate Passes, Machines, or Products.
