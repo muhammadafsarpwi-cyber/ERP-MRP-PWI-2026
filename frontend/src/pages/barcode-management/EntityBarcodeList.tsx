@@ -32,7 +32,7 @@ import { apiService } from '../../services/api';
 import BarcodePrint from '../../components/shared/BarcodePrint';
 import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import ScannedMachineHistoryModal from './ScannedMachineHistoryModal';
-import { BarcodeRecord, BarcodeEntityType, ENTITY_TYPE_LABELS } from './types';
+import { BarcodeLookup, BarcodeRecord, BarcodeEntityType, ENTITY_TYPE_LABELS } from './types';
 
 const { Text } = Typography;
 
@@ -66,9 +66,12 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
   const [machineHistoryModal, setMachineHistoryModal] = useState<{
     open: boolean;
     machineId: string;
-    machineCode?: string;
     barcodeValue?: string;
   }>({ open: false, machineId: '' });
+
+  const openMachineHistory = (record: Pick<BarcodeLookup, 'entityId' | 'barcodeValue'>) => {
+    setMachineHistoryModal({ open: true, machineId: record.entityId, barcodeValue: record.barcodeValue });
+  };
 
   const loadBarcodes = useCallback(async () => {
     try {
@@ -102,11 +105,15 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
 
   const handleScanResult = async (barcodeValue: string) => {
     try {
-      const res = await apiService.get<{ success: boolean; data: BarcodeRecord }>(
+      const res = await apiService.get<{ success: boolean; data: BarcodeLookup }>(
         `/barcode-management/lookup/${encodeURIComponent(barcodeValue)}`
       );
       if (res.success && res.data) {
         if (res.data.entityType === entityType) {
+          if (entityType === BarcodeEntityType.MACHINE) {
+            openMachineHistory(res.data);
+            return;
+          }
           message.success(`Found ${ENTITY_TYPE_LABELS[entityType]}: ${res.data.entityLabel || res.data.entityCode || barcodeValue}`);
           loadBarcodes();
         } else {
@@ -195,7 +202,11 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
       dataIndex: 'barcodeValue',
       key: 'barcodeValue',
       width: 170,
-      render: (val: string) => (
+      render: (val: string, record: BarcodeRecord) => entityType === BarcodeEntityType.MACHINE ? (
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openMachineHistory(record)}>
+          {val}
+        </Button>
+      ) : (
         <Space size={4}>
           <BarcodeOutlined style={{ color: token.colorTextSecondary }} />
           <Text code style={{ fontSize: 12 }}>{val}</Text>
@@ -240,19 +251,13 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
       render: (_: any, record: BarcodeRecord) => (
         <Space size={4}>
           {entityType === BarcodeEntityType.MACHINE && (
-            <Tooltip title="View Machine Lifecycle History (Maintenance, Parts & Production)">
+            <Tooltip title="View Machine Lifecycle History">
               <Button
                 type="text"
                 size="small"
+                aria-label="View Machine Lifecycle History"
                 icon={<ToolOutlined style={{ color: token.colorPrimary, fontSize: 15 }} />}
-                onClick={() =>
-                  setMachineHistoryModal({
-                    open: true,
-                    machineId: record.entityId,
-                    machineCode: record.entityCode || undefined,
-                    barcodeValue: record.barcodeValue,
-                  })
-                }
+                onClick={() => openMachineHistory(record)}
               />
             </Tooltip>
           )}
@@ -383,7 +388,6 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
           open={machineHistoryModal.open}
           onClose={() => setMachineHistoryModal({ open: false, machineId: '' })}
           machineId={machineHistoryModal.machineId}
-          machineCode={machineHistoryModal.machineCode}
           barcodeValue={machineHistoryModal.barcodeValue}
         />
       )}

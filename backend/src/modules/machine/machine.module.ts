@@ -11,6 +11,8 @@ import { AuthModule } from '../auth/auth.module';
 import { PermissionModule } from '../permission/permission.module';
 import { UserModule } from '../user/user.module';
 import { BarcodeModule } from '../barcode/barcode.module';
+import { MachineLifecycleController } from './controllers/machine-lifecycle.controller';
+import { MachineLifecycleService } from './services/machine-lifecycle.service';
 
 @Module({
   imports: [
@@ -20,8 +22,8 @@ import { BarcodeModule } from '../barcode/barcode.module';
     forwardRef(() => UserModule),
     forwardRef(() => BarcodeModule),
   ],
-  controllers: [MachineController],
-  providers: [MachineService],
+  controllers: [MachineController, MachineLifecycleController],
+  providers: [MachineService, MachineLifecycleService],
   exports: [MachineService],
 })
 export class MachineModule {}

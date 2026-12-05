@@ -3744,8 +3744,7 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
             open={!!historyModalMachine}
             onClose={() => setHistoryModalMachine(null)}
             machineId={historyModalMachine.id}
-            machineCode={historyModalMachine.machineCode}
-            barcodeValue={historyModalMachine.barcode || historyModalMachine.qrCode || historyModalMachine.qrPayload || historyModalMachine.machineCode}
+            barcodeValue={historyModalMachine.barcode || undefined}
           />
         )}
 

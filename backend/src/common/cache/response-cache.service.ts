@@ -58,7 +58,7 @@ const DEFAULT_CACHE_RULES: CacheRule[] = [
   {
     id: 'machines',
     pattern: /^\/(production\/)?machines(\/.*)?$/,
-    excludePattern: /\/qr$/,
+    excludePattern: /\/(?:qr$|lifecycle(?:\/|$))/,
     ttlMs: 30_000,
     tags: ['machines'],
   },

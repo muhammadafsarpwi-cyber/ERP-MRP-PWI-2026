@@ -4,7 +4,6 @@ import {
   ScanOutlined,
   SearchOutlined,
   ArrowRightOutlined,
-  ToolOutlined,
   PrinterOutlined,
   QrcodeOutlined,
   FileTextOutlined,
@@ -18,7 +17,7 @@ import {
 import { useNavigate, useLocation } from 'react-router-dom';
 import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import BarcodePrint from '../../components/shared/BarcodePrint';
-import ScannedMachineHistoryModal, { MachineLifecycleContent } from './ScannedMachineHistoryModal';
+import { MachineLifecycleContent } from './ScannedMachineHistoryModal';
 import { apiService } from '../../services/api';
 import { productionUnitService } from '../../services/productionUnitService';
 import { dispatchPackageService } from '../../services/dispatchPackageService';
@@ -41,7 +40,6 @@ const ScanBarcode: React.FC = () => {
   const [dispatchPackageRecord, setDispatchPackageRecord] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [machineModalOpen, setMachineModalOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const scanRequest = useRef(0);
 
@@ -68,7 +66,6 @@ const ScanBarcode: React.FC = () => {
     setGatePassRecord(null);
     setProductionUnitRecord(null);
     setDispatchPackageRecord(null);
-    setMachineModalOpen(false);
     setPrintOpen(false);
 
     try {
@@ -80,9 +77,7 @@ const ScanBarcode: React.FC = () => {
       setResult(data);
 
       try {
-        if (data.entityType === BarcodeEntityType.MACHINE) {
-          setMachineModalOpen(true);
-        } else if (data.entityType === BarcodeEntityType.GATE_PASS) {
+        if (data.entityType === BarcodeEntityType.GATE_PASS) {
           const delivery = await apiService.get<any>('/sales/deliveries/' + data.entityId);
           if (request === scanRequest.current) setGatePassRecord(delivery?.data || delivery);
         } else if (data.entityType === BarcodeEntityType.ITEM) {
@@ -797,7 +792,7 @@ const ScanBarcode: React.FC = () => {
       )}
 
       {/* General Resolved Card (for Items, Machines, Customers, etc.) */}
-      {result && !isGatePass && !isProdUnit && !isPackage && (
+      {result && !isMachine && !isGatePass && !isProdUnit && !isPackage && (
         <Card style={{ background: token.colorBgContainer, borderColor: token.colorBorderSecondary }}>
           <Result
             status="success"
@@ -813,17 +808,6 @@ const ScanBarcode: React.FC = () => {
                   onClick={() => handleNavigateToEntity(true)}
                 >
                   View Complete Item History
-                </Button>
-              ),
-              isMachine && (
-                <Button
-                  type="primary"
-                  key="machine-history"
-                  icon={<ToolOutlined />}
-                  style={{ background: token.colorPrimary, borderColor: token.colorPrimary, fontWeight: 700 }}
-                  onClick={() => setMachineModalOpen(true)}
-                >
-                  View Machine Lifecycle History
                 </Button>
               ),
               isCustomer && (
@@ -905,16 +889,6 @@ const ScanBarcode: React.FC = () => {
                       </>
                     )}
 
-                    {isMachine && (
-                      <Alert
-                        type="info"
-                        showIcon
-                        message="Machine History Available"
-                        description="Click 'View Machine Lifecycle History' to inspect all maintenance job cards, replaced parts/tooling, and daily production entries."
-                        style={{ marginTop: 12 }}
-                      />
-                    )}
-
                     {isCustomer && (
                       <Alert
                         type="info"
@@ -965,13 +939,11 @@ const ScanBarcode: React.FC = () => {
         </Card>
       )}
 
-      {/* Embedded Complete Machine History (Renders right on page for instant view) */}
       {isMachine && result && (
         <MachineLifecycleContent
+          key={result.entityId}
           machineId={result.entityId}
-          machineCode={result.entityCode || undefined}
           barcodeValue={result.barcodeValue}
-          inModal={false}
         />
       )}
 
@@ -1005,19 +977,8 @@ const ScanBarcode: React.FC = () => {
         title="Scan ERP Barcode / QR Code"
       />
 
-      {/* Machine Lifecycle History Modal */}
-      {isMachine && result && (
-        <ScannedMachineHistoryModal
-          open={machineModalOpen}
-          onClose={() => setMachineModalOpen(false)}
-          machineId={result.entityId}
-          machineCode={result.entityCode || undefined}
-          barcodeValue={result.barcodeValue}
-        />
-      )}
-
       {/* Print Modal */}
-      {result && !isGatePass && (
+      {result && !isMachine && !isGatePass && (
         <BarcodePrint
           open={printOpen}
           onClose={() => setPrintOpen(false)}

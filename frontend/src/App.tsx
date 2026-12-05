@@ -104,6 +104,7 @@ import {
   JobCardBarcodes,
   GatePassBarcodes,
 } from './pages/barcode-management';
+import { MachineLifecycleContent } from './pages/barcode-management/ScannedMachineHistoryModal';
 import {
   SupplierManagement,
   PurchaseRequisitionManagement,
@@ -150,9 +151,9 @@ import { VisitorManagement, VisitorLocationManagement } from './pages/visitor';
 import apiService from './services/api';
 import './App.css';
 
-const MachineRouteRedirect: React.FC = () => {
+const MachineLifecyclePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  return <Navigate to="/master-data/machines" replace state={{ entityId: id, machineId: id, openHistory: true }} />;
+  return id ? <MachineLifecycleContent key={id} machineId={id} /> : <Navigate to="/master-data/machines" replace />;
 };
 
 const App: React.FC = () => {
@@ -316,8 +317,8 @@ const App: React.FC = () => {
                   <Route path="/master-data/uom" element={<UomManagement />} />
                   <Route path="/master-data/uom-conversions" element={<UomConversionManagement />} />
                   <Route path="/master-data/machines" element={<MachineManagement />} />
-                  <Route path="/production/machines/:id" element={<MachineRouteRedirect />} />
-                  <Route path="/machines/:id" element={<MachineRouteRedirect />} />
+                  <Route path="/production/machines/:id" element={<MachineLifecyclePage />} />
+                  <Route path="/machines/:id" element={<MachineLifecyclePage />} />
                   <Route path="/master-data/operations" element={<OperationManagement />} />
                   <Route path="/master-data/machine-tools" element={<MachineToolingManagement />} />
                   <Route path="/barcode-management" element={<BarcodeDashboard />} />
