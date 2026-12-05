@@ -131,6 +131,21 @@ export class OpeningStockService implements OnModuleInit {
     return fn(this.dataSource as unknown as EntityManager);
   }
 
+  private async lockBatchReference(manager: EntityManager, companyId: string, referenceNumber: string): Promise<void> {
+    // Lock the reference even when no tracked header exists (legacy batches and first-time imports).
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `opening_stock:${companyId}:${referenceNumber}`,
+    ]);
+  }
+
+  private async lockLineBatchReference(manager: EntityManager, companyId: string, ledgerId: string): Promise<void> {
+    const [line] = await manager.query(
+      'SELECT reference_number FROM stock_ledger WHERE id = $1 AND company_id = $2',
+      [ledgerId, companyId],
+    );
+    if (line?.reference_number) await this.lockBatchReference(manager, companyId, line.reference_number);
+  }
+
   private async resolveErpUserId(manager: EntityManager, rawUserId?: string): Promise<string | null> {
     if (!rawUserId) return null;
     try {
@@ -307,6 +322,7 @@ export class OpeningStockService implements OnModuleInit {
     const source = (dto.source || (dto.lines.length > 5 ? 'IMPORT' : 'MANUAL')).toUpperCase().slice(0, 30);
 
     return this.runInTransaction(async (manager) => {
+      await this.lockBatchReference(manager, companyId, dto.referenceNumber);
       const resolvedUserId = await this.resolveErpUserId(manager, userId);
       const whRows: Array<{ id: string; name: string; division_id: string | null }> = await manager.query(
         `SELECT id, name, division_id FROM warehouses WHERE id = $1 AND company_id = $2 LIMIT 1`,
@@ -1013,6 +1029,7 @@ export class OpeningStockService implements OnModuleInit {
   ) {
     const reason = this.assertAdminWithReason(ctx, reasonInput, 'reverse');
     return this.runInTransaction(async (manager) => {
+      await this.lockBatchReference(manager, companyId, referenceNumber);
       const resolvedUserId = await this.resolveErpUserId(manager, userId);
       const batch = await this.resolveOrSnapshotBatch(manager, companyId, referenceNumber, warehouseId);
       if (batch.status === 'REVERSED') {
@@ -1184,6 +1201,7 @@ export class OpeningStockService implements OnModuleInit {
   ) {
     const reason = this.assertAdminWithReason(ctx, reasonInput, 'restore');
     return this.runInTransaction(async (manager) => {
+      await this.lockBatchReference(manager, companyId, referenceNumber);
       const resolvedUserId = await this.resolveErpUserId(manager, userId);
       const params: any[] = [companyId, referenceNumber];
       let whClause = '';
@@ -1412,6 +1430,7 @@ export class OpeningStockService implements OnModuleInit {
     }
 
     return this.runInTransaction(async (manager) => {
+      await this.lockLineBatchReference(manager, companyId, ledgerId);
       const reversedCheck = await manager.query(
         `SELECT osb.status, osb.reference_number
            FROM opening_stock_batch_lines obl
@@ -1552,6 +1571,7 @@ export class OpeningStockService implements OnModuleInit {
   async deleteLine(companyId: string, ledgerId: string, ctx?: OpeningStockActorContext, reasonInput?: string | null) {
     const reason = this.assertAdminWithReason(ctx, reasonInput, 'delete');
     return this.runInTransaction(async (manager) => {
+      await this.lockLineBatchReference(manager, companyId, ledgerId);
       const reversedCheck = await manager.query(
         `SELECT osb.status, osb.reference_number
            FROM opening_stock_batch_lines obl
@@ -1625,23 +1645,41 @@ export class OpeningStockService implements OnModuleInit {
   }
 
   /**
-   * Delete an entire opening stock batch (all warehouses sharing the reference).
+   * Delete an opening stock batch, scoped to its warehouse when supplied.
    *
    * C2: stock is reversed by the NET of the batch's ledger rows per item /
    * warehouse / location / batch / UOM, so a batch that was already REVERSED
    * (IN + OUT rows) nets to zero and is not taken out of stock a second time,
    * and the rows selected for reversal are exactly the rows deleted.
    */
-  async deleteBatch(companyId: string, referenceNumber: string, ctx?: OpeningStockActorContext, reasonInput?: string | null) {
+  async deleteBatch(
+    companyId: string,
+    referenceNumber: string,
+    ctx?: OpeningStockActorContext,
+    reasonInput?: string | null,
+    warehouseId?: string,
+    batchId?: string,
+  ) {
     const reason = this.assertAdminWithReason(ctx, reasonInput, 'delete');
-    const ledgerFilter = `company_id = $1 AND reference_number = $2
+    if (batchId && !warehouseId) throw new BadRequestException('A warehouse is required to delete this batch.');
+    const params = warehouseId ? [companyId, referenceNumber, warehouseId] : [companyId, referenceNumber];
+    const batchFilter = `company_id = $1 AND reference_number = $2${warehouseId ? ' AND warehouse_id = $3' : ''}`;
+    const ledgerFilter = `${batchFilter}
            AND (UPPER(transaction_type) = 'OPENING'
                 OR UPPER(COALESCE(reference_type, '')) IN ('OPENING', 'OPENING_STOCK', 'OPENING_REVERSAL', 'OPENING_RESTORE', 'PRODUCTION_ITEM_OPEN_STOCK'))`;
-    return this.runInTransaction(async (manager) => {
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockBatchReference(manager, companyId, referenceNumber);
       const batches: any[] = await manager.query(
-        `SELECT * FROM opening_stock_batches WHERE company_id = $1 AND reference_number = $2`,
-        [companyId, referenceNumber],
+        `SELECT * FROM opening_stock_batches WHERE ${batchFilter}`,
+        params,
       );
+      if (batchId && batches[0]?.id !== batchId) {
+        throw new NotFoundException(`Opening stock batch '${referenceNumber}' has changed. Refresh history and try again.`);
+      }
+      const reversedWarehouses = batches.filter((batch) => batch.status === 'REVERSED').map((batch) => batch.warehouse_id);
+      // Older reversals recorded the OUT movement without a location. Net those
+      // rows at warehouse level so deletion cannot move stock between locations.
+      const location = `CASE WHEN warehouse_id = ANY($${params.length + 1}::uuid[]) THEN NULL ELSE location_id END`;
       const nets: Array<{
         item_id: string;
         warehouse_id: string;
@@ -1654,10 +1692,14 @@ export class OpeningStockService implements OnModuleInit {
         `SELECT item_id, warehouse_id, location_id, batch_id, uom_id,
                 SUM(CASE WHEN direction = 'IN' THEN quantity ELSE -quantity END) AS net_qty,
                 COUNT(*) AS row_count
-           FROM stock_ledger
-          WHERE ${ledgerFilter}
-          GROUP BY item_id, warehouse_id, location_id, batch_id, uom_id`,
-        [companyId, referenceNumber],
+           FROM (
+             SELECT item_id, warehouse_id, ${location} AS location_id, batch_id, uom_id, direction, quantity
+               FROM stock_ledger
+              WHERE ${ledgerFilter}
+           ) movements
+          GROUP BY item_id, warehouse_id, location_id, batch_id, uom_id
+          ORDER BY item_id, warehouse_id, location_id, batch_id, uom_id`,
+        [...params, reversedWarehouses],
       );
       if (!nets.length && !batches.length) {
         throw new NotFoundException(`Opening stock batch '${referenceNumber}' not found`);
@@ -1681,7 +1723,7 @@ export class OpeningStockService implements OnModuleInit {
         );
       }
 
-      await manager.query(`DELETE FROM stock_ledger WHERE ${ledgerFilter}`, [companyId, referenceNumber]);
+      await manager.query(`DELETE FROM stock_ledger WHERE ${ledgerFilter}`, params);
 
       for (const b of batches) {
         await this.syncOpeningGl(manager, b, ctx?.userId, reason);
@@ -1694,9 +1736,22 @@ export class OpeningStockService implements OnModuleInit {
           reason,
         });
       }
+      const trackedWarehouses = new Set(batches.map((batch) => batch.warehouse_id));
+      const ledgerWarehouses = new Set(nets.map((net) => net.warehouse_id));
+      for (const id of ledgerWarehouses) {
+        if (trackedWarehouses.has(id)) continue;
+        await this.auditOpening(manager, ctx, {
+          action: 'ADMIN_OVERRIDE_DELETE',
+          targetId: `${referenceNumber}:${id}`,
+          targetName: referenceNumber,
+          previousStatus: 'POSTED',
+          details: `Administrator deleted legacy Opening Stock batch ${referenceNumber} in warehouse ${id} and reversed its net stock.`,
+          reason,
+        });
+      }
       await manager.query(
-        `DELETE FROM opening_stock_batches WHERE company_id = $1 AND reference_number = $2`,
-        [companyId, referenceNumber],
+        `DELETE FROM opening_stock_batches WHERE ${batchFilter}`,
+        params,
       );
 
       return { deleted: true, referenceNumber, deletedLines };

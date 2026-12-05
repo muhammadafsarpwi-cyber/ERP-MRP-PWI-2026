@@ -19,6 +19,7 @@ import {
   EditOutlined,
   CheckOutlined,
   CloseOutlined,
+  DeleteOutlined,
   ExclamationCircleOutlined,
   RollbackOutlined,
   RedoOutlined,
@@ -32,6 +33,20 @@ import { DraggableResizableModal } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
 
 const { Text } = Typography;
+
+const administratorRoles = new Set([
+  'administrator', 'super administrator', 'system administrator', 'super admin', 'superadmin',
+  'admin', 'super_admin', 'system_admin',
+]);
+
+function hasAdministratorRole(role: unknown): boolean {
+  if (typeof role === 'string') return administratorRoles.has(role.trim().toLowerCase());
+  if (Array.isArray(role)) return role.some(hasAdministratorRole);
+  if (!role || typeof role !== 'object') return false;
+  const { name, code, roleCode, role_code, isActive, status, role: linkedRole } = role as Record<string, unknown>;
+  if (isActive === false || (status && String(status).toUpperCase() !== 'ACTIVE')) return false;
+  return [name, code, roleCode, role_code, linkedRole].some(hasAdministratorRole);
+}
 
 export interface OpeningStockHistoryLine {
   ledgerId: string;
@@ -91,10 +106,12 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
 }) => {
   const { token } = theme.useToken();
   const { message, modal } = App.useApp();
-  const { can, isAdmin } = usePermission();
+  const { can, isAdmin, user } = usePermission();
   // Posted opening stock has moved stock and GL: only an Administrator may change it, with a reason.
   const canReverseRestore = isAdmin && can('inventory.opening_stock.reverse');
   const canUpdateLine = isAdmin && can('inventory.opening_stock.update');
+  // The API grants administrators this permission even when it is absent from the profile's grants.
+  const canDelete = [user?.role, user?.roles, user?.userRoles].some(hasAdministratorRole);
   const [actionReason, setActionReason] = useState('');
 
   const [batches, setBatches] = useState<OpeningStockHistoryBatch[]>([]);
@@ -112,12 +129,13 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
   const [editNotes, setEditNotes] = useState<string>('');
   const [savingLine, setSavingLine] = useState(false);
 
-  // Batch Reverse / Restore confirmation modal state
   const [actionTarget, setActionTarget] = useState<{
-    kind: 'reverse' | 'restore';
+    kind: 'reverse' | 'restore' | 'delete';
     referenceNumber: string;
     warehouseId: string;
     warehouseName: string;
+    batchId?: string | null;
+    isReversed?: boolean;
     lineCount: number;
     totalQuantity: number;
   } | null>(null);
@@ -225,12 +243,20 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
           reason: actionReason.trim(),
         });
         message.success(`Batch ${actionTarget.referenceNumber} safely reversed and stock deducted`);
-      } else {
+      } else if (actionTarget.kind === 'restore') {
         await apiService.post(`/inventory/opening-stock/batches/${encodedRef}/restore`, {
           warehouseId: actionTarget.warehouseId,
           reason: actionReason.trim(),
         });
         message.success(`Batch ${actionTarget.referenceNumber} restored and re-posted to stock`);
+      } else {
+        const params = new URLSearchParams({
+          warehouseId: actionTarget.warehouseId,
+          reason: actionReason.trim(),
+        });
+        if (actionTarget.batchId) params.set('batchId', actionTarget.batchId);
+        await apiService.delete(`/inventory/opening-stock/batches/${encodedRef}?${params}`);
+        message.success(`Batch ${actionTarget.referenceNumber} deleted`);
       }
       setActionTarget(null);
       setActionReason('');
@@ -291,7 +317,7 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
         key: 'uomCode',
         width: 75,
         align: 'center',
-        render: (v: string) => <Tag color="cyan" style={{ margin: 0 }}>{v || '—'}</Tag>,
+        render: (v: string) => <Tag style={{ margin: 0 }}>{v || '—'}</Tag>,
       },
       {
         title: 'Quantity',
@@ -515,7 +541,7 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
       width: 95,
       align: 'center',
       render: (v: number) => (
-        <Tag color="blue" style={{ margin: 0, fontVariantNumeric: 'tabular-nums' }}>
+        <Tag style={{ margin: 0, color: token.colorInfoText, background: token.colorInfoBg, borderColor: token.colorInfoBorder, fontVariantNumeric: 'tabular-nums' }}>
           {v}
         </Tag>
       ),
@@ -570,14 +596,14 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
             : 'Reversed';
           return (
             <Tooltip title={tip}>
-              <Tag color="volcano" style={{ margin: 0, fontWeight: 700 }}>
+              <Tag style={{ margin: 0, color: token.colorWarningText, background: token.colorWarningBg, borderColor: token.colorWarningBorder, fontWeight: token.fontWeightStrong }}>
                 REVERSED
               </Tag>
             </Tooltip>
           );
         }
         return (
-          <Tag color="success" style={{ margin: 0, fontWeight: 700 }}>
+          <Tag style={{ margin: 0, color: token.colorSuccessText, background: token.colorSuccessBg, borderColor: token.colorSuccessBorder, fontWeight: token.fontWeightStrong }}>
             POSTED
           </Tag>
         );
@@ -598,13 +624,14 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
     {
       title: 'Actions',
       key: 'actions',
-      width: 220,
+      width: canDelete ? 340 : 250,
+      fixed: 'right',
       align: 'center',
       render: (_: any, r) => {
         const isReversed = String(r.status || 'POSTED').toUpperCase() === 'REVERSED';
         const isExpanded = expandedKeys.includes(r.key);
         return (
-          <Space size={6} style={{ whiteSpace: 'nowrap' }}>
+          <Space size={token.marginXS} style={{ whiteSpace: 'nowrap' }}>
             <Button
               size="small"
               icon={isExpanded ? <EyeInvisibleOutlined /> : <EyeOutlined />}
@@ -655,6 +682,25 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
                 </Button>
               </Tooltip>
             )}
+            {canDelete && r.warehouseId && (r.batchId || r.referenceNumber !== 'OPN-UNREF') && (
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                onClick={() => setActionTarget({
+                  kind: 'delete',
+                  referenceNumber: r.referenceNumber,
+                  warehouseId: r.warehouseId,
+                  warehouseName: r.warehouseName,
+                  batchId: r.batchId,
+                  isReversed,
+                  lineCount: r.lineCount,
+                  totalQuantity: Number(r.totalQuantity || 0),
+                })}
+              >
+                Delete
+              </Button>
+            )}
           </Space>
         );
       },
@@ -664,6 +710,15 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
   const scopedWarehouses = divisionFilter
     ? warehouses.filter((w) => (w.divisionId || w.division_id) === divisionFilter)
     : warehouses;
+
+  const batchActionCopy = {
+    reverse: { title: 'Undo / Reverse Opening Stock Batch?', confirm: 'Confirm Safe Reversal', danger: true },
+    restore: { title: 'Restore / Re-Post Opening Stock Batch?', confirm: 'Confirm Restore & Re-Post', danger: false },
+    delete: { title: 'Delete Opening Stock Batch?', confirm: 'Delete Batch', danger: true },
+  };
+  const confirmation = actionTarget && batchActionCopy[actionTarget.kind];
+  const expandColumnWidth = 48;
+  const batchTableWidth = batchColumns.reduce((width, column) => width + Number(column.width), expandColumnWidth);
 
   return (
     <>
@@ -752,9 +807,10 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
             rowKey="key"
             loading={loading}
             size="small"
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: batchTableWidth }}
             pagination={{ pageSize: 12, showTotal: (t) => `${t} batch vouchers` }}
             expandable={{
+              columnWidth: expandColumnWidth,
               expandedRowKeys: expandedKeys,
               onExpandedRowsChange: (keys) => setExpandedKeys([...keys]),
               expandedRowRender: (batch) => (
@@ -773,7 +829,6 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
         </div>
       </DraggableResizableModal>
 
-      {/* Centered Safe Reverse / Restore Confirmation Modal */}
       <Modal
         open={Boolean(actionTarget)}
         centered
@@ -781,27 +836,32 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
         title={
           <Space>
             <ExclamationCircleOutlined
-              style={{ color: actionTarget?.kind === 'reverse' ? token.colorError : token.colorPrimary }}
+              style={{ color: confirmation?.danger ? token.colorError : token.colorPrimary }}
             />
-            <span>
-              {actionTarget?.kind === 'reverse'
-                ? 'Undo / Reverse Opening Stock Batch?'
-                : 'Restore / Re-Post Opening Stock Batch?'}
-            </span>
+            <span>{confirmation?.title}</span>
           </Space>
         }
         onCancel={() => { if (!acting) { setActionTarget(null); setActionReason(''); } }}
         onOk={handleConfirmBatchAction}
         confirmLoading={acting}
-        okText={actionTarget?.kind === 'reverse' ? 'Confirm Safe Reversal' : 'Confirm Restore & Re-Post'}
+        okText={confirmation?.confirm}
         cancelText="Cancel"
-        okButtonProps={actionTarget?.kind === 'reverse' ? { danger: true } : { type: 'primary' }}
+        okButtonProps={{ danger: confirmation?.danger }}
       >
         <Text type="secondary">
-          {actionTarget?.kind === 'reverse'
-            ? `This will post exact reversing OUT ledger entries for all ${actionTarget.lineCount} item(s) (${actionTarget.totalQuantity.toLocaleString()} total qty) under ${actionTarget.referenceNumber} and deduct stock from ${actionTarget.warehouseName}. Reversal will be blocked automatically if any quantity has already been consumed.`
-            : `This will re-post all ${actionTarget?.lineCount || 0} preserved item(s) (${actionTarget?.totalQuantity.toLocaleString() || 0} total qty) under ${actionTarget?.referenceNumber} back into ${actionTarget?.warehouseName} and set the batch status back to POSTED.`}
-          {' '}The opening GL journal (Raw Material Inventory / Opening Balance Equity) is adjusted in the same transaction.
+          {actionTarget?.kind === 'reverse' &&
+            `This will reverse ${actionTarget.totalQuantity.toLocaleString()} units from ${actionTarget.referenceNumber} in ${actionTarget.warehouseName}. Reversal is blocked if there is insufficient stock.`}
+          {actionTarget?.kind === 'restore' &&
+            `This will re-post ${actionTarget.totalQuantity.toLocaleString()} units from ${actionTarget.referenceNumber} into ${actionTarget.warehouseName}.`}
+          {actionTarget?.kind === 'delete' && (
+            <>
+              {`This will permanently delete batch ${actionTarget.referenceNumber} from ${actionTarget.warehouseName}. `}
+              {actionTarget.isReversed
+                ? 'The batch stock has already been reversed.'
+                : 'The posted quantity will be deducted from stock.'}
+            </>
+          )}
+          {' '}Any opening journal adjustment is made in the same transaction.
         </Text>
         <div style={{ marginTop: 12 }}>
           <Text strong>Reason (required)</Text>

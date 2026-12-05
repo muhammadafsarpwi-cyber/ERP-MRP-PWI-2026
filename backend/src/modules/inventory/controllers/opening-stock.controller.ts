@@ -162,15 +162,23 @@ export class OpeningStockController {
   @Delete('batches/:referenceNumber')
   @UseGuards(PermissionGuard)
   @RequirePermission('inventory.opening_stock.delete')
-  @ApiOperation({ summary: 'Reverse and delete an entire posted opening stock batch by reference number' })
-  async deleteBatch(@Req() req: any, @Param('referenceNumber') referenceNumber: string, @Query('reason') reason?: string) {
+  @ApiOperation({ summary: 'Delete an opening stock batch and roll back its net stock' })
+  async deleteBatch(
+    @Req() req: any,
+    @Param('referenceNumber') referenceNumber: string,
+    @Query('reason') reason?: string,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('batchId') batchId?: string,
+  ) {
     const companyId = this.resolveCompanyId(req);
     const data = await this.openingStockService.deleteBatch(
       companyId,
-      decodeURIComponent(referenceNumber),
+      referenceNumber,
       await this.actor(req),
       reason,
+      warehouseId,
+      batchId,
     );
-    return { success: true, data, message: 'Opening stock batch reversed and deleted' };
+    return { success: true, data, message: 'Opening stock batch deleted' };
   }
 }
