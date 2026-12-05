@@ -199,6 +199,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     const preOverride = await this.assertNoActiveJobCardTx(this.dataSource.manager, machine, null, ctx, dto.adminReason, false);
 
     const jobCardNo = await this.generateJobCardNo(dto.companyId);
+    const reportedAt = this.parseActionTimestamp(dto.reportedAt ?? dto.requestedAt, 'Breakdown / Reported Date & Time');
 
     const jobCard = this.jobCardRepo.create({
       companyId: dto.companyId,
@@ -215,7 +216,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       assignedDepartmentId: dto.assignedDepartmentId || machine.departmentId || null,
       description: dto.description || null,
       requestedBy: dto.requestedBy || erpUserId,
-      requestedAt: new Date(),
+      requestedAt: reportedAt,
       currentStatus: JobCardStatus.OPEN,
       createdBy: erpUserId,
       updatedBy: erpUserId,
@@ -240,6 +241,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
           fromStatus: null,
           toStatus: JobCardStatus.OPEN,
           changedBy: erpUserId,
+          changedAt: reportedAt,
           remarks: 'Job card created',
         }),
       );
@@ -1163,6 +1165,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     previousStatus: JobCardStatus,
     erpUserId: string,
     remarks: string,
+    changedAt?: Date,
   ): Promise<void> {
     await withTransaction(this.dataSource, async (manager) => {
       await manager.getRepository(MaintenanceJobCard).save(jobCard);
@@ -1172,6 +1175,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
           fromStatus: previousStatus,
           toStatus: jobCard.currentStatus,
           changedBy: erpUserId,
+          ...(changedAt ? { changedAt } : {}),
           remarks: remarks || null,
         }),
       );
@@ -1266,9 +1270,15 @@ export class MaintenanceJobCardService implements OnModuleInit {
     const erpUserId = await this.userResolver.resolve(userId);
     const previousStatus = jobCard.currentStatus;
     const remarks = dto?.remarks ?? undefined;
+    const startedAt = this.parseActionTimestamp(
+      dto?.startedAt,
+      'Work Started Date & Time',
+      jobCard.requestedAt ?? jobCard.createdAt,
+      'Reported Date & Time',
+    );
 
     await withTransaction(this.dataSource, async (manager) => {
-      const now = new Date();
+      const now = startedAt;
 
       if (dto?.technicianIds && dto.technicianIds.length) {
         const uniqueIds = Array.from(new Set(dto.technicianIds.map(t => String(t).trim()).filter(Boolean)));
@@ -1339,6 +1349,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         fromStatus: previousStatus,
         toStatus: JobCardStatus.IN_PROGRESS,
         changedBy: erpUserId,
+        changedAt: now,
         remarks: remarks || 'Job started',
       });
       await manager.save(history);
@@ -1426,15 +1437,18 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
   }
 
-  async complete(id: string, dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[]; costConfirmed?: boolean; confirmedTotalCost?: number }, userId: string): Promise<MaintenanceJobCard> {
+  async complete(id: string, dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[]; costConfirmed?: boolean; confirmedTotalCost?: number; completedAt?: string; actionAt?: string }, userId: string): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.PENDING_VERIFICATION);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
+    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
+    const completedAt = this.parseActionTimestamp(dto?.completedAt ?? dto?.actionAt, 'Completion Date & Time', minRef, minLabel);
     const costNote = await this.confirmCostForClose(jobCard, dto, erpUserId, 'close');
 
     await withTransaction(this.dataSource, async (manager) => {
-      const now = new Date();
+      const now = completedAt;
       this.detachRelations(jobCard);
       jobCard.currentStatus = JobCardStatus.PENDING_VERIFICATION;
       jobCard.completedAt = now;
@@ -1472,6 +1486,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         fromStatus: previousStatus,
         toStatus: JobCardStatus.PENDING_VERIFICATION,
         changedBy: erpUserId,
+        changedAt: now,
         remarks: `${dto.remarks || 'Job completed, submitted for review'} ${costNote}`,
       });
       await manager.save(history);
@@ -1482,66 +1497,73 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return this.findOne(id);
   }
 
-  async close(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number }): Promise<MaintenanceJobCard> {
+  async close(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
+    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
+    const actionAt = this.parseActionTimestamp(cost?.actionAt ?? cost?.completedAt, 'Closure Date & Time', minRef, minLabel);
     const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'close');
 
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.CLOSED;
-    jobCard.closedAt = new Date();
+    jobCard.closedAt = actionAt;
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job closed'} ${costNote}`);
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job closed'} ${costNote}`, actionAt);
     await this.logActivity(erpUserId, 'JOB_CARD_CLOSED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_CLOSED', id, userId);
     return this.findOne(id);
   }
 
-  async verify(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number }): Promise<MaintenanceJobCard> {
+  async verify(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
+    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
+    const actionAt = this.parseActionTimestamp(cost?.actionAt ?? cost?.completedAt, 'Approval / Closure Date & Time', minRef, minLabel);
     const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'approve and close');
 
-    const now = new Date();
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.CLOSED;
-    jobCard.verifiedAt = now;
+    jobCard.verifiedAt = actionAt;
     jobCard.verifiedBy = erpUserId;
-    jobCard.approvedAt = now;
+    jobCard.approvedAt = actionAt;
     jobCard.approvedBy = erpUserId;
-    jobCard.closedAt = now;
+    jobCard.closedAt = actionAt;
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job verified and approved (Closed)'} ${costNote}`);
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job verified and approved (Closed)'} ${costNote}`, actionAt);
     await this.logActivity(erpUserId, 'JOB_CARD_VERIFIED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_VERIFIED', id, userId);
     return this.findOne(id);
   }
 
-  async approve(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number }): Promise<MaintenanceJobCard> {
+  async approve(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
+    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
+    const actionAt = this.parseActionTimestamp(cost?.actionAt ?? cost?.completedAt, 'Approval Date & Time', minRef, minLabel);
     const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'approve and close');
 
-    const now = new Date();
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.CLOSED;
-    jobCard.approvedAt = now;
+    jobCard.approvedAt = actionAt;
     jobCard.approvedBy = erpUserId;
-    jobCard.closedAt = now;
+    jobCard.closedAt = actionAt;
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job approved'} ${costNote}`);
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job approved'} ${costNote}`, actionAt);
     await this.logActivity(erpUserId, 'JOB_CARD_APPROVED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_APPROVED', id, userId);
     return this.findOne(id);
@@ -1552,12 +1574,15 @@ export class MaintenanceJobCardService implements OnModuleInit {
     this.validateTransition(jobCard.currentStatus, JobCardStatus.REJECTED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
+    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
+    const actionAt = this.parseActionTimestamp(dto?.actionAt, 'Return Date & Time', minRef, minLabel);
 
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.REJECTED;
     if (dto.reason) jobCard.remarks = dto.reason;
     jobCard.updatedBy = erpUserId;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, dto.reason);
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, dto.reason, actionAt);
     await this.logActivity(erpUserId, 'JOB_CARD_REJECTED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_REJECTED', id, userId);
     return this.findOne(id);
@@ -1568,11 +1593,21 @@ export class MaintenanceJobCardService implements OnModuleInit {
     this.validateTransition(jobCard.currentStatus, JobCardStatus.PENDING_VERIFICATION);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
+    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
+    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
+    const actionAt = this.parseActionTimestamp(dto?.completedAt ?? dto?.actionAt, 'Completion Date & Time', minRef, minLabel);
     const costNote = await this.confirmCostForClose(jobCard, dto, erpUserId, 'submit');
 
     await withTransaction(this.dataSource, async (manager) => {
       this.detachRelations(jobCard);
       jobCard.currentStatus = JobCardStatus.PENDING_VERIFICATION;
+      jobCard.completedAt = actionAt;
+      jobCard.completedBy = erpUserId;
+      if (jobCard.downtimeStart) {
+        const start = new Date(jobCard.downtimeStart);
+        jobCard.downtimeEnd = actionAt;
+        jobCard.downtimeMinutes = Math.max(1, Math.round((actionAt.getTime() - start.getTime()) / 60000));
+      }
       jobCard.updatedBy = erpUserId;
       if (dto?.diagnosis) jobCard.diagnosis = dto.diagnosis;
       if (dto?.correctiveAction) jobCard.correctiveAction = dto.correctiveAction;
@@ -1591,7 +1626,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       }
     });
 
-    await this.recordHistory(id, previousStatus, JobCardStatus.PENDING_VERIFICATION, erpUserId, `${remarks || 'Submitted for verification'} ${costNote}`);
+    await this.recordHistory(id, previousStatus, JobCardStatus.PENDING_VERIFICATION, erpUserId, `${remarks || 'Submitted for verification'} ${costNote}`, actionAt);
     await this.logActivity(erpUserId, 'JOB_CARD_SUBMITTED_FOR_VERIFICATION', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_SUBMITTED', id, userId);
     return this.findOne(id);
@@ -3076,12 +3111,47 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
   }
 
-  private async recordHistory(jobCardId: string, fromStatus: string | null, toStatus: string, changedBy: string, remarks?: string): Promise<void> {
+  private parseActionTimestamp(
+    raw: string | undefined,
+    fieldLabel: string,
+    minDate?: Date | string | null,
+    minLabel?: string,
+  ): Date {
+    if (!raw || !String(raw).trim()) return new Date();
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException(`Invalid ${fieldLabel}`);
+    }
+    if (minDate) {
+      const min = new Date(minDate);
+      if (!Number.isNaN(min.getTime())) {
+        const parsedMin = Math.floor(parsed.getTime() / 60000);
+        const refMin = Math.floor(min.getTime() / 60000);
+        if (parsedMin < refMin) {
+          throw new BadRequestException(`${fieldLabel} cannot be earlier than ${minLabel || 'the previous timestamp'}`);
+        }
+        if (parsed.getTime() < min.getTime()) {
+          return new Date(min.getTime());
+        }
+      }
+    }
+    return parsed;
+  }
+
+  private async recordHistory(
+    jobCardId: string,
+    fromStatus: string | null,
+    toStatus: string,
+    changedBy: string,
+    remarks?: string,
+    changedAt?: Date,
+  ): Promise<void> {
     const history = this.historyRepo.create({
       jobCardId,
       fromStatus,
       toStatus,
       changedBy,
+      ...(changedAt ? { changedAt } : {}),
       remarks: remarks || null,
     });
     await this.historyRepo.save(history);

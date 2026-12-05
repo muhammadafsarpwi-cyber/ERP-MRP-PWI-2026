@@ -103,5 +103,7 @@ export interface JobCardCompletePayload {
   failureCategoryId?: string;
   remarks?: string;
   parts?: JobCardPartRequest[];
+  completedAt?: string;
+  actionAt?: string;
 }
 

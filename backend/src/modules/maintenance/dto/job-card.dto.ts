@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, MaxLength, Min } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, MaxLength, Min, IsDateString } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsUuid } from '../../../common/validators';
@@ -76,6 +76,16 @@ export class CreateJobCardDto {
   @IsOptional()
   @IsUuid()
   requestedBy?: string;
+
+  @ApiPropertyOptional({ description: 'Actual breakdown / reported date & time (ISO-8601); defaults to current server time' })
+  @IsOptional()
+  @IsDateString()
+  reportedAt?: string;
+
+  @ApiPropertyOptional({ description: 'Alias for reportedAt (ISO-8601)' })
+  @IsOptional()
+  @IsDateString()
+  requestedAt?: string;
 }
 
 export class UpdateJobCardDto {
@@ -177,6 +187,11 @@ export class AssignJobCardDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @ApiPropertyOptional({ description: 'Actual work started date & time (ISO-8601); defaults to current server time' })
+  @IsOptional()
+  @IsDateString()
+  startedAt?: string;
 }
 
 export class StartJobCardDto {
@@ -196,6 +211,11 @@ export class StartJobCardDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @ApiPropertyOptional({ description: 'Actual work started date & time (ISO-8601); defaults to current server time' })
+  @IsOptional()
+  @IsDateString()
+  startedAt?: string;
 }
 
 export class AddJobCardPartDto {
@@ -290,6 +310,16 @@ export class JobCardCostConfirmationDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @ApiPropertyOptional({ description: 'Actual action / closure date & time (ISO-8601); defaults to current server time' })
+  @IsOptional()
+  @IsDateString()
+  actionAt?: string;
+
+  @ApiPropertyOptional({ description: 'Actual completion date & time (ISO-8601); defaults to current server time' })
+  @IsOptional()
+  @IsDateString()
+  completedAt?: string;
 }
 
 export class JobCardReasonDto {
@@ -338,6 +368,11 @@ export class RejectJobCardDto {
   @IsString()
   @IsNotEmpty()
   reason: string;
+
+  @ApiPropertyOptional({ description: 'Actual return / rejection date & time (ISO-8601); defaults to current server time' })
+  @IsOptional()
+  @IsDateString()
+  actionAt?: string;
 }
 
 export class JobCardQueryDto {

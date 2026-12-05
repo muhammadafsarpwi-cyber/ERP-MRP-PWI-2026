@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   Col,
+  DatePicker,
   Descriptions,
   Form,
   Input,
@@ -1134,6 +1135,10 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
       if (rootCauseCategoryId) payload.rootCauseCategoryId = rootCauseCategoryId;
       if (failureCategoryId) payload.failureCategoryId = failureCategoryId;
       if (values.description) payload.description = values.description;
+      if (values.reportedAt) {
+        const dt = dayjs(values.reportedAt);
+        if (dt.isValid()) payload.reportedAt = dt.toISOString();
+      }
 
       setPendingPayload(payload);
       setSubmitError(null);
@@ -1199,6 +1204,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
       ? {
           priority: 'MEDIUM',
           maintenanceType: 'BREAKDOWN',
+          reportedAt: dayjs(),
           companyId: defaultCid,
           divisionId: context.divisionId ? String(context.divisionId) : undefined,
           sectionId: context.sectionId ? String(context.sectionId) : undefined,
@@ -1208,6 +1214,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
       : {
           priority: 'MEDIUM',
           maintenanceType: 'BREAKDOWN',
+          reportedAt: dayjs(),
           companyId: defaultCid,
         };
   }, [context, user]);
@@ -1835,6 +1842,21 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                       ))}
                     </div>
                   </div>
+
+                  <Form.Item
+                    name="reportedAt"
+                    label={<span><ClockCircleOutlined style={{ marginRight: 4 }} />Breakdown / Reported Date &amp; Time</span>}
+                    rules={[{ required: true, message: 'Breakdown / Reported Date & Time is required' }]}
+                    style={{ marginBottom: 12 }}
+                  >
+                    <DatePicker
+                      showTime={{ format: 'HH:mm' }}
+                      format="YYYY-MM-DD HH:mm"
+                      allowClear={false}
+                      style={{ width: '100%' }}
+                      placeholder="Select breakdown / reported date & time"
+                    />
+                  </Form.Item>
 
                   <Form.Item
                     name="complaint"

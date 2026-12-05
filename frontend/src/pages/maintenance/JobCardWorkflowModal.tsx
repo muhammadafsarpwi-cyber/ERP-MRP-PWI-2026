@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Col,
+  DatePicker,
   Descriptions,
   Empty,
   Input,
@@ -22,6 +23,7 @@ import {
   Timeline,
   Tooltip,
   Typography,
+  theme,
 } from 'antd';
 import {
   AuditOutlined,
@@ -52,7 +54,7 @@ import {
   WarningOutlined,
   WhatsAppOutlined,
 } from '@ant-design/icons';
-import dayjs from 'dayjs';
+import dayjs, { type Dayjs } from 'dayjs';
 import apiService from '../../services/api';
 import { StatusBadge } from '../../components/shared';
 import { buildJobCardWhatsAppMessage, openWhatsAppShare, JobCardShareData } from '../../utils/jobCardShare';
@@ -149,6 +151,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   onSuccess,
 }) => {
   const { message } = AntApp.useApp();
+  const { token } = theme.useToken();
 
   // Active mode state (can switch dynamically between view and action)
   const [currentMode, setCurrentMode] = useState<WorkflowModalMode>(mode);
@@ -249,6 +252,78 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   const [reviewAction, setReviewAction] = useState<'verify' | 'reject'>('verify');
   const [reviewRemarks, setReviewRemarks] = useState('');
   const [rejectionReason, setRejectionReason] = useState('');
+
+  // Editable lifecycle Action Date & Time (defaults to current dayjs(), supports back-dating)
+  const [actionDateTime, setActionDateTime] = useState<Dayjs | null>(() => dayjs());
+  useEffect(() => {
+    if (open) {
+      setActionDateTime(dayjs());
+    }
+  }, [open, currentMode, selectedCardId]);
+
+  const minAllowedDateInfo = useMemo(() => {
+    if (!activeCard) return null;
+    if (currentMode === 'start') {
+      const raw = activeCard.requestedAt || activeCard.createdAt;
+      if (!raw) return null;
+      const d = dayjs(raw);
+      return d.isValid() ? { date: d, label: 'Reported Date & Time' } : null;
+    }
+    if (currentMode === 'close' || currentMode === 'rework' || currentMode === 'review') {
+      const raw = activeCard.startedAt || activeCard.requestedAt || activeCard.createdAt;
+      if (!raw) return null;
+      const d = dayjs(raw);
+      return d.isValid()
+        ? { date: d, label: activeCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time' }
+        : null;
+    }
+    return null;
+  }, [activeCard, currentMode]);
+
+  const actionDateTimeError = useMemo(() => {
+    if (!['start', 'close', 'rework', 'review'].includes(currentMode)) return '';
+    if (!actionDateTime || !actionDateTime.isValid()) return 'Date & Time is required.';
+    if (minAllowedDateInfo && actionDateTime.isBefore(minAllowedDateInfo.date, 'minute')) {
+      const fieldLabel =
+        currentMode === 'start'
+          ? 'Work Started Date & Time'
+          : currentMode === 'review'
+          ? reviewAction === 'reject'
+            ? 'Return Date & Time'
+            : 'Approval / Closure Date & Time'
+          : 'Completion Date & Time';
+      return `${fieldLabel} cannot be earlier than ${minAllowedDateInfo.label} (${minAllowedDateInfo.date.format('YYYY-MM-DD HH:mm')}).`;
+    }
+    return '';
+  }, [actionDateTime, currentMode, minAllowedDateInfo, reviewAction]);
+
+  const renderActionDateTimeField = (fieldLabel: string) => (
+    <div style={{ marginBottom: 14 }}>
+      <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6, color: token.colorText }}>
+        <ClockCircleOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
+        {fieldLabel} <span style={{ color: token.colorError }}>*</span>
+      </label>
+      <DatePicker
+        showTime={{ format: 'HH:mm' }}
+        format="YYYY-MM-DD HH:mm"
+        allowClear={false}
+        style={{ width: '100%' }}
+        value={actionDateTime}
+        onChange={(val) => setActionDateTime(val)}
+        disabledDate={(current) =>
+          Boolean(minAllowedDateInfo && current && current.isBefore(minAllowedDateInfo.date.startOf('day')))
+        }
+        status={actionDateTimeError ? 'error' : undefined}
+      />
+      {actionDateTimeError ? (
+        <div style={{ color: token.colorError, fontSize: 12, marginTop: 4 }}>{actionDateTimeError}</div>
+      ) : minAllowedDateInfo ? (
+        <div style={{ color: token.colorTextSecondary, fontSize: 11, marginTop: 4 }}>
+          Defaults to current time. Must be on or after {minAllowedDateInfo.label} ({minAllowedDateInfo.date.format('YYYY-MM-DD HH:mm')}).
+        </div>
+      ) : null}
+    </div>
+  );
 
   // Consumed Spare Parts Entry State (Close & View Mode)
   const [itemsList, setItemsList] = useState<any[]>([]);
@@ -622,8 +697,15 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   // ── 4-Component Timing Calculation ──────────────────────────────────────
   const timingMetrics = useMemo(() => {
     const reqTime = activeCard?.requestedAt ? new Date(activeCard.requestedAt).getTime() : null;
-    const startTime = activeCard?.startedAt ? new Date(activeCard.startedAt).getTime() : null;
-    const compTime = (activeCard?.completedAt || activeCard?.closedAt)
+    const pickedMs = actionDateTime && actionDateTime.isValid() ? actionDateTime.valueOf() : null;
+    const startTime = activeCard?.startedAt
+      ? new Date(activeCard.startedAt).getTime()
+      : currentMode === 'start' && pickedMs
+      ? pickedMs
+      : null;
+    const compTime = (currentMode === 'close' || currentMode === 'rework') && pickedMs
+      ? pickedMs
+      : (activeCard?.completedAt || activeCard?.closedAt)
       ? new Date(activeCard?.completedAt || activeCard?.closedAt).getTime()
       : null;
     const now = Date.now();
@@ -707,7 +789,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       totalDowntimeMinutes,
       openToCloseMinutes,
     };
-  }, [activeCard, cardHistory, cardParts]);
+  }, [activeCard, cardHistory, cardParts, actionDateTime, currentMode]);
 
   // Overall Ticket Procurement Hold Flag
   const hasProcurementHold = useMemo(() => {
@@ -2148,6 +2230,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   // ── Form Validation ──────────────────────────────────────────────────────
   const isFormValid = useMemo(() => {
     if (!selectedCardId) return false;
+    if (actionDateTimeError) return false;
     if (currentMode === 'start') {
       return selectedTechIds.length > 0 && startingNotes.trim().length > 0;
     }
@@ -2167,6 +2250,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   }, [
     currentMode,
     selectedCardId,
+    actionDateTimeError,
     selectedTechIds,
     startingNotes,
     closeDiagnosis,
@@ -2191,6 +2275,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/start`, {
           technicianIds: selectedTechIds,
           remarks: startingNotes.trim(),
+          startedAt: actionDateTime?.toISOString(),
         });
         message.success(`Job Card ${jobCardNo} started successfully!`);
         onSuccess('start', selectedCardId);
@@ -2224,6 +2309,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           failureCategoryId: closeFailureId || undefined,
           remarks: closeRemarks.trim() || undefined,
           parts: compiledParts,
+          completedAt: actionDateTime?.toISOString(),
         };
 
         const cost = await confirmJobCardCost(selectedCardId, jobCardNo, 'Close Job');
@@ -2264,6 +2350,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           failureCategoryId: closeFailureId || undefined,
           remarks: reworkNotes.trim() || 'Rework completed by technician and resubmitted for verification.',
           parts: compiledParts,
+          completedAt: actionDateTime?.toISOString(),
         });
         message.success(`Job Card ${jobCardNo} reworked & resubmitted for supervisor verification!`);
         onSuccess('rework', selectedCardId);
@@ -2294,6 +2381,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/verify`, {
             ...reviewCost,
             remarks: reviewRemarks.trim() || 'Verified and approved by supervisor.',
+            actionAt: actionDateTime?.toISOString(),
           });
           message.success(`Job Card ${jobCardNo} verified and approved!`);
           onSuccess('verify', selectedCardId);
@@ -2301,6 +2389,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         } else {
           await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/reject`, {
             reason: rejectionReason.trim(),
+            actionAt: actionDateTime?.toISOString(),
           });
           message.info(`Job Card ${jobCardNo} returned to technician for rework.`);
           onSuccess('reject', selectedCardId);
@@ -3497,11 +3586,13 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                       <div className="erp-jc-form-section">
                         <div className="erp-jc-section-header">
                           <span className="erp-jc-section-badge">2</span>
-                          <h5 className="erp-jc-section-title">Technicians Multi-Selection</h5>
-                          <span style={{ marginLeft: 'auto', fontSize: 12, color: '#3b82f6', fontWeight: 600 }}>
+                          <h5 className="erp-jc-section-title">Work Start Time &amp; Technicians</h5>
+                          <span style={{ marginLeft: 'auto', fontSize: 12, color: token.colorPrimary, fontWeight: 600 }}>
                             {selectedTechIds.length ? `${selectedTechIds.length} technician(s) selected` : 'Tick 1 or more'}
                           </span>
                         </div>
+
+                        {renderActionDateTimeField('Work Started Date & Time')}
 
                         <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
                           Select Technicians (Tick 1 or more) <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
@@ -3651,8 +3742,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                       <div className="erp-jc-form-section">
                         <div className="erp-jc-section-header">
                           <span className="erp-jc-section-badge">2</span>
-                          <h5 className="erp-jc-section-title">Root Cause Diagnosis & Corrective Action</h5>
+                          <h5 className="erp-jc-section-title">Completion Time, Diagnosis &amp; Corrective Action</h5>
                         </div>
+
+                        {renderActionDateTimeField('Completion Date & Time')}
 
                         {/* Diagnosis Quick Chips */}
                         <div className="erp-jc-quick-chips-wrapper">
@@ -3928,8 +4021,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                       <div className="erp-jc-form-section">
                         <div className="erp-jc-section-header">
                           <span className="erp-jc-section-badge">2</span>
-                          <h5 className="erp-jc-section-title">Revised Diagnosis &amp; Corrective Actions Taken</h5>
+                          <h5 className="erp-jc-section-title">Rework Completion Time, Diagnosis &amp; Corrective Actions</h5>
                         </div>
+
+                        {renderActionDateTimeField('Rework Completion Date & Time')}
 
                         {/* Diagnosis Quick Chips */}
                         <div className="erp-jc-quick-chips-wrapper">
@@ -4361,6 +4456,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <span className="erp-jc-section-badge">3</span>
                           <h5 className="erp-jc-section-title">Supervisor Decision</h5>
                         </div>
+
+                        {renderActionDateTimeField(
+                          reviewAction === 'reject' ? 'Return Date & Time' : 'Approval / Closure Date & Time',
+                        )}
 
                         <div
                           style={{

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Modal, Input, Button, Tag } from 'antd';
-import { AuditOutlined, CheckCircleOutlined, RollbackOutlined, ToolOutlined } from '@ant-design/icons';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Modal, Input, Button, Tag, DatePicker, theme } from 'antd';
+import { AuditOutlined, CheckCircleOutlined, ClockCircleOutlined, RollbackOutlined, ToolOutlined } from '@ant-design/icons';
+import dayjs, { type Dayjs } from 'dayjs';
 import apiService from '../../services/api';
 import { JobCard, JOB_CARD_BASE, errorText } from './jobCards.types';
 import { confirmJobCardCost } from './jobCardCost';
@@ -19,10 +20,34 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
   onClose,
   onSuccess,
 }) => {
+  const { token } = theme.useToken();
   const [remarks, setRemarks] = useState('');
   const [rejectionReason, setRejectionReason] = useState('');
   const [showRejectForm, setShowRejectForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [actionDateTime, setActionDateTime] = useState<Dayjs | null>(() => dayjs());
+
+  useEffect(() => {
+    if (open) {
+      setActionDateTime(dayjs());
+    }
+  }, [open, card?.id]);
+
+  const minRef = useMemo(() => {
+    if (!card) return null;
+    const raw = card.startedAt || card.requestedAt || card.createdAt;
+    if (!raw) return null;
+    const d = dayjs(raw);
+    return d.isValid() ? { date: d, label: card.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time' } : null;
+  }, [card]);
+
+  const dateError = useMemo(() => {
+    if (!actionDateTime) return 'Action Date & Time is required.';
+    if (minRef && actionDateTime.isBefore(minRef.date, 'minute')) {
+      return `Action Date & Time cannot be earlier than ${minRef.label} (${minRef.date.format('YYYY-MM-DD HH:mm')}).`;
+    }
+    return '';
+  }, [actionDateTime, minRef]);
 
   if (!open || !card) return null;
 
@@ -31,6 +56,7 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
   const machineCode = m?.machineCode || m?.machineNumber || '—';
 
   const handleVerify = async () => {
+    if (dateError) return;
     const cost = await confirmJobCardCost(card.id, card.jobCardNo, 'Approve and Close');
     if (!cost) return;
     setSubmitting(true);
@@ -38,6 +64,7 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
       await apiService.post(`${JOB_CARD_BASE}/${card.id}/verify`, {
         ...cost,
         remarks: remarks.trim() || 'Verified and approved by supervisor.',
+        actionAt: actionDateTime?.toISOString(),
       });
       onSuccess('verify', card.id);
       onClose();
@@ -51,11 +78,12 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
   };
 
   const handleReject = async () => {
-    if (!rejectionReason.trim()) return;
+    if (!rejectionReason.trim() || dateError) return;
     setSubmitting(true);
     try {
       await apiService.post(`${JOB_CARD_BASE}/${card.id}/reject`, {
         reason: rejectionReason.trim(),
+        actionAt: actionDateTime?.toISOString(),
       });
       onSuccess('reject', card.id);
       onClose();
@@ -103,6 +131,7 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
             type="primary"
             icon={<CheckCircleOutlined />}
             loading={submitting}
+            disabled={Boolean(dateError)}
             style={{ backgroundColor: '#7c3aed', borderColor: '#7c3aed', color: '#ffffff', fontWeight: 600 }}
             onClick={handleVerify}
           >
@@ -115,7 +144,7 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
             type="primary"
             icon={<RollbackOutlined />}
             loading={submitting}
-            disabled={!rejectionReason.trim()}
+            disabled={!rejectionReason.trim() || Boolean(dateError)}
             onClick={handleReject}
           >
             Confirm Return to Technician
@@ -161,6 +190,28 @@ export const ReviewJobCardModal: React.FC<ReviewJobCardModalProps> = ({
             <div style={{ fontSize: 12, color: 'var(--theme-text-muted)' }}>
               <strong>Preventive Advice:</strong> {card.preventiveAction}
             </div>
+          )}
+        </div>
+
+        {/* Action Date & Time */}
+        <div style={{ marginBottom: 14 }}>
+          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6, color: token.colorText }}>
+            <ClockCircleOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
+            {showRejectForm ? 'Return Date & Time' : 'Approval / Closure Date & Time'}
+            <span style={{ color: token.colorError }}> *</span>
+          </label>
+          <DatePicker
+            showTime={{ format: 'HH:mm' }}
+            format="YYYY-MM-DD HH:mm"
+            allowClear={false}
+            style={{ width: '100%' }}
+            value={actionDateTime}
+            onChange={(val) => setActionDateTime(val)}
+            disabledDate={(current) => Boolean(minRef && current && current.isBefore(minRef.date.startOf('day')))}
+            status={dateError ? 'error' : undefined}
+          />
+          {dateError && (
+            <div style={{ color: token.colorError, fontSize: 12, marginTop: 4 }}>{dateError}</div>
           )}
         </div>
 
