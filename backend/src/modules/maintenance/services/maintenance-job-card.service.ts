@@ -206,6 +206,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       divisionId: dto.divisionId,
       sectionId: dto.sectionId,
       jobCardNo,
+      bookNumber: dto.bookNumber?.trim() || null,
       machineId: dto.machineId,
       complaint: dto.complaint,
       priority: dto.priority || ('MEDIUM' as any),
@@ -600,7 +601,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
     if (search) {
       qb.andWhere(
-        '(jc.jobCardNo ILIKE :search OR jc.complaint ILIKE :search OR machine.machineCode ILIKE :search OR machine.machineNumber ILIKE :search OR machine.name ILIKE :search OR machine.machineId ILIKE :search OR EXISTS (SELECT 1 FROM maintenance_job_card_technicians t2 LEFT JOIN erp_users u2 ON u2.id = t2.technician_user_id WHERE t2.job_card_id = jc.id AND (u2.display_name ILIKE :search OR u2.first_name ILIKE :search OR u2.last_name ILIKE :search OR u2.email ILIKE :search)))',
+        '(jc.jobCardNo ILIKE :search OR jc.bookNumber ILIKE :search OR jc.complaint ILIKE :search OR machine.machineCode ILIKE :search OR machine.machineNumber ILIKE :search OR machine.name ILIKE :search OR machine.machineId ILIKE :search OR EXISTS (SELECT 1 FROM maintenance_job_card_technicians t2 LEFT JOIN erp_users u2 ON u2.id = t2.technician_user_id WHERE t2.job_card_id = jc.id AND (u2.display_name ILIKE :search OR u2.first_name ILIKE :search OR u2.last_name ILIKE :search OR u2.email ILIKE :search)))',
         { search: `%${search}%` },
       );
     }
@@ -617,6 +618,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     const [data, total] = await qb.getManyAndCount();
     await this.attachTimeMetrics(data);
+    await this.attachUserNames(data);
     return { data, total };
   }
 
@@ -624,6 +626,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
   async findOneWithMetrics(id: string): Promise<MaintenanceJobCard & { timeMetrics?: JobCardTimeMetrics }> {
     const card = await this.findOne(id);
     await this.attachTimeMetrics([card]);
+    await this.attachUserNames([card]);
     return card;
   }
 
@@ -651,6 +654,46 @@ export class MaintenanceJobCardService implements OnModuleInit {
     const now = new Date();
     for (const card of cards) {
       (card as any).timeMetrics = computeJobCardTimeMetrics(card as any, byCard.get(card.id) ?? [], now);
+    }
+  }
+
+  /** Attaches resolved display names (`createdByName`, `updatedByName`) from `erp_users`. */
+  private async attachUserNames(cards: MaintenanceJobCard[]): Promise<void> {
+    if (!cards.length) return;
+    const ids = new Set<string>();
+    for (const c of cards) {
+      if (c.createdBy && isUUID(c.createdBy)) ids.add(c.createdBy);
+      if (c.updatedBy && isUUID(c.updatedBy)) ids.add(c.updatedBy);
+      if (c.requestedBy && isUUID(c.requestedBy)) ids.add(c.requestedBy);
+    }
+    const nameById = new Map<string, string>();
+    if (ids.size > 0) {
+      const rows: Array<{ id: string; full_name: string | null }> = await this.dataSource.query(
+        `SELECT id,
+                COALESCE(
+                  NULLIF(TRIM(display_name), ''),
+                  NULLIF(TRIM(CONCAT(COALESCE(first_name, ''), ' ', COALESCE(last_name, ''))), ''),
+                  email
+                ) AS full_name
+           FROM erp_users
+          WHERE id = ANY($1::uuid[])`,
+        [Array.from(ids)],
+      );
+      for (const r of rows || []) {
+        if (r.full_name) nameById.set(r.id, r.full_name);
+      }
+    }
+    const formatRelUser = (u: any): string | null => {
+      if (!u) return null;
+      const full = [u.firstName, u.lastName].filter(Boolean).join(' ').trim();
+      return (u.displayName || full || u.email || null) as string | null;
+    };
+    for (const c of cards) {
+      const reqName = (c.requestedBy ? nameById.get(c.requestedBy) : null) || formatRelUser(c.requestedByUser);
+      const createdName = (c.createdBy ? nameById.get(c.createdBy) : null) || reqName;
+      const updatedName = (c.updatedBy ? nameById.get(c.updatedBy) : null) || createdName;
+      if (createdName) (c as any).createdByName = createdName;
+      if (updatedName) (c as any).updatedByName = updatedName;
     }
   }
 
@@ -732,6 +775,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
     // Status and lifecycle stamps only change through the workflow actions.
     for (const k of ['currentStatus', 'companyId', 'jobCardNo', 'closedAt', 'closedBy', 'cancelledAt', 'cancelledBy', 'holdsMachineStatus']) {
       delete (changes as any)[k];
+    }
+    if (changes.bookNumber !== undefined) {
+      (changes as any).bookNumber = changes.bookNumber ? String(changes.bookNumber).trim() || null : null;
     }
     this.detachRelations(jobCard);
     Object.assign(jobCard, changes, { updatedBy: erpUserId });

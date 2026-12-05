@@ -198,6 +198,11 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
             <span style={{ fontSize: 16, fontWeight: 700 }}>
               Job Card: {card?.jobCardNo || jobCardId}
             </span>
+            {card?.bookNumber && (
+              <Tag color="blue" style={{ fontWeight: 600, borderRadius: 4, margin: 0 }}>
+                Book #: {card.bookNumber}
+              </Tag>
+            )}
             <Tag color={priorityColor} style={{ fontWeight: 700, borderRadius: 4, marginLeft: 6 }}>
               {card?.priority || 'NORMAL'}
             </Tag>

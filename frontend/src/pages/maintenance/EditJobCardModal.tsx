@@ -23,6 +23,7 @@ export const EditJobCardModal: React.FC<EditJobCardModalProps> = ({
   useEffect(() => {
     if (open && card) {
       form.setFieldsValue({
+        bookNumber: card.bookNumber || '',
         complaint: card.complaint,
         priority: card.priority,
         maintenanceType: card.maintenanceType,
@@ -124,6 +125,13 @@ export const EditJobCardModal: React.FC<EditJobCardModalProps> = ({
       </div>
 
       <Form form={form} layout="vertical">
+        <Form.Item
+          name="bookNumber"
+          label="Book Number (Optional)"
+        >
+          <Input maxLength={50} allowClear placeholder="e.g. BK-1042 or register page #" />
+        </Form.Item>
+
         <Form.Item
           name="complaint"
           label="Complaint / Problem Reported"

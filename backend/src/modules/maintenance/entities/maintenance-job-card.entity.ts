@@ -46,6 +46,9 @@ export class MaintenanceJobCard extends SoftDeletableEntity {
   @Column({ name: 'job_card_no', type: 'varchar', length: 30, unique: true })
   jobCardNo: string;
 
+  @Column({ name: 'book_number', type: 'varchar', length: 50, nullable: true })
+  bookNumber: string | null;
+
   @Column({ name: 'machine_id', type: 'uuid' })
   machineId: string;
 

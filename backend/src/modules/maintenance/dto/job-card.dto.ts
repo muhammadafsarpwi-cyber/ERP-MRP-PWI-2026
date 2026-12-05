@@ -37,6 +37,12 @@ export class CreateJobCardDto {
   @IsNotEmpty()
   complaint: string;
 
+  @ApiPropertyOptional({ description: 'Optional physical register / book number reference' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  bookNumber?: string;
+
   @ApiPropertyOptional({ enum: MaintenancePriority, default: MaintenancePriority.MEDIUM })
   @IsOptional()
   @IsEnum(MaintenancePriority)
@@ -114,6 +120,12 @@ export class UpdateJobCardDto {
   @IsOptional()
   @IsString()
   complaint?: string;
+
+  @ApiPropertyOptional({ description: 'Optional physical register / book number reference' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  bookNumber?: string;
 
   @ApiPropertyOptional({ enum: MaintenancePriority })
   @IsOptional()

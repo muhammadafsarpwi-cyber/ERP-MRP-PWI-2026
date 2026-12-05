@@ -2709,6 +2709,11 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                         <div className="erp-jc-view-hero-code">
                           <ToolOutlined style={{ color: 'var(--maint-info-fg)' }} />
                           <span>Job Card #{jobCardNo}</span>
+                          {activeCard?.bookNumber && (
+                            <Tag color="blue" style={{ fontWeight: 600, margin: 0 }}>
+                              Book #: {activeCard.bookNumber}
+                            </Tag>
+                          )}
                           <StatusBadge status={currentStatus} />
                           {hasProcurementHold && (
                             <span
@@ -4948,6 +4953,14 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                     </div>
 
                     {/* Target Machine Asset */}
+                    {activeCard?.bookNumber && (
+                      <div className="erp-jc-ticket-row">
+                        <div className="erp-jc-ticket-label">BOOK NUMBER</div>
+                        <div className="erp-jc-ticket-val" style={{ fontSize: 13 }}>
+                          Book #: {activeCard.bookNumber}
+                        </div>
+                      </div>
+                    )}
                     <div className="erp-jc-ticket-row">
                       <div className="erp-jc-ticket-label">EQUIPMENT / TARGET ASSET</div>
                       <div className="erp-jc-ticket-val" style={{ fontSize: 14 }}>

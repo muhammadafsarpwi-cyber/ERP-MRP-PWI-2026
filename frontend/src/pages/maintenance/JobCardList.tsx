@@ -70,7 +70,13 @@ const USER_PERMISSIONS = {
 const DEFAULT_PAGE_SIZE = 20;
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 
-const userName = (u: any) => (u && (u.displayName || u.fullName || u.firstName || u.email || u.id)) || '—';
+const userName = (u: any) => {
+  if (!u) return '—';
+  const full = [u.firstName, u.lastName].filter(Boolean).join(' ').trim();
+  return u.displayName || u.fullName || full || u.email || '—';
+};
+const creatorDisplayName = (r: JobCard): string => r.createdByName || userName(r.requestedByUser);
+const updaterDisplayName = (r: JobCard): string => r.updatedByName || creatorDisplayName(r);
 
 const formatDateTime = (dateStr?: string | null): string => {
   if (!dateStr) return '-';
@@ -1227,6 +1233,13 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
             >
               {r.jobCardNo || r.id}
             </a>
+            {r.bookNumber && (
+              <div style={{ marginTop: 2 }}>
+                <Tag color="blue" style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 5px', fontWeight: 600 }}>
+                  Book #: {r.bookNumber}
+                </Tag>
+              </div>
+            )}
             <div className="jc-sub-date" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span>{r.requestedAt ? new Date(r.requestedAt).toLocaleDateString() : '—'}</span>
               {partsCost > 0 && (
@@ -1370,10 +1383,10 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       title: 'Created By / Date',
       key: 'createdByNameDate',
       width: 160,
-      sorter: (a, b) => (a.createdByName || '').localeCompare(b.createdByName || ''),
+      sorter: (a, b) => creatorDisplayName(a).localeCompare(creatorDisplayName(b)),
       render: (_, record) => (
         <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.25 }}>
-          <span style={{ fontWeight: 600, fontSize: 13, color: token.colorText }}>{record.createdByName || (record.createdBy ? 'Admin' : '-')}</span>
+          <span style={{ fontWeight: 600, fontSize: 13, color: token.colorText }}>{creatorDisplayName(record)}</span>
           <span style={{ fontSize: 11, color: token.colorTextSecondary }}>{formatDateTime(record.createdAt)}</span>
         </div>
       ),
@@ -1382,10 +1395,10 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       title: 'Updated By / Date',
       key: 'updatedByNameDate',
       width: 160,
-      sorter: (a, b) => (a.updatedByName || '').localeCompare(b.updatedByName || ''),
+      sorter: (a, b) => updaterDisplayName(a).localeCompare(updaterDisplayName(b)),
       render: (_, record) => (
         <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.25 }}>
-          <span style={{ fontWeight: 600, fontSize: 13, color: token.colorText }}>{record.updatedByName || (record.updatedBy ? 'Admin' : '-')}</span>
+          <span style={{ fontWeight: 600, fontSize: 13, color: token.colorText }}>{updaterDisplayName(record)}</span>
           <span style={{ fontSize: 11, color: token.colorTextSecondary }}>{formatDateTime(record.updatedAt)}</span>
         </div>
       ),
@@ -1794,18 +1807,25 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                         />
                       )}
                       <div>
-                        <a
-                          href={`#/maintenance/job-cards/${r.id}`}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            openViewModal(r);
-                          }}
-                          className="jc-code-link"
-                          style={{ fontSize: 14 }}
-                        >
-                          {r.jobCardNo || r.id}
-                        </a>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <a
+                            href={`#/maintenance/job-cards/${r.id}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              openViewModal(r);
+                            }}
+                            className="jc-code-link"
+                            style={{ fontSize: 14 }}
+                          >
+                            {r.jobCardNo || r.id}
+                          </a>
+                          {r.bookNumber && (
+                            <Tag color="blue" style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 6px', fontWeight: 600 }}>
+                              Book #: {r.bookNumber}
+                            </Tag>
+                          )}
+                        </div>
                         <div className="jc-sub-date" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
                           <span>{r.requestedAt ? dayjs(r.requestedAt).format('DD MMM YYYY · HH:mm') : '—'}</span>
                           {partsCost > 0 && (
@@ -1900,7 +1920,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                   <div className="jc-card-footer-left">
                     <StatusBadge status={r.currentStatus} colorMap={JOB_CARD_STATUS_TAG} />
                     <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
-                      By <strong>{r.createdByName || (r.createdBy ? 'Admin' : '—')}</strong>
+                      By <strong>{creatorDisplayName(r)}</strong>
                     </span>
                   </div>
 

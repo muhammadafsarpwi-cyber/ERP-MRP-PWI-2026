@@ -75,6 +75,10 @@ export async function ensureJobCardCloseoutSchema(runner: Runner): Promise<void>
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopened_at TIMESTAMPTZ;
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopened_by UUID;
     ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS reopen_reason TEXT;
+    ALTER TABLE maintenance_job_cards ADD COLUMN IF NOT EXISTS book_number VARCHAR(50);
+    CREATE INDEX IF NOT EXISTS idx_mjc_book_number
+      ON maintenance_job_cards (book_number)
+      WHERE book_number IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_mjc_machine_active_status
       ON maintenance_job_cards (machine_id, current_status)
       WHERE deleted_at IS NULL;

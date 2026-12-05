@@ -1135,6 +1135,9 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
       if (rootCauseCategoryId) payload.rootCauseCategoryId = rootCauseCategoryId;
       if (failureCategoryId) payload.failureCategoryId = failureCategoryId;
       if (values.description) payload.description = values.description;
+      if (values.bookNumber && String(values.bookNumber).trim()) {
+        payload.bookNumber = String(values.bookNumber).trim();
+      }
       if (values.reportedAt) {
         const dt = dayjs(values.reportedAt);
         if (dt.isValid()) payload.reportedAt = dt.toISOString();
@@ -1843,20 +1846,37 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                     </div>
                   </div>
 
-                  <Form.Item
-                    name="reportedAt"
-                    label={<span><ClockCircleOutlined style={{ marginRight: 4 }} />Breakdown / Reported Date &amp; Time</span>}
-                    rules={[{ required: true, message: 'Breakdown / Reported Date & Time is required' }]}
-                    style={{ marginBottom: 12 }}
-                  >
-                    <DatePicker
-                      showTime={{ format: 'HH:mm' }}
-                      format="YYYY-MM-DD HH:mm"
-                      allowClear={false}
-                      style={{ width: '100%' }}
-                      placeholder="Select breakdown / reported date & time"
-                    />
-                  </Form.Item>
+                  <Row gutter={12}>
+                    <Col xs={24} sm={12}>
+                      <Form.Item
+                        name="reportedAt"
+                        label={<span><ClockCircleOutlined style={{ marginRight: 4 }} />Breakdown / Reported Date &amp; Time</span>}
+                        rules={[{ required: true, message: 'Breakdown / Reported Date & Time is required' }]}
+                        style={{ marginBottom: 12 }}
+                      >
+                        <DatePicker
+                          showTime={{ format: 'HH:mm' }}
+                          format="YYYY-MM-DD HH:mm"
+                          allowClear={false}
+                          style={{ width: '100%' }}
+                          placeholder="Select breakdown / reported date & time"
+                        />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} sm={12}>
+                      <Form.Item
+                        name="bookNumber"
+                        label={<span><FileTextOutlined style={{ marginRight: 4 }} />Book Number (Optional)</span>}
+                        style={{ marginBottom: 12 }}
+                      >
+                        <Input
+                          maxLength={50}
+                          allowClear
+                          placeholder="e.g. BK-1042 or register page #"
+                        />
+                      </Form.Item>
+                    </Col>
+                  </Row>
 
                   <Form.Item
                     name="complaint"
