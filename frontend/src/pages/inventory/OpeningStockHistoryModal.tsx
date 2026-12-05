@@ -624,27 +624,29 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
     {
       title: 'Actions',
       key: 'actions',
-      width: canDelete ? 340 : 250,
+      width: canDelete ? 116 : 92,
       fixed: 'right',
       align: 'center',
       render: (_: any, r) => {
         const isReversed = String(r.status || 'POSTED').toUpperCase() === 'REVERSED';
         const isExpanded = expandedKeys.includes(r.key);
         return (
-          <Space size={token.marginXS} style={{ whiteSpace: 'nowrap' }}>
-            <Button
-              size="small"
-              icon={isExpanded ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-              onClick={() => toggleExpand(r.key)}
-            >
-              {isExpanded ? 'Hide Lines' : 'View Lines'}
-            </Button>
+          <Space size={token.marginXXS} style={{ whiteSpace: 'nowrap' }}>
+            <Tooltip title={isExpanded ? 'Hide Lines' : 'View Lines'}>
+              <Button
+                size="small"
+                icon={isExpanded ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                aria-label={isExpanded ? 'Hide Lines' : 'View Lines'}
+                onClick={() => toggleExpand(r.key)}
+              />
+            </Tooltip>
             {canReverseRestore && !isReversed && (
-              <Tooltip title="Safely undo / reverse batch and deduct stock balances">
+              <Tooltip title="Undo / Reverse: safely deduct stock balances">
                 <Button
                   size="small"
                   danger
                   icon={<RollbackOutlined />}
+                  aria-label="Undo / Reverse"
                   onClick={() =>
                     setActionTarget({
                       kind: 'reverse',
@@ -655,18 +657,17 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
                       totalQuantity: Number(r.totalQuantity || 0),
                     })
                   }
-                >
-                  Undo / Reverse
-                </Button>
+                />
               </Tooltip>
             )}
             {canReverseRestore && isReversed && (
-              <Tooltip title="Restore and re-post this reversed batch into stock">
+              <Tooltip title="Restore / Re-Post: re-post this reversed batch into stock">
                 <Button
                   size="small"
                   type="primary"
                   ghost
                   icon={<RedoOutlined />}
+                  aria-label="Restore / Re-Post"
                   onClick={() =>
                     setActionTarget({
                       kind: 'restore',
@@ -677,29 +678,28 @@ export const OpeningStockHistoryModal: React.FC<OpeningStockHistoryModalProps> =
                       totalQuantity: Number(r.totalQuantity || 0),
                     })
                   }
-                >
-                  Restore / Re-Post
-                </Button>
+                />
               </Tooltip>
             )}
             {canDelete && r.warehouseId && (r.batchId || r.referenceNumber !== 'OPN-UNREF') && (
-              <Button
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                onClick={() => setActionTarget({
-                  kind: 'delete',
-                  referenceNumber: r.referenceNumber,
-                  warehouseId: r.warehouseId,
-                  warehouseName: r.warehouseName,
-                  batchId: r.batchId,
-                  isReversed,
-                  lineCount: r.lineCount,
-                  totalQuantity: Number(r.totalQuantity || 0),
-                })}
-              >
-                Delete
-              </Button>
+              <Tooltip title="Delete batch">
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  aria-label="Delete"
+                  onClick={() => setActionTarget({
+                    kind: 'delete',
+                    referenceNumber: r.referenceNumber,
+                    warehouseId: r.warehouseId,
+                    warehouseName: r.warehouseName,
+                    batchId: r.batchId,
+                    isReversed,
+                    lineCount: r.lineCount,
+                    totalQuantity: Number(r.totalQuantity || 0),
+                  })}
+                />
+              </Tooltip>
             )}
           </Space>
         );
