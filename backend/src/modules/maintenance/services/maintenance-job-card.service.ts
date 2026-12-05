@@ -635,15 +635,15 @@ export class MaintenanceJobCardService implements OnModuleInit {
   private async attachTimeMetrics(cards: MaintenanceJobCard[]): Promise<void> {
     if (!cards.length) return;
     const ids = cards.map((c) => c.id);
-    const rows: Array<{ job_card_id: string; to_status: string; created_at: Date }> = await this.dataSource.query(
-      `SELECT job_card_id, to_status, created_at FROM maintenance_job_card_status_history
-        WHERE job_card_id = ANY($1::uuid[]) ORDER BY created_at ASC`,
+    const rows: Array<{ job_card_id: string; to_status: string; changed_at: Date }> = await this.dataSource.query(
+      `SELECT job_card_id, to_status, changed_at FROM maintenance_job_card_status_history
+        WHERE job_card_id = ANY($1::uuid[]) ORDER BY changed_at ASC`,
       [ids],
     );
     const byCard = new Map<string, Array<{ toStatus: string; createdAt: Date }>>();
     for (const r of rows || []) {
       const list = byCard.get(r.job_card_id) ?? [];
-      list.push({ toStatus: r.to_status, createdAt: r.created_at });
+      list.push({ toStatus: r.to_status, createdAt: r.changed_at });
       byCard.set(r.job_card_id, list);
     }
     const now = new Date();
