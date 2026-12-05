@@ -1,6 +1,7 @@
 import React from 'react';
 import { Descriptions, Tag } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
+import { formatBarcodeNumber } from './formatBarcodeNumber';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
@@ -34,7 +35,7 @@ const GatePassBarcodes: React.FC = () => {
       <Descriptions.Item label="Vehicle No">{data.vehicleNumber || '-'}</Descriptions.Item>
       <Descriptions.Item label="Driver">{data.driverName || '-'}</Descriptions.Item>
       <Descriptions.Item label="Driver Phone">{data.driverPhone || '-'}</Descriptions.Item>
-      <Descriptions.Item label="Total Items">{data.items?.length ?? 0}</Descriptions.Item>
+      <Descriptions.Item label="Total Items">{formatBarcodeNumber(data.lines?.length ?? data.items?.length ?? 0)}</Descriptions.Item>
       {data.remarks && (
         <Descriptions.Item label="Remarks" span={2}>
           {data.remarks}

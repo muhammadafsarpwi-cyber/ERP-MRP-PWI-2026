@@ -343,6 +343,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/barcode-management/scan', label: 'Scan Barcode', icon: ScanOutlined, color: 'success', permissions: ['item.view'] },
       { key: '/barcode-management/items', label: 'Item Barcodes', icon: DatabaseOutlined, color: 'success', permissions: ['item.view', 'item_barcode.view'] },
       { key: '/barcode-management/customers', label: 'Customer Barcodes', icon: TeamOutlined, color: 'success', permissions: ['customer.customer.view'] },
+      { key: '/barcode-management/suppliers', label: 'Supplier Barcodes', icon: BankOutlined, color: 'success', permissions: ['procurement.supplier.view'] },
       { key: '/barcode-management/machines', label: 'Machine Barcodes', icon: ToolOutlined, color: 'success', permissions: ['manufacturing.machine.view'] },
       { key: '/barcode-management/warehouses', label: 'Warehouse Barcodes', icon: HomeOutlined, color: 'success', permissions: ['warehouse.view'] },
       { key: '/barcode-management/employees', label: 'Employee Barcodes', icon: TeamOutlined, color: 'success', permissions: ['hr.employee.view'] },

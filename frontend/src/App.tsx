@@ -97,6 +97,7 @@ import {
   ScanBarcode,
   ItemBarcodes,
   CustomerBarcodes,
+  SupplierBarcodes,
   MachineBarcodes,
   WarehouseBarcodes,
   EmployeeBarcodes,
@@ -326,6 +327,7 @@ const App: React.FC = () => {
                   <Route path="/barcode-management/scan" element={<ScanBarcode />} />
                   <Route path="/barcode-management/items" element={<ItemBarcodes />} />
                   <Route path="/barcode-management/customers" element={<CustomerBarcodes />} />
+                  <Route path="/barcode-management/suppliers" element={<SupplierBarcodes />} />
                   <Route path="/barcode-management/machines" element={<MachineBarcodes />} />
                   <Route path="/barcode-management/warehouses" element={<WarehouseBarcodes />} />
                   <Route path="/barcode-management/employees" element={<EmployeeBarcodes />} />

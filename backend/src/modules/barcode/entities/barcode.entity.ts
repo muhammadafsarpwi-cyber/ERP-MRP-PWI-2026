@@ -4,6 +4,7 @@ import { BaseEntity } from '../../../common/base.entity';
 export enum BarcodeEntityType {
   ITEM = 'ITEM',
   CUSTOMER = 'CUSTOMER',
+  SUPPLIER = 'SUPPLIER',
   MACHINE = 'MACHINE',
   WAREHOUSE = 'WAREHOUSE',
   EMPLOYEE = 'EMPLOYEE',

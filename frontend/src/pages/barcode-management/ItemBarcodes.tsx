@@ -1,6 +1,7 @@
 import React from 'react';
 import { Descriptions, Tag } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
+import { formatBarcodeNumber } from './formatBarcodeNumber';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
@@ -24,10 +25,10 @@ const ItemBarcodes: React.FC = () => {
       <Descriptions.Item label="Base UOM">{data.baseUom?.name || data.baseUomId || '-'}</Descriptions.Item>
       <Descriptions.Item label="Category">{data.category?.name || '-'}</Descriptions.Item>
       <Descriptions.Item label="Description" span={2}>{data.description || '-'}</Descriptions.Item>
-      <Descriptions.Item label="Min Stock Level">{data.minimumStockLevel ?? '-'}</Descriptions.Item>
-      <Descriptions.Item label="Reorder Level">{data.reorderLevel ?? '-'}</Descriptions.Item>
+      <Descriptions.Item label="Minimum Stock Level">{formatBarcodeNumber(data.minimumStockLevel)}</Descriptions.Item>
+      <Descriptions.Item label="Reorder Level">{formatBarcodeNumber(data.reorderLevel)}</Descriptions.Item>
       <Descriptions.Item label="Barcode">{data.barcode || '-'}</Descriptions.Item>
-      <Descriptions.Item label="Wire Size (mm)">{data.wireSizeMm || '-'}</Descriptions.Item>
+      <Descriptions.Item label="Wire Size (mm)">{formatBarcodeNumber(data.wireSizeMm)}</Descriptions.Item>
       <Descriptions.Item label="Production Input">{data.productionInItem?.name || '-'}</Descriptions.Item>
     </Descriptions>
   );

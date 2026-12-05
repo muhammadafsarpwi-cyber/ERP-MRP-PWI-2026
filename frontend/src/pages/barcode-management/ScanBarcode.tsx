@@ -25,6 +25,9 @@ import { printProductionUnitLabels } from '../production/units/ProductionUnitLab
 import { BarcodeLookup, ENTITY_TYPE_LABELS, ENTITY_TYPE_ROUTES, BarcodeEntityType } from './types';
 import { printGatePassDocument } from '../../utils/printTemplates';
 import { InvoiceBarcodeDetail, InvoiceBarcodeDetails, loadInvoiceBarcodeDetail } from './InvoiceBarcodes';
+import { SupplierBarcodeDetail, SupplierBarcodeDetails, loadSupplierBarcodeDetail } from './SupplierBarcodes';
+import { formatBarcodeNumber } from './formatBarcodeNumber';
+import { toNum } from '../../utils/numberFormat';
 
 const { Title, Text } = Typography;
 
@@ -38,6 +41,7 @@ const ScanBarcode: React.FC = () => {
   const [itemRecord, setItemRecord] = useState<any>(null);
   const [gatePassRecord, setGatePassRecord] = useState<any>(null);
   const [invoiceRecord, setInvoiceRecord] = useState<InvoiceBarcodeDetail | null>(null);
+  const [supplierRecord, setSupplierRecord] = useState<SupplierBarcodeDetail | null>(null);
   const [productionUnitRecord, setProductionUnitRecord] = useState<any>(null);
   const [dispatchPackageRecord, setDispatchPackageRecord] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +71,7 @@ const ScanBarcode: React.FC = () => {
     setItemRecord(null);
     setGatePassRecord(null);
     setInvoiceRecord(null);
+    setSupplierRecord(null);
     setProductionUnitRecord(null);
     setDispatchPackageRecord(null);
     setPrintOpen(false);
@@ -86,6 +91,9 @@ const ScanBarcode: React.FC = () => {
         } else if (data.entityType === BarcodeEntityType.INVOICE) {
           const invoice = await loadInvoiceBarcodeDetail(data.entityId);
           if (request === scanRequest.current) setInvoiceRecord(invoice);
+        } else if (data.entityType === BarcodeEntityType.SUPPLIER) {
+          const supplier = await loadSupplierBarcodeDetail(data.entityId);
+          if (request === scanRequest.current) setSupplierRecord(supplier);
         } else if (data.entityType === BarcodeEntityType.ITEM) {
           const item = await apiService.get<any>('/master-data/items/' + data.entityId);
           if (request === scanRequest.current) setItemRecord(item?.data || item);
@@ -391,37 +399,47 @@ const ScanBarcode: React.FC = () => {
                 { title: '#', width: 45, render: (_: any, __: any, idx: number) => idx + 1 },
                 {
                   title: 'Material / Product & SOC',
-                  render: (_: any, r: any) => (
-                    <div>
-                      <Text strong>{r.itemName || r.description || 'Delivered Item'}</Text>
-                      <span style={{ fontSize: 11, color: token.colorTextSecondary, marginLeft: 6 }}>[{r.itemCode || '-'}]</span>
-                      {r.salesOrderNumber && <Tag color="blue" style={{ marginLeft: 6 }}>📋 SOC: {r.salesOrderNumber}</Tag>}
-                      {r.customerPo && <Tag color="gold" style={{ marginLeft: 4 }}>🔖 PO: {r.customerPo}</Tag>}
-                      {r.orderQuantity != null && (
-                        <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 2 }}>
-                          SOC Order: <strong>{r.orderQuantity} {r.uomCode || r.uom || ''}</strong> &nbsp;|&nbsp;
-                          Remaining Balance: <strong style={{ color: (r.orderQuantity - r.quantity) > 0 ? token.colorWarning : token.colorSuccess }}>
-                            {Math.max(0, r.orderQuantity - r.quantity)} {r.uomCode || r.uom || ''}
-                          </strong>
-                        </div>
-                      )}
-                    </div>
-                  ),
+                  render: (_: any, r: any) => {
+                    const unit = r.uomCode || r.uom;
+                    const balance = r.quantity == null
+                      ? NaN
+                      : Math.max(0, toNum(r.orderQuantity, NaN) - toNum(r.quantity, NaN));
+                    return (
+                      <div>
+                        <Text strong>{r.itemName || r.description || 'Delivered Item'}</Text>
+                        <span style={{ fontSize: 11, color: token.colorTextSecondary, marginLeft: 6 }}>[{r.itemCode || '-'}]</span>
+                        {r.salesOrderNumber && <Tag color={token.colorInfo} style={{ marginLeft: 6 }}>SOC: {r.salesOrderNumber}</Tag>}
+                        {r.customerPo && <Tag color={token.colorWarning} style={{ marginLeft: 4 }}>PO: {r.customerPo}</Tag>}
+                        {r.orderQuantity != null && (
+                          <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 2 }}>
+                            SOC Order: <strong>{formatBarcodeNumber(r.orderQuantity, unit)}</strong> &nbsp;|&nbsp;
+                            Remaining Balance: <strong style={{
+                              color: balance > 0 ? token.colorWarningText : balance === 0 ? token.colorSuccessText : token.colorTextSecondary,
+                            }}>
+                              {formatBarcodeNumber(balance, unit)}
+                            </strong>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  },
                 },
                 {
-                  title: 'Physical Qty',
+                  title: 'Physical Quantity',
                   dataIndex: 'quantity',
                   width: 140,
-                  render: (val: number, r: any) => (
-                    <Text strong style={{ color: token.colorTextHeading }}>{val || 1} {r.uomCode || r.uom || 'M'}</Text>
+                  render: (val: number | string | null, r: any) => (
+                    <Text strong style={{ color: token.colorTextHeading }}>{formatBarcodeNumber(val, r.uomCode || r.uom || 'M')}</Text>
                   ),
                 },
                 {
                   title: 'Packaging (Coils / Boxes)',
                   width: 180,
                   render: (_: any, r: any) => (
-                    <Tag color="cyan" style={{ fontWeight: 600 }}>
-                      {r.packageQuantity ? `${r.packageQuantity} ${r.packagingUnit || 'Coils'}` : r.packaging || 'Standard Packaging'}
+                    <Tag color={token.colorInfo} style={{ fontWeight: 600 }}>
+                      {toNum(r.packageQuantity) > 0
+                        ? formatBarcodeNumber(r.packageQuantity, r.packagingUnit || 'Coils')
+                        : r.packaging || 'Standard Packaging'}
                     </Tag>
                   ),
                 },
@@ -567,19 +585,16 @@ const ScanBarcode: React.FC = () => {
                   <div>
                     <Text strong>Length (Meters):</Text>{' '}
                     <Text strong style={{ color: token.colorInfo }}>
-                      {productionUnitRecord.lengthMeters != null
-                        ? Number(productionUnitRecord.lengthMeters).toLocaleString()
-                        : '-'}{' '}
-                      m
+                      {formatBarcodeNumber(productionUnitRecord.lengthMeters, 'M')}
                     </Text>
                   </div>
                   <div>
                     <Text strong>Weight:</Text>{' '}
                     <Text strong>
-                      {productionUnitRecord.netWeightKg || productionUnitRecord.weightKg || '-'} kg (Net)
+                      {formatBarcodeNumber(productionUnitRecord.netWeightKg ?? productionUnitRecord.weightKg, 'kg')} (Net)
                     </Text>
-                    {productionUnitRecord.grossWeightKg && (
-                      <span> / {productionUnitRecord.grossWeightKg} kg (Gross)</span>
+                    {productionUnitRecord.grossWeightKg != null && (
+                      <span> / {formatBarcodeNumber(productionUnitRecord.grossWeightKg, 'kg')} (Gross)</span>
                     )}
                   </div>
                 </Space>
@@ -629,12 +644,12 @@ const ScanBarcode: React.FC = () => {
                   </div>
                   <div>
                     <Text strong>Print Count:</Text>{' '}
-                    <Tag color="orange">{productionUnitRecord.printCount || 0} times printed</Tag>
+                    <Tag color={token.colorWarning}>{formatBarcodeNumber(productionUnitRecord.printCount ?? 0)} times printed</Tag>
                   </div>
                   {productionUnitRecord.packageNo && (
                     <div>
                       <Text strong>Assigned Package:</Text>{' '}
-                      <Tag color="purple">📦 {productionUnitRecord.packageNo}</Tag>
+                      <Tag color={token.colorPrimary}>{productionUnitRecord.packageNo}</Tag>
                     </div>
                   )}
                 </Space>
@@ -741,13 +756,13 @@ const ScanBarcode: React.FC = () => {
                   </div>
                   <div>
                     <Text strong>Total Packed Coils:</Text>{' '}
-                    <Tag color="cyan" style={{ fontWeight: 700 }}>
-                      {dispatchPackageRecord.totalUnits || dispatchPackageRecord.units?.length || 0} Units
+                    <Tag color={token.colorInfo} style={{ fontWeight: 700 }}>
+                      {formatBarcodeNumber(dispatchPackageRecord.totalUnits ?? dispatchPackageRecord.units?.length ?? 0, 'Units')}
                     </Tag>
                   </div>
                   <div>
                     <Text strong>Total Weight:</Text>{' '}
-                    <Text strong>{dispatchPackageRecord.totalWeightKg || 0} kg</Text>
+                    <Text strong>{formatBarcodeNumber(dispatchPackageRecord.totalWeightKg, 'kg')}</Text>
                   </div>
                 </Space>
               </div>
@@ -831,7 +846,9 @@ const ScanBarcode: React.FC = () => {
                 Print Label
               </Button>,
               <Button type="default" key="navigate" onClick={() => handleNavigateToEntity(false)}>
-                {result.entityType === BarcodeEntityType.INVOICE
+                {result.entityType === BarcodeEntityType.SUPPLIER
+                  ? 'Open Suppliers'
+                  : result.entityType === BarcodeEntityType.INVOICE
                   ? 'Open Sales Invoices'
                   : 'Open ' + (ENTITY_TYPE_LABELS[result.entityType] || result.entityType) + ' Master'} <ArrowRightOutlined />
               </Button>,
@@ -867,6 +884,7 @@ const ScanBarcode: React.FC = () => {
                     <div><Text strong>Barcode Status:</Text> <Tag color={result.status === 'ACTIVE' ? 'green' : 'red'}>{result.status}</Tag></div>
 
                     {invoiceRecord && <InvoiceBarcodeDetails invoice={invoiceRecord} />}
+                    {supplierRecord && <SupplierBarcodeDetails supplier={supplierRecord} />}
 
                     {isItem && (
                       <>
@@ -883,8 +901,8 @@ const ScanBarcode: React.FC = () => {
                         {itemRecord?.currentStock != null && (
                           <div>
                             <Text strong>Current Stock:</Text>{' '}
-                            <Tag color="green" style={{ fontWeight: 700 }}>
-                              {itemRecord.currentStock} {itemRecord.uom?.code || itemRecord.unitOfMeasure || ''}
+                            <Tag color={token.colorSuccess} style={{ fontWeight: 700 }}>
+                              {formatBarcodeNumber(itemRecord.currentStock, itemRecord.uom?.code || itemRecord.unitOfMeasure)}
                             </Tag>
                           </div>
                         )}

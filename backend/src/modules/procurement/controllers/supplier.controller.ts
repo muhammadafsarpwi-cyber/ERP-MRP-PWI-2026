@@ -80,8 +80,9 @@ export class SupplierController {
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.supplier.view')
   @ApiOperation({ summary: 'Get supplier by ID' })
-  async findOne(@Param('id') id: string) {
+  async findOne(@Param('id') id: string, @Req() req: any) {
     const supplier = await this.supplierService.findOne(id);
+    assertCompanyInScope(req, supplier.companyId);
     return { success: true, data: supplier };
   }
 

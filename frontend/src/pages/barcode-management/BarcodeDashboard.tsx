@@ -16,6 +16,7 @@ import {
   QrcodeOutlined,
   CheckCircleOutlined,
   CarOutlined,
+  BankOutlined,
   FileTextOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
@@ -55,6 +56,16 @@ const KPI_CARDS: KpiConfig[] = [
     accentColor: 'colorSuccess',
     bgColor: 'colorSuccessBg',
     badgeText: 'Client Directory',
+  },
+  {
+    key: 'SUPPLIER',
+    label: 'SUPPLIER BARCODES',
+    icon: BankOutlined,
+    route: '/barcode-management/suppliers',
+    accentColor: 'colorInfo',
+    bgColor: 'colorInfoBg',
+    badgeText: 'Supplier Directory',
+    permission: 'procurement.supplier.view',
   },
   {
     key: 'MACHINE',

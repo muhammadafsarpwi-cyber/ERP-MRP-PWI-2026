@@ -12,6 +12,17 @@ export function isSalesBarcode(type: BarcodeEntityType): type is SalesBarcodeTyp
   return Object.prototype.hasOwnProperty.call(SALES_BARCODE_PERMISSIONS, type);
 }
 
+export const BARCODE_VIEW_PERMISSIONS = {
+  ...SALES_BARCODE_PERMISSIONS,
+  [BarcodeEntityType.SUPPLIER]: 'procurement.supplier.view',
+} as const;
+export type PermissionedBarcodeType = keyof typeof BARCODE_VIEW_PERMISSIONS;
+export type BarcodeViewScopes = Record<PermissionedBarcodeType, string[] | undefined>;
+
+export function isPermissionedBarcode(type: BarcodeEntityType): type is PermissionedBarcodeType {
+  return Object.prototype.hasOwnProperty.call(BARCODE_VIEW_PERMISSIONS, type);
+}
+
 interface BarcodeSource {
   from: string;
   eligible: string;
@@ -47,6 +58,18 @@ export const BARCODE_SOURCES: Record<BarcodeEntityType, BarcodeSource> = {
     companyWide: true,
     code: 's.customer_code',
     label: 's.name',
+    aliases: ['s.name'],
+  },
+  SUPPLIER: {
+    from: 'public.suppliers s',
+    // The supplier master deactivates records through status. Also exclude
+    // soft-deleted rows in schemas that provide a deleted_at column.
+    eligible: "s.is_active AND s.status = 'ACTIVE' AND (TO_JSONB(s)->>'deleted_at') IS NULL",
+    division: 'NULL::uuid',
+    companyWide: true,
+    code: 's.supplier_code',
+    label: 's.name',
+    value: 's.supplier_code',
     aliases: ['s.name'],
   },
   MACHINE: {

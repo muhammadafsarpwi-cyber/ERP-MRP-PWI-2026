@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { apiService } from '../../services/api';
 import BarcodePrint from '../../components/shared/BarcodePrint';
 import { DraggableResizableModal } from '../../components/shared';
+import { formatBarcodeNumber as quantity } from './formatBarcodeNumber';
 
 const { Title, Text } = Typography;
 const number = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 });
@@ -17,11 +18,6 @@ function formatDate(value: string | null): string {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return '—';
   return (value.length === 10 ? date : dateTime).format(parsed);
-}
-
-function quantity(value: number | null, unit?: string | null): string {
-  if (value == null) return '—';
-  return number.format(value) + (unit ? ' ' + unit : '');
 }
 
 function englishStatus(status: string): string {
@@ -215,7 +211,9 @@ function RecordName({ name, code }: { name: string | null; code: string | null }
 function PartsAndTooling({ overview }: { overview: MachineOverview }) {
   const { machine, access } = overview;
   const money = /^[A-Z]{3}$/.test(machine.currency)
-    ? new Intl.NumberFormat('en-GB', { style: 'currency', currency: machine.currency })
+    ? new Intl.NumberFormat('en-GB', {
+        style: 'currency', currency: machine.currency, minimumFractionDigits: 0, maximumFractionDigits: 2,
+      })
     : number;
   const renderCost = (value: number | null) => value == null ? '—' : money.format(value);
   const partColumns: TableColumnsType<PartRow> = [

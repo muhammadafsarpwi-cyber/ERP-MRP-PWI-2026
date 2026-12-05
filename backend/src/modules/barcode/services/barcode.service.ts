@@ -4,7 +4,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { Barcode, BarcodeEntityType, BarcodeStatus } from '../entities/barcode.entity';
 import { CreateBarcodeDto, UpdateBarcodeDto } from '../dto/barcode.dto';
 import {
-  BARCODE_SOURCES, boundSourceDivisionFilter, isSalesBarcode, SALES_BARCODE_TYPES,
+  BARCODE_SOURCES, BarcodeViewScopes, boundSourceDivisionFilter, isPermissionedBarcode, isSalesBarcode, SALES_BARCODE_TYPES,
   SalesBarcodeScopes, SalesBarcodeType, sourceDivisionFilter,
 } from './barcode-sources';
 
@@ -72,20 +72,20 @@ export class BarcodeService {
       ...dto,
       entityCode: target.code,
       entityLabel: target.label,
-      barcodeValue: dto.barcodeValue || (isSalesBarcode(dto.entityType) ? target.barcodeValue : undefined),
+      barcodeValue: dto.barcodeValue || (isPermissionedBarcode(dto.entityType) ? target.barcodeValue : undefined),
     }, companyId, userId);
   }
 
   private scopedRegistry(
-    companyId: string, allowedDivisionIds?: string[], entityType?: BarcodeEntityType, salesScopes?: SalesBarcodeScopes,
+    companyId: string, allowedDivisionIds?: string[], entityType?: BarcodeEntityType, viewScopes?: BarcodeViewScopes,
   ) {
     const qb = this.barcodeRepo.createQueryBuilder('b')
       .where('b.company_id = :companyId', { companyId });
     const types = entityType ? [entityType] : ENTITY_TYPES;
     const targetChecks = types.map((type) => {
       const source = BARCODE_SOURCES[type];
-      const division = isSalesBarcode(type) && salesScopes
-        ? sourceDivisionFilter(source, salesScopes[type], ':scope_' + type)
+      const division = isPermissionedBarcode(type) && viewScopes
+        ? sourceDivisionFilter(source, viewScopes[type], ':scope_' + type)
         : sourceDivisionFilter(source, allowedDivisionIds, ':allowedDivisionIds');
       return "(b.entity_type = '" + type + "' AND EXISTS (SELECT 1 FROM " + source.from +
         " WHERE s.id = b.entity_id AND s.company_id = b.company_id AND (" + source.eligible +
@@ -94,16 +94,17 @@ export class BarcodeService {
 
     return qb.andWhere('(' + targetChecks.join(' OR ') + ')', {
       allowedDivisionIds,
-      scope_GATE_PASS: salesScopes?.GATE_PASS,
-      scope_INVOICE: salesScopes?.INVOICE,
+      scope_GATE_PASS: viewScopes?.GATE_PASS,
+      scope_INVOICE: viewScopes?.INVOICE,
+      scope_SUPPLIER: viewScopes?.SUPPLIER,
     });
   }
 
   async findAll(
     companyId: string, entityType?: BarcodeEntityType, page = 1, limit = 50, search?: string,
-    allowedDivisionIds?: string[], salesScopes?: SalesBarcodeScopes,
+    allowedDivisionIds?: string[], viewScopes?: BarcodeViewScopes,
   ): Promise<{ data: Barcode[]; total: number }> {
-    const qb = this.scopedRegistry(companyId, allowedDivisionIds, entityType, salesScopes)
+    const qb = this.scopedRegistry(companyId, allowedDivisionIds, entityType, viewScopes)
       .andWhere('b.status = :status AND b.is_active', { status: BarcodeStatus.ACTIVE });
     if (search?.trim()) {
       qb.andWhere(
@@ -116,14 +117,14 @@ export class BarcodeService {
     return { data, total };
   }
 
-  async findOne(id: string, companyId: string, allowedDivisionIds?: string[], salesScopes?: SalesBarcodeScopes): Promise<Barcode> {
-    const barcode = await this.scopedRegistry(companyId, allowedDivisionIds, undefined, salesScopes)
+  async findOne(id: string, companyId: string, allowedDivisionIds?: string[], viewScopes?: BarcodeViewScopes): Promise<Barcode> {
+    const barcode = await this.scopedRegistry(companyId, allowedDivisionIds, undefined, viewScopes)
       .andWhere('b.id = :id', { id }).getOne();
     if (!barcode) throw new NotFoundException('Barcode not found.');
     return barcode;
   }
 
-  async findByValue(companyId: string, barcodeValue: string, allowedDivisionIds?: string[], salesScopes?: SalesBarcodeScopes) {
+  async findByValue(companyId: string, barcodeValue: string, allowedDivisionIds?: string[], viewScopes?: BarcodeViewScopes) {
     const input = barcodeValue.trim().replace(/^['"]+|['"]+$/g, '').trim();
     if (!input) throw new NotFoundException('Barcode value cannot be empty.');
 
@@ -143,7 +144,7 @@ export class BarcodeService {
     }
     const entityId = UUID_PATTERN.test(reference) ? reference.toLowerCase() : '';
     const values = [...new Set([input, reference].map((value) => value.toLowerCase()))];
-    const registry = this.scopedRegistry(companyId, allowedDivisionIds, entityType, salesScopes);
+    const registry = this.scopedRegistry(companyId, allowedDivisionIds, entityType, viewScopes);
     const exact = 'b.barcode_value IN (:...exactValues)';
     const parameters = { values, exactValues: [...new Set([input, reference])], entityId, salesTypes: SALES_BARCODE_TYPES };
     const barcode = await registry.clone()
@@ -182,7 +183,7 @@ export class BarcodeService {
       const itemAliases = type === BarcodeEntityType.ITEM
         ? " OR EXISTS (SELECT 1 FROM item_barcodes ib WHERE ib.item_id = s.id AND ib.is_active AND ib.status = 'ACTIVE' AND LOWER(ib.barcode) = ANY($2::text[]))"
         : '';
-      const divisionScope = isSalesBarcode(type) && salesScopes ? salesScopes[type] : allowedDivisionIds;
+      const divisionScope = isPermissionedBarcode(type) && viewScopes ? viewScopes[type] : allowedDivisionIds;
       const parameter = '$' + lookupParams.push(divisionScope ?? null);
       return this.sourceSelect(type, boundSourceDivisionFilter(source, parameter)) +
         ' AND (s.id::text = $3 OR ' + exactAlias + itemAliases + ')';
@@ -220,9 +221,9 @@ export class BarcodeService {
   }
 
   async update(
-    id: string, dto: UpdateBarcodeDto, companyId: string, allowedDivisionIds?: string[], salesScopes?: SalesBarcodeScopes,
+    id: string, dto: UpdateBarcodeDto, companyId: string, allowedDivisionIds?: string[], viewScopes?: BarcodeViewScopes,
   ): Promise<Barcode> {
-    const barcode = await this.findOne(id, companyId, allowedDivisionIds, salesScopes);
+    const barcode = await this.findOne(id, companyId, allowedDivisionIds, viewScopes);
     if (dto.status !== undefined) barcode.status = dto.status;
     if (dto.isPrimary !== undefined) barcode.isPrimary = dto.isPrimary;
     if (dto.barcodeLabel !== undefined) barcode.barcodeLabel = dto.barcodeLabel;
@@ -230,12 +231,12 @@ export class BarcodeService {
     return this.barcodeRepo.save(barcode);
   }
 
-  deactivate(id: string, companyId: string, allowedDivisionIds?: string[], salesScopes?: SalesBarcodeScopes): Promise<Barcode> {
-    return this.update(id, { status: BarcodeStatus.INACTIVE }, companyId, allowedDivisionIds, salesScopes);
+  deactivate(id: string, companyId: string, allowedDivisionIds?: string[], viewScopes?: BarcodeViewScopes): Promise<Barcode> {
+    return this.update(id, { status: BarcodeStatus.INACTIVE }, companyId, allowedDivisionIds, viewScopes);
   }
 
-  async getStats(companyId: string, allowedDivisionIds?: string[], salesScopes?: SalesBarcodeScopes): Promise<Record<string, number>> {
-    const rows = await this.scopedRegistry(companyId, allowedDivisionIds, undefined, salesScopes)
+  async getStats(companyId: string, allowedDivisionIds?: string[], viewScopes?: BarcodeViewScopes): Promise<Record<string, number>> {
+    const rows = await this.scopedRegistry(companyId, allowedDivisionIds, undefined, viewScopes)
       .select('b.entity_type', 'entityType')
       .addSelect('COUNT(*)', 'count')
       .andWhere('b.status = :status AND b.is_active', { status: BarcodeStatus.ACTIVE })
@@ -266,15 +267,15 @@ export class BarcodeService {
 
   async backfill(
     companyId: string, entityType?: BarcodeEntityType, allowedDivisionIds?: string[], userId?: string,
-    salesScopes?: SalesBarcodeScopes, salesOnly = false,
+    viewScopes?: BarcodeViewScopes, salesOnly = false,
   ) {
     const result = { totalScanned: 0, created: 0, alreadyExisting: 0, failed: 0, errors: [] as string[] };
     const types = entityType ? [entityType] : salesOnly ? SALES_BARCODE_TYPES : DASHBOARD_TYPES;
     for (const type of types) {
       try {
+        const scope = isPermissionedBarcode(type) && viewScopes ? viewScopes[type] : allowedDivisionIds;
+        if (scope?.length === 0) continue;
         if (isSalesBarcode(type)) {
-          const scope = salesScopes ? salesScopes[type] : allowedDivisionIds;
-          if (scope?.length === 0) continue;
           const counts = await this.barcodeRepo.manager.transaction(
             (manager) => this.syncSalesBarcodes(manager, companyId, type, scope, userId),
           );
@@ -285,7 +286,7 @@ export class BarcodeService {
           if (counts.failed) result.errors.push(type + ' has barcode values that could not be registered.');
           continue;
         }
-        const targets = await this.getSourceRecords(type, companyId, allowedDivisionIds, '', [], true);
+        const targets = await this.getSourceRecords(type, companyId, scope, '', [], true);
         result.totalScanned += targets.length;
         for (const target of targets) {
           try {
@@ -293,7 +294,7 @@ export class BarcodeService {
               result.alreadyExisting++;
               continue;
             }
-            const created = await this.backfillTarget(target, companyId, allowedDivisionIds, userId);
+            const created = await this.backfillTarget(target, companyId, scope, userId);
             if (created) result.created++;
             else result.alreadyExisting++;
           } catch (error) {

@@ -1,6 +1,7 @@
 export enum BarcodeEntityType {
   ITEM = 'ITEM',
   CUSTOMER = 'CUSTOMER',
+  SUPPLIER = 'SUPPLIER',
   MACHINE = 'MACHINE',
   WAREHOUSE = 'WAREHOUSE',
   EMPLOYEE = 'EMPLOYEE',
@@ -36,6 +37,7 @@ export interface BarcodeStats {
   total: number;
   ITEM?: number;
   CUSTOMER?: number;
+  SUPPLIER?: number;
   MACHINE?: number;
   WAREHOUSE?: number;
   EMPLOYEE?: number;
@@ -54,6 +56,7 @@ export type BarcodeLookup = Omit<BarcodeRecord, 'id' | 'createdAt' | 'updatedAt'
 export const ENTITY_TYPE_LABELS: Record<BarcodeEntityType, string> = {
   [BarcodeEntityType.ITEM]: 'Item',
   [BarcodeEntityType.CUSTOMER]: 'Customer',
+  [BarcodeEntityType.SUPPLIER]: 'Supplier',
   [BarcodeEntityType.MACHINE]: 'Machine',
   [BarcodeEntityType.WAREHOUSE]: 'Warehouse',
   [BarcodeEntityType.EMPLOYEE]: 'Employee',
@@ -68,6 +71,7 @@ export const ENTITY_TYPE_LABELS: Record<BarcodeEntityType, string> = {
 export const ENTITY_TYPE_ROUTES: Record<BarcodeEntityType, string> = {
   [BarcodeEntityType.ITEM]: '/master-data/items',
   [BarcodeEntityType.CUSTOMER]: '/customers',
+  [BarcodeEntityType.SUPPLIER]: '/procurement/suppliers',
   [BarcodeEntityType.MACHINE]: '/master-data/machines',
   [BarcodeEntityType.WAREHOUSE]: '/organization/warehouses',
   [BarcodeEntityType.EMPLOYEE]: '/hr/employees',

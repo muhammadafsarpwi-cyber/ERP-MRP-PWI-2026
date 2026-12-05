@@ -1,6 +1,7 @@
 import React from 'react';
-import { Descriptions, Tag } from 'antd';
+import { Descriptions } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
+import { formatBarcodeNumber } from './formatBarcodeNumber';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
@@ -15,8 +16,8 @@ const ProductionBarcodes: React.FC = () => {
       <Descriptions.Item label="Date">{data.entryDate || '-'}</Descriptions.Item>
       <Descriptions.Item label="Item">{data.item?.name || data.itemId || '-'}</Descriptions.Item>
       <Descriptions.Item label="Machine">{data.machine?.name || data.machineNo || '-'}</Descriptions.Item>
-      <Descriptions.Item label="Target Qty">{data.targetQuantity ?? '-'}</Descriptions.Item>
-      <Descriptions.Item label="Actual Qty">{data.actualQuantity ?? '-'}</Descriptions.Item>
+      <Descriptions.Item label="Target Quantity">{formatBarcodeNumber(data.targetQuantity, data.uom?.code)}</Descriptions.Item>
+      <Descriptions.Item label="Actual Quantity">{formatBarcodeNumber(data.actualQuantity, data.uom?.code)}</Descriptions.Item>
       <Descriptions.Item label="Operator">{data.operatorName || '-'}</Descriptions.Item>
       <Descriptions.Item label="Supervisor">{data.supervisorName || '-'}</Descriptions.Item>
       <Descriptions.Item label="Remarks" span={2}>{data.remarks || '-'}</Descriptions.Item>
