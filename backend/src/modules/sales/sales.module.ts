@@ -13,6 +13,7 @@ import { SalesQuotationService } from './services/sales-quotation.service';
 import { SalesOrderService } from './services/sales-order.service';
 import { SalesDeliveryService } from './services/sales-delivery.service';
 import { SalesInvoiceService } from './services/sales-invoice.service';
+import { SalesInvoiceBarcodeSubscriber } from './services/sales-invoice-barcode.subscriber';
 import { SalesReturnService } from './services/sales-return.service';
 import { CustomerReceiptService } from './services/customer-receipt.service';
 import { CustomerCreditService } from './services/customer-credit.service';
@@ -29,6 +30,7 @@ import { UserModule } from '../user/user.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { NotificationsModule } from '../notification/notification.module';
 import { FinanceModule } from '../finance/finance.module';
+import { BarcodeModule } from '../barcode/barcode.module';
 
 import { ProductionOrder } from '../production/entities/production-order.entity';
 import { CustomerLedgerEntry } from '../customer/entities/customer-ledger.entity';
@@ -73,6 +75,7 @@ import { FinishedGoodsInventoryController } from './controllers/finished-goods-i
     forwardRef(() => InventoryModule),
     NotificationsModule,
     forwardRef(() => FinanceModule),
+    BarcodeModule,
     forwardRef(() => CustomerModule),
     forwardRef(() => ProductionModule),
   ],
@@ -93,6 +96,7 @@ import { FinishedGoodsInventoryController } from './controllers/finished-goods-i
     SalesOrderService,
     SalesDeliveryService,
     SalesInvoiceService,
+    SalesInvoiceBarcodeSubscriber,
     SalesReturnService,
     CustomerReceiptService,
     CustomerCreditService,

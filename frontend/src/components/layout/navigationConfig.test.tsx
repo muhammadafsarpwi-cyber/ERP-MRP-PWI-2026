@@ -156,6 +156,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/barcode-management', '/barcode-management/scan', '/barcode-management/items',
   '/barcode-management/customers', '/barcode-management/machines', '/barcode-management/warehouses',
   '/barcode-management/employees', '/barcode-management/production', '/barcode-management/job-cards',
+  '/barcode-management/invoices',
   // store department — StoreDashboard / StoreManagement / requests / issues / receipts / returns / transfers / adjustments / segments
   '/store/dashboard', '/store/master', '/store/items',
   '/store/my-requests', '/store/material-requests', '/store/pending-approvals',

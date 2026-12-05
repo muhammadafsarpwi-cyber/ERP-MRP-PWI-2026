@@ -12,6 +12,7 @@ export enum BarcodeEntityType {
   DISPATCH_PACKAGE = 'DISPATCH_PACKAGE',
   JOB_CARD = 'JOB_CARD',
   GATE_PASS = 'GATE_PASS',
+  INVOICE = 'INVOICE',
 }
 
 export enum BarcodeStatus {

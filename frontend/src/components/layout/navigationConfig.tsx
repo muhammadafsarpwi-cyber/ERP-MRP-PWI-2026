@@ -348,7 +348,8 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/barcode-management/employees', label: 'Employee Barcodes', icon: TeamOutlined, color: 'success', permissions: ['hr.employee.view'] },
       { key: '/barcode-management/production', label: 'Production Barcodes', icon: BuildOutlined, color: 'success', permissions: ['manufacturing.production.entries.view', 'manufacturing.units.view'] },
       { key: '/barcode-management/job-cards', label: 'Job Card Barcodes', icon: ToolOutlined, color: 'success', permissions: ['maintenance.job_card.view'] },
-      { key: '/barcode-management/gate-passes', label: 'Gate Pass Barcodes', icon: CarOutlined, color: 'success', permissions: ['sales.deliveries.view', 'item.view'] },
+      { key: '/barcode-management/gate-passes', label: 'Gate Pass Barcodes', icon: CarOutlined, color: 'success', permissions: ['sales.deliveries.view'] },
+      { key: '/barcode-management/invoices', label: 'Invoice Barcodes', icon: CalculatorOutlined, color: 'success', permissions: ['sales.invoices.view'] },
     ],
   },
 

@@ -1,5 +1,17 @@
 import { BarcodeEntityType } from '../entities/barcode.entity';
 
+export const SALES_BARCODE_PERMISSIONS = {
+  [BarcodeEntityType.GATE_PASS]: 'sales.deliveries.view',
+  [BarcodeEntityType.INVOICE]: 'sales.invoices.view',
+} as const;
+export type SalesBarcodeType = keyof typeof SALES_BARCODE_PERMISSIONS;
+export type SalesBarcodeScopes = Record<SalesBarcodeType, string[] | undefined>;
+export const SALES_BARCODE_TYPES = Object.keys(SALES_BARCODE_PERMISSIONS) as SalesBarcodeType[];
+
+export function isSalesBarcode(type: BarcodeEntityType): type is SalesBarcodeType {
+  return Object.prototype.hasOwnProperty.call(SALES_BARCODE_PERMISSIONS, type);
+}
+
 interface BarcodeSource {
   from: string;
   eligible: string;
@@ -107,6 +119,16 @@ export const BARCODE_SOURCES: Record<BarcodeEntityType, BarcodeSource> = {
     value: 'BTRIM(s.gate_pass_number)',
     aliases: ['s.delivery_number'],
   },
+  INVOICE: {
+    from: `erp_sales.sales_invoices s
+      LEFT JOIN erp_sales.customers c ON c.id = s.customer_id AND c.company_id = s.company_id
+      LEFT JOIN erp_sales.sales_orders so ON so.id = s.sales_order_id AND so.company_id = s.company_id`,
+    eligible: "s.deleted_at IS NULL AND NULLIF(BTRIM(s.invoice_no), '') IS NOT NULL",
+    division: 'COALESCE(so.division_id, s.division_id)',
+    code: 'BTRIM(s.invoice_no)',
+    label: "CONCAT_WS(' - ', BTRIM(s.invoice_no), NULLIF(BTRIM(c.company_name), ''), TO_CHAR(s.invoice_date, 'YYYY-MM-DD'))",
+    value: 'BTRIM(s.invoice_no)',
+  },
 };
 
 export function sourceDivisionFilter(
@@ -118,4 +140,12 @@ export function sourceDivisionFilter(
   if (allowedDivisionIds.length === 0) return 'FALSE';
   const inScope = `${source.division} = ANY(CAST(${parameter} AS uuid[]))`;
   return source.companyWide ? `(${inScope} OR ${source.division} IS NULL)` : inScope;
+}
+
+// Raw queries represent unrestricted scope as NULL and an explicit deny as [].
+export function boundSourceDivisionFilter(source: BarcodeSource, parameter: string): string {
+  const ids = `CAST(${parameter} AS uuid[])`;
+  const match = `${source.division} = ANY(${ids})`;
+  const allowed = source.companyWide ? `(${match} OR ${source.division} IS NULL)` : match;
+  return `(${ids} IS NULL OR (CARDINALITY(${ids}) > 0 AND ${allowed}))`;
 }

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Row, Col, Typography, Spin, Alert, Button, Space, message, Tooltip, Tag, theme } from 'antd';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Row, Col, Typography, Spin, Alert, Button, Space, message, Tooltip, theme } from 'antd';
 import {
   BarcodeOutlined,
   DatabaseOutlined,
@@ -16,9 +16,11 @@ import {
   QrcodeOutlined,
   CheckCircleOutlined,
   CarOutlined,
+  FileTextOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { apiService } from '../../services/api';
+import { usePermission } from '../../hooks/usePermission';
 import { BarcodeStats } from './types';
 
 const { Text, Title } = Typography;
@@ -32,6 +34,7 @@ interface KpiConfig {
   accentColor: 'colorInfo' | 'colorSuccess' | 'colorWarning' | 'colorPrimary' | 'colorError';
   bgColor: 'colorInfoBg' | 'colorSuccessBg' | 'colorWarningBg' | 'colorPrimaryBg' | 'colorErrorBg';
   badgeText?: string;
+  permission?: string;
 }
 
 const KPI_CARDS: KpiConfig[] = [
@@ -105,12 +108,24 @@ const KPI_CARDS: KpiConfig[] = [
     route: '/barcode-management/gate-passes',
     accentColor: 'colorWarning',
     bgColor: 'colorWarningBg',
-    badgeText: 'Security Permits',
+    badgeText: 'Outward Gate Passes',
+    permission: 'sales.deliveries.view',
+  },
+  {
+    key: 'INVOICE',
+    label: 'INVOICE BARCODES',
+    icon: FileTextOutlined,
+    route: '/barcode-management/invoices',
+    accentColor: 'colorPrimary',
+    bgColor: 'colorPrimaryBg',
+    badgeText: 'Sales Invoices',
+    permission: 'sales.invoices.view',
   },
 ];
 
 const BarcodeDashboard: React.FC = () => {
   const navigate = useNavigate();
+  const { can } = usePermission();
   const { token } = theme.useToken();
 
   const [stats, setStats] = useState<BarcodeStats | null>(null);
@@ -118,35 +133,19 @@ const BarcodeDashboard: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadStats();
-  }, []);
+  const [canSync, setCanSync] = useState(false);
+  const initialSyncAttempted = useRef(false);
+  const syncInFlight = useRef(false);
 
-  const loadStats = async () => {
+  const syncBarcodes = useCallback(async (salesOnly: boolean) => {
+    if (syncInFlight.current) return;
+    syncInFlight.current = true;
+    setSyncing(true);
     try {
-      setLoading(true);
-      setError(null);
-      const res = await apiService.get<{ success: boolean; data: BarcodeStats }>('/barcode-management/stats');
-      if (res && (res.success || res.data)) {
-        setStats(res.data || (res as any));
-      } else {
-        setError('Failed to load barcode statistics');
-      }
-    } catch (err: any) {
-      const msg = err?.response?.data?.message || 'Failed to load barcode statistics';
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSyncBackfill = async () => {
-    try {
-      setSyncing(true);
       const response = await apiService.post<{
         success: boolean;
         data: { created: number; alreadyExisting: number; failed: number };
-      }>('/barcode-management/backfill');
+      }>(salesOnly ? '/barcode-management/backfill/sales' : '/barcode-management/backfill');
       if (!response.success || !response.data) {
         message.error('Barcode sync did not complete.');
         return;
@@ -154,14 +153,48 @@ const BarcodeDashboard: React.FC = () => {
       const { created, alreadyExisting, failed } = response.data;
       const counts = 'Created: ' + created + ', Existing: ' + alreadyExisting + ', Failed: ' + failed + '.';
       if (failed) message.warning('Barcode sync completed with failures. ' + counts, 6);
-      else message.success('Barcode sync complete. ' + counts, 4);
-      await loadStats();
-    } catch (err: any) {
-      console.error('Backfill error:', err);
-      message.error(err?.response?.data?.message || 'Failed to sync barcodes');
+      else if (!salesOnly || created > 0) message.success('Barcode sync complete. ' + counts, 4);
+    } catch {
+      message.error(salesOnly ? 'Could not synchronize Gate Pass and Invoice barcodes.' : 'Failed to sync barcodes.');
     } finally {
       setSyncing(false);
+      syncInFlight.current = false;
     }
+  }, []);
+
+  const loadStats = useCallback(async (initial = false) => {
+    const fetchStats = () => apiService.get<{
+      success: boolean;
+      data: BarcodeStats;
+      canSync?: boolean;
+      needsSalesSync?: boolean;
+    }>('/barcode-management/stats');
+    try {
+      setLoading(true);
+      setError(null);
+      let response = await fetchStats();
+      if (initial && response.canSync && response.needsSalesSync && !initialSyncAttempted.current) {
+        initialSyncAttempted.current = true;
+        await syncBarcodes(true);
+        response = await fetchStats();
+      }
+      setCanSync(Boolean(response.canSync));
+      if (!response.success) setError('Failed to load barcode statistics.');
+      else setStats(response.data);
+    } catch {
+      setError('Failed to load barcode statistics.');
+    } finally {
+      setLoading(false);
+    }
+  }, [syncBarcodes]);
+
+  useEffect(() => {
+    void loadStats(true);
+  }, [loadStats]);
+
+  const handleSyncBackfill = async () => {
+    await syncBarcodes(false);
+    await loadStats();
   };
 
   const cardBg = token.colorBgContainer;
@@ -192,7 +225,6 @@ const BarcodeDashboard: React.FC = () => {
           <Title level={4} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, color: numberColor }}>
             <BarcodeOutlined style={{ color: token.colorPrimary }} />
             <span style={{ color: numberColor }}>Barcode & QR Code Management</span>
-            <Tag color="purple" style={{ fontSize: 11, fontWeight: 600 }}>ENTERPRISE 2027</Tag>
           </Title>
           <Text style={{ fontSize: 13, color: token.colorTextSecondary }}>
             Unified QR Code & Code-128 Barcode generation, real-time scanning, and full machine lifecycle tracking
@@ -215,6 +247,7 @@ const BarcodeDashboard: React.FC = () => {
             loading={syncing}
             size="large"
             onClick={handleSyncBackfill}
+            disabled={!canSync || loading}
             style={{ fontWeight: 600 }}
           >
             Sync / Backfill Barcodes
@@ -224,7 +257,8 @@ const BarcodeDashboard: React.FC = () => {
             <Button
               icon={<ReloadOutlined />}
               size="large"
-              onClick={loadStats}
+              onClick={() => void loadStats()}
+              disabled={syncing}
               loading={loading}
             />
           </Tooltip>
@@ -349,7 +383,7 @@ const BarcodeDashboard: React.FC = () => {
 
         {/* HR Dashboard-style KPI Cards */}
         <Row gutter={[16, 16]}>
-          {KPI_CARDS.map((kpi) => {
+          {KPI_CARDS.filter((kpi) => !kpi.permission || can(kpi.permission)).map((kpi) => {
             const Icon = kpi.icon;
             const count = stats?.[kpi.key as keyof BarcodeStats] ?? 0;
 

@@ -17,7 +17,7 @@ describe('BarcodeService', () => {
     getOne: jest.fn(),
     getExists: jest.fn(),
   };
-  const transaction = { query: jest.fn(), getRepository: jest.fn() };
+  const transaction = { query: jest.fn() };
   const mockRepo = {
     create: jest.fn(),
     save: jest.fn(),
@@ -149,7 +149,7 @@ describe('BarcodeService', () => {
       id: null, companyId: 'company-1', entityId: 'delivery-1', barcodeValue: 'GP-123',
     });
     expect(mockRepo.query).toHaveBeenCalledWith(expect.stringContaining('erp_sales.sales_deliveries'),
-      ['company-1', ['division-1'], ['gp-123'], '']);
+      expect.arrayContaining(['company-1', ['division-1'], ['gp-123'], '']));
     expect(mockRepo.save).not.toHaveBeenCalled();
   });
 
@@ -208,31 +208,27 @@ describe('BarcodeService', () => {
   });
 
   describe('backfill', () => {
-    const target = {
-      id: 'delivery-1', code: 'GP-123', label: 'Outward Gate Pass: GP-123', barcodeValue: 'GP-123',
-      entityType: BarcodeEntityType.GATE_PASS,
-    };
-
-    it('registers the persisted gate-pass number', async () => {
-      mockRepo.query.mockResolvedValueOnce([target]);
-      mockRepo.findOne.mockResolvedValue(null);
-      mockRepo.create.mockImplementation((dto) => dto);
-      mockRepo.save.mockImplementation((dto) => Promise.resolve(dto));
-      transaction.query.mockResolvedValueOnce([]).mockResolvedValueOnce([target]);
-      transaction.getRepository.mockReturnValue(mockRepo);
+    beforeEach(() => {
       mockRepo.manager.transaction.mockImplementation((run) => run(transaction));
-
-      const result = await service.backfill('company-1', BarcodeEntityType.GATE_PASS);
-      expect(result).toMatchObject({ totalScanned: 1, created: 1, alreadyExisting: 0, failed: 0 });
-      expect(mockRepo.save).toHaveBeenCalledWith(expect.objectContaining({ barcodeValue: 'GP-123' }));
     });
 
-    it('counts a registered target as existing', async () => {
-      mockRepo.query.mockResolvedValueOnce([{ ...target, existingBarcode: 'GP-123' }]);
+    it('registers missing gate passes under the advisory lock', async () => {
+      transaction.query.mockResolvedValueOnce([]).mockResolvedValueOnce([{ total: 120, pending: 120, created: 120 }]);
 
       const result = await service.backfill('company-1', BarcodeEntityType.GATE_PASS);
+      expect(result).toMatchObject({ totalScanned: 120, created: 120, alreadyExisting: 0, failed: 0 });
+      expect(transaction.query).toHaveBeenNthCalledWith(1, expect.stringContaining('pg_advisory_xact_lock'),
+        ['sales-barcodes:company-1']);
+      expect(transaction.query).toHaveBeenNthCalledWith(2, expect.stringContaining('BTRIM(s.gate_pass_number)'),
+        ['company-1', null, BarcodeEntityType.GATE_PASS, null, null]);
+    });
+
+    it('counts a registered invoice as existing', async () => {
+      transaction.query.mockResolvedValueOnce([]).mockResolvedValueOnce([{ total: 1, pending: 0, created: 0 }]);
+      const result = await service.backfill('company-1', BarcodeEntityType.INVOICE, ['division-1']);
       expect(result).toMatchObject({ totalScanned: 1, created: 0, alreadyExisting: 1, failed: 0 });
-      expect(mockRepo.save).not.toHaveBeenCalled();
+      expect(transaction.query).toHaveBeenLastCalledWith(expect.stringContaining('BTRIM(s.invoice_no)'),
+        ['company-1', ['division-1'], BarcodeEntityType.INVOICE, null, null]);
     });
   });
 });

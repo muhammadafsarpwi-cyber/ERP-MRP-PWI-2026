@@ -24,6 +24,7 @@ import { dispatchPackageService } from '../../services/dispatchPackageService';
 import { printProductionUnitLabels } from '../production/units/ProductionUnitLabel';
 import { BarcodeLookup, ENTITY_TYPE_LABELS, ENTITY_TYPE_ROUTES, BarcodeEntityType } from './types';
 import { printGatePassDocument } from '../../utils/printTemplates';
+import { InvoiceBarcodeDetail, InvoiceBarcodeDetails, loadInvoiceBarcodeDetail } from './InvoiceBarcodes';
 
 const { Title, Text } = Typography;
 
@@ -36,6 +37,7 @@ const ScanBarcode: React.FC = () => {
   const [result, setResult] = useState<BarcodeLookup | null>(null);
   const [itemRecord, setItemRecord] = useState<any>(null);
   const [gatePassRecord, setGatePassRecord] = useState<any>(null);
+  const [invoiceRecord, setInvoiceRecord] = useState<InvoiceBarcodeDetail | null>(null);
   const [productionUnitRecord, setProductionUnitRecord] = useState<any>(null);
   const [dispatchPackageRecord, setDispatchPackageRecord] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +66,7 @@ const ScanBarcode: React.FC = () => {
     setResult(null);
     setItemRecord(null);
     setGatePassRecord(null);
+    setInvoiceRecord(null);
     setProductionUnitRecord(null);
     setDispatchPackageRecord(null);
     setPrintOpen(false);
@@ -80,6 +83,9 @@ const ScanBarcode: React.FC = () => {
         if (data.entityType === BarcodeEntityType.GATE_PASS) {
           const delivery = await apiService.get<any>('/sales/deliveries/' + data.entityId);
           if (request === scanRequest.current) setGatePassRecord(delivery?.data || delivery);
+        } else if (data.entityType === BarcodeEntityType.INVOICE) {
+          const invoice = await loadInvoiceBarcodeDetail(data.entityId);
+          if (request === scanRequest.current) setInvoiceRecord(invoice);
         } else if (data.entityType === BarcodeEntityType.ITEM) {
           const item = await apiService.get<any>('/master-data/items/' + data.entityId);
           if (request === scanRequest.current) setItemRecord(item?.data || item);
@@ -825,7 +831,9 @@ const ScanBarcode: React.FC = () => {
                 Print Label
               </Button>,
               <Button type="default" key="navigate" onClick={() => handleNavigateToEntity(false)}>
-                Open {ENTITY_TYPE_LABELS[result.entityType] || result.entityType} Master <ArrowRightOutlined />
+                {result.entityType === BarcodeEntityType.INVOICE
+                  ? 'Open Sales Invoices'
+                  : 'Open ' + (ENTITY_TYPE_LABELS[result.entityType] || result.entityType) + ' Master'} <ArrowRightOutlined />
               </Button>,
               <Button
                 key="scan-another"
@@ -856,7 +864,9 @@ const ScanBarcode: React.FC = () => {
                     <div><Text strong>Entity Type:</Text> <Tag color="blue">{ENTITY_TYPE_LABELS[result.entityType] || result.entityType}</Tag></div>
                     {result.entityCode && <div><Text strong>Entity Code:</Text> <Text strong>{result.entityCode}</Text></div>}
                     {result.entityLabel && <div><Text strong>Name / Label:</Text> <Text>{result.entityLabel}</Text></div>}
-                    <div><Text strong>Status:</Text> <Tag color={result.status === 'ACTIVE' ? 'green' : 'red'}>{result.status}</Tag></div>
+                    <div><Text strong>Barcode Status:</Text> <Tag color={result.status === 'ACTIVE' ? 'green' : 'red'}>{result.status}</Tag></div>
+
+                    {invoiceRecord && <InvoiceBarcodeDetails invoice={invoiceRecord} />}
 
                     {isItem && (
                       <>

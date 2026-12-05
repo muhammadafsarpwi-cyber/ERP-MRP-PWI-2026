@@ -103,6 +103,7 @@ import {
   ProductionBarcodes,
   JobCardBarcodes,
   GatePassBarcodes,
+  InvoiceBarcodes,
 } from './pages/barcode-management';
 import { MachineLifecycleContent } from './pages/barcode-management/ScannedMachineHistoryModal';
 import {
@@ -331,6 +332,7 @@ const App: React.FC = () => {
                   <Route path="/barcode-management/production" element={<ProductionBarcodes />} />
                   <Route path="/barcode-management/job-cards" element={<JobCardBarcodes />} />
                   <Route path="/barcode-management/gate-passes" element={<GatePassBarcodes />} />
+                  <Route path="/barcode-management/invoices" element={<InvoiceBarcodes />} />
                   <Route path="/store/dashboard" element={<StoreDashboard />} />
                   <Route path="/store/master" element={<StoreManagement />} />
                   <Route path="/store/items" element={<StoreItems />} />

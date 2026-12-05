@@ -9,6 +9,7 @@ export enum BarcodeEntityType {
   DISPATCH_PACKAGE = 'DISPATCH_PACKAGE',
   JOB_CARD = 'JOB_CARD',
   GATE_PASS = 'GATE_PASS',
+  INVOICE = 'INVOICE',
 }
 
 export enum BarcodeStatus {
@@ -43,6 +44,7 @@ export interface BarcodeStats {
   DISPATCH_PACKAGE?: number;
   JOB_CARD?: number;
   GATE_PASS?: number;
+  INVOICE?: number;
 }
 
 export type BarcodeLookup = Omit<BarcodeRecord, 'id' | 'createdAt' | 'updatedAt'> & {
@@ -60,6 +62,7 @@ export const ENTITY_TYPE_LABELS: Record<BarcodeEntityType, string> = {
   [BarcodeEntityType.DISPATCH_PACKAGE]: 'Dispatch Package',
   [BarcodeEntityType.JOB_CARD]: 'Job Card',
   [BarcodeEntityType.GATE_PASS]: 'Outward Gate Pass',
+  [BarcodeEntityType.INVOICE]: 'Sales Invoice',
 };
 
 export const ENTITY_TYPE_ROUTES: Record<BarcodeEntityType, string> = {
@@ -73,4 +76,5 @@ export const ENTITY_TYPE_ROUTES: Record<BarcodeEntityType, string> = {
   [BarcodeEntityType.DISPATCH_PACKAGE]: '/sales/packages',
   [BarcodeEntityType.JOB_CARD]: '/maintenance/job-cards',
   [BarcodeEntityType.GATE_PASS]: '/sales/deliveries',
+  [BarcodeEntityType.INVOICE]: '/sales/invoices',
 };
