@@ -920,6 +920,7 @@ const ItemManagement: React.FC = () => {
   const watchedBarcode = Form.useWatch('barcode', form);
   const watchedWeightPerPiece = Form.useWatch('weightPerPiece', form);
   const watchedWeightPerMeter = Form.useWatch('weightPerMeter', form);
+  const watchedFinishedWeightPerMeter = Form.useWatch('finishedWeightPerMeter', form);
   const watchedOrigin = Form.useWatch('origin', form);
   const watchedPiecesPerKg = Form.useWatch('piecesPerKg', form);
   const watchedMinStock = Form.useWatch('minimumStockLevel', form);
@@ -6156,7 +6157,7 @@ const ItemManagement: React.FC = () => {
                             size="small"
                             title={
                               <Space>
-                                <DatabaseOutlined style={{ color: '#d97706' }} />
+                                <DatabaseOutlined style={{ color: token.colorWarning }} />
                                 <span style={{ fontWeight: 600 }}>Section 4 — UOM & Inventory</span>
                               </Space>
                             }
@@ -6212,25 +6213,52 @@ const ItemManagement: React.FC = () => {
                                 const baseUomObj = uoms.find((u) => u.id === watchedBaseUomId);
                                 const baseUomCodeUpper = (baseUomObj?.code || (baseUomObj as any)?.symbol || baseUomObj?.name || '').toUpperCase().trim();
                                 const isMeterBase = baseUomCodeUpper === 'M' || baseUomCodeUpper === 'MTR' || baseUomCodeUpper.includes('METER') || baseUomCodeUpper.includes('METRE');
+                                const coreWeightField = (
+                                  <Form.Item
+                                    name="weightPerMeter"
+                                    label={<span style={{ fontWeight: 600 }}>{isMeterBase ? 'Spiral / Core Weight per Meter (kg/m)' : 'Weight per Meter (kg/m)'}</span>}
+                                    extra={isMeterBase ? 'Used for upstream raw material deduction' : 'Enables conversion between kilograms and meters'}
+                                  >
+                                    <InputNumber
+                                      size={screens.xs ? 'large' : 'middle'} min={0} step={0.000001} precision={6}
+                                      style={{ width: '100%' }} placeholder={isMeterBase ? 'e.g. 0.045000' : 'Optional'}
+                                    />
+                                  </Form.Item>
+                                );
+                                if (!isMeterBase) return coreWeightField;
+
+                                const pvcWeight = watchedWeightPerMeter != null && watchedFinishedWeightPerMeter != null
+                                  ? Number(watchedFinishedWeightPerMeter) - Number(watchedWeightPerMeter)
+                                  : NaN;
                                 return (
-                                  <>
+                                  <div className="erp-form-responsive-grid" style={{ gridColumn: '1 / -1' }}>
+                                    {coreWeightField}
                                     <Form.Item
-                                      name="weightPerMeter"
-                                      label={<span style={{ fontWeight: 600 }}>{isMeterBase ? 'Spiral / Core Weight per Meter (kg/m)' : 'Weight per Meter (kg/m)'}</span>}
-                                      extra={isMeterBase ? 'Used strictly for upstream RM (strip/wire) deduction' : 'Enables KG ↔ METER'}
+                                      name="finishedWeightPerMeter"
+                                      label={<span style={{ fontWeight: 600 }}>Finished Weight per Meter (kg/m)</span>}
+                                      extra="Total weight after PVC coating"
                                     >
-                                      <InputNumber size={screens.xs ? 'large' : 'middle'} min={0} step={0.000001} style={{ width: '100%' }} placeholder={isMeterBase ? 'e.g. 0.045000' : 'Optional'} />
+                                      <InputNumber
+                                        size={screens.xs ? 'large' : 'middle'} min={0} step={0.000001} precision={6}
+                                        style={{ width: '100%' }} placeholder="e.g. 0.068000"
+                                      />
                                     </Form.Item>
-                                    {isMeterBase && (
-                                      <Form.Item
-                                        name="finishedWeightPerMeter"
-                                        label={<span style={{ fontWeight: 600 }}>Finished Weight per Meter (kg/m)</span>}
-                                        extra="Total weight after PVC coating (Gate Passes, Delivery & FG)"
-                                      >
-                                        <InputNumber size={screens.xs ? 'large' : 'middle'} min={0} step={0.000001} style={{ width: '100%' }} placeholder="e.g. 0.068000" />
+                                    {Number.isFinite(pvcWeight) && (
+                                      <Form.Item label={<span style={{ fontWeight: 600 }}>Net PVC Weight</span>} extra="Before any PE liner deduction">
+                                        <Tag style={{
+                                          marginInlineEnd: 0,
+                                          color: pvcWeight >= 0 ? token.colorSuccessText : token.colorWarningText,
+                                          background: pvcWeight >= 0 ? token.colorSuccessBg : token.colorWarningBg,
+                                          borderColor: pvcWeight >= 0 ? token.colorSuccessBorder : token.colorWarningBorder,
+                                          fontVariantNumeric: 'tabular-nums',
+                                        }}>
+                                          <output aria-label="Net PVC weight">
+                                            {pvcWeight.toFixed(6)} kg/m · {(pvcWeight * 1000).toFixed(2)} g/m
+                                          </output>
+                                        </Tag>
                                       </Form.Item>
                                     )}
-                                  </>
+                                  </div>
                                 );
                               })()}
                             </div>

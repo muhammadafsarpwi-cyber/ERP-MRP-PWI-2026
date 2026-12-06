@@ -206,7 +206,10 @@ export class ProductCostingService {
     const items: Array<any> = await this.dataSource.query(
       `SELECT i.id, i.item_code, i.name, i.weight_per_meter, i.finished_weight_per_meter, i.weight_per_piece,
               i.selling_price, i.production_in_item_id,
-              core.id AS core_id, core.item_code AS core_code, core.weight_per_meter AS core_wpm,
+              COALESCE(
+                CASE WHEN wip.item_code LIKE 'WIP-CS-%' THEN wip.weight_per_meter END,
+                CASE WHEN core.item_code LIKE 'WIP-CS-%' THEN core.weight_per_meter END
+              ) AS linked_core_wpm,
               core.production_in_item_id AS core_in_id
          FROM public.items i
          LEFT JOIN public.items wip ON wip.id = i.production_in_item_id
@@ -279,7 +282,7 @@ export class ProductCostingService {
       };
       for (const it of items) {
         const size = parseSizeMm(it.name);
-        const steel = num(it.core_wpm) > 0 ? num(it.core_wpm) * 1000 : num(it.weight_per_meter) * 1000;
+        const steel = num(it.weight_per_meter ?? it.linked_core_wpm) * 1000;
         const liner = size != null && usesPeLiner(it.item_code, it.name) ? linerBySize.get(size) ?? 0 : 0;
         const finished = num(it.finished_weight_per_meter) * 1000;
         const compoundGrams = finished > 0 ? Math.max(0, finished - steel - liner) : 0;
