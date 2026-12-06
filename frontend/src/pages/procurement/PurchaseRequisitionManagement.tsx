@@ -23,8 +23,9 @@ import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } fr
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
-import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
+import { ERPLine, DraggableResizableModal } from '../../components/shared';
 import { printHtmlContent } from '../../utils/printTemplates';
+import PurchaseRequisitionItems from './PurchaseRequisitionItems';
 
 interface PurchaseRequisition {
   id: string;
@@ -216,7 +217,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const watchedDivisionId = Form.useWatch('divisionId', form);
   const watchedWarehouseId = Form.useWatch('warehouseId', form);
   const watchedOrigin = Form.useWatch('purchaseType', form);
-  const selectedWarehouse = warehouses.find((w) => w.id === watchedWarehouseId);
+  const watchedCurrencyCode = Form.useWatch('currencyCode', form);
 
   // Filtered/prioritized options based on selected division
   const departmentOptions = React.useMemo(() => {
@@ -503,10 +504,11 @@ const PurchaseRequisitionManagement: React.FC = () => {
         setLineItems(pr.lines.map((l: any, idx: number) => ({
           id: `line-${idx + 1}`,
           itemId: l.itemId,
+          itemCode: l.itemCode || l.item?.itemCode,
           itemName: l.justification || l.description || l.itemName || l.item?.name,
           quantity: Number(l.quantity || 1),
           uomId: l.uomId,
-          uomCode: l.uom?.code || 'PCS',
+          uomCode: l.uom?.code || l.uomCode,
           rate: Number(l.estimatedUnitPrice || l.unitPrice || 0),
           lineTotal: Number(l.estimatedTotalPrice || l.estimatedAmount || 0),
         })));
@@ -1754,18 +1756,17 @@ const PurchaseRequisitionManagement: React.FC = () => {
           </Form.Item>
 
           {/* Requisition Line Items Table with Live Positive Inbound Stock Calculation */}
-          <ERPLineItems
-            companyId={companyId}
-            value={lineItems}
-            onChange={setLineItems}
-            context="purchase"
-            isPurchasable={true}
-            divisionId={watchedDivisionId}
-            warehouseId={watchedWarehouseId}
-            warehouseType={selectedWarehouse?.warehouseType}
-            label="Requisition Items"
-            showAvailability={true}
-          />
+          {modalVisible && (
+            <PurchaseRequisitionItems
+              key={`${companyId}:${watchedDivisionId ?? ''}`}
+              companyId={companyId}
+              divisionId={watchedDivisionId}
+              warehouseId={watchedWarehouseId}
+              currency={watchedOrigin === 'IMPORT' ? watchedCurrencyCode || 'USD' : 'PKR'}
+              lines={lineItems}
+              setLines={setLineItems}
+            />
+          )}
 
           <Row gutter={16} style={{ marginTop: 12 }}>
             <Col span={24}>
