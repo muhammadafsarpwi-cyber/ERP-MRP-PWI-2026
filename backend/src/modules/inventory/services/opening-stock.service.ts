@@ -28,6 +28,22 @@ export interface OpeningStockActorContext {
   actor?: AdminAuditActor;
 }
 
+export type OpeningStockPostPhase = 'validating' | 'writing' | 'finalizing';
+
+interface OpeningStockBalanceRow {
+  id: string;
+  item_id: string;
+  location_id: string | null;
+  batch_id: string | null;
+  uom_id: string;
+  on_hand: number;
+  reserved: number;
+  available: number;
+  status: string;
+  unit_cost: number | null;
+  average_cost: number | null;
+}
+
 const DEFAULT_COMPANY_ID = '7725aa04-a270-4314-9e82-90949cbe7791';
 
 @Injectable()
@@ -144,6 +160,82 @@ export class OpeningStockService implements OnModuleInit {
       [ledgerId, companyId],
     );
     if (line?.reference_number) await this.lockBatchReference(manager, companyId, line.reference_number);
+  }
+
+  private async writeOpeningBalances(
+    manager: EntityManager,
+    companyId: string,
+    warehouseId: string,
+    balances: OpeningStockBalanceRow[],
+    movements: Array<Pick<OpeningStockBalanceRow, 'item_id' | 'location_id' | 'batch_id' | 'uom_id' | 'unit_cost'> & { quantity: number }>,
+  ): Promise<void> {
+    const byItem = new Map<string, OpeningStockBalanceRow[]>();
+    const onHandByItem = new Map<string, number>();
+    for (const balance of balances) {
+      const rows = byItem.get(balance.item_id) ?? [];
+      rows.push(balance);
+      byItem.set(balance.item_id, rows);
+      if (balance.status === 'ACTIVE') {
+        onHandByItem.set(balance.item_id, (onHandByItem.get(balance.item_id) ?? 0) + Number(balance.on_hand || 0));
+      }
+    }
+
+    const changed = new Map<string, OpeningStockBalanceRow>();
+    // Apply receipts in file order to preserve balance selection and weighted costing for repeated items.
+    for (const line of movements) {
+      const rows = byItem.get(line.item_id) ?? [];
+      let balance: OpeningStockBalanceRow | undefined;
+      for (const row of rows) {
+        if (row.batch_id === line.batch_id && (!line.location_id || row.location_id === line.location_id) &&
+            (!balance || Number(row.on_hand) > Number(balance.on_hand))) {
+          balance = row;
+        }
+      }
+      if (!balance) {
+        balance = {
+          id: randomUUID(), item_id: line.item_id, location_id: line.location_id, batch_id: line.batch_id,
+          uom_id: line.uom_id, on_hand: 0, reserved: 0, available: 0,
+          status: 'ACTIVE', unit_cost: null, average_cost: null,
+        };
+        rows.push(balance);
+        byItem.set(line.item_id, rows);
+      }
+      balance.on_hand = Number((Number(balance.on_hand || 0) + line.quantity).toFixed(4));
+      balance.available = Number((balance.on_hand - Number(balance.reserved || 0)).toFixed(4));
+      changed.set(balance.id, balance);
+
+      const before = onHandByItem.get(line.item_id) ?? 0;
+      onHandByItem.set(line.item_id, before + line.quantity);
+      if (line.unit_cost === null) continue;
+      const active = rows.filter((row) => row.status === 'ACTIVE');
+      const costed = active.find((row) => Number(row.average_cost ?? row.unit_cost ?? 0) > 0);
+      const prevAverage = Number(costed?.average_cost ?? costed?.unit_cost ?? 0);
+      const average = before > 0 && prevAverage > 0
+        ? Number(((before * prevAverage + line.quantity * line.unit_cost) / (before + line.quantity)).toFixed(4))
+        : line.unit_cost;
+      for (const row of active) {
+        row.unit_cost = line.unit_cost;
+        row.average_cost = average;
+        changed.set(row.id, row);
+      }
+    }
+
+    await manager.query(
+      `INSERT INTO inventory_balances (
+         id, company_id, warehouse_id, item_id, location_id, batch_id, uom_id, on_hand,
+         reserved, available, status, unit_cost, average_cost
+       )
+       SELECT id, $1, $2, item_id, location_id, batch_id, uom_id, on_hand,
+              reserved, available, status, unit_cost, average_cost
+         FROM jsonb_to_recordset($3::jsonb) AS balance(
+           id uuid, item_id uuid, location_id uuid, batch_id uuid, uom_id uuid,
+           on_hand numeric, reserved numeric, available numeric, status text, unit_cost numeric, average_cost numeric
+         )
+       ON CONFLICT (id) DO UPDATE SET on_hand = EXCLUDED.on_hand,
+         available = EXCLUDED.available, unit_cost = EXCLUDED.unit_cost,
+         average_cost = EXCLUDED.average_cost, updated_at = NOW()`,
+      [companyId, warehouseId, JSON.stringify([...changed.values()])],
+    );
   }
 
   private async resolveErpUserId(manager: EntityManager, rawUserId?: string): Promise<string | null> {
@@ -303,6 +395,7 @@ export class OpeningStockService implements OnModuleInit {
   async postOpeningStock(
     dto: PostOpeningStockDto,
     userId?: string,
+    onPhase?: (phase: OpeningStockPostPhase) => void,
   ): Promise<{
     batchId: string;
     referenceNumber: string;
@@ -317,21 +410,47 @@ export class OpeningStockService implements OnModuleInit {
       throw new BadRequestException('Opening stock must have at least one line');
     }
 
-    const companyId = dto.companyId || DEFAULT_COMPANY_ID;
+    onPhase?.('validating');
+    const companyId = (dto.companyId || DEFAULT_COMPANY_ID).toLowerCase();
+    const warehouseId = dto.warehouseId.toLowerCase();
     const txDate = dto.transactionDate ? new Date(dto.transactionDate) : new Date();
-    const source = (dto.source || (dto.lines.length > 5 ? 'IMPORT' : 'MANUAL')).toUpperCase().slice(0, 30);
+    if (!Number.isFinite(txDate.getTime())) throw new BadRequestException('Invalid opening stock posting date.');
 
-    return this.runInTransaction(async (manager) => {
+    const source = (dto.source || (dto.lines.length > 5 ? 'IMPORT' : 'MANUAL')).toUpperCase().slice(0, 30);
+    const movements = dto.lines.map((line, index) => {
+      const quantity = Number(Number(line.quantity).toFixed(4));
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        throw new BadRequestException(`Line #${index + 1}: Opening quantity must be greater than 0.`);
+      }
+      const rate = Number(line.unitCost || 0);
+      const unitCost = Number.isFinite(rate) && rate > 0 ? rate : null;
+      return {
+        id: randomUUID(),
+        ledger_id: randomUUID(),
+        line_no: index + 1,
+        item_id: line.itemId.toLowerCase(),
+        uom_id: line.uomId.toLowerCase(),
+        location_id: line.locationId?.toLowerCase() || null,
+        batch_id: line.batchId?.toLowerCase() || null,
+        batch_number: line.batchNumber || null,
+        serial_number: line.serialNumber || null,
+        notes: line.notes || null,
+        quantity,
+        unit_cost: unitCost,
+        total_cost: unitCost === null ? 0 : Number((quantity * unitCost).toFixed(4)),
+      };
+    });
+
+    return this.dataSource.transaction(async (manager) => {
       await this.lockBatchReference(manager, companyId, dto.referenceNumber);
       const resolvedUserId = await this.resolveErpUserId(manager, userId);
-      const whRows: Array<{ id: string; name: string; division_id: string | null }> = await manager.query(
-        `SELECT id, name, division_id FROM warehouses WHERE id = $1 AND company_id = $2 LIMIT 1`,
-        [dto.warehouseId, companyId],
+      const [warehouse] = await manager.query(
+        'SELECT division_id FROM warehouses WHERE id = $1 AND company_id = $2',
+        [warehouseId, companyId],
       );
-      const warehouseRow = whRows?.[0] || null;
-      const divisionId = warehouseRow?.division_id || null;
+      if (!warehouse) throw new BadRequestException('The selected warehouse does not belong to this company.');
+      const divisionId = warehouse.division_id;
 
-      // Check existing batch header for same (company, referenceNumber, warehouse)
       const existingBatchRows: Array<{
         id: string;
         status: string;
@@ -352,186 +471,146 @@ export class OpeningStockService implements OnModuleInit {
         );
       }
 
-      // Preload existing on-hand quantities for all distinct items in 1 query
-      const uniqueItemIds = Array.from(new Set(dto.lines.map((l) => l.itemId).filter(Boolean)));
-      const onHandByItem = new Map<string, number>();
-      if (uniqueItemIds.length > 0) {
-        const prevRows: Array<{ item_id: string; prev_qty: string | number }> = await manager.query(
-          `SELECT item_id, COALESCE(SUM(on_hand), 0) AS prev_qty
-             FROM inventory_balances
-            WHERE company_id = $1 AND warehouse_id = $2 AND status = 'ACTIVE' AND item_id = ANY($3::uuid[])
-            GROUP BY item_id`,
-          [companyId, dto.warehouseId, uniqueItemIds],
-        );
-        for (const r of prevRows || []) {
-          onHandByItem.set(r.item_id, Number(r.prev_qty || 0));
-        }
+      const itemIds = [...new Set(movements.map((line) => line.item_id))];
+      // Match InventoryBalanceService locks, including items with no existing balance row.
+      await manager.query(
+        `SELECT pg_advisory_xact_lock(hashtext('inventory_balance:' || $1 || ':' || ids.item_id || ':' || $2))
+           FROM unnest($3::text[]) AS ids(item_id)
+          ORDER BY ids.item_id COLLATE "C"`,
+        [companyId, warehouseId, itemIds],
+      );
+
+      const [stock] = await manager.query(
+        `WITH balances AS (
+           SELECT b.id, b.item_id, b.location_id, b.batch_id, b.uom_id, b.on_hand, b.reserved, b.available,
+                  b.status, b.unit_cost, b.average_cost
+             FROM inventory_balances b
+            WHERE b.company_id = $1 AND b.warehouse_id = $2 AND b.item_id = ANY($3::uuid[])
+            ORDER BY b.item_id, b.id
+            FOR UPDATE
+         ), invalid AS (
+           SELECT line.line_no
+             FROM jsonb_to_recordset($4::jsonb) AS line(
+               line_no int, item_id uuid, uom_id uuid, location_id uuid, batch_id uuid
+             )
+             LEFT JOIN items i ON i.id = line.item_id AND i.company_id = $1
+             LEFT JOIN uoms u ON u.id = line.uom_id AND (u.company_id IS NULL OR u.company_id = $1)
+             LEFT JOIN warehouse_locations l ON l.id = line.location_id AND l.warehouse_id = $2
+             LEFT JOIN batches b ON b.id = line.batch_id AND b.item_id = line.item_id AND b.company_id = $1
+            WHERE i.id IS NULL OR u.id IS NULL OR (line.location_id IS NOT NULL AND l.id IS NULL)
+               OR (line.batch_id IS NOT NULL AND b.id IS NULL)
+            ORDER BY line.line_no LIMIT 1
+         )
+         SELECT (SELECT line_no FROM invalid) AS invalid_line,
+                COALESCE((SELECT jsonb_agg(balances ORDER BY item_id, id) FROM balances), '[]'::jsonb) AS balances`,
+        [companyId, warehouseId, itemIds, JSON.stringify(movements)],
+      );
+      if (stock.invalid_line != null) {
+        throw new BadRequestException(`Line #${stock.invalid_line}: Invalid item, unit of measure, location, or batch.`);
       }
 
-      const batchRowId = existingBatchRows?.[0]?.id || randomUUID();
-      const baseLineNo = Number(existingBatchRows?.[0]?.line_count || 0);
-      let addedQty = 0;
-      let addedVal = 0;
+      const batchRowId = existingBatchRows[0]?.id || randomUUID();
+      const baseLineNo = Number(existingBatchRows[0]?.line_count || 0);
+      onPhase?.('writing');
 
-      if (!existingBatchRows?.[0]) {
+      if (!existingBatchRows[0]) {
         await manager.query(
           `INSERT INTO opening_stock_batches (
              id, company_id, reference_number, warehouse_id, division_id, transaction_date,
              status, line_count, total_quantity, total_value, source, notes, created_by
            ) VALUES ($1, $2, $3, $4, $5, $6, 'POSTED', 0, 0, 0, $7, $8, $9)`,
-          [
-            batchRowId,
-            companyId,
-            dto.referenceNumber,
-            dto.warehouseId,
-            divisionId,
-            txDate,
-            source,
-            dto.notes || null,
-            resolvedUserId,
-          ],
+          [batchRowId, companyId, dto.referenceNumber, warehouseId, divisionId, txDate, source, dto.notes || null, resolvedUserId],
         );
       }
 
-      const results: any[] = [];
-      const costUpdates: Array<{ itemId: string; cost: number }> = [];
-
-      for (let i = 0; i < dto.lines.length; i++) {
-        const line = dto.lines[i];
-        const qty = Number(line.quantity);
-        if (!Number.isFinite(qty) || qty <= 0) {
-          throw new BadRequestException(`Line #${i + 1}: Opening quantity must be greater than 0.`);
-        }
-
-        let batchId = line.batchId || undefined;
-        if (line.batchNumber && !batchId) {
-          const existingLot: Array<{ id: string }> = await manager.query(
-            `SELECT id FROM batches WHERE company_id = $1 AND item_id = $2 AND batch_number = $3 LIMIT 1`,
-            [companyId, line.itemId, line.batchNumber],
-          );
-          if (existingLot?.[0]?.id) {
-            batchId = existingLot[0].id;
-          } else {
-            const batch = await this.batchService.create(
-              {
-                companyId,
-                itemId: line.itemId,
-                warehouseId: dto.warehouseId,
-                batchNumber: line.batchNumber,
-                quantity: qty,
-              },
-              userId,
-            );
-            batchId = batch.id;
-          }
-        }
-
-        const prevOnHand = onHandByItem.get(line.itemId) || 0;
-        const enteredCost =
-          line.unitCost !== undefined && line.unitCost !== null && Number(line.unitCost) > 0
-            ? Number(line.unitCost)
-            : null;
-        const lineTotalCost =
-          enteredCost !== null ? Number((qty * enteredCost).toFixed(4)) : 0;
-
-        const ledgerEntry = await this.ledgerService.create(
-          {
-            companyId,
-            transactionType: 'OPENING',
-            transactionDate: txDate,
-            itemId: line.itemId,
-            warehouseId: dto.warehouseId,
-            locationId: line.locationId,
-            quantity: qty,
-            unitCost: enteredCost,
-            totalCost: enteredCost !== null ? lineTotalCost : null,
-            uomId: line.uomId,
-            direction: 'IN',
-            referenceType: 'OPENING_STOCK',
-            referenceId: batchRowId,
-            referenceNumber: dto.referenceNumber,
-            batchId,
-            serialNumber: line.serialNumber || undefined,
-            notes: line.notes || undefined,
-            divisionId,
-            createdBy: resolvedUserId || undefined,
-          },
-          manager,
-        );
-
-        await this.balanceService.updateBalance(
-          companyId,
-          line.itemId,
-          dto.warehouseId,
-          line.locationId || null,
-          batchId || null,
-          line.uomId,
-          qty,
-          'IN',
-          manager,
-        );
-
-        if (enteredCost !== null && enteredCost > 0) {
-          await this.balanceService.updateWeightedAverageCost(
-            companyId,
-            line.itemId,
-            dto.warehouseId,
-            qty,
-            enteredCost,
-            prevOnHand,
-            manager,
-          );
-          costUpdates.push({ itemId: line.itemId, cost: enteredCost });
-        }
-
-        onHandByItem.set(line.itemId, prevOnHand + qty);
-        addedQty += qty;
-        addedVal += lineTotalCost;
-
+      const lots = movements.filter((line) => line.batch_number && !line.batch_id);
+      if (lots.length) {
+        const lotRows = JSON.stringify(lots);
         await manager.query(
-          `INSERT INTO opening_stock_batch_lines (
-             id, batch_row_id, line_no, ledger_id, item_id, uom_id,
-             quantity, unit_cost, total_cost, batch_id, batch_number, serial_number, notes
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-          [
-            randomUUID(),
-            batchRowId,
-            baseLineNo + i + 1,
-            ledgerEntry.id,
-            line.itemId,
-            line.uomId,
-            qty,
-            enteredCost ?? 0,
-            lineTotalCost,
-            batchId || null,
-            line.batchNumber || null,
-            line.serialNumber || null,
-            line.notes || null,
-          ],
+          `INSERT INTO batches (company_id, warehouse_id, item_id, batch_number, quantity, created_by, updated_by)
+           SELECT DISTINCT ON (item_id, batch_number) $1, $2, item_id, batch_number, quantity, $3, $3
+             FROM jsonb_to_recordset($4::jsonb) AS lot(item_id uuid, batch_number text, quantity numeric, line_no int)
+            ORDER BY item_id, batch_number, line_no
+           ON CONFLICT (batch_number, item_id, company_id) DO NOTHING`,
+          [companyId, warehouseId, resolvedUserId, lotRows],
         );
-
-        results.push({
-          ledgerId: ledgerEntry.id,
-          itemId: line.itemId,
-          quantity: qty,
-          unitCost: enteredCost,
-          totalCost: lineTotalCost,
-          batchId: batchId || null,
-        });
+        const resolvedLots: Array<{ line_no: number; id: string }> = await manager.query(
+          `SELECT lot.line_no, b.id
+             FROM jsonb_to_recordset($2::jsonb) AS lot(item_id uuid, batch_number text, line_no int)
+             JOIN batches b ON b.company_id = $1 AND b.item_id = lot.item_id AND b.batch_number = lot.batch_number`,
+          [companyId, lotRows],
+        );
+        const lotIds = new Map(resolvedLots.map((lot) => [lot.line_no, lot.id]));
+        for (const line of lots) {
+          line.batch_id = lotIds.get(line.line_no) ?? null;
+          if (!line.batch_id) throw new BadRequestException(`Line #${line.line_no}: The stock lot could not be resolved.`);
+        }
       }
 
-      for (const cu of costUpdates) {
+      await manager.query(
+        `WITH lines AS (
+           SELECT * FROM jsonb_to_recordset($7::jsonb) AS line(
+             id uuid, ledger_id uuid, line_no int, item_id uuid, uom_id uuid, location_id uuid, batch_id uuid,
+             batch_number text, serial_number text, notes text, quantity numeric, unit_cost numeric, total_cost numeric
+           )
+         ), ledger AS (
+           INSERT INTO stock_ledger (
+             id, company_id, division_id, warehouse_id, transaction_type, transaction_date, direction,
+             reference_id, reference_type, reference_number, created_by, item_id, uom_id, location_id,
+             batch_id, serial_number, notes, quantity, unit_cost, total_cost
+           )
+           SELECT ledger_id, $1, $2, $3, 'OPENING', $4, 'IN', $5, 'OPENING_STOCK', $6, $8,
+                  item_id, uom_id, location_id, batch_id, serial_number, notes, quantity, unit_cost,
+                  CASE WHEN unit_cost IS NOT NULL THEN total_cost END
+             FROM lines
+           RETURNING id
+         )
+         INSERT INTO opening_stock_batch_lines (
+           id, batch_row_id, line_no, ledger_id, item_id, uom_id, quantity, unit_cost, total_cost,
+           batch_id, batch_number, serial_number, notes
+         )
+         SELECT lines.id, $5, line_no + $9::int, ledger.id, item_id, uom_id, quantity, COALESCE(unit_cost, 0),
+                total_cost, batch_id, batch_number, serial_number, notes
+           FROM lines JOIN ledger ON ledger.id = lines.ledger_id`,
+        [companyId, divisionId, warehouseId, txDate, batchRowId, dto.referenceNumber, JSON.stringify(movements), resolvedUserId, baseLineNo],
+      );
+
+      await this.writeOpeningBalances(manager, companyId, warehouseId, stock.balances, movements);
+
+      onPhase?.('finalizing');
+      const firstRates = new Map<string, number>();
+      let addedQty = 0;
+      let addedVal = 0;
+      const results = movements.map((line) => {
+        addedQty += line.quantity;
+        addedVal += line.total_cost;
+        if (line.unit_cost !== null && !firstRates.has(line.item_id)) {
+          firstRates.set(line.item_id, line.unit_cost);
+        }
+        return {
+          ledgerId: line.ledger_id,
+          itemId: line.item_id,
+          quantity: line.quantity,
+          unitCost: line.unit_cost,
+          totalCost: line.total_cost,
+          batchId: line.batch_id,
+        };
+      });
+
+      if (firstRates.size) {
         await manager.query(
-          `UPDATE items
-              SET cost_price = $1
-            WHERE id = $2 AND company_id = $3 AND (cost_price IS NULL OR cost_price = 0)`,
-          [cu.cost, cu.itemId, companyId],
-        );
-        await manager.query(
-          `UPDATE machine_components
-              SET unit_cost = $1
-            WHERE item_id = $2 AND company_id = $3 AND is_active = true AND (unit_cost IS NULL OR unit_cost = 0)`,
-          [cu.cost, cu.itemId, companyId],
+          `WITH rates AS (
+             SELECT * FROM unnest($2::uuid[], $3::numeric[]) AS rate(item_id, unit_cost)
+           ), item_costs AS (
+             UPDATE items i SET cost_price = rates.unit_cost
+               FROM rates
+              WHERE i.id = rates.item_id AND i.company_id = $1 AND COALESCE(i.cost_price, 0) = 0
+           )
+           UPDATE machine_components mc SET unit_cost = rates.unit_cost
+             FROM rates
+            WHERE mc.item_id = rates.item_id AND mc.company_id = $1 AND mc.is_active = true
+              AND COALESCE(mc.unit_cost, 0) = 0`,
+          [companyId, [...firstRates.keys()], [...firstRates.values()]],
         );
       }
 
@@ -556,7 +635,7 @@ export class OpeningStockService implements OnModuleInit {
           id: batchRowId,
           company_id: companyId,
           reference_number: dto.referenceNumber,
-          warehouse_id: dto.warehouseId,
+          warehouse_id: warehouseId,
           division_id: divisionId,
           transaction_date: txDate,
         },
@@ -570,7 +649,7 @@ export class OpeningStockService implements OnModuleInit {
       return {
         batchId: batchRowId,
         referenceNumber: dto.referenceNumber,
-        warehouseId: dto.warehouseId,
+        warehouseId,
         status: 'POSTED',
         posted: results.length,
         totalQuantity: addedQty,

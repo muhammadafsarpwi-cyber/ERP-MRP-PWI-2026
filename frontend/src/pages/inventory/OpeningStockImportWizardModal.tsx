@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Modal,
   Steps,
@@ -35,6 +35,7 @@ import {
   FileExcelOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
+import type { AxiosProgressEvent } from 'axios';
 import dayjs, { Dayjs } from 'dayjs';
 import apiService from '../../services/api';
 import {
@@ -48,6 +49,28 @@ import {
 } from '../../utils/openingStockSpreadsheet';
 
 const { Text } = Typography;
+
+const postingPhases = {
+  validating: { label: 'Validating rows', completedPhases: 0 },
+  writing: { label: 'Writing ledger & stock balances', completedPhases: 1 },
+  finalizing: { label: 'Finalizing batch', completedPhases: 2 },
+} as const;
+
+type PostingPhase = keyof typeof postingPhases;
+
+interface PostedBatch {
+  batchId: string;
+  referenceNumber: string;
+  warehouseId: string;
+  posted: number;
+  totalQuantity: number;
+  totalValue: number;
+}
+
+type PostingEvent =
+  | { type: 'progress'; phase: PostingPhase }
+  | { type: 'complete'; data: PostedBatch }
+  | { type: 'error'; message: string | string[] };
 
 export interface OpeningStockImportWizardModalProps {
   open: boolean;
@@ -77,14 +100,7 @@ export interface OpeningStockImportWizardModalProps {
     divisionId?: string,
     warehouseId?: string,
   ) => void;
-  onBatchPosted: (result: {
-    batchId: string;
-    referenceNumber: string;
-    warehouseId: string;
-    posted: number;
-    totalQuantity: number;
-    totalValue: number;
-  }) => void;
+  onBatchPosted: (result: PostedBatch) => void;
   onViewHistory: () => void;
 }
 
@@ -107,6 +123,7 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
 }) => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
+  const wasOpen = useRef(false);
 
   const [step, setStep] = useState<0 | 1 | 2>(0);
   const [divisionId, setDivisionId] = useState<string | undefined>(initialDivisionId);
@@ -122,9 +139,10 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
 
   // Step 3 execution & summary
   const [executing, setExecuting] = useState(false);
-  const [progressCount, setProgressCount] = useState({ current: 0, total: 0, percent: 0 });
+  const [phase, setPhase] = useState<PostingPhase | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [postResult, setPostResult] = useState<{
-    status: 'success' | 'error';
+    status: 'success' | 'error' | 'unknown';
     referenceNumber: string;
     postedCount: number;
     totalQuantity: number;
@@ -135,7 +153,7 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
   } | null>(null);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpen.current) {
       setStep(0);
       setDivisionId(initialDivisionId);
       setWarehouseId(initialWarehouseId);
@@ -147,8 +165,10 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
       setHideSkippedInAll(false);
       setExecuting(false);
       setPostResult(null);
-      setProgressCount({ current: 0, total: 0, percent: 0 });
+      setPhase(null);
+      setElapsedMs(0);
     }
+    wasOpen.current = open;
   }, [open, initialDivisionId, initialWarehouseId, initialDate, initialReference]);
 
   const scopedWarehouses = useMemo(() => {
@@ -222,11 +242,13 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
     let ready = 0;
     let skipped = 0;
     let error = 0;
+    let zeroRate = 0;
     let totalQty = 0;
     let totalVal = 0;
     for (const r of rows) {
       if (r.status === 'READY') {
         ready += 1;
+        if (r.unitCost <= 0) zeroRate += 1;
         totalQty += r.quantity;
         totalVal += r.quantity * r.unitCost;
       } else if (r.status === 'SKIPPED') {
@@ -235,7 +257,7 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
         error += 1;
       }
     }
-    return { total: rows.length, ready, skipped, error, totalQty, totalVal };
+    return { total: rows.length, ready, skipped, error, zeroRate, totalQty, totalVal };
   }, [rows]);
 
   const displayedRows = useMemo(() => {
@@ -309,24 +331,37 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
     setStep(2);
     setExecuting(true);
     setPostResult(null);
-    const totalItems = readyRows.length;
-    setProgressCount({ current: 0, total: totalItems, percent: 10 });
-
-    // Smooth responsive progress ticks while executing the single atomic bulk transaction
-    const ticker = window.setInterval(() => {
-      setProgressCount((prev) => {
-        if (prev.percent >= 88) return prev;
-        const nextPct = Math.min(88, prev.percent + 14);
-        const nextCurrent = Math.min(totalItems, Math.max(1, Math.round((nextPct / 100) * totalItems)));
-        return { current: nextCurrent, total: totalItems, percent: nextPct };
-      });
-    }, 120);
+    setPhase(null);
+    setElapsedMs(0);
+    const started = performance.now();
+    const updateElapsed = () => setElapsedMs(performance.now() - started);
+    const ticker = window.setInterval(updateElapsed, 200);
+    let consumed = 0;
+    let result: PostedBatch | undefined;
+    let rejection: string | undefined;
+    const readEvents = (text: string) => {
+      let boundary = text.indexOf('\n', consumed);
+      while (boundary !== -1) {
+        const record = text.slice(consumed, boundary);
+        consumed = boundary + 1;
+        const event = JSON.parse(record) as PostingEvent;
+        if (event.type === 'progress') {
+          updateElapsed();
+          setPhase(event.phase);
+        } else if (event.type === 'complete') {
+          result = event.data;
+        } else if (event.type === 'error') {
+          rejection = Array.isArray(event.message) ? event.message.join('. ') : event.message;
+        }
+        boundary = text.indexOf('\n', consumed);
+      }
+    };
 
     try {
       const payload = {
         warehouseId,
         referenceNumber: cleanRef,
-        transactionDate: postingDate ? postingDate.toISOString() : new Date().toISOString(),
+        transactionDate: postingDate.toISOString(),
         source: 'IMPORT',
         lines: readyRows.map((r) => ({
           itemId: r.matchedItemId!,
@@ -339,45 +374,61 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
         })),
       };
 
-      const res = await apiService.post<any>('/inventory/opening-stock/bulk', payload);
-      const data = res?.data || res;
-
+      const response = await apiService.post<string>('/inventory/opening-stock/bulk/progress', payload, {
+        responseType: 'text',
+        silent: true,
+        onDownloadProgress: ({ event }: AxiosProgressEvent) => {
+          const request = event?.target as XMLHttpRequest | null;
+          if (request?.getResponseHeader('Content-Type')?.includes('application/x-ndjson')) {
+            try {
+              readEvents(request.responseText);
+            } catch {
+              // A final completion event is still required to confirm the commit.
+            }
+          }
+        },
+      });
+      readEvents(response);
+    } catch (error) {
+      const response = (error as { response?: { status: number; data?: string } }).response;
+      // Request rejection before posting begins is conclusive. A lost stream can
+      // also happen after commit, so it must never be presented as a rollback.
+      if (response && [400, 401, 403, 404, 413, 422].includes(response.status)) {
+        try {
+          const { message } = JSON.parse(response.data || '{}');
+          rejection = Array.isArray(message) ? message.join('. ') : message || 'The server rejected the import request.';
+        } catch {
+          rejection = 'The server rejected the import request.';
+        }
+      }
+    } finally {
       window.clearInterval(ticker);
-      setProgressCount({ current: totalItems, total: totalItems, percent: 100 });
+      updateElapsed();
+      setExecuting(false);
+    }
+
+    if (result) {
       setPostResult({
         status: 'success',
-        referenceNumber: data?.referenceNumber || cleanRef,
-        postedCount: Number(data?.posted || totalItems),
-        totalQuantity: Number(data?.totalQuantity ?? counts.totalQty),
-        totalValue: Number(data?.totalValue ?? counts.totalVal),
+        referenceNumber: result.referenceNumber,
+        postedCount: result.posted,
+        totalQuantity: result.totalQuantity,
+        totalValue: result.totalValue,
         skippedCount: counts.skipped,
         failedCount: counts.error,
       });
-
-      onBatchPosted({
-        batchId: data?.batchId || '',
-        referenceNumber: data?.referenceNumber || cleanRef,
-        warehouseId,
-        posted: Number(data?.posted || totalItems),
-        totalQuantity: Number(data?.totalQuantity ?? counts.totalQty),
-        totalValue: Number(data?.totalValue ?? counts.totalVal),
-      });
-    } catch (err: any) {
-      window.clearInterval(ticker);
-      const rawMsg = err?.response?.data?.message || err?.message || 'Atomic batch posting failed';
-      setProgressCount({ current: 0, total: totalItems, percent: 0 });
+      onBatchPosted(result);
+    } else {
       setPostResult({
-        status: 'error',
+        status: rejection ? 'error' : 'unknown',
         referenceNumber: cleanRef,
         postedCount: 0,
         totalQuantity: 0,
         totalValue: 0,
         skippedCount: counts.skipped,
-        failedCount: totalItems,
-        errorMessage: Array.isArray(rawMsg) ? rawMsg.join('; ') : String(rawMsg),
+        failedCount: readyRows.length,
+        errorMessage: rejection,
       });
-    } finally {
-      setExecuting(false);
     }
   };
 
@@ -496,9 +547,9 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
       width: 110,
       align: 'center',
       render: (st: ValidatedOpeningStockRow['status']) => {
-        if (st === 'READY') return <Tag color="success" style={{ margin: 0 }}>Ready</Tag>;
-        if (st === 'SKIPPED') return <Tag color="default" style={{ margin: 0 }}>Skipped</Tag>;
-        return <Tag color="error" style={{ margin: 0 }}>Error</Tag>;
+        if (st === 'READY') return <Tag style={successPill}>Ready</Tag>;
+        if (st === 'SKIPPED') return <Tag style={contextPill}>Skipped</Tag>;
+        return <Tag style={{ margin: 0, color: token.colorErrorText, background: token.colorErrorBg, borderColor: token.colorErrorBorder }}>Error</Tag>;
       },
     },
     {
@@ -536,6 +587,47 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
     },
   ];
 
+  const card = {
+    background: token.colorBgContainer,
+    border: `1px solid ${token.colorBorderSecondary}`,
+    borderRadius: token.borderRadiusLG,
+    boxShadow: token.boxShadowTertiary,
+    padding: token.paddingMD,
+  };
+  const contextPill = {
+    margin: 0,
+    borderRadius: token.borderRadiusLG,
+    color: token.colorTextSecondary,
+    background: token.colorBgContainer,
+    borderColor: token.colorBorderSecondary,
+  };
+  const warningPill = {
+    ...contextPill,
+    color: token.colorWarningText,
+    background: token.colorWarningBg,
+    borderColor: token.colorWarning,
+  };
+  const successPill = {
+    ...contextPill,
+    color: token.colorSuccessText,
+    background: token.colorSuccessBg,
+    borderColor: token.colorSuccess,
+  };
+  const activePhase = phase ? postingPhases[phase] : null;
+  const completedPhases = activePhase?.completedPhases ?? 0;
+  const processedItems = postResult?.status === 'success' ? postResult.postedCount : phase === 'finalizing' ? counts.ready : 0;
+  const speed = elapsedMs > 0 ? Math.round(processedItems * 1000 / elapsedMs) : 0;
+  const seconds = Math.floor(elapsedMs / 1000);
+  const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}s`;
+  const telemetry = (
+    <Space wrap>
+      <Tag style={warningPill}>Speed: {speed.toLocaleString()} items/sec</Tag>
+      <Tag style={{ ...contextPill, fontVariantNumeric: 'tabular-nums' }}>Elapsed: {elapsed}</Tag>
+    </Space>
+  );
+
+  const warehouseName = warehouses.find((warehouse) => warehouse.id === warehouseId)?.name;
+
   return (
     <Modal
       open={open}
@@ -544,16 +636,38 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
       maskClosable={!executing}
       centered
       width={1140}
+      styles={{
+        content: {
+          border: `1.5px solid ${token.colorBorderSecondary}`,
+          borderRadius: token.borderRadiusLG,
+          boxShadow: token.boxShadowSecondary,
+        },
+      }}
       title={
-        <Space size={8}>
-          <FileExcelOutlined style={{ color: token.colorPrimary, fontSize: 18 }} />
-          <span>Opening Stock Excel / CSV Import Wizard</span>
-        </Space>
+        <div style={{ ...card, background: token.colorFillAlter, paddingInlineEnd: token.paddingXL }}>
+          <Space align="start" size={token.marginMD}>
+            <FileExcelOutlined style={{
+              color: token.colorWarning,
+              background: token.colorWarningBg,
+              border: `1px solid ${token.colorWarningBorder}`,
+              borderRadius: token.borderRadiusLG,
+              fontSize: token.fontSizeXL,
+              padding: token.paddingSM,
+            }} />
+            <Space direction="vertical" size={token.marginXXS}>
+              <Text strong style={{ fontSize: token.fontSizeLG }}>Opening Stock Excel / CSV Import Wizard</Text>
+              <Space wrap>
+                <Tag style={contextPill}>Division: {selectedDivisionName}</Tag>
+                <Tag style={contextPill}>Warehouse: {warehouseName || 'Select a warehouse'}</Tag>
+              </Space>
+            </Space>
+          </Space>
+        </div>
       }
       footer={null}
       destroyOnHidden
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginMD }}>
         <Steps
           current={step}
           size="small"
@@ -566,16 +680,16 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
 
         {/* STEP 1: UPLOAD & SCOPE */}
         {step === 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ ...card, display: 'flex', flexDirection: 'column', gap: token.marginMD }}>
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-                gap: 10,
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))',
+                gap: token.marginSM,
                 background: token.colorFillAlter,
                 border: `1px solid ${token.colorBorderSecondary}`,
-                borderRadius: 8,
-                padding: 12,
+                borderRadius: token.borderRadius,
+                padding: token.paddingSM,
               }}
             >
               <div>
@@ -668,25 +782,25 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
 
         {/* STEP 2: VALIDATION & PREVIEW */}
         {step === 1 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <Space wrap size={8}>
-                <Tag style={{ margin: 0, padding: '4px 10px', fontWeight: 600 }}>
-                  File: {fileName}
-                </Tag>
-                <Tag color="blue" style={{ margin: 0, padding: '4px 10px', fontWeight: 700 }}>
-                  Total Rows in File: {counts.total}
-                </Tag>
-                <Tag color="success" style={{ margin: 0, padding: '4px 10px', fontWeight: 700 }}>
-                  Ready to Import (Qty &gt; 0): {counts.ready}
-                </Tag>
-                <Tag color="default" style={{ margin: 0, padding: '4px 10px', fontWeight: 600 }}>
-                  Skipped (Empty / Zero Qty): {counts.skipped}
-                </Tag>
-                <Tag color={counts.error > 0 ? 'error' : 'default'} style={{ margin: 0, padding: '4px 10px', fontWeight: 700 }}>
-                  Validation Errors: {counts.error}
-                </Tag>
-              </Space>
+          <div style={{ ...card, display: 'flex', flexDirection: 'column', gap: token.marginSM }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: token.marginSM }}>
+              {[
+                { label: 'Total Lines', value: counts.total, accent: token.colorPrimary, background: token.colorPrimaryBg },
+                { label: 'Valid & Ready', value: counts.ready, accent: token.colorSuccess, background: token.colorSuccessBg },
+                { label: 'Zero-Rate / Alerts', value: counts.zeroRate, accent: token.colorWarning, background: token.colorWarningBg },
+                { label: 'Errors', value: counts.error, accent: token.colorError, background: token.colorErrorBg },
+              ].map(({ label, value, accent, background }) => (
+                <div key={label} style={{ ...card, background, padding: token.paddingSM, borderInlineStart: `3px solid ${accent}` }}>
+                  <Text type="secondary">{label}</Text>
+                  <Text strong style={{ display: 'block', fontSize: token.fontSizeXL, fontVariantNumeric: 'tabular-nums' }}>
+                    {value.toLocaleString()}
+                  </Text>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: token.marginXS }}>
+              <Text type="secondary">File: {fileName}</Text>
 
               <Space wrap size={8}>
                 {counts.error > 0 && (
@@ -705,8 +819,11 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
                 type="warning"
                 showIcon
                 message={`${counts.error} row(s) have validation errors`}
-                description="Fix quantities, UOMs, or uncheck problematic rows inline below, or download the Error Rows CSV. You can also post only the valid Ready rows right away."
+                description="Correct the rows in the preview, skip them, or download the error rows as a CSV. Only ready rows will be posted."
               />
+            )}
+            {counts.zeroRate > 0 && (
+              <Alert type="warning" showIcon message={`${counts.zeroRate} ready rows have a zero unit cost. Review the rates before posting.`} />
             )}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -786,39 +903,26 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
 
         {/* STEP 3: LIVE BATCH EXECUTION & SUMMARY */}
         {step === 2 && (
-          <div style={{ padding: '12px 0' }}>
+          <div style={card}>
             {executing && (
-              <div
-                style={{
-                  background: token.colorFillAlter,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  borderRadius: 10,
-                  padding: '20px 24px',
-                }}
-              >
-                <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text strong style={{ fontSize: 15 }}>
-                      Processing {progressCount.current} of {progressCount.total} items atomically...
-                    </Text>
-                    <Tag color="processing" style={{ margin: 0, fontWeight: 700 }}>
-                      {progressCount.percent}%
-                    </Tag>
-                  </div>
-                  <Progress percent={progressCount.percent} status="active" />
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    Writing ledger IN entries, syncing warehouse inventory balances, and calculating weighted average unit costs for Batch {referenceNumber}.
+              <Space direction="vertical" size={token.marginSM} style={{ width: '100%' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: token.marginXS }}>
+                  <Text strong aria-live="polite" style={{ fontSize: token.fontSizeLG }}>
+                    {activePhase?.label || 'Sending rows to the server'}
                   </Text>
-                </Space>
-              </div>
+                  {telemetry}
+                </div>
+                <Progress percent={Math.round(completedPhases / 3 * 100)} status="active" strokeColor={token.colorPrimary} />
+                <Text type="secondary">{completedPhases} of 3 phases complete · {counts.ready.toLocaleString()} items in this batch</Text>
+              </Space>
             )}
 
             {!executing && postResult?.status === 'success' && (
               <Result
                 status="success"
-                icon={<CheckCircleOutlined />}
-                title={`Opening Stock Batch Posted (${postResult.referenceNumber})`}
-                subTitle="All ready items have been posted atomically to the stock ledger and warehouse inventory balances."
+                icon={<CheckCircleOutlined style={{ color: token.colorSuccess }} />}
+                title="Opening Stock Batch Posted"
+                subTitle={telemetry}
                 extra={[
                   <Button
                     key="history"
@@ -835,12 +939,13 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
                   </Button>,
                 ]}
               >
+                <Progress percent={100} status="success" strokeColor={token.colorSuccess} />
                 <Descriptions bordered size="small" column={2}>
-                  <Descriptions.Item label="Batch Reference #">
+                  <Descriptions.Item label="Batch Reference">
                     <Text strong style={{ fontFamily: 'monospace' }}>{postResult.referenceNumber}</Text>
                   </Descriptions.Item>
-                  <Descriptions.Item label="Items Posted">
-                    <Tag color="green" style={{ margin: 0, fontWeight: 700 }}>{postResult.postedCount}</Tag>
+                  <Descriptions.Item label="Total Items">
+                    <Tag style={successPill}>{postResult.postedCount.toLocaleString()}</Tag>
                   </Descriptions.Item>
                   <Descriptions.Item label="Total Quantity">
                     <Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -862,16 +967,16 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
               </Result>
             )}
 
-            {!executing && postResult?.status === 'error' && (
+            {!executing && postResult && postResult.status !== 'success' && (
               <Result
-                status="error"
-                icon={<CloseCircleOutlined />}
-                title="Opening Stock Import Failed (Rolled Back)"
-                subTitle={postResult.errorMessage || 'Transaction failed cleanly with zero partial changes.'}
+                status={postResult.status === 'error' ? 'error' : 'warning'}
+                icon={postResult.status === 'error' ? <CloseCircleOutlined style={{ color: token.colorError }} /> : undefined}
+                title={postResult.status === 'error' ? 'Opening Stock Import Failed' : 'Posting Status Unknown'}
+                subTitle={postResult.errorMessage || `Check Batch History for ${postResult.referenceNumber} before posting again.`}
                 extra={[
-                  <Button key="back" type="primary" onClick={() => setStep(1)}>
-                    Back to Validation Preview
-                  </Button>,
+                  postResult.status === 'error'
+                    ? <Button key="back" type="primary" onClick={() => setStep(1)}>Back to Validation Preview</Button>
+                    : <Button key="history" type="primary" onClick={() => { onClose(); onViewHistory(); }}>Open Batch History</Button>,
                   <Button key="close" onClick={onClose}>
                     Close
                   </Button>,

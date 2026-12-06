@@ -1,5 +1,6 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, HttpCode, HttpStatus, Req } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, HttpCode, HttpStatus, HttpException, Req, Res } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { OpeningStockService } from '../services/opening-stock.service';
 import { OpeningStockBatchActionDto, PostOpeningStockDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
@@ -87,6 +88,38 @@ export class OpeningStockController {
       data: result,
       message: `Opening stock batch ${result.referenceNumber} posted: ${result.posted} items`,
     };
+  }
+
+  @Post('bulk/progress')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('inventory.opening_stock.create')
+  @ApiOperation({ summary: 'Post opening stock and stream transaction progress as NDJSON' })
+  async streamBulkPostOpeningStock(@Req() req: any, @Body() dto: PostOpeningStockDto, @Res() res: Response) {
+    dto.companyId = this.resolveCompanyId(req, dto.companyId);
+    dto.source = dto.source || 'IMPORT';
+    res.status(HttpStatus.OK).set({
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+    });
+    const send = (event: object) => {
+      if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`);
+    };
+    try {
+      const data = await this.openingStockService.postOpeningStock(dto, this.resolveErpUserId(req), (phase) => {
+        send({ type: 'progress', phase });
+      });
+      const { lines, ...summary } = data;
+      send({ type: 'complete', data: summary });
+    } catch (error) {
+      const response = error instanceof HttpException ? error.getResponse() : null;
+      const message = typeof response === 'object' && response && 'message' in response
+        ? response.message
+        : response || 'Opening stock could not be posted.';
+      send({ type: 'error', message });
+    } finally {
+      if (!res.destroyed) res.end();
+    }
   }
 
   @Post('batches/:referenceNumber/reverse')
