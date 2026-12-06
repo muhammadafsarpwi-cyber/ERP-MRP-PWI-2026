@@ -437,9 +437,66 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const canEditItem = (row: any) => !isPe || isAdmin || canInDivision('item.update', row.divisionId);
   const canCreatePo = !isPe || isAdmin || can('procurement.order.create');
   const canCreatePr = !isPe || isAdmin || can('procurement.requisition.create');
+  const formatPrimaryQuantity = (quantity: number) =>
+    `${formatDecimal(quantity, isPe && Math.abs(quantity % 1) >= 0.005 ? 2 : 0)} ${unit}`;
+  const formatSecondaryKg = (quantity: number, row?: { gramsPerMeter?: number | null }) =>
+    isPe && row?.gramsPerMeter ? `${formatDecimal((quantity * row.gramsPerMeter) / 1000, 2)} KG` : null;
   const formatQuantity = (quantity: number, row?: { gramsPerMeter?: number | null }) => {
-    const primary = `${formatDecimal(quantity, digits)} ${unit}`;
-    return isPe && row?.gramsPerMeter ? `${primary} / ${formatDecimal(quantity * row.gramsPerMeter / 1000, 3)} KG` : primary;
+    const primary = formatPrimaryQuantity(quantity);
+    const secondary = formatSecondaryKg(quantity, row);
+    return secondary ? `${primary} / ${secondary}` : primary;
+  };
+  const renderStackedQuantity = (
+    quantity: number,
+    row?: { gramsPerMeter?: number | null },
+    options?: {
+      color?: string;
+      fontSize?: number;
+      prefix?: string;
+      suffix?: string;
+      align?: 'left' | 'center' | 'right';
+      secondaryColor?: string;
+    },
+  ) => {
+    const primary = `${options?.prefix ?? ''}${formatPrimaryQuantity(quantity)}${options?.suffix ?? ''}`;
+    const secondary = formatSecondaryKg(quantity, row);
+    const alignItems =
+      options?.align === 'left' ? 'flex-start' : options?.align === 'center' ? 'center' : 'flex-end';
+    return (
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems,
+          lineHeight: 1.25,
+          fontVariantNumeric: 'tabular-nums',
+        }}
+      >
+        <span
+          style={{
+            fontWeight: 800,
+            fontSize: options?.fontSize ?? 13.5,
+            color: options?.color ?? token.colorText,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {primary}
+        </span>
+        {secondary && (
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              color: options?.secondaryColor ?? token.colorTextSecondary,
+              whiteSpace: 'nowrap',
+              marginTop: 1,
+            }}
+          >
+            {secondary}
+          </span>
+        )}
+      </div>
+    );
   };
   const screens = Grid.useBreakpoint();
   const isControlled = dataSource !== undefined;
@@ -1213,7 +1270,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     const kilograms = timePhasedPlan.matrixRows.reduce((total, row) => total + (
       field === 'currentFg' && row.baseUom === 'KG' ? row.available
         : Number(valueOf(row) || 0) * Number(row.gramsPerMeter || 0) / 1000), 0);
-    return `${formatQuantity(quantity)} / ${formatDecimal(kilograms, 3)} KG`;
+    return `${formatPrimaryQuantity(quantity)} / ${formatDecimal(kilograms, 2)} KG`;
   };
 
   const getExportOptions = useCallback(
@@ -1263,7 +1320,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     {
       title: isPe ? 'PE Liner Product / Parent FG' : 'Nipple Product',
       key: 'itemName',
-      width: 240,
+      width: 225,
+      minWidth: 210,
       fixed: 'left',
       render: (_: any, r: any) => {
         const spokeSets: any[] = Array.isArray(r.linkedSpokeSets) ? r.linkedSpokeSets : [];
@@ -1402,8 +1460,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 fontWeight: 700,
                 color: token.colorText,
                 fontSize: 13,
-                lineHeight: 1.25,
-                whiteSpace: 'nowrap',
+                lineHeight: 1.3,
+                whiteSpace: 'normal',
+                wordBreak: 'break-word',
               }}
             >
               {r.itemName}
@@ -1457,6 +1516,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       title: 'Pending Order',
       key: 'pendingOrderCol',
       width: 150,
+      minWidth: 145,
       align: 'right',
       render: (_: any, r: any) => {
         const totalOrd = Math.max(0, Number(r.totalDemand || 0));
@@ -1465,14 +1525,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           0,
           Number(r.netPendingOrder !== undefined ? r.netPendingOrder : Math.max(0, totalOrd - totalDisp)),
         );
-        const uom = r.uom || 'GRS';
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <span style={{ fontWeight: 800, fontSize: 13.5, color: token.colorText }}>
-              {formatQuantity(netPendOrder, r)}
-            </span>
-            <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
-              Ord: <strong>{formatDecimal(totalOrd, 0)}</strong> · Disp:{' '}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
+            {renderStackedQuantity(netPendOrder, r, { color: token.colorText })}
+            <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
+              Gross Ord: <strong>{formatDecimal(totalOrd, 0)}</strong> · Disp:{' '}
               <strong style={{ color: token.colorSuccessText }}>{formatDecimal(totalDisp, 0)}</strong>
             </span>
           </div>
@@ -1482,7 +1539,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     {
       title: isPe ? 'Packed / Produced' : 'Packed (with Nipple)',
       key: 'packedWithNippleCol',
-      width: 165,
+      width: 155,
+      minWidth: 150,
       align: 'right',
       render: (_: any, r: any) => {
         const packedFgr = Math.max(0, Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? r.totalPackedInSpokes ?? 0));
@@ -1507,11 +1565,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               </div>
             }
           >
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: token.colorInfo }}>
-                {formatQuantity(packedFgr, r)}
-              </span>
-              <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
+              {renderStackedQuantity(packedFgr, r, { color: token.colorInfo })}
+              <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
                 SOC {formatDecimal(socFgr, 0)} · Safety {formatDecimal(safetyFgr, 0)}
                 {unassignedFgr > 0 ? ` · Other ${formatDecimal(unassignedFgr, 0)}` : ''}
               </span>
@@ -1523,7 +1579,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     {
       title: isPe ? 'Without PE Liner' : 'Without Nipple',
       key: 'withoutNippleCol',
-      width: 130,
+      width: 145,
+      minWidth: 140,
       align: 'right',
       render: (_: any, r: any) => {
         const wnFgr = Math.max(0, Number(r.withoutNippleCartonsFgr || 0));
@@ -1532,11 +1589,23 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const uom = r.uom || 'GRS';
         return (
           <Tooltip title={isPe ? 'Only recorded PE Liner omission lots still in work-in-progress stock are included.' : 'Batches awaiting nipple installation.'}>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: wnFgr > 0 ? token.colorWarningText : token.colorTextTertiary }}>
-                {isPe ? r.withoutLinerTracked ? formatQuantity(wnFgr, r) : 'Not Tracked' : `${formatDecimal(wnFgr, 0)} ${uom}`}
-              </span>
-              <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
+              {isPe ? (
+                r.withoutLinerTracked ? (
+                  renderStackedQuantity(wnFgr, r, {
+                    color: wnFgr > 0 ? token.colorWarningText : token.colorTextTertiary,
+                  })
+                ) : (
+                  <span style={{ fontWeight: 700, fontSize: 13, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                    Not Tracked
+                  </span>
+                )
+              ) : (
+                <span style={{ fontWeight: 800, fontSize: 13.5, color: wnFgr > 0 ? token.colorWarningText : token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                  {formatDecimal(wnFgr, 0)} {uom}
+                </span>
+              )}
+              <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
                 {wnBatches > 0
                   ? `${formatDecimal(wnCartons, 0)} CTN · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}`
                   : isPe ? 'Excluded from finished stock' : 'None'}
@@ -1550,6 +1619,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       title: isPe ? 'Balance to Produce' : 'Balance to Pack',
       key: 'balanceToPackCol',
       width: 155,
+      minWidth: 150,
       align: 'right',
       render: (_: any, r: any) => {
         const netPendOrder = Math.max(0, Number(r.netPendingOrder || 0));
@@ -1573,11 +1643,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               </div>
             }
           >
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: remToPack > 0 ? token.colorErrorText : token.colorSuccessText }}>
-                {formatQuantity(remToPack, r)}
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: 115 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
+              {renderStackedQuantity(remToPack, r, {
+                color: remToPack > 0 ? token.colorErrorText : token.colorSuccessText,
+              })}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', maxWidth: 118 }}>
                 <Progress
                   percent={pctPacked}
                   size="small"
@@ -1585,7 +1655,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   strokeColor={pctPacked >= 100 ? token.colorSuccess : token.colorInfo}
                   style={{ margin: 0, flex: 1 }}
                 />
-                <span style={{ fontSize: 10, color: token.colorTextSecondary, fontWeight: 600 }}>{pctPacked}%</span>
+                <span style={{ fontSize: 10, color: token.colorTextSecondary, fontWeight: 600, whiteSpace: 'nowrap' }}>{pctPacked}%</span>
               </div>
             </div>
           </Tooltip>
@@ -1593,13 +1663,22 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       },
     },
     {
-      title: (
+      title: isPe ? (
         <>
-{isPe ? 'Unpacked / Available PE Liner Stock' : <>Unpacked Stock <br /> (SPI-NP-006)</>}
+          Unpacked / Available
+          <br />
+          PE Liner Stock
+        </>
+      ) : (
+        <>
+          Unpacked Stock
+          <br />
+          (SPI-NP-006)
         </>
       ),
       key: 'unpackedStockCol',
-      width: 155,
+      width: 165,
+      minWidth: 155,
       align: 'right',
       render: (_: any, r: any) => {
         const currentFg = Math.max(
@@ -1611,15 +1690,32 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           0,
           Number(r.packableFromStockGrs ?? Math.min(currentFg, remToPack)),
         );
-        const uom = r.uom || 'GRS';
+        const packableKg = formatSecondaryKg(packableNow, r);
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <span style={{ fontWeight: 800, fontSize: 13.5, color: token.colorSuccess }}>
-              {isPe && r.baseUom === 'KG' && !r.gramsPerMeter ? `${formatDecimal(r.available, 3)} KG · Rate Required` : formatQuantity(currentFg, r)}
-            </span>
-            <span style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
-              Packable: <strong style={{ color: token.colorText }}>{formatQuantity(packableNow, r)}</strong>
-            </span>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
+            {isPe && r.baseUom === 'KG' && !r.gramsPerMeter ? (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.25 }}>
+                <span style={{ fontWeight: 800, fontSize: 13.5, color: token.colorSuccess, whiteSpace: 'nowrap' }}>
+                  {formatDecimal(r.available, 2)} KG
+                </span>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: token.colorWarningText, whiteSpace: 'nowrap' }}>
+                  Rate Required
+                </span>
+              </div>
+            ) : (
+              renderStackedQuantity(currentFg, r, { color: token.colorSuccess })
+            )}
+            <div style={{ fontSize: 10.5, color: token.colorTextSecondary, textAlign: 'right', lineHeight: 1.3, whiteSpace: 'normal' }}>
+              Packable:{' '}
+              <strong style={{ color: token.colorText, whiteSpace: 'nowrap' }}>
+                {formatPrimaryQuantity(packableNow)}
+              </strong>
+              {packableKg && (
+                <div style={{ fontSize: 10, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                  {packableKg}
+                </div>
+              )}
+            </div>
           </div>
         );
       },
@@ -1634,7 +1730,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       ),
       dataIndex: 'balance',
       key: 'balance',
-      width: 170,
+      width: 185,
+      minWidth: 175,
       align: 'center',
       render: (_: any, r: any) => {
         const currentFg = Math.max(
@@ -1648,30 +1745,37 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         if (isPe && r.needsPlanningReview) return <PlannerTag color="warning">Review Units</PlannerTag>;
         const isShortage = finalShortage > 0;
         const surplusGrs = Math.max(0, Number(r.stockSurplus ?? currentFg - remToPack));
-        const uom = r.uom || 'GRS';
+        const positionQty = isShortage ? finalShortage : surplusGrs;
+        const positionKg = formatSecondaryKg(positionQty, r);
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
             <PlannerTag
               color={isShortage ? 'error' : 'success'}
               icon={isShortage ? <ExclamationCircleOutlined /> : <CheckCircleOutlined />}
               style={{
                 margin: 0,
                 fontWeight: 800,
-                fontSize: 12,
+                fontSize: 11.5,
                 padding: '2px 9px',
                 borderRadius: 12,
                 whiteSpace: 'nowrap',
               }}
             >
               {isShortage
-                ? `${formatQuantity(finalShortage, r)} Deficit`
-                : `+${formatQuantity(surplusGrs, r)} Surplus`}
+                ? `${formatPrimaryQuantity(finalShortage)} Deficit`
+                : `+${formatPrimaryQuantity(surplusGrs)} Surplus`}
             </PlannerTag>
+            {positionKg && (
+              <span style={{ fontSize: 11, fontWeight: 600, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
+                {positionKg}
+              </span>
+            )}
             <span
               style={{
                 fontSize: 10,
                 fontWeight: 600,
                 color: isShortage ? token.colorErrorText : token.colorSuccessText,
+                whiteSpace: 'nowrap',
               }}
             >
               {isShortage
@@ -1693,19 +1797,21 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         </>
       ),
       key: 'forecastAndSafetyStock',
-      width: 165,
+      width: 180,
+      minWidth: 175,
       align: 'right',
       render: (_: any, r: any) => {
-        const uom = r.uom || 'GRS';
         const forecast3M = Number(r.threeMonthForecast || 0);
         const safetyBuffer = Number(r.safetyStockBuffer || 0);
         const recOrder = Number(r.recommendedOrderQty || 0);
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <span style={{ fontWeight: 800, fontSize: 13, color: token.colorPrimaryText }}>
-              Target: {formatQuantity(recOrder, r)}
-            </span>
-            <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
+            {renderStackedQuantity(recOrder, r, {
+              prefix: 'Target: ',
+              fontSize: 13,
+              color: token.colorPrimaryText,
+            })}
+            <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
               {isPe ? 'Lead:' : '3M:'} <strong style={{ color: token.colorPrimaryText }}>{formatDecimal(forecast3M, 0)}</strong> · Buf:{' '}
               <strong style={{ color: token.colorWarningText }}>{formatDecimal(safetyBuffer, 0)}</strong>
             </span>
@@ -1727,6 +1833,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           ),
           key: 'leadTimeCoverage',
           width: 195,
+          minWidth: 185,
           align: 'right',
           render: (_: any, r: any) => {
             const effUsage = Number(r.effectiveMonthlyUsage || 0);
@@ -1738,10 +1845,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             const stockoutStr = r.projectedStockoutDate
               ? dayjs(r.projectedStockoutDate).format('DD MMM YYYY')
               : '—';
+            const orderTodayKg = formatSecondaryKg(orderToday, r);
             return (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
                 <Space size={4}>
-                  <span style={{ fontSize: 11, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                  <span style={{ fontSize: 11, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
                     {formatDecimal(effUsage, 0)}/mo
                   </span>
                   <PlannerTag
@@ -1754,17 +1862,31 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 </Space>
                 <PlannerTag
                   color={isOrderToday ? (cov < 2 ? 'red' : 'orange') : 'green'}
-                  style={{ margin: 0, fontWeight: 700, fontSize: 10.5, borderRadius: 6 }}
+                  style={{ margin: 0, fontWeight: 700, fontSize: 10.5, borderRadius: 6, whiteSpace: 'nowrap' }}
                 >
                   {isOrderToday
                     ? `ORDER TODAY (${leadM}M Lead)`
                     : `Covered ${cov >= 999 ? '999' : cov.toFixed(1)}M`}
                 </PlannerTag>
-                <span style={{ fontSize: 10, color: isOrderToday ? token.colorErrorText : token.colorTextTertiary, fontWeight: isOrderToday ? 700 : 400, fontVariantNumeric: 'tabular-nums' }}>
-                  {isOrderToday
-                    ? `Order: ${formatQuantity(orderToday, r)} · Out: ${stockoutStr}`
-                    : `Stockout: ${stockoutStr}`}
-                </span>
+                {isOrderToday ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.25 }}>
+                    <span style={{ fontSize: 10.5, color: token.colorErrorText, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                      Order: {formatPrimaryQuantity(orderToday)}
+                    </span>
+                    {orderTodayKg && (
+                      <span style={{ fontSize: 10, color: token.colorTextSecondary, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                        {orderTodayKg}
+                      </span>
+                    )}
+                    <span style={{ fontSize: 10, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                      Out: {stockoutStr}
+                    </span>
+                  </div>
+                ) : (
+                  <span style={{ fontSize: 10, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                    Stockout: {stockoutStr}
+                  </span>
+                )}
               </div>
             );
           },
@@ -1778,7 +1900,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             </>
           ),
           key: 'linkedPurchaseOrders',
-          width: 215,
+          width: 220,
+          minWidth: 210,
           align: 'right',
           fixed: 'right',
           render: (_: any, r: any) => {
@@ -1960,31 +2083,37 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       ]
     : [];
 
-  const headerCellProps = useCallback(
-    () => ({
-      style: {
-        whiteSpace: 'normal' as const,
-        wordBreak: 'normal' as const,
-        lineHeight: 1.25,
-        padding: '10px 8px',
-        background: token.colorBgElevated,
-        borderBottom: `1.5px solid ${token.colorBorder}`,
-        fontSize: 11,
-        fontWeight: 700,
-        letterSpacing: '0.02em',
-      },
-    }),
-    [token.colorBorder, token.colorBgElevated],
-  );
-
   const summaryColumns = useMemo(
     () =>
-      [...baseColumns, ...inventoryExtraColumns].map((col) => ({
-        ...col,
-        onHeaderCell: headerCellProps,
-      })),
+      [...baseColumns, ...inventoryExtraColumns].map((col) => {
+        const minW = col.minWidth ?? col.width;
+        return {
+          ...col,
+          onHeaderCell: () => ({
+            style: {
+              whiteSpace: 'normal' as const,
+              wordBreak: 'normal' as const,
+              lineHeight: 1.3,
+              padding: '10px 12px',
+              minWidth: minW,
+              background: token.colorBgElevated,
+              borderBottom: `1.5px solid ${token.colorBorder}`,
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: '0.02em',
+            },
+          }),
+          onCell: () => ({
+            style: {
+              padding: '10px 12px',
+              minWidth: minW,
+              verticalAlign: 'middle' as const,
+            },
+          }),
+        };
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [baseColumns, inventoryExtraColumns, headerCellProps],
+    [baseColumns, inventoryExtraColumns, token.colorBorder, token.colorBgElevated],
   );
 
   // Excel-Style Time-Phased Shipment Projection Columns
@@ -2589,7 +2718,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             },
             {
               key: 'deficit',
-              label: isPe ? 'Net Deficit / In-Transit POs (4M Lead Time + 1M Safety)' : 'Net Deficit / In-Transit POs',
+              label: isPe ? 'Net Position & Import Cover' : 'Net Deficit / In-Transit POs',
+              subtitle: isPe ? '4M Lead Time + 1M Safety' : undefined,
               value: `${formatTotal('netDeficitRequired')} Deficit`,
               extraValue: isInventoryMode ? `PO: ${formatTotal('openPoPendingQty')}` : undefined,
               valColor: totals.netDeficitRequired > 0 ? token.colorError : token.colorSuccess,
@@ -2638,10 +2768,33 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 11.5, color: token.colorTextSecondary, fontWeight: 600 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: token.colorTextSecondary,
+                      fontWeight: 600,
+                      lineHeight: 1.3,
+                      whiteSpace: 'normal',
+                      overflowWrap: 'break-word',
+                    }}
+                  >
                     {kpi.label}
                   </div>
+                  {'subtitle' in kpi && kpi.subtitle && (
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        color: token.colorTextTertiary,
+                        fontWeight: 500,
+                        lineHeight: 1.25,
+                        marginTop: 1,
+                        whiteSpace: 'normal',
+                      }}
+                    >
+                      {kpi.subtitle}
+                    </div>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', marginTop: 3 }}>
                     <span style={{ fontSize: 18, fontWeight: 800, color: kpi.valColor, lineHeight: 1.2 }}>
                       {kpi.value}
@@ -2713,7 +2866,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             dataSource={rows}
             rowKey="itemCode"
             pagination={false}
-            scroll={{ x: isInventoryMode ? 1360 : 1060 }}
+            tableLayout="auto"
+            scroll={{ x: 'max-content' }}
             columns={summaryColumns}
           />
         )}
