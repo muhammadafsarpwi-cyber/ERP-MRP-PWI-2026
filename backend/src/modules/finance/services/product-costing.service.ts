@@ -80,6 +80,11 @@ export const parseSizeMm = (name: string | null | undefined): number | null => {
   return m ? Number(m[1]) : null;
 };
 
+function usesPeLiner(itemCode: string, name: string): boolean {
+  return /^CCD-FGR-00[1-5]$/i.test(itemCode)
+    || /(?:^|[^a-z0-9])2\s*p(?=$|[^a-z0-9])/i.test(name);
+}
+
 @Injectable()
 export class ProductCostingService {
   private readonly logger = new Logger(ProductCostingService.name);
@@ -275,7 +280,7 @@ export class ProductCostingService {
       for (const it of items) {
         const size = parseSizeMm(it.name);
         const steel = num(it.core_wpm) > 0 ? num(it.core_wpm) * 1000 : num(it.weight_per_meter) * 1000;
-        const liner = size != null ? linerBySize.get(size) ?? 0 : 0;
+        const liner = size != null && usesPeLiner(it.item_code, it.name) ? linerBySize.get(size) ?? 0 : 0;
         const finished = num(it.finished_weight_per_meter) * 1000;
         const compoundGrams = finished > 0 ? Math.max(0, finished - steel - liner) : 0;
         recipeDefaults.set(it.id, {
@@ -342,8 +347,10 @@ export class ProductCostingService {
       .map((it) => {
         const base = recipeDefaults.get(it.id)!;
         const saved = (profile.recipes || {})[it.id] || {};
+        const linerApplicable = divisionKey === 'CCD' && usesPeLiner(it.item_code, it.name);
         const recipe: CostingRecipe = { ...base };
         for (const k of Object.keys(base) as Array<keyof CostingRecipe>) {
+          if (k === 'linerGrams' && divisionKey === 'CCD' && !linerApplicable) continue;
           if (saved[k] !== undefined && saved[k] !== null && Number.isFinite(Number(saved[k]))) recipe[k] = num(saved[k]);
         }
         const price = priceByItem.get(it.id);
@@ -369,6 +376,7 @@ export class ProductCostingService {
           itemCode: it.item_code,
           itemName: it.name,
           sizeMm: parseSizeMm(it.name),
+          linerApplicable,
           producedQty: round(out?.qty ?? 0, 2),
           entryCount: out?.entries ?? 0,
           recipe,
@@ -377,14 +385,7 @@ export class ProductCostingService {
           sellingPriceSource: sellingSource,
         };
       })
-      .sort((a, b) => {
-        if (divisionKey === 'CCD') {
-          const sa = a.sizeMm ?? 999;
-          const sb = b.sizeMm ?? 999;
-          if (sa !== sb) return sa - sb;
-        }
-        return a.itemCode.localeCompare(b.itemCode, 'en', { numeric: true });
-      });
+      .sort((a, b) => a.itemCode.localeCompare(b.itemCode, 'en', { numeric: true }));
 
     const overheadRows = await this.dataSource.query(
       `SELECT ${OVERHEAD_SELECT}, notes, updated_at FROM public.finance_costing_overheads

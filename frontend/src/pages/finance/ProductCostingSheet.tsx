@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -24,7 +24,7 @@ import {
   Typography,
   theme,
 } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
+import type { ColumnsType, TableRef } from 'antd/es/table';
 import {
   CalculatorOutlined,
   ExperimentOutlined,
@@ -142,6 +142,7 @@ const ProductCostingSheet: React.FC = () => {
   const [presets, setPresets] = useState<OverheadPreset[]>([]);
   const [recipeDrawerOpen, setRecipeDrawerOpen] = useState(false);
   const [focusItemId, setFocusItemId] = useState<string | null>(null);
+  const recipeTable = useRef<TableRef>(null);
   const [savingOverheads, setSavingOverheads] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileDirty, setProfileDirty] = useState(false);
@@ -508,6 +509,7 @@ const ProductCostingSheet: React.FC = () => {
                 min={0}
                 precision={2}
                 value={recipes[r.product.itemId]?.linerGrams}
+                disabled={r.product.linerApplicable === false}
                 onChange={(v) => updateRecipe(r.product.itemId, 'linerGrams', v)}
                 style={{ width: '100%' }}
                 aria-label="PE liner grams"
@@ -601,7 +603,9 @@ const ProductCostingSheet: React.FC = () => {
     },
   ];
 
-  const drawerRows = focusItemId ? [...rows].sort((a, b) => (a.product.itemId === focusItemId ? -1 : b.product.itemId === focusItemId ? 1 : 0)) : rows;
+  const drawerRows = division === 'SPOKE' && focusItemId
+    ? [...rows].sort((a, b) => (a.product.itemId === focusItemId ? -1 : b.product.itemId === focusItemId ? 1 : 0))
+    : rows;
 
   return (
     <div>
@@ -836,7 +840,7 @@ const ProductCostingSheet: React.FC = () => {
               <Divider style={{ margin: '12px 0' }} />
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {division === 'CCD'
-                  ? 'Grams / Meter are pulled from the spiral core weight, the verified PE liner mapping by size, and the finished casing weight (PVC = finished − steel − liner).'
+                  ? 'PVC grams per meter equal finished casing weight minus steel and the PE liner used on 2P cables.'
                   : 'Grams / Piece are pulled from the spoke set weight less the paired nipple; nipple cost per gross comes from the active BOM or the nipple item.'}
               </Text>
               <Table<CostingRow>
@@ -940,6 +944,9 @@ const ProductCostingSheet: React.FC = () => {
         width={Math.min(1100, typeof window !== 'undefined' ? window.innerWidth - 40 : 1100)}
         open={recipeDrawerOpen}
         onClose={() => setRecipeDrawerOpen(false)}
+        afterOpenChange={(open) => {
+          if (open && division === 'CCD' && focusItemId) recipeTable.current?.scrollTo({ key: focusItemId });
+        }}
         extra={
           canSave && (
             <Button type="primary" icon={<SaveOutlined />} onClick={saveProfile} loading={savingProfile}>
@@ -961,6 +968,7 @@ const ProductCostingSheet: React.FC = () => {
           {division === 'CCD' && rateField('peLiner', 'PE Liner Rate (PKR / KG)')}
         </Row>
         <Table<CostingRow>
+          ref={recipeTable}
           size="small"
           bordered
           rowKey={(r) => r.product.itemId}

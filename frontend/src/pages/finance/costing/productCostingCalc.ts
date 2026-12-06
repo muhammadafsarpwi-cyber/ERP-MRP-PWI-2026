@@ -20,6 +20,7 @@ export interface CostingProduct {
   itemCode: string;
   itemName: string;
   sizeMm: number | null;
+  linerApplicable?: boolean;
   producedQty: number;
   entryCount: number;
   recipe: CostingRecipe;
