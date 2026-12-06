@@ -1434,13 +1434,13 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                         </div>
                       </div>
                     </div>
-                    {withoutNipple > 0 && (
+                    {!isPe && withoutNipple > 0 && (
                       <div style={{ marginTop: 4 }}>
                         <PlannerTag
                           color="warning"
                           style={{ margin: 0, fontSize: 10, fontWeight: 600, padding: '0 6px' }}
                         >
-                          {isPe ? 'Without PE Liner' : 'Without Nipple'}: {isPe ? formatQuantity(withoutNipple, r) : `${formatDecimal(withoutNipple, 0)} ${sUom}`}
+                          Without Nipple: {`${formatDecimal(withoutNipple, 0)} ${sUom}`}
                           {wnBatches > 0 ? ` · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}` : ''}
                           {wnCartons > 0 ? ` · ${formatDecimal(wnCartons, 0)} CTN` : ''}
                         </PlannerTag>
@@ -1576,45 +1576,37 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         );
       },
     },
-    {
-      title: isPe ? 'Without PE Liner' : 'Without Nipple',
-      key: 'withoutNippleCol',
-      width: 145,
-      minWidth: 140,
-      align: 'right',
-      render: (_: any, r: any) => {
-        const wnFgr = Math.max(0, Number(r.withoutNippleCartonsFgr || 0));
-        const wnBatches = Math.max(0, Number(r.withoutNippleBatchCount || 0));
-        const wnCartons = Math.max(0, Number(r.withoutNippleCartonCount || 0));
-        const uom = r.uom || 'GRS';
-        return (
-          <Tooltip title={isPe ? 'Only recorded PE Liner omission lots still in work-in-progress stock are included.' : 'Batches awaiting nipple installation.'}>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
-              {isPe ? (
-                r.withoutLinerTracked ? (
-                  renderStackedQuantity(wnFgr, r, {
-                    color: wnFgr > 0 ? token.colorWarningText : token.colorTextTertiary,
-                  })
-                ) : (
-                  <span style={{ fontWeight: 700, fontSize: 13, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
-                    Not Tracked
-                  </span>
-                )
-              ) : (
-                <span style={{ fontWeight: 800, fontSize: 13.5, color: wnFgr > 0 ? token.colorWarningText : token.colorTextTertiary, whiteSpace: 'nowrap' }}>
-                  {formatDecimal(wnFgr, 0)} {uom}
-                </span>
-              )}
-              <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
-                {wnBatches > 0
-                  ? `${formatDecimal(wnCartons, 0)} CTN · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}`
-                  : isPe ? 'Excluded from finished stock' : 'None'}
-              </span>
-            </div>
-          </Tooltip>
-        );
-      },
-    },
+    ...(!isPe
+      ? [
+          {
+            title: 'Without Nipple',
+            key: 'withoutNippleCol',
+            width: 145,
+            minWidth: 140,
+            align: 'right',
+            render: (_: any, r: any) => {
+              const wnFgr = Math.max(0, Number(r.withoutNippleCartonsFgr || 0));
+              const wnBatches = Math.max(0, Number(r.withoutNippleBatchCount || 0));
+              const wnCartons = Math.max(0, Number(r.withoutNippleCartonCount || 0));
+              const uom = r.uom || 'GRS';
+              return (
+                <Tooltip title="Batches awaiting nipple installation.">
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
+                    <span style={{ fontWeight: 800, fontSize: 13.5, color: wnFgr > 0 ? token.colorWarningText : token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                      {formatDecimal(wnFgr, 0)} {uom}
+                    </span>
+                    <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
+                      {wnBatches > 0
+                        ? `${formatDecimal(wnCartons, 0)} CTN · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}`
+                        : 'None'}
+                    </span>
+                  </div>
+                </Tooltip>
+              );
+            },
+          },
+        ]
+      : []),
     {
       title: isPe ? 'Balance to Produce' : 'Balance to Pack',
       key: 'balanceToPackCol',
