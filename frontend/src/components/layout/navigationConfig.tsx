@@ -366,7 +366,6 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/inventory/reports', label: 'Reports', icon: BarChartOutlined, color: 'violet', permissions: ['inventory.reports.view'] },
       { key: '/inventory/nipple-demand', label: 'Nipple Demand & Balance', icon: BuildOutlined, color: 'cyan', permissions: ['inventory.nipple_demand.view'] },
       { key: '/inventory/pe-liner-demand', label: 'PE Liner Demand & Balance', icon: BuildOutlined, color: 'cyan', permissions: ['inventory.view'] },
-      { key: '/inventory/import-demand', label: 'Imported Materials Demand', icon: BuildOutlined, color: 'primary', permissions: ['inventory.view'] },
     ],
   },
 

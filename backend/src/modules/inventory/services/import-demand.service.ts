@@ -27,13 +27,18 @@ export interface ImportDemandUpdate {
   safetyBufferMonths?: number;
 }
 
-const PE_LINER_PARENTS = [
-  ['CCD-FGR-001', 'CCD-221002'], ['CCD-FGR-002', 'CCD-212003'], ['CCD-FGR-003', 'CCD-221004'],
-  ['CCD-FGR-004', 'CCD-221013'], ['CCD-FGR-005', 'CCD-221014'],
+const PE_LINER_TIERS = [
+  { parentCode: 'CCD-FGR-001', spiralWipCode: 'WIP-CS-001', spiralWipLabel: 'Spiral Core 3.75 mm 2P', linerCode: 'CCD-221002', defaultGramsPerMeter: 2.4 },
+  { parentCode: 'CCD-FGR-002', spiralWipCode: 'WIP-CS-002', spiralWipLabel: 'Spiral Core 4.50 mm 2P', linerCode: 'CCD-212003', defaultGramsPerMeter: 3.2 },
+  { parentCode: 'CCD-FGR-003', spiralWipCode: 'WIP-CS-003', spiralWipLabel: 'Spiral Core 5.45 mm 2P', linerCode: 'CCD-221004', defaultGramsPerMeter: 4.3 },
+  { parentCode: 'CCD-FGR-004', spiralWipCode: 'WIP-CS-004', spiralWipLabel: 'Spiral Core 6.50 mm 2P', linerCode: 'CCD-221013', defaultGramsPerMeter: 5.4 },
+  { parentCode: 'CCD-FGR-005', spiralWipCode: 'WIP-CS-005', spiralWipLabel: 'Spiral Core 7.50 mm 2P', linerCode: 'CCD-221014', defaultGramsPerMeter: 6.6 },
 ] as const;
 
 export interface ParentDemand {
-  itemId: string; parentCode: string; parentName: string; ordered: number; shipped: number;
+  itemId: string; parentCode: string; parentName: string;
+  spiralWipCode: string | null; spiralWipName: string | null; spiralWipMeters: number;
+  ordered: number; shipped: number;
   pending: number; ready: number; recent: number; withoutLiner: number | null; needsReview: boolean;
 }
 
@@ -188,7 +193,8 @@ export class ImportDemandService {
       this.list(companyId, divisionIds),
       this.dataSource.query<ParentDemand[]>(`
         WITH explicit AS (
-          SELECT * FROM unnest($3::text[], $4::text[]) AS t(parent_code, liner_code)
+          SELECT * FROM unnest($3::text[], $4::text[], $5::text[], $6::text[])
+            AS t(parent_code, liner_code, spiral_wip_code, spiral_wip_label)
         ), ccd AS (
           SELECT id FROM divisions WHERE company_id = $1 AND division_code = 'DIV-002-CCD'
             AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
@@ -258,6 +264,42 @@ export class ImportDemandService {
              AND (w.division_id IS NULL OR w.division_id IN (SELECT id FROM ccd))
              AND EXISTS (SELECT 1 FROM mappings m WHERE m.parent_id = p.id)
            GROUP BY p.id
+        ), spiral_wip AS (
+          SELECT e.parent_code,
+                 e.spiral_wip_code,
+                 COALESCE(MAX(wi.name), MAX(e.spiral_wip_label)) AS spiral_wip_name,
+                 COALESCE(SUM(
+                   GREATEST(COALESCE(b.available, b.on_hand - COALESCE(b.reserved, 0)), 0) *
+                   CASE
+                     WHEN UPPER(u.code) IN ('M','MTR','METER','METRE') THEN 1
+                     WHEN UPPER(u.code) = 'KG' THEN 1 / NULLIF(COALESCE(NULLIF(wi.finished_weight_per_meter, 0), NULLIF(wi.weight_per_meter, 0)), 0)
+                     ELSE COALESCE(
+                       (SELECT uc.conversion_factor
+                          FROM uom_conversions uc JOIN uoms tu ON tu.id = uc.to_uom_id
+                         WHERE uc.from_uom_id = u.id AND UPPER(tu.code) IN ('M','MTR','METER','METRE')
+                           AND uc.is_active = true AND uc.status = 'ACTIVE' AND uc.conversion_factor > 0
+                         LIMIT 1),
+                       (SELECT 1 / uc.conversion_factor
+                          FROM uom_conversions uc JOIN uoms fu ON fu.id = uc.from_uom_id
+                         WHERE uc.to_uom_id = u.id AND UPPER(fu.code) IN ('M','MTR','METER','METRE')
+                           AND uc.is_active = true AND uc.status = 'ACTIVE' AND uc.conversion_factor > 0
+                         LIMIT 1),
+                       0
+                     )
+                   END
+                 ), 0) AS qty
+            FROM explicit e
+            LEFT JOIN items wi ON wi.company_id = $1 AND wi.item_code = e.spiral_wip_code
+              AND wi.is_active AND wi.status = 'ACTIVE'
+            LEFT JOIN inventory_balances b ON b.company_id = $1 AND b.item_id = wi.id
+              AND b.is_active AND b.status = 'ACTIVE'
+              AND EXISTS (
+                SELECT 1 FROM warehouses w
+                 WHERE w.id = b.warehouse_id
+                   AND (w.division_id IS NULL OR w.division_id IN (SELECT id FROM ccd))
+              )
+            LEFT JOIN uoms u ON u.id = b.uom_id
+           GROUP BY e.parent_code, e.spiral_wip_code
         ), without_liner_lots AS (
           SELECT DISTINCT sl.item_id, sl.batch_id
             FROM stock_ledger sl JOIN products p ON p.id = sl.item_id
@@ -276,14 +318,25 @@ export class ImportDemandService {
             LEFT JOIN uoms u ON u.id = b.uom_id GROUP BY lot.item_id
         )
         SELECT m.liner_id AS "itemId", p.item_code AS "parentCode", p.name AS "parentName",
+               sw.spiral_wip_code AS "spiralWipCode", sw.spiral_wip_name AS "spiralWipName",
+               COALESCE(sw.qty * m.ratio, 0)::float8 AS "spiralWipMeters",
                COALESCE(s.ordered * m.ratio,0)::float8 AS ordered, COALESCE(s.shipped * m.ratio,0)::float8 AS shipped,
                COALESCE(s.pending * m.ratio,0)::float8 AS pending, COALESCE(f.qty * m.ratio,0)::float8 AS ready,
                COALESCE(s.recent * m.ratio,0)::float8 AS recent,
                (wl.qty * m.ratio)::float8 AS "withoutLiner",
                (m.ratio IS NULL OR m.ratio <= 0 OR COALESCE(s.invalid,false) OR COALESCE(f.invalid,false)) AS "needsReview"
           FROM mappings m JOIN products p ON p.id = m.parent_id
-          LEFT JOIN sales s ON s.id = p.id LEFT JOIN finished f ON f.id = p.id LEFT JOIN without_liner wl ON wl.item_id = p.id
-         ORDER BY p.item_code`, [companyId, divisionIds ?? null, PE_LINER_PARENTS.map(([parent]) => parent), PE_LINER_PARENTS.map(([, liner]) => liner)]),
+          LEFT JOIN sales s ON s.id = p.id LEFT JOIN finished f ON f.id = p.id
+          LEFT JOIN spiral_wip sw ON sw.parent_code = p.item_code
+          LEFT JOIN without_liner wl ON wl.item_id = p.id
+         ORDER BY p.item_code`, [
+          companyId,
+          divisionIds ?? null,
+          PE_LINER_TIERS.map((t) => t.parentCode),
+          PE_LINER_TIERS.map((t) => t.linerCode),
+          PE_LINER_TIERS.map((t) => t.spiralWipCode),
+          PE_LINER_TIERS.map((t) => t.spiralWipLabel),
+        ]),
     ]);
     const parentsByItem = new Map<string, ParentDemand[]>();
     for (const parent of parents) {
@@ -291,8 +344,46 @@ export class ImportDemandService {
       group.push(parent);
       parentsByItem.set(parent.itemId, group);
     }
-    return items.filter((item) => item.category === 'PE_LINER' && item.divisionCode === 'DIV-002-CCD')
-      .map((item) => ({ ...item, parents: parentsByItem.get(item.itemId) ?? [] }));
+    const tierByLinerCode = new Map<string, (typeof PE_LINER_TIERS)[number]>(
+      PE_LINER_TIERS.map((t) => [t.linerCode.toUpperCase(), t]),
+    );
+    return items
+      .filter((item) => item.category === 'PE_LINER' && item.divisionCode === 'DIV-002-CCD')
+      .map((item) => {
+        const tier = tierByLinerCode.get(String(item.itemCode || '').trim().toUpperCase());
+        const itemParents = parentsByItem.get(item.itemId) ?? [];
+        const effectiveGrams = item.gramsPerMeter ?? tier?.defaultGramsPerMeter ?? null;
+        const shouldBackfillMeters = item.gramsPerMeter == null && effectiveGrams != null && item.baseUom.toUpperCase() === 'KG';
+        const kgToMeters = (qty: number | null | undefined) =>
+          qty == null || !effectiveGrams ? null : (qty * 1000) / effectiveGrams;
+        const spiralWipMeters = itemParents.reduce((sum, p) => sum + Number(p.spiralWipMeters || 0), 0);
+        const spiralWipCode = tier?.spiralWipCode ?? itemParents.find((p) => p.spiralWipCode)?.spiralWipCode ?? null;
+        const spiralWipName = itemParents.find((p) => p.spiralWipName)?.spiralWipName ?? tier?.spiralWipLabel ?? null;
+        const spiralWipKg = effectiveGrams ? Number(((spiralWipMeters * effectiveGrams) / 1000).toFixed(4)) : null;
+        return {
+          ...item,
+          gramsPerMeter: effectiveGrams,
+          ...(shouldBackfillMeters
+            ? {
+                availableMeters: kgToMeters(item.available),
+                incomingMeters: kgToMeters(item.totalIncoming),
+                monthlyMeters: kgToMeters(item.monthly),
+                reorderMeters: kgToMeters(item.reorder),
+                incoming: item.incoming.map((po) => ({
+                  ...po,
+                  meters: po.meters ?? kgToMeters(po.quantity),
+                  orderedMeters: po.orderedMeters ?? kgToMeters(po.orderedUnit.toUpperCase() === 'KG' ? po.pendingOrdered : null),
+                  receivedMeters: po.receivedMeters,
+                })),
+              }
+            : {}),
+          spiralWipCode,
+          spiralWipName,
+          spiralWipMeters,
+          spiralWipKg,
+          parents: itemParents,
+        };
+      });
   }
 
   async update(companyId: string, itemId: string, settings: ImportDemandUpdate, actorId?: string, divisionIds?: string[]) {

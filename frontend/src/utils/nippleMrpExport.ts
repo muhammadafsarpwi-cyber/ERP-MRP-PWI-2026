@@ -84,13 +84,41 @@ function normalizeExportOrder(options: NippleMrpExportOptions) {
   };
 }
 
-const PE_WEIGHT_HEADERS = ['Item Code', 'Grams per Meter', 'Pending (KG)', 'Produced (KG)', 'Balance to Produce (KG)', 'Available (KG)', 'Incoming (KG)', 'Order Today (KG)'];
+const PE_WEIGHT_HEADERS = [
+  'Item Code',
+  'Grams per Meter',
+  'Pending (KG)',
+  'Produced FG (KG)',
+  'Balance to Produce (KG)',
+  'Spiral WIP (KG)',
+  'Net Raw Req (KG)',
+  'Raw PE Liner Stock (KG)',
+  'Incoming (KG)',
+  'Order Today (KG)',
+];
 
 function peWeightRows(rows: NippleMrpExportOptions['rows']): Array<Array<string | number>> {
   return rows.map((row) => {
-    const toKg = (meters: number) => row.gramsPerMeter ? Number((Number(meters || 0) * row.gramsPerMeter / 1000).toFixed(4)) : '';
-    return [row.itemCode, row.gramsPerMeter ?? '', ...[row.netPendingOrder, row.packedWithNipplesFgr,
-      row.remainingToPack, row.currentFgStock, row.openPoPendingQty, row.orderTodayQty].map(toKg)];
+    const toKg = (meters: number) =>
+      row.gramsPerMeter ? Number(((Number(meters || 0) * row.gramsPerMeter) / 1000).toFixed(4)) : '';
+    const spiralWip = Number(row.spiralWipStock || 0);
+    const netRawReq = Number(
+      row.netRawLinerRequired ?? Math.max(0, Number(row.remainingToPack || 0) - spiralWip),
+    );
+    return [
+      row.itemCode,
+      row.gramsPerMeter ?? '',
+      ...[
+        row.netPendingOrder,
+        row.packedWithNipplesFgr,
+        row.remainingToPack,
+        spiralWip,
+        netRawReq,
+        row.currentFgStock,
+        row.openPoPendingQty,
+        row.orderTodayQty,
+      ].map(toKg),
+    ];
   });
 }
 
@@ -426,20 +454,24 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         valColor: [15, 23, 42] as [number, number, number],
       },
       {
-        title: 'REMAINING TO PACK',
+        title: isPe ? 'BALANCE TO PRODUCE' : 'REMAINING TO PACK',
         value: `${formatDecimal(totals.remainingToPack, 0)} GRS`,
-        sub: `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)}${
-          !isPe && totals.withoutNippleCartonsFgr > 0 ? `  |  Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''
-        }`,
+        sub: isPe
+          ? `Produced FG: ${formatDecimal(totals.packedFgr, 0)}  |  Spiral WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)}  |  Net Raw Req: ${formatDecimal(totals.netRawLinerRequired ?? rows.reduce((s, r) => s + Number(r.netRawLinerRequired ?? r.remainingToPack ?? 0), 0), 0)}`
+          : `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)}${
+              totals.withoutNippleCartonsFgr > 0 ? `  |  Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''
+            }`,
         bg: [254, 242, 242] as [number, number, number],
         border: [252, 165, 165] as [number, number, number],
         accent: [220, 38, 38] as [number, number, number],
         valColor: [185, 28, 28] as [number, number, number],
       },
       {
-        title: 'UNPACKED NIPPLE STOCK (WH-002)',
+        title: isPe ? 'RAW PE LINER STOCK' : 'UNPACKED NIPPLE STOCK (WH-002)',
         value: `${formatDecimal(totals.currentFg, 0)} GRS`,
-        sub: `Packable Now: ${formatDecimal(totals.packableFromStockGrs, 0)}  |  Surplus: +${formatDecimal(totals.stockSurplus, 0)} GRS`,
+        sub: isPe
+          ? `Spiral WIP (With Liner): ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)}  |  Surplus: +${formatDecimal(totals.stockSurplus, 0)} M`
+          : `Packable Now: ${formatDecimal(totals.packableFromStockGrs, 0)}  |  Surplus: +${formatDecimal(totals.stockSurplus, 0)} GRS`,
         bg: [240, 253, 244] as [number, number, number],
         border: [134, 239, 172] as [number, number, number],
         accent: [22, 163, 74] as [number, number, number],
@@ -502,8 +534,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       'Packed\n(w/ Nipple)',
       ...(!isPe ? ['Without\nNipple'] : []),
       'Balance\nto Pack',
-      'Unpacked\nWH-002',
-      'Packable\nNow',
+      ...(isPe ? ['Spiral WIP\n(With Liner)', 'Raw PE\nLiner Stock'] : ['Unpacked\nWH-002', 'Packable\nNow']),
       'Deficit /\nSurplus',
       'Mo. Usage\n(Auto/Man)',
       'Lead+\nBuf',
@@ -520,10 +551,14 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
     const totalEffUsage = Number(
       totals.effectiveMonthlyUsage ?? rows.reduce((s, r) => s + Number(r.effectiveMonthlyUsage || 0), 0),
     );
+    const totalSpiralWip = Number(
+      totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0),
+    );
 
     const summaryBody = rows.map((r: any, idx: number) => {
       const remToPack = Number(r.remainingToPack ?? r.netPendingDemand ?? 0);
       const unpacked = Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0);
+      const spiralWip = Number(r.spiralWipStock || 0);
       const packable = Number(r.packableFromStockGrs ?? Math.min(unpacked, remToPack));
       const deficit = Number(r.netDeficitRequired || 0);
       const surplus = Number(r.stockSurplus || 0);
@@ -547,8 +582,9 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         formatDecimal(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0, 0),
         ...(!isPe ? [formatDecimal(r.withoutNippleCartonsFgr || 0, 0)] : []),
         formatDecimal(remToPack, 0),
-        formatDecimal(unpacked, 0),
-        formatDecimal(packable, 0),
+        ...(isPe
+          ? [formatDecimal(spiralWip, 0), formatDecimal(unpacked, 0)]
+          : [formatDecimal(unpacked, 0), formatDecimal(packable, 0)]),
         netPosLabel,
         `${formatDecimal(effUsage, 0)} (${usageTag})`,
         `${leadM}+${bufM}M`,
@@ -570,8 +606,9 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       formatDecimal(totals.packedFgr || 0, 0),
       ...(!isPe ? [formatDecimal(totals.withoutNippleCartonsFgr || 0, 0)] : []),
       formatDecimal(totals.remainingToPack || 0, 0),
-      formatDecimal(totals.currentFg || 0, 0),
-      formatDecimal(totals.packableFromStockGrs || 0, 0),
+      ...(isPe
+        ? [formatDecimal(totalSpiralWip, 0), formatDecimal(totals.currentFg || 0, 0)]
+        : [formatDecimal(totals.currentFg || 0, 0), formatDecimal(totals.packableFromStockGrs || 0, 0)]),
       totals.netDeficitRequired > 0
         ? `-${formatDecimal(totals.netDeficitRequired, 0)} Deficit`
         : `+${formatDecimal(totals.stockSurplus || 0, 0)} Surplus`,
@@ -594,8 +631,15 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       { cellWidth: 13.5, halign: 'right', textColor: reportColor(8, 145, 178), fontStyle: 'bold' },
       ...(!isPe ? [{ cellWidth: 12, halign: 'right', textColor: reportColor(180, 83, 9) }] : []),
       { cellWidth: 13, halign: 'right', fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
-      { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: reportColor(21, 128, 61) },
-      { cellWidth: 12.5, halign: 'right' },
+      ...(isPe
+        ? [
+            { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: reportColor(8, 145, 178) },
+            { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: reportColor(21, 128, 61) },
+          ]
+        : [
+            { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: reportColor(21, 128, 61) },
+            { cellWidth: 12.5, halign: 'right' },
+          ]),
       { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
       { cellWidth: 14.5, halign: 'right' },
       { cellWidth: 10, halign: 'center' },
@@ -1373,8 +1417,9 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       'Packed w/ Nipple (GRS)',
       ...(!isPe ? ['Without Nipple Stock (GRS)'] : []),
       'Balance to Pack (GRS)',
-      'Unpacked Stock WH-002 (GRS)',
-      'Packable Now (GRS)',
+      ...(isPe
+        ? ['Spiral WIP (With Liner) (M)', 'Raw PE Liner Stock (M)']
+        : ['Unpacked Stock WH-002 (GRS)', 'Packable Now (GRS)']),
       'Net Deficit (GRS)',
       'Stock Surplus (GRS)',
       'Mo. Usage (GRS/mo)',
@@ -1391,6 +1436,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
     const s1DataRows: XlsxCell[][] = rows.map((r: any) => {
       const remToPack = roundQuantity(Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
       const unpacked = roundQuantity(Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0));
+      const spiralWip = roundQuantity(Number(r.spiralWipStock || 0));
       const packable = roundQuantity(Number(r.packableFromStockGrs ?? Math.min(unpacked, remToPack)));
       const deficit = roundQuantity(Number(r.netDeficitRequired || 0));
       const surplus = roundQuantity(Number(r.stockSurplus || 0));
@@ -1409,8 +1455,9 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
         { value: roundQuantity(Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0)), style: 7 },
         ...(!isPe ? [{ value: roundQuantity(Number(r.withoutNippleCartonsFgr || 0)), style: 5 }] : []),
         { value: remToPack, style: remToPack > 0 ? 6 : 7 },
-        { value: unpacked, style: 7 },
-        { value: packable, style: 5 },
+        ...(isPe
+          ? [{ value: spiralWip, style: 7 }, { value: unpacked, style: 7 }]
+          : [{ value: unpacked, style: 7 }, { value: packable, style: 5 }]),
         { value: deficit, style: deficit > 0 ? 6 : 5 },
         { value: surplus, style: surplus > 0 ? 7 : 5 },
         { value: effUsage, style: 5 },
@@ -1430,6 +1477,9 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
     const totalEffUsageXlsx = roundQuantity(
       Number(totals.effectiveMonthlyUsage ?? rows.reduce((s, r) => s + Number(r.effectiveMonthlyUsage || 0), 0)),
     );
+    const totalSpiralWipXlsx = roundQuantity(
+      Number(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0)),
+    );
 
     const s1StartRow = 7; // Row 6 is header, Row 7.. is data
     const s1EndRow = s1StartRow + Math.max(0, s1DataRows.length - 1);
@@ -1443,8 +1493,9 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       roundQuantity(totals.packedFgr || 0),
       ...(!isPe ? [roundQuantity(totals.withoutNippleCartonsFgr || 0)] : []),
       roundQuantity(totals.remainingToPack || 0),
-      roundQuantity(totals.currentFg || 0),
-      roundQuantity(totals.packableFromStockGrs || 0),
+      ...(isPe
+        ? [totalSpiralWipXlsx, roundQuantity(totals.currentFg || 0)]
+        : [roundQuantity(totals.currentFg || 0), roundQuantity(totals.packableFromStockGrs || 0)]),
       roundQuantity(totals.netDeficitRequired || 0),
       roundQuantity(totals.stockSurplus || 0),
       totalEffUsageXlsx,
@@ -1475,9 +1526,10 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       [
         { value: 'KPI: Total Pending Order', style: 11 },
         { value: roundQuantity(totals.netPendingOrder || 0), style: 12 },
-        { value: 'KPI: Remaining to Pack', style: 11 },
+        { value: isPe ? 'KPI: Balance to Produce' : 'KPI: Remaining to Pack', style: 11 },
         { value: roundQuantity(totals.remainingToPack || 0), style: 12 },
-        { value: 'KPI: Unpacked Stock (WH-002)', style: 11 },
+        ...(isPe ? [{ value: 'KPI: Spiral WIP (With Liner)', style: 11 }, { value: totalSpiralWipXlsx, style: 12 }] : []),
+        { value: isPe ? 'KPI: Raw PE Liner Stock' : 'KPI: Unpacked Stock (WH-002)', style: 11 },
         { value: roundQuantity(totals.currentFg || 0), style: 12 },
         { value: 'KPI: Net Deficit / In-Transit POs', style: 11 },
         { value: roundQuantity(totals.netDeficitRequired || 0), style: 12 },
@@ -1921,8 +1973,13 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <td class="num cyan">${formatDecimal(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0, 0)}</td>
           ${!isPe ? `<td class="num amber">${formatDecimal(r.withoutNippleCartonsFgr || 0, 0)}</td>` : ''}
           <td class="num bold ${remToPack > 0 ? 'red' : 'green'}">${formatDecimal(remToPack, 0)}</td>
-          <td class="num bold green">${formatDecimal(unpacked, 0)}</td>
-          <td class="num">${formatDecimal(packable, 0)}</td>
+          ${
+            isPe
+              ? `<td class="num cyan bold">${formatDecimal(r.spiralWipStock || 0, 0)}</td>
+                 <td class="num bold green">${formatDecimal(unpacked, 0)}</td>`
+              : `<td class="num bold green">${formatDecimal(unpacked, 0)}</td>
+                 <td class="num">${formatDecimal(packable, 0)}</td>`
+          }
           <td class="c bold ${isDeficit ? 'pill-red' : 'pill-green'}">
             ${isDeficit ? `-${formatDecimal(deficit, 0)} Deficit` : `+${formatDecimal(surplus, 0)} Surplus`}
           </td>
@@ -2143,14 +2200,22 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
         <div class="kpi-sub">Gross Ord: ${formatDecimal(totals.totalDemand || 0, 0)} · Disp: ${formatDecimal(totals.totalDispatched || 0, 0)} GRS</div>
       </div>
       <div class="kpi-card" style="border-left-color:${reportColor(220, 38, 38)};">
-        <div class="kpi-label">Remaining to Pack</div>
+        <div class="kpi-label">${isPe ? 'Balance to Produce' : 'Remaining to Pack'}</div>
         <div class="kpi-val red">${formatDecimal(totals.remainingToPack || 0, 0)} GRS</div>
-        <div class="kpi-sub">Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${!isPe && totals.withoutNippleCartonsFgr > 0 ? ` · Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS</div>
+        <div class="kpi-sub">${
+          isPe
+            ? `Produced FG: ${formatDecimal(totals.packedFgr || 0, 0)} · Spiral WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)} · Net Raw Req: ${formatDecimal(totals.netRawLinerRequired ?? rows.reduce((s, r) => s + Number(r.netRawLinerRequired ?? r.remainingToPack ?? 0), 0), 0)} M`
+            : `Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${totals.withoutNippleCartonsFgr > 0 ? ` · Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS`
+        }</div>
       </div>
       <div class="kpi-card" style="border-left-color:${reportColor(22, 163, 74)};">
-        <div class="kpi-label">Unpacked Nipple Stock (WH-002)</div>
+        <div class="kpi-label">${isPe ? 'Raw PE Liner Stock' : 'Unpacked Nipple Stock (WH-002)'}</div>
         <div class="kpi-val green">${formatDecimal(totals.currentFg || 0, 0)} GRS</div>
-        <div class="kpi-sub">Packable Now: ${formatDecimal(totals.packableFromStockGrs || 0, 0)} · Surplus: +${formatDecimal(totals.stockSurplus || 0, 0)} GRS</div>
+        <div class="kpi-sub">${
+          isPe
+            ? `Spiral WIP (With Liner): ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)} · Surplus: +${formatDecimal(totals.stockSurplus || 0, 0)} M`
+            : `Packable Now: ${formatDecimal(totals.packableFromStockGrs || 0, 0)} · Surplus: +${formatDecimal(totals.stockSurplus || 0, 0)} GRS`
+        }</div>
       </div>
       <div class="kpi-card" style="border-left-color:${reportColor(37, 99, 235)};">
         <div class="kpi-label">Order Today (4M Lead) / Open POs</div>
@@ -2173,8 +2238,11 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <th class="num">Packed (w/ Nipple)</th>
           ${!isPe ? '<th class="num">Without Nipple</th>' : ''}
           <th class="num">Bal to Pack</th>
-          <th class="num">Unpacked WH-002</th>
-          <th class="num">Packable Now</th>
+          ${
+            isPe
+              ? '<th class="num">Spiral WIP (With Liner)</th><th class="num">Raw PE Liner Stock</th>'
+              : '<th class="num">Unpacked WH-002</th><th class="num">Packable Now</th>'
+          }
           <th class="c">Deficit / Surplus</th>
           <th class="num">Mo. Usage</th>
           <th class="c">Lead+Buf</th>
@@ -2196,8 +2264,13 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <td class="num cyan">${formatDecimal(totals.packedFgr || 0, 0)}</td>
           ${!isPe ? `<td class="num amber">${formatDecimal(totals.withoutNippleCartonsFgr || 0, 0)}</td>` : ''}
           <td class="num red">${formatDecimal(totals.remainingToPack || 0, 0)}</td>
-          <td class="num green">${formatDecimal(totals.currentFg || 0, 0)}</td>
-          <td class="num">${formatDecimal(totals.packableFromStockGrs || 0, 0)}</td>
+          ${
+            isPe
+              ? `<td class="num cyan">${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)}</td>
+                 <td class="num green">${formatDecimal(totals.currentFg || 0, 0)}</td>`
+              : `<td class="num green">${formatDecimal(totals.currentFg || 0, 0)}</td>
+                 <td class="num">${formatDecimal(totals.packableFromStockGrs || 0, 0)}</td>`
+          }
           <td class="c">${totals.netDeficitRequired > 0 ? `-${formatDecimal(totals.netDeficitRequired, 0)} Deficit` : `+${formatDecimal(totals.stockSurplus || 0, 0)} Surplus`}</td>
           <td class="num">${formatDecimal(totals.effectiveMonthlyUsage ?? rows.reduce((s, r) => s + Number(r.effectiveMonthlyUsage || 0), 0), 0)}</td>
           <td class="c">—</td>

@@ -15,7 +15,13 @@ export interface PeLinerDemandItem {
   alert: string;
   importLeadTimeMonths: number;
   safetyBufferMonths: number;
-  parents: Array<{ parentCode: string; parentName: string; ordered: number; shipped: number;
+  spiralWipCode?: string | null;
+  spiralWipName?: string | null;
+  spiralWipMeters?: number;
+  spiralWipKg?: number | null;
+  parents: Array<{ parentCode: string; parentName: string;
+    spiralWipCode?: string | null; spiralWipName?: string | null; spiralWipMeters?: number;
+    ordered: number; shipped: number;
     pending: number; ready: number; recent: number; withoutLiner: number | null; needsReview: boolean }>;
   incoming: Array<{ poId: string; poCode: string; supplierName: string | null; fileNumber: string | null;
     eta: string | null; stage: string | null; status: string; origin: string; meters: number | null;
@@ -42,6 +48,16 @@ export function makePeLinerDemandRow(item: PeLinerDemandItem) {
   const remaining = sum((parent) => parent.balanceToPackQuantity);
   const ready = sum((parent) => parent.ready);
   const applied = sum((parent) => parent.socPackedQuantity);
+  const spiralWipStock = Math.max(
+    0,
+    Number(item.spiralWipMeters ?? sum((parent) => Number(parent.spiralWipMeters || 0)) ?? 0),
+  );
+  const spiralWipCovered = Math.min(spiralWipStock, remaining);
+  const netRawLinerRequired = Math.max(0, remaining - spiralWipStock);
+  const spiralWipCode =
+    item.spiralWipCode ?? parents.find((parent) => parent.spiralWipCode)?.spiralWipCode ?? null;
+  const spiralWipName =
+    item.spiralWipName ?? parents.find((parent) => parent.spiralWipName)?.spiralWipName ?? null;
   const linkedPurchaseOrders = item.incoming.map((po) => ({
     poId: po.poId, poCode: po.poCode, supplierName: po.supplierName, fileNumber: po.fileNumber,
     etaDate: po.eta, importStage: po.stage, status: po.status, purchaseOrigin: po.origin,
@@ -55,17 +71,21 @@ export function makePeLinerDemandRow(item: PeLinerDemandItem) {
   const recent = sum((parent) => parent.recent);
   const actual = item.source === 'Production' || item.source === 'Store Issues' ? toMeters(item.monthly) : null;
   const monthly = actual ?? recent / 3;
-  const deficit = Math.max(0, remaining - available);
+  const deficit = Math.max(0, netRawLinerRequired - available);
+  const stockSurplus = Math.max(0, available - netRawLinerRequired);
+  const finalBalanceShortage = netRawLinerRequired - available;
   return {
     ...item, itemName: item.name, uom: 'M', linkedSpokeSets: parents, linkedPurchaseOrders,
+    spiralWipCode, spiralWipName, spiralWipStock, spiralWipCovered, netRawLinerRequired,
     totalDemand: sum((parent) => parent.ordered), totalDispatched: sum((parent) => parent.shipped),
     netPendingOrder: sum((parent) => parent.pending), packedWithNipplesFgr: ready, packedInCartonsFgr: ready,
     packedAppliedFgr: applied, socPackedFgr: applied, unassignedFullSetFgr: Math.max(0, ready - applied),
     withoutNippleCartonsFgr: sum((parent) => parent.withoutNippleQuantity),
     withoutLinerTracked: parents.some((parent) => parent.withoutLiner != null),
     packedBeyondOrdersFgr: Math.max(0, ready - applied), remainingToPack: remaining, netPendingDemand: remaining,
-    currentFgStock: available, currentUnpackedNippleStock: available, packableFromStockGrs: Math.min(available, remaining),
-    totalAvailableStock: available + ready, netDeficitRequired: deficit, stockSurplus: Math.max(0, available - remaining),
+    currentFgStock: available, currentUnpackedNippleStock: available, packableFromStockGrs: Math.min(available, netRawLinerRequired),
+    totalAvailableStock: available + spiralWipStock + ready,
+    finalBalanceShortage, netDeficitRequired: deficit, stockSurplus,
     openPoPendingQty: sumPo('pendingQuantity'), totalPoOrdered: sumPo('orderedQuantity'), totalPoReceived: sumPo('receivedQuantity'),
     remainingImportRequirement: Math.max(0, deficit - sumPo('pendingQuantity')),
     recommendedOrderQty: Math.max(0, deficit + monthly * (lead + safety)),

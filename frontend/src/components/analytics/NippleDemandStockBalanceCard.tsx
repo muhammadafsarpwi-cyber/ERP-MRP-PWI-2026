@@ -746,8 +746,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const openPo = isPe ? r.linkedPurchaseOrders.reduce((sum: number, po: any) =>
           sum + (po.planningEligible && po.etaDate <= leadDate! ? po.pendingQuantity : 0), 0) : Number(r.openPoPendingQty || 0);
         const remToPack = Number(r.remainingToPack ?? r.netPendingDemand ?? 0);
+        const demandNeedingRaw = isPe
+          ? Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - Number(r.spiralWipStock || 0))))
+          : remToPack;
         const totalPipelineSupply = Math.round((unpackedStock + openPo) * 100) / 100;
-        const netAvailableAfterPendingOrders = Math.round((totalPipelineSupply - remToPack) * 100) / 100;
+        const netAvailableAfterPendingOrders = Math.round((totalPipelineSupply - demandNeedingRaw) * 100) / 100;
         const coverageMonths =
           effectiveMonthlyUsage > 0
             ? Number((netAvailableAfterPendingOrders / effectiveMonthlyUsage).toFixed(1))
@@ -875,7 +878,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         ? isPe ? unpackedFgStock + finishedApplied : totalAvailableStock
         : unpackedFgStock;
 
-      let runningStock = isPe ? stockInHand - Number(includeFgrStock ? r.netPendingOrder : r.remainingToPack) : stockInHand;
+      const peDemand = isPe
+        ? Math.max(0, Number(includeFgrStock ? r.netPendingOrder : r.remainingToPack) - Number(r.spiralWipStock || 0))
+        : 0;
+      let runningStock = isPe ? stockInHand - peDemand : stockInHand;
       let prevDate = todayIso;
       let hasStockoutAlert = false;
 
@@ -978,6 +984,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         acc.withoutNippleCartonCount += Number(r.withoutNippleCartonCount || 0);
         acc.currentFg += Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0);
         acc.packableFromStockGrs += Number(r.packableFromStockGrs || 0);
+        acc.spiralWipStock += Number(r.spiralWipStock || 0);
+        acc.netRawLinerRequired += Number(r.netRawLinerRequired ?? Math.max(0, Number(r.remainingToPack ?? 0) - Number(r.spiralWipStock || 0)));
         acc.totalAvailableStock += Number(r.totalAvailableStock || 0);
         acc.netDeficitRequired += Number(r.netDeficitRequired || 0);
         acc.stockSurplus += Number(r.stockSurplus || 0);
@@ -1013,6 +1021,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         withoutNippleCartonCount: 0,
         currentFg: 0,
         packableFromStockGrs: 0,
+        spiralWipStock: 0,
+        netRawLinerRequired: 0,
         totalAvailableStock: 0,
         netDeficitRequired: 0,
         stockSurplus: 0,
@@ -1341,7 +1351,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   }, [getExportOptions]);
 
   const openWhatsAppPreview = () => {
-    const lines = rows.map((row: any) => `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance: ${formatQuantity(row.remainingToPack, row)}\nAvailable: ${formatQuantity(row.currentFgStock, row)} · Order: ${formatQuantity(row.orderTodayQty, row)}`);
+    const lines = rows.map((row: any) =>
+      isPe
+        ? `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance to Produce: ${formatQuantity(row.remainingToPack, row)}\nSpiral WIP (With Liner): ${formatQuantity(row.spiralWipStock || 0, row)} · Net Raw Req: ${formatQuantity(row.netRawLinerRequired ?? row.remainingToPack, row)}\nRaw PE Liner Stock: ${formatQuantity(row.currentFgStock, row)} · Order Today: ${formatQuantity(row.orderTodayQty, row)}`
+        : `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance: ${formatQuantity(row.remainingToPack, row)}\nAvailable: ${formatQuantity(row.currentFgStock, row)} · Order: ${formatQuantity(row.orderTodayQty, row)}`,
+    );
     setWhatsAppPreview(renderWhatsAppTemplate('*{company}*\n*{material} Demand & Stock Balance*\nAs of {date}\n\n{lines}\n\n{remarks}', {
       company: getCompanyName(), material, date: timePhasedPlan.asOfDate, lines: lines.join('\n\n'), remarks: reportRemarks,
     }));
@@ -1650,6 +1664,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const applied = Math.max(0, Number(r.packedAppliedFgr || 0));
         const beyond = Math.max(0, Number(r.packedBeyondOrdersFgr || 0));
         const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
+        const spiralWip = Math.max(0, Number(r.spiralWipStock || 0));
+        const netRawReq = Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - spiralWip)));
         const pctPacked = netPendOrder > 0 ? Math.min(100, Math.round((applied / netPendOrder) * 100)) : 100;
         const uom = r.uom || 'GRS';
         return (
@@ -1657,8 +1673,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             title={
               <div style={{ fontVariantNumeric: 'tabular-nums' }}>
                 <div>Pending Order: {formatDecimal(netPendOrder, 2)} {uom}</div>
-                <div>− Packed applied to these orders: {formatDecimal(applied, 2)}</div>
+                <div>− {isPe ? 'Produced FG applied to these orders:' : 'Packed applied to these orders:'} {formatDecimal(applied, 2)}</div>
                 <div style={{ fontWeight: 700 }}>= {isPe ? 'Balance to Produce' : 'Balance to Pack'}: {formatDecimal(remToPack, 2)} {uom}</div>
+                {isPe && (
+                  <>
+                    <div>− Spiral WIP (With Liner): {formatDecimal(spiralWip, 2)} {uom}</div>
+                    <div style={{ fontWeight: 700 }}>= Net Raw PE Liner Required: {formatDecimal(netRawReq, 2)} {uom}</div>
+                  </>
+                )}
                 {beyond > 0 && (
                   <div style={{ marginTop: 4 }}>
                     Packed beyond open orders: {formatDecimal(beyond, 2)} {uom} ({isPe ? 'parent stock exceeds open demand' : 'that spoke set has no pending order to fill'})
@@ -1686,12 +1708,61 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         );
       },
     },
+    ...(isPe
+      ? [
+          {
+            title: (
+              <>
+                Spiral WIP
+                <br />
+                (With Liner)
+              </>
+            ),
+            key: 'spiralWipCol',
+            width: 165,
+            minWidth: 155,
+            align: 'right',
+            render: (_: any, r: any) => {
+              const spiralWip = Math.max(0, Number(r.spiralWipStock || 0));
+              const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
+              const netRawReq = Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - spiralWip)));
+              return (
+                <Tooltip
+                  title={
+                    <div style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      <div style={{ fontWeight: 700 }}>
+                        {r.spiralWipCode || 'Spiral Core WIP'}
+                        {r.spiralWipName ? ` — ${r.spiralWipName}` : ''}
+                      </div>
+                      <div>On-Hand Spiral WIP (With Liner): {formatQuantity(spiralWip, r)}</div>
+                      <div>Balance to Produce: {formatQuantity(remToPack, r)}</div>
+                      <div style={{ fontWeight: 700, marginTop: 2 }}>
+                        Net Raw PE Liner Required: {formatQuantity(netRawReq, r)}
+                      </div>
+                    </div>
+                  }
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
+                    {renderStackedQuantity(spiralWip, r, { color: token.colorInfoText })}
+                    <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
+                      {r.spiralWipCode || 'WIP-CS'} · Net Raw:{' '}
+                      <strong style={{ color: netRawReq > 0 ? token.colorErrorText : token.colorSuccessText, whiteSpace: 'nowrap' }}>
+                        {formatPrimaryQuantity(netRawReq)}
+                      </strong>
+                    </span>
+                  </div>
+                </Tooltip>
+              );
+            },
+          },
+        ]
+      : []),
     {
       title: isPe ? (
         <>
-          Unpacked / Available
+          Raw PE Liner
           <br />
-          PE Liner Stock
+          Stock
         </>
       ) : (
         <>
@@ -1710,11 +1781,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0),
         );
         const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
+        const spiralWip = Math.max(0, Number(r.spiralWipStock || 0));
+        const netRawReq = Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - spiralWip)));
         const packableNow = Math.max(
           0,
           Number(r.packableFromStockGrs ?? Math.min(currentFg, remToPack)),
         );
         const packableKg = formatSecondaryKg(packableNow, r);
+        const netRawKg = formatSecondaryKg(netRawReq, r);
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
             {isPe && r.baseUom === 'KG' && !r.gramsPerMeter ? (
@@ -1729,17 +1803,37 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             ) : (
               renderStackedQuantity(currentFg, r, { color: token.colorSuccess })
             )}
-            <div style={{ fontSize: 10.5, color: token.colorTextSecondary, textAlign: 'right', lineHeight: 1.3, whiteSpace: 'normal' }}>
-              Packable:{' '}
-              <strong style={{ color: token.colorText, whiteSpace: 'nowrap' }}>
-                {formatPrimaryQuantity(packableNow)}
-              </strong>
-              {packableKg && (
-                <div style={{ fontSize: 10, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
-                  {packableKg}
+            {isPe ? (
+              netRawReq > 0 ? (
+                <div style={{ fontSize: 10.5, color: token.colorTextSecondary, textAlign: 'right', lineHeight: 1.3, whiteSpace: 'normal' }}>
+                  Net Raw Req:{' '}
+                  <strong style={{ color: token.colorText, whiteSpace: 'nowrap' }}>
+                    {formatPrimaryQuantity(netRawReq)}
+                  </strong>
+                  {netRawKg && (
+                    <div style={{ fontSize: 10, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                      {netRawKg}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              ) : (
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: token.colorSuccessText, whiteSpace: 'nowrap' }}>
+                  Covered by Spiral WIP
+                </span>
+              )
+            ) : (
+              <div style={{ fontSize: 10.5, color: token.colorTextSecondary, textAlign: 'right', lineHeight: 1.3, whiteSpace: 'normal' }}>
+                Packable:{' '}
+                <strong style={{ color: token.colorText, whiteSpace: 'nowrap' }}>
+                  {formatPrimaryQuantity(packableNow)}
+                </strong>
+                {packableKg && (
+                  <div style={{ fontSize: 10, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                    {packableKg}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         );
       },
@@ -1763,12 +1857,15 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0),
         );
         const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
+        const netReq = isPe
+          ? Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - Number(r.spiralWipStock || 0))))
+          : remToPack;
         const finalShortage = Number(
-          r.finalBalanceShortage !== undefined ? r.finalBalanceShortage : remToPack - currentFg,
+          r.finalBalanceShortage !== undefined ? r.finalBalanceShortage : netReq - currentFg,
         );
         if (isPe && r.needsPlanningReview) return <PlannerTag color="warning">Review Units</PlannerTag>;
         const isShortage = finalShortage > 0;
-        const surplusGrs = Math.max(0, Number(r.stockSurplus ?? currentFg - remToPack));
+        const surplusGrs = Math.max(0, Number(r.stockSurplus ?? currentFg - netReq));
         const positionQty = isShortage ? finalShortage : surplusGrs;
         const positionKg = formatSecondaryKg(positionQty, r);
         return (
@@ -2230,7 +2327,13 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               {formatQuantity(r.stockInHand, r)}
             </div>
             <div style={{ fontSize: 10, color: token.colorTextTertiary }}>
-              {includeFgrStock ? 'FG + FGR Packed' : 'Unpacked FG'}
+              {isPe
+                ? includeFgrStock
+                  ? 'Raw Liner + Produced FG'
+                  : 'Raw PE Liner Stock'
+                : includeFgrStock
+                ? 'FG + FGR Packed'
+                : 'Unpacked FG'}
             </div>
           </div>
         ),
@@ -2710,35 +2813,46 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             },
             {
               key: 'pack',
-              label: isPe ? 'Remaining to Pack / Produce' : 'Remaining to Pack',
+              label: isPe ? 'Balance to Produce' : 'Remaining to Pack',
               value: `${formatTotal('remainingToPack')}`,
               valColor: token.colorError,
               accent: token.colorError,
               iconBg: token.colorErrorBg,
               icon: <InboxOutlined />,
-              pills: isPe ? [`Produced: ${formatTotal('packedFgr')}`] : [
-                `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)} = SOC ${formatDecimal(totals.socPackedFgr, 0)} + Safety ${formatDecimal(totals.safetyStockFullSetFgr, 0)}` +
-                  (totals.unassignedFullSetFgr > 0 ? ` + Other ${formatDecimal(totals.unassignedFullSetFgr, 0)}` : ''),
-                ...(totals.withoutNippleCartonsFgr > 0
-                  ? [
-                      `Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)} GRS` +
-                        (totals.withoutNippleCartonCount > 0 ? ` / ${formatDecimal(totals.withoutNippleCartonCount, 0)} CTN` : ''),
-                    ]
-                  : ['No Without Nipple batches']),
-              ],
+              pills: isPe
+                ? [
+                    `Produced FG: ${formatTotal('packedFgr')}`,
+                    `Spiral WIP: ${formatTotal('spiralWipStock')}`,
+                    `Net Raw Req: ${formatTotal('netRawLinerRequired')}`,
+                  ]
+                : [
+                    `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)} = SOC ${formatDecimal(totals.socPackedFgr, 0)} + Safety ${formatDecimal(totals.safetyStockFullSetFgr, 0)}` +
+                      (totals.unassignedFullSetFgr > 0 ? ` + Other ${formatDecimal(totals.unassignedFullSetFgr, 0)}` : ''),
+                    ...(totals.withoutNippleCartonsFgr > 0
+                      ? [
+                          `Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)} GRS` +
+                            (totals.withoutNippleCartonCount > 0 ? ` / ${formatDecimal(totals.withoutNippleCartonCount, 0)} CTN` : ''),
+                        ]
+                      : ['No Without Nipple batches']),
+                  ],
             },
             {
               key: 'stock',
-              label: isPe ? 'Available PE Liner Stock (M & KG)' : 'Unpacked Nipple Stock (SPI-NP-006)',
+              label: isPe ? 'Raw PE Liner Stock (M & KG)' : 'Unpacked Nipple Stock (SPI-NP-006)',
               value: `${formatTotal('currentFg')}`,
               valColor: token.colorSuccess,
               accent: token.colorSuccess,
               iconBg: token.colorSuccessBg,
               icon: <DatabaseOutlined />,
-              pills: [
-                `Packable Now: ${formatDecimal(totals.packableFromStockGrs, 0)}`,
-                `Surplus: +${formatTotal('stockSurplus')}`,
-              ],
+              pills: isPe
+                ? [
+                    `Spiral WIP (With Liner): ${formatTotal('spiralWipStock')}`,
+                    `Surplus: +${formatTotal('stockSurplus')}`,
+                  ]
+                : [
+                    `Packable Now: ${formatDecimal(totals.packableFromStockGrs, 0)}`,
+                    `Surplus: +${formatTotal('stockSurplus')}`,
+                  ],
             },
             {
               key: 'deficit',
