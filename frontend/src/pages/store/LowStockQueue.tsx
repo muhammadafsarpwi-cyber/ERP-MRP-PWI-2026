@@ -29,14 +29,17 @@ import {
   MoreOutlined,
   ShopOutlined,
   ApartmentOutlined,
+  PlusOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreExportButtons from './components/StoreExportButtons';
 import StoreFilterBar from './components/StoreFilterBar';
+import type { StoreRequisitionDraft } from '../procurement/PurchaseRequisitionManagement';
 
 interface Kpi {
   key: string;
@@ -134,9 +137,22 @@ const fmt = (v: number | null | undefined): string => {
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
 };
 
+function canReplenish(row: ReplenishmentRow): boolean {
+  return !row.cancelled && !row.deferred && Boolean(row.itemId)
+    && ['LOW_STOCK', 'REORDER_REQUIRED'].includes(row.status)
+    && Number(row.remainingRequirement) > 0;
+}
+
+function sameDestination(first: ReplenishmentRow, second: ReplenishmentRow): boolean {
+  return first.companyId === second.companyId && first.storeId === second.storeId
+    && first.divisionId === second.divisionId && first.warehouseId === second.warehouseId;
+}
+
 const LowStockQueue: React.FC = () => {
   const { can } = usePermission();
   const { message } = App.useApp();
+  const navigate = useNavigate();
+  const canRaisePr = can('procurement.requisition.create');
 
   const [rows, setRows] = useState<ReplenishmentRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -145,13 +161,16 @@ const LowStockQueue: React.FC = () => {
   const [running, setRunning] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize] = useState(20);
+  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
+  const [preparingPr, setPreparingPr] = useState(false);
+  const selectedRows = rows.filter((row) => selectedKeys.includes(row.id) && canReplenish(row));
 
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<string | undefined>();
   const [storeId, setStoreId] = useState<string | undefined>();
   const [divisionId, setDivisionId] = useState<string | undefined>();
   const [stores, setStores] = useState<StoreOption[]>([]);
-  const [divisions, setDivisions] = useState<Array<{ id: string; name: string }>>([]);
+  const [divisions, setDivisions] = useState<Array<{ id: string; name: string; divisionCode?: string }>>([]);
 
   const [adjustRow, setAdjustRow] = useState<ReplenishmentRow | null>(null);
   const [deferRow, setDeferRow] = useState<ReplenishmentRow | null>(null);
@@ -168,7 +187,7 @@ const LowStockQueue: React.FC = () => {
       setStores([]);
     }
     try {
-      const divRes = await apiService.get<{ data: Array<{ id: string; name: string }>; total: number }>('/divisions', { limit: 100, status: 'ACTIVE' });
+      const divRes = await apiService.get<{ data: Array<{ id: string; name: string; divisionCode?: string }> }>('/divisions', { limit: 100, status: 'ACTIVE' });
       setDivisions(divRes.data || []);
     } catch {
       setDivisions([]);
@@ -187,6 +206,7 @@ const LowStockQueue: React.FC = () => {
   const fetchQueue = useCallback(
     async (pageNum: number = 1) => {
       setLoading(true);
+      setSelectedKeys([]);
       try {
         const params: Record<string, any> = { page: pageNum, limit: pageSize };
         if (search) params.search = search;
@@ -303,6 +323,65 @@ const LowStockQueue: React.FC = () => {
 
   const convertPr = async (row: ReplenishmentRow) => {
     await postAction(`/store/replenishment/${row.id}/convert-pr`, { useShortageOnly: true }, 'Converted to purchase requisition');
+  };
+
+  const raisePr = async (requested: ReplenishmentRow[]) => {
+    if (!canRaisePr || preparingPr || loading || requested.length === 0) return;
+    const destination = requested[0];
+    if (requested.some((row) => !canReplenish(row) || !sameDestination(destination, row))) {
+      message.warning('Select low-stock items for the same store and destination.');
+      return;
+    }
+    setPreparingPr(true);
+    try {
+      const lines = await Promise.all(requested.map(async (row) => {
+        let uomId = row.uomId;
+        let uomCode = row.uomCode;
+        try {
+          if (!uomId) {
+            const { data } = await apiService.get<{ data: { baseUom?: { id: string; code: string } } }>(
+              `/master-data/items/${row.itemId}`, undefined, { silent: true },
+            );
+            uomId = data.baseUom?.id || null;
+            uomCode = data.baseUom?.code || null;
+          } else if (!uomCode) {
+            const { data } = await apiService.get<{ data: { code: string } }>(
+              `/master-data/uom/${uomId}`, undefined, { silent: true },
+            );
+            uomCode = data.code;
+          }
+        } catch {
+          throw new Error(`Could not resolve the stock unit of measure for ${row.itemCode}.`);
+        }
+        if (!uomId || !uomCode) throw new Error(`Could not resolve the stock unit of measure for ${row.itemCode}.`);
+        return {
+          itemId: row.itemId, itemCode: row.itemCode, itemName: row.itemName,
+          uomId, uomCode, quantity: Number(row.remainingRequirement),
+        };
+      }));
+      const division = divisions.find((entry) => entry.id === destination.divisionId);
+      const draft: StoreRequisitionDraft = {
+        companyId: destination.companyId,
+        title: `Store Replenishment - ${destination.storeName}`,
+        division: destination.divisionId ? {
+          id: destination.divisionId,
+          code: division?.divisionCode || '',
+          name: division?.name || destination.divisionName || 'Division',
+        } : undefined,
+        warehouse: destination.warehouseId ? {
+          id: destination.warehouseId,
+          warehouseCode: '',
+          name: destination.warehouseName || destination.storeName,
+          divisionId: destination.divisionId || undefined,
+        } : undefined,
+        lines,
+      };
+      navigate('/procurement/requisitions', { state: { storeRequisitionDraft: draft } });
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : 'Could not prepare the purchase requisition.');
+    } finally {
+      setPreparingPr(false);
+    }
   };
 
   const unreview = async (row: ReplenishmentRow) => {
@@ -473,9 +552,18 @@ const LowStockQueue: React.FC = () => {
     {
       title: 'Action',
       key: 'action',
-      width: 90,
+      width: canRaisePr ? 155 : 90,
       fixed: 'right',
-      render: (_: any, r) => renderActions(r),
+      render: (_: unknown, row) => (
+        <Space size="small">
+          {canRaisePr && canReplenish(row) && (
+            <Button size="small" icon={<PlusOutlined />} disabled={preparingPr || loading} onClick={() => void raisePr([row])}>
+              Raise PR
+            </Button>
+          )}
+          {renderActions(row)}
+        </Space>
+      ),
     },
   ];
 
@@ -594,9 +682,17 @@ const LowStockQueue: React.FC = () => {
             setSearch(text);
           }}
           extraRight={
-            <Button type="primary" icon={<ReloadOutlined />} loading={running} onClick={runCheck}>
-              Run Replenishment Check
-            </Button>
+            <Space wrap>
+              {canRaisePr && (
+                <Button type="primary" icon={<PlusOutlined />} loading={preparingPr}
+                  disabled={loading || selectedRows.length === 0} onClick={() => void raisePr(selectedRows)}>
+                  Raise PR
+                </Button>
+              )}
+              <Button type="primary" icon={<ReloadOutlined />} loading={running} onClick={runCheck}>
+                Run Replenishment Check
+              </Button>
+            </Space>
           }
         />
 
@@ -605,6 +701,15 @@ const LowStockQueue: React.FC = () => {
             columns={columns}
             dataSource={rows}
             rowKey="id"
+            rowSelection={canRaisePr ? {
+              selectedRowKeys: selectedKeys,
+              onChange: setSelectedKeys,
+              hideSelectAll: true,
+              getCheckboxProps: (row) => ({
+                disabled: preparingPr || loading || !canReplenish(row)
+                  || Boolean(selectedRows[0] && !sameDestination(selectedRows[0], row)),
+              }),
+            } : undefined}
             loading={loading}
             size="middle"
             scroll={{ x: 'max-content' }}

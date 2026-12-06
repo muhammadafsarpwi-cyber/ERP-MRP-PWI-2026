@@ -156,6 +156,9 @@ export const MAINTENANCE_QUEUE_NAV_KEYS = {
 
 export type MaintenanceQueueNavKey = (typeof MAINTENANCE_QUEUE_NAV_KEYS)[keyof typeof MAINTENANCE_QUEUE_NAV_KEYS];
 
+const PURCHASE_REQUISITIONS_PATH = '/procurement/requisitions';
+const STORE_REQUISITION_PERMISSIONS = ['procurement.requisition.view', 'inventory.store.view', 'store.view'];
+
 export const NAV_ENTRIES: NavEntry[] = [
   { key: '/dashboard', label: 'Dashboard', icon: DashboardOutlined, color: 'primary', permissions: ['workspace.dashboard.view'] },
 
@@ -291,7 +294,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     color: 'orange',
     children: [
       { key: '/procurement/suppliers', label: 'Suppliers', icon: BankOutlined, color: 'orange', permissions: ['procurement.supplier.view'] },
-      { key: '/procurement/requisitions', label: 'Purchase Requisitions', icon: EditOutlined, color: 'orange', permissions: ['procurement.requisition.view'] },
+      { key: PURCHASE_REQUISITIONS_PATH, label: 'Purchase Requisitions', icon: EditOutlined, color: 'orange', permissions: ['procurement.requisition.view'] },
       { key: '/procurement/rfqs', label: 'Request for Quotations', icon: SwapOutlined, color: 'orange', permissions: ['procurement.rfq.view'] },
       { key: '/procurement/quotations', label: 'Quotations', icon: AppstoreOutlined, color: 'orange', permissions: ['procurement.quotation.view'] },
       { key: '/procurement/orders', label: 'Purchase Orders', icon: ShoppingCartOutlined, color: 'orange', permissions: ['procurement.order.view'] },
@@ -386,6 +389,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/store/ledger', label: 'Store Item Ledger', icon: DatabaseOutlined, color: 'cyan', permissions: ['store.ledger.view'] },
       { key: '/store/tool-life-history', label: 'Machine Tooling & Belt Life History', icon: ToolOutlined, color: 'info', permissions: ['store.view'] },
       { key: '/store/low-stock', label: 'Low Stock / Reorder', icon: WarningOutlined, color: 'orange', permissions: ['store.replenishment.view'] },
+      { key: 'store:purchase-requisitions', path: PURCHASE_REQUISITIONS_PATH, label: 'Purchase Requisitions', icon: EditOutlined, color: 'orange', permissions: STORE_REQUISITION_PERMISSIONS },
       { key: '/store/reports', label: 'Store Reports', icon: BarChartOutlined, color: 'violet', permissions: ['store.reports.view'] },
     ],
   },
@@ -724,6 +728,7 @@ export function findNavEntry(path: string): NavItem | null {
 export function resolveRoutePermissions(path: string): string[] {
   if (!path) return [];
   const key = canonicalQueueKey(path);
+  if (key === PURCHASE_REQUISITIONS_PATH) return STORE_REQUISITION_PERMISSIONS;
   const direct = getNavItemByKey(key);
   if (direct) return direct.permissions ?? [];
   return findNavEntry(path)?.permissions ?? [];
