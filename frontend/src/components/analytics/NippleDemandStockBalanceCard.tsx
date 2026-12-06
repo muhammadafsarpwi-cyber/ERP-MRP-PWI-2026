@@ -3209,7 +3209,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               key: 'grams',
               width: 120,
               render: (_: unknown, row: any) => (
-                <InputNumber min={0.000001} max={999999999} precision={6}
+                <InputNumber min={0.000001} max={999999999} precision={2} step={0.01}
                   value={row.gramsPerMeterEdit} disabled={!canEditItem(row)} style={{ width: '100%' }}
                   onChange={(value) => setPlanningEdits((previous) => ({
                     ...previous,
