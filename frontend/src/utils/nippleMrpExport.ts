@@ -38,6 +38,52 @@ function plannerText(text: string, peLiner?: boolean): string {
     .replace(/\bGRS\b/g, 'M');
 }
 
+const PE_LINER_ORDER: Record<string, number> = {
+  'CCD-221002': 1, // 5mm (CCD-FGR-001)
+  'CCD-212003': 2, // 6mm (CCD-FGR-002)
+  'CCD-221004': 3, // 7mm (CCD-FGR-003)
+  'CCD-221013': 4, // 8mm (CCD-FGR-004)
+  'CCD-221014': 5, // 9mm (CCD-FGR-005)
+};
+
+function extractPeLinerSizeMm(row: any): number {
+  const text = `${row?.itemName || ''} ${row?.itemCode || ''}`;
+  const match = text.match(/(\d+(?:\.\d+)?)\s*mm\b/i);
+  return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
+}
+
+function comparePeLinerRows(a: any, b: any): number {
+  const codeA = String(a?.itemCode || '').trim().toUpperCase();
+  const codeB = String(b?.itemCode || '').trim().toUpperCase();
+  const rankA = PE_LINER_ORDER[codeA] ?? Number.POSITIVE_INFINITY;
+  const rankB = PE_LINER_ORDER[codeB] ?? Number.POSITIVE_INFINITY;
+  if (rankA !== rankB) return rankA - rankB;
+
+  const sizeA = extractPeLinerSizeMm(a);
+  const sizeB = extractPeLinerSizeMm(b);
+  if (sizeA !== sizeB) return sizeA - sizeB;
+
+  return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function normalizeExportOrder(options: NippleMrpExportOptions) {
+  const isPe = Boolean(options.peLiner);
+  const rows = isPe ? [...options.rows].sort(comparePeLinerRows) : options.rows;
+  const matrixRows = isPe
+    ? [...(options.timePhasedPlan.matrixRows || [])]
+        .sort(comparePeLinerRows)
+        .map((r, i) => ({ ...r, sNo: i + 1 }))
+    : options.timePhasedPlan.matrixRows;
+  return {
+    isPe,
+    rows,
+    timePhasedPlan: {
+      ...options.timePhasedPlan,
+      matrixRows,
+    },
+  };
+}
+
 const PE_WEIGHT_HEADERS = ['Item Code', 'Grams per Meter', 'Pending (KG)', 'Produced (KG)', 'Balance to Produce (KG)', 'Available (KG)', 'Incoming (KG)', 'Order Today (KG)'];
 
 function peWeightRows(rows: NippleMrpExportOptions['rows']): Array<Array<string | number>> {
@@ -289,7 +335,8 @@ function buildOpenPoDetailsList(rows: any[], milestones: any[] = []) {
 // 1. EXECUTIVE VECTOR PDF EXPORT (A4 LANDSCAPE via jsPDF + jspdf-autotable)
 // ============================================================================
 export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promise<void> {
-  const { rows, totals, timePhasedPlan, viewMode, safetyMonths, horizonIso, isInventoryMode, remarks } = options;
+  const { totals, viewMode, safetyMonths, horizonIso, isInventoryMode, remarks } = options;
+  const { isPe, rows, timePhasedPlan } = normalizeExportOrder(options);
 
   try {
     const logoAssets = await loadLogoAssets();
@@ -382,7 +429,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         title: 'REMAINING TO PACK',
         value: `${formatDecimal(totals.remainingToPack, 0)} GRS`,
         sub: `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)}${
-          totals.withoutNippleCartonsFgr > 0 ? `  |  Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''
+          !isPe && totals.withoutNippleCartonsFgr > 0 ? `  |  Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''
         }`,
         bg: [254, 242, 242] as [number, number, number],
         border: [252, 165, 165] as [number, number, number],
@@ -453,7 +500,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       'Disp.',
       'Pending\nOrder',
       'Packed\n(w/ Nipple)',
-      'Without\nNipple',
+      ...(!isPe ? ['Without\nNipple'] : []),
       'Balance\nto Pack',
       'Unpacked\nWH-002',
       'Packable\nNow',
@@ -498,7 +545,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         formatDecimal(r.totalDispatched || 0, 0),
         formatDecimal(r.netPendingOrder || 0, 0),
         formatDecimal(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0, 0),
-        options.peLiner && !r.withoutLinerTracked ? 'Not Tracked' : formatDecimal(r.withoutNippleCartonsFgr || 0, 0),
+        ...(!isPe ? [formatDecimal(r.withoutNippleCartonsFgr || 0, 0)] : []),
         formatDecimal(remToPack, 0),
         formatDecimal(unpacked, 0),
         formatDecimal(packable, 0),
@@ -521,7 +568,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       formatDecimal(totals.totalDispatched || 0, 0),
       formatDecimal(totals.netPendingOrder || 0, 0),
       formatDecimal(totals.packedFgr || 0, 0),
-      formatDecimal(totals.withoutNippleCartonsFgr || 0, 0),
+      ...(!isPe ? [formatDecimal(totals.withoutNippleCartonsFgr || 0, 0)] : []),
       formatDecimal(totals.remainingToPack || 0, 0),
       formatDecimal(totals.currentFg || 0, 0),
       formatDecimal(totals.packableFromStockGrs || 0, 0),
@@ -536,6 +583,37 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       formatDecimal(totalOrderToday, 0),
       '',
     ]];
+
+    const summaryColumnStyleList: Record<string, any>[] = [
+      { cellWidth: 6, halign: 'center' },
+      { cellWidth: 15, halign: 'left', fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
+      { cellWidth: isPe ? 36 : 28, halign: 'left', fontStyle: 'bold' },
+      { cellWidth: 13, halign: 'right' },
+      { cellWidth: 12, halign: 'right' },
+      { cellWidth: 13, halign: 'right', fontStyle: 'bold' },
+      { cellWidth: 13.5, halign: 'right', textColor: reportColor(8, 145, 178), fontStyle: 'bold' },
+      ...(!isPe ? [{ cellWidth: 12, halign: 'right', textColor: reportColor(180, 83, 9) }] : []),
+      { cellWidth: 13, halign: 'right', fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
+      { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: reportColor(21, 128, 61) },
+      { cellWidth: 12.5, halign: 'right' },
+      { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
+      { cellWidth: 14.5, halign: 'right' },
+      { cellWidth: 10, halign: 'center' },
+      { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
+      { cellWidth: 15, halign: 'center' },
+      { cellWidth: 12, halign: 'right', textColor: reportColor(29, 78, 216) },
+      { cellWidth: 16, halign: 'right', fontStyle: 'bold' },
+      { cellWidth: isPe ? 27 : 23, halign: 'center', fontStyle: 'bold' },
+    ];
+    const summaryColumnStyles: Record<number, any> = Object.fromEntries(
+      summaryColumnStyleList.map((style, idx) => [idx, style]),
+    );
+    const deficitColIdx = isPe ? 10 : 11;
+    const leadBufColIdx = isPe ? 12 : 13;
+    const covColIdx = isPe ? 13 : 14;
+    const stockoutColIdx = isPe ? 14 : 15;
+    const orderTodayColIdx = isPe ? 16 : 17;
+    const statusColIdx = isPe ? 17 : 18;
 
     table({
       head: summaryHead,
@@ -572,31 +650,11 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       alternateRowStyles: {
         fillColor: reportColor(248, 250, 252),
       },
-      columnStyles: {
-        0: { cellWidth: 6, halign: 'center' },
-        1: { cellWidth: 15, halign: 'left', fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
-        2: { cellWidth: 28, halign: 'left', fontStyle: 'bold' },
-        3: { cellWidth: 13, halign: 'right' },
-        4: { cellWidth: 12, halign: 'right' },
-        5: { cellWidth: 13, halign: 'right', fontStyle: 'bold' },
-        6: { cellWidth: 13.5, halign: 'right', textColor: reportColor(8, 145, 178), fontStyle: 'bold' },
-        7: { cellWidth: 12, halign: 'right', textColor: reportColor(180, 83, 9) },
-        8: { cellWidth: 13, halign: 'right', fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
-        9: { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: reportColor(21, 128, 61) },
-        10: { cellWidth: 12.5, halign: 'right' },
-        11: { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
-        12: { cellWidth: 14.5, halign: 'right' },
-        13: { cellWidth: 10, halign: 'center' },
-        14: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
-        15: { cellWidth: 15, halign: 'center' },
-        16: { cellWidth: 12, halign: 'right', textColor: reportColor(29, 78, 216) },
-        17: { cellWidth: 16, halign: 'right', fontStyle: 'bold' },
-        18: { cellWidth: 23, halign: 'center', fontStyle: 'bold' },
-      },
+      columnStyles: summaryColumnStyles,
       didParseCell: (data) => {
         if (
           data.section === 'head' &&
-          [0, 1, 2, 11, 13, 14, 15, 18].includes(data.column.index)
+          [0, 1, 2, deficitColIdx, leadBufColIdx, covColIdx, stockoutColIdx, statusColIdx].includes(data.column.index)
         ) {
           data.cell.styles.halign = data.column.index <= 2 ? 'left' : 'center';
         }
@@ -609,20 +667,20 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
           const cov = Number(r?.coverageMonths ?? 999);
           const leadM = Number(r?.importLeadTimeMonths ?? 4);
           const orderToday = Number(r?.orderTodayQty || 0);
-          if (data.column.index === 11) {
+          if (data.column.index === deficitColIdx) {
             data.cell.styles.fillColor = isDeficit ? [254, 242, 242] : [240, 253, 244];
             data.cell.styles.textColor = isDeficit ? [153, 27, 27] : [22, 101, 52];
           }
-          if (data.column.index === 14) {
+          if (data.column.index === covColIdx) {
             const isRisk = cov < leadM;
             data.cell.styles.fillColor = isRisk ? [254, 226, 226] : [220, 252, 231];
             data.cell.styles.textColor = isRisk ? [153, 27, 27] : [22, 101, 52];
           }
-          if (data.column.index === 17) {
+          if (data.column.index === orderTodayColIdx) {
             data.cell.styles.fillColor = orderToday > 0 ? [254, 226, 226] : [220, 252, 231];
             data.cell.styles.textColor = orderToday > 0 ? [153, 27, 27] : [22, 101, 52];
           }
-          if (data.column.index === 18) {
+          if (data.column.index === statusColIdx) {
             const st = String(r?.importStatus || '');
             if (st === 'STOCK_SUFFICIENT' || !isDeficit) {
               data.cell.styles.fillColor = [220, 252, 231];
@@ -760,7 +818,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         'Dispatched',
         'Pending Order',
         'Packed (w/ Nipple)',
-        'Without Nipple FGR',
+        ...(!isPe ? ['Without Nipple FGR'] : []),
         'Balance to Pack',
         '% Packed',
       ]],
@@ -775,11 +833,11 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
               formatDecimal(s.disp, 0),
               formatDecimal(s.pendOrder, 0),
               formatDecimal(s.packed, 0),
-              formatDecimal(s.withoutNipple, 0),
+              ...(!isPe ? [formatDecimal(s.withoutNipple, 0)] : []),
               formatDecimal(s.balToPack, 0),
               `${s.pctPacked}%`,
             ])
-          : [['—', '—', 'No linked spoke sets found', '—', '0', '0', '0', '0', '0', '0', '0%']],
+          : [['—', '—', 'No linked spoke sets found', '—', '0', '0', '0', '0', ...(!isPe ? ['0'] : []), '0', '0%']],
       foot: [[
         '',
         'TOTAL',
@@ -789,7 +847,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         formatDecimal(spokeList.reduce((sum, s) => sum + s.disp, 0), 0),
         formatDecimal(spokeList.reduce((sum, s) => sum + s.pendOrder, 0), 0),
         formatDecimal(spokeList.reduce((sum, s) => sum + s.packed, 0), 0),
-        formatDecimal(spokeList.reduce((sum, s) => sum + s.withoutNipple, 0), 0),
+        ...(!isPe ? [formatDecimal(spokeList.reduce((sum, s) => sum + s.withoutNipple, 0), 0)] : []),
         formatDecimal(spokeList.reduce((sum, s) => sum + s.balToPack, 0), 0),
         '',
       ]],
@@ -819,15 +877,24 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       alternateRowStyles: {
         fillColor: reportColor(248, 250, 252),
       },
-      columnStyles: {
-        0: { halign: 'center', cellWidth: 8 },
-        1: { halign: 'left', cellWidth: 22, fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
-        2: { halign: 'left', cellWidth: 44, fontStyle: 'bold' },
-        3: { halign: 'left', cellWidth: 55 },
-        8: { textColor: reportColor(180, 83, 9) },
-        9: { fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
-        10: { halign: 'center', cellWidth: 16, fontStyle: 'bold' },
-      },
+      columnStyles: isPe
+        ? {
+            0: { halign: 'center', cellWidth: 8 },
+            1: { halign: 'left', cellWidth: 22, fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
+            2: { halign: 'left', cellWidth: 48, fontStyle: 'bold' },
+            3: { halign: 'left', cellWidth: 60 },
+            8: { fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
+            9: { halign: 'center', cellWidth: 16, fontStyle: 'bold' },
+          }
+        : {
+            0: { halign: 'center', cellWidth: 8 },
+            1: { halign: 'left', cellWidth: 22, fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
+            2: { halign: 'left', cellWidth: 44, fontStyle: 'bold' },
+            3: { halign: 'left', cellWidth: 55 },
+            8: { textColor: reportColor(180, 83, 9) },
+            9: { fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
+            10: { halign: 'center', cellWidth: 16, fontStyle: 'bold' },
+          },
     });
 
     p2Y = (doc as any).lastAutoTable.finalY + 7;
@@ -1286,9 +1353,10 @@ function buildWorksheetXml(sheet: SheetSpec): string {
 }
 
 export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Promise<void> {
-  const { rows, totals, timePhasedPlan, safetyMonths, horizonIso, isInventoryMode, remarks } = options;
+  const { totals, safetyMonths, horizonIso, isInventoryMode, remarks } = options;
+  const { isPe, rows, timePhasedPlan } = normalizeExportOrder(options);
 
-  const roundQuantity = (value: number) => options.peLiner ? Number(value.toFixed(4)) : Math.round(value);
+  const roundQuantity = (value: number) => isPe ? Number(value.toFixed(4)) : Math.round(value);
   try {
     const logoAssets = await loadLogoAssets();
     const nowStr = dayjs().format('DD-MMM-YYYY HH:mm');
@@ -1303,7 +1371,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       'Dispatched (GRS)',
       'Pending Order (GRS)',
       'Packed w/ Nipple (GRS)',
-      'Without Nipple Stock (GRS)',
+      ...(!isPe ? ['Without Nipple Stock (GRS)'] : []),
       'Balance to Pack (GRS)',
       'Unpacked Stock WH-002 (GRS)',
       'Packable Now (GRS)',
@@ -1339,7 +1407,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
         { value: roundQuantity(Number(r.totalDispatched || 0)), style: 5 },
         { value: roundQuantity(Number(r.netPendingOrder || 0)), style: 5 },
         { value: roundQuantity(Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0)), style: 7 },
-        { value: options.peLiner && !r.withoutLinerTracked ? 'Not Tracked' : roundQuantity(Number(r.withoutNippleCartonsFgr || 0)), style: 5 },
+        ...(!isPe ? [{ value: roundQuantity(Number(r.withoutNippleCartonsFgr || 0)), style: 5 }] : []),
         { value: remToPack, style: remToPack > 0 ? 6 : 7 },
         { value: unpacked, style: 7 },
         { value: packable, style: 5 },
@@ -1365,29 +1433,37 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
 
     const s1StartRow = 7; // Row 6 is header, Row 7.. is data
     const s1EndRow = s1StartRow + Math.max(0, s1DataRows.length - 1);
+    const s1TotalSpec: Array<number | null> = [
+      null, // SKU
+      null, // Product
+      rows.reduce((s, r) => s + (Array.isArray(r.linkedSpokeSets) ? r.linkedSpokeSets.length : 0), 0),
+      roundQuantity(totals.totalDemand || 0),
+      roundQuantity(totals.totalDispatched || 0),
+      roundQuantity(totals.netPendingOrder || 0),
+      roundQuantity(totals.packedFgr || 0),
+      ...(!isPe ? [roundQuantity(totals.withoutNippleCartonsFgr || 0)] : []),
+      roundQuantity(totals.remainingToPack || 0),
+      roundQuantity(totals.currentFg || 0),
+      roundQuantity(totals.packableFromStockGrs || 0),
+      roundQuantity(totals.netDeficitRequired || 0),
+      roundQuantity(totals.stockSurplus || 0),
+      totalEffUsageXlsx,
+      null, // Usage Mode
+      null, // Lead + Buffer
+      null, // Coverage
+      null, // Projected Stockout
+      roundQuantity(totals.openPoPendingQty || 0),
+      totalOrderTodayXlsx,
+      null, // Status
+    ];
     const s1TotalRow: XlsxCell[] = s1Headers.map((_, cIdx) => {
       if (cIdx === 0) return { value: 'TOTAL', style: 8 };
       if (cIdx === 1) return { value: `All ${rows.length} Nipple Items`, style: 8 };
-      if ([14, 15, 16, 17, 20].includes(cIdx)) return { value: '', style: 8 };
+      const sumVal = s1TotalSpec[cIdx];
+      if (sumVal === null || sumVal === undefined) return { value: '', style: 8 };
       const colLtr = colIndexToLetter(cIdx);
-      const sumCols: Record<number, number> = {
-        2: rows.reduce((s, r) => s + (Array.isArray(r.linkedSpokeSets) ? r.linkedSpokeSets.length : 0), 0),
-        3: roundQuantity(totals.totalDemand || 0),
-        4: roundQuantity(totals.totalDispatched || 0),
-        5: roundQuantity(totals.netPendingOrder || 0),
-        6: roundQuantity(totals.packedFgr || 0),
-        7: roundQuantity(totals.withoutNippleCartonsFgr || 0),
-        8: roundQuantity(totals.remainingToPack || 0),
-        9: roundQuantity(totals.currentFg || 0),
-        10: roundQuantity(totals.packableFromStockGrs || 0),
-        11: roundQuantity(totals.netDeficitRequired || 0),
-        12: roundQuantity(totals.stockSurplus || 0),
-        13: totalEffUsageXlsx,
-        18: roundQuantity(totals.openPoPendingQty || 0),
-        19: totalOrderTodayXlsx,
-      };
       return {
-        value: sumCols[cIdx] ?? 0,
+        value: sumVal,
         formula: s1DataRows.length > 0 ? `SUM(${colLtr}${s1StartRow}:${colLtr}${s1EndRow})` : undefined,
         style: 9,
       };
@@ -1562,7 +1638,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       'Dispatched (GRS)',
       'Pending Order (GRS)',
       'Packed w/ Nipple (GRS)',
-      'Without Nipple Stock (GRS)',
+      ...(!isPe ? ['Without Nipple Stock (GRS)'] : []),
       'Balance to Pack (GRS)',
       '% Packed',
     ];
@@ -1574,7 +1650,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       { value: roundQuantity(s.disp), style: 5 },
       { value: roundQuantity(s.pendOrder), style: 5 },
       { value: roundQuantity(s.packed), style: 7 },
-      { value: roundQuantity(s.withoutNipple), style: 5 },
+      ...(!isPe ? [{ value: roundQuantity(s.withoutNipple), style: 5 }] : []),
       { value: roundQuantity(s.balToPack), style: s.balToPack > 0 ? 6 : 7 },
       { value: `${s.pctPacked}%`, style: 4 },
     ]);
@@ -1584,7 +1660,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
     const spokeTotalRow: XlsxCell[] = spokeHeaders.map((_, cIdx) => {
       if (cIdx === 0) return { value: 'TOTAL', style: 8 };
       if (cIdx === 1) return { value: `${spokeList.length} Spoke Lines`, style: 8 };
-      if (cIdx === 2 || cIdx === 9) return { value: '', style: 8 };
+      if (cIdx === 2 || cIdx === spokeHeaders.length - 1) return { value: '', style: 8 };
       const colLtr = colIndexToLetter(cIdx);
       const val = spokeDataRows.reduce((s, r) => s + Number(r[cIdx]?.value || 0), 0);
       return {
@@ -1801,7 +1877,8 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
 // 3. DISTRACTION-FREE A4 LANDSCAPE PRINT VIEW (@media print)
 // ============================================================================
 export async function printNippleMrpReport(options: NippleMrpExportOptions): Promise<void> {
-  const { rows, totals, timePhasedPlan, viewMode, safetyMonths, horizonIso, isInventoryMode, remarks } = options;
+  const { totals, viewMode, safetyMonths, horizonIso, isInventoryMode, remarks } = options;
+  const { isPe, rows, timePhasedPlan } = normalizeExportOrder(options);
 
   const logoAssets = await loadLogoAssets();
   const logoUrl = logoAssets?.dataUrl || getLogoUrl();
@@ -1842,7 +1919,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <td class="num">${formatDecimal(r.totalDispatched || 0, 0)}</td>
           <td class="num bold">${formatDecimal(r.netPendingOrder || 0, 0)}</td>
           <td class="num cyan">${formatDecimal(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0, 0)}</td>
-          <td class="num amber">${formatDecimal(r.withoutNippleCartonsFgr || 0, 0)}</td>
+          ${!isPe ? `<td class="num amber">${formatDecimal(r.withoutNippleCartonsFgr || 0, 0)}</td>` : ''}
           <td class="num bold ${remToPack > 0 ? 'red' : 'green'}">${formatDecimal(remToPack, 0)}</td>
           <td class="num bold green">${formatDecimal(unpacked, 0)}</td>
           <td class="num">${formatDecimal(packable, 0)}</td>
@@ -1947,14 +2024,14 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
             <td class="num">${formatDecimal(s.disp, 0)}</td>
             <td class="num bold">${formatDecimal(s.pendOrder, 0)}</td>
             <td class="num cyan">${formatDecimal(s.packed, 0)}</td>
-            <td class="num amber">${formatDecimal(s.withoutNipple, 0)}</td>
+            ${!isPe ? `<td class="num amber">${formatDecimal(s.withoutNipple, 0)}</td>` : ''}
             <td class="num bold ${s.balToPack > 0 ? 'red' : 'green'}">${formatDecimal(s.balToPack, 0)}</td>
             <td class="c bold">${s.pctPacked}%</td>
           </tr>
         `,
           )
           .join('')
-      : `<tr><td colspan="11" class="c" style="color:${reportColor(100, 116, 139)};">No active linked Spoke Set orders</td></tr>`;
+      : `<tr><td colspan="${isPe ? 10 : 11}" class="c" style="color:${reportColor(100, 116, 139)};">No active linked Spoke Set orders</td></tr>`;
 
   const poRowsHtml =
     poList.length > 0
@@ -2068,7 +2145,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
       <div class="kpi-card" style="border-left-color:${reportColor(220, 38, 38)};">
         <div class="kpi-label">Remaining to Pack</div>
         <div class="kpi-val red">${formatDecimal(totals.remainingToPack || 0, 0)} GRS</div>
-        <div class="kpi-sub">Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${totals.withoutNippleCartonsFgr > 0 ? ` · Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS</div>
+        <div class="kpi-sub">Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${!isPe && totals.withoutNippleCartonsFgr > 0 ? ` · Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS</div>
       </div>
       <div class="kpi-card" style="border-left-color:${reportColor(22, 163, 74)};">
         <div class="kpi-label">Unpacked Nipple Stock (WH-002)</div>
@@ -2094,7 +2171,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <th class="num">Disp.</th>
           <th class="num">Pend. Ord</th>
           <th class="num">Packed (w/ Nipple)</th>
-          <th class="num">Without Nipple</th>
+          ${!isPe ? '<th class="num">Without Nipple</th>' : ''}
           <th class="num">Bal to Pack</th>
           <th class="num">Unpacked WH-002</th>
           <th class="num">Packable Now</th>
@@ -2117,7 +2194,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <td class="num">${formatDecimal(totals.totalDispatched || 0, 0)}</td>
           <td class="num">${formatDecimal(totals.netPendingOrder || 0, 0)}</td>
           <td class="num cyan">${formatDecimal(totals.packedFgr || 0, 0)}</td>
-          <td class="num amber">${formatDecimal(totals.withoutNippleCartonsFgr || 0, 0)}</td>
+          ${!isPe ? `<td class="num amber">${formatDecimal(totals.withoutNippleCartonsFgr || 0, 0)}</td>` : ''}
           <td class="num red">${formatDecimal(totals.remainingToPack || 0, 0)}</td>
           <td class="num green">${formatDecimal(totals.currentFg || 0, 0)}</td>
           <td class="num">${formatDecimal(totals.packableFromStockGrs || 0, 0)}</td>
@@ -2153,7 +2230,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
             <th class="num">Dispatched</th>
             <th class="num">Pending Order</th>
             <th class="num">Packed (w/ Nipple)</th>
-            <th class="num">Without Nipple FGR</th>
+            ${!isPe ? '<th class="num">Without Nipple FGR</th>' : ''}
             <th class="num">Balance to Pack</th>
             <th class="c">% Packed</th>
           </tr>
