@@ -49,6 +49,7 @@ import PoImportTrackingModal, { IMPORT_STAGES } from './components/PoImportTrack
 import './PurchaseOrderManagement.css';
 import './procurementResponsive.css';
 import { getDefaultPurchaseTaxRate } from '../../utils/businessSettings';
+import type { PlannerImportDraft, PlannerProcurementRouteState } from './plannerImportDraft';
 
 interface DivisionOption {
   id: string;
@@ -441,6 +442,8 @@ const PurchaseOrderManagement: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const consumedPlannerLocation = useRef<string>();
+  const [plannerDraft, setPlannerDraft] = useState<PlannerImportDraft>();
   const { token } = theme.useToken();
   const routeTabId = location.pathname || '/procurement/orders';
 
@@ -478,6 +481,11 @@ const PurchaseOrderManagement: React.FC = () => {
   const [linkedPrId, setLinkedPrId] = useState<string | undefined>(undefined);
   const [linkedQtId, setLinkedQtId] = useState<string | undefined>(undefined);
   const watchedDivisionId = Form.useWatch('divisionId', form);
+  const formDivisions = useMemo(() => plannerDraft && !divisions.some((d) => d.id === plannerDraft.division.id)
+    ? [plannerDraft.division, ...divisions] : divisions, [divisions, plannerDraft]);
+  const formWarehouses = useMemo(() => plannerDraft
+    ? [plannerDraft.warehouse, ...warehouses.filter((w) => w.id !== plannerDraft.warehouse.id)]
+    : warehouses, [warehouses, plannerDraft]);
 
   const getDivisionPrefixes = useCallback((div?: DivisionOption): string[] => {
     if (!div) return [];
@@ -510,7 +518,7 @@ const PurchaseOrderManagement: React.FC = () => {
       if (!divisionId) return true;
       const whDivId = w?.divisionId || w?.division_id || w?.division?.id;
       if (whDivId) return whDivId === divisionId;
-      const div = divisions.find((d) => d.id === divisionId);
+      const div = formDivisions.find((d) => d.id === divisionId);
       const prefixes = getDivisionPrefixes(div);
       if (prefixes.length === 0) return false;
       const code = String(w?.warehouseCode || '').toUpperCase();
@@ -519,7 +527,7 @@ const PurchaseOrderManagement: React.FC = () => {
         (p) => code.startsWith(`${p}-`) || code.includes(`-${p}-`) || code.startsWith(`${p} `) || name.startsWith(`${p} `) || name.includes(`(${p}`),
       );
     },
-    [divisions, getDivisionPrefixes],
+    [formDivisions, getDivisionPrefixes],
   );
 
   const requisitionBelongsToDivision = useCallback(
@@ -543,8 +551,8 @@ const PurchaseOrderManagement: React.FC = () => {
   );
 
   const filteredWarehouses = useMemo(
-    () => warehouses.filter((w) => warehouseBelongsToDivision(w, watchedDivisionId)),
-    [warehouses, watchedDivisionId, warehouseBelongsToDivision],
+    () => formWarehouses.filter((w) => warehouseBelongsToDivision(w, watchedDivisionId)),
+    [formWarehouses, watchedDivisionId, warehouseBelongsToDivision],
   );
 
   const filteredRequisitions = useMemo(
@@ -1295,10 +1303,10 @@ const PurchaseOrderManagement: React.FC = () => {
 
   // Open Create PO Modal
   /** Fill the PO Number with the next division-prefixed number, unless the user has edited it. */
-  const suggestPoNumber = async (divisionId?: string) => {
+  const suggestPoNumber = useCallback(async (divisionId?: string, draft: PlannerImportDraft | null | undefined = plannerDraft) => {
     if (poNumberEditedRef.current) return;
     const seq = ++poSuggestSeqRef.current;
-    const div = divisions.find((d) => d.id === divisionId);
+    const div = draft?.division.id === divisionId ? draft?.division : divisions.find((d) => d.id === divisionId);
     const prefix = div ? divisionPoPrefix(div.name, div.code) : '';
     const year = dayjs().format('YYYY');
     let suggested = prefix ? `PO-${prefix}-${year}-0001` : `PO-${year}-0001`;
@@ -1306,7 +1314,8 @@ const PurchaseOrderManagement: React.FC = () => {
     try {
       const params = new URLSearchParams();
       if (divisionId && /^[0-9a-f-]{36}$/i.test(divisionId)) params.set('divisionId', divisionId);
-      if (companyId) params.set('companyId', companyId);
+      const targetCompanyId = draft?.companyId || companyId;
+      if (targetCompanyId) params.set('companyId', targetCompanyId);
       const res: any = await apiService.get(`/procurement/orders/next-number?${params.toString()}`);
       const fromServer = res?.data?.poNumber || res?.poNumber;
       if (fromServer) suggested = fromServer;
@@ -1318,37 +1327,45 @@ const PurchaseOrderManagement: React.FC = () => {
     if (seq === poSuggestSeqRef.current && !poNumberEditedRef.current) {
       form.setFieldsValue({ poCode: suggested });
     }
-  };
+  }, [companyId, divisions, form, plannerDraft]);
 
-  const handleOpenCreateModal = () => {
+  const handleOpenCreateModal = useCallback((draft?: PlannerImportDraft) => {
     setEditingItem(null);
+    setPlannerDraft(draft);
     form.resetFields();
     poNumberEditedRef.current = false;
     const defaultWh = warehouses.find(w => w.name?.toLowerCase().includes('spi main') || w.warehouseCode === 'WH-002') || warehouses[0];
-    const whId = defaultWh?.id || '';
+    const whId = draft?.warehouse.id || defaultWh?.id || '';
     setSelectedWarehouseId(whId);
-    setModalOrigin('LOCAL');
+    setModalOrigin(draft ? 'IMPORT' : 'LOCAL');
     setLinkedPrId(undefined);
     setLinkedQtId(undefined);
-    const initialDivisionId = (defaultWh as any)?.divisionId || divisions[0]?.id || 'div-wd';
-    void suggestPoNumber(initialDivisionId);
+    const initialDivisionId = draft?.division.id || defaultWh?.divisionId || divisions[0]?.id || 'div-wd';
+    void suggestPoNumber(initialDivisionId, draft ?? null);
     form.setFieldsValue({
       divisionId: initialDivisionId,
       warehouseId: whId,
       poCode: '',
-      purchaseOrigin: 'LOCAL',
-      currencyCode: 'PKR',
+      purchaseOrigin: draft ? 'IMPORT' : 'LOCAL',
+      currencyCode: draft ? 'USD' : 'PKR',
       portOfDischarge: 'Karachi Port (KICT / PICT / QICT)',
       importStage: 'ORDER_PLACED',
       orderDate: dayjs(),
-      expectedDeliveryDate: dayjs().add(7, 'day'),
+      expectedDeliveryDate: draft ? dayjs(draft.requiredDate) : dayjs().add(7, 'day'),
+      etaDate: draft ? dayjs(draft.requiredDate) : undefined,
       paymentDue: dayjs().add(30, 'day'),
       supplierBillNo: `SUP/${dayjs().format('YYYY')}/${String(Math.floor(1000 + Math.random() * 9000))}`,
       discountPercent: 0,
-      notes: '',
+      notes: draft?.title || '',
     });
     setFormDiscount(0);
-    setLines([
+    setLines(draft?.lines.map((line, index) => ({
+      ...line,
+      id: `new-planner-line-${index + 1}`,
+      unitPrice: 0,
+      gstPercent: getDefaultPurchaseTaxRate(),
+      lineTotal: 0,
+    })) ?? [
       {
         id: '1',
         quantity: 1,
@@ -1358,10 +1375,19 @@ const PurchaseOrderManagement: React.FC = () => {
       },
     ]);
     setModalVisible(true);
-  };
+  }, [divisions, form, suggestPoNumber, warehouses]);
+
+  useEffect(() => {
+    const draft = (location.state as PlannerProcurementRouteState | null)?.plannerImportDraft;
+    if (!draft || consumedPlannerLocation.current === location.key) return;
+    consumedPlannerLocation.current = location.key;
+    if (canCreate) handleOpenCreateModal(draft);
+    navigate(location.pathname + location.search, { replace: true, state: null });
+  }, [canCreate, handleOpenCreateModal, location, navigate]);
 
   // Open Edit PO Modal
   const handleOpenEditModal = async (record: PurchaseOrder) => {
+    setPlannerDraft(undefined);
     setEditingItem(record);
     const recordWh = (record as any).warehouseId || (record as any).warehouse?.id || (record as any).lines?.[0]?.warehouseId;
     const defaultWh = warehouses.find(w => w.id === recordWh)
@@ -1726,15 +1752,20 @@ const PurchaseOrderManagement: React.FC = () => {
         }
       }
 
+      if (plannerDraft?.planner === 'pe-liner' && lines.some((line) => !(Number(line.unitPrice) > 0))) {
+        message.warning('Enter an agreed unit price for each purchase order line.');
+        return;
+      }
+
       const originVal = String(values.purchaseOrigin || modalOrigin || 'LOCAL').toUpperCase() === 'IMPORT' ? 'IMPORT' : 'LOCAL';
       const currency = originVal === 'IMPORT' ? (values.currencyCode || 'USD') : 'PKR';
-      const div = divisions.find((d) => d.id === values.divisionId);
+      const div = formDivisions.find((d) => d.id === values.divisionId);
       if (!values.divisionId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(values.divisionId))) {
         message.warning('Division is required. Please select a valid division before saving.');
         return;
       }
       const sup = suppliers.find((x) => x.id === (values.supplierId || editingItem?.supplierId));
-      const wh = warehouses.find((w) => w.id === (values.warehouseId || selectedWarehouseId));
+      const wh = formWarehouses.find((w) => w.id === (values.warehouseId || selectedWarehouseId));
       setPendingPoSave({
         values,
         summary: {
@@ -1778,7 +1809,7 @@ const PurchaseOrderManagement: React.FC = () => {
         }
       }
 
-      let targetCompanyId = editingItem?.companyId || companyId;
+      let targetCompanyId = plannerDraft?.companyId || editingItem?.companyId || companyId;
       if (!targetCompanyId) {
         try {
           const userStr = localStorage.getItem('erp_user');
@@ -2328,7 +2359,7 @@ const PurchaseOrderManagement: React.FC = () => {
                 <Button
                   type="primary"
                   icon={<PlusOutlined />}
-                  onClick={handleOpenCreateModal}
+                  onClick={() => handleOpenCreateModal()}
                   style={{ fontWeight: 600 }}
                 >
                   New Purchase Order
@@ -2810,7 +2841,7 @@ const PurchaseOrderManagement: React.FC = () => {
               if ('divisionId' in changed) {
                 const nextDivId = changed.divisionId as string | undefined;
                 void suggestPoNumber(nextDivId);
-                const matchingWhs = warehouses.filter((w) => warehouseBelongsToDivision(w, nextDivId));
+                const matchingWhs = formWarehouses.filter((w) => warehouseBelongsToDivision(w, nextDivId));
                 const curWhId = form.getFieldValue('warehouseId') || selectedWarehouseId;
                 const stillValid = Boolean(curWhId && matchingWhs.some((w) => w.id === curWhId));
                 if (!stillValid) {
@@ -2935,7 +2966,7 @@ const PurchaseOrderManagement: React.FC = () => {
                     placeholder="Select division..."
                     optionFilterProp="children"
                   >
-                    {divisions.map((d) => (
+                    {formDivisions.map((d) => (
                       <Select.Option key={d.id} value={d.id}>
                         {d.name} {d.code ? `(${d.code})` : ''}
                       </Select.Option>
@@ -3323,7 +3354,7 @@ const PurchaseOrderManagement: React.FC = () => {
                         </td>
                         <td>
                           <InputNumber
-                            min={1}
+                            min={plannerDraft ? 0.01 : 1}
                             style={{ width: '100%' }}
                             value={line.quantity}
                             addonAfter={line.uomCode || 'GRS'}

@@ -19,7 +19,7 @@ import {
   Form,
   Input,
   Select,
-  Radio,
+  Dropdown,
   message,
   theme,
 } from 'antd';
@@ -50,7 +50,11 @@ import {
 } from '@ant-design/icons';
 import type { TagProps } from 'antd';
 import dayjs from 'dayjs';
+import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
+import { useUserStore } from '../../store/userStore';
+import { plannerImportNote } from '../../pages/procurement/plannerImportDraft';
+import type { PlannerImportDraft, PlannerProcurementRouteState } from '../../pages/procurement/plannerImportDraft';
 import {
   matchesTabRefresh,
   tabSessionCache,
@@ -84,6 +88,15 @@ export interface NippleDemandStockBalanceCardProps {
    */
   mode?: 'sales' | 'inventory';
   planner?: 'nipple' | 'pe-liner';
+}
+
+interface ShipmentRequisition {
+  id: string;
+  requisitionCode: string;
+  title?: string;
+  notes?: string;
+  description?: string;
+  status: string;
 }
 
 function PlannerTag({ color, style, ...props }: TagProps) {
@@ -454,6 +467,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   mode,
   planner = 'nipple',
 }) => {
+  const navigate = useNavigate();
   const { token } = theme.useToken();
   const { can, canInDivision, isAdmin } = usePermission();
   const isPe = planner === 'pe-liner';
@@ -463,8 +477,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const remarksKey = isPe ? 'pwi_pe_liner_report_remarks' : 'pwi_nipple_report_remarks';
   const baseCacheKey = isPe ? 'pe-liner-demand:base:v2' : NIPPLE_BASE_CACHE_KEY;
   const canEditItem = (row: any) => !isPe || isAdmin || canInDivision('item.update', row.divisionId);
-  const canCreatePo = !isPe || isAdmin || can('procurement.order.create');
-  const canCreatePr = !isPe || isAdmin || can('procurement.requisition.create');
+  const canCreatePo = isAdmin || can('procurement.order.create');
+  const canCreatePr = isAdmin || can('procurement.requisition.create');
+  const canViewPr = isAdmin || can('procurement.requisition.view');
   const formatPrimaryQuantity = (quantity: number) =>
     `${formatDecimal(quantity, isPe && Math.abs(quantity % 1) >= 0.005 ? 2 : 0)} ${unit}`;
   const formatSecondaryKg = (quantity: number, row?: { gramsPerMeter?: number | null }) =>
@@ -556,15 +571,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const [editingMilestone, setEditingMilestone] = useState<any | null>(null);
   const [savingShipmentUpdate, setSavingShipmentUpdate] = useState(false);
   const [shipmentForm] = Form.useForm();
-
-  // 1-Click Generate Import PR / PO Modal state
-  const [reorderModalOpen, setReorderModalOpen] = useState(false);
-  const [creatingReorder, setCreatingReorder] = useState(false);
-  const [reorderDocType, setReorderDocType] = useState<'PR' | 'PO'>('PR');
-  const [suppliers, setSuppliers] = useState<any[]>([]);
-  const [warehouses, setWarehouses] = useState<any[]>([]);
-  const [reorderLines, setReorderLines] = useState<any[]>([]);
-  const [reorderForm] = Form.useForm();
+  const [importRequisitions, setImportRequisitions] = useState<ShipmentRequisition[]>([]);
+  const [importRequisitionsLoading, setImportRequisitionsLoading] = useState(false);
+  const [importRequisitionsError, setImportRequisitionsError] = useState(false);
+  const [preparingDraft, setPreparingDraft] = useState(false);
+  const draftRequestPending = useRef(false);
 
   // Report Remarks (English / Urdu) for PDF, Excel & Print exports
   const [reportRemarks, setReportRemarks] = useState<string>(() => {
@@ -1048,7 +1059,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   // Open Manage Import Shipments Drawer
   const openEditShipmentDrawer = useCallback(
     (milestone?: any) => {
-      if (!canCreatePo) return;
+      if (!canCreatePo && !canViewPr) return;
       const target = milestone && timePhasedPlan.manageableShipments.includes(milestone)
         ? milestone : timePhasedPlan.manageableShipments[0] || null;
       if (!target) shipmentForm.resetFields();
@@ -1064,8 +1075,50 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       }
       setShipmentDrawerOpen(true);
     },
-    [timePhasedPlan.manageableShipments, shipmentForm, material, canCreatePo],
+    [timePhasedPlan.manageableShipments, shipmentForm, material, canCreatePo, canViewPr],
   );
+
+  const plannerCompanyId = rows[0]?.companyId || useUserStore.getState().user?.defaultCompanyId;
+  useEffect(() => {
+    if (!shipmentDrawerOpen || !canViewPr) return;
+    let request: AbortController | undefined;
+    const loadRequisitions = async () => {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      setImportRequisitionsLoading(true);
+      setImportRequisitionsError(false);
+      const matching: ShipmentRequisition[] = [];
+      const limit = 100;
+      try {
+        for (let page = 1; !controller.signal.aborted; page++) {
+          const { data, total } = await apiService.get<{ data: ShipmentRequisition[]; total: number }>(
+            '/procurement/requisitions', { origin: 'IMPORT', companyId: plannerCompanyId, page, limit },
+            { signal: controller.signal, silent: true, forceRefresh: true },
+          );
+          matching.push(...data.filter((pr) => pr.status !== 'CANCELLED' && (
+            pr.notes?.includes(plannerImportNote(planner))
+            || pr.description?.startsWith(`Generated from the ${material} Shipment Plan (`)
+          )));
+          if (page * limit >= total || data.length < limit) break;
+        }
+        if (!controller.signal.aborted) setImportRequisitions(matching);
+      } catch {
+        if (!controller.signal.aborted) setImportRequisitionsError(true);
+      } finally {
+        if (!controller.signal.aborted) setImportRequisitionsLoading(false);
+      }
+    };
+    const refresh = (event: Event) => {
+      if (matchesTabRefresh(event, '/procurement/requisitions')) void loadRequisitions();
+    };
+    void loadRequisitions();
+    window.addEventListener(TAB_REFRESH_EVENT, refresh);
+    return () => {
+      request?.abort();
+      window.removeEventListener(TAB_REFRESH_EVENT, refresh);
+    };
+  }, [shipmentDrawerOpen, canViewPr, planner, plannerCompanyId, material]);
 
   const handleSaveShipmentMilestone = async () => {
     try {
@@ -1094,188 +1147,78 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     }
   };
 
-  // Open 1-Click Generate Import PR / PO Modal (supports all items or a single row quick-order)
-  const handleOpenReorderModal = useCallback(
-    async (singleRow?: any) => {
-      const hasSingleItem = singleRow && typeof singleRow === 'object' && singleRow.itemCode;
-      const candidates = isPe ? rows.filter((r: any) => !r.needsPlanningReview && r.orderTodayQty > 0) : rows;
-      const sourceList = hasSingleItem
-        ? candidates.filter((r: any) => r.itemCode === singleRow.itemCode)
-        : candidates.filter(
-            (r: any) =>
-              Number(
-                r.orderTodayQty ||
-                  r.remainingImportRequirement ||
-                  r.recommendedOrderQty ||
-                  0,
-              ) > 0,
-          );
+  const openProcurementDraft = async (documentType: 'PR' | 'PO', itemCode?: string) => {
+    if (draftRequestPending.current || (documentType === 'PR' ? !canCreatePr : !canCreatePo)) return;
+    const candidates = rows.filter((row: any) => row.itemId && (!itemCode || row.itemCode === itemCode)
+      && (!isPe || !row.needsPlanningReview));
+    const proposed = candidates.map((row: any) => {
+      const recommended = Number(isPe ? row.orderTodayQty
+        : row.orderTodayQty || row.remainingImportRequirement || row.recommendedOrderQty || 0);
+      const stockUom = String(row.baseUom || '').toUpperCase();
+      const quantity = isPe
+        ? Number((stockUom === 'KG' ? recommended * Number(row.gramsPerMeter) / 1000 : recommended).toFixed(2))
+        : Math.round(recommended);
+      return { row, stockUom, quantity };
+    }).filter(({ quantity }) => Number.isFinite(quantity) && quantity > 0);
 
-      const candidateRows = (sourceList.length > 0 ? sourceList : hasSingleItem && !isPe ? [singleRow] : []).map(
-        (r: any) => {
-          const recQty = Math.max(
-            0,
-            Math.round(
-              Number(
-                r.orderTodayQty > 0
-                  ? r.orderTodayQty
-                  : r.remainingImportRequirement ||
-                      r.recommendedOrderQty ||
-                      1000,
-              ),
-            ),
-          );
-          const orderQty = isPe ? Number((r.baseUom === 'KG' ? r.orderTodayQty * r.gramsPerMeter / 1000 : r.orderTodayQty).toFixed(4)) : recQty;
-          return {
-            itemId: r.itemId,
-            itemCode: r.itemCode,
-            itemName: r.itemName,
-            uom: isPe ? r.baseUom : 'GRS',
-            uomId: r.baseUomId,
-            companyId: r.companyId,
-            recommendedQty: orderQty,
-            orderQty,
-            unitPrice: isPe ? undefined : r.itemCode === 'FG-NP-005' ? 550 : r.itemCode === 'FG-NP-004' ? 400 : 350,
-          };
-        },
-      );
+    if (!proposed.length) {
+      message.info(`No ${material} item is ready for replenishment. Review the reorder alerts and units.`);
+      return;
+    }
 
-      if (candidateRows.length === 0) {
-        message.info(isPe ? 'No PE Liner item is ready for replenishment. Review the reorder alerts and units.' : 'All Nipple items meet the target safety stock coverage.');
-        return;
-      }
-
-      setReorderDocType(canCreatePr ? 'PR' : 'PO');
-      setReorderLines(candidateRows);
-      setReorderModalOpen(true);
-
-      try {
-        const [supRes, whRes] = await Promise.all([
-          apiService.get<any>('/procurement/suppliers', { limit: 100 }).catch(() => null),
-          apiService.get<any>('/organization/warehouses').catch(() => null),
-        ]);
-        const supList = Array.isArray(supRes?.data)
-          ? supRes.data
-          : Array.isArray(supRes?.data?.data)
-          ? supRes.data.data
-          : [];
-        const whList = Array.isArray(whRes?.data)
-          ? whRes.data
-          : Array.isArray(whRes?.data?.data)
-          ? whRes.data.data
-          : [];
-        setSuppliers(supList);
-        setWarehouses(whList);
-
-        const defaultWh =
-          isPe ? whList.find((w: any) => w.warehouseCode === 'CCD-MWH-066' && w.companyId === candidateRows[0].companyId)
-            : whList.find((w: any) => String(w.name || '').toLowerCase().includes('nipple')) || whList[0];
-        const defaultSup =
-          supList.find(
-            (s: any) =>
-              String(s.name || '').toLowerCase().includes('tianjin') ||
-              String(s.name || '').toLowerCase().includes('chongqing'),
-          ) || supList[0];
-
-        reorderForm.setFieldsValue({
-          docType: canCreatePr ? 'PR' : 'PO',
-          title: hasSingleItem
-            ? `Import Replenishment — ${singleRow.itemName} (${singleRow.itemCode})`
-            : `${material} Import Replenishment (${safetyMonths}M Safety Target)`,
-          warehouseId: defaultWh?.id,
-          supplierId: isPe ? undefined : defaultSup?.id,
-          requiredDate: targetArrivalMonth.endOf('month'),
-          fileNumber: `FILE-${dayjs().format('MM/YY')}`,
-        });
-      } catch {
-        // ignore lookup error
-      }
-    },
-    [rows, isPe, material, canCreatePr, safetyMonths, targetArrivalMonth, reorderForm],
-  );
-
-  const handleConfirmGenerateReorder = async () => {
+    draftRequestPending.current = true;
+    setPreparingDraft(true);
     try {
-      const values = await reorderForm.validateFields();
-      const activeLines = reorderLines.filter((l) => Number(l.orderQty) > 0 && l.itemId);
-      if (activeLines.length === 0) {
-        message.warning(`Enter an order quantity greater than zero for at least one ${material} item.`);
+      const companyId = proposed[0].row.companyId || useUserStore.getState().user?.defaultCompanyId;
+      const divisionCode = isPe ? 'DIV-002-CCD' : 'DIV-001-SPI';
+      const warehouseCode = isPe ? 'CCD-MWH-066' : 'WH-002';
+      const [divisions, warehouses, grossUnits] = await Promise.all([
+        apiService.get<{ data: { id: string; divisionCode: string; name: string }[] }>(
+          '/divisions', { search: divisionCode, companyId, status: 'ACTIVE' },
+        ),
+        apiService.get<{ data: { id: string; warehouseCode: string; name: string; companyId: string; divisionId?: string }[] }>(
+          '/warehouses', { search: warehouseCode, companyId, status: 'ACTIVE' },
+        ),
+        isPe ? undefined : apiService.get<{ data: { id: string; code: string }[] }>(
+          '/master-data/uom', { search: 'GRS', status: 'ACTIVE' },
+        ),
+      ]);
+      const division = divisions.data.find((entry) => entry.divisionCode === divisionCode);
+      const warehouse = warehouses.data.find((entry) => entry.warehouseCode === warehouseCode
+        && (!entry.divisionId || entry.divisionId === division?.id));
+      if (!division || !warehouse) {
+        message.error(`Could not find active warehouse ${warehouseCode} for division ${divisionCode}.`);
         return;
       }
-      if (isPe && values.docType === 'PO' && activeLines.some((line) => !(Number(line.unitPrice) > 0))) {
-        message.warning('Enter an agreed unit price for each purchase order line.');
+      const grossUom = grossUnits?.data.find((entry) => entry.code.toUpperCase() === 'GRS');
+      const lines = proposed.map(({ row, stockUom, quantity }) => ({
+        itemId: row.itemId,
+        itemCode: row.itemCode,
+        itemName: row.itemName,
+        uomId: isPe ? row.baseUomId : grossUom?.id,
+        uomCode: isPe ? stockUom : 'GRS',
+        quantity,
+      }));
+      if (lines.some((line) => !line.uomId || !line.uomCode)) {
+        message.error('Could not resolve the unit of measure for one or more recommended items.');
         return;
       }
-      setCreatingReorder(true);
-
-      // Resolve companyId from existing auth user or warehouses
-      let companyId = isPe ? activeLines[0].companyId : warehouses[0]?.companyId || suppliers[0]?.companyId;
-      if (!companyId) {
-        const compRes = await apiService.get<any>('/organization/companies').catch(() => null);
-        const compList = Array.isArray(compRes?.data) ? compRes.data : compRes?.data?.data || [];
-        companyId = compList[0]?.id;
-      }
-
-      const reqDateIso = values.requiredDate
-        ? dayjs(values.requiredDate).format('YYYY-MM-DD')
-        : horizonIso;
-
-      if (values.docType === 'PO') {
-        const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-        const poCode = `PO-${new Date().getFullYear()}-${randomSuffix}`;
-        await apiService.post('/procurement/orders', {
-          companyId,
-          poCode,
-          supplierId: values.supplierId,
-          warehouseId: values.warehouseId || null,
-          orderDate: new Date().toISOString().slice(0, 10),
-          expectedDeliveryDate: reqDateIso,
-          etaDate: reqDateIso,
-          purchaseOrigin: 'IMPORT',
-          importStage: 'ORDER_PLACED',
-          lcTtNumber: values.fileNumber || null,
-          notes: `${values.title || material + ' Import Order'} — Generated from the ${material} Shipment Plan`,
-          lines: activeLines.map((l, idx) => ({
-            lineNumber: idx + 1,
-            itemId: l.itemId,
-            quantity: Number(l.orderQty),
-            ...(isPe ? { uomId: l.uomId } : {}),
-            unitPrice: Number(l.unitPrice || 350),
-            requiredDate: reqDateIso,
-          })),
-        });
-        message.success(`Draft Import Purchase Order ${poCode} created successfully!`);
-      } else {
-        const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-        const prCode = `PR-${new Date().getFullYear()}-${randomSuffix}`;
-        await apiService.post('/procurement/requisitions', {
-          companyId,
-          requisitionCode: prCode,
-          title: values.title || `${material} Import Replenishment (${safetyMonths}M Safety Target)`,
-          description: `Generated from the ${material} Shipment Plan (${safetyMonths}M Safety Target)`,
-          purchaseOrigin: 'IMPORT',
-          warehouseId: values.warehouseId || null,
-          requiredDate: reqDateIso,
-          priority: 'HIGH',
-          lines: activeLines.map((l, idx) => ({
-            lineNumber: idx + 1,
-            itemId: l.itemId,
-            quantity: Number(l.orderQty),
-            ...(isPe ? { uomId: l.uomId } : {}),
-            estimatedUnitPrice: isPe ? l.unitPrice : Number(l.unitPrice || 350),
-            requiredDate: reqDateIso,
-            notes: `Recommended by ${safetyMonths}M Time-Phased Shipment Matrix`,
-          })),
-        });
-        message.success(`Import Purchase Requisition ${prCode} created successfully!`);
-      }
-
-      setReorderModalOpen(false);
-      fetchLive();
-    } catch (err: any) {
-      message.error(err?.response?.data?.message || 'Failed to generate Import PR / PO');
+      const draft: PlannerImportDraft = {
+        planner,
+        companyId: warehouse.companyId,
+        division: { id: division.id, code: division.divisionCode, name: division.name },
+        warehouse: { id: warehouse.id, warehouseCode, name: warehouse.name, divisionId: division.id },
+        title: `${material} Import Replenishment (${safetyMonths}M Safety Target)`,
+        requiredDate: horizonIso,
+        lines,
+      };
+      const state: PlannerProcurementRouteState = { plannerImportDraft: draft };
+      navigate(documentType === 'PR' ? '/procurement/requisitions' : '/procurement/orders', { state });
+    } catch {
+      message.error('Could not prepare the import draft. Please try again.');
     } finally {
-      setCreatingReorder(false);
+      draftRequestPending.current = false;
+      setPreparingDraft(false);
     }
   };
 
@@ -2188,7 +2131,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       icon={<PlusCircleOutlined />}
                       disabled={!canCreatePo && !canCreatePr}
                       style={{ height: 22, fontSize: 11, padding: '0 8px', fontWeight: 700 }}
-                      onClick={() => handleOpenReorderModal(r)}
+                      onClick={() => void openProcurementDraft(canCreatePr ? 'PR' : 'PO', r.itemCode)}
                     >
                       Order
                     </Button>
@@ -2606,19 +2549,27 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 )}
                 {isInventoryMode && (
                   <>
-                    <Button
+                    <Dropdown.Button
                       size="middle"
                       type="primary"
-                      icon={<PlusCircleOutlined />}
-                      onClick={() => handleOpenReorderModal()}
+                      disabled={!canCreatePr && !canCreatePo}
+                      loading={preparingDraft}
+                      onClick={() => void openProcurementDraft(canCreatePr ? 'PR' : 'PO')}
+                      menu={{
+                        items: [
+                          { key: 'PR', label: 'Purchase Requisition (PR)', disabled: !canCreatePr },
+                          { key: 'PO', label: 'Draft Purchase Order (PO)', disabled: !canCreatePo },
+                        ],
+                        onClick: ({ key }) => void openProcurementDraft(key === 'PO' ? 'PO' : 'PR'),
+                      }}
                       style={{ fontWeight: 600 }}
                     >
                       Generate Import PR / PO
-                    </Button>
+                    </Dropdown.Button>
                     <Button
                       size="middle"
                       icon={<ContainerOutlined />}
-                      disabled={!canCreatePo}
+                      disabled={!canCreatePo && !canViewPr}
                       onClick={() => openEditShipmentDrawer()}
                     >
                       Manage Shipments
@@ -3037,7 +2988,40 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           </Button>
         }
       >
-        <Form form={shipmentForm} layout="vertical">
+        {canViewPr && (
+          <Card size="small" title="Import Requisitions" style={{ marginBottom: token.marginMD }}>
+            {importRequisitionsError ? (
+              <Alert type="error" showIcon message="Could not load import requisitions." />
+            ) : (
+              <Table
+                size="small"
+                rowKey="id"
+                loading={importRequisitionsLoading}
+                dataSource={importRequisitions}
+                pagination={importRequisitions.length > 5 ? { pageSize: 5, size: 'small' } : false}
+                locale={{ emptyText: 'No import requisitions yet.' }}
+                columns={[
+                  {
+                    title: 'Requisition',
+                    dataIndex: 'requisitionCode',
+                    render: (code: string, pr: ShipmentRequisition) => (
+                      <div>
+                        <Button type="link" style={{ padding: 0 }} onClick={() => {
+                          const state: PlannerProcurementRouteState = { plannerRequisitionCode: code };
+                          navigate('/procurement/requisitions', { state });
+                        }}>{code}</Button>
+                        {pr.title && <div>{pr.title}</div>}
+                      </div>
+                    ),
+                  },
+                  { title: 'Status', dataIndex: 'status', render: (status: string) =>
+                    status.toLowerCase().replace(/(^|_)([a-z])/g, (_, separator, letter) => `${separator ? ' ' : ''}${letter.toUpperCase()}`) },
+                ]}
+              />
+            )}
+          </Card>
+        )}
+        <Form form={shipmentForm} layout="vertical" disabled={!canCreatePo}>
           <Form.Item
             name="poId"
             label="Select Open Import Purchase Order"
@@ -3109,136 +3093,6 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           </Form.Item>
         </Form>
       </Drawer>
-
-      {/* 1-Click Generate Import PR / PO Modal */}
-      <Modal
-        title="Generate Import Purchase Requisition / Draft PO"
-        open={reorderModalOpen}
-        onCancel={() => setReorderModalOpen(false)}
-        onOk={handleConfirmGenerateReorder}
-        confirmLoading={creatingReorder}
-        okText={reorderDocType === 'PO' ? 'Create Draft Import PO' : 'Create Import PR'}
-        width={760}
-      >
-        <Form form={reorderForm} layout="vertical" initialValues={{ docType: 'PR' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Form.Item name="docType" label="Document Type">
-              <Radio.Group
-                optionType="button"
-                buttonStyle="solid"
-                onChange={(e) => setReorderDocType(e.target.value)}
-              >
-                <Radio.Button value="PR" disabled={!canCreatePr}>Purchase Requisition (PR)</Radio.Button>
-                <Radio.Button value="PO" disabled={!canCreatePo}>Draft Import PO</Radio.Button>
-              </Radio.Group>
-            </Form.Item>
-
-            <Form.Item name="requiredDate" label="Target Arrival / Required Date">
-              <DatePicker style={{ width: '100%' }} format="YYYY-MM-DD" />
-            </Form.Item>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Form.Item name="title" label="Requisition / Order Title">
-              <Input placeholder={`${material} Import Replenishment`} />
-            </Form.Item>
-
-            <Form.Item name="warehouseId" label="Target Warehouse / Store" rules={isPe ? [{ required: true, message: 'Select a destination warehouse' }] : undefined}>
-              <Select
-                placeholder="Select destination warehouse"
-                options={warehouses.map((w: any) => ({
-                  value: w.id,
-                  label: `${w.warehouseCode || ''} ${w.name}`,
-                }))}
-              />
-            </Form.Item>
-          </div>
-
-          {reorderDocType === 'PO' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <Form.Item
-                name="supplierId"
-                label="Overseas Vendor / Supplier"
-                rules={[{ required: true, message: 'Please select a supplier for the PO' }]}
-              >
-                <Select
-                  placeholder="Select overseas supplier"
-                  options={suppliers.map((s: any) => ({
-                    value: s.id,
-                    label: s.name,
-                  }))}
-                />
-              </Form.Item>
-
-              <Form.Item name="fileNumber" label="Import File # / LC Ref">
-                <Input placeholder="e.g. File 12/27" />
-              </Form.Item>
-            </div>
-          )}
-
-          <Table
-            size="small"
-            pagination={false}
-            rowKey="itemCode"
-            dataSource={reorderLines}
-            columns={[
-              {
-                title: `${material} Item`,
-                key: 'item',
-                render: (_: any, r: any) => (
-                  <div>
-                    <div style={{ fontWeight: 700 }}>{r.itemName}</div>
-                    <PlannerTag color="cyan" style={{ fontSize: 10 }}>
-                      {r.itemCode}
-                    </PlannerTag>
-                  </div>
-                ),
-              },
-              {
-                title: `${safetyMonths}M Recommended`,
-                dataIndex: 'recommendedQty',
-                align: 'right',
-                render: (v: number, row: any) => <strong>{formatDecimal(v, isPe ? 4 : 0)} {row.uom}</strong>,
-              },
-              {
-                title: isPe ? 'Order Quantity in Stock UOM' : 'Order Quantity (GRS)',
-                key: 'orderQty',
-                width: 160,
-                render: (_: any, r: any, idx: number) => (
-                  <InputNumber
-                    min={0}
-                    style={{ width: '100%' }}
-                    value={r.orderQty}
-                    precision={isPe ? 4 : undefined}
-                    onChange={(val) => {
-                      const next = [...reorderLines];
-                      next[idx] = { ...next[idx], orderQty: Number(val || 0) };
-                      setReorderLines(next);
-                    }}
-                  />
-                ),
-              },
-              {
-                title: isPe ? 'Unit Price (PKR)' : 'Estimated Rate (PKR/GRS)',
-                key: 'unitPrice',
-                width: 150,
-                render: (_: any, r: any, idx: number) => (
-                  <InputNumber
-                    min={0}
-                    style={{ width: '100%' }}
-                    value={r.unitPrice}
-                    onChange={(val) => {
-                      const next = [...reorderLines];
-                      next[idx] = { ...next[idx], unitPrice: Number(val || 0) };
-                      setReorderLines(next);
-                    }}
-                  />
-                ),
-              },
-            ]}
-          />
-        </Form>
-      </Modal>
 
       {/* Hybrid 4-Month Advance Lead-Time & Monthly Usage Planning Parameters Modal */}
       <Modal

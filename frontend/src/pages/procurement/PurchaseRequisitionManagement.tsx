@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { getCompanyName, getCompanyNameHtml } from '../../utils/companyProfile';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import './procurementResponsive.css';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card, Modal, theme,
@@ -18,6 +18,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { triggerTabRefresh } from '../../services/tabSessionCache';
 import ProcurementSaveSuccess from '../../components/procurement/ProcurementSaveSuccess';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
@@ -26,6 +27,8 @@ import { useUserStore } from '../../store/userStore';
 import { ERPLine, DraggableResizableModal } from '../../components/shared';
 import { printHtmlContent } from '../../utils/printTemplates';
 import PurchaseRequisitionItems from './PurchaseRequisitionItems';
+import { plannerImportNote } from './plannerImportDraft';
+import type { PlannerImportDraft, PlannerProcurementRouteState } from './plannerImportDraft';
 
 interface PurchaseRequisition {
   id: string;
@@ -130,6 +133,9 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const confirmAction = useConfirmedAction();
   const { isAdmin } = usePermission();
   const navigate = useNavigate();
+  const location = useLocation();
+  const consumedPlannerLocation = useRef<string>();
+  const [plannerDraft, setPlannerDraft] = useState<PlannerImportDraft>();
   const [data, setData] = useState<PurchaseRequisition[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
@@ -213,6 +219,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
   const [departments, setDepartments] = useState<DepartmentOption[]>(DEFAULT_DEPARTMENTS);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string }>>(DEFAULT_WAREHOUSES);
+  const formDivisions = React.useMemo(() => plannerDraft && !divisions.some((d) => d.id === plannerDraft.division.id)
+    ? [plannerDraft.division, ...divisions] : divisions, [divisions, plannerDraft]);
+  const formWarehouses = React.useMemo(() => plannerDraft && !warehouses.some((w) => w.id === plannerDraft.warehouse.id)
+    ? [plannerDraft.warehouse, ...warehouses] : warehouses, [warehouses, plannerDraft]);
 
   const watchedDivisionId = Form.useWatch('divisionId', form);
   const watchedWarehouseId = Form.useWatch('warehouseId', form);
@@ -248,10 +258,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
   }, [departments, divisions, watchedDivisionId]);
 
   const warehouseOptions = React.useMemo(() => {
-    const selectedDiv = divisions.find((d) => d.id === watchedDivisionId);
+    const selectedDiv = formDivisions.find((d) => d.id === watchedDivisionId);
     const divCode = (selectedDiv?.code || '').toUpperCase();
 
-    const list = warehouses.map((w) => {
+    const list = formWarehouses.map((w) => {
       const code = w.warehouseCode || 'WH';
       const isMatch = Boolean(
         watchedDivisionId && (
@@ -276,7 +286,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
     }
 
     return list;
-  }, [warehouses, divisions, watchedDivisionId]);
+  }, [formWarehouses, formDivisions, watchedDivisionId]);
 
   useEffect(() => {
     const user = useUserStore.getState().user;
@@ -470,25 +480,57 @@ const PurchaseRequisitionManagement: React.FC = () => {
     return `PR-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
   }, [total, data.length]);
 
-  const handleCreate = () => {
+  const handleCreate = useCallback((draft?: PlannerImportDraft) => {
     setEditingItem(null);
+    setPlannerDraft(draft);
     form.resetFields();
-    const autoCode = generateRequisitionCode();
-    const userCompanyId = companyId || useUserStore.getState().user?.defaultCompanyId || '';
+    const autoCode = draft ? `PR-${dayjs().format('YYYY-MMDD-HHmmss-SSS')}` : generateRequisitionCode();
+    const userCompanyId = draft?.companyId || companyId || useUserStore.getState().user?.defaultCompanyId || '';
     form.setFieldsValue({
       companyId: userCompanyId,
       requisitionCode: autoCode,
       requestType: 'STANDARD',
-      purchaseType: 'LOCAL',
-      currencyCode: 'PKR',
+      purchaseType: draft ? 'IMPORT' : 'LOCAL',
+      currencyCode: draft ? 'USD' : 'PKR',
       portOfDischarge: 'Karachi Port (KICT / PICT / QICT)',
-      requestedDeliveryDate: dayjs().add(7, 'day'),
+      requestedDeliveryDate: draft ? dayjs(draft.requiredDate) : dayjs().add(7, 'day'),
+      ...(draft && {
+        divisionId: draft.division.id,
+        warehouseId: draft.warehouse.id,
+        title: draft.title,
+        expectedEta: dayjs(draft.requiredDate),
+      }),
     });
-    setLineItems([]);
+    setLineItems(draft?.lines.map((line, index) => ({
+      ...line,
+      id: `planner-line-${index + 1}`,
+      rate: 0,
+      discountPercent: 0,
+      taxPercent: 18,
+      lineTotal: 0,
+    })) ?? []);
     setModalVisible(true);
-  };
+  }, [companyId, form, generateRequisitionCode]);
+
+  const showRequisition = useCallback((code: string) => {
+    setActiveTab('STANDARD');
+    setFilterStatus(undefined);
+    setOriginFilter('ALL');
+    setSearch(code);
+    setPage(1);
+  }, []);
+
+  useEffect(() => {
+    const state = location.state as PlannerProcurementRouteState | null;
+    if (consumedPlannerLocation.current === location.key || (!state?.plannerImportDraft && !state?.plannerRequisitionCode)) return;
+    consumedPlannerLocation.current = location.key;
+    if (state.plannerImportDraft) handleCreate(state.plannerImportDraft);
+    if (state.plannerRequisitionCode) showRequisition(state.plannerRequisitionCode);
+    navigate(location.pathname + location.search, { replace: true, state: null });
+  }, [location, handleCreate, showRequisition, navigate]);
 
   const handleEdit = async (record: PurchaseRequisition) => {
+    setPlannerDraft(undefined);
     setEditingItem(record);
     try {
       const res = await apiService.get<any>(`/procurement/requisitions/${record.id}`);
@@ -556,14 +598,15 @@ const PurchaseRequisitionManagement: React.FC = () => {
         }
       }
 
-      const targetCompanyId = companyId || values.companyId || useUserStore.getState().user?.defaultCompanyId;
+      const targetCompanyId = plannerDraft?.companyId || companyId || values.companyId || useUserStore.getState().user?.defaultCompanyId;
 
-      const selectedDiv = divisions.find((d) => d.id === values.divisionId);
-      const selectedWh = warehouses.find((w) => w.id === values.warehouseId);
+      const selectedDiv = formDivisions.find((d) => d.id === values.divisionId);
+      const selectedWh = formWarehouses.find((w) => w.id === values.warehouseId);
       const metaParts: string[] = [];
       if (selectedDiv) metaParts.push(`[Division: ${selectedDiv.name}]`);
       if (selectedWh) metaParts.push(`[Store: ${selectedWh.warehouseCode} - ${selectedWh.name}]`);
       if (values.purchaseType) metaParts.push(`[Origin: ${values.purchaseType}]`);
+      if (plannerDraft) metaParts.push(plannerImportNote(plannerDraft.planner));
 
       const prefix = metaParts.join(' ');
       const combinedNotes = [prefix, values.notes].filter(Boolean).join('\n');
@@ -678,7 +721,9 @@ const PurchaseRequisitionManagement: React.FC = () => {
         currencyCode: pendingConfirmPr.currencyCode,
         totalEstimatedAmount: pendingConfirmPr.totalEstimatedAmount,
       });
-      fetchData(page);
+      if (plannerDraft) showRequisition(finalCode);
+      else void fetchData(page);
+      triggerTabRefresh('/procurement/requisitions');
     } catch (error: any) {
       const msg = error?.response?.data?.message;
       const displayMsg = Array.isArray(msg)
@@ -749,6 +794,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       .replace(/\[Division:\s*[^\]]+\]/gi, '')
       .replace(/\[Store:\s*[^\]]+\]/gi, '')
       .replace(/\[Origin:\s*[^\]]+\]/gi, '')
+      .replace(/\[Planner: (?:PE Liner|Nipple)\]/g, '')
       .trim();
 
     return { division, store, origin, cleanNotes };
@@ -1311,7 +1357,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
             <Button icon={<ReloadOutlined />} onClick={() => fetchData(page)}>
               Refresh
             </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => handleCreate()} style={{ fontWeight: 600 }}>
               Create PR
             </Button>
           </Space>
@@ -1580,7 +1626,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                     placeholder="Select requesting division..."
                     allowClear
                     onChange={() => form.setFieldValue('department', undefined)}
-                    options={divisions.map((d) => ({
+                    options={formDivisions.map((d) => ({
                       value: d.id,
                       label: `${d.code ? `[${d.code}] ` : ''}${d.name}`,
                     }))}
@@ -1758,8 +1804,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
           {/* Requisition Line Items Table with Live Positive Inbound Stock Calculation */}
           {modalVisible && (
             <PurchaseRequisitionItems
-              key={`${companyId}:${watchedDivisionId ?? ''}`}
-              companyId={companyId}
+              key={`${plannerDraft?.companyId || companyId}:${watchedDivisionId ?? ''}`}
+              companyId={plannerDraft?.companyId || companyId}
               divisionId={watchedDivisionId}
               warehouseId={watchedWarehouseId}
               currency={watchedOrigin === 'IMPORT' ? watchedCurrencyCode || 'USD' : 'PKR'}
