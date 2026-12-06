@@ -1658,6 +1658,58 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           },
         ]
       : []),
+    ...(isPe
+      ? [
+          {
+            title: (
+              <>
+                Spiral WIP
+                <br />
+                (With Liner)
+              </>
+            ),
+            key: 'spiralWipCol',
+            width: 165,
+            minWidth: 155,
+            align: 'right',
+            render: (_: any, r: any) => {
+              const spiralWip = Math.max(0, Number(r.spiralWipStock || 0));
+              const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
+              const netRawReq = Number(r.netRawLinerRequired ?? remToPack);
+              const spiralKg = r.spiralWipKg == null ? 'Weight Unavailable' : `${formatDecimal(r.spiralWipKg, 2)} KG`;
+              if (!r.spiralWipCode) return <PlannerTag color="warning">No Spiral Core Match</PlannerTag>;
+              return (
+                <Tooltip
+                  title={
+                    <div style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      <div style={{ fontWeight: 700 }}>
+                        {r.spiralWipCode}
+                        {r.spiralWipName ? ` — ${r.spiralWipName}` : ''}
+                      </div>
+                      <div>Available Spiral Core: {formatPrimaryQuantity(spiralWip)} / {spiralKg}</div>
+                      <div>Applied to Matching Finished Goods: {formatPrimaryQuantity(Number(r.spiralWipCovered ?? 0))}</div>
+                      <div style={{ fontWeight: 700, marginTop: 2 }}>
+                        Net Raw PE Liner Required: {formatQuantity(netRawReq, r)}
+                      </div>
+                    </div>
+                  }
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
+                    {renderStackedQuantity(spiralWip, r, { color: token.colorInfoText, secondaryLabel: spiralKg })}
+                    <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
+                      {r.spiralWipCode} · Net Raw Liner:{' '}
+                      <strong style={{ color: netRawReq > 0 ? token.colorErrorText : token.colorSuccessText, whiteSpace: 'nowrap' }}>
+                        {formatPrimaryQuantity(netRawReq)}
+                      </strong>
+                    </span>
+                    {r.spiralWipNeedsReview && <PlannerTag color="warning">Review Spiral Units</PlannerTag>}
+                  </div>
+                </Tooltip>
+              );
+            },
+          },
+        ]
+      : []),
     {
       title: isPe ? 'Balance to Produce' : 'Balance to Pack',
       key: 'balanceToPackCol',
@@ -1713,58 +1765,6 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         );
       },
     },
-    ...(isPe
-      ? [
-          {
-            title: (
-              <>
-                Spiral WIP
-                <br />
-                (With Liner)
-              </>
-            ),
-            key: 'spiralWipCol',
-            width: 165,
-            minWidth: 155,
-            align: 'right',
-            render: (_: any, r: any) => {
-              const spiralWip = Math.max(0, Number(r.spiralWipStock || 0));
-              const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
-              const netRawReq = Number(r.netRawLinerRequired ?? remToPack);
-              const spiralKg = r.spiralWipKg == null ? 'Weight Unavailable' : `${formatDecimal(r.spiralWipKg, 2)} KG`;
-              if (!r.spiralWipCode) return <PlannerTag color="warning">No Spiral Core Match</PlannerTag>;
-              return (
-                <Tooltip
-                  title={
-                    <div style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      <div style={{ fontWeight: 700 }}>
-                        {r.spiralWipCode}
-                        {r.spiralWipName ? ` — ${r.spiralWipName}` : ''}
-                      </div>
-                      <div>Available Spiral Core: {formatPrimaryQuantity(spiralWip)} / {spiralKg}</div>
-                      <div>Applied to Matching Finished Goods: {formatPrimaryQuantity(Number(r.spiralWipCovered ?? 0))}</div>
-                      <div style={{ fontWeight: 700, marginTop: 2 }}>
-                        Net Raw PE Liner Required: {formatQuantity(netRawReq, r)}
-                      </div>
-                    </div>
-                  }
-                >
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
-                    {renderStackedQuantity(spiralWip, r, { color: token.colorInfoText, secondaryLabel: spiralKg })}
-                    <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
-                      {r.spiralWipCode} · Net Raw Liner:{' '}
-                      <strong style={{ color: netRawReq > 0 ? token.colorErrorText : token.colorSuccessText, whiteSpace: 'nowrap' }}>
-                        {formatPrimaryQuantity(netRawReq)}
-                      </strong>
-                    </span>
-                    {r.spiralWipNeedsReview && <PlannerTag color="warning">Review Spiral Units</PlannerTag>}
-                  </div>
-                </Tooltip>
-              );
-            },
-          },
-        ]
-      : []),
     {
       title: isPe ? (
         <>
