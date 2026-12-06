@@ -461,7 +461,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const unit = isPe ? 'M' : 'GRS';
   const digits = isPe ? 2 : 0;
   const remarksKey = isPe ? 'pwi_pe_liner_report_remarks' : 'pwi_nipple_report_remarks';
-  const baseCacheKey = isPe ? 'pe-liner-demand:base:v1' : NIPPLE_BASE_CACHE_KEY;
+  const baseCacheKey = isPe ? 'pe-liner-demand:base:v2' : NIPPLE_BASE_CACHE_KEY;
   const canEditItem = (row: any) => !isPe || isAdmin || canInDivision('item.update', row.divisionId);
   const canCreatePo = !isPe || isAdmin || can('procurement.order.create');
   const canCreatePr = !isPe || isAdmin || can('procurement.requisition.create');
@@ -484,10 +484,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       suffix?: string;
       align?: 'left' | 'center' | 'right';
       secondaryColor?: string;
+      secondaryLabel?: string;
     },
   ) => {
     const primary = `${options?.prefix ?? ''}${formatPrimaryQuantity(quantity)}${options?.suffix ?? ''}`;
-    const secondary = formatSecondaryKg(quantity, row);
+    const secondary = options?.secondaryLabel ?? formatSecondaryKg(quantity, row);
     const alignItems =
       options?.align === 'left' ? 'flex-start' : options?.align === 'center' ? 'center' : 'flex-end';
     return (
@@ -614,7 +615,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       setLoadError('');
       if (isPe) {
         const response = await apiService.get<{ data: PeLinerDemandItem[] }>('/inventory/import-demand/pe-liner', undefined,
-          force ? { forceRefresh: true } : undefined);
+          { forceRefresh: true });
         if (seq !== baseReqSeq.current) return;
         setNippleAnalytics(response.data);
         tabSessionCache.set(baseCacheKey, { nippleAnalytics: response.data, topItems: [] });
@@ -747,7 +748,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           sum + (po.planningEligible && po.etaDate <= leadDate! ? po.pendingQuantity : 0), 0) : Number(r.openPoPendingQty || 0);
         const remToPack = Number(r.remainingToPack ?? r.netPendingDemand ?? 0);
         const demandNeedingRaw = isPe
-          ? Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - Number(r.spiralWipStock || 0))))
+          ? Number(r.netRawLinerRequired ?? remToPack)
           : remToPack;
         const totalPipelineSupply = Math.round((unpackedStock + openPo) * 100) / 100;
         const netAvailableAfterPendingOrders = Math.round((totalPipelineSupply - demandNeedingRaw) * 100) / 100;
@@ -879,7 +880,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         : unpackedFgStock;
 
       const peDemand = isPe
-        ? Math.max(0, Number(includeFgrStock ? r.netPendingOrder : r.remainingToPack) - Number(r.spiralWipStock || 0))
+        ? Math.max(0, Number(includeFgrStock ? r.netPendingOrder : r.remainingToPack) - Number(r.spiralWipCovered || 0))
         : 0;
       let runningStock = isPe ? stockInHand - peDemand : stockInHand;
       let prevDate = todayIso;
@@ -985,7 +986,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         acc.currentFg += Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0);
         acc.packableFromStockGrs += Number(r.packableFromStockGrs || 0);
         acc.spiralWipStock += Number(r.spiralWipStock || 0);
-        acc.netRawLinerRequired += Number(r.netRawLinerRequired ?? Math.max(0, Number(r.remainingToPack ?? 0) - Number(r.spiralWipStock || 0)));
+        acc.netRawLinerRequired += Number(r.netRawLinerRequired ?? r.remainingToPack ?? 0);
         acc.totalAvailableStock += Number(r.totalAvailableStock || 0);
         acc.netDeficitRequired += Number(r.netDeficitRequired || 0);
         acc.stockSurplus += Number(r.stockSurplus || 0);
@@ -1304,6 +1305,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const formatTotal = (field: string) => {
     const quantity = Number(totals[field] || 0);
     if (!isPe) return formatQuantity(quantity);
+    if (field === 'spiralWipStock') {
+      const kilograms = timePhasedPlan.matrixRows.reduce((total, row) => total + Number(row.spiralWipKg ?? 0), 0);
+      return `${formatPrimaryQuantity(quantity)} / ${formatDecimal(kilograms, 2)} KG`;
+    }
     const valueOf = (row: any) => {
       if (field === 'currentFg') return row.currentFgStock;
       if (field === 'packedFgr') return row.packedWithNipplesFgr;
@@ -1353,7 +1358,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const openWhatsAppPreview = () => {
     const lines = rows.map((row: any) =>
       isPe
-        ? `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance to Produce: ${formatQuantity(row.remainingToPack, row)}\nSpiral WIP (With Liner): ${formatQuantity(row.spiralWipStock || 0, row)} · Net Raw Req: ${formatQuantity(row.netRawLinerRequired ?? row.remainingToPack, row)}\nRaw PE Liner Stock: ${formatQuantity(row.currentFgStock, row)} · Order Today: ${formatQuantity(row.orderTodayQty, row)}`
+        ? `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance to Produce: ${formatQuantity(row.netRawLinerRequired ?? row.remainingToPack, row)}\nSpiral WIP (With Liner): ${row.spiralWipCode || 'No Match'} · ${formatPrimaryQuantity(row.spiralWipStock ?? 0)}${row.spiralWipKg == null ? '' : ` / ${formatDecimal(row.spiralWipKg, 2)} KG`}\nRaw PE Liner Stock: ${formatQuantity(row.currentFgStock, row)} · Order Today: ${formatQuantity(row.orderTodayQty, row)}`
         : `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance: ${formatQuantity(row.remainingToPack, row)}\nAvailable: ${formatQuantity(row.currentFgStock, row)} · Order: ${formatQuantity(row.orderTodayQty, row)}`,
     );
     setWhatsAppPreview(renderWhatsAppTemplate('*{company}*\n*{material} Demand & Stock Balance*\nAs of {date}\n\n{lines}\n\n{remarks}', {
@@ -1664,9 +1669,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const applied = Math.max(0, Number(r.packedAppliedFgr || 0));
         const beyond = Math.max(0, Number(r.packedBeyondOrdersFgr || 0));
         const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
-        const spiralWip = Math.max(0, Number(r.spiralWipStock || 0));
-        const netRawReq = Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - spiralWip)));
-        const pctPacked = netPendOrder > 0 ? Math.min(100, Math.round((applied / netPendOrder) * 100)) : 100;
+        const spiralWipCovered = isPe ? Number(r.spiralWipCovered ?? 0) : 0;
+        const balanceToProduce = isPe ? Number(r.netRawLinerRequired ?? remToPack) : remToPack;
+        const pctPacked = netPendOrder > 0 ? Math.min(100, Math.round(((applied + spiralWipCovered) / netPendOrder) * 100)) : 100;
         const uom = r.uom || 'GRS';
         return (
           <Tooltip
@@ -1674,11 +1679,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               <div style={{ fontVariantNumeric: 'tabular-nums' }}>
                 <div>Pending Order: {formatDecimal(netPendOrder, 2)} {uom}</div>
                 <div>− {isPe ? 'Produced FG applied to these orders:' : 'Packed applied to these orders:'} {formatDecimal(applied, 2)}</div>
-                <div style={{ fontWeight: 700 }}>= {isPe ? 'Balance to Produce' : 'Balance to Pack'}: {formatDecimal(remToPack, 2)} {uom}</div>
+                <div style={{ fontWeight: 700 }}>= {isPe ? 'Remaining After Finished Goods' : 'Balance to Pack'}: {formatDecimal(remToPack, 2)} {uom}</div>
                 {isPe && (
                   <>
-                    <div>− Spiral WIP (With Liner): {formatDecimal(spiralWip, 2)} {uom}</div>
-                    <div style={{ fontWeight: 700 }}>= Net Raw PE Liner Required: {formatDecimal(netRawReq, 2)} {uom}</div>
+                    <div>− Spiral WIP Applied: {formatDecimal(spiralWipCovered, 2)} M</div>
+                    <div style={{ fontWeight: 700 }}>= Balance to Produce: {formatQuantity(balanceToProduce, r)}</div>
                   </>
                 )}
                 {beyond > 0 && (
@@ -1690,8 +1695,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             }
           >
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
-              {renderStackedQuantity(remToPack, r, {
-                color: remToPack > 0 ? token.colorErrorText : token.colorSuccessText,
+              {renderStackedQuantity(balanceToProduce, r, {
+                color: balanceToProduce > 0 ? token.colorErrorText : token.colorSuccessText,
               })}
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', maxWidth: 118 }}>
                 <Progress
@@ -1725,17 +1730,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             render: (_: any, r: any) => {
               const spiralWip = Math.max(0, Number(r.spiralWipStock || 0));
               const remToPack = Math.max(0, Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
-              const netRawReq = Math.max(0, Number(r.netRawLinerRequired ?? Math.max(0, remToPack - spiralWip)));
+              const netRawReq = Number(r.netRawLinerRequired ?? remToPack);
+              const spiralKg = r.spiralWipKg == null ? 'Weight Unavailable' : `${formatDecimal(r.spiralWipKg, 2)} KG`;
+              if (!r.spiralWipCode) return <PlannerTag color="warning">No Spiral Core Match</PlannerTag>;
               return (
                 <Tooltip
                   title={
                     <div style={{ fontVariantNumeric: 'tabular-nums' }}>
                       <div style={{ fontWeight: 700 }}>
-                        {r.spiralWipCode || 'Spiral Core WIP'}
+                        {r.spiralWipCode}
                         {r.spiralWipName ? ` — ${r.spiralWipName}` : ''}
                       </div>
-                      <div>On-Hand Spiral WIP (With Liner): {formatQuantity(spiralWip, r)}</div>
-                      <div>Balance to Produce: {formatQuantity(remToPack, r)}</div>
+                      <div>Available Spiral Core: {formatPrimaryQuantity(spiralWip)} / {spiralKg}</div>
+                      <div>Applied to Matching Finished Goods: {formatPrimaryQuantity(Number(r.spiralWipCovered ?? 0))}</div>
                       <div style={{ fontWeight: 700, marginTop: 2 }}>
                         Net Raw PE Liner Required: {formatQuantity(netRawReq, r)}
                       </div>
@@ -1743,13 +1750,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   }
                 >
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
-                    {renderStackedQuantity(spiralWip, r, { color: token.colorInfoText })}
+                    {renderStackedQuantity(spiralWip, r, { color: token.colorInfoText, secondaryLabel: spiralKg })}
                     <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'normal', textAlign: 'right', lineHeight: 1.3 }}>
-                      {r.spiralWipCode || 'WIP-CS'} · Net Raw:{' '}
+                      {r.spiralWipCode} · Net Raw Liner:{' '}
                       <strong style={{ color: netRawReq > 0 ? token.colorErrorText : token.colorSuccessText, whiteSpace: 'nowrap' }}>
                         {formatPrimaryQuantity(netRawReq)}
                       </strong>
                     </span>
+                    {r.spiralWipNeedsReview && <PlannerTag color="warning">Review Spiral Units</PlannerTag>}
                   </div>
                 </Tooltip>
               );

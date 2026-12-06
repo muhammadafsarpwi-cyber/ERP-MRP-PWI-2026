@@ -19,8 +19,9 @@ export interface PeLinerDemandItem {
   spiralWipName?: string | null;
   spiralWipMeters?: number;
   spiralWipKg?: number | null;
+  spiralWipCoveredMeters?: number;
+  spiralWipNeedsReview?: boolean;
   parents: Array<{ parentCode: string; parentName: string;
-    spiralWipCode?: string | null; spiralWipName?: string | null; spiralWipMeters?: number;
     ordered: number; shipped: number;
     pending: number; ready: number; recent: number; withoutLiner: number | null; needsReview: boolean }>;
   incoming: Array<{ poId: string; poCode: string; supplierName: string | null; fileNumber: string | null;
@@ -48,16 +49,9 @@ export function makePeLinerDemandRow(item: PeLinerDemandItem) {
   const remaining = sum((parent) => parent.balanceToPackQuantity);
   const ready = sum((parent) => parent.ready);
   const applied = sum((parent) => parent.socPackedQuantity);
-  const spiralWipStock = Math.max(
-    0,
-    Number(item.spiralWipMeters ?? sum((parent) => Number(parent.spiralWipMeters || 0)) ?? 0),
-  );
-  const spiralWipCovered = Math.min(spiralWipStock, remaining);
-  const netRawLinerRequired = Math.max(0, remaining - spiralWipStock);
-  const spiralWipCode =
-    item.spiralWipCode ?? parents.find((parent) => parent.spiralWipCode)?.spiralWipCode ?? null;
-  const spiralWipName =
-    item.spiralWipName ?? parents.find((parent) => parent.spiralWipName)?.spiralWipName ?? null;
+  const spiralWipStock = Math.max(0, item.spiralWipMeters ?? 0);
+  const spiralWipCovered = Math.max(0, Math.min(item.spiralWipCoveredMeters ?? 0, spiralWipStock, remaining));
+  const netRawLinerRequired = Math.max(0, remaining - spiralWipCovered);
   const linkedPurchaseOrders = item.incoming.map((po) => ({
     poId: po.poId, poCode: po.poCode, supplierName: po.supplierName, fileNumber: po.fileNumber,
     etaDate: po.eta, importStage: po.stage, status: po.status, purchaseOrigin: po.origin,
@@ -76,7 +70,7 @@ export function makePeLinerDemandRow(item: PeLinerDemandItem) {
   const finalBalanceShortage = netRawLinerRequired - available;
   return {
     ...item, itemName: item.name, uom: 'M', linkedSpokeSets: parents, linkedPurchaseOrders,
-    spiralWipCode, spiralWipName, spiralWipStock, spiralWipCovered, netRawLinerRequired,
+    spiralWipStock, spiralWipCovered, netRawLinerRequired,
     totalDemand: sum((parent) => parent.ordered), totalDispatched: sum((parent) => parent.shipped),
     netPendingOrder: sum((parent) => parent.pending), packedWithNipplesFgr: ready, packedInCartonsFgr: ready,
     packedAppliedFgr: applied, socPackedFgr: applied, unassignedFullSetFgr: Math.max(0, ready - applied),

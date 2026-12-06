@@ -89,7 +89,7 @@ const PE_WEIGHT_HEADERS = [
   'Grams per Meter',
   'Pending (KG)',
   'Produced FG (KG)',
-  'Balance to Produce (KG)',
+  'Remaining After Finished Goods (KG)',
   'Spiral WIP (KG)',
   'Net Raw Req (KG)',
   'Raw PE Liner Stock (KG)',
@@ -101,23 +101,18 @@ function peWeightRows(rows: NippleMrpExportOptions['rows']): Array<Array<string 
   return rows.map((row) => {
     const toKg = (meters: number) =>
       row.gramsPerMeter ? Number(((Number(meters || 0) * row.gramsPerMeter) / 1000).toFixed(4)) : '';
-    const spiralWip = Number(row.spiralWipStock || 0);
-    const netRawReq = Number(
-      row.netRawLinerRequired ?? Math.max(0, Number(row.remainingToPack || 0) - spiralWip),
-    );
+    const netRawReq = row.netRawLinerRequired ?? row.remainingToPack ?? 0;
     return [
       row.itemCode,
       row.gramsPerMeter ?? '',
-      ...[
-        row.netPendingOrder,
-        row.packedWithNipplesFgr,
-        row.remainingToPack,
-        spiralWip,
-        netRawReq,
-        row.currentFgStock,
-        row.openPoPendingQty,
-        row.orderTodayQty,
-      ].map(toKg),
+      toKg(row.netPendingOrder),
+      toKg(row.packedWithNipplesFgr),
+      toKg(row.remainingToPack),
+      row.spiralWipKg ?? '',
+      toKg(netRawReq),
+      toKg(row.currentFgStock),
+      toKg(row.openPoPendingQty),
+      toKg(row.orderTodayQty),
     ];
   });
 }
