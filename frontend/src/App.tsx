@@ -16,6 +16,7 @@ import ChartOfAccounts from './pages/finance/ChartOfAccounts';
 import JournalEntries from './pages/finance/JournalEntries';
 import CashBankBook from './pages/finance/CashBankBook';
 import FinanceReports from './pages/finance/FinanceReports';
+import ProductCostingSheet from './pages/finance/ProductCostingSheet';
 import EmployeesPage from './pages/hr/Employees';
 import AttendanceLeave from './pages/hr/AttendanceLeave';
 import HrDashboard from './pages/hr/HrDashboard';
@@ -267,6 +268,7 @@ const App: React.FC = () => {
                   <Route path="/finance/journals/new" element={<JournalEntries />} />
                   <Route path="/finance/cash-bank" element={<CashBankBook />} />
                   <Route path="/finance/reports/*" element={<FinanceReports />} />
+                  <Route path="/finance/costing-sheet" element={<ProductCostingSheet />} />
                   <Route path="/hr/dashboard" element={<HrDashboard />} />
                   <Route path="/hr/attendance-register" element={<AttendanceRegister />} />
                   <Route path="/hr/leaves" element={<AttendanceLeave />} />

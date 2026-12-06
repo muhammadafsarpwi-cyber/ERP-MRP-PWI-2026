@@ -444,6 +444,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/finance/accounts', label: 'Chart of Accounts', icon: DatabaseOutlined, color: 'success', permissions: ['finance.account.view'] },
       { key: '/finance/journals', label: 'Vouchers & Journals', icon: EditOutlined, color: 'success', permissions: ['finance.journal.view'] },
       { key: '/finance/cash-bank', label: 'Cash & Bank Book', icon: WalletOutlined, color: 'success', permissions: ['finance.report.cash_bank_book'] },
+      { key: '/finance/costing-sheet', label: 'Product Costing Sheet', icon: CalculatorOutlined, color: 'warning', permissions: ['finance.report.pl'] },
       {
         key: '/finance/reports',
         label: 'Financial Reports',

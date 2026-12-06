@@ -7,6 +7,8 @@ import {
 import { FinanceService } from './services/finance.service';
 import { FinanceAutoPostingService } from './services/finance-auto-posting.service';
 import { FinanceController } from './controllers/finance.controller';
+import { ProductCostingController } from './controllers/product-costing.controller';
+import { ProductCostingService } from './services/product-costing.service';
 import { AuthModule } from '../auth/auth.module';
 import { PermissionModule } from '../permission/permission.module';
 import { UserModule } from '../user/user.module';
@@ -20,8 +22,8 @@ import { UserModule } from '../user/user.module';
     forwardRef(() => PermissionModule),
     forwardRef(() => UserModule),
   ],
-  controllers: [FinanceController],
-  providers: [FinanceService, FinanceAutoPostingService],
+  controllers: [FinanceController, ProductCostingController],
+  providers: [FinanceService, FinanceAutoPostingService, ProductCostingService],
   exports: [FinanceService, FinanceAutoPostingService],
 })
 export class FinanceModule {}
