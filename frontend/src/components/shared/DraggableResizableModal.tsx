@@ -7,7 +7,7 @@ import {
   CloseOutlined,
   InfoCircleOutlined,
 } from '@ant-design/icons';
-import { getMinimizedWindowProps, getModalTitle, useModalDock } from './GlobalModalWindows';
+import { clampModalDrag, getMinimizedWindowProps, getModalTitle, useModalDock } from './GlobalModalWindows';
 import './draggableResizableModal.css';
 
 /**
@@ -52,7 +52,6 @@ export interface DraggableResizableModalProps extends ModalProps {
 const MIN_WIDTH = 640;
 const MIN_HEIGHT = 360;
 const EDGE_MARGIN = 24;
-const VISIBLE_EDGE = 72;
 
 const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max);
 
@@ -94,6 +93,8 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
+  const windowControls = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number; controls: DOMRect }>();
   const prevSizeAndPos = useRef<{ size: { w: number; h: number }; pos: { x: number; y: number } } | null>(null);
 
   useEffect(() => {
@@ -101,9 +102,10 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       setWindowWidth(vw);
+      dragRef.current = undefined;
+      setPos({ x: 0, y: 0 });
       if (isMaximized) {
         setSize({ w: vw, h: vh });
-        setPos({ x: 0, y: 0 });
       }
     };
     window.addEventListener('resize', handleResize);
@@ -111,9 +113,6 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
   }, [isMaximized]);
   const isMobile = windowWidth <= 768;
 
-  const dragRef = useRef<{ active: boolean; startX: number; startY: number; baseX: number; baseY: number }>({
-    active: false, startX: 0, startY: 0, baseX: 0, baseY: 0,
-  });
   const resizeRef = useRef<{ active: boolean; axis: 'both' | 'x' | 'y'; startX: number; startY: number; baseW: number; baseH: number }>({
     active: false, axis: 'both', startX: 0, startY: 0, baseW: parseDim(width, 880), baseH: parseDim(height, 560),
   });
@@ -191,12 +190,12 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
       const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
       if (vw <= 768 || isMaximized) return;
 
-      if (dragRef.current.active) {
-        const dx = e.clientX - dragRef.current.startX;
-        const dy = e.clientY - dragRef.current.startY;
+      const drag = dragRef.current;
+      if (drag) {
+        const movement = clampModalDrag(e.clientX - drag.startX, e.clientY - drag.startY, drag.controls);
         setPos({
-          x: clamp(dragRef.current.baseX + dx, -(size.w - VISIBLE_EDGE), vw - VISIBLE_EDGE),
-          y: clamp(dragRef.current.baseY + dy, -(size.h - VISIBLE_EDGE), vh - VISIBLE_EDGE),
+          x: drag.baseX + movement.x,
+          y: drag.baseY + movement.y,
         });
       } else if (resizeRef.current.active) {
         const dw = resizeRef.current.axis === 'y' ? 0 : e.clientX - resizeRef.current.startX;
@@ -209,7 +208,7 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
     };
 
     const onMouseUp = () => {
-      dragRef.current.active = false;
+      dragRef.current = undefined;
       resizeRef.current.active = false;
     };
 
@@ -219,7 +218,7 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [size, minWidth, minHeight, isMaximized]);
+  }, [minWidth, minHeight, isMaximized]);
 
   const onHeaderMouseDown = (e: React.MouseEvent) => {
     if (typeof window !== 'undefined' && window.innerWidth <= 768) return;
@@ -231,9 +230,10 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
     ) {
       return;
     }
-    if (e.button !== 0) return;
+    const controls = windowControls.current?.getBoundingClientRect();
+    if (e.button !== 0 || !controls) return;
     e.preventDefault();
-    dragRef.current = { active: true, startX: e.clientX, startY: e.clientY, baseX: pos.x, baseY: pos.y };
+    dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: pos.x, baseY: pos.y, controls };
   };
 
   const onResizeMouseDown = (e: React.MouseEvent, axis: 'both' | 'x' | 'y' = 'both') => {
@@ -273,7 +273,7 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
           maxWidth: isMobile || isMaximized ? '100vw' : undefined,
           pointerEvents: 'auto',
           transform: isMobile || isMaximized ? 'translate(0px, 0px)' : `translate(${pos.x}px, ${pos.y}px)`,
-          transition: dragRef.current.active ? 'none' : 'transform 0.08s ease-out, width 0.15s ease, height 0.15s ease',
+          transition: dragRef.current ? 'none' : 'transform 0.08s ease-out, width 0.15s ease, height 0.15s ease',
         }}
         onMouseDown={onHeaderMouseDown}
       >
@@ -350,7 +350,7 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
           </div>
         )}
       </div>
-      <div className="erp-draggable-modal-title-actions erp-window-controls" style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+      <div ref={windowControls} className="erp-draggable-modal-title-actions erp-window-controls" style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
         {infoTooltip && (
           <Tooltip title={infoTooltip}>
             <button type="button" className="erp-modal-action-btn erp-window-control-btn" aria-label="Information">

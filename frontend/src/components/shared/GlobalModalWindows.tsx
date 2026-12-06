@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, InputNumber, Modal, Space, theme } from 'antd';
 import type { ModalProps } from 'antd';
@@ -113,6 +113,13 @@ export function getMinimizedWindowProps(props: ModalProps, minimized: boolean): 
 const origin = { x: 0, y: 0 };
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
+export function clampModalDrag(x: number, y: number, controls: DOMRect) {
+  return {
+    x: clamp(x, -controls.left, window.innerWidth - controls.right),
+    y: clamp(y, -controls.top, window.innerHeight - controls.bottom),
+  };
+}
+
 function ModalWindow({ core: Core, props }: { core: ModalComponent; props: ModalProps }) {
   const { token } = theme.useToken();
   const open = props.open ?? props.visible ?? false;
@@ -121,8 +128,9 @@ function ModalWindow({ core: Core, props }: { core: ModalComponent; props: Modal
   const [offset, setOffset] = useState(origin);
   const [dragging, setDragging] = useState(false);
   const minimizeButton = useRef<HTMLButtonElement>(null);
+  const windowControls = useRef<HTMLDivElement>(null);
   const drag = useRef<{
-    id: number; startX: number; startY: number; x: number; y: number; bounds: DOMRect;
+    id: number; startX: number; startY: number; x: number; y: number; controls: DOMRect;
   }>();
   const title = getModalTitle(props.title) || 'Dialog';
 
@@ -133,6 +141,18 @@ function ModalWindow({ core: Core, props }: { core: ModalComponent; props: Modal
     setOffset(origin);
     setDragging(false);
     drag.current = undefined;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    // Recenter after a viewport change so off-screen controls are always recoverable.
+    const recenter = () => {
+      drag.current = undefined;
+      setDragging(false);
+      setOffset(origin);
+    };
+    window.addEventListener('resize', recenter);
+    return () => window.removeEventListener('resize', recenter);
   }, [open]);
 
   const restore = () => {
@@ -146,25 +166,23 @@ function ModalWindow({ core: Core, props }: { core: ModalComponent; props: Modal
     if (!(event.target instanceof Element)) return;
     const control = event.target.closest('button, a, input, select, textarea, [contenteditable], [role="button"], [tabindex]');
     if (control && event.currentTarget.contains(control)) return;
-    const panel = event.currentTarget.closest('[role="dialog"]');
-    if (!panel) return;
+    const controls = windowControls.current?.getBoundingClientRect();
+    if (!controls) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = {
       id: event.pointerId, startX: event.clientX, startY: event.clientY,
-      ...offset, bounds: panel.getBoundingClientRect(),
+      ...offset, controls,
     };
     setDragging(true);
   };
   const moveDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const current = drag.current;
     if (current?.id !== event.pointerId) return;
-    const edge = token.controlHeight * 2;
+    const movement = clampModalDrag(event.clientX - current.startX, event.clientY - current.startY, current.controls);
     setOffset({
-      x: current.x + clamp(event.clientX - current.startX, edge - current.bounds.right,
-        window.innerWidth - edge - current.bounds.left),
-      y: current.y + clamp(event.clientY - current.startY, -current.bounds.top,
-        window.innerHeight - edge - current.bounds.top),
+      x: current.x + movement.x,
+      y: current.y + movement.y,
     });
   };
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -184,7 +202,7 @@ function ModalWindow({ core: Core, props }: { core: ModalComponent; props: Modal
       onLostPointerCapture={endDrag}
       style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        gap: token.marginXS, paddingInlineEnd: closeSpace, minHeight: token.controlHeightSM,
+        gap: token.marginXS, minHeight: token.controlHeightSM,
         cursor: maximized ? undefined : dragging ? 'grabbing' : 'grab',
       }}
     >
@@ -193,7 +211,7 @@ function ModalWindow({ core: Core, props }: { core: ModalComponent; props: Modal
           <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>{title}</span>
         ) : props.title}
       </div>
-      <Space size={token.marginXXS}>
+      <div ref={windowControls} style={{ display: 'flex', flexShrink: 0, gap: token.marginXXS, paddingInlineEnd: closeSpace }}>
         <Button type="text" size="small" ref={minimizeButton} icon={<MinusOutlined />}
           title="Minimize" aria-label="Minimize" onClick={() => {
             minimizeButton.current?.blur();
@@ -202,7 +220,7 @@ function ModalWindow({ core: Core, props }: { core: ModalComponent; props: Modal
         <Button type="text" size="small" icon={maximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
           title={maximized ? 'Restore Size' : 'Maximize'} aria-label={maximized ? 'Restore Size' : 'Maximize'}
           onClick={() => setMaximized((value) => !value)} />
-      </Space>
+      </div>
     </div>
   );
 

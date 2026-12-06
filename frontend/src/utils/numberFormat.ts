@@ -74,7 +74,9 @@ export function formatDecimalInput(
 ): string {
   if (info?.userTyping) return info.input;
   if (value === undefined || value === null || value === '') return '';
-  return String(roundToTwoDecimals(toNum(value)));
+  const numeric = toNum(typeof value === 'string' ? value.replace(/,/g, '') : value);
+  const formatted = decimalInputFormat.format(numeric);
+  return formatted === '-0' ? '0' : formatted;
 }
 
 /**

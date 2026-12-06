@@ -733,11 +733,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const editKey = String(r.itemId || r.itemCode || '');
         const edit = planningEdits[editKey];
         const autoMonthly = Number(r.monthlyAvgConsumption || Number(r.rolling3MonthVolume || 0) / 3 || 0);
-        const manualMonthlyUsageGrs = edit
-          ? edit.manualMonthlyUsageGrs
-          : r.manualMonthlyUsageGrs !== undefined && r.manualMonthlyUsageGrs !== null
-          ? Number(r.manualMonthlyUsageGrs)
-          : null;
+        const savedMonthlyForecast = r.manualMonthlyUsageGrs == null
+          ? null
+          : roundToTwoDecimals(Number(r.manualMonthlyUsageGrs));
+        const manualMonthlyUsageGrs = edit ? edit.manualMonthlyUsageGrs : savedMonthlyForecast;
         const importLeadTimeMonths = edit
           ? edit.importLeadTimeMonths
           : Number(r.importLeadTimeMonths ?? 4);
@@ -747,8 +746,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
 
         const effectiveMonthlyUsage =
           manualMonthlyUsageGrs !== null && (isPe ? !r.hasPostedUse : manualMonthlyUsageGrs > 0)
-            ? Math.round(manualMonthlyUsageGrs * 100) / 100
-            : Math.round(autoMonthly * 100) / 100;
+            ? roundToTwoDecimals(manualMonthlyUsageGrs)
+            : roundToTwoDecimals(autoMonthly);
         const usageSource: 'MANUAL' | 'AUTO' =
           manualMonthlyUsageGrs !== null && (isPe ? !r.hasPostedUse : manualMonthlyUsageGrs > 0) ? 'MANUAL' : 'AUTO';
 
@@ -792,7 +791,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           targetStockNeeded,
           orderTodayQty,
           reorderAlertStatus,
-          savedMonthlyForecast: r.manualMonthlyUsageGrs,
+          savedMonthlyForecast,
           gramsPerMeterEdit: edit?.gramsPerMeter !== undefined ? edit.gramsPerMeter : r.gramsPerMeter,
           ...(isPe && {
             threeMonthForecast: effectiveMonthlyUsage * importLeadTimeMonths,
