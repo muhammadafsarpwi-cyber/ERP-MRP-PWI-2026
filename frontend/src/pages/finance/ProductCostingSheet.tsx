@@ -86,7 +86,9 @@ const RATE_SOURCE_LABEL: Record<string, string> = {
 const EMPTY_OVERHEADS: OverheadValues = {
   electricity: 0,
   generator_fuel: 0,
-  salaries_wages: 0,
+  salaries: 0,
+  overtime: 0,
+  allowances_benefits: 0,
   water_gas: 0,
   maintenance_tooling: 0,
   rent_admin_other: 0,
@@ -301,7 +303,6 @@ const ProductCostingSheet: React.FC = () => {
     rates,
   });
 
-  const money4 = (v: number) => fmtMoney(v, 4);
   const p = units.primaryFactor;
 
   const marginTag = (r: CostingRow) => {
@@ -333,7 +334,7 @@ const ProductCostingSheet: React.FC = () => {
       width: 120,
       render: (_, r) => (
         <Tooltip title={`${r.product.entryCount} production entries`}>
-          <Text>{fmtQty(r.outputDisplay, units.outputFactor > 1 ? 2 : 0)}</Text>
+          <Text>{fmtQty(r.outputDisplay)}</Text>
         </Tooltip>
       ),
     },
@@ -346,12 +347,12 @@ const ProductCostingSheet: React.FC = () => {
         <Tooltip
           title={
             <div>
-              <div>Steel Wire: {money4(r.steelCost * p)}</div>
-              {division === 'CCD' && <div>PE Liner: {money4(r.linerCost * p)}</div>}
-              {division === 'CCD' && <div>PVC Compound: {money4(r.compoundCost * p)}</div>}
-              {division === 'SPOKE' && <div>Nipple: {money4(r.nippleCost * p)}</div>}
-              <div>Packing: {money4(r.packingCost * p)}</div>
-              <div>Wastage: {money4(r.wastageCost * p)}</div>
+              <div>Steel Wire: {fmtMoney(r.steelCost * p)}</div>
+              {division === 'CCD' && <div>PE Liner: {fmtMoney(r.linerCost * p)}</div>}
+              {division === 'CCD' && <div>PVC Compound: {fmtMoney(r.compoundCost * p)}</div>}
+              {division === 'SPOKE' && <div>Nipple: {fmtMoney(r.nippleCost * p)}</div>}
+              <div>Packing: {fmtMoney(r.packingCost * p)}</div>
+              <div>Wastage: {fmtMoney(r.wastageCost * p)}</div>
             </div>
           }
         >
@@ -364,7 +365,7 @@ const ProductCostingSheet: React.FC = () => {
               setRecipeDrawerOpen(true);
             }}
           >
-            {money4(r.materialCost * p)}
+            {fmtMoney(r.materialCost * p)}
           </Button>
         </Tooltip>
       ),
@@ -374,21 +375,21 @@ const ProductCostingSheet: React.FC = () => {
       key: 'overhead',
       align: 'right',
       width: 150,
-      render: (_, r) => <Text>{money4(r.overheadCost * p)}</Text>,
+      render: (_, r) => <Text>{fmtMoney(r.overheadCost * p)}</Text>,
     },
     {
       title: `Total Actual Cost / ${units.primaryLabel}`,
       key: 'total',
       align: 'right',
       width: 160,
-      render: (_, r) => <Text strong>{money4(r.totalCost * p)}</Text>,
+      render: (_, r) => <Text strong>{fmtMoney(r.totalCost * p)}</Text>,
     },
     {
       title: `Cost / ${units.secondaryLabel}`,
       key: 'secondary',
       align: 'right',
       width: 140,
-      render: (_, r) => <Text type="secondary">{fmtMoney(r.totalCost * units.secondaryFactor, units.secondaryFactor > 1 ? 2 : 4)}</Text>,
+      render: (_, r) => <Text type="secondary">{fmtMoney(r.totalCost * units.secondaryFactor)}</Text>,
     },
     {
       title: `Selling Price / ${units.primaryLabel}`,
@@ -419,7 +420,7 @@ const ProductCostingSheet: React.FC = () => {
       render: (_, r) =>
         r.sellingPrice > 0 ? (
           <Text strong style={{ color: r.profit >= 0 ? token.colorSuccess : token.colorError }}>
-            {money4(r.profit * p)}
+            {fmtMoney(r.profit * p)}
           </Text>
         ) : (
           <Text type="secondary">—</Text>
@@ -487,7 +488,7 @@ const ProductCostingSheet: React.FC = () => {
         <InputNumber
           size="small"
           min={0}
-          precision={3}
+          precision={2}
           value={recipes[r.product.itemId]?.steelGrams}
           onChange={(v) => updateRecipe(r.product.itemId, 'steelGrams', v)}
           style={{ width: '100%' }}
@@ -505,7 +506,7 @@ const ProductCostingSheet: React.FC = () => {
               <InputNumber
                 size="small"
                 min={0}
-                precision={3}
+                precision={2}
                 value={recipes[r.product.itemId]?.linerGrams}
                 onChange={(v) => updateRecipe(r.product.itemId, 'linerGrams', v)}
                 style={{ width: '100%' }}
@@ -521,7 +522,7 @@ const ProductCostingSheet: React.FC = () => {
               <InputNumber
                 size="small"
                 min={0}
-                precision={3}
+                precision={2}
                 value={recipes[r.product.itemId]?.compoundGrams}
                 onChange={(v) => updateRecipe(r.product.itemId, 'compoundGrams', v)}
                 style={{ width: '100%' }}
@@ -586,7 +587,7 @@ const ProductCostingSheet: React.FC = () => {
       key: 'mat',
       align: 'right',
       width: 130,
-      render: (_, r) => <Text strong>{money4(r.materialCost * p)}</Text>,
+      render: (_, r) => <Text strong>{fmtMoney(r.materialCost * p)}</Text>,
     },
     {
       title: '',
@@ -651,7 +652,7 @@ const ProductCostingSheet: React.FC = () => {
               }}
               options={presets.map((x) => ({
                 value: x.id,
-                label: `${dayjs(x.periodStart).format('DD MMM YYYY')} – ${dayjs(x.periodEnd).format('DD MMM YYYY')} · ${fmtMoney(x.total, 0)}`,
+                label: `${dayjs(x.periodStart).format('DD MMM YYYY')} – ${dayjs(x.periodEnd).format('DD MMM YYYY')} · ${fmtMoney(x.total)}`,
               }))}
               aria-label="Saved overhead periods"
             />
@@ -671,7 +672,7 @@ const ProductCostingSheet: React.FC = () => {
               <Statistic
                 title={`Total Production Output (${units.outputLabel})`}
                 value={summary.totalOutputDisplay}
-                precision={units.outputFactor > 1 ? 2 : 0}
+                formatter={(value) => fmtQty(Number(value))}
                 prefix={<FundOutlined style={{ color: token.colorPrimary }} />}
               />
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -684,7 +685,7 @@ const ProductCostingSheet: React.FC = () => {
               <Statistic
                 title={`Avg Direct Material Cost / ${units.primaryLabel}`}
                 value={summary.avgMaterialPerBase * p}
-                precision={division === 'CCD' ? 4 : 2}
+                precision={2}
                 prefix="Rs."
                 valueStyle={{ color: token.colorWarning }}
               />
@@ -698,11 +699,11 @@ const ProductCostingSheet: React.FC = () => {
               <Statistic
                 title={`Overhead Absorption / ${units.primaryLabel}`}
                 value={overheadPerBase * p}
-                precision={division === 'CCD' ? 4 : 2}
+                precision={2}
                 prefix="Rs."
               />
               <Text type="secondary" style={{ fontSize: 12 }}>
-                {fmtMoney(ohTotal, 0)} ÷ {fmtQty(totalProducedBase)} {data?.baseUnit === 'PCS' ? 'pieces' : 'meters'}
+                {fmtMoney(ohTotal)} ÷ {fmtQty(totalProducedBase)} {data?.baseUnit === 'PCS' ? 'pieces' : 'meters'}
               </Text>
             </Card>
           </Col>
@@ -724,7 +725,7 @@ const ProductCostingSheet: React.FC = () => {
                 }}
               />
               <Text type="secondary" style={{ fontSize: 12 }}>
-                Est. period profit {fmtMoney(summary.totalProfit, 0)}
+                Est. period profit {fmtMoney(summary.totalProfit)}
               </Text>
             </Card>
           </Col>
@@ -753,45 +754,43 @@ const ProductCostingSheet: React.FC = () => {
               <Text type="secondary" style={{ fontSize: 12 }}>
                 Enter total period amounts (PKR). Each bill is divided by total produced {data?.baseUnit === 'PCS' ? 'pieces' : 'meters'}.
               </Text>
-              <div style={{ marginTop: 8 }}>
-                {OVERHEAD_FIELDS.map((f) => (
-                  <Row key={f.key} gutter={8} align="middle" style={{ padding: '6px 0', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
-                    <Col flex="auto">
-                      <Text>{f.label}</Text>
-                    </Col>
-                    <Col flex="170px">
-                      <InputNumber
-                        min={0}
-                        precision={0}
-                        prefix="Rs."
-                        value={overheads[f.key]}
-                        onChange={(v) => updateOverhead(f.key, v)}
-                        style={{ width: '100%' }}
-                        formatter={(v) => `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-                        parser={(v) => Number(String(v || '').replace(/,/g, '')) as 0}
-                        aria-label={f.label}
-                      />
-                    </Col>
-                    <Col flex="130px" style={{ textAlign: 'right' }}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {totalProducedBase > 0 ? `${fmtMoney((overheads[f.key] / totalProducedBase) * p, 4)} / ${units.primaryLabel}` : '—'}
-                      </Text>
-                    </Col>
-                  </Row>
-                ))}
-                <Row gutter={8} align="middle" style={{ paddingTop: 8 }}>
-                  <Col flex="auto">
+              <div style={{ marginTop: token.marginXS }}>
+                <div style={{ overflowX: 'auto' }}>
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr) max-content',
+                    alignItems: 'center',
+                    gap: token.marginXS,
+                    minWidth: 300,
+                  }}>
+                    {OVERHEAD_FIELDS.map((field) => (
+                      <React.Fragment key={field.key}>
+                        <Text>{field.label}</Text>
+                        <InputNumber
+                          min={0}
+                          precision={2}
+                          step={0.01}
+                          prefix="Rs."
+                          value={overheads[field.key]}
+                          onChange={(value) => updateOverhead(field.key, value)}
+                          style={{ width: '100%' }}
+                          formatter={(value, info) => info.userTyping ? info.input : fmtQty(Number(value), 2)}
+                          parser={(value) => Number(String(value || '').replace(/,/g, ''))}
+                          aria-label={field.label}
+                        />
+                        <Text type="secondary" style={{ fontSize: token.fontSizeSM, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {fmtMoney(totalProducedBase > 0 ? (overheads[field.key] / totalProducedBase) * p : 0)} / {units.primaryLabel}
+                        </Text>
+                      </React.Fragment>
+                    ))}
+                    <div style={{ gridColumn: '1 / -1', borderTop: `1px solid ${token.colorBorderSecondary}` }} />
                     <Text strong>Total Factory Overheads</Text>
-                  </Col>
-                  <Col flex="170px" style={{ textAlign: 'right' }}>
-                    <Text strong>{fmtMoney(ohTotal, 0)}</Text>
-                  </Col>
-                  <Col flex="130px" style={{ textAlign: 'right' }}>
-                    <Text strong style={{ color: token.colorWarning }}>
-                      {fmtMoney(overheadPerBase * p, 4)} / {units.primaryLabel}
+                    <Text strong style={{ textAlign: 'right' }}>{fmtMoney(ohTotal)}</Text>
+                    <Text strong style={{ color: token.colorWarningText, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {fmtMoney(overheadPerBase * p)} / {units.primaryLabel}
                     </Text>
-                  </Col>
-                </Row>
+                  </div>
+                </div>
                 <Input.TextArea
                   value={overheadNotes}
                   onChange={(e) => {
@@ -859,7 +858,7 @@ const ProductCostingSheet: React.FC = () => {
                         { title: 'Nipple (Rs./Gross)', key: 'n', align: 'right', render: (_: unknown, r: CostingRow) => fmtQty(recipes[r.product.itemId]?.nippleCostPerPack ?? 0, 2) },
                       ] as ColumnsType<CostingRow>)),
                   { title: 'Wastage %', key: 'w', align: 'right', render: (_, r) => fmtQty(recipes[r.product.itemId]?.wastagePct ?? 0, 2) },
-                  { title: `Material / ${units.primaryLabel}`, key: 'm', align: 'right', render: (_, r) => <Text strong>{money4(r.materialCost * p)}</Text> },
+                  { title: `Material / ${units.primaryLabel}`, key: 'm', align: 'right', render: (_, r) => <Text strong>{fmtMoney(r.materialCost * p)}</Text> },
                 ]}
               />
             </Card>
@@ -901,19 +900,19 @@ const ProductCostingSheet: React.FC = () => {
                         <Text strong>Weighted Average</Text>
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={1} align="right">
-                        <Text strong>{fmtQty(summary.totalOutputDisplay, units.outputFactor > 1 ? 2 : 0)}</Text>
+                        <Text strong>{fmtQty(summary.totalOutputDisplay)}</Text>
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={2} align="right">
-                        <Text strong>{money4(summary.avgMaterialPerBase * p)}</Text>
+                        <Text strong>{fmtMoney(summary.avgMaterialPerBase * p)}</Text>
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={3} align="right">
-                        <Text strong>{money4(overheadPerBase * p)}</Text>
+                        <Text strong>{fmtMoney(overheadPerBase * p)}</Text>
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={4} align="right">
-                        <Text strong>{money4((summary.avgMaterialPerBase + overheadPerBase) * p)}</Text>
+                        <Text strong>{fmtMoney((summary.avgMaterialPerBase + overheadPerBase) * p)}</Text>
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={5} colSpan={3} align="right">
-                        <Text type="secondary">Est. revenue {fmtMoney(summary.totalRevenue, 0)} · cost {fmtMoney(summary.totalCost, 0)}</Text>
+                        <Text type="secondary">Est. revenue {fmtMoney(summary.totalRevenue)} · cost {fmtMoney(summary.totalCost)}</Text>
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={8} align="center">
                         {summary.avgMarginPct == null ? (

@@ -49,8 +49,8 @@ const colLetters = (idx: number): string => {
   return s;
 };
 
-const r2 = (v: number) => Math.round(v * 100) / 100;
-const r4 = (v: number) => Math.round(v * 10000) / 10000;
+const exportNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, useGrouping: false });
+const r2 = (v: number) => Number(exportNumber.format(v));
 
 function tableModel(opts: CostingExportOptions) {
   const u = DIVISION_UNITS[opts.division];
@@ -75,16 +75,16 @@ function tableModel(opts: CostingExportOptions) {
     r.product.itemCode,
     r.product.itemName,
     r2(r.outputDisplay),
-    r4(r.steelCost * p),
-    ...(opts.division === 'CCD' ? [r4(r.linerCost * p), r4(r.compoundCost * p)] : [r4(r.nippleCost * p)]),
-    r4(r.packingCost * p),
-    r4(r.wastageCost * p),
-    r4(r.materialCost * p),
-    r4(r.overheadCost * p),
-    r4(r.totalCost * p),
+    r2(r.steelCost * p),
+    ...(opts.division === 'CCD' ? [r2(r.linerCost * p), r2(r.compoundCost * p)] : [r2(r.nippleCost * p)]),
+    r2(r.packingCost * p),
+    r2(r.wastageCost * p),
+    r2(r.materialCost * p),
+    r2(r.overheadCost * p),
+    r2(r.totalCost * p),
     r2(r.totalCost * u.secondaryFactor),
-    r4(r.sellingPrice * p),
-    r4(r.profit * p),
+    r2(r.sellingPrice * p),
+    r2(r.profit * p),
     r.marginPct == null ? '—' : `${r.marginPct.toFixed(2)}%`,
   ]);
   return { headers, body, u };
@@ -99,8 +99,8 @@ export function downloadCostingSheetXlsx(opts: CostingExportOptions): void {
   rows.push([]);
   rows.push([{ v: 'Summary', s: 6 }]);
   rows.push([{ v: `Total Production Output (${u.outputLabel})`, s: 5 }, { v: r2(opts.summary.totalOutputDisplay), s: 4 }]);
-  rows.push([{ v: `Avg Direct Material Cost / ${u.primaryLabel}`, s: 5 }, { v: r4(opts.summary.avgMaterialPerBase * u.primaryFactor), s: 4 }]);
-  rows.push([{ v: `Overhead Absorption / ${u.primaryLabel}`, s: 5 }, { v: r4(opts.summary.overheadPerBase * u.primaryFactor), s: 4 }]);
+  rows.push([{ v: `Avg Direct Material Cost / ${u.primaryLabel}`, s: 5 }, { v: r2(opts.summary.avgMaterialPerBase * u.primaryFactor), s: 4 }]);
+  rows.push([{ v: `Overhead Absorption / ${u.primaryLabel}`, s: 5 }, { v: r2(opts.summary.overheadPerBase * u.primaryFactor), s: 4 }]);
   rows.push([{ v: 'Avg Net Margin %', s: 5 }, { v: fmtPct(opts.summary.avgMarginPct), s: 5 }]);
   rows.push([]);
   rows.push([{ v: 'Factory Overheads (Period Total, PKR)', s: 6 }]);
@@ -136,7 +136,7 @@ export function downloadCostingSheetXlsx(opts: CostingExportOptions): void {
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${sheetRows}</sheetData></worksheet>`;
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00##"/></numFmts>
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts>
   <fonts count="5">
     <font><sz val="10"/><name val="Calibri"/></font>
     <font><b/><sz val="13"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
@@ -202,7 +202,7 @@ export function printCostingSheet(opts: CostingExportOptions): void {
   const { headers, body, u } = tableModel(opts);
   const fmtCell = (v: string | number, idx: number) => {
     if (typeof v !== 'number') return escHtml(v);
-    return idx === 2 ? fmtQty(v) : v.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+    return fmtQty(v, idx === 2 ? 0 : 2);
   };
   const kpi = (label: string, value: string) =>
     `<div style="flex:1;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px"><div style="font-size:9px;color:#475569;text-transform:uppercase">${escHtml(label)}</div><div style="font-size:14px;font-weight:700">${escHtml(value)}</div></div>`;
@@ -225,9 +225,9 @@ export function printCostingSheet(opts: CostingExportOptions): void {
       </div>
     </div>
     <div style="display:flex;gap:8px;margin:10px 0">
-      ${kpi(`Total Output (${u.outputLabel})`, fmtQty(opts.summary.totalOutputDisplay, u.outputFactor > 1 ? 2 : 0))}
-      ${kpi(`Avg Direct Material / ${u.primaryLabel}`, fmtMoney(opts.summary.avgMaterialPerBase * u.primaryFactor, 4))}
-      ${kpi(`Overhead Absorption / ${u.primaryLabel}`, fmtMoney(opts.summary.overheadPerBase * u.primaryFactor, 4))}
+      ${kpi(`Total Output (${u.outputLabel})`, fmtQty(opts.summary.totalOutputDisplay))}
+      ${kpi(`Avg Direct Material / ${u.primaryLabel}`, fmtMoney(opts.summary.avgMaterialPerBase * u.primaryFactor))}
+      ${kpi(`Overhead Absorption / ${u.primaryLabel}`, fmtMoney(opts.summary.overheadPerBase * u.primaryFactor))}
       ${kpi('Avg Net Margin %', fmtPct(opts.summary.avgMarginPct))}
     </div>
     <table class="print-table">

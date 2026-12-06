@@ -9,33 +9,45 @@ export const COSTING_DIVISIONS: Record<CostingDivisionKey, {
   label: string;
   baseUnit: 'M' | 'PCS';
   packFactor: number;
-  coreItemCodes: string[];
 }> = {
   CCD: {
     code: 'DIV-002-CCD',
     label: 'Control Cable Division',
     baseUnit: 'M',
     packFactor: 100,
-    coreItemCodes: ['CCD-FGR-001', 'CCD-FGR-002', 'CCD-FGR-003', 'CCD-FGR-004', 'CCD-FGR-005'],
   },
   SPOKE: {
     code: 'DIV-001-SPI',
     label: 'Spoke Division',
     baseUnit: 'PCS',
     packFactor: 144,
-    coreItemCodes: [],
   },
 };
 
 export const OVERHEAD_FIELDS = [
   'electricity',
   'generator_fuel',
-  'salaries_wages',
+  'salaries',
+  'overtime',
+  'allowances_benefits',
   'water_gas',
   'maintenance_tooling',
   'rent_admin_other',
 ] as const;
 export type OverheadField = (typeof OVERHEAD_FIELDS)[number];
+
+const OVERHEAD_SPLIT_SCHEMA_SQL = `
+  ALTER TABLE public.finance_costing_overheads
+    ADD COLUMN IF NOT EXISTS salaries numeric(19, 4) CHECK (salaries >= 0),
+    ADD COLUMN IF NOT EXISTS overtime numeric(19, 4) NOT NULL DEFAULT 0 CHECK (overtime >= 0),
+    ADD COLUMN IF NOT EXISTS allowances_benefits numeric(19, 4) NOT NULL DEFAULT 0 CHECK (allowances_benefits >= 0);
+`;
+// Legacy periods stored the entire labor amount in one field. Read it as Salaries
+// until the period is saved with an explicit breakdown, including an explicit zero.
+const OVERHEAD_SELECT = OVERHEAD_FIELDS.map((field) =>
+  field === 'salaries' ? 'COALESCE(salaries, salaries_wages) AS salaries' : field,
+).join(', ');
+const DEFAULT_WASTAGE_PCT = 1;
 
 export interface CostingRate {
   rate: number;
@@ -79,7 +91,7 @@ export class ProductCostingService {
   private ensureSchema(): Promise<void> {
     if (!this.schemaReady) {
       this.schemaReady = this.dataSource
-        .query(PRODUCT_COSTING_SCHEMA_SQL)
+        .query(PRODUCT_COSTING_SCHEMA_SQL + OVERHEAD_SPLIT_SCHEMA_SQL)
         .then(() => undefined)
         .catch((err) => {
           this.schemaReady = null;
@@ -176,6 +188,7 @@ export class ProductCostingService {
         WHERE pe.company_id = $1
           AND i.division_id = $2
           AND i.item_type = 'FINISHED_GOOD'
+          AND i.is_active = true
           AND pe.deleted_at IS NULL
           AND COALESCE(pe.is_active, true) = true
           AND pe.entry_date BETWEEN $3::date AND $4::date
@@ -184,7 +197,7 @@ export class ProductCostingService {
     );
     const outputByItem = new Map(output.map((o) => [o.item_id, { qty: num(o.qty), entries: num(o.entries) }]));
 
-    // 2) Finished goods of the division: always include core products plus anything produced.
+    // 2) The active finished-goods catalog defines the sheet even in periods with no output.
     const items: Array<any> = await this.dataSource.query(
       `SELECT i.id, i.item_code, i.name, i.weight_per_meter, i.finished_weight_per_meter, i.weight_per_piece,
               i.selling_price, i.production_in_item_id,
@@ -194,9 +207,8 @@ export class ProductCostingService {
          LEFT JOIN public.items wip ON wip.id = i.production_in_item_id
          LEFT JOIN public.items core ON core.id = wip.production_in_item_id
         WHERE i.company_id = $1 AND i.division_id = $2 AND i.item_type = 'FINISHED_GOOD'
-          AND COALESCE(i.is_active, true) = true
-          AND (i.item_code = ANY($3::text[]) OR i.id = ANY($4::uuid[]))`,
-      [companyId, divisionId, div.coreItemCodes, Array.from(outputByItem.keys())],
+          AND i.is_active = true`,
+      [companyId, divisionId],
     );
 
     // 3) Saved profile overrides.
@@ -272,7 +284,7 @@ export class ProductCostingService {
           compoundGrams: round(compoundGrams, 3),
           nippleCostPerPack: 0,
           packingPerPack: 0,
-          wastagePct: 0,
+          wastagePct: DEFAULT_WASTAGE_PCT,
         });
       }
     } else {
@@ -316,7 +328,7 @@ export class ProductCostingService {
           compoundGrams: 0,
           nippleCostPerPack: round(nipple ? num(nipple.cost_price) || nippleRate.rate : 0, 2),
           packingPerPack: 0,
-          wastagePct: 0,
+          wastagePct: DEFAULT_WASTAGE_PCT,
         });
       }
     }
@@ -371,11 +383,11 @@ export class ProductCostingService {
           const sb = b.sizeMm ?? 999;
           if (sa !== sb) return sa - sb;
         }
-        return a.itemCode.localeCompare(b.itemCode);
+        return a.itemCode.localeCompare(b.itemCode, 'en', { numeric: true });
       });
 
     const overheadRows = await this.dataSource.query(
-      `SELECT ${OVERHEAD_FIELDS.join(', ')}, notes, updated_at FROM public.finance_costing_overheads
+      `SELECT ${OVERHEAD_SELECT}, notes, updated_at FROM public.finance_costing_overheads
         WHERE company_id = $1 AND division_key = $2 AND period_start = $3::date AND period_end = $4::date`,
       [companyId, divisionKey, from, to],
     );
@@ -404,7 +416,7 @@ export class ProductCostingService {
     await this.ensureSchema();
     const rows = await this.dataSource.query(
       `SELECT id, to_char(period_start, 'YYYY-MM-DD') AS period_start, to_char(period_end, 'YYYY-MM-DD') AS period_end,
-              ${OVERHEAD_FIELDS.join(', ')}, notes, updated_at
+              ${OVERHEAD_SELECT}, notes, updated_at
          FROM public.finance_costing_overheads
         WHERE company_id = $1 AND division_key = $2
         ORDER BY period_start DESC, period_end DESC
@@ -425,13 +437,13 @@ export class ProductCostingService {
   async saveOverheads(
     companyId: string,
     userId: string | null,
-    body: { division?: string; from?: string; to?: string; notes?: string } & Partial<Record<OverheadField, unknown>>,
+    body: { division?: string; from?: string; to?: string; notes?: string; salaries_wages?: unknown } & Partial<Record<OverheadField, unknown>>,
   ) {
     await this.ensureSchema();
     const divisionKey = this.parseDivision(body.division);
     const { from, to } = this.parsePeriod(body.from, body.to);
     const values = OVERHEAD_FIELDS.map((f) => {
-      const v = num(body[f]);
+      const v = num(f === 'salaries' ? body.salaries ?? body.salaries_wages : body[f]);
       if (v < 0) throw new BadRequestException(`${f} cannot be negative`);
       return round(v, 4);
     });
@@ -439,10 +451,12 @@ export class ProductCostingService {
     const cols = OVERHEAD_FIELDS.join(', ');
     const params = OVERHEAD_FIELDS.map((_, i) => `$${i + 5}`).join(', ');
     const updates = OVERHEAD_FIELDS.map((f) => `${f} = EXCLUDED.${f}`).join(', ');
+    const notesParam = `$${5 + values.length}`;
+    const userParam = `$${6 + values.length}`;
     await this.dataSource.query(
       `INSERT INTO public.finance_costing_overheads
          (company_id, division_key, period_start, period_end, ${cols}, notes, created_by, updated_by)
-       VALUES ($1, $2, $3::date, $4::date, ${params}, $11, $12, $12)
+       VALUES ($1, $2, $3::date, $4::date, ${params}, ${notesParam}, ${userParam}, ${userParam})
        ON CONFLICT (company_id, division_key, period_start, period_end)
        DO UPDATE SET ${updates}, notes = EXCLUDED.notes, updated_by = EXCLUDED.updated_by, updated_at = now()`,
       [companyId, divisionKey, from, to, ...values, notes, userId],

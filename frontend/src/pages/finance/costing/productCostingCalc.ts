@@ -31,7 +31,9 @@ export interface CostingProduct {
 export const OVERHEAD_FIELDS = [
   { key: 'electricity', label: 'Electricity Bill (K-Electric / WAPDA)' },
   { key: 'generator_fuel', label: 'Generator Fuel / Diesel' },
-  { key: 'salaries_wages', label: 'Salaries, Wages & Overtime' },
+  { key: 'salaries', label: 'Salaries (Monthly Staff & Operators)' },
+  { key: 'overtime', label: 'Overtime (Production & Floor OT)' },
+  { key: 'allowances_benefits', label: 'Allowances & Benefits' },
   { key: 'water_gas', label: 'Water & Gas Bills' },
   { key: 'maintenance_tooling', label: 'Machine Maintenance, Dies & Tooling' },
   { key: 'rent_admin_other', label: 'Factory Rent, Admin & Other Overheads' },
@@ -201,10 +203,10 @@ export function summarize(rows: CostingRow[], overheads: OverheadValues, totalPr
   };
 }
 
-export const fmtMoney = (v: number, dp = 2): string =>
-  `Rs. ${n(v).toLocaleString('en-PK', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
+export const fmtMoney = (v: number): string =>
+  `Rs. ${fmtQty(v, 2)}`;
 
-export const fmtQty = (v: number, dp = 0): string =>
-  n(v).toLocaleString('en-PK', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+export const fmtQty = (v: number, minimumFractionDigits: 0 | 2 = 0): string =>
+  n(v).toLocaleString('en-PK', { minimumFractionDigits, maximumFractionDigits: 2 });
 
 export const fmtPct = (v: number | null): string => (v == null ? '—' : `${v.toFixed(2)}%`);
