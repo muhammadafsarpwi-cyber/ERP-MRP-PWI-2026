@@ -26,18 +26,13 @@ export function toNum(value: unknown, fallback: number = 0): number {
  *   formatDecimal(null)                → "0"
  */
 export function formatDecimal(value: unknown, decimals: number = 2): string {
-  const n = toNum(value);
-  if (decimals === 0) return Math.round(n).toLocaleString('en-US');
-  const formatted = n.toLocaleString('en-US', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: decimals,
-  });
-  return formatted === '-0' ? '0' : formatted;
+  if (decimals === 0) return (Math.round(toNum(value)) || 0).toLocaleString('en-US');
+  return formatNumber(value, decimals);
 }
 
 /**
  * Format a numeric value with locale-aware thousand separators and up to `decimals`
- * fractional digits. Trailing zeros and unnecessary decimal points are stripped so
+ * fractional digits, capped at two. Trailing zeros and unnecessary decimal points are stripped so
  * that 20.500 → "20.5", 20.00 → "20", 0 → "0". `decimals` acts as the MAXIMUM number
  * of fraction digits, never a fixed precision. Falls back gracefully for non-numeric.
  *
@@ -54,10 +49,32 @@ export function formatNumber(
   locale: string = 'en-US',
 ): string {
   const n = toNum(value);
-  return n.toLocaleString(locale, {
+  const options: Intl.NumberFormatOptions = {
     minimumFractionDigits: 0,
-    maximumFractionDigits: decimals,
-  });
+    maximumFractionDigits: Math.max(0, Math.min(2, decimals)),
+  };
+  const formatted = n.toLocaleString(locale, options);
+  return (n < 0 || Object.is(n, -0)) && formatted === (-0).toLocaleString(locale, options)
+    ? (0).toLocaleString(locale, options)
+    : formatted;
+}
+
+const decimalInputFormat = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  maximumFractionDigits: 2,
+});
+
+export function roundToTwoDecimals(value: number): number {
+  return Number(decimalInputFormat.format(value)) || 0;
+}
+
+export function formatDecimalInput(
+  value: string | number | undefined,
+  info?: { userTyping: boolean; input: string },
+): string {
+  if (info?.userTyping) return info.input;
+  if (value === undefined || value === null || value === '') return '';
+  return String(roundToTwoDecimals(toNum(value)));
 }
 
 /**
@@ -82,8 +99,7 @@ export function formatDimension(value: unknown): string {
  * Safe for string, number, null, and undefined inputs.
  */
 export function formatSmartCurrency(value: unknown, locale: string = 'en-US'): string {
-  const n = toNum(value);
-  const rounded = Math.round(n * 100) / 100;
+  const rounded = roundToTwoDecimals(toNum(value));
   if (Object.is(rounded, -0) || rounded === 0) return '0';
   const isWhole = Math.abs(rounded - Math.trunc(rounded)) < 1e-9;
   const formatted = rounded.toLocaleString(locale, {
@@ -97,9 +113,12 @@ export function formatSmartCurrency(value: unknown, locale: string = 'en-US'): s
  * Format an Ant Design InputNumber value with thousand-separator commas
  * while preserving fractional typing (e.g. 200000 → "200,000", "1250.5" → "1,250.5").
  */
-export function formatNumberInputWithCommas(value: string | number | undefined): string {
+export function formatNumberInputWithCommas(
+  value: string | number | undefined,
+  info?: { userTyping: boolean; input: string },
+): string {
   if (value === undefined || value === null || value === '') return '';
-  const str = String(value);
+  const str = info?.userTyping ? info.input.replace(/,/g, '') : formatDecimalInput(value);
   const [intPart, decPart] = str.split('.');
   const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return decPart !== undefined ? `${formattedInt}.${decPart}` : formattedInt;
@@ -120,7 +139,7 @@ export function parseNumberInputWithCommas(value: string | undefined): number {
  * Whole numbers show no decimal point or zeros (e.g. 40000.0000 -> "40000").
  * Fractional quantities show up to `decimals` places with trailing zeros stripped (e.g. 40.5000 -> "40.5").
  */
-export function formatQty(value: unknown, decimals: number = 4): string {
+export function formatQty(value: unknown, decimals: number = 2): string {
   return formatDecimal(value, decimals);
 }
 
@@ -135,7 +154,7 @@ export function formatQty(value: unknown, decimals: number = 4): string {
 export function formatCompact(value: unknown, decimals: number = 2): string {
   const n = toNum(value);
   const abs = Math.abs(n);
-  const trim = (x: number) => x.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: decimals });
+  const trim = (x: number) => formatDecimal(x, decimals);
   if (abs >= 1e9) return `${trim(n / 1e9)}B`;
   if (abs >= 1e6) return `${trim(n / 1e6)}M`;
   if (abs >= 1e3) return `${trim(n / 1e3)}K`;

@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Modal, ModalProps, Tooltip, theme } from 'antd';
 import {
   MinusOutlined,
@@ -7,22 +6,9 @@ import {
   FullscreenExitOutlined,
   CloseOutlined,
   InfoCircleOutlined,
-  ExpandOutlined,
 } from '@ant-design/icons';
+import { getMinimizedWindowProps, getModalTitle, useModalDock } from './GlobalModalWindows';
 import './draggableResizableModal.css';
-
-function extractReadableTitle(node: React.ReactNode): string {
-  if (typeof node === 'string') return node.trim();
-  if (typeof node === 'number') return String(node);
-  if (Array.isArray(node)) {
-    const parts = node.map(extractReadableTitle).filter(Boolean);
-    return parts[parts.length - 1] || '';
-  }
-  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
-    return extractReadableTitle(node.props?.children);
-  }
-  return '';
-}
 
 /**
  * Centered modal that can be moved by dragging its header and resized from the
@@ -266,118 +252,17 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
     };
   };
 
+  const dockTitle = minimizedTitle?.trim() || getModalTitle(title) || 'Dialog';
+  useModalDock(
+    open && isMinimized,
+    dockTitle,
+    () => setIsMinimized(false),
+    onCancel && ((event) => {
+      setIsMinimized(false);
+      onCancel(event);
+    }),
+  );
   if (!open) return null;
-
-  const dockTitle =
-    (minimizedTitle && minimizedTitle.trim()) ||
-    extractReadableTitle(title) ||
-    'Minimized Window';
-
-  const minimizedDock =
-    isMinimized && typeof document !== 'undefined'
-      ? createPortal(
-          <div
-            className="erp-modal-minimized-dock"
-            role="region"
-            aria-label={`Minimized modal: ${dockTitle}`}
-            style={{
-              position: 'fixed',
-              bottom: 16,
-              right: 20,
-              zIndex: 1050,
-              background: token.colorBgElevated,
-              color: token.colorText,
-              padding: '8px 12px 8px 14px',
-              borderRadius: 12,
-              boxShadow: token.boxShadowSecondary || '0 10px 28px rgba(0, 0, 0, 0.22)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              fontWeight: 600,
-              border: `1px solid ${token.colorBorder}`,
-              userSelect: 'none',
-              maxWidth: 'min(380px, calc(100vw - 32px))',
-            }}
-          >
-            <span
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: '50%',
-                background: token.colorPrimary,
-                flexShrink: 0,
-              }}
-            />
-            <span
-              title={dockTitle}
-              onClick={() => setIsMinimized(false)}
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: token.colorText,
-                maxWidth: 210,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                cursor: 'pointer',
-              }}
-            >
-              {dockTitle}
-            </span>
-            <button
-              type="button"
-              onClick={() => setIsMinimized(false)}
-              title="Restore window"
-              aria-label="Restore window"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 12,
-                fontWeight: 600,
-                background: token.colorPrimary,
-                color: token.colorTextLightSolid || '#ffffff',
-                border: 'none',
-                padding: '4px 10px',
-                borderRadius: 6,
-                cursor: 'pointer',
-                flexShrink: 0,
-              }}
-            >
-              <ExpandOutlined style={{ fontSize: 11 }} />
-              <span>Restore</span>
-            </button>
-            {onCancel && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsMinimized(false);
-                  onCancel(e as any);
-                }}
-                title="Close window"
-                aria-label="Close window"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  width: 24,
-                  height: 24,
-                  borderRadius: 6,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  background: token.colorFillAlter,
-                  color: token.colorTextSecondary,
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                <CloseOutlined style={{ fontSize: 11 }} />
-              </button>
-            )}
-          </div>,
-          document.body,
-        )
-      : null;
 
   const modalRender = (modalNode: React.ReactNode) => {
     return (
@@ -457,7 +342,7 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               fontSize: 12,
-              color: 'var(--theme-text-muted, #94a3b8)',
+              color: token.colorTextSecondary,
               marginTop: 0,
             }}
           >
@@ -469,7 +354,7 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
         {infoTooltip && (
           <Tooltip title={infoTooltip}>
             <button type="button" className="erp-modal-action-btn erp-window-control-btn" aria-label="Information">
-              <InfoCircleOutlined style={{ fontSize: 13, color: '#94a3b8' }} />
+              <InfoCircleOutlined style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }} />
             </button>
           </Tooltip>
         )}
@@ -533,7 +418,7 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
   return (
     <>
       <Modal
-        open={open && !isMinimized}
+        open={open}
         centered={isMaximized || isMobile ? false : centered}
         width={isMaximized || isMobile ? '100vw' : size.w}
         closable={false}
@@ -555,10 +440,10 @@ const DraggableResizableModal: React.FC<DraggableResizableModalProps> = ({
         title={headerTitle}
         onCancel={onCancel}
         {...rest}
+        {...getMinimizedWindowProps(rest, isMinimized)}
       >
         {children}
       </Modal>
-      {minimizedDock}
     </>
   );
 };

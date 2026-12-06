@@ -81,7 +81,7 @@ describe('TASK #34C — field-aware number formatting', () => {
     expect(formatNumber('0.5000', 4)).toBe('0.5');
     expect(formatNumber(0.5, 4)).toBe('0.5');
     expect(formatNumber('20.000', 3)).toBe('20');
-    expect(formatNumber('0.0017', 4)).toBe('0.0017');
+    expect(formatNumber('0.0017', 4)).toBe('0');
   });
 
   it('dimensions keep exactly 2 decimals while quantities do not', () => {

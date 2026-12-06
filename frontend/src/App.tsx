@@ -1,6 +1,7 @@
 import React from 'react';
 import { Routes, Route, Navigate, useParams } from 'react-router-dom';
 import MainLayout from './components/layout/MainLayout';
+import { installGlobalModalWindows, ModalWindowDock } from './components/shared/GlobalModalWindows';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import PermissionRoute from './components/auth/PermissionRoute';
 import Welcome from './pages/auth/Welcome';
@@ -161,6 +162,8 @@ const MachineLifecyclePage: React.FC = () => {
   return id ? <MachineLifecycleContent key={id} machineId={id} /> : <Navigate to="/master-data/machines" replace />;
 };
 
+installGlobalModalWindows();
+
 const App: React.FC = () => {
   // PROMPT #26 (issue #3) — keep the session alive across long idle periods.
   //
@@ -176,7 +179,7 @@ const App: React.FC = () => {
   // in api.ts request interceptor; avoid idle 60s background polling.
   React.useEffect(() => apiService.startSessionWatchdog(), []);
 
-  return (
+  const routes = (
     <Routes>
       <Route path="/" element={<Welcome />} />
       <Route path="/login" element={<Login />} />
@@ -373,6 +376,7 @@ const App: React.FC = () => {
       />
     </Routes>
   );
+  return <>{routes}<ModalWindowDock /></>;
 };
 
 export default App;

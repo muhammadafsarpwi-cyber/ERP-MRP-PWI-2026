@@ -61,7 +61,7 @@ import {
   TAB_REFRESH_EVENT,
 } from '../../services/tabSessionCache';
 import { updateNipplePlanningConfig } from '../../services/nippleAlertsService';
-import { formatDecimal } from '../../utils/numberFormat';
+import { formatDecimal, formatNumberInputWithCommas, roundToTwoDecimals } from '../../utils/numberFormat';
 import { packedAgainstOrders } from '../../utils/spokeNipplePosition';
 import { usePermission } from '../../hooks/usePermission';
 import { getCompanyName } from '../../utils/companyProfile';
@@ -3185,16 +3185,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 return (
                   <InputNumber
                     min={0}
+                    precision={2}
+                    step={0.01}
+                    formatter={formatNumberInputWithCommas}
                     placeholder="Auto (3M Avg)"
                     style={{ width: '100%' }}
-                    value={r.manualMonthlyUsageGrs ?? undefined}
+                    value={r.manualMonthlyUsageGrs ?? null}
                     disabled={!canEditItem(r)}
                     onChange={(val) => {
                       setPlanningEdits((prev) => ({
                         ...prev,
                         [key]: {
                           ...prev[key],
-                          manualMonthlyUsageGrs: val === null || val === undefined ? null : Number(val),
+                          manualMonthlyUsageGrs: val == null ? null : roundToTwoDecimals(Number(val)),
                           importLeadTimeMonths: prev[key]?.importLeadTimeMonths ?? Number(r.importLeadTimeMonths ?? 4),
                           safetyBufferMonths: prev[key]?.safetyBufferMonths ?? Number(r.safetyBufferMonths ?? 1),
                         },

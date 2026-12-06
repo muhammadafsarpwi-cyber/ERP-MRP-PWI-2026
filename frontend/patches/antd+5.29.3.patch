@@ -15,3 +15,57 @@ index 0a8f6d8..915b6d2 100644
    const [isJsEllipsis, setIsJsEllipsis] = React.useState(false);
    const [isNativeEllipsis, setIsNativeEllipsis] = React.useState(false);
    const [isNativeVisible, setIsNativeVisible] = React.useState(true);
+diff --git a/node_modules/antd/es/modal/Modal.js b/node_modules/antd/es/modal/Modal.js
+index f2741cf..f92d26c 100644
+--- a/node_modules/antd/es/modal/Modal.js
++++ b/node_modules/antd/es/modal/Modal.js
+@@ -188,4 +188,8 @@
+     className: `${prefixCls}-body-skeleton`
+   })) : children))));
+ };
+-export default Modal;+const CoreModal = Modal;
++const ModalWithWindow = props => ModalWithWindow.erpRender
++  ? ModalWithWindow.erpRender(props, CoreModal)
++  : React.createElement(CoreModal, props);
++export default ModalWithWindow;diff --git a/node_modules/antd/es/input-number/index.js b/node_modules/antd/es/input-number/index.js
+index f69c11b..aaed522 100644
+--- a/node_modules/antd/es/input-number/index.js
++++ b/node_modules/antd/es/input-number/index.js
+@@ -141,7 +141,9 @@
+         [`${prefixCls}-group-wrapper-${variant}`]: enableVariantCls
+       }, getStatusClassNames(`${prefixCls}-group-wrapper`, mergedStatus, hasFeedback), hashId)
+     }
+-  }, others));
++  }, others, !others.formatter && !others.parser && others.precision === undefined &&
++    !others.stringMode && !others.decimalSeparator && others.type !== 'number' && TypedInputNumber.erpFormatter
++    ? { formatter: TypedInputNumber.erpFormatter } : undefined));
+   return wrapCSSVar(element);
+ });
+ const TypedInputNumber = InputNumber;
+diff --git a/node_modules/antd/lib/modal/Modal.js b/node_modules/antd/lib/modal/Modal.js
+index f939490..ee48732 100644
+--- a/node_modules/antd/lib/modal/Modal.js
++++ b/node_modules/antd/lib/modal/Modal.js
+@@ -195,4 +195,8 @@
+     className: `${prefixCls}-body-skeleton`
+   })) : children))));
+ };
+-var _default = exports.default = Modal;+const CoreModal = Modal;
++const ModalWithWindow = props => ModalWithWindow.erpRender
++  ? ModalWithWindow.erpRender(props, CoreModal)
++  : React.createElement(CoreModal, props);
++var _default = exports.default = ModalWithWindow;diff --git a/node_modules/antd/lib/input-number/index.js b/node_modules/antd/lib/input-number/index.js
+index b7d27b2..21f62bc 100644
+--- a/node_modules/antd/lib/input-number/index.js
++++ b/node_modules/antd/lib/input-number/index.js
+@@ -148,7 +148,9 @@
+         [`${prefixCls}-group-wrapper-${variant}`]: enableVariantCls
+       }, (0, _statusUtils.getStatusClassNames)(`${prefixCls}-group-wrapper`, mergedStatus, hasFeedback), hashId)
+     }
+-  }, others));
++  }, others, !others.formatter && !others.parser && others.precision === undefined &&
++    !others.stringMode && !others.decimalSeparator && others.type !== 'number' && TypedInputNumber.erpFormatter
++    ? { formatter: TypedInputNumber.erpFormatter } : undefined));
+   return wrapCSSVar(element);
+ });
+ const TypedInputNumber = InputNumber;
