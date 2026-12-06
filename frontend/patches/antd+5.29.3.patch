@@ -23,11 +23,15 @@ index f2741cf..f92d26c 100644
      className: `${prefixCls}-body-skeleton`
    })) : children))));
  };
--export default Modal;+const CoreModal = Modal;
+-export default Modal;
+\ No newline at end of file
++const CoreModal = Modal;
 +const ModalWithWindow = props => ModalWithWindow.erpRender
 +  ? ModalWithWindow.erpRender(props, CoreModal)
 +  : React.createElement(CoreModal, props);
-+export default ModalWithWindow;diff --git a/node_modules/antd/es/input-number/index.js b/node_modules/antd/es/input-number/index.js
++export default ModalWithWindow;
+\ No newline at end of file
+diff --git a/node_modules/antd/es/input-number/index.js b/node_modules/antd/es/input-number/index.js
 index f69c11b..aaed522 100644
 --- a/node_modules/antd/es/input-number/index.js
 +++ b/node_modules/antd/es/input-number/index.js
@@ -50,11 +54,15 @@ index f939490..ee48732 100644
      className: `${prefixCls}-body-skeleton`
    })) : children))));
  };
--var _default = exports.default = Modal;+const CoreModal = Modal;
+-var _default = exports.default = Modal;
+\ No newline at end of file
++const CoreModal = Modal;
 +const ModalWithWindow = props => ModalWithWindow.erpRender
 +  ? ModalWithWindow.erpRender(props, CoreModal)
 +  : React.createElement(CoreModal, props);
-+var _default = exports.default = ModalWithWindow;diff --git a/node_modules/antd/lib/input-number/index.js b/node_modules/antd/lib/input-number/index.js
++var _default = exports.default = ModalWithWindow;
+\ No newline at end of file
+diff --git a/node_modules/antd/lib/input-number/index.js b/node_modules/antd/lib/input-number/index.js
 index b7d27b2..21f62bc 100644
 --- a/node_modules/antd/lib/input-number/index.js
 +++ b/node_modules/antd/lib/input-number/index.js
