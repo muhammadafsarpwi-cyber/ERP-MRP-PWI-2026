@@ -414,6 +414,34 @@ const NIPPLE_BASE_CACHE_KEY = 'nipple-demand:base:v2';
 const nipplePlanCacheKey = (safetyMonths: number, horizonIso: string, includeFgrStock: boolean) =>
   `nipple-demand:plan:v2:${safetyMonths}:${horizonIso}:${includeFgrStock ? 1 : 0}`;
 
+const PE_LINER_ORDER: Record<string, number> = {
+  'CCD-221002': 1, // 5mm (CCD-FGR-001)
+  'CCD-212003': 2, // 6mm (CCD-FGR-002)
+  'CCD-221004': 3, // 7mm (CCD-FGR-003)
+  'CCD-221013': 4, // 8mm (CCD-FGR-004)
+  'CCD-221014': 5, // 9mm (CCD-FGR-005)
+};
+
+function extractPeLinerSizeMm(row: any): number {
+  const text = `${row?.itemName || ''} ${row?.itemCode || ''}`;
+  const match = text.match(/(\d+(?:\.\d+)?)\s*mm\b/i);
+  return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
+}
+
+function comparePeLinerRows(a: any, b: any): number {
+  const codeA = String(a?.itemCode || '').trim().toUpperCase();
+  const codeB = String(b?.itemCode || '').trim().toUpperCase();
+  const rankA = PE_LINER_ORDER[codeA] ?? Number.POSITIVE_INFINITY;
+  const rankB = PE_LINER_ORDER[codeB] ?? Number.POSITIVE_INFINITY;
+  if (rankA !== rankB) return rankA - rankB;
+
+  const sizeA = extractPeLinerSizeMm(a);
+  const sizeB = extractPeLinerSizeMm(b);
+  if (sizeA !== sizeB) return sizeA - sizeB;
+
+  return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
+}
+
 interface NippleBaseSnapshot {
   nippleAnalytics: any[];
   topItems: any[];
@@ -759,7 +787,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           }),
         };
       })
-      .sort((a: any, b: any) => String(a.itemCode || '').localeCompare(String(b.itemCode || '')));
+      .sort((a: any, b: any) =>
+        isPe
+          ? comparePeLinerRows(a, b)
+          : String(a.itemCode || '').localeCompare(String(b.itemCode || '')),
+      );
   }, [isControlled, dataSource, computedInternal, planningEdits, isPe]);
 
   const isLoading = isControlled ? externalLoading : internalLoading;
