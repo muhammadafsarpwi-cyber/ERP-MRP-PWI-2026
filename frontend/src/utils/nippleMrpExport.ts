@@ -2,7 +2,7 @@ import dayjs from 'dayjs';
 import { getCompanyName, getCompanyNameHtml } from './companyProfile';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { message } from 'antd';
+import { message, theme } from 'antd';
 import { formatDecimal } from './numberFormat';
 import { getLogoUrl } from './printTemplates';
 
@@ -22,6 +22,50 @@ export interface NippleMrpExportOptions {
   includeFgrStock: boolean;
   isInventoryMode: boolean;
   remarks?: string;
+  peLiner?: boolean;
+}
+
+function plannerText(text: string, peLiner?: boolean): string {
+  if (!peLiner) return text;
+  return text.replace(/GRS \(1 GRS = 144 PCS\)/g, 'M and KG')
+    .replace(/SPI-NP-006|WH-002/g, 'PE Liner Inventory')
+    .replace(/Without Nipple(?: Stock| FGR)?|WITHOUT NIPPLE/g, 'Without PE Liner')
+    .replace(/Spoke Sets?|SPOKE SETS?/g, 'Parent Finished Goods')
+    .replace(/Nipple|NIPPLE/g, 'PE Liner')
+    .replace(/Packed ?\(w\/ PE Liner\)|Packed w\/ PE Liner/g, 'Packed / Produced')
+    .replace(/Balance to Pack/g, 'Balance to Produce')
+    .replace(/Remaining to Pack|REMAINING TO PACK/g, 'Remaining to Produce')
+    .replace(/\bGRS\b/g, 'M');
+}
+
+const PE_WEIGHT_HEADERS = ['Item Code', 'Grams per Meter', 'Pending (KG)', 'Produced (KG)', 'Balance to Produce (KG)', 'Available (KG)', 'Incoming (KG)', 'Order Today (KG)'];
+
+function peWeightRows(rows: NippleMrpExportOptions['rows']): Array<Array<string | number>> {
+  return rows.map((row) => {
+    const toKg = (meters: number) => row.gramsPerMeter ? Number((Number(meters || 0) * row.gramsPerMeter / 1000).toFixed(4)) : '';
+    return [row.itemCode, row.gramsPerMeter ?? '', ...[row.netPendingOrder, row.packedWithNipplesFgr,
+      row.remainingToPack, row.currentFgStock, row.openPoPendingQty, row.orderTodayQty].map(toKg)];
+  });
+}
+
+const paperToken = theme.getDesignToken();
+
+function reportColor(red: number, green: number, blue: number): string {
+  if (Math.min(red, green, blue) >= 250) return paperToken.colorBgContainer;
+  const pale = Math.min(red, green, blue) >= 210;
+  if (Math.max(red, green, blue) - Math.min(red, green, blue) < 35) {
+    return pale ? paperToken.colorBorderSecondary : paperToken.colorTextBase;
+  }
+  if (red > green * 1.15 && red > blue * 1.1) return pale ? paperToken.colorErrorBg : paperToken.colorErrorText;
+  if (green > red * 1.15 && green > blue * 1.1) return pale ? paperToken.colorSuccessBg : paperToken.colorSuccessText;
+  if (red > blue * 1.2 && green > blue * 1.1) return pale ? paperToken.colorWarningBg : paperToken.colorWarningText;
+  if (Math.max(red, green, blue) < 75) return paperToken.colorTextBase;
+  return pale ? paperToken.colorPrimaryBg : paperToken.colorPrimaryText;
+}
+
+function workbookColor(red: number, green: number, blue: number): string {
+  const hex = reportColor(red, green, blue).slice(1);
+  return hex.length === 3 ? [...hex].map((digit) => digit.repeat(2)).join('') : hex;
 }
 
 interface LogoAssetCache {
@@ -255,6 +299,15 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       format: 'a4',
     });
 
+    const translate = (value: string) => plannerText(value, options.peLiner);
+    const writeText: jsPDF['text'] = (value, ...args) => doc.text(
+      Array.isArray(value) ? value.map(translate) : translate(value), ...args,
+    );
+    const table = (settings: Parameters<typeof autoTable>[1]) => {
+      const translateRows = (input: typeof settings.head) => input?.map((row) =>
+        Array.isArray(row) ? row.map((cell) => typeof cell === 'string' ? translate(cell) : cell) : row);
+      autoTable(doc, { ...settings, head: translateRows(settings.head), body: translateRows(settings.body), foot: translateRows(settings.foot) });
+    };
     const pageWidth = doc.internal.pageSize.getWidth(); // 297mm
     const pageHeight = doc.internal.pageSize.getHeight(); // 210mm
     const margin = 8;
@@ -266,16 +319,16 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
 
     const drawHeaderBanner = () => {
       // Navy corporate header bar
-      doc.setFillColor(15, 23, 42);
+      doc.setFillColor(reportColor(15, 23, 42));
       doc.rect(0, 0, pageWidth, 18, 'F');
 
       // Subtle cyan bottom accent stripe
-      doc.setFillColor(2, 132, 199);
+      doc.setFillColor(reportColor(2, 132, 199));
       doc.rect(0, 18, pageWidth, 1.2, 'F');
 
       let textX = margin;
       if (logoAssets?.dataUrl) {
-        doc.setFillColor(255, 255, 255);
+        doc.setFillColor(reportColor(255, 255, 255));
         doc.roundedRect(margin, 2.2, 13.5, 13.5, 1.5, 1.5, 'F');
         doc.addImage(logoAssets.dataUrl, 'PNG', margin + 0.8, 3, 11.9, 11.9);
         textX = margin + 16.5;
@@ -283,23 +336,23 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(12.5);
-      doc.setTextColor(255, 255, 255);
-      doc.text('PAKISTAN WIRE INDUSTRIES (PVT.) LTD.', textX, 7.8);
+      doc.setTextColor(reportColor(255, 255, 255));
+      writeText(getCompanyName(), textX, 7.8);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
-      doc.setTextColor(186, 230, 253);
-      doc.text('Nipple Demand, Stock Balance & Import MRP Report', textX, 13.6);
+      doc.setTextColor(reportColor(186, 230, 253));
+      writeText('Nipple Demand, Stock Balance & Import MRP Report', textX, 13.6);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(255, 255, 255);
-      doc.text(viewLabel, pageWidth - margin, 7.6, { align: 'right' });
+      doc.setTextColor(reportColor(255, 255, 255));
+      writeText(viewLabel, pageWidth - margin, 7.6, { align: 'right' });
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
-      doc.setTextColor(203, 213, 225);
-      doc.text(
+      doc.setTextColor(reportColor(203, 213, 225));
+      writeText(
         `Generated: ${nowStr}   |   All Quantities in GRS (1 GRS = 144 PCS)`,
         pageWidth - margin,
         13.6,
@@ -361,36 +414,36 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
 
     kpiCards.forEach((card, idx) => {
       const x = margin + idx * (kpiW + gap);
-      doc.setFillColor(...card.bg);
-      doc.setDrawColor(...card.border);
+      doc.setFillColor(reportColor(...card.bg));
+      doc.setDrawColor(reportColor(...card.border));
       doc.setLineWidth(0.25);
       doc.roundedRect(x, kpiY, kpiW, kpiH, 1.5, 1.5, 'FD');
 
-      doc.setFillColor(...card.accent);
+      doc.setFillColor(reportColor(...card.accent));
       doc.rect(x, kpiY, 1.4, kpiH, 'F');
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.5);
-      doc.setTextColor(71, 85, 105);
-      doc.text(card.title, x + 3.5, kpiY + 4.3);
+      doc.setTextColor(reportColor(71, 85, 105));
+      writeText(card.title, x + 3.5, kpiY + 4.3);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.2);
-      doc.setTextColor(...card.valColor);
-      doc.text(card.value, x + 3.5, kpiY + 9.8);
+      doc.setTextColor(reportColor(...card.valColor));
+      writeText(card.value, x + 3.5, kpiY + 9.8);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.4);
-      doc.setTextColor(100, 116, 139);
-      doc.text(card.sub, x + 3.5, kpiY + 13.8);
+      doc.setTextColor(reportColor(100, 116, 139));
+      writeText(card.sub, x + 3.5, kpiY + 13.8);
     });
 
     // Section Title: Reconciled Demand & Stock Balance Table
     let cursorY = kpiY + kpiH + 5.5;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text('1. NIPPLE DEMAND, STOCK BALANCE & IMPORT REPLENISHMENT SUMMARY (ALL IN GRS)', margin, cursorY);
+    doc.setTextColor(reportColor(15, 23, 42));
+    writeText('1. NIPPLE DEMAND, STOCK BALANCE & IMPORT REPLENISHMENT SUMMARY (ALL IN GRS)', margin, cursorY);
 
     const summaryHead = [[
       '#',
@@ -445,7 +498,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         formatDecimal(r.totalDispatched || 0, 0),
         formatDecimal(r.netPendingOrder || 0, 0),
         formatDecimal(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0, 0),
-        formatDecimal(r.withoutNippleCartonsFgr || 0, 0),
+        options.peLiner && !r.withoutLinerTracked ? 'Not Tracked' : formatDecimal(r.withoutNippleCartonsFgr || 0, 0),
         formatDecimal(remToPack, 0),
         formatDecimal(unpacked, 0),
         formatDecimal(packable, 0),
@@ -484,7 +537,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       '',
     ]];
 
-    autoTable(doc, {
+    table({
       head: summaryHead,
       body: summaryBody,
       foot: summaryFoot,
@@ -494,49 +547,49 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       styles: {
         fontSize: 6.7,
         cellPadding: { top: 1.8, bottom: 1.8, left: 1.2, right: 1.2 },
-        lineColor: [203, 213, 225],
+        lineColor: reportColor(203, 213, 225),
         lineWidth: 0.15,
         valign: 'middle',
-        textColor: [15, 23, 42],
+        textColor: reportColor(15, 23, 42),
       },
       headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
+        fillColor: reportColor(15, 23, 42),
+        textColor: reportColor(255, 255, 255),
         fontStyle: 'bold',
         fontSize: 6.3,
         halign: 'right',
         valign: 'middle',
       },
       footStyles: {
-        fillColor: [241, 245, 249],
-        textColor: [15, 23, 42],
+        fillColor: reportColor(241, 245, 249),
+        textColor: reportColor(15, 23, 42),
         fontStyle: 'bold',
         fontSize: 6.7,
         halign: 'right',
         lineWidth: 0.25,
-        lineColor: [15, 23, 42],
+        lineColor: reportColor(15, 23, 42),
       },
       alternateRowStyles: {
-        fillColor: [248, 250, 252],
+        fillColor: reportColor(248, 250, 252),
       },
       columnStyles: {
         0: { cellWidth: 6, halign: 'center' },
-        1: { cellWidth: 15, halign: 'left', fontStyle: 'bold', textColor: [3, 105, 161] },
+        1: { cellWidth: 15, halign: 'left', fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
         2: { cellWidth: 28, halign: 'left', fontStyle: 'bold' },
         3: { cellWidth: 13, halign: 'right' },
         4: { cellWidth: 12, halign: 'right' },
         5: { cellWidth: 13, halign: 'right', fontStyle: 'bold' },
-        6: { cellWidth: 13.5, halign: 'right', textColor: [8, 145, 178], fontStyle: 'bold' },
-        7: { cellWidth: 12, halign: 'right', textColor: [180, 83, 9] },
-        8: { cellWidth: 13, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
-        9: { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: [21, 128, 61] },
+        6: { cellWidth: 13.5, halign: 'right', textColor: reportColor(8, 145, 178), fontStyle: 'bold' },
+        7: { cellWidth: 12, halign: 'right', textColor: reportColor(180, 83, 9) },
+        8: { cellWidth: 13, halign: 'right', fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
+        9: { cellWidth: 13.5, halign: 'right', fontStyle: 'bold', textColor: reportColor(21, 128, 61) },
         10: { cellWidth: 12.5, halign: 'right' },
         11: { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
         12: { cellWidth: 14.5, halign: 'right' },
         13: { cellWidth: 10, halign: 'center' },
         14: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
         15: { cellWidth: 15, halign: 'center' },
-        16: { cellWidth: 12, halign: 'right', textColor: [29, 78, 216] },
+        16: { cellWidth: 12, halign: 'right', textColor: reportColor(29, 78, 216) },
         17: { cellWidth: 16, halign: 'right', fontStyle: 'bold' },
         18: { cellWidth: 23, halign: 'center', fontStyle: 'bold' },
       },
@@ -601,8 +654,8 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(
+      doc.setTextColor(reportColor(15, 23, 42));
+      writeText(
         `2. TIME-PHASED IMPORT SHIPMENT PROJECTION MATRIX (${safetyMonths}M SAFETY · HORIZON ${horizonIso})`,
         margin,
         cursorY,
@@ -655,7 +708,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         ];
       });
 
-      autoTable(doc, {
+      table({
         head: matrixHead,
         body: matrixBody,
         startY: cursorY + 2,
@@ -663,24 +716,24 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         styles: {
           fontSize: 6.5,
           cellPadding: { top: 1.8, bottom: 1.8, left: 1.3, right: 1.3 },
-          lineColor: [203, 213, 225],
+          lineColor: reportColor(203, 213, 225),
           lineWidth: 0.15,
           halign: 'right',
           valign: 'middle',
         },
         headStyles: {
-          fillColor: [30, 58, 138],
-          textColor: [255, 255, 255],
+          fillColor: reportColor(30, 58, 138),
+          textColor: reportColor(255, 255, 255),
           fontStyle: 'bold',
           fontSize: 6.2,
           halign: 'right',
         },
         alternateRowStyles: {
-          fillColor: [248, 250, 252],
+          fillColor: reportColor(248, 250, 252),
         },
         columnStyles: {
           0: { halign: 'center', cellWidth: 6 },
-          1: { halign: 'left', fontStyle: 'bold', textColor: [3, 105, 161] },
+          1: { halign: 'left', fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
           2: { halign: 'left', fontStyle: 'bold' },
         },
       });
@@ -694,10 +747,10 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
     const spokeList = buildSpokeDetailsList(rows);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text('LINKED SPOKE SETS ORDER & PACKING BREAKDOWN (ALL IN GRS)', margin, p2Y);
+    doc.setTextColor(reportColor(15, 23, 42));
+    writeText('LINKED SPOKE SETS ORDER & PACKING BREAKDOWN (ALL IN GRS)', margin, p2Y);
 
-    autoTable(doc, {
+    table({
       head: [[
         '#',
         'Nipple SKU',
@@ -745,34 +798,34 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       styles: {
         fontSize: 7.2,
         cellPadding: { top: 1.8, bottom: 1.8, left: 2, right: 2 },
-        lineColor: [203, 213, 225],
+        lineColor: reportColor(203, 213, 225),
         lineWidth: 0.15,
         halign: 'right',
         valign: 'middle',
       },
       headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
+        fillColor: reportColor(15, 23, 42),
+        textColor: reportColor(255, 255, 255),
         fontStyle: 'bold',
         fontSize: 7,
       },
       footStyles: {
-        fillColor: [241, 245, 249],
-        textColor: [15, 23, 42],
+        fillColor: reportColor(241, 245, 249),
+        textColor: reportColor(15, 23, 42),
         fontStyle: 'bold',
-        lineColor: [15, 23, 42],
+        lineColor: reportColor(15, 23, 42),
         lineWidth: 0.25,
       },
       alternateRowStyles: {
-        fillColor: [248, 250, 252],
+        fillColor: reportColor(248, 250, 252),
       },
       columnStyles: {
         0: { halign: 'center', cellWidth: 8 },
-        1: { halign: 'left', cellWidth: 22, fontStyle: 'bold', textColor: [3, 105, 161] },
+        1: { halign: 'left', cellWidth: 22, fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
         2: { halign: 'left', cellWidth: 44, fontStyle: 'bold' },
         3: { halign: 'left', cellWidth: 55 },
-        8: { textColor: [180, 83, 9] },
-        9: { fontStyle: 'bold', textColor: [185, 28, 28] },
+        8: { textColor: reportColor(180, 83, 9) },
+        9: { fontStyle: 'bold', textColor: reportColor(185, 28, 28) },
         10: { halign: 'center', cellWidth: 16, fontStyle: 'bold' },
       },
     });
@@ -787,10 +840,10 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
     const poList = buildOpenPoDetailsList(rows, timePhasedPlan.shipmentMilestones);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text('OPEN IMPORT PURCHASE ORDERS (IN-TRANSIT PIPELINE)', margin, p2Y);
+    doc.setTextColor(reportColor(15, 23, 42));
+    writeText('OPEN IMPORT PURCHASE ORDERS (IN-TRANSIT PIPELINE)', margin, p2Y);
 
-    autoTable(doc, {
+    table({
       head: [[
         '#',
         'Nipple SKU',
@@ -841,30 +894,30 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       styles: {
         fontSize: 7.2,
         cellPadding: { top: 1.8, bottom: 1.8, left: 2, right: 2 },
-        lineColor: [203, 213, 225],
+        lineColor: reportColor(203, 213, 225),
         lineWidth: 0.15,
         halign: 'right',
         valign: 'middle',
       },
       headStyles: {
-        fillColor: [30, 58, 138],
-        textColor: [255, 255, 255],
+        fillColor: reportColor(30, 58, 138),
+        textColor: reportColor(255, 255, 255),
         fontStyle: 'bold',
         fontSize: 7,
       },
       footStyles: {
-        fillColor: [239, 246, 255],
-        textColor: [15, 23, 42],
+        fillColor: reportColor(239, 246, 255),
+        textColor: reportColor(15, 23, 42),
         fontStyle: 'bold',
-        lineColor: [30, 58, 138],
+        lineColor: reportColor(30, 58, 138),
         lineWidth: 0.25,
       },
       alternateRowStyles: {
-        fillColor: [248, 250, 252],
+        fillColor: reportColor(248, 250, 252),
       },
       columnStyles: {
         0: { halign: 'center', cellWidth: 8 },
-        1: { halign: 'left', cellWidth: 21, fontStyle: 'bold', textColor: [3, 105, 161] },
+        1: { halign: 'left', cellWidth: 21, fontStyle: 'bold', textColor: reportColor(3, 105, 161) },
         2: { halign: 'left', cellWidth: 38, fontStyle: 'bold' },
         3: { halign: 'left', cellWidth: 24, fontStyle: 'bold' },
         4: { halign: 'left', cellWidth: 46 },
@@ -872,9 +925,23 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         6: { halign: 'center', cellWidth: 26 },
         7: { halign: 'center', cellWidth: 20 },
         8: { halign: 'center', cellWidth: 20 },
-        11: { fontStyle: 'bold', textColor: [29, 78, 216] },
+        11: { fontStyle: 'bold', textColor: reportColor(29, 78, 216) },
       },
     });
+
+    if (options.peLiner) {
+      doc.addPage();
+      drawHeaderBanner();
+      doc.setFontSize(11);
+      doc.setTextColor(paperToken.colorTextBase);
+      writeText('PE Liner Quantities in Kilograms', margin, 25);
+      table({
+        head: [PE_WEIGHT_HEADERS], body: peWeightRows(rows), startY: 28,
+        margin: { left: margin, right: margin, bottom: 24 },
+        headStyles: { fillColor: paperToken.colorPrimaryBg, textColor: paperToken.colorPrimaryText },
+        styles: { fontSize: 8, lineColor: paperToken.colorBorderSecondary },
+      });
+    }
 
     // Optional Remarks / Notes box (supports English + Urdu)
     let cursorAfterTableY = (doc as any).lastAutoTable.finalY + 8;
@@ -908,38 +975,38 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
     sigLabels.forEach((label, i) => {
       const x1 = margin + 5 + i * (sigW + 15);
       const x2 = x1 + sigW;
-      doc.setDrawColor(100, 116, 139);
+      doc.setDrawColor(reportColor(100, 116, 139));
       doc.setLineWidth(0.35);
       doc.line(x1, sigY, x2, sigY);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
-      doc.setTextColor(51, 65, 85);
-      doc.text(label, (x1 + x2) / 2, sigY + 4.2, { align: 'center' });
+      doc.setTextColor(reportColor(51, 65, 85));
+      writeText(label, (x1 + x2) / 2, sigY + 4.2, { align: 'center' });
     });
 
     // Global Page Numbering & Footer on every page
     const totalPages = (doc as any).internal.getNumberOfPages();
     for (let pageNo = 1; pageNo <= totalPages; pageNo++) {
       doc.setPage(pageNo);
-      doc.setDrawColor(226, 232, 240);
+      doc.setDrawColor(reportColor(226, 232, 240));
       doc.setLineWidth(0.2);
       doc.line(margin, pageHeight - 9, pageWidth - margin, pageHeight - 9);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7);
-      doc.setTextColor(100, 116, 139);
-      doc.text(
+      doc.setTextColor(reportColor(100, 116, 139));
+      writeText(
         `${getCompanyName()} — Enterprise ERP & MRP System  |  Unit: GRS (1 GRS = 144 PCS)`,
         margin,
         pageHeight - 5,
       );
       doc.setFont('helvetica', 'bold');
-      doc.text(`Page ${pageNo} of ${totalPages}`, pageWidth - margin, pageHeight - 5, {
+      writeText(`Page ${pageNo} of ${totalPages}`, pageWidth - margin, pageHeight - 5, {
         align: 'right',
       });
     }
 
-    doc.save(`Nipple_MRP_Report_${dayjs().format('YYYY-MM-DD')}.pdf`);
+    doc.save(`${options.peLiner ? 'PE_Liner' : 'Nipple'}_MRP_Report_${dayjs().format('YYYY-MM-DD')}.pdf`);
     message.success('Executive PDF report downloaded');
   } catch (err: any) {
     console.error('Failed to export Nipple MRP PDF:', err);
@@ -1089,47 +1156,47 @@ function buildZipBlob(files: { name: string; content: string | Uint8Array }[]): 
 // 11: KPI Label (Light gray bg, bold)
 // 12: KPI Value Integer (#,##0, Light blue bg, bold)
 // 13: Decimal (0.00, right aligned, thin border)
-function buildStylesXml(): string {
+function buildStylesXml(peLiner = false): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <numFmts count="2">
-    <numFmt numFmtId="164" formatCode="#,##0"/>
+    <numFmt numFmtId="164" formatCode="${peLiner ? '#,##0.####' : '#,##0'}"/>
     <numFmt numFmtId="165" formatCode="0.00"/>
   </numFmts>
   <fonts count="7">
-    <font><sz val="10"/><name val="Calibri"/><color rgb="FF0F172A"/></font>
-    <font><b/><sz val="13"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font>
-    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF1E293B"/></font>
-    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font>
-    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF991B1B"/></font>
-    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF166534"/></font>
-    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF0F172A"/></font>
+    <font><sz val="10"/><name val="Calibri"/><color rgb="FF${workbookColor(15, 23, 42)}"/></font>
+    <font><b/><sz val="13"/><name val="Calibri"/><color rgb="FF${workbookColor(255, 255, 255)}"/></font>
+    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF${workbookColor(30, 41, 59)}"/></font>
+    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF${workbookColor(255, 255, 255)}"/></font>
+    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF${workbookColor(153, 27, 27)}"/></font>
+    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF${workbookColor(22, 101, 52)}"/></font>
+    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF${workbookColor(15, 23, 42)}"/></font>
   </fonts>
   <fills count="9">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFEFF6FF"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF${workbookColor(15, 23, 42)}"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF${workbookColor(241, 245, 249)}"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF${workbookColor(30, 58, 138)}"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF${workbookColor(254, 226, 226)}"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF${workbookColor(220, 252, 231)}"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF${workbookColor(226, 232, 240)}"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF${workbookColor(239, 246, 255)}"/></patternFill></fill>
   </fills>
   <borders count="3">
     <border><left/><right/><top/><bottom/><diagonal/></border>
     <border>
-      <left style="thin"><color rgb="FFCBD5E1"/></left>
-      <right style="thin"><color rgb="FFCBD5E1"/></right>
-      <top style="thin"><color rgb="FFCBD5E1"/></top>
-      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+      <left style="thin"><color rgb="FF${workbookColor(203, 213, 225)}"/></left>
+      <right style="thin"><color rgb="FF${workbookColor(203, 213, 225)}"/></right>
+      <top style="thin"><color rgb="FF${workbookColor(203, 213, 225)}"/></top>
+      <bottom style="thin"><color rgb="FF${workbookColor(203, 213, 225)}"/></bottom>
       <diagonal/>
     </border>
     <border>
-      <left style="thin"><color rgb="FF0F172A"/></left>
-      <right style="thin"><color rgb="FF0F172A"/></right>
-      <top style="medium"><color rgb="FF0F172A"/></top>
-      <bottom style="double"><color rgb="FF0F172A"/></bottom>
+      <left style="thin"><color rgb="FF${workbookColor(15, 23, 42)}"/></left>
+      <right style="thin"><color rgb="FF${workbookColor(15, 23, 42)}"/></right>
+      <top style="medium"><color rgb="FF${workbookColor(15, 23, 42)}"/></top>
+      <bottom style="double"><color rgb="FF${workbookColor(15, 23, 42)}"/></bottom>
       <diagonal/>
     </border>
   </borders>
@@ -1221,6 +1288,7 @@ function buildWorksheetXml(sheet: SheetSpec): string {
 export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Promise<void> {
   const { rows, totals, timePhasedPlan, safetyMonths, horizonIso, isInventoryMode, remarks } = options;
 
+  const roundQuantity = (value: number) => options.peLiner ? Number(value.toFixed(4)) : Math.round(value);
   try {
     const logoAssets = await loadLogoAssets();
     const nowStr = dayjs().format('DD-MMM-YYYY HH:mm');
@@ -1253,25 +1321,25 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
     const s1LastCol = colIndexToLetter(s1Headers.length - 1);
 
     const s1DataRows: XlsxCell[][] = rows.map((r: any) => {
-      const remToPack = Math.round(Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
-      const unpacked = Math.round(Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0));
-      const packable = Math.round(Number(r.packableFromStockGrs ?? Math.min(unpacked, remToPack)));
-      const deficit = Math.round(Number(r.netDeficitRequired || 0));
-      const surplus = Math.round(Number(r.stockSurplus || 0));
-      const effUsage = Math.round(Number(r.effectiveMonthlyUsage ?? r.monthlyAvgConsumption ?? 0));
+      const remToPack = roundQuantity(Number(r.remainingToPack ?? r.netPendingDemand ?? 0));
+      const unpacked = roundQuantity(Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0));
+      const packable = roundQuantity(Number(r.packableFromStockGrs ?? Math.min(unpacked, remToPack)));
+      const deficit = roundQuantity(Number(r.netDeficitRequired || 0));
+      const surplus = roundQuantity(Number(r.stockSurplus || 0));
+      const effUsage = roundQuantity(Number(r.effectiveMonthlyUsage ?? r.monthlyAvgConsumption ?? 0));
       const leadM = Number(r.importLeadTimeMonths ?? 4);
       const bufM = Number(r.safetyBufferMonths ?? 1);
       const cov = Number(r.coverageMonths ?? 999);
-      const orderToday = Math.round(Number(r.orderTodayQty || 0));
+      const orderToday = roundQuantity(Number(r.orderTodayQty || 0));
       return [
         { value: r.itemCode || '', style: 4 },
         { value: r.itemName || '', style: 4 },
         { value: Array.isArray(r.linkedSpokeSets) ? r.linkedSpokeSets.length : 0, style: 5 },
-        { value: Math.round(Number(r.totalDemand || 0)), style: 5 },
-        { value: Math.round(Number(r.totalDispatched || 0)), style: 5 },
-        { value: Math.round(Number(r.netPendingOrder || 0)), style: 5 },
-        { value: Math.round(Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0)), style: 7 },
-        { value: Math.round(Number(r.withoutNippleCartonsFgr || 0)), style: 5 },
+        { value: roundQuantity(Number(r.totalDemand || 0)), style: 5 },
+        { value: roundQuantity(Number(r.totalDispatched || 0)), style: 5 },
+        { value: roundQuantity(Number(r.netPendingOrder || 0)), style: 5 },
+        { value: roundQuantity(Number(r.packedWithNipplesFgr ?? r.packedInCartonsFgr ?? 0)), style: 7 },
+        { value: options.peLiner && !r.withoutLinerTracked ? 'Not Tracked' : roundQuantity(Number(r.withoutNippleCartonsFgr || 0)), style: 5 },
         { value: remToPack, style: remToPack > 0 ? 6 : 7 },
         { value: unpacked, style: 7 },
         { value: packable, style: 5 },
@@ -1282,16 +1350,16 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
         { value: `${leadM}M + ${bufM}M`, style: 4 },
         { value: cov >= 999 ? '999M' : `${cov.toFixed(1)}M`, style: cov < leadM ? 6 : 7 },
         { value: r.projectedStockoutDate || '—', style: 4 },
-        { value: Math.round(Number(r.openPoPendingQty || 0)), style: 5 },
+        { value: roundQuantity(Number(r.openPoPendingQty || 0)), style: 5 },
         { value: orderToday, style: orderToday > 0 ? 6 : 7 },
         { value: getStatusText(r, isInventoryMode), style: 4 },
       ];
     });
 
-    const totalOrderTodayXlsx = Math.round(
+    const totalOrderTodayXlsx = roundQuantity(
       Number(totals.orderTodayQty ?? rows.reduce((s, r) => s + Number(r.orderTodayQty || 0), 0)),
     );
-    const totalEffUsageXlsx = Math.round(
+    const totalEffUsageXlsx = roundQuantity(
       Number(totals.effectiveMonthlyUsage ?? rows.reduce((s, r) => s + Number(r.effectiveMonthlyUsage || 0), 0)),
     );
 
@@ -1304,18 +1372,18 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       const colLtr = colIndexToLetter(cIdx);
       const sumCols: Record<number, number> = {
         2: rows.reduce((s, r) => s + (Array.isArray(r.linkedSpokeSets) ? r.linkedSpokeSets.length : 0), 0),
-        3: Math.round(totals.totalDemand || 0),
-        4: Math.round(totals.totalDispatched || 0),
-        5: Math.round(totals.netPendingOrder || 0),
-        6: Math.round(totals.packedFgr || 0),
-        7: Math.round(totals.withoutNippleCartonsFgr || 0),
-        8: Math.round(totals.remainingToPack || 0),
-        9: Math.round(totals.currentFg || 0),
-        10: Math.round(totals.packableFromStockGrs || 0),
-        11: Math.round(totals.netDeficitRequired || 0),
-        12: Math.round(totals.stockSurplus || 0),
+        3: roundQuantity(totals.totalDemand || 0),
+        4: roundQuantity(totals.totalDispatched || 0),
+        5: roundQuantity(totals.netPendingOrder || 0),
+        6: roundQuantity(totals.packedFgr || 0),
+        7: roundQuantity(totals.withoutNippleCartonsFgr || 0),
+        8: roundQuantity(totals.remainingToPack || 0),
+        9: roundQuantity(totals.currentFg || 0),
+        10: roundQuantity(totals.packableFromStockGrs || 0),
+        11: roundQuantity(totals.netDeficitRequired || 0),
+        12: roundQuantity(totals.stockSurplus || 0),
         13: totalEffUsageXlsx,
-        18: Math.round(totals.openPoPendingQty || 0),
+        18: roundQuantity(totals.openPoPendingQty || 0),
         19: totalOrderTodayXlsx,
       };
       return {
@@ -1330,15 +1398,15 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       [{ value: `        Generated: ${nowStr}   |   Unit Standard: All Quantities in GRS (1 GRS = 144 PCS)`, style: 2 }],
       [
         { value: 'KPI: Total Pending Order', style: 11 },
-        { value: Math.round(totals.netPendingOrder || 0), style: 12 },
+        { value: roundQuantity(totals.netPendingOrder || 0), style: 12 },
         { value: 'KPI: Remaining to Pack', style: 11 },
-        { value: Math.round(totals.remainingToPack || 0), style: 12 },
+        { value: roundQuantity(totals.remainingToPack || 0), style: 12 },
         { value: 'KPI: Unpacked Stock (WH-002)', style: 11 },
-        { value: Math.round(totals.currentFg || 0), style: 12 },
+        { value: roundQuantity(totals.currentFg || 0), style: 12 },
         { value: 'KPI: Net Deficit / In-Transit POs', style: 11 },
-        { value: Math.round(totals.netDeficitRequired || 0), style: 12 },
+        { value: roundQuantity(totals.netDeficitRequired || 0), style: 12 },
         { value: 'Open PO (GRS)', style: 11 },
-        { value: Math.round(totals.openPoPendingQty || 0), style: 12 },
+        { value: roundQuantity(totals.openPoPendingQty || 0), style: 12 },
       ],
       [],
       [{ value: '1. NIPPLE DEMAND & STOCK RECONCILIATION SUMMARY', style: 10 }],
@@ -1411,10 +1479,10 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
     const s2DataRows: XlsxCell[][] = (timePhasedPlan.matrixRows || []).map((r: any) => {
       const msCells: XlsxCell[] = milestones.flatMap((ms: any) => {
         const p = r.milestoneProjections?.[ms.poId || ms.poNumber] || {};
-        const before = Math.round(Number(p.stockBeforeShipment ?? r.stockInHand ?? 0));
-        const ship = Math.round(Number(p.shipmentQtyGrs || 0));
-        const cons = Math.round(Number(p.materialConsumedTillEta || 0));
-        const after = Math.round(Number(p.stockAfterShipment ?? r.stockInHand ?? 0));
+        const before = roundQuantity(Number(p.stockBeforeShipment ?? r.stockInHand ?? 0));
+        const ship = roundQuantity(Number(p.shipmentQtyGrs || 0));
+        const cons = roundQuantity(Number(p.materialConsumedTillEta || 0));
+        const after = roundQuantity(Number(p.stockAfterShipment ?? r.stockInHand ?? 0));
         return [
           { value: before, style: before < 0 ? 6 : 5 },
           { value: ship, style: ship > 0 ? 7 : 5 },
@@ -1423,19 +1491,19 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
         ];
       });
 
-      const rec = Math.round(Number(r.matrixRecommendedOrderQty || 0));
+      const rec = roundQuantity(Number(r.matrixRecommendedOrderQty || 0));
       const safeMonths = Number(r.safeInMonths || 0);
       return [
         { value: Number(r.sNo || 0), style: 5 },
         { value: r.itemCode || '', style: 4 },
         { value: r.itemName || '', style: 4 },
-        { value: Math.round(Number(r.last3MonthSales || 0)), style: 5 },
-        { value: Math.round(Number(r.monthlyAverage || 0)), style: 5 },
+        { value: roundQuantity(Number(r.last3MonthSales || 0)), style: 5 },
+        { value: roundQuantity(Number(r.monthlyAverage || 0)), style: 5 },
         { value: Number(Number(r.dailyConsumptionRate || 0).toFixed(2)), style: 13 },
-        { value: Math.round(Number(r.forecastSafetyStock || 0)), style: 5 },
-        { value: Math.round(Number(r.stockInHand || 0)), style: 7 },
+        { value: roundQuantity(Number(r.forecastSafetyStock || 0)), style: 5 },
+        { value: roundQuantity(Number(r.stockInHand || 0)), style: 7 },
         ...msCells,
-        { value: Math.round(Number(r.endingProjectedStock || 0)), style: Number(r.endingProjectedStock || 0) < 0 ? 6 : 5 },
+        { value: roundQuantity(Number(r.endingProjectedStock || 0)), style: Number(r.endingProjectedStock || 0) < 0 ? 6 : 5 },
         { value: Number(safeMonths.toFixed(2)), style: 13 },
         { value: rec, style: rec > 0 ? 7 : 5 },
       ];
@@ -1451,7 +1519,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       const colLtr = colIndexToLetter(cIdx);
       const colTotal = s2DataRows.reduce((s, r) => s + Number(r[cIdx]?.value || 0), 0);
       return {
-        value: Math.round(colTotal),
+        value: roundQuantity(colTotal),
         formula: s2DataRows.length > 0 ? `SUM(${colLtr}${s2StartRow}:${colLtr}${s2EndRow})` : undefined,
         style: 9,
       };
@@ -1502,12 +1570,12 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       { value: s.itemCode, style: 4 },
       { value: s.itemName, style: 4 },
       { value: s.spokeName, style: 4 },
-      { value: Math.round(s.ord), style: 5 },
-      { value: Math.round(s.disp), style: 5 },
-      { value: Math.round(s.pendOrder), style: 5 },
-      { value: Math.round(s.packed), style: 7 },
-      { value: Math.round(s.withoutNipple), style: 5 },
-      { value: Math.round(s.balToPack), style: s.balToPack > 0 ? 6 : 7 },
+      { value: roundQuantity(s.ord), style: 5 },
+      { value: roundQuantity(s.disp), style: 5 },
+      { value: roundQuantity(s.pendOrder), style: 5 },
+      { value: roundQuantity(s.packed), style: 7 },
+      { value: roundQuantity(s.withoutNipple), style: 5 },
+      { value: roundQuantity(s.balToPack), style: s.balToPack > 0 ? 6 : 7 },
       { value: `${s.pctPacked}%`, style: 4 },
     ]);
 
@@ -1520,7 +1588,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       const colLtr = colIndexToLetter(cIdx);
       const val = spokeDataRows.reduce((s, r) => s + Number(r[cIdx]?.value || 0), 0);
       return {
-        value: Math.round(val),
+        value: roundQuantity(val),
         formula: spokeDataRows.length > 0 ? `SUM(${colLtr}${spokeStart}:${colLtr}${spokeEnd})` : undefined,
         style: 9,
       };
@@ -1548,9 +1616,9 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       { value: p.stage, style: 4 },
       { value: p.fileNumber, style: 4 },
       { value: p.etaDate, style: 4 },
-      { value: Math.round(p.ordered), style: 5 },
-      { value: Math.round(p.received), style: 7 },
-      { value: Math.round(p.openQty), style: 7 },
+      { value: roundQuantity(p.ordered), style: 5 },
+      { value: roundQuantity(p.received), style: 7 },
+      { value: roundQuantity(p.openQty), style: 7 },
     ]);
 
     const poHeaderRowIdx = 6 + spokeDataRows.length + 3; // 1-based row number for PO header
@@ -1563,7 +1631,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       const colLtr = colIndexToLetter(cIdx);
       const val = poDataRows.reduce((s, r) => s + Number(r[cIdx]?.value || 0), 0);
       return {
-        value: Math.round(val),
+        value: roundQuantity(val),
         formula: poDataRows.length > 0 ? `SUM(${colLtr}${poStart}:${colLtr}${poEnd})` : undefined,
         style: 9,
       };
@@ -1612,6 +1680,20 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
     };
 
     const sheets = [sheet1, sheet2, sheet3];
+    if (options.peLiner) {
+      sheets.push({
+        name: 'Kilogram Quantities', colWidths: PE_WEIGHT_HEADERS.map((header) => header.length + 3), freezeRow: 1,
+        rows: [
+          PE_WEIGHT_HEADERS.map((value) => ({ value, style: 4 })),
+          ...peWeightRows(rows).map((row) => row.map((value) => ({ value, style: typeof value === 'number' ? 5 : 3 }))),
+        ],
+      });
+      for (const sheet of sheets) {
+        sheet.name = plannerText(sheet.name, true).slice(0, 31);
+        sheet.rows = sheet.rows.map((row) => row.map((cell) => cell && typeof cell.value === 'string' && cell.value !== remarks
+          ? { ...cell, value: plannerText(cell.value, true) } : cell));
+      }
+    }
 
     const hasLogo = Boolean(logoAssets?.bytes);
     const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1662,7 +1744,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       { name: '_rels/.rels', content: rootRelsXml },
       { name: 'xl/workbook.xml', content: workbookXml },
       { name: 'xl/_rels/workbook.xml.rels', content: workbookRelsXml },
-      { name: 'xl/styles.xml', content: buildStylesXml() },
+      { name: 'xl/styles.xml', content: buildStylesXml(options.peLiner) },
       ...sheets.map((s, i) => ({
         name: `xl/worksheets/sheet${i + 1}.xml`,
         content: buildWorksheetXml(s),
@@ -1703,7 +1785,7 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Nipple_MRP_Report_${dateTag}.xlsx`;
+    a.download = `${options.peLiner ? 'PE_Liner' : 'Nipple'}_MRP_Report_${dateTag}.xlsx`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1767,7 +1849,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <td class="c bold ${isDeficit ? 'pill-red' : 'pill-green'}">
             ${isDeficit ? `-${formatDecimal(deficit, 0)} Deficit` : `+${formatDecimal(surplus, 0)} Surplus`}
           </td>
-          <td class="num">${formatDecimal(effUsage, 0)} <span style="font-size:8px;color:#64748b;">(${usageTag})</span></td>
+          <td class="num">${formatDecimal(effUsage, 0)} <span style="font-size:8px;color:${reportColor(100, 116, 139)};">(${usageTag})</span></td>
           <td class="c">${leadM}+${bufM}M</td>
           <td class="c bold ${isCovRisk ? 'pill-red' : 'pill-green'}">${cov >= 999 ? '999M' : `${cov.toFixed(1)}M`}</td>
           <td class="c">${escapeXml(stockoutStr)}</td>
@@ -1872,7 +1954,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
         `,
           )
           .join('')
-      : `<tr><td colspan="11" class="c" style="color:#64748b;">No active linked Spoke Set orders</td></tr>`;
+      : `<tr><td colspan="11" class="c" style="color:${reportColor(100, 116, 139)};">No active linked Spoke Set orders</td></tr>`;
 
   const poRowsHtml =
     poList.length > 0
@@ -1896,7 +1978,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
         `,
           )
           .join('')
-      : `<tr><td colspan="12" class="c" style="color:#64748b;">No Open / In-Transit Purchase Orders</td></tr>`;
+      : `<tr><td colspan="12" class="c" style="color:${reportColor(100, 116, 139)};">No Open / In-Transit Purchase Orders</td></tr>`;
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -1906,50 +1988,50 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
   <style>
     @page { size: A4 landscape; margin: 8mm 10mm; }
     * { box-sizing: border-box; font-family: 'Segoe UI', Roboto, Arial, sans-serif; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    html, body { margin: 0; padding: 0; color: #0f172a; background: #ffffff; font-size: 10px; line-height: 1.35; }
+    html, body { margin: 0; padding: 0; color: ${reportColor(15, 23, 42)}; background: ${reportColor(255, 255, 255)}; font-size: 10px; line-height: 1.35; }
     .page-wrap { padding: 8px 10px; }
     .toolbar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 8px; }
-    .toolbar button { padding: 5px 12px; border: 1px solid #0f172a; background: #0f172a; color: #fff; font-weight: 700; font-size: 11px; border-radius: 4px; cursor: pointer; }
-    .toolbar button.secondary { background: #fff; color: #0f172a; }
-    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px; }
+    .toolbar button { padding: 5px 12px; border: 1px solid ${reportColor(15, 23, 42)}; background: ${reportColor(15, 23, 42)}; color: ${reportColor(255, 255, 255)}; font-weight: 700; font-size: 11px; border-radius: 4px; cursor: pointer; }
+    .toolbar button.secondary { background: ${reportColor(255, 255, 255)}; color: ${reportColor(15, 23, 42)}; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid ${reportColor(15, 23, 42)}; padding-bottom: 8px; margin-bottom: 10px; }
     .brand { display: flex; align-items: center; gap: 10px; }
     .brand img { width: 44px; height: 44px; object-fit: contain; }
-    .brand-title { font-size: 16px; font-weight: 800; color: #0f172a; letter-spacing: 0.3px; }
-    .brand-sub { font-size: 10.5px; color: #334155; font-weight: 600; margin-top: 1px; }
+    .brand-title { font-size: 16px; font-weight: 800; color: ${reportColor(15, 23, 42)}; letter-spacing: 0.3px; }
+    .brand-sub { font-size: 10.5px; color: ${reportColor(51, 65, 85)}; font-weight: 600; margin-top: 1px; }
     .meta-box { text-align: right; }
-    .mode-badge { display: inline-block; background: #0f172a; color: #ffffff; font-weight: 800; font-size: 10px; padding: 3px 9px; border-radius: 4px; letter-spacing: 0.4px; }
-    .meta-sub { font-size: 9.5px; color: #475569; margin-top: 3px; }
+    .mode-badge { display: inline-block; background: ${reportColor(15, 23, 42)}; color: ${reportColor(255, 255, 255)}; font-weight: 800; font-size: 10px; padding: 3px 9px; border-radius: 4px; letter-spacing: 0.4px; }
+    .meta-sub { font-size: 9.5px; color: ${reportColor(71, 85, 105)}; margin-top: 3px; }
     .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
-    .kpi-card { border: 1px solid #cbd5e1; border-left: 3.5px solid #0f172a; border-radius: 5px; padding: 6px 9px; background: #f8fafc; break-inside: avoid; }
-    .kpi-label { font-size: 8.5px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.3px; }
-    .kpi-val { font-size: 13px; font-weight: 800; margin-top: 2px; color: #0f172a; font-variant-numeric: tabular-nums; }
-    .kpi-sub { font-size: 8.5px; color: #64748b; margin-top: 2px; }
+    .kpi-card { border: 1px solid ${reportColor(203, 213, 225)}; border-left: 3.5px solid ${reportColor(15, 23, 42)}; border-radius: 5px; padding: 6px 9px; background: ${reportColor(248, 250, 252)}; break-inside: avoid; }
+    .kpi-label { font-size: 8.5px; font-weight: 700; color: ${reportColor(71, 85, 105)}; text-transform: uppercase; letter-spacing: 0.3px; }
+    .kpi-val { font-size: 13px; font-weight: 800; margin-top: 2px; color: ${reportColor(15, 23, 42)}; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 8.5px; color: ${reportColor(100, 116, 139)}; margin-top: 2px; }
     .section-block { margin-top: 10px; break-inside: avoid; }
-    .section-title { font-size: 10.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 4px; border-left: 3px solid #0284c7; padding-left: 6px; }
+    .section-title { font-size: 10.5px; font-weight: 800; color: ${reportColor(15, 23, 42)}; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 4px; border-left: 3px solid ${reportColor(2, 132, 199)}; padding-left: 6px; }
     table { width: 100%; border-collapse: collapse; font-size: 9px; font-variant-numeric: tabular-nums; }
     thead { display: table-header-group; }
     tr { break-inside: avoid; page-break-inside: avoid; }
-    th { background: #0f172a; color: #ffffff; padding: 4.5px 5px; font-size: 8.5px; font-weight: 700; text-align: left; border: 1px solid #0f172a; text-transform: uppercase; }
+    th { background: ${reportColor(15, 23, 42)}; color: ${reportColor(255, 255, 255)}; padding: 4.5px 5px; font-size: 8.5px; font-weight: 700; text-align: left; border: 1px solid ${reportColor(15, 23, 42)}; text-transform: uppercase; }
     th.num { text-align: right; }
     th.c { text-align: center; }
-    td { padding: 4px 5px; border: 1px solid #cbd5e1; vertical-align: middle; }
-    tbody tr:nth-child(even) { background: #f8fafc; }
-    tfoot td { background: #e2e8f0; font-weight: 800; border-top: 2px solid #0f172a; border-bottom: 2px solid #0f172a; }
+    td { padding: 4px 5px; border: 1px solid ${reportColor(203, 213, 225)}; vertical-align: middle; }
+    tbody tr:nth-child(even) { background: ${reportColor(248, 250, 252)}; }
+    tfoot td { background: ${reportColor(226, 232, 240)}; font-weight: 800; border-top: 2px solid ${reportColor(15, 23, 42)}; border-bottom: 2px solid ${reportColor(15, 23, 42)}; }
     .num { text-align: right; }
     .c { text-align: center; }
     .bold { font-weight: 700; }
-    .sku { color: #0369a1; white-space: nowrap; }
-    .sub-sku { font-size: 8px; color: #0369a1; font-weight: 700; }
-    .red { color: #b91c1c; }
-    .green { color: #15803d; }
-    .cyan { color: #0e7490; }
-    .amber { color: #b45309; }
-    .blue { color: #1d4ed8; }
-    .pill-red { background: #fee2e2; color: #991b1b; }
-    .pill-green { background: #dcfce7; color: #166534; }
+    .sku { color: ${reportColor(3, 105, 161)}; white-space: nowrap; }
+    .sub-sku { font-size: 8px; color: ${reportColor(3, 105, 161)}; font-weight: 700; }
+    .red { color: ${reportColor(185, 28, 28)}; }
+    .green { color: ${reportColor(21, 128, 61)}; }
+    .cyan { color: ${reportColor(14, 116, 144)}; }
+    .amber { color: ${reportColor(180, 83, 9)}; }
+    .blue { color: ${reportColor(29, 78, 216)}; }
+    .pill-red { background: ${reportColor(254, 226, 226)}; color: ${reportColor(153, 27, 27)}; }
+    .pill-green { background: ${reportColor(220, 252, 231)}; color: ${reportColor(22, 101, 52)}; }
     .signatures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 36px; margin-top: 24px; padding-top: 10px; break-inside: avoid; }
-    .sig-box { text-align: center; padding-top: 22px; border-top: 1.2px solid #334155; font-size: 9.5px; font-weight: 700; color: #1e293b; }
-    .print-footer { margin-top: 10px; padding-top: 5px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 8.5px; color: #64748b; }
+    .sig-box { text-align: center; padding-top: 22px; border-top: 1.2px solid ${reportColor(51, 65, 85)}; font-size: 9.5px; font-weight: 700; color: ${reportColor(30, 41, 59)}; }
+    .print-footer { margin-top: 10px; padding-top: 5px; border-top: 1px solid ${reportColor(203, 213, 225)}; display: flex; justify-content: space-between; font-size: 8.5px; color: ${reportColor(100, 116, 139)}; }
     @media print {
       .no-print, .toolbar { display: none !important; }
       .page-wrap { padding: 0; }
@@ -1978,22 +2060,22 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card" style="border-left-color:#0f172a;">
+      <div class="kpi-card" style="border-left-color:${reportColor(15, 23, 42)};">
         <div class="kpi-label">Total Pending Order</div>
         <div class="kpi-val">${formatDecimal(totals.netPendingOrder || 0, 0)} GRS</div>
         <div class="kpi-sub">Gross Ord: ${formatDecimal(totals.totalDemand || 0, 0)} · Disp: ${formatDecimal(totals.totalDispatched || 0, 0)} GRS</div>
       </div>
-      <div class="kpi-card" style="border-left-color:#dc2626;">
+      <div class="kpi-card" style="border-left-color:${reportColor(220, 38, 38)};">
         <div class="kpi-label">Remaining to Pack</div>
         <div class="kpi-val red">${formatDecimal(totals.remainingToPack || 0, 0)} GRS</div>
         <div class="kpi-sub">Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${totals.withoutNippleCartonsFgr > 0 ? ` · Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS</div>
       </div>
-      <div class="kpi-card" style="border-left-color:#16a34a;">
+      <div class="kpi-card" style="border-left-color:${reportColor(22, 163, 74)};">
         <div class="kpi-label">Unpacked Nipple Stock (WH-002)</div>
         <div class="kpi-val green">${formatDecimal(totals.currentFg || 0, 0)} GRS</div>
         <div class="kpi-sub">Packable Now: ${formatDecimal(totals.packableFromStockGrs || 0, 0)} · Surplus: +${formatDecimal(totals.stockSurplus || 0, 0)} GRS</div>
       </div>
-      <div class="kpi-card" style="border-left-color:#2563eb;">
+      <div class="kpi-card" style="border-left-color:${reportColor(37, 99, 235)};">
         <div class="kpi-label">Order Today (4M Lead) / Open POs</div>
         <div class="kpi-val ${(totals.orderTodayQty ?? rows.reduce((s, r) => s + Number(r.orderTodayQty || 0), 0)) > 0 ? 'red' : 'blue'}">Order Today: ${formatDecimal(totals.orderTodayQty ?? rows.reduce((s, r) => s + Number(r.orderTodayQty || 0), 0), 0)} GRS</div>
         <div class="kpi-sub">Net Deficit: ${formatDecimal(totals.netDeficitRequired || 0, 0)} · Open PO: ${formatDecimal(totals.openPoPendingQty || 0, 0)} GRS</div>
@@ -2052,6 +2134,11 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
     </table>
 
     ${matrixSectionHtml}
+    ${options.peLiner ? `<div class="section-block">
+      <div class="section-title">PE Liner Quantities in Kilograms</div>
+      <table><thead><tr>${PE_WEIGHT_HEADERS.map((header) => `<th>${escapeXml(header)}</th>`).join('')}</tr></thead>
+      <tbody>${peWeightRows(rows).map((row) => `<tr>${row.map((value) => `<td>${escapeXml(String(value))}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    </div>` : ''}
 
     <div class="section-block">
       <div class="section-title">2. Linked Spoke Sets Breakdown</div>
@@ -2100,9 +2187,9 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
 
     ${
       remarks && remarks.trim()
-        ? `<div class="avoid-break" style="margin-top:14px;padding:10px 14px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;">
-            <div style="font-size:10.5px;font-weight:800;color:#0f172a;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px;">Report Remarks / Notes</div>
-            <div dir="auto" style="font-size:11.5px;color:#1e293b;white-space:pre-wrap;line-height:1.5;">${escapeXml(remarks.trim())}</div>
+        ? `<div class="avoid-break" style="margin-top:14px;padding:10px 14px;border:1px solid ${reportColor(203, 213, 225)};border-radius:6px;background:${reportColor(248, 250, 252)};">
+            <div style="font-size:10.5px;font-weight:800;color:${reportColor(15, 23, 42)};text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px;">Report Remarks / Notes</div>
+            <div dir="auto" style="font-size:11.5px;color:${reportColor(30, 41, 59)};white-space:pre-wrap;line-height:1.5;">${escapeXml(remarks.trim())}</div>
           </div>`
         : ''
     }
@@ -2127,7 +2214,7 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
     return;
   }
   win.document.open();
-  win.document.write(html);
+  win.document.write(plannerText(html, options.peLiner));
   win.document.close();
   setTimeout(() => {
     win.focus();

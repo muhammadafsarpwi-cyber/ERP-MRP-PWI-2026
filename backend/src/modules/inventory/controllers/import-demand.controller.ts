@@ -23,6 +23,18 @@ class ImportDemandUpdateDto implements ImportDemandUpdate {
   @IsOptional()
   @IsIn(['BASE', 'M'])
   forecastUnit?: 'BASE' | 'M';
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.5)
+  @Max(24)
+  importLeadTimeMonths?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(12)
+  safetyBufferMonths?: number;
 }
 
 @Controller('inventory/import-demand')
@@ -35,6 +47,12 @@ export class ImportDemandController {
   @RequirePermission('inventory.view')
   async list(@Req() req: any) {
     return { data: await this.service.list(resolveScopedCompanyId(req), divisionFilterFromRequest(req.allowedDivisionIds)) };
+  }
+
+  @Get('pe-liner')
+  @RequirePermission('inventory.view')
+  async peLiner(@Req() req: any) {
+    return { data: await this.service.peLiner(resolveScopedCompanyId(req), divisionFilterFromRequest(req.allowedDivisionIds)) };
   }
 
   @Patch(':itemId')

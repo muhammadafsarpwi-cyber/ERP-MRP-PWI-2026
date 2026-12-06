@@ -8,6 +8,7 @@ export { default as StockLedgerView } from './StockLedgerView';
 export { default as InventoryReports } from './InventoryReports';
 export { default as NippleDemandBalancePage } from './NippleDemandBalancePage';
 export { default as ImportDemandBalancePage } from './ImportDemandBalancePage';
+export { default as PeLinerDemandBalancePage } from './PeLinerDemandBalancePage';
 export { default as InventoryReceiving } from './InventoryReceiving';
 export { default as OpeningStock } from './OpeningStock';
 export { default as SerialNumberManagement } from './SerialNumberManagement';

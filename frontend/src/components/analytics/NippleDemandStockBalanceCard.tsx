@@ -46,7 +46,9 @@ import {
   GlobalOutlined,
   ContainerOutlined,
   FileTextOutlined,
+  WhatsAppOutlined,
 } from '@ant-design/icons';
+import type { TagProps } from 'antd';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import {
@@ -57,6 +59,11 @@ import {
 import { updateNipplePlanningConfig } from '../../services/nippleAlertsService';
 import { formatDecimal } from '../../utils/numberFormat';
 import { packedAgainstOrders } from '../../utils/spokeNipplePosition';
+import { usePermission } from '../../hooks/usePermission';
+import { getCompanyName } from '../../utils/companyProfile';
+import { buildWhatsAppShareUrl, renderWhatsAppTemplate } from '../../utils/whatsappTemplateRenderer';
+import { makePeLinerDemandRow } from './peLinerDemandRows';
+import type { PeLinerDemandItem } from './peLinerDemandRows';
 import {
   exportNippleMrpExcel,
   exportNippleMrpPdf,
@@ -76,6 +83,23 @@ export interface NippleDemandStockBalanceCardProps {
    * Import Requirement / Unordered Balance tracking, and the Time-Phased Shipment Plan Matrix.
    */
   mode?: 'sales' | 'inventory';
+  planner?: 'nipple' | 'pe-liner';
+}
+
+function PlannerTag({ color, style, ...props }: TagProps) {
+  const { token } = theme.useToken();
+  const tones: Record<string, [string, string, string]> = {
+    success: [token.colorSuccessText, token.colorSuccessBg, token.colorSuccessBorder],
+    warning: [token.colorWarningText, token.colorWarningBg, token.colorWarningBorder],
+    error: [token.colorErrorText, token.colorErrorBg, token.colorErrorBorder],
+    info: [token.colorInfoText, token.colorInfoBg, token.colorInfoBorder],
+    primary: [token.colorPrimaryText, token.colorPrimaryBg, token.colorPrimaryBorder],
+  };
+  const key = color === 'red' || color === 'volcano' ? 'error' : color === 'green' ? 'success'
+    : color === 'orange' || color === 'gold' ? 'warning' : color === 'blue' || color === 'cyan' || color === 'processing' ? 'info'
+    : color === 'purple' || color === 'geekblue' ? 'primary' : color;
+  const tone = key ? tones[key] : undefined;
+  return <Tag {...props} style={tone ? { color: tone[0], background: tone[1], borderColor: tone[2], ...style } : style} />;
 }
 
 const IMPORT_STAGE_OPTIONS = [
@@ -400,8 +424,23 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   loading: externalLoading = false,
   marginTop = 16,
   mode,
+  planner = 'nipple',
 }) => {
   const { token } = theme.useToken();
+  const { can, canInDivision, isAdmin } = usePermission();
+  const isPe = planner === 'pe-liner';
+  const material = isPe ? 'PE Liner' : 'Nipple';
+  const unit = isPe ? 'M' : 'GRS';
+  const digits = isPe ? 2 : 0;
+  const remarksKey = isPe ? 'pwi_pe_liner_report_remarks' : 'pwi_nipple_report_remarks';
+  const baseCacheKey = isPe ? 'pe-liner-demand:base:v1' : NIPPLE_BASE_CACHE_KEY;
+  const canEditItem = (row: any) => !isPe || isAdmin || canInDivision('item.update', row.divisionId);
+  const canCreatePo = !isPe || isAdmin || can('procurement.order.create');
+  const canCreatePr = !isPe || isAdmin || can('procurement.requisition.create');
+  const formatQuantity = (quantity: number, row?: { gramsPerMeter?: number | null }) => {
+    const primary = `${formatDecimal(quantity, digits)} ${unit}`;
+    return isPe && row?.gramsPerMeter ? `${primary} / ${formatDecimal(quantity * row.gramsPerMeter / 1000, 3)} KG` : primary;
+  };
   const screens = Grid.useBreakpoint();
   const isControlled = dataSource !== undefined;
   const resolvedMode: 'sales' | 'inventory' = mode || (isControlled ? 'sales' : 'inventory');
@@ -409,14 +448,13 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
 
   // View Mode: 'summary' (Demand & Stock Summary) vs 'matrix' (Time-Phased Shipment Plan Excel Matrix)
   const [viewMode, setViewMode] = useState<'summary' | 'matrix'>('summary');
-  const [safetyMonths, setSafetyMonths] = useState<number>(4);
+  const [safetyMonths, setSafetyMonths] = useState<number>(isPe ? 5 : 4);
   const [targetArrivalMonth, setTargetArrivalMonth] = useState<dayjs.Dayjs>(() => dayjs().add(4, 'month'));
   const [includeFgrStock, setIncludeFgrStock] = useState<boolean>(false);
 
   const cachedBase = useMemo(
-    () => (isControlled ? undefined : tabSessionCache.get<NippleBaseSnapshot>(NIPPLE_BASE_CACHE_KEY)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    () => (isControlled ? undefined : tabSessionCache.get<NippleBaseSnapshot>(baseCacheKey)),
+    [baseCacheKey, isControlled],
   );
   const [baseLoading, setBaseLoading] = useState(false);
   const [planLoading, setPlanLoading] = useState(false);
@@ -424,6 +462,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const [nippleAnalytics, setNippleAnalytics] = useState<any[]>(() => cachedBase?.nippleAnalytics || []);
   const [topItems, setTopItems] = useState<any[]>(() => cachedBase?.topItems || []);
   const [serverShipmentPlan, setServerShipmentPlan] = useState<any | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [whatsAppPreview, setWhatsAppPreview] = useState('');
 
   // Manage Import Shipments Drawer state
   const [shipmentDrawerOpen, setShipmentDrawerOpen] = useState(false);
@@ -443,7 +483,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   // Report Remarks (English / Urdu) for PDF, Excel & Print exports
   const [reportRemarks, setReportRemarks] = useState<string>(() => {
     try {
-      return localStorage.getItem('pwi_nipple_report_remarks') || '';
+      return localStorage.getItem(remarksKey) || '';
     } catch {
       return '';
     }
@@ -461,6 +501,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         manualMonthlyUsageGrs: number | null;
         importLeadTimeMonths: number;
         safetyBufferMonths: number;
+        gramsPerMeter?: number | null;
       }
     >
   >({});
@@ -482,9 +523,18 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
    */
   const fetchBase = useCallback(async (force = false) => {
     const seq = ++baseReqSeq.current;
-    const hasCached = tabSessionCache.has(NIPPLE_BASE_CACHE_KEY);
+    const hasCached = tabSessionCache.has(baseCacheKey);
     if (!hasCached || force) setBaseLoading(true);
     try {
+      setLoadError('');
+      if (isPe) {
+        const response = await apiService.get<{ data: PeLinerDemandItem[] }>('/inventory/import-demand/pe-liner', undefined,
+          force ? { forceRefresh: true } : undefined);
+        if (seq !== baseReqSeq.current) return;
+        setNippleAnalytics(response.data);
+        tabSessionCache.set(baseCacheKey, { nippleAnalytics: response.data, topItems: [] });
+        return;
+      }
       const salesRes = await apiService
         .get<any>('/sales/analytics/dashboard', { period: 'all' }, force ? { forceRefresh: true } : undefined)
         .catch(() => null);
@@ -497,16 +547,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         };
         setNippleAnalytics(snapshot.nippleAnalytics);
         setTopItems(snapshot.topItems);
-        tabSessionCache.set(NIPPLE_BASE_CACHE_KEY, snapshot);
+        tabSessionCache.set(baseCacheKey, snapshot);
       }
+    } catch {
+      if (seq === baseReqSeq.current) setLoadError('Live PE Liner demand could not be loaded. Refresh to try again.');
     } finally {
       if (seq === baseReqSeq.current) setBaseLoading(false);
     }
-  }, []);
+  }, [baseCacheKey, isPe]);
 
   /** Time-phased shipment plan — the only data that depends on the planning filters. */
   const fetchPlan = useCallback(
     async (force = false) => {
+      if (isPe) return;
       const seq = ++planReqSeq.current;
       const key = nipplePlanCacheKey(safetyMonths, horizonIso, includeFgrStock);
       const cached = force ? undefined : tabSessionCache.get<any>(key);
@@ -533,7 +586,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         if (seq === planReqSeq.current) setPlanLoading(false);
       }
     },
-    [safetyMonths, horizonIso, includeFgrStock],
+    [safetyMonths, horizonIso, includeFgrStock, isPe],
   );
 
   /** Full reload after a save / on Reload: bypasses browser and server caches. */
@@ -557,6 +610,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     const onTabRefresh = (e: Event) => {
       if (
         matchesTabRefresh(e, '/inventory/nipple-demand') ||
+        matchesTabRefresh(e, '/inventory/pe-liner-demand') ||
+        matchesTabRefresh(e, '/sales/orders') ||
         matchesTabRefresh(e, '/sales/analytics') ||
         matchesTabRefresh(e, '/sales/deliveries') ||
         matchesTabRefresh(e, '/production/entries') ||
@@ -570,8 +625,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   }, [isControlled]);
 
   const computedInternal = useMemo(
-    () => (isControlled ? [] : computeNippleDemandRows(nippleAnalytics, topItems)),
-    [isControlled, nippleAnalytics, topItems],
+    () => (isControlled ? [] : isPe ? nippleAnalytics.map(makePeLinerDemandRow) : computeNippleDemandRows(nippleAnalytics, topItems)),
+    [isControlled, isPe, nippleAnalytics, topItems],
   );
 
   const rows = useMemo(() => {
@@ -594,14 +649,17 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           : Number(r.safetyBufferMonths ?? 1);
 
         const effectiveMonthlyUsage =
-          manualMonthlyUsageGrs !== null && manualMonthlyUsageGrs > 0
+          manualMonthlyUsageGrs !== null && (isPe ? !r.hasPostedUse : manualMonthlyUsageGrs > 0)
             ? Math.round(manualMonthlyUsageGrs * 100) / 100
             : Math.round(autoMonthly * 100) / 100;
         const usageSource: 'MANUAL' | 'AUTO' =
-          manualMonthlyUsageGrs !== null && manualMonthlyUsageGrs > 0 ? 'MANUAL' : 'AUTO';
+          manualMonthlyUsageGrs !== null && (isPe ? !r.hasPostedUse : manualMonthlyUsageGrs > 0) ? 'MANUAL' : 'AUTO';
 
         const unpackedStock = Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0);
-        const openPo = Number(r.openPoPendingQty || 0);
+        const leadDate = isPe ? dayjs(r.asOf).add(Math.floor(importLeadTimeMonths), 'month')
+          .add(Math.round((importLeadTimeMonths % 1) * 30), 'day').format('YYYY-MM-DD') : undefined;
+        const openPo = isPe ? r.linkedPurchaseOrders.reduce((sum: number, po: any) =>
+          sum + (po.planningEligible && po.etaDate <= leadDate! ? po.pendingQuantity : 0), 0) : Number(r.openPoPendingQty || 0);
         const remToPack = Number(r.remainingToPack ?? r.netPendingDemand ?? 0);
         const totalPipelineSupply = Math.round((unpackedStock + openPo) * 100) / 100;
         const netAvailableAfterPendingOrders = Math.round((totalPipelineSupply - remToPack) * 100) / 100;
@@ -634,16 +692,24 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           targetStockNeeded,
           orderTodayQty,
           reorderAlertStatus,
+          savedMonthlyForecast: r.manualMonthlyUsageGrs,
+          gramsPerMeterEdit: edit?.gramsPerMeter !== undefined ? edit.gramsPerMeter : r.gramsPerMeter,
+          ...(isPe && {
+            threeMonthForecast: effectiveMonthlyUsage * importLeadTimeMonths,
+            safetyStockBuffer: effectiveMonthlyUsage * safetyBufferMonths,
+            recommendedOrderQty: targetStockNeeded,
+            remainingImportRequirement: Math.max(0, r.netDeficitRequired - openPo),
+          }),
         };
       })
       .sort((a: any, b: any) => String(a.itemCode || '').localeCompare(String(b.itemCode || '')));
-  }, [isControlled, dataSource, computedInternal, planningEdits]);
+  }, [isControlled, dataSource, computedInternal, planningEdits, isPe]);
 
   const isLoading = isControlled ? externalLoading : internalLoading;
 
   // Compute Time-Phased Shipment Plan dynamically (reactive to safetyMonths, targetArrivalMonth, includeFgrStock, and live POs)
   const timePhasedPlan = useMemo(() => {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = (isPe && rows[0]?.asOf) || new Date().toISOString().slice(0, 10);
     const shipmentMap = new Map<
       string,
       {
@@ -667,9 +733,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       const pos: any[] = Array.isArray(r.linkedPurchaseOrders) ? r.linkedPurchaseOrders : [];
       for (const po of pos) {
         const pendingGrs = Number(po.pendingQuantity || 0);
-        if (pendingGrs <= 0) continue;
+        if (pendingGrs <= 0 && !isPe) continue;
         const poKey = String(po.poId || po.poCode);
-        const etaIso = toIsoDate(po.etaDate || po.expectedDeliveryDate || po.orderDate, todayIso);
+        const etaIso = isPe ? (po.etaDate || '') : toIsoDate(po.etaDate || po.expectedDeliveryDate || po.orderDate, todayIso);
         let entry = shipmentMap.get(poKey);
         if (!entry) {
           entry = {
@@ -693,7 +759,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     }
 
     // Fallback to serverShipmentPlan milestones if shipmentMap is empty
-    const shipmentMilestones =
+    const allShipments =
       shipmentMap.size > 0
         ? Array.from(shipmentMap.values()).sort((a, b) => {
             const cmp = a.etaDate.localeCompare(b.etaDate);
@@ -702,20 +768,25 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         : Array.isArray(serverShipmentPlan?.shipmentMilestones)
         ? serverShipmentPlan.shipmentMilestones
         : [];
+    const shipmentMilestones = isPe ? allShipments.filter((m: any) => m.etaDate >= todayIso && m.etaDate <= horizonIso) : allShipments;
 
     const matrixRows = rows.map((r: any, idx: number) => {
       const code = String(r.itemCode || '').trim().toUpperCase();
       const last3MonthSales = Math.round(Number(r.rolling3MonthVolume ?? r.totalDemand ?? 0) * 100) / 100;
-      const monthlyAverage = Math.round((last3MonthSales / 3) * 100) / 100;
+      const monthlyAverage = isPe ? Number(r.effectiveMonthlyUsage || 0) : Math.round((last3MonthSales / 3) * 100) / 100;
       const dailyConsumptionRate = Math.round((monthlyAverage / 30) * 10000) / 10000;
-      const forecastSafetyStock = Math.round(monthlyAverage * safetyMonths);
+      const forecastSafetyStock = isPe ? monthlyAverage * (safetyMonths === 5 ? r.importLeadTimeMonths + r.safetyBufferMonths : safetyMonths)
+        : Math.round(monthlyAverage * safetyMonths);
 
       const unpackedFgStock = Math.round(Number(r.currentFgStock ?? r.fgStock ?? 0) * 100) / 100;
       const packedInCartonsFgr = Math.round(Number(r.packedInCartonsFgr ?? r.totalPackedInSpokes ?? 0) * 100) / 100;
       const totalAvailableStock = Math.round((unpackedFgStock + packedInCartonsFgr) * 100) / 100;
-      const stockInHand = includeFgrStock ? totalAvailableStock : unpackedFgStock;
+      const finishedApplied = isPe ? Number(r.packedAppliedFgr || 0) : packedInCartonsFgr;
+      const stockInHand = includeFgrStock
+        ? isPe ? unpackedFgStock + finishedApplied : totalAvailableStock
+        : unpackedFgStock;
 
-      let runningStock = stockInHand;
+      let runningStock = isPe ? stockInHand - Number(includeFgrStock ? r.netPendingOrder : r.remainingToPack) : stockInHand;
       let prevDate = todayIso;
       let hasStockoutAlert = false;
 
@@ -762,7 +833,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         return proj;
       });
 
-      const endingProjectedStock = Math.round(runningStock);
+      const endingProjectedStock = isPe
+        ? runningStock - daysBetweenDates(prevDate, horizonIso) * dailyConsumptionRate
+        : Math.round(runningStock);
       const safeInMonths =
         monthlyAverage > 0 ? Number((endingProjectedStock / monthlyAverage).toFixed(2)) : 999;
       const recommendedOrderQty = Math.max(0, Math.round(forecastSafetyStock - endingProjectedStock));
@@ -791,9 +864,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       horizonDate: horizonIso,
       safetyMonths,
       shipmentMilestones,
+      allShipments,
+      manageableShipments: isPe ? allShipments.filter((m: any) => m.purchaseOrigin === 'IMPORT') : allShipments,
       matrixRows,
     };
-  }, [rows, safetyMonths, horizonIso, includeFgrStock, serverShipmentPlan]);
+  }, [rows, safetyMonths, horizonIso, includeFgrStock, serverShipmentPlan, isPe]);
 
   // Summary totals for Inventory header strip & print/export
   const totals = useMemo(() => {
@@ -873,20 +948,23 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   // Open Manage Import Shipments Drawer
   const openEditShipmentDrawer = useCallback(
     (milestone?: any) => {
-      const target = milestone || timePhasedPlan.shipmentMilestones[0] || null;
+      if (!canCreatePo) return;
+      const target = milestone && timePhasedPlan.manageableShipments.includes(milestone)
+        ? milestone : timePhasedPlan.manageableShipments[0] || null;
+      if (!target) shipmentForm.resetFields();
       setEditingMilestone(target);
       if (target) {
         shipmentForm.setFieldsValue({
           poId: target.poId,
           fileNumber: target.lcTtNumber || target.fileNumber || target.poNumber,
-          etaDate: target.etaDate ? dayjs(target.etaDate) : dayjs(),
+          etaDate: target.etaDate ? dayjs(target.etaDate) : undefined,
           stage: target.importStage || 'READY_TO_SHIP',
-          remarks: `Updated ETA / File # from Nipple Time-Phased MRP Matrix`,
+          remarks: `Updated ETA / File # from ${material} Time-Phased MRP Matrix`,
         });
       }
       setShipmentDrawerOpen(true);
     },
-    [timePhasedPlan.shipmentMilestones, shipmentForm],
+    [timePhasedPlan.manageableShipments, shipmentForm, material, canCreatePo],
   );
 
   const handleSaveShipmentMilestone = async () => {
@@ -904,7 +982,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         newDate: newEta,
         lcTtNumber: values.fileNumber,
         fileNumber: values.fileNumber,
-        remarks: values.remarks || 'Updated from Nipple Time-Phased Shipment Plan',
+        remarks: values.remarks || `Updated from ${material} Time-Phased Shipment Plan`,
       });
       message.success('Import Shipment ETA & File # updated successfully');
       setShipmentDrawerOpen(false);
@@ -920,9 +998,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const handleOpenReorderModal = useCallback(
     async (singleRow?: any) => {
       const hasSingleItem = singleRow && typeof singleRow === 'object' && singleRow.itemCode;
+      const candidates = isPe ? rows.filter((r: any) => !r.needsPlanningReview && r.orderTodayQty > 0) : rows;
       const sourceList = hasSingleItem
-        ? rows.filter((r: any) => r.itemCode === singleRow.itemCode)
-        : rows.filter(
+        ? candidates.filter((r: any) => r.itemCode === singleRow.itemCode)
+        : candidates.filter(
             (r: any) =>
               Number(
                 r.orderTodayQty ||
@@ -932,7 +1011,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               ) > 0,
           );
 
-      const candidateRows = (sourceList.length > 0 ? sourceList : hasSingleItem ? [singleRow] : []).map(
+      const candidateRows = (sourceList.length > 0 ? sourceList : hasSingleItem && !isPe ? [singleRow] : []).map(
         (r: any) => {
           const recQty = Math.max(
             0,
@@ -946,23 +1025,27 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               ),
             ),
           );
+          const orderQty = isPe ? Number((r.baseUom === 'KG' ? r.orderTodayQty * r.gramsPerMeter / 1000 : r.orderTodayQty).toFixed(4)) : recQty;
           return {
             itemId: r.itemId,
             itemCode: r.itemCode,
             itemName: r.itemName,
-            uom: 'GRS',
-            recommendedQty: recQty,
-            orderQty: recQty,
-            unitPrice: r.itemCode === 'FG-NP-005' ? 550 : r.itemCode === 'FG-NP-004' ? 400 : 350,
+            uom: isPe ? r.baseUom : 'GRS',
+            uomId: r.baseUomId,
+            companyId: r.companyId,
+            recommendedQty: orderQty,
+            orderQty,
+            unitPrice: isPe ? undefined : r.itemCode === 'FG-NP-005' ? 550 : r.itemCode === 'FG-NP-004' ? 400 : 350,
           };
         },
       );
 
       if (candidateRows.length === 0) {
-        message.info('All Nipple items meet the target safety stock coverage.');
+        message.info(isPe ? 'No PE Liner item is ready for replenishment. Review the reorder alerts and units.' : 'All Nipple items meet the target safety stock coverage.');
         return;
       }
 
+      setReorderDocType(canCreatePr ? 'PR' : 'PO');
       setReorderLines(candidateRows);
       setReorderModalOpen(true);
 
@@ -985,7 +1068,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         setWarehouses(whList);
 
         const defaultWh =
-          whList.find((w: any) => String(w.name || '').toLowerCase().includes('nipple')) || whList[0];
+          isPe ? whList.find((w: any) => w.warehouseCode === 'CCD-MWH-066' && w.companyId === candidateRows[0].companyId)
+            : whList.find((w: any) => String(w.name || '').toLowerCase().includes('nipple')) || whList[0];
         const defaultSup =
           supList.find(
             (s: any) =>
@@ -994,12 +1078,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           ) || supList[0];
 
         reorderForm.setFieldsValue({
-          docType: 'PR',
+          docType: canCreatePr ? 'PR' : 'PO',
           title: hasSingleItem
             ? `Import Replenishment — ${singleRow.itemName} (${singleRow.itemCode})`
-            : `Nipple Import Replenishment (${safetyMonths}M Safety Target)`,
+            : `${material} Import Replenishment (${safetyMonths}M Safety Target)`,
           warehouseId: defaultWh?.id,
-          supplierId: defaultSup?.id,
+          supplierId: isPe ? undefined : defaultSup?.id,
           requiredDate: targetArrivalMonth.endOf('month'),
           fileNumber: `FILE-${dayjs().format('MM/YY')}`,
         });
@@ -1007,7 +1091,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         // ignore lookup error
       }
     },
-    [timePhasedPlan.matrixRows, safetyMonths, targetArrivalMonth, reorderForm],
+    [rows, isPe, material, canCreatePr, safetyMonths, targetArrivalMonth, reorderForm],
   );
 
   const handleConfirmGenerateReorder = async () => {
@@ -1015,13 +1099,17 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       const values = await reorderForm.validateFields();
       const activeLines = reorderLines.filter((l) => Number(l.orderQty) > 0 && l.itemId);
       if (activeLines.length === 0) {
-        message.warning('At least one Nipple item with quantity > 0 is required.');
+        message.warning(`Enter an order quantity greater than zero for at least one ${material} item.`);
+        return;
+      }
+      if (isPe && values.docType === 'PO' && activeLines.some((line) => !(Number(line.unitPrice) > 0))) {
+        message.warning('Enter an agreed unit price for each purchase order line.');
         return;
       }
       setCreatingReorder(true);
 
       // Resolve companyId from existing auth user or warehouses
-      let companyId = warehouses[0]?.companyId || suppliers[0]?.companyId;
+      let companyId = isPe ? activeLines[0].companyId : warehouses[0]?.companyId || suppliers[0]?.companyId;
       if (!companyId) {
         const compRes = await apiService.get<any>('/organization/companies').catch(() => null);
         const compList = Array.isArray(compRes?.data) ? compRes.data : compRes?.data?.data || [];
@@ -1046,11 +1134,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           purchaseOrigin: 'IMPORT',
           importStage: 'ORDER_PLACED',
           lcTtNumber: values.fileNumber || null,
-          notes: `${values.title || 'Nipple Import Order'} — Auto-generated from Time-Phased Nipple MRP Matrix`,
+          notes: `${values.title || material + ' Import Order'} — Generated from the ${material} Shipment Plan`,
           lines: activeLines.map((l, idx) => ({
             lineNumber: idx + 1,
             itemId: l.itemId,
             quantity: Number(l.orderQty),
+            ...(isPe ? { uomId: l.uomId } : {}),
             unitPrice: Number(l.unitPrice || 350),
             requiredDate: reqDateIso,
           })),
@@ -1062,8 +1151,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         await apiService.post('/procurement/requisitions', {
           companyId,
           requisitionCode: prCode,
-          title: values.title || `Nipple Import Replenishment (${safetyMonths}M Safety Target)`,
-          description: `Auto-generated from Nipple Time-Phased Shipment Plan (${safetyMonths}M Safety Target)`,
+          title: values.title || `${material} Import Replenishment (${safetyMonths}M Safety Target)`,
+          description: `Generated from the ${material} Shipment Plan (${safetyMonths}M Safety Target)`,
           purchaseOrigin: 'IMPORT',
           warehouseId: values.warehouseId || null,
           requiredDate: reqDateIso,
@@ -1072,7 +1161,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             lineNumber: idx + 1,
             itemId: l.itemId,
             quantity: Number(l.orderQty),
-            estimatedUnitPrice: Number(l.unitPrice || 350),
+            ...(isPe ? { uomId: l.uomId } : {}),
+            estimatedUnitPrice: isPe ? l.unitPrice : Number(l.unitPrice || 350),
             requiredDate: reqDateIso,
             notes: `Recommended by ${safetyMonths}M Time-Phased Shipment Matrix`,
           })),
@@ -1087,6 +1177,43 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     } finally {
       setCreatingReorder(false);
     }
+  };
+
+  const savePlanning = async (row: any) => {
+    if (!isPe) return updateNipplePlanningConfig(row.itemId, {
+      manualMonthlyUsageGrs: row.manualMonthlyUsageGrs ?? null,
+      importLeadTimeMonths: Number(row.importLeadTimeMonths ?? 4),
+      safetyBufferMonths: Number(row.safetyBufferMonths ?? 1),
+    });
+    const request: Record<string, unknown> = {
+      importLeadTimeMonths: row.importLeadTimeMonths,
+      safetyBufferMonths: row.safetyBufferMonths,
+    };
+    if (row.gramsPerMeterEdit !== row.gramsPerMeter) request.gramsPerMeter = row.gramsPerMeterEdit;
+    if (planningEdits[row.itemId]?.manualMonthlyUsageGrs !== undefined && row.manualMonthlyUsageGrs !== row.savedMonthlyForecast) {
+      request.monthlyForecast = row.manualMonthlyUsageGrs;
+      request.forecastUnit = 'M';
+    }
+    await apiService.patch(`/inventory/import-demand/${row.itemId}`, request);
+    setPlanningEdits((previous) => {
+      const next = { ...previous };
+      delete next[row.itemId];
+      return next;
+    });
+  };
+
+  const formatTotal = (field: string) => {
+    const quantity = Number(totals[field] || 0);
+    if (!isPe) return formatQuantity(quantity);
+    const valueOf = (row: any) => {
+      if (field === 'currentFg') return row.currentFgStock;
+      if (field === 'packedFgr') return row.packedWithNipplesFgr;
+      return row[field];
+    };
+    const kilograms = timePhasedPlan.matrixRows.reduce((total, row) => total + (
+      field === 'currentFg' && row.baseUom === 'KG' ? row.available
+        : Number(valueOf(row) || 0) * Number(row.gramsPerMeter || 0) / 1000), 0);
+    return `${formatQuantity(quantity)} / ${formatDecimal(kilograms, 3)} KG`;
   };
 
   const getExportOptions = useCallback(
@@ -1104,8 +1231,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       includeFgrStock,
       isInventoryMode,
       remarks: reportRemarks,
+      peLiner: isPe,
     }),
-    [rows, totals, timePhasedPlan, viewMode, safetyMonths, horizonIso, includeFgrStock, isInventoryMode, reportRemarks],
+    [rows, totals, timePhasedPlan, viewMode, safetyMonths, horizonIso, includeFgrStock, isInventoryMode, reportRemarks, isPe],
   );
 
   // Formatted Multi-Sheet .xlsx Excel Export Handler
@@ -1123,10 +1251,17 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     printNippleMrpReport(getExportOptions());
   }, [getExportOptions]);
 
+  const openWhatsAppPreview = () => {
+    const lines = rows.map((row: any) => `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance: ${formatQuantity(row.remainingToPack, row)}\nAvailable: ${formatQuantity(row.currentFgStock, row)} · Order: ${formatQuantity(row.orderTodayQty, row)}`);
+    setWhatsAppPreview(renderWhatsAppTemplate('*{company}*\n*{material} Demand & Stock Balance*\nAs of {date}\n\n{lines}\n\n{remarks}', {
+      company: getCompanyName(), material, date: timePhasedPlan.asOfDate, lines: lines.join('\n\n'), remarks: reportRemarks,
+    }));
+  };
+
   // Compact Executive Summary Table Columns (all 5 Nipple items fit on a single screen)
   const baseColumns: any[] = [
     {
-      title: 'Nipple Product',
+      title: isPe ? 'PE Liner Product / Parent FG' : 'Nipple Product',
       key: 'itemName',
       width: 240,
       fixed: 'left',
@@ -1147,11 +1282,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               }}
             >
               <span style={{ fontWeight: 700, fontSize: 12.5, color: token.colorText }}>
-                {r.itemName} ({r.itemCode}) — Spoke Set Breakdown
+                {r.itemName} ({r.itemCode}) — {isPe ? 'Parent Finished Goods' : 'Spoke Set Breakdown'}
               </span>
-              <Tag color="purple" style={{ margin: 0, fontWeight: 700, fontSize: 10.5 }}>
-                {spokeSets.length} {spokeSets.length === 1 ? 'Spoke Set' : 'Spoke Sets'}
-              </Tag>
+              <PlannerTag color="purple" style={{ margin: 0, fontWeight: 700, fontSize: 10.5 }}>
+                {spokeSets.length} {isPe ? 'Parent FG' : spokeSets.length === 1 ? 'Spoke Set' : 'Spoke Sets'}
+              </PlannerTag>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {spokeSets.map((s: any, idx: number) => {
@@ -1195,12 +1330,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       <span style={{ fontWeight: 700, fontSize: 12, color: token.colorText }}>
                         {s.spokeName}
                       </span>
-                      <Tag
+                      <PlannerTag
                         color={balToPack > 0 ? 'error' : 'success'}
                         style={{ margin: 0, fontWeight: 700, fontSize: 10.5 }}
                       >
                         Bal to Pack: {formatDecimal(balToPack, 0)} {sUom}
-                      </Tag>
+                      </PlannerTag>
                     </div>
                     <div
                       style={{
@@ -1215,13 +1350,13 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     >
                       <div>
                         <div style={{ fontSize: 10, color: token.colorTextTertiary }}>Total Order</div>
-                        <div style={{ fontWeight: 700, color: '#3b82f6' }}>
+                        <div style={{ fontWeight: 700, color: token.colorInfoText }}>
                           {formatDecimal(ord, 0)} {sUom}
                         </div>
                       </div>
                       <div>
                         <div style={{ fontSize: 10, color: token.colorTextTertiary }}>Dispatched</div>
-                        <div style={{ fontWeight: 700, color: '#16a34a' }}>
+                        <div style={{ fontWeight: 700, color: token.colorSuccessText }}>
                           -{formatDecimal(disp, 0)} {sUom}
                         </div>
                       </div>
@@ -1232,8 +1367,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                         </div>
                       </div>
                       <div>
-                        <div style={{ fontSize: 10, color: token.colorTextTertiary }}>Packed (w/ Nipple)</div>
-                        <div style={{ fontWeight: 700, color: '#06b6d4' }}>
+                        <div style={{ fontSize: 10, color: token.colorTextTertiary }}>{isPe ? 'Produced' : 'Packed (with Nipple)'}</div>
+                        <div style={{ fontWeight: 700, color: token.colorInfo }}>
                           {formatDecimal(packed, 0)} {sUom}
                         </div>
                         <div style={{ fontSize: 10, color: token.colorTextTertiary }}>
@@ -1243,14 +1378,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     </div>
                     {withoutNipple > 0 && (
                       <div style={{ marginTop: 4 }}>
-                        <Tag
+                        <PlannerTag
                           color="warning"
                           style={{ margin: 0, fontSize: 10, fontWeight: 600, padding: '0 6px' }}
                         >
-                          Without Nipple (waiting for nipples): {formatDecimal(withoutNipple, 0)} {sUom}
+                          {isPe ? 'Without PE Liner' : 'Without Nipple'}: {isPe ? formatQuantity(withoutNipple, r) : `${formatDecimal(withoutNipple, 0)} ${sUom}`}
                           {wnBatches > 0 ? ` · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}` : ''}
                           {wnCartons > 0 ? ` · ${formatDecimal(wnCartons, 0)} CTN` : ''}
-                        </Tag>
+                        </PlannerTag>
                       </div>
                     )}
                   </div>
@@ -1274,7 +1409,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               {r.itemName}
             </div>
             <Space size={4} wrap>
-              <Tag
+              <PlannerTag
                 color="cyan"
                 style={{
                   fontSize: 10,
@@ -1286,14 +1421,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 }}
               >
                 {r.itemCode}
-              </Tag>
+              </PlannerTag>
               {spokeSets.length > 0 ? (
                 <Popover
                   content={spokePopoverContent}
                   trigger={['click', 'hover']}
                   placement="bottomLeft"
                 >
-                  <Tag
+                  <PlannerTag
                     color="purple"
                     style={{
                       fontSize: 10.5,
@@ -1303,15 +1438,15 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       borderRadius: 10,
                       lineHeight: '18px',
                       cursor: 'pointer',
-                      border: '1px solid rgba(168, 85, 247, 0.45)',
+                      border: `1px solid ${token.colorBorderSecondary}`,
                     }}
                   >
-                    {spokeSets.length} {spokeSets.length === 1 ? 'Spoke Set' : 'Spoke Sets'}{' '}
+                    {spokeSets.length} {isPe ? 'Parent FG' : spokeSets.length === 1 ? 'Spoke Set' : 'Spoke Sets'}{' '}
                     <DownOutlined style={{ fontSize: 8, marginLeft: 2 }} />
-                  </Tag>
+                  </PlannerTag>
                 </Popover>
               ) : (
-                <span style={{ fontSize: 10.5, color: token.colorTextTertiary }}>0 Spoke Sets</span>
+                <span style={{ fontSize: 10.5, color: token.colorTextTertiary }}>{isPe ? 'No Parent FG Mapping' : '0 Spoke Sets'}</span>
               )}
             </Space>
           </div>
@@ -1334,18 +1469,18 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
             <span style={{ fontWeight: 800, fontSize: 13.5, color: token.colorText }}>
-              {formatDecimal(netPendOrder, 0)} {uom}
+              {formatQuantity(netPendOrder, r)}
             </span>
             <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
               Ord: <strong>{formatDecimal(totalOrd, 0)}</strong> · Disp:{' '}
-              <strong style={{ color: '#16a34a' }}>{formatDecimal(totalDisp, 0)}</strong>
+              <strong style={{ color: token.colorSuccessText }}>{formatDecimal(totalDisp, 0)}</strong>
             </span>
           </div>
         );
       },
     },
     {
-      title: 'Packed (w/ Nipple)',
+      title: isPe ? 'Packed / Produced' : 'Packed (with Nipple)',
       key: 'packedWithNippleCol',
       width: 165,
       align: 'right',
@@ -1360,12 +1495,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           <Tooltip
             title={
               <div style={{ fontVariantNumeric: 'tabular-nums' }}>
-                <div style={{ fontWeight: 700 }}>Full sets in SPI-FGDW-007: {formatDecimal(packedFgr, 2)} {uom}</div>
+                <div style={{ fontWeight: 700 }}>{isPe ? 'Parent Finished Goods Available:' : 'Full Sets in SPI-FGDW-007:'} {formatDecimal(packedFgr, 2)} {uom}</div>
                 <div>SOC Packed (awaiting dispatch): {formatDecimal(socFgr, 2)}</div>
                 <div>Safety Stock (completed full sets): {formatDecimal(safetyFgr, 2)}</div>
                 {unassignedFgr > 0 && <div>Unassigned (no open SOC or Safety batch): {formatDecimal(unassignedFgr, 2)}</div>}
                 {excessFgr > 0 && (
-                  <div style={{ marginTop: 4, color: '#fbbf24' }}>
+                  <div style={{ marginTop: 4, color: token.colorWarningText }}>
                     Packing records exceed stock by {formatDecimal(excessFgr, 2)} {uom} (dispatched under another SOC or item)
                   </div>
                 )}
@@ -1373,8 +1508,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             }
           >
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: '#06b6d4' }}>
-                {formatDecimal(packedFgr, 0)} {uom}
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: token.colorInfo }}>
+                {formatQuantity(packedFgr, r)}
               </span>
               <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
                 SOC {formatDecimal(socFgr, 0)} · Safety {formatDecimal(safetyFgr, 0)}
@@ -1386,7 +1521,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       },
     },
     {
-      title: 'Without Nipple',
+      title: isPe ? 'Without PE Liner' : 'Without Nipple',
       key: 'withoutNippleCol',
       width: 130,
       align: 'right',
@@ -1396,15 +1531,15 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const wnCartons = Math.max(0, Number(r.withoutNippleCartonCount || 0));
         const uom = r.uom || 'GRS';
         return (
-          <Tooltip title="Batches packed without nipples and not yet completed with '+ Add Nipple'. They are not in the FG Dispatch Warehouse and not in Packed (w/ Nipple).">
+          <Tooltip title={isPe ? 'Only recorded PE Liner omission lots still in work-in-progress stock are included.' : 'Batches awaiting nipple installation.'}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: wnFgr > 0 ? '#d97706' : token.colorTextTertiary }}>
-                {formatDecimal(wnFgr, 0)} {uom}
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: wnFgr > 0 ? token.colorWarningText : token.colorTextTertiary }}>
+                {isPe ? r.withoutLinerTracked ? formatQuantity(wnFgr, r) : 'Not Tracked' : `${formatDecimal(wnFgr, 0)} ${uom}`}
               </span>
               <span style={{ fontSize: 10.5, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
                 {wnBatches > 0
                   ? `${formatDecimal(wnCartons, 0)} CTN · ${wnBatches} ${wnBatches === 1 ? 'batch' : 'batches'}`
-                  : 'None'}
+                  : isPe ? 'Excluded from finished stock' : 'None'}
               </span>
             </div>
           </Tooltip>
@@ -1412,7 +1547,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       },
     },
     {
-      title: 'Balance to Pack',
+      title: isPe ? 'Balance to Produce' : 'Balance to Pack',
       key: 'balanceToPackCol',
       width: 155,
       align: 'right',
@@ -1429,25 +1564,25 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               <div style={{ fontVariantNumeric: 'tabular-nums' }}>
                 <div>Pending Order: {formatDecimal(netPendOrder, 2)} {uom}</div>
                 <div>− Packed applied to these orders: {formatDecimal(applied, 2)}</div>
-                <div style={{ fontWeight: 700 }}>= Balance to Pack: {formatDecimal(remToPack, 2)} {uom}</div>
+                <div style={{ fontWeight: 700 }}>= {isPe ? 'Balance to Produce' : 'Balance to Pack'}: {formatDecimal(remToPack, 2)} {uom}</div>
                 {beyond > 0 && (
                   <div style={{ marginTop: 4 }}>
-                    Packed beyond open orders: {formatDecimal(beyond, 2)} {uom} (that spoke set has no pending order to fill)
+                    Packed beyond open orders: {formatDecimal(beyond, 2)} {uom} ({isPe ? 'parent stock exceeds open demand' : 'that spoke set has no pending order to fill'})
                   </div>
                 )}
               </div>
             }
           >
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums', cursor: 'help' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: remToPack > 0 ? '#ef4444' : '#16a34a' }}>
-                {formatDecimal(remToPack, 0)} {uom}
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: remToPack > 0 ? token.colorErrorText : token.colorSuccessText }}>
+                {formatQuantity(remToPack, r)}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: 115 }}>
                 <Progress
                   percent={pctPacked}
                   size="small"
                   showInfo={false}
-                  strokeColor={pctPacked >= 100 ? '#22c55e' : '#06b6d4'}
+                  strokeColor={pctPacked >= 100 ? token.colorSuccess : token.colorInfo}
                   style={{ margin: 0, flex: 1 }}
                 />
                 <span style={{ fontSize: 10, color: token.colorTextSecondary, fontWeight: 600 }}>{pctPacked}%</span>
@@ -1460,9 +1595,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     {
       title: (
         <>
-          Unpacked Stock
-          <br />
-          (SPI-NP-006)
+{isPe ? 'Unpacked / Available PE Liner Stock' : <>Unpacked Stock <br /> (SPI-NP-006)</>}
         </>
       ),
       key: 'unpackedStockCol',
@@ -1481,11 +1614,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const uom = r.uom || 'GRS';
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <span style={{ fontWeight: 800, fontSize: 13.5, color: '#22c55e' }}>
-              {formatDecimal(currentFg, 0)} {uom}
+            <span style={{ fontWeight: 800, fontSize: 13.5, color: token.colorSuccess }}>
+              {isPe && r.baseUom === 'KG' && !r.gramsPerMeter ? `${formatDecimal(r.available, 3)} KG · Rate Required` : formatQuantity(currentFg, r)}
             </span>
             <span style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
-              Packable: <strong style={{ color: token.colorText }}>{formatDecimal(packableNow, 0)} {uom}</strong>
+              Packable: <strong style={{ color: token.colorText }}>{formatQuantity(packableNow, r)}</strong>
             </span>
           </div>
         );
@@ -1512,12 +1645,13 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const finalShortage = Number(
           r.finalBalanceShortage !== undefined ? r.finalBalanceShortage : remToPack - currentFg,
         );
+        if (isPe && r.needsPlanningReview) return <PlannerTag color="warning">Review Units</PlannerTag>;
         const isShortage = finalShortage > 0;
         const surplusGrs = Math.max(0, Number(r.stockSurplus ?? currentFg - remToPack));
         const uom = r.uom || 'GRS';
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <Tag
+            <PlannerTag
               color={isShortage ? 'error' : 'success'}
               icon={isShortage ? <ExclamationCircleOutlined /> : <CheckCircleOutlined />}
               style={{
@@ -1530,14 +1664,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               }}
             >
               {isShortage
-                ? `${formatDecimal(finalShortage, 0)} ${uom} Deficit`
-                : `+${formatDecimal(surplusGrs, 0)} ${uom} Surplus`}
-            </Tag>
+                ? `${formatQuantity(finalShortage, r)} Deficit`
+                : `+${formatQuantity(surplusGrs, r)} Surplus`}
+            </PlannerTag>
             <span
               style={{
                 fontSize: 10,
                 fontWeight: 600,
-                color: isShortage ? '#ef4444' : '#16a34a',
+                color: isShortage ? token.colorErrorText : token.colorSuccessText,
               }}
             >
               {isShortage
@@ -1553,7 +1687,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     {
       title: (
         <>
-          3M Forecast
+          {isPe ? '4M Forecast' : '3M Forecast'}
           <br />
           &amp; Target
         </>
@@ -1568,12 +1702,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         const recOrder = Number(r.recommendedOrderQty || 0);
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontVariantNumeric: 'tabular-nums' }}>
-            <span style={{ fontWeight: 800, fontSize: 13, color: '#0284c7' }}>
-              Target: {formatDecimal(recOrder, 0)} {uom}
+            <span style={{ fontWeight: 800, fontSize: 13, color: token.colorPrimaryText }}>
+              Target: {formatQuantity(recOrder, r)}
             </span>
             <span style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
-              3M: <strong style={{ color: '#a855f7' }}>{formatDecimal(forecast3M, 0)}</strong> · Buf:{' '}
-              <strong style={{ color: '#f59e0b' }}>{formatDecimal(safetyBuffer, 0)}</strong>
+              {isPe ? 'Lead:' : '3M:'} <strong style={{ color: token.colorPrimaryText }}>{formatDecimal(forecast3M, 0)}</strong> · Buf:{' '}
+              <strong style={{ color: token.colorWarningText }}>{formatDecimal(safetyBuffer, 0)}</strong>
             </span>
           </div>
         );
@@ -1610,25 +1744,25 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   <span style={{ fontSize: 11, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
                     {formatDecimal(effUsage, 0)}/mo
                   </span>
-                  <Tag
+                  <PlannerTag
                     color={isManual ? 'purple' : 'default'}
                     style={{ margin: 0, fontSize: 9.5, lineHeight: '14px', padding: '0 4px', cursor: 'pointer' }}
                     onClick={() => setPlanningDrawerOpen(true)}
                   >
                     {isManual ? 'Manual' : 'Auto'}
-                  </Tag>
+                  </PlannerTag>
                 </Space>
-                <Tag
+                <PlannerTag
                   color={isOrderToday ? (cov < 2 ? 'red' : 'orange') : 'green'}
                   style={{ margin: 0, fontWeight: 700, fontSize: 10.5, borderRadius: 6 }}
                 >
                   {isOrderToday
                     ? `ORDER TODAY (${leadM}M Lead)`
                     : `Covered ${cov >= 999 ? '999' : cov.toFixed(1)}M`}
-                </Tag>
-                <span style={{ fontSize: 10, color: isOrderToday ? '#ef4444' : token.colorTextTertiary, fontWeight: isOrderToday ? 700 : 400, fontVariantNumeric: 'tabular-nums' }}>
+                </PlannerTag>
+                <span style={{ fontSize: 10, color: isOrderToday ? token.colorErrorText : token.colorTextTertiary, fontWeight: isOrderToday ? 700 : 400, fontVariantNumeric: 'tabular-nums' }}>
                   {isOrderToday
-                    ? `Order: ${formatDecimal(orderToday, 0)} GRS · Out: ${stockoutStr}`
+                    ? `Order: ${formatQuantity(orderToday, r)} · Out: ${stockoutStr}`
                     : `Stockout: ${stockoutStr}`}
                 </span>
               </div>
@@ -1678,9 +1812,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   <span style={{ fontWeight: 700, fontSize: 12.5, color: token.colorText }}>
                     {r.itemName} — Open Import POs
                   </span>
-                  <Tag color="blue" style={{ margin: 0, fontWeight: 700 }}>
+                  <PlannerTag color="blue" style={{ margin: 0, fontWeight: 700 }}>
                     In-Transit: {formatDecimal(openPoTotal, 0)} {uom}
-                  </Tag>
+                  </PlannerTag>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {pos.map((p: any, idx: number) => {
@@ -1695,30 +1829,30 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                         style={{
                           padding: '6px 9px',
                           borderRadius: 6,
-                          border: '1px solid rgba(59, 130, 246, 0.35)',
+                          border: `1px solid ${token.colorBorderSecondary}`,
                           background: token.colorFillAlter,
                           fontVariantNumeric: 'tabular-nums',
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                           <Space size={4}>
-                            <ShoppingCartOutlined style={{ color: '#3b82f6', fontSize: 12 }} />
+                            <ShoppingCartOutlined style={{ color: token.colorInfoText, fontSize: 12 }} />
                             <span style={{ fontWeight: 800, fontSize: 12, color: token.colorText }}>
                               {p.poCode}
                             </span>
-                            <Tag
+                            <PlannerTag
                               color={p.purchaseOrigin === 'IMPORT' ? 'blue' : 'cyan'}
                               style={{ fontSize: 9.5, fontWeight: 700, margin: 0, padding: '0 5px', lineHeight: '16px' }}
                             >
                               {p.purchaseOrigin || 'IMPORT'}
-                            </Tag>
+                            </PlannerTag>
                           </Space>
-                          <Tag
+                          <PlannerTag
                             color="processing"
                             style={{ fontSize: 9.5, fontWeight: 700, margin: 0, padding: '0 5px', lineHeight: '16px' }}
                           >
                             {stageLabel}
-                          </Tag>
+                          </PlannerTag>
                         </div>
                         <div
                           style={{
@@ -1728,19 +1862,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                           }}
                         >
                           {p.supplierName}
-                          {p.expectedDeliveryDate ? ` · ETA: ${String(p.expectedDeliveryDate).slice(0, 10)}` : ''}
+                          {p.etaDate || p.expectedDeliveryDate ? ` · ETA: ${String(p.etaDate || p.expectedDeliveryDate).slice(0, 10)}` : isPe ? ' · ETA Required' : ''}
                         </div>
                         <div style={{ fontSize: 11, marginTop: 3, display: 'flex', gap: 8 }}>
                           <span style={{ color: token.colorTextSecondary }}>
                             Ord: <strong style={{ color: token.colorText }}>{formatDecimal(p.orderedQuantity, 0)}</strong>
                           </span>
                           {rcvdQty > 0 && (
-                            <span style={{ color: '#16a34a' }}>
+                            <span style={{ color: token.colorSuccessText }}>
                               · Rcvd: <strong>{formatDecimal(rcvdQty, 0)}</strong>
                             </span>
                           )}
-                          <span style={{ color: '#2563eb', fontWeight: 700 }}>
-                            · Open: <strong>{formatDecimal(openQty, 0)} {uom}</strong>
+                          <span style={{ color: token.colorPrimaryText, fontWeight: 700 }}>
+                            · Open: <strong>{formatQuantity(openQty, r)}</strong>
                           </span>
                         </div>
                       </div>
@@ -1763,7 +1897,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 <Space size={4} wrap style={{ justifyContent: 'flex-end' }}>
                   {pos.length > 0 ? (
                     <Popover content={poPopoverContent} trigger={['click', 'hover']} placement="bottomRight">
-                      <Tag
+                      <PlannerTag
                         color="blue"
                         icon={<ShoppingCartOutlined />}
                         style={{
@@ -1777,10 +1911,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       >
                         {pos.length} {pos.length === 1 ? 'Open PO' : 'Open POs'} · {formatDecimal(openPoTotal, 0)} {uom}{' '}
                         <DownOutlined style={{ fontSize: 8, marginLeft: 2 }} />
-                      </Tag>
+                      </PlannerTag>
                     </Popover>
                   ) : (
-                    <Tag
+                    <PlannerTag
                       color="default"
                       style={{
                         margin: 0,
@@ -1792,7 +1926,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       }}
                     >
                       No Open PO
-                    </Tag>
+                    </PlannerTag>
                   )}
                   {(Number(r.orderTodayQty || 0) > 0 || netUnordered > 0 || grossDeficit > 0) && (
                     <Button
@@ -1800,6 +1934,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       type="primary"
                       danger={Number(r.orderTodayQty || 0) > 0 || netUnordered > 0}
                       icon={<PlusCircleOutlined />}
+                      disabled={!canCreatePo && !canCreatePr}
                       style={{ height: 22, fontSize: 11, padding: '0 8px', fontWeight: 700 }}
                       onClick={() => handleOpenReorderModal(r)}
                     >
@@ -1809,13 +1944,13 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 </Space>
                 <span style={{ fontSize: 10, color: token.colorTextSecondary }}>
                   {grossDeficit <= 0 ? (
-                    <span style={{ color: '#16a34a', fontWeight: 600 }}>Covered by Stock</span>
+                    <span style={{ color: token.colorSuccessText, fontWeight: 600 }}>Covered by Stock</span>
                   ) : netUnordered > 0 ? (
-                    <span style={{ color: '#ef4444', fontWeight: 700 }}>
+                    <span style={{ color: token.colorErrorText, fontWeight: 700 }}>
                       Still to Order: {formatDecimal(netUnordered, 0)} {uom}
                     </span>
                   ) : (
-                    <span style={{ color: '#0284c7', fontWeight: 700 }}>Covered by Open PO</span>
+                    <span style={{ color: token.colorPrimaryText, fontWeight: 700 }}>Covered by Open PO</span>
                   )}
                 </span>
               </div>
@@ -1832,14 +1967,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         wordBreak: 'normal' as const,
         lineHeight: 1.25,
         padding: '10px 8px',
-        background: 'var(--theme-surface-elevated, var(--theme-surface-alt))',
-        borderBottom: `1.5px solid var(--theme-border-strong, ${token.colorBorder})`,
+        background: token.colorBgElevated,
+        borderBottom: `1.5px solid ${token.colorBorder}`,
         fontSize: 11,
         fontWeight: 700,
         letterSpacing: '0.02em',
       },
     }),
-    [token.colorBorder],
+    [token.colorBorder, token.colorBgElevated],
   );
 
   const summaryColumns = useMemo(
@@ -1865,7 +2000,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         render: (val: number) => <span style={{ fontWeight: 700, color: token.colorTextSecondary }}>{val}</span>,
       },
       {
-        title: 'Product (Nipple)',
+        title: isPe ? 'Product (PE Liner)' : 'Product (Nipple)',
         key: 'productNipple',
         width: 210,
         fixed: 'left',
@@ -1873,13 +2008,13 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, whiteSpace: 'nowrap' }}>
             <div style={{ fontWeight: 700, color: token.colorText, fontSize: 13 }}>{r.itemName}</div>
             <Space size={4}>
-              <Tag color="cyan" style={{ fontSize: 10, fontWeight: 700, margin: 0, padding: '0 6px' }}>
+              <PlannerTag color="cyan" style={{ fontSize: 10, fontWeight: 700, margin: 0, padding: '0 6px' }}>
                 {r.itemCode}
-              </Tag>
+              </PlannerTag>
               {r.hasStockoutAlert && (
-                <Tag color="error" icon={<WarningOutlined />} style={{ fontSize: 10, fontWeight: 700, margin: 0 }}>
+                <PlannerTag color="error" icon={<WarningOutlined />} style={{ fontSize: 10, fontWeight: 700, margin: 0 }}>
                   Stockout Alert
-                </Tag>
+                </PlannerTag>
               )}
             </Space>
           </div>
@@ -1892,8 +2027,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         align: 'right',
         render: (_: any, r: any) => (
           <div>
-            <div style={{ fontWeight: 800, fontSize: 13, color: '#3b82f6' }}>
-              {formatDecimal(r.last3MonthSales, 0)} GRS
+            <div style={{ fontWeight: 800, fontSize: 13, color: token.colorInfoText }}>
+              {formatQuantity(r.last3MonthSales, r)}
             </div>
             <div style={{ fontSize: 10.5, color: token.colorTextTertiary }}>Rolling 90d</div>
           </div>
@@ -1907,10 +2042,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         render: (_: any, r: any) => (
           <div>
             <div style={{ fontWeight: 800, fontSize: 13, color: token.colorText }}>
-              {formatDecimal(r.monthlyAverage, 0)} GRS
+              {formatQuantity(r.monthlyAverage, r)}
             </div>
             <div style={{ fontSize: 10.5, color: token.colorTextTertiary }}>
-              ~{formatDecimal(r.dailyConsumptionRate, 1)} GRS/day
+              ~{formatQuantity(r.dailyConsumptionRate, r)} per day
             </div>
           </div>
         ),
@@ -1922,8 +2057,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         align: 'right',
         render: (_: any, r: any) => (
           <div>
-            <div style={{ fontWeight: 800, fontSize: 13, color: '#a855f7' }}>
-              {formatDecimal(r.forecastSafetyStock, 0)} GRS
+            <div style={{ fontWeight: 800, fontSize: 13, color: token.colorPrimaryText }}>
+              {formatQuantity(r.forecastSafetyStock, r)}
             </div>
             <div style={{ fontSize: 10.5, color: token.colorTextTertiary }}>
               {safetyMonths} × Monthly Avg
@@ -1938,8 +2073,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         align: 'right',
         render: (_: any, r: any) => (
           <div>
-            <div style={{ fontWeight: 800, fontSize: 13.5, color: '#06b6d4' }}>
-              {formatDecimal(r.stockInHand, 0)} GRS
+            <div style={{ fontWeight: 800, fontSize: 13.5, color: token.colorInfo }}>
+              {formatQuantity(r.stockInHand, r)}
             </div>
             <div style={{ fontSize: 10, color: token.colorTextTertiary }}>
               {includeFgrStock ? 'FG + FGR Packed' : 'Unpacked FG'}
@@ -1966,19 +2101,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             title="Click to edit ETA Date or File #"
           >
             <Space size={6}>
-              <Tag color="blue" style={{ margin: 0, fontWeight: 800, fontSize: 10.5 }}>
+              <PlannerTag color="blue" style={{ margin: 0, fontWeight: 800, fontSize: 10.5 }}>
                 SHIPMENT #{idx + 1}
-              </Tag>
+              </PlannerTag>
               <span style={{ fontWeight: 800, fontSize: 12, color: token.colorText }}>{ms.vendorName}</span>
-              <EditOutlined style={{ fontSize: 11, color: '#3b82f6' }} />
+              <EditOutlined style={{ fontSize: 11, color: token.colorInfoText }} />
             </Space>
             <Space size={6} style={{ fontSize: 11 }}>
-              <Tag color="purple" style={{ margin: 0, fontSize: 10, fontWeight: 700 }}>
+              <PlannerTag color="purple" style={{ margin: 0, fontSize: 10, fontWeight: 700 }}>
                 File: {ms.fileNumber}
-              </Tag>
-              <Tag color="cyan" icon={<CalendarOutlined />} style={{ margin: 0, fontSize: 10, fontWeight: 700 }}>
+              </PlannerTag>
+              <PlannerTag color="cyan" icon={<CalendarOutlined />} style={{ margin: 0, fontSize: 10, fontWeight: 700 }}>
                 ETA: {ms.etaDate}
-              </Tag>
+              </PlannerTag>
             </Space>
           </div>
         ),
@@ -1998,14 +2133,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   style={{
                     padding: '3px 6px',
                     borderRadius: 4,
-                    background: isNeg ? 'rgba(239, 68, 68, 0.12)' : 'transparent',
-                    border: isNeg ? '1px solid rgba(239, 68, 68, 0.4)' : 'none',
+                    background: isNeg ? token.colorErrorBg : 'transparent',
+                    border: isNeg ? `1px solid ${token.colorErrorBorder}` : 'none',
                   }}
                 >
-                  <div style={{ fontWeight: 800, fontSize: 12.5, color: isNeg ? '#ef4444' : token.colorText }}>
+                  <div style={{ fontWeight: 800, fontSize: 12.5, color: isNeg ? token.colorErrorText : token.colorText }}>
                     {formatDecimal(val, 0)}
                   </div>
-                  <div style={{ fontSize: 9.5, color: isNeg ? '#ef4444' : token.colorTextTertiary }}>
+                  <div style={{ fontSize: 9.5, color: isNeg ? token.colorErrorText : token.colorTextTertiary }}>
                     {isNeg ? 'Stockout!' : `${p?.daysElapsed || 0}d burn`}
                   </div>
                 </div>
@@ -2026,10 +2161,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     style={{
                       fontWeight: 800,
                       fontSize: 13,
-                      color: qty > 0 ? '#3b82f6' : token.colorTextTertiary,
+                      color: qty > 0 ? token.colorInfoText : token.colorTextTertiary,
                     }}
                   >
-                    {qty > 0 ? `+${formatDecimal(qty, 0)}` : '0'} GRS
+                    {qty > 0 ? '+' : ''}{formatQuantity(qty, r)}
                   </div>
                   <div style={{ fontSize: 9.5, color: token.colorTextTertiary }}>{ms.poNumber}</div>
                 </div>
@@ -2047,11 +2182,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               const nextConsumed = Number(p?.materialConsumedTillNextEta || 0);
               return (
                 <Tooltip
-                  title={`Consumed before arrival (${p?.daysElapsed || 0}d): ${formatDecimal(consumed, 0)} GRS | Next window (${p?.daysTillNextEta || 0}d): ${formatDecimal(nextConsumed, 0)} GRS`}
+                  title={`Consumed before arrival (${p?.daysElapsed || 0}d): ${formatQuantity(consumed, r)} | Next window (${p?.daysTillNextEta || 0}d): ${formatQuantity(nextConsumed, r)}`}
                 >
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 12, color: '#f59e0b' }}>
-                      -{formatDecimal(consumed, 0)} GRS
+                    <div style={{ fontWeight: 700, fontSize: 12, color: token.colorWarningText }}>
+                      -{formatQuantity(consumed, r)}
                     </div>
                     <div style={{ fontSize: 9.5, color: token.colorTextTertiary }}>
                       Next: -{formatDecimal(nextConsumed, 0)}
@@ -2076,10 +2211,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     style={{
                       fontWeight: 800,
                       fontSize: 13,
-                      color: isNeg ? '#ef4444' : '#22c55e',
+                      color: isNeg ? token.colorErrorText : token.colorSuccess,
                     }}
                   >
-                    {formatDecimal(after, 0)} GRS
+                    {formatQuantity(after, r)}
                   </div>
                   <div style={{ fontSize: 9.5, color: token.colorTextTertiary }}>Post-Arrival</div>
                 </div>
@@ -2102,11 +2237,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           const color = m < 1.5 ? 'error' : m < 3.5 ? 'warning' : 'success';
           return (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-              <Tag color={color} style={{ fontWeight: 800, fontSize: 12.5, padding: '2px 8px', margin: 0 }}>
+              <PlannerTag color={color} style={{ fontWeight: 800, fontSize: 12.5, padding: '2px 8px', margin: 0 }}>
                 {m >= 99 ? '99+ Months' : `${m.toFixed(2)} Months`}
-              </Tag>
+              </PlannerTag>
               <span style={{ fontSize: 10, color: token.colorTextTertiary }}>
-                End: {formatDecimal(r.endingProjectedStock, 0)} GRS
+                End: {formatQuantity(r.endingProjectedStock, r)}
               </span>
             </div>
           );
@@ -2123,22 +2258,22 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           return (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
               {rec > 0 ? (
-                <Tag
+                <PlannerTag
                   color="success"
                   style={{
                     fontWeight: 800,
                     fontSize: 13,
                     padding: '3px 10px',
                     margin: 0,
-                    border: '1px solid rgba(34, 197, 94, 0.45)',
+                    border: `1px solid ${token.colorBorderSecondary}`,
                   }}
                 >
-                  {formatDecimal(rec, 0)} GRS
-                </Tag>
+                  {formatQuantity(rec, r)}
+                </PlannerTag>
               ) : (
-                <Tag color="default" style={{ fontWeight: 700, fontSize: 11.5, margin: 0 }}>
-                  0 GRS (Covered)
-                </Tag>
+                <PlannerTag color="default" style={{ fontWeight: 700, fontSize: 11.5, margin: 0 }}>
+                  {formatQuantity(0, r)} (Covered)
+                </PlannerTag>
               )}
               <span style={{ fontSize: 10, color: token.colorTextSecondary }}>
                 To reach {safetyMonths}M Target
@@ -2172,11 +2307,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 <Space size={6} style={{ marginRight: 4 }}>
                   <BuildOutlined style={{ color: token.colorPrimary, fontSize: 18 }} />
                   <span style={{ fontWeight: 700, fontSize: 15, color: token.colorText }}>
-                    Nipple Demand &amp; Stock Balance
+                    {material} Demand &amp; Stock Balance
                   </span>
-                  <Tag color="cyan" style={{ fontWeight: 700, borderRadius: 12, margin: 0 }}>
-                    All in GRS
-                  </Tag>
+                  <PlannerTag color="cyan" style={{ fontWeight: 700, borderRadius: 12, margin: 0 }}>
+                    {isPe ? 'Meters and Kilograms' : 'All in GRS'}
+                  </PlannerTag>
                 </Space>
                 {isInventoryMode && (
                   <Segmented
@@ -2219,6 +2354,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     <Button
                       size="middle"
                       icon={<ContainerOutlined />}
+                      disabled={!canCreatePo}
                       onClick={() => openEditShipmentDrawer()}
                     >
                       Manage Shipments
@@ -2237,19 +2373,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   onOpenChange={setRemarksPopoverOpen}
                   trigger="click"
                   placement="bottomRight"
-                  title={<span style={{ fontWeight: 700 }}>Report Remarks / Notes (English &amp; Urdu)</span>}
+                  title={<span style={{ fontWeight: 700 }}>Report Remarks</span>}
                   content={
                     <div style={{ width: 320 }}>
                       <Input.TextArea
                         rows={3}
                         dir="auto"
-                        placeholder="Enter remarks, shipment instructions, or Urdu notes for PDF / Excel / Print..."
+                        placeholder="Enter remarks or shipment instructions"
                         value={reportRemarks}
                         onChange={(e) => {
                           const val = e.target.value;
                           setReportRemarks(val);
                           try {
-                            localStorage.setItem('pwi_nipple_report_remarks', val);
+                            localStorage.setItem(remarksKey, val);
                           } catch {
                             // ignore
                           }
@@ -2261,7 +2397,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                           onClick={() => {
                             setReportRemarks('');
                             try {
-                              localStorage.removeItem('pwi_nipple_report_remarks');
+                              localStorage.removeItem(remarksKey);
                             } catch {
                               // ignore
                             }
@@ -2276,7 +2412,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     </div>
                   }
                 >
-                  <Tooltip title="Add custom English or Urdu Remarks to PDF, Excel & Print View">
+                  <Tooltip title="Add report remarks">
                     <Button
                       size="middle"
                       icon={<FileTextOutlined />}
@@ -2314,6 +2450,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     Excel (.xlsx)
                   </Button>
                 </Tooltip>
+                <Button icon={<WhatsAppOutlined />} disabled={!rows.length} onClick={openWhatsAppPreview}>WhatsApp</Button>
                 {!isControlled && (
                   <Tooltip title="Refresh Live Data">
                     <Button icon={<ReloadOutlined />} onClick={() => fetchLive()} loading={isLoading}>
@@ -2336,8 +2473,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               padding: '8px 12px',
               marginBottom: 10,
               borderRadius: 8,
-              border: `1px solid var(--theme-border, ${token.colorBorderSecondary})`,
-              background: `var(--theme-surface, ${token.colorFillAlter})`,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              background: `${token.colorFillAlter}`,
             }}
           >
             <Space size={16} wrap>
@@ -2369,7 +2506,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               </Space>
               <Space size={6}>
                 <span style={{ fontSize: 12, fontWeight: 600, color: token.colorTextSecondary }}>
-                  Include FGR Packed Cartons in Stock in Hand:
+                  {isPe ? 'Include Produced Finished Goods:' : 'Include FGR Packed Cartons in Stock in Hand:'}
                 </span>
                 <Switch
                   size="small"
@@ -2379,16 +2516,21 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               </Space>
             </Space>
             <Space size={8} wrap>
-              <Tag color="blue" style={{ margin: 0, fontWeight: 700 }}>
+              <PlannerTag color="blue" style={{ margin: 0, fontWeight: 700 }}>
                 Active Open Shipments: {timePhasedPlan.shipmentMilestones.length}
-              </Tag>
-              <Tag color="green" style={{ margin: 0, fontWeight: 700 }}>
-                Total Recommended Order: {formatDecimal(totals.matrixRecommendedOrderQty, 0)} GRS
-              </Tag>
+              </PlannerTag>
+              <PlannerTag color="green" style={{ margin: 0, fontWeight: 700 }}>
+                Total Recommended Order: {formatTotal('matrixRecommendedOrderQty')}
+              </PlannerTag>
             </Space>
           </div>
         )}
 
+        {loadError && <Alert type="error" showIcon message={loadError} style={{ marginBottom: token.marginSM }} />}
+        {isPe && rows.some((row: any) => row.needsPlanningReview) && (
+          <Alert type="warning" showIcon message="Review the units and conversion rates before ordering the affected PE Liner items."
+            style={{ marginBottom: token.marginSM }} />
+        )}
         {/* Executive 4-Card KPI Strip with Icons & Visual Depth */}
         <div
           style={{
@@ -2403,25 +2545,25 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             {
               key: 'pending',
               label: 'Total Pending Order',
-              value: `${formatDecimal(totals.netPendingOrder, 0)} GRS`,
+              value: `${formatTotal('netPendingOrder')}`,
               valColor: token.colorText,
               accent: token.colorPrimary,
               iconBg: token.colorPrimaryBg,
               icon: <ShoppingCartOutlined />,
               pills: [
                 `Gross Ord: ${formatDecimal(totals.totalDemand, 0)}`,
-                `Disp: ${formatDecimal(totals.totalDispatched, 0)} GRS`,
+                `Disp: ${formatTotal('totalDispatched')}`,
               ],
             },
             {
               key: 'pack',
-              label: 'Remaining to Pack',
-              value: `${formatDecimal(totals.remainingToPack, 0)} GRS`,
+              label: isPe ? 'Remaining to Pack / Produce' : 'Remaining to Pack',
+              value: `${formatTotal('remainingToPack')}`,
               valColor: token.colorError,
               accent: token.colorError,
               iconBg: token.colorErrorBg,
               icon: <InboxOutlined />,
-              pills: [
+              pills: isPe ? [`Produced: ${formatTotal('packedFgr')}`] : [
                 `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)} = SOC ${formatDecimal(totals.socPackedFgr, 0)} + Safety ${formatDecimal(totals.safetyStockFullSetFgr, 0)}` +
                   (totals.unassignedFullSetFgr > 0 ? ` + Other ${formatDecimal(totals.unassignedFullSetFgr, 0)}` : ''),
                 ...(totals.withoutNippleCartonsFgr > 0
@@ -2434,34 +2576,34 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             },
             {
               key: 'stock',
-              label: 'Unpacked Nipple Stock (SPI-NP-006)',
-              value: `${formatDecimal(totals.currentFg, 0)} GRS`,
+              label: isPe ? 'Available PE Liner Stock (M & KG)' : 'Unpacked Nipple Stock (SPI-NP-006)',
+              value: `${formatTotal('currentFg')}`,
               valColor: token.colorSuccess,
               accent: token.colorSuccess,
               iconBg: token.colorSuccessBg,
               icon: <DatabaseOutlined />,
               pills: [
                 `Packable Now: ${formatDecimal(totals.packableFromStockGrs, 0)}`,
-                `Surplus: +${formatDecimal(totals.stockSurplus, 0)} GRS`,
+                `Surplus: +${formatTotal('stockSurplus')}`,
               ],
             },
             {
               key: 'deficit',
-              label: 'Net Deficit / In-Transit POs',
-              value: `${formatDecimal(totals.netDeficitRequired, 0)} GRS Deficit`,
-              extraValue: isInventoryMode ? `PO: ${formatDecimal(totals.openPoPendingQty, 0)} GRS` : undefined,
+              label: isPe ? 'Net Deficit / In-Transit POs (4M Lead Time + 1M Safety)' : 'Net Deficit / In-Transit POs',
+              value: `${formatTotal('netDeficitRequired')} Deficit`,
+              extraValue: isInventoryMode ? `PO: ${formatTotal('openPoPendingQty')}` : undefined,
               valColor: totals.netDeficitRequired > 0 ? token.colorError : token.colorSuccess,
               accent: token.colorInfo,
               iconBg: token.colorInfoBg,
               icon: <GlobalOutlined />,
               pills: isInventoryMode
                 ? [
-                    `Order Today (4M): ${formatDecimal(totals.orderTodayQty || 0, 0)} GRS`,
-                    `${safetyMonths}M Target: ${formatDecimal(totals.forecastSafetyStock, 0)} GRS`,
+                    `Order Today (4M): ${formatTotal('orderTodayQty')}`,
+                    `${safetyMonths}M Target: ${formatTotal('forecastSafetyStock')}`,
                   ]
                 : [
                     `3M Burn: ${formatDecimal(totals.last3MonthSales, 0)}`,
-                    `Target Order: ${formatDecimal(totals.recommendedOrderQty, 0)} GRS`,
+                    `Target Order: ${formatTotal('recommendedOrderQty')}`,
                   ],
             },
           ].map((kpi) => (
@@ -2472,9 +2614,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 overflow: 'hidden',
                 padding: '12px 14px',
                 borderRadius: token.borderRadiusLG,
-                border: `1px solid var(--theme-border, ${token.colorBorderSecondary})`,
+                border: `1px solid ${token.colorBorderSecondary}`,
                 borderTop: `3px solid ${kpi.accent}`,
-                background: `linear-gradient(135deg, var(--theme-surface, ${token.colorBgContainer}) 0%, var(--theme-surface-alt, ${token.colorFillAlter}) 100%)`,
+                background: `linear-gradient(135deg, ${token.colorBgContainer} 0%, ${token.colorFillAlter} 100%)`,
                 boxShadow: token.boxShadowTertiary,
               }}
             >
@@ -2577,14 +2719,20 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         )}
       </Card>
 
+      <Modal title="WhatsApp Preview" open={Boolean(whatsAppPreview)} onCancel={() => setWhatsAppPreview('')}
+        onOk={() => window.open(buildWhatsAppShareUrl(whatsAppPreview), '_blank', 'noopener,noreferrer')}
+        okText="Open WhatsApp" cancelText="Close">
+        <Input.TextArea readOnly value={whatsAppPreview} autoSize={{ minRows: 6, maxRows: 16 }} />
+      </Modal>
+
       {/* Inline Shipment ETA / File # Quick-Edit Drawer */}
       <Drawer
-        title="Manage Incoming China Import Shipments (ETA & File #)"
+        title="Manage Incoming Shipments (ETA & File Number)"
         width={480}
         open={shipmentDrawerOpen}
         onClose={() => setShipmentDrawerOpen(false)}
         extra={
-          <Button type="primary" loading={savingShipmentUpdate} onClick={handleSaveShipmentMilestone}>
+          <Button type="primary" disabled={!canCreatePo} loading={savingShipmentUpdate} onClick={handleSaveShipmentMilestone}>
             Save Update
           </Button>
         }
@@ -2598,19 +2746,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             <Select
               placeholder="Choose open import PO"
               onChange={(poId) => {
-                const found = timePhasedPlan.shipmentMilestones.find((m: any) => m.poId === poId);
+                const found = timePhasedPlan.manageableShipments.find((m: any) => m.poId === poId);
                 if (found) {
                   setEditingMilestone(found);
                   shipmentForm.setFieldsValue({
                     fileNumber: found.lcTtNumber || found.fileNumber || found.poNumber,
-                    etaDate: found.etaDate ? dayjs(found.etaDate) : dayjs(),
+                    etaDate: found.etaDate ? dayjs(found.etaDate) : undefined,
                     stage: found.importStage || 'READY_TO_SHIP',
                   });
                 }
               }}
-              options={timePhasedPlan.shipmentMilestones.map((m: any) => ({
+              options={timePhasedPlan.manageableShipments.map((m: any) => ({
                 value: m.poId,
-                label: `${m.poNumber} — ${m.vendorName} (${formatDecimal(m.totalShipmentQtyGrs, 0)} GRS)`,
+                label: `${m.poNumber} — ${m.vendorName} (${formatQuantity(m.totalShipmentQtyGrs)})`,
               }))}
             />
           </Form.Item>
@@ -2631,7 +2779,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               </div>
               <div style={{ color: token.colorTextSecondary, marginTop: 2 }}>
                 PO Code: <strong>{editingMilestone.poNumber}</strong> · Open Qty:{' '}
-                <strong>{formatDecimal(editingMilestone.totalShipmentQtyGrs, 0)} GRS</strong>
+                <strong>{formatQuantity(editingMilestone.totalShipmentQtyGrs)}</strong>
               </div>
             </div>
           )}
@@ -2680,8 +2828,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 buttonStyle="solid"
                 onChange={(e) => setReorderDocType(e.target.value)}
               >
-                <Radio.Button value="PR">Purchase Requisition (PR)</Radio.Button>
-                <Radio.Button value="PO">Draft Import PO</Radio.Button>
+                <Radio.Button value="PR" disabled={!canCreatePr}>Purchase Requisition (PR)</Radio.Button>
+                <Radio.Button value="PO" disabled={!canCreatePo}>Draft Import PO</Radio.Button>
               </Radio.Group>
             </Form.Item>
 
@@ -2692,10 +2840,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Form.Item name="title" label="Requisition / Order Title">
-              <Input placeholder="Nipple Import Replenishment" />
+              <Input placeholder={`${material} Import Replenishment`} />
             </Form.Item>
 
-            <Form.Item name="warehouseId" label="Target Warehouse / Store">
+            <Form.Item name="warehouseId" label="Target Warehouse / Store" rules={isPe ? [{ required: true, message: 'Select a destination warehouse' }] : undefined}>
               <Select
                 placeholder="Select destination warehouse"
                 options={warehouses.map((w: any) => ({
@@ -2735,25 +2883,25 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             dataSource={reorderLines}
             columns={[
               {
-                title: 'Nipple Item',
+                title: `${material} Item`,
                 key: 'item',
                 render: (_: any, r: any) => (
                   <div>
                     <div style={{ fontWeight: 700 }}>{r.itemName}</div>
-                    <Tag color="cyan" style={{ fontSize: 10 }}>
+                    <PlannerTag color="cyan" style={{ fontSize: 10 }}>
                       {r.itemCode}
-                    </Tag>
+                    </PlannerTag>
                   </div>
                 ),
               },
               {
-                title: `${safetyMonths}M Recommended (GRS)`,
+                title: `${safetyMonths}M Recommended`,
                 dataIndex: 'recommendedQty',
                 align: 'right',
-                render: (v: number) => <strong>{formatDecimal(v, 0)} GRS</strong>,
+                render: (v: number, row: any) => <strong>{formatDecimal(v, isPe ? 4 : 0)} {row.uom}</strong>,
               },
               {
-                title: 'Order Quantity (GRS)',
+                title: isPe ? 'Order Quantity in Stock UOM' : 'Order Quantity (GRS)',
                 key: 'orderQty',
                 width: 160,
                 render: (_: any, r: any, idx: number) => (
@@ -2761,6 +2909,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     min={0}
                     style={{ width: '100%' }}
                     value={r.orderQty}
+                    precision={isPe ? 4 : undefined}
                     onChange={(val) => {
                       const next = [...reorderLines];
                       next[idx] = { ...next[idx], orderQty: Number(val || 0) };
@@ -2770,7 +2919,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 ),
               },
               {
-                title: 'Est. Rate (PKR/GRS)',
+                title: isPe ? 'Unit Price (PKR)' : 'Estimated Rate (PKR/GRS)',
                 key: 'unitPrice',
                 width: 150,
                 render: (_: any, r: any, idx: number) => (
@@ -2811,22 +2960,14 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             key="save-all"
             type="primary"
             loading={savingAllPlanning}
-            disabled={rows.every((r: any) => !r.itemId)}
+            disabled={rows.every((r: any) => !r.itemId || !canEditItem(r))}
             onClick={async () => {
-              const validRows = rows.filter((r: any) => Boolean(r.itemId));
+              const validRows = rows.filter((r: any) => Boolean(r.itemId) && canEditItem(r));
               if (validRows.length === 0) return;
               setSavingAllPlanning(true);
               try {
-                await Promise.all(
-                  validRows.map((r: any) =>
-                    updateNipplePlanningConfig(r.itemId, {
-                      manualMonthlyUsageGrs: r.manualMonthlyUsageGrs ?? null,
-                      importLeadTimeMonths: Number(r.importLeadTimeMonths ?? 4),
-                      safetyBufferMonths: Number(r.safetyBufferMonths ?? 1),
-                    }),
-                  ),
-                );
-                message.success(`Saved planning parameters for all ${validRows.length} Nipple items`);
+                await Promise.all(validRows.map(savePlanning));
+                message.success(`Saved planning parameters for all ${validRows.length} ${material} items`);
                 if (!isControlled) fetchLive();
               } catch (err: any) {
                 message.error(err?.response?.data?.message || err?.message || 'Failed to save planning parameters');
@@ -2846,10 +2987,10 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           message="How 4-Month Advance Lead-Time Planning Works"
           description={
             <span style={{ fontSize: 12.5 }}>
-              <strong>Manual Usage (GRS/Mo)</strong> overrides the automatic rolling 3-month sales average (leave blank
-              for <strong>Auto</strong>). <strong>Lead Time + Safety Buffer</strong> sets your target survival horizon,
+              {isPe ? 'Posted consumption takes precedence. Manual usage replaces the sales average when consumption is unavailable.'
+                : 'Manual usage overrides the automatic rolling three-month sales average.'} <strong>Lead Time + Safety Buffer</strong> sets your target survival horizon,
               recalculating <strong>Coverage Months</strong>, <strong>Projected Stockout Date</strong>, and{' '}
-              <strong>Order Today (GRS)</strong> live.
+              <strong>Order Today ({unit})</strong> live.
             </span>
           }
         />
@@ -2861,7 +3002,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           dataSource={rows}
           columns={[
             {
-              title: 'Nipple Item',
+              title: `${material} Item`,
               key: 'item',
               width: 215,
               render: (_: any, r: any) => {
@@ -2870,19 +3011,19 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                     <Space size={6}>
                       <span style={{ fontWeight: 700, fontSize: 12.5, color: token.colorText }}>{r.itemName}</span>
-                      <Tag color={isManual ? 'purple' : 'default'} style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>
+                      <PlannerTag color={isManual ? 'purple' : 'default'} style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>
                         {isManual ? 'Manual' : 'Auto'}
-                      </Tag>
+                      </PlannerTag>
                     </Space>
                     <div style={{ fontSize: 11, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
-                      {r.itemCode} · Auto 3M Avg: <strong>{formatDecimal(r.monthlyAvgConsumption || 0, 0)}</strong> GRS/mo
+                      {r.itemCode} · Auto 3M Avg: <strong>{formatQuantity(Number(r.monthlyAvgConsumption || 0), r)}</strong> per month
                     </div>
                   </div>
                 );
               },
             },
             {
-              title: 'Manual Usage (GRS/Mo)',
+              title: `Manual Usage (${unit} / Month)`,
               key: 'manualUsage',
               width: 155,
               render: (_: any, r: any) => {
@@ -2893,10 +3034,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     placeholder="Auto (3M Avg)"
                     style={{ width: '100%' }}
                     value={r.manualMonthlyUsageGrs ?? undefined}
+                    disabled={!canEditItem(r)}
                     onChange={(val) => {
                       setPlanningEdits((prev) => ({
                         ...prev,
                         [key]: {
+                          ...prev[key],
                           manualMonthlyUsageGrs: val === null || val === undefined ? null : Number(val),
                           importLeadTimeMonths: prev[key]?.importLeadTimeMonths ?? Number(r.importLeadTimeMonths ?? 4),
                           safetyBufferMonths: prev[key]?.safetyBufferMonths ?? Number(r.safetyBufferMonths ?? 1),
@@ -2907,8 +3050,25 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 );
               },
             },
+            ...(isPe ? [{
+              title: 'Grams per Meter',
+              key: 'grams',
+              width: 120,
+              render: (_: unknown, row: any) => (
+                <InputNumber min={0.000001} max={999999999} precision={6}
+                  value={row.gramsPerMeterEdit} disabled={!canEditItem(row)} style={{ width: '100%' }}
+                  onChange={(value) => setPlanningEdits((previous) => ({
+                    ...previous,
+                    [row.itemId]: {
+                      ...(previous[row.itemId] ?? { manualMonthlyUsageGrs: row.manualMonthlyUsageGrs,
+                        importLeadTimeMonths: row.importLeadTimeMonths, safetyBufferMonths: row.safetyBufferMonths }),
+                      gramsPerMeter: value,
+                    },
+                  }))} />
+              ),
+            }] : []),
             {
-              title: 'Lead (Mo)',
+              title: 'Lead (Months)',
               key: 'lead',
               width: 90,
               align: 'center',
@@ -2921,10 +3081,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     step={0.5}
                     style={{ width: '100%' }}
                     value={r.importLeadTimeMonths}
+                    disabled={!canEditItem(r)}
                     onChange={(val) => {
                       setPlanningEdits((prev) => ({
                         ...prev,
                         [key]: {
+                          ...prev[key],
                           manualMonthlyUsageGrs:
                             prev[key]?.manualMonthlyUsageGrs !== undefined
                               ? prev[key].manualMonthlyUsageGrs
@@ -2952,10 +3114,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                     step={0.5}
                     style={{ width: '100%' }}
                     value={r.safetyBufferMonths}
+                    disabled={!canEditItem(r)}
                     onChange={(val) => {
                       setPlanningEdits((prev) => ({
                         ...prev,
                         [key]: {
+                          ...prev[key],
                           manualMonthlyUsageGrs:
                             prev[key]?.manualMonthlyUsageGrs !== undefined
                               ? prev[key].manualMonthlyUsageGrs
@@ -2980,9 +3144,9 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 const isAtRisk = cov < leadM;
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-                    <Tag color={isAtRisk ? 'red' : 'green'} style={{ margin: 0, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                    <PlannerTag color={isAtRisk ? 'red' : 'green'} style={{ margin: 0, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
                       {cov >= 999 ? '999M Safe' : `${cov.toFixed(1)}M ${isAtRisk ? 'Risk' : 'Safe'}`}
-                    </Tag>
+                    </PlannerTag>
                     <span style={{ fontSize: 10.5, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
                       Out: {r.projectedStockoutDate ? dayjs(r.projectedStockoutDate).format('DD MMM YY') : '—'}
                     </span>
@@ -3006,7 +3170,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       color: qty > 0 ? token.colorError : token.colorSuccess,
                     }}
                   >
-                    {qty > 0 ? `${formatDecimal(qty, 0)} GRS` : '0 GRS'}
+                    {formatQuantity(qty, r)}
                   </span>
                 );
               },
@@ -3021,16 +3185,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                   size="small"
                   type="primary"
                   loading={savingPlanningId === r.itemId}
-                  disabled={!r.itemId || savingAllPlanning}
+                  disabled={!r.itemId || savingAllPlanning || !canEditItem(r)}
                   onClick={async () => {
                     if (!r.itemId) return;
                     setSavingPlanningId(r.itemId);
                     try {
-                      await updateNipplePlanningConfig(r.itemId, {
-                        manualMonthlyUsageGrs: r.manualMonthlyUsageGrs ?? null,
-                        importLeadTimeMonths: Number(r.importLeadTimeMonths ?? 4),
-                        safetyBufferMonths: Number(r.safetyBufferMonths ?? 1),
-                      });
+                      await savePlanning(r);
                       message.success(`Saved planning config for ${r.itemCode}`);
                       if (!isControlled) fetchLive();
                     } catch (err: any) {

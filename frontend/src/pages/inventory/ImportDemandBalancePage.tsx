@@ -156,7 +156,7 @@ const ImportDemandBalancePage: React.FC = () => {
 
   return (
     <Space direction="vertical" size={token.marginMD} style={{ width: '100%' }}>
-      <PageHeader title="PE Liner & Imported Materials Demand & Balance" icon={<BuildOutlined />}
+      <PageHeader title="Imported Materials Demand & Balance" icon={<BuildOutlined />}
         subtitle="Four-month import lead time with one month of safety stock" />
       <Card styles={{ body: { padding: token.paddingMD } }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: token.marginSM }}>
