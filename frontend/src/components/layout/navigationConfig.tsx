@@ -365,6 +365,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/inventory/ledger', label: 'Stock Ledger', icon: DatabaseOutlined, color: 'indigo', permissions: ['inventory.ledger.view'] },
       { key: '/inventory/reports', label: 'Reports', icon: BarChartOutlined, color: 'violet', permissions: ['inventory.reports.view'] },
       { key: '/inventory/nipple-demand', label: 'Nipple Demand & Balance', icon: BuildOutlined, color: 'cyan', permissions: ['inventory.nipple_demand.view'] },
+      { key: '/inventory/import-demand', label: 'PE Liner & Import Demand', icon: BuildOutlined, color: 'primary', permissions: ['inventory.view'] },
     ],
   },
 

@@ -61,6 +61,7 @@ import {
   StockLedgerView,
   InventoryReports,
   NippleDemandBalancePage,
+  ImportDemandBalancePage,
   SerialNumberManagement,
 } from './pages/inventory';
 import Production from './pages/production/Production';
@@ -237,6 +238,7 @@ const App: React.FC = () => {
                   <Route path="/inventory/ledger" element={<StockLedgerView />} />
                   <Route path="/inventory/reports" element={<InventoryReports />} />
                   <Route path="/inventory/nipple-demand" element={<NippleDemandBalancePage />} />
+                  <Route path="/inventory/import-demand" element={<ImportDemandBalancePage />} />
                   <Route path="/procurement/suppliers" element={<SupplierManagement />} />
                   <Route path="/suppliers" element={<Navigate to="/procurement/suppliers" replace />} />
                   <Route path="/procurement/requisitions" element={<PurchaseRequisitionManagement />} />

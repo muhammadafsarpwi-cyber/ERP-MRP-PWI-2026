@@ -115,7 +115,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/inventory', '/inventory/policies', '/inventory/batches',
   '/inventory/serial-numbers',
   '/inventory/adjustments', '/inventory/adjustments/pending-approval', '/inventory/transfers', '/inventory/transfers/pending-approval', '/inventory/reservations',
-  '/inventory/ledger', '/inventory/reports', '/inventory/nipple-demand',
+  '/inventory/ledger', '/inventory/reports', '/inventory/nipple-demand', '/inventory/import-demand',
   '/procurement/suppliers', '/procurement/requisitions', '/procurement/rfqs',
   '/procurement/quotations', '/procurement/orders', '/procurement/receipts',
   '/procurement/returns', '/procurement/invoices',

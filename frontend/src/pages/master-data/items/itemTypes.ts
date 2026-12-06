@@ -120,6 +120,9 @@ export interface Item {
   weightPerPiece?: number | null;
   piecesPerKg?: number | null;
   weightPerMeter?: number | null;
+  origin?: 'LOCAL' | 'IMPORTED';
+  importCategory?: 'PE_LINER' | 'TOOLING' | 'OTHER_IMPORTED' | null;
+  gramsPerMeter?: number | null;
   lengthPerPiece?: number | null;
   isStockItem?: boolean;
   trackInventory?: boolean;

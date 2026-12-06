@@ -920,6 +920,7 @@ const ItemManagement: React.FC = () => {
   const watchedBarcode = Form.useWatch('barcode', form);
   const watchedWeightPerPiece = Form.useWatch('weightPerPiece', form);
   const watchedWeightPerMeter = Form.useWatch('weightPerMeter', form);
+  const watchedOrigin = Form.useWatch('origin', form);
   const watchedPiecesPerKg = Form.useWatch('piecesPerKg', form);
   const watchedMinStock = Form.useWatch('minimumStockLevel', form);
   const watchedMaxStock = Form.useWatch('maximumStockLevel', form);
@@ -1924,6 +1925,7 @@ const ItemManagement: React.FC = () => {
     form.resetFields();
     form.setFieldsValue({
       itemType: 'FINISHED_GOOD',
+      origin: 'LOCAL',
       trackInventory: false,
       batchTracked: false,
       serialTracked: false,
@@ -2071,6 +2073,9 @@ const ItemManagement: React.FC = () => {
       weightPerPiece: record.weightPerPiece ?? undefined,
       piecesPerKg: record.piecesPerKg ?? undefined,
       weightPerMeter: record.weightPerMeter ?? undefined,
+      origin: record.origin ?? 'LOCAL',
+      importCategory: record.importCategory ?? undefined,
+      gramsPerMeter: record.gramsPerMeter == null ? undefined : Number(record.gramsPerMeter),
       finishedWeightPerMeter: (record as any).finishedWeightPerMeter ?? (record as any).finished_weight_per_meter ?? undefined,
       lengthPerPiece: record.lengthPerPiece ?? undefined,
       trackInventory: record.trackInventory ?? false,
@@ -2276,6 +2281,9 @@ const ItemManagement: React.FC = () => {
       weightPerPiece: record.weightPerPiece ?? undefined,
       piecesPerKg: record.piecesPerKg ?? undefined,
       weightPerMeter: record.weightPerMeter ?? undefined,
+      origin: record.origin ?? 'LOCAL',
+      importCategory: record.importCategory ?? undefined,
+      gramsPerMeter: record.gramsPerMeter == null ? undefined : Number(record.gramsPerMeter),
       finishedWeightPerMeter: (record as any).finishedWeightPerMeter ?? (record as any).finished_weight_per_meter ?? undefined,
       lengthPerPiece: record.lengthPerPiece ?? undefined,
       trackInventory: record.trackInventory ?? false,
@@ -2318,6 +2326,7 @@ const ItemManagement: React.FC = () => {
       const CLEARABLE_FIELDS = [
         'materialRoleUsage',
         'weightPerMeter',
+        'gramsPerMeter',
         'finishedWeightPerMeter',
         'weightPerPiece',
         'piecesPerKg',
@@ -2364,6 +2373,7 @@ const ItemManagement: React.FC = () => {
 
       const NUMERIC_FIELDS = new Set([
         'weightPerMeter',
+        'gramsPerMeter',
         'finishedWeightPerMeter',
         'weightPerPiece',
         'piecesPerKg',
@@ -6118,6 +6128,26 @@ const ItemManagement: React.FC = () => {
                                   placeholder="Select route type"
                                 />
                               </Form.Item>
+                              <Form.Item name="origin" label="Origin">
+                                <Select options={[
+                                  { value: 'LOCAL', label: 'Local' },
+                                  { value: 'IMPORTED', label: 'Imported' },
+                                ]} />
+                              </Form.Item>
+                              {watchedOrigin === 'IMPORTED' && (
+                                <>
+                                  <Form.Item name="importCategory" label="Import Category">
+                                    <Select placeholder="Other Imported Materials" options={[
+                                      { value: 'PE_LINER', label: 'PE Liner' },
+                                      { value: 'TOOLING', label: 'Imported Tooling' },
+                                      { value: 'OTHER_IMPORTED', label: 'Other Imported Materials' },
+                                    ]} />
+                                  </Form.Item>
+                                  <Form.Item name="gramsPerMeter" label="Grams per Meter" extra="Used to convert kilograms to meters in the import planner.">
+                                    <InputNumber min={0.000001} max={999999999} precision={6} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </>
+                              )}
                             </div>
                           </Card>
 

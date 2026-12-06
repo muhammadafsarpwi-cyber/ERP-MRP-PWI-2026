@@ -10,10 +10,12 @@ import {
   IsIn,
   Min,
   IsArray,
+  Max,
+  ValidateIf,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { RouteType } from '../entities/item.entity';
+import { ItemImportCategory, ItemOrigin, RouteType } from '../entities/item.entity';
 import { IsUUID } from '../../../common/uuid-loose.validator';
 
 export const ROUTE_TYPES = Object.values(RouteType) as string[];
@@ -35,7 +37,26 @@ export interface RouteProcessRow {
   outputItemId?: string | null;
 }
 
-export class CreateItemDto {
+class ItemImportSettingsDto {
+  @ApiPropertyOptional({ enum: ItemOrigin })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(Object.values(ItemOrigin))
+  origin?: ItemOrigin;
+
+  @ApiPropertyOptional({ enum: ItemImportCategory, nullable: true })
+  @IsOptional()
+  @IsIn(Object.values(ItemImportCategory))
+  importCategory?: ItemImportCategory | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @Min(0.000001)
+  @Max(999_999_999)
+  gramsPerMeter?: number | null;
+}
+
+export class CreateItemDto extends ItemImportSettingsDto {
   @ApiProperty({ description: 'Company ID' })
   @IsUUID('loose')
   @IsNotEmpty()
@@ -574,7 +595,7 @@ export class CreateItemDto {
   sellingPrice?: number;
 }
 
-export class UpdateItemDto {
+export class UpdateItemDto extends ItemImportSettingsDto {
   @ApiPropertyOptional({ description: 'Company ID' })
   @IsUUID('loose')
   @IsOptional()

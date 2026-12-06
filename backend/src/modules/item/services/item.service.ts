@@ -4,6 +4,7 @@ import { Repository, Not, In, DataSource } from 'typeorm';
 import { populateAuditNames } from '../../organization/helpers/audit-names';
 import { randomUUID } from 'crypto';
 import { Item, ItemStatus, ItemType } from '../entities';
+import { ItemImportCategory, ItemOrigin } from '../entities/item.entity';
 import { CreateItemDto, UpdateItemDto, ItemFilterDto } from '../dto/item.dto';
 import { applyDivisionScopeFilter, assertDivisionInScope } from '../../../common/division-scope.util';
 import { Division, Section, Department } from '../../organization/entities';
@@ -617,6 +618,7 @@ export class ItemService implements OnModuleInit {
 
     const item = this.itemRepository.create({
       ...cleanDto,
+      importCategory: dto.origin === ItemOrigin.IMPORTED ? dto.importCategory ?? ItemImportCategory.OTHER_IMPORTED : null,
       id: newItemId,
       sku,
       barcode,
@@ -772,6 +774,9 @@ export class ItemService implements OnModuleInit {
           i.weight_per_piece AS "weightPerPiece",
           i.pieces_per_kg AS "piecesPerKg",
           i.weight_per_meter AS "weightPerMeter",
+          i.origin,
+          i.import_category AS "importCategory",
+          i.grams_per_meter AS "gramsPerMeter",
           i.finished_weight_per_meter AS "finishedWeightPerMeter",
           i.length_per_piece AS "lengthPerPiece",
           i.selling_price AS "sellingPrice",
@@ -919,6 +924,9 @@ export class ItemService implements OnModuleInit {
           'item.weightPerPiece',
           'item.piecesPerKg',
           'item.weightPerMeter',
+          'item.origin',
+          'item.importCategory',
+          'item.gramsPerMeter',
           'item.finishedWeightPerMeter',
           'item.packagingType',
           'item.packagingSize',
@@ -1001,6 +1009,9 @@ export class ItemService implements OnModuleInit {
           'item.weightPerPiece',
           'item.piecesPerKg',
           'item.weightPerMeter',
+          'item.origin',
+          'item.importCategory',
+          'item.gramsPerMeter',
           'item.finishedWeightPerMeter',
           'item.lengthPerPiece',
           'item.sourceItemId',
@@ -1489,6 +1500,11 @@ export class ItemService implements OnModuleInit {
     }
     this.cleanProcessAliases(scalarUpdate);
     Object.assign(scalarUpdate, processes);
+    if (dto.origin !== undefined || dto.importCategory !== undefined) {
+      scalarUpdate.importCategory = (dto.origin ?? item.origin) === ItemOrigin.IMPORTED
+        ? (dto.importCategory === undefined ? item.importCategory : dto.importCategory) ?? ItemImportCategory.OTHER_IMPORTED
+        : null;
+    }
 
     // Server-owned production OUT: a client-supplied productionOutItemId is
     // overridden so the backward-compat column always equals the current Item ID

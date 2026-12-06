@@ -30,6 +30,17 @@ export enum ItemStatus {
   DISCONTINUED = 'DISCONTINUED',
 }
 
+export enum ItemOrigin {
+  LOCAL = 'LOCAL',
+  IMPORTED = 'IMPORTED',
+}
+
+export enum ItemImportCategory {
+  PE_LINER = 'PE_LINER',
+  TOOLING = 'TOOLING',
+  OTHER_IMPORTED = 'OTHER_IMPORTED',
+}
+
 export enum RouteType {
   DIRECT_SPOKE = 'DIRECT_SPOKE',
   STANDARD_SPD = 'STANDARD_SPD',
@@ -43,6 +54,18 @@ import { ItemTypeMaster } from './item-type.entity';
 
 @Entity('items')
 export class Item extends BaseEntity {
+  @Column({ type: 'varchar', length: 12, default: ItemOrigin.LOCAL })
+  origin?: ItemOrigin;
+
+  @Column({ name: 'import_category', type: 'varchar', length: 24, nullable: true })
+  importCategory?: ItemImportCategory | null;
+
+  @Column({ name: 'grams_per_meter', type: 'numeric', precision: 15, scale: 6, nullable: true })
+  gramsPerMeter?: number | null;
+
+  @Column({ name: 'import_monthly_forecast', type: 'numeric', precision: 19, scale: 6, nullable: true })
+  importMonthlyForecast?: number | null;
+
   @Column({ name: 'company_id', type: 'uuid' })
   companyId: string;
 
