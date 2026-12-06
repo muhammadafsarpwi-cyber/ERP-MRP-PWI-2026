@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, NotFoundException, ForbiddenException, Logger, OnModuleInit, Optional, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, ForbiddenException, HttpException, ServiceUnavailableException, Logger, OnModuleInit, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { randomUUID } from 'crypto';
@@ -7,12 +7,14 @@ import { InventoryBalanceService } from './inventory-balance.service';
 import { BatchService } from './batch.service';
 import { PostOpeningStockDto } from '../dto';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { JournalType } from '../../finance/entities/finance-journal.entity';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 
 /** GL reference type of an Opening Stock batch journal (DR 1210 / CR 3900). */
 export const OPENING_STOCK_GL_REFERENCE = 'OPENING_STOCK';
 export const OPENING_BALANCE_EQUITY_ACCOUNT = '3900';
+const RAW_MATERIAL_INVENTORY_ACCOUNT = '1210';
 const OPENING_REASON_MIN = 5;
 
 /** Ledger reference types that belong to an Opening Stock batch. */
@@ -103,35 +105,86 @@ export class OpeningStockService implements OnModuleInit {
     actorId?: string | null,
     reason?: string | null,
   ): Promise<void> {
-    if (!this.autoPosting || typeof this.autoPosting.syncInventoryDocumentJournal !== 'function') return;
-    const valueRows: Array<{ value: string | number | null }> = await manager.query(
-      `SELECT COALESCE(SUM(CASE WHEN direction = 'IN' THEN COALESCE(total_cost, 0) ELSE -COALESCE(total_cost, 0) END), 0) AS value
-         FROM stock_ledger
-        WHERE company_id = $1 AND reference_id = $2 AND reference_type = ANY($3::text[])`,
-      [batch.company_id, batch.id, OPENING_BATCH_REF_TYPES],
+    if (!this.autoPosting) return;
+    const [journal] = await manager.query(
+      `WITH stock AS (
+         SELECT COALESCE(SUM(CASE WHEN direction = 'IN' THEN total_cost ELSE -total_cost END), 0) AS value
+           FROM stock_ledger
+          WHERE company_id = $1 AND reference_id = $2 AND reference_type = ANY($3::text[])
+       ), booked AS (
+         SELECT COALESCE(SUM(l.debit - l.credit), 0) AS value, COUNT(DISTINCT j.id) AS count
+           FROM finance_journals j
+           JOIN finance_journal_lines l ON l.journal_id = j.id
+           JOIN finance_accounts a ON a.id = l.account_id
+          WHERE j.company_id = $1 AND j.reference_id = $2 AND j.reference_type = ANY($4::text[])
+            AND j.status = 'POSTED' AND a.account_code = $5
+       )
+       SELECT stock.value AS target, booked.value AS booked, booked.count,
+              w.name AS warehouse_name, w.warehouse_code
+         FROM stock CROSS JOIN booked LEFT JOIN warehouses w ON w.id = $6`,
+      [batch.company_id, batch.id, OPENING_BATCH_REF_TYPES,
+        [OPENING_STOCK_GL_REFERENCE, `${OPENING_STOCK_GL_REFERENCE}_ADJUSTMENT`, `${OPENING_STOCK_GL_REFERENCE}_REVERSAL`],
+        RAW_MATERIAL_INVENTORY_ACCOUNT, batch.warehouse_id],
     );
-    const whRows: Array<{ name: string; code: string | null }> = await manager.query(
-      `SELECT name, warehouse_code AS code FROM warehouses WHERE id = $1 LIMIT 1`,
-      [batch.warehouse_id],
-    );
-    const wh = whRows?.[0];
-    const memo = wh ? `Warehouse: ${wh.code ? `${wh.code} ` : ''}${wh.name}`.trim() : '';
+    const delta = (Math.round(Number(journal.target) * 100) - Math.round(Number(journal.booked) * 100)) / 100;
+    if (delta === 0) return;
+
+    const adjustment = Number(journal.count) > 0;
+    const warehouse = [journal.warehouse_code, journal.warehouse_name].filter(Boolean).join(' ');
+    const description = [
+      `Opening Stock ${batch.reference_number}${adjustment ? ' adjustment' : ''}`,
+      reason && `Reason: ${reason}`,
+      warehouse && `Warehouse: ${warehouse}`,
+    ].filter(Boolean).join(' | ');
     const rawDate = batch.transaction_date instanceof Date ? batch.transaction_date.toISOString() : String(batch.transaction_date || '');
-    await this.autoPosting.syncInventoryDocumentJournal({
+    await this.autoPosting.postAutoJournal({
       manager,
       companyId: batch.company_id,
-      referenceType: OPENING_STOCK_GL_REFERENCE,
+      // Deployed finance journals accept GENERAL journal vouchers. The reference identifies Opening Stock.
+      journalType: JournalType.GENERAL,
+      voucherType: 'JV',
+      referenceType: adjustment ? `${OPENING_STOCK_GL_REFERENCE}_ADJUSTMENT` : OPENING_STOCK_GL_REFERENCE,
       referenceId: batch.id,
-      documentNumber: batch.reference_number,
-      documentLabel: 'Opening Stock',
       entryDate: rawDate ? new Date(`${rawDate.slice(0, 10)}T00:00:00`) : new Date(),
-      targetInventoryChange: Number(valueRows?.[0]?.value || 0),
-      offsetAccountCode: OPENING_BALANCE_EQUITY_ACCOUNT,
       divisionId: batch.division_id ?? null,
-      memo,
-      reason: reason ?? null,
-      actorId: actorId ?? null,
+      description: description.slice(0, 500),
+      actorId: actorId ?? undefined,
+      lines: [
+        { accountCode: RAW_MATERIAL_INVENTORY_ACCOUNT, debit: Math.max(delta, 0), credit: Math.max(-delta, 0), description: description.slice(0, 255) },
+        { accountCode: OPENING_BALANCE_EQUITY_ACCOUNT, debit: Math.max(-delta, 0), credit: Math.max(delta, 0), description: description.slice(0, 255) },
+      ],
     });
+  }
+
+  private postFailure(error: unknown, phase: OpeningStockPostPhase): HttpException {
+    if (error instanceof HttpException) return error;
+
+    const failure = error as { code?: string; message?: string } | undefined;
+    const code = failure?.code;
+    this.logger.error(`Opening stock posting failed during ${phase} (${code || 'unknown'}): ${failure?.message || 'no error details'}`);
+    switch (code) {
+      case '22001':
+        return new BadRequestException('A batch, lot, or serial reference is too long. Shorten it in the spreadsheet and try again.');
+      case '22003':
+        return new BadRequestException('A quantity, unit cost, or batch total exceeds the supported range. Check the values in the spreadsheet.');
+      case '22P02':
+      case '23503':
+        return new BadRequestException('An item, unit of measure, warehouse, or lot is no longer valid. Refresh the import and review the rows.');
+      case '23505':
+        return new ServiceUnavailableException('A stock or accounting record changed while this batch was posting. Refresh the import and try again.');
+      case '40001':
+      case '40P01':
+      case '55P03':
+      case '57014':
+        return new ServiceUnavailableException('The inventory database is busy. Wait a moment and try posting the batch again.');
+    }
+    if (code?.startsWith('08') || code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EPIPE') {
+      return new ServiceUnavailableException('The database connection was interrupted. Check Batch History before posting again.');
+    }
+    if (phase === 'finalizing') {
+      return new ServiceUnavailableException('The opening stock journal could not be saved. Ask an administrator to check the finance setup before retrying.');
+    }
+    return new ServiceUnavailableException('The database rejected the opening stock batch. Ask an administrator to review the posting error.');
   }
 
   private async batchById(manager: EntityManager, batchRowId: string | null | undefined): Promise<any | null> {
@@ -410,7 +463,8 @@ export class OpeningStockService implements OnModuleInit {
       throw new BadRequestException('Opening stock must have at least one line');
     }
 
-    onPhase?.('validating');
+    let phase: OpeningStockPostPhase = 'validating';
+    onPhase?.(phase);
     const companyId = (dto.companyId || DEFAULT_COMPANY_ID).toLowerCase();
     const warehouseId = dto.warehouseId.toLowerCase();
     const txDate = dto.transactionDate ? new Date(dto.transactionDate) : new Date();
@@ -443,29 +497,19 @@ export class OpeningStockService implements OnModuleInit {
 
     return this.dataSource.transaction(async (manager) => {
       await this.lockBatchReference(manager, companyId, dto.referenceNumber);
-      const resolvedUserId = await this.resolveErpUserId(manager, userId);
-      const [warehouse] = await manager.query(
-        'SELECT division_id FROM warehouses WHERE id = $1 AND company_id = $2',
-        [warehouseId, companyId],
+      const [scope] = await manager.query(
+        `SELECT w.division_id, b.id, b.status, b.line_count, b.total_quantity, b.total_value,
+                COALESCE((SELECT id FROM erp_users WHERE id = $4 OR auth_user_id = $4 LIMIT 1), $4::uuid) AS actor_id
+           FROM warehouses w
+           LEFT JOIN opening_stock_batches b
+             ON b.company_id = w.company_id AND b.warehouse_id = w.id AND b.reference_number = $3
+          WHERE w.company_id = $1 AND w.id = $2`,
+        [companyId, warehouseId, dto.referenceNumber, userId || null],
       );
-      if (!warehouse) throw new BadRequestException('The selected warehouse does not belong to this company.');
-      const divisionId = warehouse.division_id;
+      if (!scope) throw new BadRequestException('The selected warehouse does not belong to this company.');
+      const { division_id: divisionId, actor_id: resolvedUserId } = scope;
 
-      const existingBatchRows: Array<{
-        id: string;
-        status: string;
-        line_count: number;
-        total_quantity: string | number;
-        total_value: string | number;
-      }> = await manager.query(
-        `SELECT id, status, line_count, total_quantity, total_value
-           FROM opening_stock_batches
-          WHERE company_id = $1 AND reference_number = $2 AND warehouse_id = $3
-          LIMIT 1`,
-        [companyId, dto.referenceNumber, dto.warehouseId],
-      );
-
-      if (existingBatchRows?.[0]?.status === 'REVERSED') {
+      if (scope.status === 'REVERSED') {
         throw new BadRequestException(
           `Reference '${dto.referenceNumber}' already exists as REVERSED for this warehouse. Use a new reference number or restore that batch from Opening Stock History.`,
         );
@@ -509,11 +553,12 @@ export class OpeningStockService implements OnModuleInit {
         throw new BadRequestException(`Line #${stock.invalid_line}: Invalid item, unit of measure, location, or batch.`);
       }
 
-      const batchRowId = existingBatchRows[0]?.id || randomUUID();
-      const baseLineNo = Number(existingBatchRows[0]?.line_count || 0);
-      onPhase?.('writing');
+      const batchRowId = scope.id || randomUUID();
+      const baseLineNo = Number(scope.line_count || 0);
+      phase = 'writing';
+      onPhase?.(phase);
 
-      if (!existingBatchRows[0]) {
+      if (!scope.id) {
         await manager.query(
           `INSERT INTO opening_stock_batches (
              id, company_id, reference_number, warehouse_id, division_id, transaction_date,
@@ -577,7 +622,8 @@ export class OpeningStockService implements OnModuleInit {
 
       await this.writeOpeningBalances(manager, companyId, warehouseId, stock.balances, movements);
 
-      onPhase?.('finalizing');
+      phase = 'finalizing';
+      onPhase?.(phase);
       const firstRates = new Map<string, number>();
       let addedQty = 0;
       let addedVal = 0;
@@ -615,8 +661,8 @@ export class OpeningStockService implements OnModuleInit {
       }
 
       const nextLineCount = baseLineNo + results.length;
-      const nextTotalQty = Number((Number(existingBatchRows?.[0]?.total_quantity || 0) + addedQty).toFixed(4));
-      const nextTotalVal = Number((Number(existingBatchRows?.[0]?.total_value || 0) + addedVal).toFixed(4));
+      const nextTotalQty = Number((Number(scope.total_quantity || 0) + addedQty).toFixed(4));
+      const nextTotalVal = Number((Number(scope.total_value || 0) + addedVal).toFixed(4));
 
       await manager.query(
         `UPDATE opening_stock_batches
@@ -656,6 +702,8 @@ export class OpeningStockService implements OnModuleInit {
         totalValue: Number(addedVal.toFixed(2)),
         lines: results,
       };
+    }).catch((error: unknown) => {
+      throw this.postFailure(error, phase);
     });
   }
 

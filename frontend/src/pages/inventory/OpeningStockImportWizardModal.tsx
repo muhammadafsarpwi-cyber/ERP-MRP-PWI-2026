@@ -72,6 +72,23 @@ type PostingEvent =
   | { type: 'complete'; data: PostedBatch }
   | { type: 'error'; message: string | string[] };
 
+function postingErrorMessage(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trimStart().startsWith('{')) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (value && typeof value === 'object' && 'message' in value) value = value.message;
+  const messages = Array.isArray(value) ? value : [value];
+  return messages.filter((message): message is string => typeof message === 'string')
+    .map((message) => message.trim())
+    .filter((message) => message && !message.startsWith('<') &&
+      !/^(?:internal server error|internal error|an unexpected error occurred|opening stock could not be posted)(?:\s*\(500\))?[.\s]*$/i.test(message))
+    .join('\n') || undefined;
+}
+
 export interface OpeningStockImportWizardModalProps {
   open: boolean;
   onClose: () => void;
@@ -338,7 +355,8 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
     const ticker = window.setInterval(updateElapsed, 200);
     let consumed = 0;
     let result: PostedBatch | undefined;
-    let rejection: string | undefined;
+    let latestPhase: PostingPhase | undefined;
+    let failure: { status: 'error' | 'unknown'; message: string } | undefined;
     const readEvents = (text: string) => {
       let boundary = text.indexOf('\n', consumed);
       while (boundary !== -1) {
@@ -346,12 +364,19 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
         consumed = boundary + 1;
         const event = JSON.parse(record) as PostingEvent;
         if (event.type === 'progress') {
+          latestPhase = event.phase;
           updateElapsed();
           setPhase(event.phase);
         } else if (event.type === 'complete') {
           result = event.data;
         } else if (event.type === 'error') {
-          rejection = Array.isArray(event.message) ? event.message.join('. ') : event.message;
+          const detail = postingErrorMessage(event.message);
+          failure = {
+            status: 'error',
+            message: detail ?? (latestPhase === 'finalizing'
+              ? 'The batch failed during finalization. Ask an administrator to review the opening stock journal and posting logs.'
+              : 'The server rejected the opening stock batch. Review the validation preview or ask an administrator to check the posting logs.'),
+          };
         }
         boundary = text.indexOf('\n', consumed);
       }
@@ -390,16 +415,21 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
       });
       readEvents(response);
     } catch (error) {
-      const response = (error as { response?: { status: number; data?: string } }).response;
+      const response = (error as { response?: { status: number; data?: unknown } }).response;
       // Request rejection before posting begins is conclusive. A lost stream can
       // also happen after commit, so it must never be presented as a rollback.
       if (response && [400, 401, 403, 404, 413, 422].includes(response.status)) {
-        try {
-          const { message } = JSON.parse(response.data || '{}');
-          rejection = Array.isArray(message) ? message.join('. ') : message || 'The server rejected the import request.';
-        } catch {
-          rejection = 'The server rejected the import request.';
-        }
+        const hint = response.status === 401 || response.status === 403
+          ? 'Your session or permissions did not allow this import. Sign in again or ask an administrator for access.'
+          : response.status === 404 ? 'The import endpoint is unavailable. Ask an administrator to check the deployment.'
+          : response.status === 413 ? 'The batch exceeds the upload size limit. Reduce the number of rows and try again.'
+          : 'The server rejected the import request. Review the warehouse and rows in the validation preview.';
+        failure = { status: 'error', message: postingErrorMessage(response.data) ?? hint };
+      } else if (!failure) {
+        const reason = response && response.status >= 500
+          ? postingErrorMessage(response.data) ?? 'The server returned an error before confirming the import.'
+          : 'The connection ended before the server confirmed the result.';
+        failure = { status: 'unknown', message: `${reason} Check Batch History for ${cleanRef} before posting again.` };
       }
     } finally {
       window.clearInterval(ticker);
@@ -420,14 +450,14 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
       onBatchPosted(result);
     } else {
       setPostResult({
-        status: rejection ? 'error' : 'unknown',
+        status: failure?.status ?? 'unknown',
         referenceNumber: cleanRef,
         postedCount: 0,
         totalQuantity: 0,
         totalValue: 0,
         skippedCount: counts.skipped,
         failedCount: readyRows.length,
-        errorMessage: rejection,
+        errorMessage: failure?.message,
       });
     }
   };
@@ -972,7 +1002,11 @@ export const OpeningStockImportWizardModal: React.FC<OpeningStockImportWizardMod
                 status={postResult.status === 'error' ? 'error' : 'warning'}
                 icon={postResult.status === 'error' ? <CloseCircleOutlined style={{ color: token.colorError }} /> : undefined}
                 title={postResult.status === 'error' ? 'Opening Stock Import Failed' : 'Posting Status Unknown'}
-                subTitle={postResult.errorMessage || `Check Batch History for ${postResult.referenceNumber} before posting again.`}
+                subTitle={
+                  <span style={{ whiteSpace: 'pre-line' }}>
+                    {postResult.errorMessage || `Check Batch History for ${postResult.referenceNumber} before posting again.`}
+                  </span>
+                }
                 extra={[
                   postResult.status === 'error'
                     ? <Button key="back" type="primary" onClick={() => setStep(1)}>Back to Validation Preview</Button>
