@@ -305,6 +305,26 @@ const ProductCostingSheet: React.FC = () => {
   });
 
   const p = units.primaryFactor;
+  const showPackingCost = rows.some((row) => row.packingCost !== 0);
+
+  const recipeCost = (costPerBase: number) => (
+    <Text
+      title={`Cost per ${units.primaryLabel}`}
+      style={{ color: token.colorWarning, fontWeight: 600, whiteSpace: 'nowrap' }}
+    >
+      {fmtMoney(costPerBase * p)}
+    </Text>
+  );
+
+  const recipeBreakdown = (row: CostingRow, field: keyof CostingRecipe, costPerBase: number) => {
+    const recipe = recipes[row.product.itemId] ?? row.product.recipe;
+    return (
+      <Space direction="vertical" align="end" size={0}>
+        <Text>{fmtQty(recipe[field], 2)}</Text>
+        {recipeCost(costPerBase)}
+      </Space>
+    );
+  };
 
   const marginTag = (r: CostingRow) => {
     if (r.marginPct == null) return <Tag>No Price</Tag>;
@@ -849,19 +869,42 @@ const ProductCostingSheet: React.FC = () => {
                 dataSource={rows}
                 pagination={false}
                 style={{ marginTop: 8 }}
-                scroll={{ x: 600 }}
+                scroll={{ x: showPackingCost ? 700 : 600 }}
                 columns={[
                   { title: 'Product', key: 'p', render: (_, r) => <Text>{r.product.itemCode}</Text> },
-                  { title: `Steel (${division === 'CCD' ? 'g/M' : 'g/Pc'})`, key: 's', align: 'right', render: (_, r) => fmtQty(recipes[r.product.itemId]?.steelGrams ?? 0, 2) },
+                  {
+                    title: `Steel (${division === 'CCD' ? 'g/M' : 'g/Pc'})`,
+                    key: 's',
+                    align: 'right',
+                    render: (_, r) => recipeBreakdown(r, 'steelGrams', r.steelCost),
+                  },
                   ...(division === 'CCD'
                     ? ([
-                        { title: 'PE Liner (g/M)', key: 'l', align: 'right', render: (_: unknown, r: CostingRow) => fmtQty(recipes[r.product.itemId]?.linerGrams ?? 0, 2) },
-                        { title: 'PVC (g/M)', key: 'c', align: 'right', render: (_: unknown, r: CostingRow) => fmtQty(recipes[r.product.itemId]?.compoundGrams ?? 0, 2) },
+                        {
+                          title: 'PE Liner (g/M)', key: 'l', align: 'right',
+                          render: (_, r) => recipeBreakdown(r, 'linerGrams', r.linerCost),
+                        },
+                        {
+                          title: 'PVC (g/M)', key: 'c', align: 'right',
+                          render: (_, r) => recipeBreakdown(r, 'compoundGrams', r.compoundCost),
+                        },
                       ] as ColumnsType<CostingRow>)
                     : ([
-                        { title: 'Nipple (Rs./Gross)', key: 'n', align: 'right', render: (_: unknown, r: CostingRow) => fmtQty(recipes[r.product.itemId]?.nippleCostPerPack ?? 0, 2) },
+                        {
+                          title: 'Nipple (Rs./Gross)', key: 'n', align: 'right',
+                          render: (_, r) => recipeBreakdown(r, 'nippleCostPerPack', r.nippleCost),
+                        },
                       ] as ColumnsType<CostingRow>)),
-                  { title: 'Wastage %', key: 'w', align: 'right', render: (_, r) => fmtQty(recipes[r.product.itemId]?.wastagePct ?? 0, 2) },
+                  ...(showPackingCost ? ([
+                    {
+                      title: `Packing / ${units.primaryLabel}`, key: 'packing', align: 'right',
+                      render: (_, r) => recipeCost(r.packingCost),
+                    },
+                  ] as ColumnsType<CostingRow>) : []),
+                  {
+                    title: 'Wastage %', key: 'w', align: 'right',
+                    render: (_, r) => recipeBreakdown(r, 'wastagePct', r.wastageCost),
+                  },
                   { title: `Material / ${units.primaryLabel}`, key: 'm', align: 'right', render: (_, r) => <Text strong>{fmtMoney(r.materialCost * p)}</Text> },
                 ]}
               />
