@@ -25,6 +25,7 @@ import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
 import { ERPLine, DraggableResizableModal } from '../../components/shared';
+import PageHeader from '../../components/shared/PageHeader';
 import { printHtmlContent } from '../../utils/printTemplates';
 import PurchaseRequisitionItems from './PurchaseRequisitionItems';
 import { plannerImportNote } from './plannerImportDraft';
@@ -1298,82 +1299,81 @@ const PurchaseRequisitionManagement: React.FC = () => {
   return (
     <Card
       title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FileDoneOutlined style={{ fontSize: 20, color: '#10b981' }} />
-            <span style={{ fontWeight: 700, fontSize: 16 }}>Purchase Requisitions (PR)</span>
-          </div>
-
-          <Segmented
-            value={activeTab}
-            onChange={(val: any) => {
-              setActiveTab(val);
-              if (val === 'AUTO_SYSTEM') {
-                fetchSystemPrs();
-              }
-            }}
-            options={[
-              {
-                label: (
-                  <Space size={6}>
-                    <FileTextOutlined />
-                    <span>All Purchase Requisitions</span>
-                  </Space>
-                ),
-                value: 'STANDARD',
-              },
-              {
-                label: (
-                  <Space size={6}>
-                    <ThunderboltOutlined style={{ color: '#38bdf8' }} />
-                    <span style={{ fontWeight: 700 }}>System-Generated Pending PRs</span>
-                    {systemPrs.length > 0 && (
-                      <Badge
-                        count={systemPrs.length}
-                        overflowCount={99}
-                        style={{ backgroundColor: '#ef4444', borderColor: '#b91c1c', fontWeight: 800 }}
-                      />
-                    )}
-                  </Space>
-                ),
-                value: 'AUTO_SYSTEM',
-              },
-            ]}
-          />
-        </div>
+        <Segmented
+          value={activeTab}
+          onChange={(val: any) => {
+            setActiveTab(val);
+            if (val === 'AUTO_SYSTEM') {
+              fetchSystemPrs();
+            }
+          }}
+          options={[
+            {
+              label: (
+                <Space size={6}>
+                  <FileTextOutlined />
+                  <span>All Purchase Requisitions</span>
+                </Space>
+              ),
+              value: 'STANDARD',
+            },
+            {
+              label: (
+                <Space size={6}>
+                  <ThunderboltOutlined style={{ color: '#38bdf8' }} />
+                  <span style={{ fontWeight: 700 }}>System-Generated Pending PRs</span>
+                  {systemPrs.length > 0 && (
+                    <Badge
+                      count={systemPrs.length}
+                      overflowCount={99}
+                      style={{ backgroundColor: '#ef4444', borderColor: '#b91c1c', fontWeight: 800 }}
+                    />
+                  )}
+                </Space>
+              ),
+              value: 'AUTO_SYSTEM',
+            },
+          ]}
+        />
       }
       extra={
-        activeTab === 'AUTO_SYSTEM' ? (
-          <Space>
-            <Button
-              icon={<ReloadOutlined />}
-              onClick={fetchSystemPrs}
-              loading={systemLoading}
-            >
-              Refresh Queue
-            </Button>
-            <Button
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              onClick={handleRunEvaluation}
-              loading={evaluating}
-              style={{ background: '#0284c7', borderColor: '#0284c7', fontWeight: 700 }}
-            >
-              ⚡ Run Forecast Evaluation
-            </Button>
-          </Space>
-        ) : (
-          <Space>
-            <Button icon={<ReloadOutlined />} onClick={() => fetchData(page)}>
-              Refresh
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => handleCreate()} style={{ fontWeight: 600 }}>
-              Create PR
-            </Button>
-          </Space>
+        activeTab === 'AUTO_SYSTEM' && (
+          <Button
+            type="primary"
+            icon={<ThunderboltOutlined />}
+            onClick={handleRunEvaluation}
+            loading={evaluating}
+          >
+            Run Forecast Evaluation
+          </Button>
         )
       }
     >
+      <PageHeader
+        icon={<FileDoneOutlined />}
+        title="Purchase Requisitions"
+        extra={
+          <Space>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={activeTab === 'AUTO_SYSTEM' ? fetchSystemPrs : () => fetchData(page)}
+              loading={activeTab === 'AUTO_SYSTEM' ? systemLoading : loading}
+            >
+              Refresh
+            </Button>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                setActiveTab('STANDARD');
+                handleCreate();
+              }}
+            >
+              Create PR
+            </Button>
+          </Space>
+        }
+      />
       {activeTab === 'AUTO_SYSTEM' ? (
         <div>
           {/* Automated Replenishment KPI Metrics Grid */}
