@@ -53,6 +53,35 @@ export class CreateHrEmployeeDto {
   @ApiPropertyOptional() @IsString() @IsOptional() status?: string;
 }
 
+/**
+ * Update an employee (PATCH /hr/employees/:id). A real class so the global
+ * ValidationPipe validates and whitelists the body: `companyId` is not a
+ * member, so a client can never move an employee to another company, and any
+ * unknown field (id, isActive, audit columns...) is stripped.
+ * `monthlySalary` / `currency` additionally require `hr.payroll.update`.
+ */
+export class UpdateHrEmployeeDto {
+  @ApiPropertyOptional() @IsString() @IsOptional() @IsNotEmpty() @MaxLength(50) employeeCode?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @IsNotEmpty() @MaxLength(100) firstName?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(100) lastName?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(255) email?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(30) phone?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(30) cnic?: string;
+  @ApiPropertyOptional() @IsDateString() @IsOptional() dateOfBirth?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(20) gender?: string;
+  @ApiPropertyOptional() @IsUUID() @IsOptional() departmentId?: string;
+  @ApiPropertyOptional() @IsUUID() @IsOptional() designationId?: string;
+  @ApiPropertyOptional() @IsUUID() @IsOptional() managerId?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(30) employmentType?: string;
+  @ApiPropertyOptional() @IsDateString() @IsOptional() joinDate?: string;
+  @ApiPropertyOptional() @IsDateString() @IsOptional() terminationDate?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(255) jobTitle?: string;
+  @ApiPropertyOptional() @IsNumber({ maxDecimalPlaces: 4 }) @IsOptional() @Min(0) monthlySalary?: number;
+  @ApiPropertyOptional() @IsString() @IsOptional() @IsIn(['PKR', 'USD', 'EUR', 'GBP', 'AED', 'CNY']) currency?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() address?: string;
+  @ApiPropertyOptional() @IsString() @IsOptional() @IsIn(['ACTIVE', 'INACTIVE']) status?: string;
+}
+
 export class CreateHrAttendanceDto {
   @ApiProperty() @IsUUID() @IsNotEmpty() companyId: string;
   @ApiProperty() @IsUUID() @IsNotEmpty() employeeId: string;

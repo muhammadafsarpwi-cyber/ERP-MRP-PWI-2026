@@ -10,7 +10,7 @@ import { HrEmployeeTraining } from '../entities/hr-employee-training.entity';
 import { HrEmployeeDocument } from '../entities/hr-employee-document.entity';
 import { HrEmployeeHistory } from '../entities/hr-employee-history.entity';
 import {
-  CreateHrDesignationDto, CreateHrEmployeeDto, CreateHrAttendanceDto,
+  CreateHrDesignationDto, CreateHrEmployeeDto, UpdateHrEmployeeDto, CreateHrAttendanceDto,
   CreateHrLeaveRequestDto, UpdateHrLeaveRequestDto, ApproveHrLeaveDto, RejectHrLeaveDto,
   CreateHrLeaveTypeDto, CreateHrShiftDto, CreateHrHolidayDto,
   CreateHrShiftRosterDto, UpdateHrShiftRosterDto, HR_ASSIGNMENT_STATUSES,
@@ -1142,6 +1142,8 @@ export class HrService {
     return this.rosterRepo.save(rec);
   }
   async listDesignations(companyId: string) {
+    // Never query without a company: TypeORM drops an undefined filter.
+    if (!companyId) return [];
     return this.designationRepo.find({ where: { companyId }, order: { designationCode: 'ASC' } });
   }
 
@@ -1378,28 +1380,16 @@ export class HrService {
   }
 
   // ---- Employees ----
-  async getEmployeeLookup(authUserId?: string, departmentId?: string) {
+  async getEmployeeLookup(authUserId?: string, departmentId?: string, scopedCompanyId?: string) {
     try {
-      let companyId: string | null = null;
-      if (authUserId) {
-        try {
-          const user = await this.userRepo.findOne({ where: [{ authUserId }, { id: authUserId }] });
-          if (user?.defaultCompanyId) {
-            companyId = user.defaultCompanyId;
-          }
-        } catch {}
+      // The company always comes from the caller's own scope — never from
+      // "any employee's company" or a hardcoded id.
+      let companyId: string | null = scopedCompanyId || null;
+      if (!companyId && authUserId) {
+        const user = await this.userRepo.findOne({ where: [{ authUserId }, { id: authUserId }] });
+        companyId = user?.defaultCompanyId ?? null;
       }
-      if (!companyId) {
-        try {
-          const sampleEmp = await this.employeeRepo.findOne({ where: { status: 'ACTIVE' }, select: ['id', 'companyId'] });
-          if (sampleEmp?.companyId) {
-            companyId = sampleEmp.companyId;
-          }
-        } catch {}
-      }
-      if (!companyId) {
-        companyId = '7725aa04-a270-4314-9e82-90949cbe7791';
-      }
+      if (!companyId) return [];
 
       const cleanDeptId = (departmentId && departmentId !== 'undefined' && departmentId !== 'null' && departmentId.trim().length > 0)
         ? departmentId.trim()
@@ -1535,11 +1525,23 @@ export class HrService {
     return emp;
   }
 
-  async deleteEmployee(id: string) {
+  async deleteEmployee(id: string, actorUserId: string | null = null) {
     const emp = await this.employeeRepo.findOne({ where: { id } });
     if (!emp) throw new NotFoundException('Employee not found');
-    emp.status = emp.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
-    return this.employeeRepo.save(emp);
+    // DELETE only ever deactivates. Reactivation is an explicit status update
+    // (PATCH status=ACTIVE), never a side effect of a repeated delete.
+    if (emp.status === 'INACTIVE') {
+      throw new BadRequestException('Employee is already inactive');
+    }
+    const previous = emp.status;
+    emp.status = 'INACTIVE';
+    if (actorUserId) emp.updatedBy = actorUserId;
+    const saved = await this.employeeRepo.save(emp);
+    await this.historyRepo.save(this.historyRepo.create({
+      employeeId: id, changeType: 'STATUS_CHANGE', fromValue: previous, toValue: 'INACTIVE',
+      changeDate: new Date(), remarks: 'Deactivated', createdBy: actorUserId,
+    }));
+    return saved;
   }
 
   async createEmployee(dto: CreateHrEmployeeDto) {
@@ -1702,31 +1704,70 @@ export class HrService {
     return results;
   }
 
-  async updateEmployee(id: string, dto: Partial<CreateHrEmployeeDto> & { status?: string }) {
-    const emp = await this.employeeRepo.findOne({ where: { id } });
-    if (!emp) throw new NotFoundException('Employee not found');
-    const changes: { fromValue?: string; toValue?: string }[] = [];
-    if (dto.status && dto.status !== emp.status) changes.push({ fromValue: emp.status, toValue: dto.status });
-    if (dto.designationId && dto.designationId !== emp.designationId) changes.push({ fromValue: emp.designationId ?? undefined, toValue: dto.designationId });
-    Object.assign(emp, dto);
-    if (dto.dateOfBirth) {
-      emp.dateOfBirth = new Date(dto.dateOfBirth);
-    } else if (dto.dateOfBirth === null || dto.dateOfBirth === '') {
-      emp.dateOfBirth = null;
-    }
-    if (dto.joinDate) {
-      emp.joinDate = new Date(dto.joinDate);
-    } else if (dto.joinDate === null || dto.joinDate === '') {
-      emp.joinDate = null;
-    }
-    const saved = await this.employeeRepo.save(emp);
-    for (const c of changes) {
-      await this.historyRepo.save(this.historyRepo.create({
-        employeeId: id, changeType: 'STATUS_CHANGE', fromValue: c.fromValue ?? null, toValue: c.toValue ?? null,
-        changeDate: new Date(), remarks: 'Updated via employee edit',
-      }));
-    }
-    return this.findEmployee(saved.id);
+  /**
+   * Update an employee from a validated UpdateHrEmployeeDto. Only the listed
+   * fields are copied — never companyId, id or audit columns. Pay changes
+   * (monthlySalary / currency) must be authorised by the controller
+   * (`hr.payroll.update`) and are always written to the employee history.
+   */
+  async updateEmployee(id: string, dto: UpdateHrEmployeeDto, actorUserId: string | null = null) {
+    return this.employeeRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(HrEmployee);
+      const emp = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!emp) throw new NotFoundException('Employee not found');
+
+      const changes: Array<{ changeType: string; fromValue: string | null; toValue: string | null }> = [];
+      if (dto.status && dto.status !== emp.status) {
+        changes.push({ changeType: 'STATUS_CHANGE', fromValue: emp.status, toValue: dto.status });
+      }
+      if (dto.designationId && dto.designationId !== emp.designationId) {
+        changes.push({ changeType: 'DESIGNATION_CHANGE', fromValue: emp.designationId ?? null, toValue: dto.designationId });
+      }
+      if (dto.monthlySalary !== undefined && dto.monthlySalary !== null) {
+        const before = emp.monthlySalary != null ? Number(emp.monthlySalary) : null;
+        const after = Math.round(Number(dto.monthlySalary) * 10000) / 10000;
+        if (before === null || Math.abs(before - after) > 0.00005) {
+          changes.push({
+            changeType: 'SALARY_CHANGE',
+            fromValue: before === null ? null : before.toFixed(2),
+            toValue: after.toFixed(2),
+          });
+        }
+        emp.monthlySalary = after;
+      }
+      if (dto.currency && dto.currency !== emp.currency) {
+        changes.push({ changeType: 'CURRENCY_CHANGE', fromValue: emp.currency ?? null, toValue: dto.currency });
+        emp.currency = dto.currency;
+      }
+
+      const textFields = ['employeeCode', 'firstName', 'lastName', 'email', 'phone', 'cnic', 'gender',
+        'departmentId', 'designationId', 'managerId', 'employmentType', 'jobTitle', 'address', 'status'] as const;
+      for (const field of textFields) {
+        if (dto[field] !== undefined) (emp as any)[field] = dto[field];
+      }
+      if (dto.managerId && dto.managerId === emp.id) {
+        throw new BadRequestException('An employee cannot be their own manager');
+      }
+      if (dto.dateOfBirth !== undefined) emp.dateOfBirth = dto.dateOfBirth ? new Date(dto.dateOfBirth) : null;
+      if (dto.joinDate !== undefined) emp.joinDate = dto.joinDate ? new Date(dto.joinDate) : null;
+      if (dto.terminationDate !== undefined) emp.terminationDate = dto.terminationDate ? new Date(dto.terminationDate) : null;
+      if (actorUserId) emp.updatedBy = actorUserId;
+
+      const saved = await repo.save(emp);
+      const historyRepo = manager.getRepository(HrEmployeeHistory);
+      for (const c of changes) {
+        await historyRepo.save(historyRepo.create({
+          employeeId: id,
+          changeType: c.changeType,
+          fromValue: c.fromValue,
+          toValue: c.toValue,
+          changeDate: new Date(),
+          remarks: 'Updated via employee edit',
+          createdBy: actorUserId,
+        }));
+      }
+      return saved.id;
+    }).then((savedId) => this.findEmployee(savedId));
   }
 
   // ---- Attendance ----
@@ -1761,6 +1802,8 @@ export class HrService {
 
   // ---- Leave ----
   async listLeaveTypes(companyId: string) {
+    // Never query without a company: TypeORM drops an undefined filter.
+    if (!companyId) return [];
     return this.leaveTypeRepo.find({ where: { companyId }, order: { leaveCode: 'ASC' } });
   }
 
@@ -2284,6 +2327,8 @@ export class HrService {
 
   // ---- Shifts ----
   async listShifts(companyId: string) {
+    // Never query without a company: TypeORM drops an undefined filter.
+    if (!companyId) return [];
     return this.shiftRepo.find({ where: { companyId }, order: { shiftCode: 'ASC' } });
   }
 
@@ -2295,6 +2340,8 @@ export class HrService {
 
   // ---- Holidays ----
   async listHolidays(companyId: string) {
+    // Never query without a company: TypeORM drops an undefined filter.
+    if (!companyId) return [];
     return this.holidayRepo.find({ where: { companyId }, order: { holidayDate: 'ASC' } });
   }
 

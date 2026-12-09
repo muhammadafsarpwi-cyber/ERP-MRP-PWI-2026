@@ -74,6 +74,6 @@ export class HrEmployee extends BaseEntity {
   @Column({ name: 'monthly_salary', type: 'numeric', precision: 19, scale: 4, nullable: true })
   monthlySalary: number | null;
 
-  @Column({ type: 'varchar', length: 3, default: 'USD' })
+  @Column({ type: 'varchar', length: 3, default: 'PKR' })
   currency: string;
 }

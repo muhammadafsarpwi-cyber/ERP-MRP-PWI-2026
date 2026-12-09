@@ -13,6 +13,7 @@ import { ErpUser } from '../../user/entities/erp-user.entity';
 import { CreateOvertimeDto, UpdateOvertimeDto, ApproveOvertimeDto, RejectOvertimeDto } from '../dto';
 import crypto from 'crypto';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
+import { assertNotSelfApproval } from '../hr-self-approval.util';
 
 const HR_OT_BLOCKED_STATUSES = new Set(['LEAVE', 'HOLIDAY', 'WEEKEND']);
 
@@ -497,23 +498,48 @@ export class HrOvertimeService {
     const companyId = user.defaultCompanyId;
     if (!companyId) throw new BadRequestException('No default company configured for this account');
 
-    const rec = await this.otRepo.findOne({ where: { id, companyId, isActive: true } });
-    if (!rec) throw new NotFoundException('Overtime request not found');
-    if (rec.status !== 'PENDING') throw new BadRequestException('Only pending overtime requests can be approved');
+    // One transaction with a row lock: two approvers acting at the same time
+    // serialize here, and the second sees the request is no longer PENDING.
+    await this.otRepo.manager.transaction(async (manager) => {
+      const rec = await manager.findOne(HrOvertime, {
+        where: { id, companyId, isActive: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!rec) throw new NotFoundException('Overtime request not found');
+      if (rec.status !== 'PENDING') throw new BadRequestException('Only pending overtime requests can be approved');
 
-    const approvedHours = dto.approvedHours != null ? dto.approvedHours : Number(rec.requestedHours);
-    const changed: string[] = ['status'];
-    if (Number(approvedHours) !== Number(rec.requestedHours)) changed.push('approved_hours');
+      const employee = await manager.findOne(HrEmployee, { where: { id: rec.employeeId }, select: ['id', 'employeeCode'] });
+      assertNotSelfApproval(
+        user,
+        { submittedBy: rec.submittedBy, employeeId: rec.employeeId, employeeCode: employee?.employeeCode ?? null },
+        'overtime request',
+      );
 
-    rec.status = 'APPROVED';
-    rec.approvedHours = approvedHours;
-    rec.decidedBy = user.id;
-    rec.decidedAt = new Date();
-    rec.decisionRemarks = dto.remarks ?? null;
-    rec.updatedBy = user.id;
-    await this.otRepo.save(rec);
-    await this.recordTransition(user.id, companyId, rec, 'PENDING', 'APPROVED', changed, dto.remarks ?? null);
-    return this.getById(authUserId, rec.id);
+      const requested = Number(rec.requestedHours);
+      const approvedHours = dto.approvedHours != null ? Number(dto.approvedHours) : requested;
+      const changed: string[] = ['status'];
+      if (Math.abs(approvedHours - requested) > 0.0001) changed.push('approved_hours');
+
+      rec.status = 'APPROVED';
+      rec.approvedHours = approvedHours;
+      rec.decidedBy = user.id;
+      rec.decidedAt = new Date();
+      rec.decisionRemarks = dto.remarks ?? null;
+      rec.updatedBy = user.id;
+      const saved = await manager.save(HrOvertime, rec);
+      await manager.save(HrOvertimeHistory, manager.create(HrOvertimeHistory, {
+        companyId,
+        overtimeId: saved.id,
+        fromStatus: 'PENDING',
+        toStatus: 'APPROVED',
+        requestedHours: saved.requestedHours,
+        approvedHours: saved.approvedHours,
+        remarks: dto.remarks ?? null,
+        changedFields: changed,
+        createdBy: user.id,
+      }));
+    });
+    return this.getById(authUserId, id);
   }
 
   async reject(authUserId: string, id: string, dto: RejectOvertimeDto) {

@@ -1,5 +1,5 @@
 export {
-  CreateHrDesignationDto, CreateHrEmployeeDto, CreateHrAttendanceDto,
+  CreateHrDesignationDto, CreateHrEmployeeDto, UpdateHrEmployeeDto, CreateHrAttendanceDto,
   CreateHrLeaveRequestDto, UpdateHrLeaveRequestDto, ApproveHrLeaveDto, RejectHrLeaveDto,
   CreateHrLeaveTypeDto, CreateHrShiftDto, CreateHrHolidayDto,
   GetMyAttendanceDto, GetAttendanceRegisterDto, HR_ATTENDANCE_STATUSES,

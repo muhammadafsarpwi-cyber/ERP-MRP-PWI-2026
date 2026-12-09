@@ -15,7 +15,7 @@ import { HrEmployee } from './hr-employee.entity';
  *
  * Disbursed/recovered amounts move ONLY through their dedicated services,
  * inside a DB transaction together with the finance journal that records the
- * actual money movement (reference_type = 'EMPLOYEE_ADVANCE', DR 1100 / CR 1000).
+ * actual money movement (reference_type = 'EMPLOYEE_ADVANCE', DR 1180 Employee Advances / CR 1000).
  */
 @Entity('hr_advances')
 export class HrAdvance extends BaseEntity {
@@ -47,7 +47,7 @@ export class HrAdvance extends BaseEntity {
   @Column({ name: 'recovered_amount', type: 'numeric', precision: 19, scale: 4, default: 0 })
   recoveredAmount: string | number;
 
-  @Column({ type: 'varchar', length: 3, default: 'USD' })
+  @Column({ type: 'varchar', length: 3, default: 'PKR' })
   currency: string;
 
   @Column({ type: 'varchar', length: 255 })

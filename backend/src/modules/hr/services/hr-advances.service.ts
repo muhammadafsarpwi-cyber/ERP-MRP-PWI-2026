@@ -11,7 +11,7 @@ import { Department } from '../../organization/entities/department.entity';
 import { Division } from '../../organization/entities/division.entity';
 import { Section } from '../../organization/entities/section.entity';
 import { ErpUser } from '../../user/entities/erp-user.entity';
-import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
+import { FinanceAutoPostingService, EMPLOYEE_ADVANCES_ACCOUNT_CODE } from '../../finance/services/finance-auto-posting.service';
 import { JournalType } from '../../finance/entities/finance-journal.entity';
 import {
   CreateAdvanceDto, UpdateAdvanceDto, ApproveAdvanceDto, RejectAdvanceDto,
@@ -19,6 +19,7 @@ import {
 } from '../dto';
 import crypto from 'crypto';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
+import { assertNotSelfApproval } from '../hr-self-approval.util';
 
 /**
  * Statuses that occupy the DB partial-unique slot for (company, employee,
@@ -57,10 +58,10 @@ function fmt(d: Date): string {
  *    ledger, so the single-allowed-transition-under-lock IS the idempotency
  *    guard; a retry re-reads the row, sees DISBURSED / a consumed balance, and
  *    fails without touching the journals or balances).
- *  - Account mapping (existing chart of accounts only, no new COA rows;
+ *  - Account mapping (1180 Employee Advances is a dedicated current asset;
  *    2200 is a LIABILITY account and is never used):
- *      disbursement PAYMENT -> DR 1100 Accounts Receivable, CR 1000 Cash
- *      recovery      RECEIPT -> DR 1000 Cash, CR 1100 Accounts Receivable
+ *      disbursement PAYMENT -> DR 1180 Employee Advances, CR 1000 Cash
+ *      recovery      RECEIPT -> DR 1000 Cash, CR 1180 Employee Advances
  */
 @Injectable()
 export class HrAdvancesService {
@@ -117,7 +118,7 @@ export class HrAdvancesService {
   /** Resolve the advance currency from the employee master (source of truth). */
   private currencyOf(employee: HrEmployee): string {
     const c = employee.currency;
-    return c && /^[A-Z]{3}$/.test(c) ? c : 'USD';
+    return c && /^[A-Z]{3}$/.test(c) ? c : 'PKR';
   }
 
   private assertValidDate(dateStr: string): Date {
@@ -634,6 +635,13 @@ export class HrAdvancesService {
       const rec = await this.loadAdvanceForUpdate(manager, companyId, id);
       if (rec.status !== 'PENDING') throw new BadRequestException('Only pending advance requests can be approved');
 
+      const employee = await manager.findOne(HrEmployee, { where: { id: rec.employeeId }, select: ['id', 'employeeCode'] });
+      assertNotSelfApproval(
+        user,
+        { submittedBy: rec.requestedBy, employeeId: rec.employeeId, employeeCode: employee?.employeeCode ?? null },
+        'advance request',
+      );
+
       const approvedAmount = round4(dto.approvedAmount != null ? dto.approvedAmount : Number(rec.requestedAmount));
       this.assertPositiveAmount(approvedAmount, 'approvedAmount');
       if (approvedAmount - Number(rec.requestedAmount) > 0.0001) {
@@ -710,9 +718,10 @@ export class HrAdvancesService {
 
   /**
    * Posts a balanced journal through the existing finance auto-posting service
-   * inside the caller's transaction. Account mapping uses ONLY existing seeded
-   * accounts (DR 1100 Accounts Receivable / CR 1000 Cash on disbursement, the
-   * mirror on recovery; 2200 is a liability account and is never touched).
+   * inside the caller's transaction. Disbursement: DR 1180 Employee Advances /
+   * CR 1000 Cash; recovery is the mirror. Customer AR (1100) is never touched,
+   * so staff advances stay out of customer receivables and ageing. 1180 is part
+   * of the corporate chart seed and is created on first use if missing.
    * Throws if the company has no chart rows -> the whole transaction rolls back.
    */
   private async postMoneyJournal(manager: EntityManager, opts: {
@@ -735,7 +744,7 @@ export class HrAdvancesService {
         actorId,
         manager,
         lines: [
-          { accountCode: '1100', debit: amount, credit: 0, description: `Employee advance receivable - ${refNo}` },
+          { accountCode: EMPLOYEE_ADVANCES_ACCOUNT_CODE, debit: amount, credit: 0, description: `Employee advance receivable - ${refNo}` },
           { accountCode: '1000', debit: 0, credit: amount, description: `Cash paid to employee - ${refNo}` },
         ],
       });
@@ -751,7 +760,7 @@ export class HrAdvancesService {
         manager,
         lines: [
           { accountCode: '1000', debit: amount, credit: 0, description: `Cash received from employee - ${refNo}` },
-          { accountCode: '1100', debit: 0, credit: amount, description: `Employee advance recovered - ${refNo}` },
+          { accountCode: EMPLOYEE_ADVANCES_ACCOUNT_CODE, debit: 0, credit: amount, description: `Employee advance recovered - ${refNo}` },
         ],
       });
     }
@@ -759,7 +768,7 @@ export class HrAdvancesService {
 
   /**
    * Full disbursement: APPROVED -> DISBURSED posting exactly the approved
-   * amount, with exactly one PAYMENT journal (DR 1100 / CR 1000) committed in
+   * amount, with exactly one PAYMENT journal (DR 1180 / CR 1000) committed in
    * the same transaction. The row lock + the single-allowed transition make a
    * second (or concurrent) disbursement fail safely — it re-reads DISBURSED and
    * never touches the journal, the balance or the recovered amount.
@@ -800,7 +809,7 @@ export class HrAdvancesService {
   /**
    * Recovery: DISBURSED -> PARTIALLY_RECOVERED / RECOVERED (and
    * PARTIALLY_RECOVERED -> RECOVERED), with exactly one RECEIPT journal
-   * (DR 1000 / CR 1100) per recovery in the same transaction. The row lock
+   * (DR 1000 / CR 1180) per recovery in the same transaction. The row lock
    * serializes concurrent recoveries so outstanding can never be over-consumed
    * (recoveredAmount can never exceed disbursedAmount).
    */
@@ -878,7 +887,7 @@ function mapAdvanceRow(row: Record<string, unknown>) {
     disbursedAmount: round4(row.disbursed_amount),
     recoveredAmount: round4(row.recovered_amount),
     outstandingAmount: round4(row.outstanding_amount),
-    currency: String(row.currency ?? 'USD'),
+    currency: String(row.currency ?? 'PKR'),
     reason: String(row.reason),
     remarks: (row.remarks as string | null) ?? null,
     decisionRemarks: (row.decision_remarks as string | null) ?? null,

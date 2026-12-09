@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Delete, Param, Query, Body, UseGuards, Request, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Param, Query, Body, UseGuards, Request, HttpCode, HttpStatus, ForbiddenException, Optional } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { HrService } from '../services/hr.service';
 import { HrRegularizationsService } from '../services/hr-regularizations.service';
@@ -6,8 +6,12 @@ import { HrOvertimeService } from '../services/hr-overtime.service';
 import { HrAdvancesService } from '../services/hr-advances.service';
 import { HrDivisionScopeService } from '../services/hr-division-scope.service';
 import { resolveScopedCompanyId } from '../../../common/company-scope.util';
+import { PermissionService } from '../../permission/services/permission.service';
 import {
-  CreateHrDesignationDto, CreateHrEmployeeDto, CreateHrAttendanceDto,
+  HR_PAYROLL_UPDATE_PERMISSION, HR_PAYROLL_VIEW_PERMISSION, stripEmployeePay, stripEmployeePayRows,
+} from '../hr-pay-privacy.util';
+import {
+  CreateHrDesignationDto, CreateHrEmployeeDto, UpdateHrEmployeeDto, CreateHrAttendanceDto,
   CreateHrLeaveRequestDto, UpdateHrLeaveRequestDto, ApproveHrLeaveDto, RejectHrLeaveDto,
   CreateHrLeaveTypeDto, CreateHrShiftDto, CreateHrHolidayDto,
   GetMyAttendanceDto, GetAttendanceRegisterDto, GetShiftRosterDto, GetLiveMapDto,
@@ -37,7 +41,37 @@ export class HrController {
     // H5: every HR record is checked against the caller's divisions through
     // its employee (employee → department → division).
     private readonly hrScope: HrDivisionScopeService,
+    // Salary privacy: pay fields are returned only to `hr.payroll.view`
+    // holders. Optional so unit tests may omit it (then pay is always hidden).
+    @Optional() private readonly permissionService?: PermissionService,
   ) {}
+
+  /** True when the caller holds the given payroll permission. */
+  private async hasPayrollPermission(req: any, code: string): Promise<boolean> {
+    const userId = req?.erpUser?.id;
+    if (!userId || !this.permissionService) return false;
+    try {
+      return await this.permissionService.checkUserPermission(userId, code);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Strips pay fields from employee-shaped data unless the caller holds `hr.payroll.view`. */
+  private async maskPay<T>(req: any, data: T): Promise<T> {
+    if (await this.hasPayrollPermission(req, HR_PAYROLL_VIEW_PERMISSION)) return data;
+    if (Array.isArray(data)) return stripEmployeePayRows(data) as unknown as T;
+    return stripEmployeePay(data);
+  }
+
+  /** Pay fields may be written only by `hr.payroll.update` holders. */
+  private async assertPayWriteAllowed(req: any, dto: { monthlySalary?: unknown; currency?: unknown }): Promise<void> {
+    const touchesPay = (dto?.monthlySalary !== undefined && dto?.monthlySalary !== null) || dto?.currency !== undefined;
+    if (!touchesPay) return;
+    if (!(await this.hasPayrollPermission(req, HR_PAYROLL_UPDATE_PERMISSION))) {
+      throw new ForbiddenException(`Missing required permission: ${HR_PAYROLL_UPDATE_PERMISSION} (salary and currency changes)`);
+    }
+  }
 
   // ---- Shift Roster ----
   @Get('shift-roster/options')
@@ -115,16 +149,16 @@ export class HrController {
   @Get('designations')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.designation.view')
-  async listDesignations(@Query('companyId') companyId: string) {
-    const data = await this.hrService.listDesignations(companyId);
+  async listDesignations(@Query('companyId') companyId: string, @Request() req: any) {
+    const data = await this.hrService.listDesignations(resolveScopedCompanyId(req, companyId));
     return { success: true, data };
   }
 
   @Post('designations')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.designation.manage')
-  async createDesignation(@Body() dto: CreateHrDesignationDto) {
-    const data = await this.hrService.createDesignation(dto);
+  async createDesignation(@Body() dto: CreateHrDesignationDto, @Request() req: any) {
+    const data = await this.hrService.createDesignation({ ...dto, companyId: resolveScopedCompanyId(req, dto.companyId) });
     return { success: true, data, message: 'Designation created' };
   }
 
@@ -149,7 +183,7 @@ export class HrController {
   )
   async employeeLookup(@Request() req: any, @Query('departmentId') departmentId?: string) {
     try {
-      const data = await this.hrScope.filterEmployeeRows(req, await this.hrService.getEmployeeLookup(req.user?.id, departmentId));
+      const data = await this.hrScope.filterEmployeeRows(req, await this.hrService.getEmployeeLookup(req.user?.id, departmentId, resolveScopedCompanyId(req)));
       return { success: true, data: Array.isArray(data) ? data : [] };
     } catch {
       return { success: true, data: [] };
@@ -169,6 +203,7 @@ export class HrController {
     // req.user has no defaultCompanyId (it fell through to a hardcoded company); use the scoped company.
     const effectiveCompanyId = resolveScopedCompanyId(req, companyId);
     const result = await this.hrService.listEmployees(effectiveCompanyId, { page, limit, search, status, departmentId, designationId, divisionId, sectionId, allowedDivisionIds: this.hrScope.access(req) });
+    await this.maskPay(req, result.data);
     return { success: true, ...result };
   }
 
@@ -177,7 +212,7 @@ export class HrController {
   @RequirePermission('hr.employee.view')
   async findEmployee(@Param('id') id: string, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'employee', id);
-    const data = await this.hrService.findEmployee(id);
+    const data = await this.maskPay(req, await this.hrService.findEmployee(id));
     return { success: true, data };
   }
 
@@ -186,7 +221,8 @@ export class HrController {
   @RequirePermission('hr.employee.create')
   async createEmployee(@Body() dto: CreateHrEmployeeDto, @Request() req: any) {
     await this.hrScope.assertBody(req, dto);
-    const data = await this.hrService.createEmployee(dto);
+    await this.assertPayWriteAllowed(req, dto);
+    const data = await this.maskPay(req, await this.hrService.createEmployee({ ...dto, companyId: resolveScopedCompanyId(req, dto.companyId) }));
     return { success: true, data, message: 'Employee created' };
   }
 
@@ -202,10 +238,11 @@ export class HrController {
   @Patch('employees/:id')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.employee.update')
-  async updateEmployee(@Param('id') id: string, @Body() dto: Partial<CreateHrEmployeeDto>, @Request() req: any) {
+  async updateEmployee(@Param('id') id: string, @Body() dto: UpdateHrEmployeeDto, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'employee', id);
     await this.hrScope.assertBody(req, dto);
-    const data = await this.hrService.updateEmployee(id, dto);
+    await this.assertPayWriteAllowed(req, dto);
+    const data = await this.maskPay(req, await this.hrService.updateEmployee(id, dto, req.erpUser?.id ?? null));
     return { success: true, data, message: 'Employee updated' };
   }
 
@@ -214,8 +251,8 @@ export class HrController {
   @RequirePermission('hr.employee.delete')
   async deleteEmployee(@Param('id') id: string, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'employee', id);
-    const data = await this.hrService.deleteEmployee(id);
-    return { success: true, data, message: 'Employee status toggled' };
+    const data = await this.maskPay(req, await this.hrService.deleteEmployee(id, req.erpUser?.id ?? null));
+    return { success: true, data, message: 'Employee deactivated' };
   }
 
   @Post('employees/:id/skills')
@@ -289,6 +326,7 @@ export class HrController {
     @Request() req?: any,
   ) {
     const result = await this.hrService.listAttendance(resolveScopedCompanyId(req, companyId), { page, limit, employeeId, from, to, allowedDivisionIds: this.hrScope.access(req) });
+    await this.maskPay(req, result.data);
     return { success: true, ...result };
   }
 
@@ -305,16 +343,16 @@ export class HrController {
   @Get('leave-types')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.leave.view')
-  async listLeaveTypes(@Query('companyId') companyId: string) {
-    const data = await this.hrService.listLeaveTypes(companyId);
+  async listLeaveTypes(@Query('companyId') companyId: string, @Request() req: any) {
+    const data = await this.hrService.listLeaveTypes(resolveScopedCompanyId(req, companyId));
     return { success: true, data };
   }
 
   @Post('leave-types')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.leave.manage')
-  async createLeaveType(@Body() dto: CreateHrLeaveTypeDto) {
-    const data = await this.hrService.createLeaveType(dto);
+  async createLeaveType(@Body() dto: CreateHrLeaveTypeDto, @Request() req: any) {
+    const data = await this.hrService.createLeaveType({ ...dto, companyId: resolveScopedCompanyId(req, dto.companyId) });
     return { success: true, data, message: 'Leave type created' };
   }
 
@@ -406,16 +444,16 @@ export class HrController {
   @Get('shifts')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.view')
-  async listShifts(@Query('companyId') companyId: string) {
-    const data = await this.hrService.listShifts(companyId);
+  async listShifts(@Query('companyId') companyId: string, @Request() req: any) {
+    const data = await this.hrService.listShifts(resolveScopedCompanyId(req, companyId));
     return { success: true, data };
   }
 
   @Post('shifts')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.manage')
-  async createShift(@Body() dto: CreateHrShiftDto) {
-    const data = await this.hrService.createShift(dto);
+  async createShift(@Body() dto: CreateHrShiftDto, @Request() req: any) {
+    const data = await this.hrService.createShift({ ...dto, companyId: resolveScopedCompanyId(req, dto.companyId) });
     return { success: true, data, message: 'Shift created' };
   }
 
@@ -423,16 +461,16 @@ export class HrController {
   @Get('holidays')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.view')
-  async listHolidays(@Query('companyId') companyId: string) {
-    const data = await this.hrService.listHolidays(companyId);
+  async listHolidays(@Query('companyId') companyId: string, @Request() req: any) {
+    const data = await this.hrService.listHolidays(resolveScopedCompanyId(req, companyId));
     return { success: true, data };
   }
 
   @Post('holidays')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.attendance.manage')
-  async createHoliday(@Body() dto: CreateHrHolidayDto) {
-    const data = await this.hrService.createHoliday(dto);
+  async createHoliday(@Body() dto: CreateHrHolidayDto, @Request() req: any) {
+    const data = await this.hrService.createHoliday({ ...dto, companyId: resolveScopedCompanyId(req, dto.companyId) });
     return { success: true, data, message: 'Holiday created' };
   }
 

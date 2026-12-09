@@ -700,7 +700,9 @@ const EmployeesPage: React.FC = () => {
       };
 
       if (editingEmployee) {
-        await apiService.patch(`/hr/employees/${editingEmployee.id}`, payload);
+        // The company is fixed server-side on update; never send it.
+        const { companyId: _companyId, ...updatePayload } = payload;
+        await apiService.patch(`/hr/employees/${editingEmployee.id}`, updatePayload);
         message.success(`Employee ${payload.employeeCode} updated successfully`);
       } else {
         await apiService.post('/hr/employees', payload);
@@ -727,9 +729,14 @@ const EmployeesPage: React.FC = () => {
 
   const handleToggleStatus = async (emp: Employee) => {
     try {
-      await apiService.delete(`/hr/employees/${emp.id}`);
       const newStatus = emp.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
-      message.success(`Employee ${emp.employeeCode} status set to ${newStatus}`);
+      // DELETE only deactivates; reactivation is an explicit status update.
+      if (newStatus === 'INACTIVE') {
+        await apiService.delete(`/hr/employees/${emp.id}`);
+      } else {
+        await apiService.patch(`/hr/employees/${emp.id}`, { status: 'ACTIVE' });
+      }
+      message.success(`Employee ${emp.employeeCode} ${newStatus === 'ACTIVE' ? 'activated' : 'deactivated'}`);
       void fetchData(page);
       void fetchAllSummary();
       if (selectedEmployee && selectedEmployee.id === emp.id) {

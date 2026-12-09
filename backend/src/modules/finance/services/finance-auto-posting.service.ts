@@ -31,6 +31,9 @@ interface CorporateCoaSeedItem {
   isAp?: boolean;
 }
 
+/** Current-asset account for employee advances and loans (never customer AR 1100). */
+export const EMPLOYEE_ADVANCES_ACCOUNT_CODE = '1180';
+
 export const CORPORATE_COA_SEED: CorporateCoaSeedItem[] = [
   { code: '1000', name: 'Cash in Hand', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET', isBankCash: true },
   { code: '1010', name: 'Bank Accounts', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET', isBankCash: true },
@@ -40,6 +43,8 @@ export const CORPORATE_COA_SEED: CorporateCoaSeedItem[] = [
   { code: '1100', name: 'Accounts Receivable', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET', isAr: true },
   { code: '1160', name: 'Input Sales Tax (GST Receivable)', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET' },
   { code: '1170', name: 'Advance Income Tax (WHT)', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET' },
+  // Staff advances / loans receivable — kept apart from customer AR (1100).
+  { code: '1180', name: 'Employee Advances', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET' },
   { code: '1200', name: 'Inventory Control', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET' },
   { code: '1210', name: 'Raw Material Inventory', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET', parentCode: '1200' },
   { code: '1220', name: 'WIP Inventory', type: AccountType.ASSET, nb: NormalBalance.DEBIT, groupClass: 'ASSET', parentCode: '1200' },
