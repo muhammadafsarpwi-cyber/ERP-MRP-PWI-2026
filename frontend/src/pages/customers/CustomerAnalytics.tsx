@@ -8,7 +8,7 @@ import {
   SearchOutlined, ReloadOutlined, AppstoreOutlined, UnorderedListOutlined,
   TrophyOutlined, ShoppingCartOutlined, RocketOutlined, BarChartOutlined,
   UserOutlined, TagOutlined, DollarOutlined, InboxOutlined,
-  LeftOutlined, RightOutlined, RightCircleOutlined, ClockCircleOutlined, CheckCircleOutlined,
+  LeftOutlined, RightOutlined, RightCircleOutlined, ClockCircleOutlined, CheckCircleOutlined, CheckCircleFilled,
   FileTextOutlined, ArrowLeftOutlined, FolderOpenOutlined, ContainerOutlined, TableOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
@@ -127,6 +127,17 @@ export interface SocContractSummary {
   totalOverDispatchedCartons?: number;
   primaryUom?: string;
   packagingUnitCode?: string;
+}
+
+function isSocComplete(soc: SocContractSummary): boolean {
+  if (['CLOSED', 'COMPLETED', 'DELIVERED'].includes(soc.status.trim().toUpperCase())) return true;
+
+  const hasOverDispatchWarning = (soc.totalOverDispatchedQty ?? 0) > 0
+    || soc.items.some((item) => (item.excessDispatchQty ?? 0) > 0);
+  return soc.totalToPackQty <= 0
+    && soc.totalReadyToDispatchQty <= 0
+    && soc.totalDispatchedQty >= soc.totalOrderedQty
+    && !hasOverDispatchWarning;
 }
 
 interface CustomerStat {
@@ -4184,17 +4195,35 @@ const CustomerAnalytics: React.FC = () => {
                   </button>
 
                   {selectedCustomerModal.socContracts && selectedCustomerModal.socContracts.length > 1 && (
-                    <div className="ca-soc-Quick-pills">
-                      {selectedCustomerModal.socContracts.map((s) => (
-                        <button
-                          key={s.socNumber}
-                          type="button"
-                          className={`ca-soc-pill ${s.socNumber === selectedSocContract.socNumber ? 'active' : ''}`}
-                          onClick={() => setSelectedSocNumber(s.socNumber)}
-                        >
-                          {s.socNumber}
-                        </button>
-                      ))}
+                    <div className="ca-soc-Quick-pills" role="group" aria-label="Sales order contracts" style={{ gap: token.marginXS }}>
+                      {selectedCustomerModal.socContracts.map((soc) => {
+                        const selected = soc.socNumber === selectedSocContract.socNumber;
+                        const completed = isSocComplete(soc);
+                        const borderColor = completed
+                          ? selected ? token.colorSuccess : token.colorSuccessBorder
+                          : selected ? token.colorPrimary : token.colorBorder;
+                        return (
+                          <Button
+                            key={soc.socNumber}
+                            size="small"
+                            aria-pressed={selected}
+                            aria-label={completed ? `${soc.socNumber}, Completed` : soc.socNumber}
+                            onClick={() => setSelectedSocNumber(soc.socNumber)}
+                            icon={completed && <CheckCircleFilled style={{ color: token.colorSuccessText }} />}
+                            style={{
+                              height: token.controlHeightSM,
+                              paddingInline: token.paddingSM,
+                              fontWeight: token.fontWeightStrong,
+                              background: completed ? token.colorSuccessBg : selected ? token.colorPrimaryBg : token.colorBgContainer,
+                              color: completed ? token.colorSuccessText : selected ? token.colorPrimaryText : token.colorText,
+                              borderColor,
+                              boxShadow: selected ? `inset 0 0 0 1px ${borderColor}` : 'none',
+                            }}
+                          >
+                            {soc.socNumber}
+                          </Button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
