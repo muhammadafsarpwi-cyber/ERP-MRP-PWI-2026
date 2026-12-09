@@ -1,6 +1,6 @@
 import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
-import { isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
+import { exactPackingSocPatterns, isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
 import { normalizeSoc as normalizePackingSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
@@ -412,6 +412,7 @@ export class ProductionEntryService {
     allDates?: boolean;
     /** Packing stock only (Without-Nipple + Safety Stock batches), any date. */
     stockView?: boolean;
+    packingSocNo?: string;
   }): Promise<{
     data: ProductionEntry[];
     total: number;
@@ -463,10 +464,13 @@ export class ProductionEntryService {
       warehouseId,
       allDates,
       stockView,
+      packingSocNo,
     } = filters || {};
 
+    const packingSocFilter = exactPackingSocPatterns(packingSocNo);
+
     const hasExplicitDateWindow = Boolean(dateFrom || dateTo);
-    const hasNarrowingFilter = Boolean(search?.trim() || productionOrderId || machineId || itemId || stockView);
+    const hasNarrowingFilter = Boolean(search?.trim() || productionOrderId || machineId || itemId || stockView || packingSocFilter);
     const effectiveDateFrom =
       dateFrom ||
       (!hasExplicitDateWindow && !hasNarrowingFilter && !allDates
@@ -557,6 +561,9 @@ export class ProductionEntryService {
       );
     }
 
+    const packingSocCondition = "pe.machineNo ILIKE 'HAND-PACK%' AND pe.remarks ~* :socTag";
+    if (packingSocFilter) qb.andWhere(packingSocCondition, { socTag: packingSocFilter.tag });
+
     // Build overall summary query matching all organization/date/search filters before pagination & chevron filtering
     const summaryQb = this.entryRepo.createQueryBuilder('pe')
       .leftJoin('pe.item', 'item')
@@ -594,6 +601,8 @@ export class ProductionEntryService {
         { search: `%${search.trim()}%` },
       );
     }
+
+    if (packingSocFilter) summaryQb.andWhere(packingSocCondition, { socTag: packingSocFilter.tag });
 
     const summaryRow = await summaryQb
       .select([
@@ -680,6 +689,7 @@ export class ProductionEntryService {
     };
     const orderColumn = sortMap[sortBy ?? 'entryDate'] ?? 'pe.entryDate';
     qb.orderBy(orderColumn, sortDir === 'ASC' ? 'ASC' : 'DESC');
+    if (packingSocFilter) qb.addOrderBy('pe.id', 'DESC');
     if (orderColumn === 'pe.entryDate') qb.addOrderBy('pe.createdAt', 'DESC');
 
     qb.skip((page - 1) * limit).take(limit);
@@ -6276,14 +6286,19 @@ addToDept(org, {
   async findPackingActivityLedger(
     companyId: string,
     limit = 500,
-    opts: { allowedDivisionIds?: string[]; divisionId?: string; entryIds?: string[]; dateFrom?: string; dateTo?: string } = {},
+    opts: { allowedDivisionIds?: string[]; divisionId?: string; entryIds?: string[]; dateFrom?: string; dateTo?: string; packingSocNo?: string } = {},
   ) {
+    const packingSocFilter = exactPackingSocPatterns(opts.packingSocNo);
     try {
       const safeLimit = Math.min(Math.max(Number(limit) || 500, 1), 2000);
       // Division isolation: an activity belongs to the division of the batch it
       // was recorded on (or the batch it was split from).
-      const params: any[] = [companyId, safeLimit];
+      const params: any[] = packingSocFilter ? [companyId, packingSocFilter.number, packingSocFilter.tag] : [companyId, safeLimit];
       const where: string[] = ['pal.company_id = $1'];
+      if (packingSocFilter) {
+        where.push(`(pal.soc_no ~* $2 OR pal.from_soc ~* $2
+          OR (NULLIF(BTRIM(pal.soc_no), '') IS NULL AND COALESCE(pe.remarks, src.remarks) ~* $3))`);
+      }
       const divisionExpr = 'COALESCE(pe.division_id, src.division_id)';
       if (Array.isArray(opts.allowedDivisionIds)) {
         params.push(opts.allowedDivisionIds);
@@ -6335,11 +6350,12 @@ addToDept(org, {
          LEFT JOIN public.production_entries src ON src.id = pal.source_entry_id
          WHERE ${where.join(' AND ')}
          ORDER BY pal.activity_date DESC, pal.created_at DESC
-         LIMIT $2`,
+         ${packingSocFilter ? '' : 'LIMIT $2'}`,
         params,
       );
       return rows;
     } catch (err) {
+      if (packingSocFilter) throw err;
       this.logger.warn(`packing_activity_logs query skipped: ${err?.message || err}`);
       return [];
     }

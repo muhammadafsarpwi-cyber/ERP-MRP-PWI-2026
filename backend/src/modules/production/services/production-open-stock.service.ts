@@ -30,6 +30,17 @@ const CLOSED_SOC_STATUSES = ['DRAFT', 'CANCELLED', 'CANCELED', 'CLOSED', 'COMPLE
 export const packingSoc = (remarks: unknown): string =>
   String(remarks || '').match(/\bSOC:\s*([^|\]\r\n]+)/i)?.[1]?.trim() || '';
 
+// Match the assignment tag, including historical SOC serials with different zero padding.
+export function exactPackingSocPatterns(value: unknown) {
+  const match = /^SOC-(\d+)-(\d+)$/.exec(normalizeSoc(value));
+  if (!match) return undefined;
+  const number = `SOC-0*${match[1]}-0*${match[2]}`;
+  return {
+    number: `^\\s*${number}\\s*$`,
+    tag: `\\mSOC:\\s*${number}\\s*(\\||\\]|$)`,
+  };
+}
+
 export const isCustomerPackingSoc = (soc: string): boolean =>
   Boolean(soc && !/^(SAFETY[_\s-]*STOCK|N\/A|—|-)$/i.test(soc));
 
@@ -719,6 +730,7 @@ export class ProductionOpenStockService {
       warehouseId?: string;
       transactionType?: string;
       search?: string;
+      packingSocNo?: string;
       page?: number;
       limit?: number;
       allowedDivisionIds?: string[];
@@ -763,6 +775,11 @@ export class ProductionOpenStockService {
 
     qb.orderBy('sl.transactionDate', 'DESC');
     qb.addOrderBy('sl.createdAt', 'DESC');
+    const soc = exactPackingSocPatterns(filter.packingSocNo);
+    if (soc) {
+      qb.andWhere('sl.notes ~* :socTag', { socTag: soc.tag });
+      qb.addOrderBy('sl.id', 'DESC');
+    }
     qb.skip((page - 1) * limit).take(limit);
 
     const [data, total] = await qb.getManyAndCount();

@@ -132,6 +132,7 @@ export class ProductionEntryController {
     @Query('warehouseId') warehouseId?: string,
     @Query('allDates') allDates?: string,
     @Query('stockView') stockView?: string,
+    @Query('packingSocNo') packingSocNo?: string,
   ) {
     const companyId = this.getCompanyId(req);
     const result = await this.entryService.findAll(companyId, {
@@ -156,6 +157,7 @@ export class ProductionEntryController {
       warehouseId,
       allDates: allDates === 'true' || allDates === '1',
       stockView: stockView === 'true' || stockView === '1',
+      packingSocNo,
       allowedDivisionIds: this.divisions(req),
     });
     return { success: true, ...result };
@@ -397,6 +399,7 @@ export class ProductionEntryController {
     @Query('limit') limit?: number,
     @Query('divisionId') divisionId?: string,
     @Query('entryIds') entryIds?: string,
+    @Query('packingSocNo') packingSocNo?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
   ) {
@@ -408,6 +411,7 @@ export class ProductionEntryController {
       allowedDivisionIds: this.divisions(req),
       divisionId: divisionId && uuid.test(divisionId) ? divisionId : undefined,
       entryIds: ids.length ? ids : undefined,
+      packingSocNo,
       dateFrom: dateFrom && date.test(dateFrom) ? dateFrom : undefined,
       dateTo: dateTo && date.test(dateTo) ? dateTo : undefined,
     });

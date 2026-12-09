@@ -246,6 +246,7 @@ export class ProductionOpenStockController {
     @Query('warehouseId') warehouseId?: string,
     @Query('transactionType') transactionType?: string,
     @Query('search') search?: string,
+    @Query('packingSocNo') packingSocNo?: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -256,6 +257,7 @@ export class ProductionOpenStockController {
       warehouseId,
       transactionType,
       search,
+      packingSocNo,
       page,
       limit,
       allowedDivisionIds: this.divisions(req),

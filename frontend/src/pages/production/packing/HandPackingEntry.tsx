@@ -1012,6 +1012,11 @@ const normalizePackingFgItems = (itemsList: any[]): any[] => {
   });
 };
 
+function exactPackingSoc(value?: string): string {
+  const key = (value || '').trim().toUpperCase();
+  return /^SOC-\d{4}-\d+$/.test(key) ? key.replace(/-0+(\d)/g, '-$1') : '';
+}
+
 const extractArray = (res: any): any[] => {
   if (!res) return [];
   if (Array.isArray(res)) return res;
@@ -1021,6 +1026,18 @@ const extractArray = (res: any): any[] => {
   if (Array.isArray(res.data?.data)) return res.data.data;
   return [];
 };
+
+async function loadPackingSocPages(path: string, params: Record<string, any>, packingSocNo: string) {
+  const limit = Number(params.limit);
+  const fetchPage = (page: number) => apiService.get<{ total: number }>(path, { ...params, page, packingSocNo });
+  const first = await fetchPage(1);
+  const rows = [...extractArray(first)];
+  const pageCount = Math.ceil(Number(first.total) / limit);
+  for (let page = 2; page <= pageCount; page++) {
+    rows.push(...extractArray(await fetchPage(page)));
+  }
+  return rows;
+}
 
 export interface PackingComponentRejectionInput {
   /** Unit the operator typed the component rejection quantity in. */
@@ -2565,6 +2582,11 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
   // Single-Line Packing Activity & SOC Ledger filters
   const [ledgerSocFilter, setLedgerSocFilter] = useState<string | undefined>(undefined);
+  const packingSocNo = exactPackingSoc(registerSearchText) || exactPackingSoc(ledgerSocFilter);
+  const packingSocRef = useRef(packingSocNo);
+  packingSocRef.current = packingSocNo;
+  const loadedPackingScope = useRef(tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY)?.sig);
+  const packingRequest = useRef(0);
   const [ledgerCustomerFilter, setLedgerCustomerFilter] = useState<string | undefined>(undefined);
   const [ledgerItemSearch, setLedgerItemSearch] = useState<string>('');
   const [ledgerBatchSearch, setLedgerBatchSearch] = useState<string>('');
@@ -2595,15 +2617,26 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const loadRecentEntries = useCallback(async (opts?: { page?: number } | React.MouseEvent) => {
     const filters = packingFiltersRef.current;
     if (!filters.divisionId) return; // never load "All Divisions"
-    const page = opts && 'page' in opts && opts.page ? opts.page : 1;
+    const socNo = packingSocRef.current;
+    const page = !socNo && opts && 'page' in opts && opts.page ? opts.page : 1;
     const q = buildPackingListQuery(filters, page);
+    const sig = packingFilterSignature(filters);
+    const request = ++packingRequest.current;
+    const isCurrent = () => request === packingRequest.current
+      && sig === packingFilterSignature(packingFiltersRef.current)
+      && socNo === packingSocRef.current;
     setRecentLoading(true);
     try {
       // Only the filtered period / division, 100 rows per page. The activity
       // ledger and open stock are asked for the same division and period.
       // Stock views ignore the date range: every Safety Stock and Without-
       // Nipple batch of the division, whatever day it was packed.
-      const [res, openStockRes, activityRes, stockRes]: any = await Promise.all([
+      const [res, openStockRes, activityRes, stockRes]: any = socNo ? await Promise.all([
+        loadPackingSocPages('/production/entries', q.entries, socNo),
+        loadPackingSocPages('/production/open-stock/history', q.openStock, socNo),
+        apiService.get('/production/entries/packing-activity-ledger', { ...q.activity, packingSocNo: socNo }),
+        Promise.resolve(null),
+      ]) : await Promise.all([
         apiService.get('/production/entries', q.entries),
         page === 1 ? apiService.get('/production/open-stock/history', q.openStock).catch(() => []) : Promise.resolve([]),
         page === 1 ? apiService.get('/production/entries/packing-activity-ledger', q.activity).catch(() => []) : Promise.resolve(null),
@@ -2613,6 +2646,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         }).catch(() => null) : Promise.resolve(null),
       ]);
 
+      if (!isCurrent()) return;
       let activityList: PackingActivityLogDto[] | null = null;
       if (activityRes !== null) {
         const list = extractArray(activityRes) as PackingActivityLogDto[];
@@ -2746,9 +2780,15 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         });
       });
 
-      const sig = packingFilterSignature(filters);
-      if (sig !== packingFilterSignature(packingFiltersRef.current)) return; // filters changed meanwhile
       const pageRows = [...liveRows, ...openStockRows].sort((a, b) => b.createdAtMs - a.createdAtMs);
+      loadedPackingScope.current = socNo ? `${sig}|${socNo}` : sig;
+      if (socNo) {
+        setRecentSavedEntries(pageRows);
+        setRecentPage(1);
+        setRecentTotal(liveRows.length);
+        return;
+      }
+
       // A filtered result may legitimately be empty — show it as it is.
       setRecentSavedEntries((prev) => {
         const rows = page === 1 ? pageRows : [...prev, ...pageRows.filter((r) => !prev.some((p) => p.id === r.id))];
@@ -2799,11 +2839,12 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         });
       }
     } catch (err) {
-      // Keep what is on screen; say so instead of silently showing old rows.
-      console.warn('Failed to load recent packing entries', err);
-      message.warning('Could not refresh the packing register. Showing the last loaded rows.');
+      if (isCurrent()) {
+        console.warn('Failed to load recent packing entries', err);
+        message.warning(socNo ? 'Could not load SOC history. Use Refresh Table to retry.' : 'Could not refresh the packing register. Showing the last loaded rows.');
+      }
     } finally {
-      setRecentLoading(false);
+      if (request === packingRequest.current) setRecentLoading(false);
     }
   }, [form, message]);
 
@@ -2826,11 +2867,31 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     if (!packingFilters.divisionId || allowedDivisions.loading) return;
     if (allowedDivisions.divisions.length > 0 && !allowedDivisions.divisions.some((d) => d.id === packingFilters.divisionId)) return;
     tabSessionCache.set(FILTER_CACHE_KEY, packingFilters);
-    const cached = tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY);
-    if (cached && cached.sig === packingFilterSig) return;
-    loadRecentEntries({ page: 1 });
+    const scope = packingSocNo ? `${packingFilterSig}|${packingSocNo}` : packingFilterSig;
+    if (loadedPackingScope.current === scope) return;
+    const timer = window.setTimeout(() => loadRecentEntries({ page: 1 }), packingSocNo ? 300 : 0);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [packingFilterSig, allowedDivisions.loading, allowedDivisions.divisions]);
+  }, [packingFilterSig, packingSocNo, allowedDivisions.loading, allowedDivisions.divisions]);
+
+  const showAllSocDates = () => {
+    setPackingFilters((prev) => ({ ...prev, datePreset: 'allDates', customRange: undefined }));
+    setLedgerDateRange(null);
+  };
+
+  const updateRegisterSearch = (value: string) => {
+    setRegisterSearchText(value);
+    if (exactPackingSoc(value) && !exactPackingSoc(registerSearchText)) {
+      setLedgerSocFilter(undefined);
+      showAllSocDates();
+    }
+  };
+
+  const updateLedgerSocFilter = (value?: string) => {
+    setLedgerSocFilter(value);
+    if (exactPackingSoc(registerSearchText)) setRegisterSearchText('');
+    if (exactPackingSoc(value)) showAllSocDates();
+  };
 
   const handleApplyPackingFilters = useCallback((next: ProductionFilterValues) => {
     const divisionId = enforceAllowedDivision(next.divisionId, allowedDivisions.divisions, allowedDivisions.defaultDivisionId);
@@ -7752,7 +7813,11 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     const FIXED_DAILY_TARGET_CARTONS = getSavedPackingTargetConfig().baseCartons || 125; // 8h Shift Fixed Target (125 CTN = 1,250 GRS = 180,000 PCS)
 
     // Unified activity rows: physical packing entries + transaction-dated movement events (Nipple Completed & Shifted to SOC)
-    const unifiedLedgerRows = buildPackingActivityLedgerRows(recentSavedEntries, packingActivityLogs);
+    const scope = packingSocNo ? `${packingFilterSig}|${packingSocNo}` : packingFilterSig;
+    const matchesLoadedSoc = loadedPackingScope.current === scope;
+    const unifiedLedgerRows = packingSocNo && !matchesLoadedSoc
+      ? []
+      : buildPackingActivityLedgerRows(recentSavedEntries, packingActivityLogs);
     const baseEntryMap = new Map<string, RecentPackingLog>(recentSavedEntries.map((r) => [r.id, r]));
 
     // Distinct SOC # and Customer options for the Single-Line Packing Activity & SOC Ledger filter bar
@@ -7760,6 +7825,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       new Set(
         [
           ...unifiedLedgerRows.map((r) => r.socNo),
+          ledgerSocFilter,
           ...salesOrders.map((so) => so.orderNumber || so.order_number),
         ].filter((s): s is string => Boolean(s && s !== '—' && s !== 'N/A'))
       )
@@ -7780,11 +7846,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     // Filtered rows for the Single-Line Packing Activity & SOC Ledger
     const filteredLedgerRows = unifiedLedgerRows.filter((r) => {
       if (ledgerSocFilter) {
-        const targetSoc = ledgerSocFilter.toLowerCase();
-        const matchesSoc =
-          (r.socNo || '').toLowerCase() === targetSoc ||
-          (r.fromSoc || '').toLowerCase() === targetSoc;
-        if (!matchesSoc) return false;
+        const key = (value?: string) => exactPackingSoc(value) || (value || '').toLowerCase();
+        const targetSoc = key(ledgerSocFilter);
+        if (key(r.socNo) !== targetSoc && key(r.fromSoc) !== targetSoc) return false;
       }
       if (ledgerCustomerFilter) {
         const targetCust = ledgerCustomerFilter.toLowerCase();
@@ -7837,7 +7901,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
     const dateGroupedEntries = (() => {
       let list = unifiedLedgerRows;
-      if (registerSearchText && registerSearchText.trim()) {
+      if (registerSearchText.trim() && !exactPackingSoc(registerSearchText)) {
         const q = registerSearchText.trim().toLowerCase();
         list = list.filter((r) =>
           r.batchNo.toLowerCase().includes(q) ||
@@ -9094,16 +9158,17 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             <Space wrap size={10}>
               <Input
                 placeholder="Search Customer, SOC #, Item, Batch..."
-                prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                prefix={<SearchOutlined style={{ color: antToken.colorTextTertiary }} />}
                 value={registerSearchText}
-                onChange={(e) => setRegisterSearchText(e.target.value)}
+                onChange={(e) => updateRegisterSearch(e.target.value)}
                 style={{ width: 280, borderRadius: 6, fontWeight: 600 }}
                 allowClear
               />
               <Button icon={<SyncOutlined spin={recentLoading} />} onClick={() => loadRecentEntries({ page: 1 })} style={{ fontWeight: 600 }}>
                 Refresh Table
               </Button>
-              {recentTotal > recentSavedEntries.filter((r) => !r.isOpeningStock).length && (
+              <Typography.Text type="secondary">Date filter uses Activity Date</Typography.Text>
+              {!packingSocNo && recentTotal > recentSavedEntries.filter((r) => !r.isOpeningStock).length && (
                 <Button onClick={() => loadRecentEntries({ page: recentPage + 1 })} loading={recentLoading} style={{ fontWeight: 600 }}>
                   Load more ({recentSavedEntries.filter((r) => !r.isOpeningStock).length} of {recentTotal})
                 </Button>
@@ -9484,7 +9549,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 placeholder="Filter by SOC #"
                 style={{ width: '100%' }}
                 value={ledgerSocFilter}
-                onChange={(v) => setLedgerSocFilter(v)}
+                onChange={updateLedgerSocFilter}
                 options={ledgerSocOptions}
               />
             </Col>
@@ -9521,8 +9586,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               <DatePicker.RangePicker
                 allowClear
                 style={{ width: '100%' }}
-                value={ledgerDateRange as any}
-                onChange={(vals) => setLedgerDateRange(vals as any)}
+                value={ledgerDateRange}
+                onChange={setLedgerDateRange}
+                placeholder={['Activity Start Date', 'Activity End Date']}
                 format="DD MMM YYYY"
               />
             </Col>
@@ -9544,7 +9610,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               <Button
                 block
                 onClick={() => {
-                  setLedgerSocFilter(undefined);
+                  updateLedgerSocFilter(undefined);
                   setLedgerCustomerFilter(undefined);
                   setLedgerItemSearch('');
                   setLedgerBatchSearch('');
