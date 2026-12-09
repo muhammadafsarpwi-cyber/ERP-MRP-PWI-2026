@@ -2115,27 +2115,41 @@ export class RawMaterialReceivingService implements OnModuleInit {
 
     const records = await qb.getMany();
 
-    // Enrich sales delivery movements with customer name, PO #, and SOC # from erp_sales
-    const deliveryNumbers = records
-      .filter((r) => r.referenceType === 'SALES_DELIVERY' || r.transactionType === 'SALES_DELIVERY')
-      .map((r) => r.referenceNumber)
-      .filter(Boolean);
+    const isSalesDelivery = (record: StockLedger) =>
+      record.referenceType === 'SALES_DELIVERY' || record.transactionType === 'SALES_DELIVERY';
+    const deliveryRecords = records.filter(isSalesDelivery);
+    const deliveryNumbers = [...new Set(deliveryRecords.map((r) => r.referenceNumber).filter(Boolean))];
+    const deliveryIds = [...new Set(deliveryRecords.map((r) => r.referenceId).filter(Boolean))];
 
-    const deliveryInfoMap = new Map<string, { customerName: string; customerCode?: string; poNumber?: string; socNumber?: string; deliveryCreatedAt?: Date }>();
-    if (deliveryNumbers.length > 0) {
+    type DeliveryInfo = {
+      deliveryNumber: string;
+      gatePassNumber: string | null;
+      customerName: string | null;
+      customerCode?: string;
+      poNumber?: string;
+      socNumber?: string;
+      deliveryCreatedAt?: Date;
+    };
+    const deliveryById = new Map<string, DeliveryInfo>();
+    const deliveryByNumber = new Map<string, DeliveryInfo>();
+    if (deliveryIds.length || deliveryNumbers.length) {
       try {
         const rows = await this.ledgerRepo.manager.query(
-          `SELECT sd.delivery_number, sd.created_at, c.company_name, c.customer_code,
-                  COALESCE(sd.customer_po, so.customer_po) as po_number,
-                  so.order_number as default_soc_number,
-                  sdl.description as line_description,
-                  sdl.quantity as line_qty
+          `SELECT sd.id, sd.delivery_number, sd.gate_pass_number, sd.created_at, c.company_name, c.customer_code,
+                  COALESCE(sd.customer_po, so.customer_po) AS po_number,
+                  so.order_number AS default_soc_number, sdl.description AS line_description
            FROM erp_sales.sales_deliveries sd
            LEFT JOIN erp_sales.customers c ON c.id = sd.customer_id
            LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
-           LEFT JOIN erp_sales.sales_delivery_lines sdl ON sdl.delivery_id = sd.id AND sdl.item_id = $2
-           WHERE sd.delivery_number = ANY($1)`,
-          [deliveryNumbers, itemId],
+           LEFT JOIN LATERAL (
+             SELECT line.description
+             FROM erp_sales.sales_delivery_lines line
+             WHERE line.delivery_id = sd.id AND line.item_id = $4
+             ORDER BY line.line_number DESC NULLS LAST, line.id
+             LIMIT 1
+           ) sdl ON true
+           WHERE sd.company_id = $1 AND (sd.id = ANY($2::uuid[]) OR sd.delivery_number = ANY($3::text[]))`,
+          [companyId, deliveryIds, deliveryNumbers, item.id],
         );
         for (const row of rows) {
           if (row.delivery_number) {
@@ -2144,19 +2158,23 @@ export class RawMaterialReceivingService implements OnModuleInit {
               const socMatch = row.line_description.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
               if (socMatch) itemSoc = socMatch[1].trim();
             }
-            deliveryInfoMap.set(row.delivery_number, {
+            const info: DeliveryInfo = {
+              deliveryNumber: row.delivery_number,
+              gatePassNumber: row.gate_pass_number || null,
               customerName: row.company_name || null,
               customerCode: row.customer_code || null,
               poNumber: row.po_number || null,
               socNumber: itemSoc || null,
               deliveryCreatedAt: row.created_at || null,
-            });
+            };
+            deliveryById.set(row.id, info);
+            deliveryByNumber.set(row.delivery_number, info);
           }
         }
 
         const distinctSocs = Array.from(
           new Set(
-            Array.from(deliveryInfoMap.values())
+            Array.from(deliveryById.values())
               .map((v) => v.socNumber)
               .filter(Boolean) as string[],
           ),
@@ -2166,14 +2184,14 @@ export class RawMaterialReceivingService implements OnModuleInit {
             `SELECT so.order_number, so.customer_po, c.company_name
              FROM erp_sales.sales_orders so
              LEFT JOIN erp_sales.customers c ON c.id = so.customer_id
-             WHERE so.order_number = ANY($1)`,
-            [distinctSocs],
+             WHERE so.order_number = ANY($1) AND so.company_id = $2`,
+            [distinctSocs, companyId],
           );
           const soMap = new Map<string, any>();
           for (const s of soRows) {
             if (s.order_number) soMap.set(s.order_number, s);
           }
-          for (const dInfo of deliveryInfoMap.values()) {
+          for (const dInfo of deliveryById.values()) {
             if (dInfo.socNumber && soMap.has(dInfo.socNumber)) {
               const sData = soMap.get(dInfo.socNumber);
               if (!dInfo.poNumber && sData.customer_po) dInfo.poNumber = sData.customer_po;
@@ -2269,13 +2287,19 @@ export class RawMaterialReceivingService implements OnModuleInit {
         } else {
           runningBalance -= qty;
           totalOut += qty;
-          if (r.referenceType === 'SALES_DELIVERY' || r.transactionType === 'SALES_DELIVERY') {
-            totalDispatched += qty;
-          }
+          if (isSalesDelivery(r)) totalDispatched += qty;
         }
       }
 
-      const delInfo = r.referenceNumber ? deliveryInfoMap.get(r.referenceNumber) : undefined;
+      const salesDelivery = isSalesDelivery(r);
+      const delInfo = salesDelivery
+        ? (r.referenceId ? deliveryById.get(r.referenceId) : undefined)
+          ?? (r.referenceNumber ? deliveryByNumber.get(r.referenceNumber) : undefined)
+        : undefined;
+      const isDispatch = salesDelivery && r.direction === 'OUT';
+      const deliveryNumber = isDispatch
+        ? delInfo?.deliveryNumber ?? (r.referenceNumber && /^DN-/i.test(r.referenceNumber) ? r.referenceNumber : null)
+        : null;
       const peInfo = r.referenceNumber ? peInfoMap.get(r.referenceNumber) : undefined;
 
       // Extract PO and SOC from delInfo, peInfo, or notes
@@ -2329,6 +2353,8 @@ export class RawMaterialReceivingService implements OnModuleInit {
         customerCode: customerCode || null,
         poNumber: poNumber || null,
         socNumber: socNumber || null,
+        deliveryNumber,
+        gatePassNumber: isDispatch ? delInfo?.gatePassNumber ?? null : null,
         warehouse: r.warehouse ? { id: r.warehouse.id, name: r.warehouse.name, code: r.warehouse.warehouseCode } : null,
         division: r.division ? { id: r.division.id, name: r.division.name } : null,
         section: r.section ? { id: r.section.id, name: r.section.name } : null,

@@ -29,6 +29,8 @@ export interface StockLedgerMovement {
   runningBalance: number;
   referenceType?: string;
   referenceNumber: string;
+  deliveryNumber?: string | null;
+  gatePassNumber?: string | null;
   notes?: string;
   customerName?: string | null;
   customerCode?: string | null;
@@ -321,7 +323,7 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
     return data.movements.filter((m) => {
       const type = (m.transactionType || '').toLowerCase();
       const ref = (m.referenceNumber || '').toLowerCase();
-      const notes = (m.notes || '').toLowerCase();
+      const notes = [m.deliveryNumber, m.gatePassNumber, m.notes].filter(Boolean).join(' ').toLowerCase();
       const wh = (m.warehouse?.name || '').toLowerCase();
       const dept = (m.department?.name || '').toLowerCase();
       return type.includes(q) || ref.includes(q) || notes.includes(q) || wh.includes(q) || dept.includes(q);
@@ -797,13 +799,17 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
       dataIndex: 'notes',
       key: 'notes',
       width: 220,
-      render: (v?: string) => {
-        const clean = cleanRemarks(v);
+      render: (v: string | undefined, record: StockLedgerMovement) => {
+        const dispatchRefs = [record.deliveryNumber, record.gatePassNumber]
+          .map((value) => value?.trim())
+          .filter((value) => value && !/^(?:null|undefined|[-—])$/i.test(value))
+          .join(' · ');
+        const remark = v?.trim() ? cleanRemarks(v) : record.customerName;
         return (
-          <Tooltip title={v || '—'} placement="topLeft">
+          <Tooltip title={[dispatchRefs, v?.trim() || record.customerName].filter(Boolean).join(' · ') || '—'} placement="topLeft">
             <span
               style={{
-                color: themeColors.subtitleColor,
+                color: token.colorTextSecondary,
                 fontSize: 11,
                 display: 'block',
                 whiteSpace: 'nowrap',
@@ -813,7 +819,9 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
                 cursor: 'pointer',
               }}
             >
-              {clean}
+              {dispatchRefs && <strong style={{ color: token.colorText }}>{dispatchRefs}</strong>}
+              {dispatchRefs && remark ? ' · ' : ''}
+              {remark || (!dispatchRefs && '—')}
             </span>
           </Tooltip>
         );
