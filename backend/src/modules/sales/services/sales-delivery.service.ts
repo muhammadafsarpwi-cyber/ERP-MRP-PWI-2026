@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Logger,
   OnModuleInit,
@@ -64,6 +65,8 @@ import {
   SOC_OVER_DISPATCH,
   SocOverDispatch,
   findSocOverDispatch,
+  findUnpostedDispatchIds,
+  inspectDeliveryStock,
   isDispatchedDnStatus,
   recomputeSocFulfilment,
   resolveAffectedOrderIds,
@@ -98,7 +101,7 @@ export class SalesDeliveryService implements OnModuleInit {
     @InjectRepository(Uom)
     private readonly uomRepo: Repository<Uom>,
     @InjectRepository(UomConversion)
-    private readonly uomConversionRepo: Repository<UomConversion>,
+    _uomConversionRepo: Repository<UomConversion>,
     private readonly balanceService: InventoryBalanceService,
     private readonly ledgerService: StockLedgerService,
     @Optional()
@@ -217,8 +220,9 @@ export class SalesDeliveryService implements OnModuleInit {
       params.push(opts.excludeDeliveryId);
       exclude = ` AND sd.id <> $${params.length}::uuid`;
     }
-    const dispatchedRows: any[] = await (opts.manager || this.repo.manager).query(
-      `SELECT so.order_number AS header_soc, sdl.item_id, sdl.description, sdl.quantity::float AS qty,
+    const manager = opts.manager || this.repo.manager;
+    const dispatchedRows: any[] = await manager.query(
+      `SELECT sd.id AS delivery_id, sd.status, so.order_number AS header_soc, sdl.item_id, sdl.description, sdl.quantity::float AS qty,
               u.code AS uom_code, i.packaging_size::float AS pkg_size
          FROM erp_sales.sales_delivery_lines sdl
          JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
@@ -231,8 +235,12 @@ export class SalesDeliveryService implements OnModuleInit {
                OR sdl.description ILIKE ANY($3::text[]))${exclude}`,
       params,
     );
+    const unposted = await findUnpostedDispatchIds(manager, dispatchedRows.map((r) => ({
+      id: r.delivery_id, status: r.status,
+    })));
     const dispatched = new Map<string, number>();
     for (const r of dispatchedRows) {
+      if (unposted.has(r.delivery_id)) continue;
       const soc = deliveryLineSocTag(r.description) || r.header_soc;
       if (!soc || !r.item_id || !normalizedWanted.has(normalizeSoc(soc))) continue;
       const grs = toGrs(r.qty, r.uom_code || 'GRS', r.pkg_size);
@@ -573,7 +581,11 @@ export class SalesDeliveryService implements OnModuleInit {
     qb.orderBy(`sd.${field}`, order);
     qb.skip((page - 1) * limit).take(limit);
     const [rawDeliveries, total] = await qb.getManyAndCount();
-    const data = await this.enrichDeliveriesWithSocData(rawDeliveries);
+    const data = (await this.enrichDeliveriesWithSocData(rawDeliveries)).map((delivery) => {
+      // The shared list also feeds Customer Analytics, which sums its lines.
+      // Keep the document visible for reconciliation; detail still returns its original lines.
+      return delivery.stockPostingPending ? { ...delivery, lines: [] } : delivery;
+    });
     const gatePassMeta = await this.getNextGatePassNumber(companyId);
     return { data, total, ...gatePassMeta } as any;
   }
@@ -686,7 +698,7 @@ export class SalesDeliveryService implements OnModuleInit {
     if (!rawDeliveries || rawDeliveries.length === 0) return [];
 
     const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
-    const shippedStatuses = new Set(['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED']);
+    const unposted = await findUnpostedDispatchIds(this.repo.manager, rawDeliveries);
 
     // 1. Collect all distinct SOC numbers referenced across the deliveries
     const allSocNumbers = new Set<string>();
@@ -868,7 +880,11 @@ export class SalesDeliveryService implements OnModuleInit {
             chronoParams,
           );
 
+          const chronoUnposted = await findUnpostedDispatchIds(this.repo.manager, (chronoRows || []).map((r: any) => ({
+            id: r.delivery_id, status: r.status,
+          })));
           for (const r of chronoRows || []) {
+            if (chronoUnposted.has(r.delivery_id)) continue;
             const socMatch = r.description?.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
             const lineSoc = (socMatch ? socMatch[1].trim() : (r.header_soc ? String(r.header_soc).trim() : null));
             const headerSoc = r.header_soc ? String(r.header_soc).trim() : null;
@@ -902,7 +918,7 @@ export class SalesDeliveryService implements OnModuleInit {
       // Supplement timeline with any non-cancelled deliveries present in rawDeliveries not yet in socTimelineMap
       for (const sd of rawDeliveries) {
         const st = String(sd.status || 'DRAFT').toUpperCase();
-        if (st === 'CANCELLED') continue;
+        if (st === 'CANCELLED' || unposted.has(sd.id)) continue;
         const headerSoc = sd.salesOrder?.orderNumber ? String(sd.salesOrder.orderNumber).trim() : null;
         for (const l of sd.lines || []) {
           const socMatch = l.description?.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
@@ -992,7 +1008,7 @@ export class SalesDeliveryService implements OnModuleInit {
         if (seqBySoc.has(soc)) return seqBySoc.get(soc)!;
         const timeline = socTimelineMap.get(soc) || [];
         const activeTimeline = timeline.filter(
-          (entry) => shippedStatuses.has(entry.status) || (!isCancelledDelivery && entry.deliveryId === sd.id),
+          (entry) => isDispatchedDnStatus(entry.status) || (!isCancelledDelivery && entry.deliveryId === sd.id),
         );
         const idx = activeTimeline.findIndex((entry) => entry.deliveryId === sd.id);
         const dispatchOrdinal = idx >= 0 ? idx + 1 : activeTimeline.length + 1;
@@ -1003,7 +1019,7 @@ export class SalesDeliveryService implements OnModuleInit {
         const priorEnd = idx >= 0 ? idx : activeTimeline.length;
         for (let i = 0; i < priorEnd; i++) {
           const entry = activeTimeline[i];
-          if (shippedStatuses.has(entry.status)) {
+          if (isDispatchedDnStatus(entry.status)) {
             entry.lineQtyByItem.forEach((qtyVal, itemId) => {
               previousByItem.set(itemId, (previousByItem.get(itemId) || 0) + qtyVal);
               cumulativeByItem.set(itemId, (cumulativeByItem.get(itemId) || 0) + qtyVal);
@@ -1301,6 +1317,7 @@ export class SalesDeliveryService implements OnModuleInit {
       return {
         ...sd,
         salesOrder: leanSalesOrder,
+        stockPostingPending: unposted.has(sd.id),
         lines,
         salesOrderNumber: sd.salesOrder?.orderNumber || (delSocs.length > 0 ? delSocs.join(', ') : null),
         salesOrderNumbers: delSocs,
@@ -1584,9 +1601,15 @@ export class SalesDeliveryService implements OnModuleInit {
       });
     };
     if (typeof (this.repo.manager as any)?.transaction === 'function') {
-      await this.repo.manager.transaction((m) => {
-        const txDelivery: any = m?.getRepository?.(SalesDelivery);
-        const txLines: any = m?.getRepository?.(SalesDeliveryLine);
+      await this.repo.manager.transaction(async (m) => {
+        const locked = await m.findOne(SalesDelivery, {
+          where: { id, companyId: delivery.companyId }, lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked || locked.status !== delivery.status) {
+          throw new ConflictException('Delivery status changed. Refresh before editing.');
+        }
+        const txDelivery = m.getRepository(SalesDelivery);
+        const txLines = m.getRepository(SalesDeliveryLine);
         return writeDelivery(
           typeof txDelivery?.update === 'function' ? txDelivery : this.repo,
           typeof txLines?.delete === 'function' ? txLines : this.lineRepo,
@@ -1681,21 +1704,35 @@ export class SalesDeliveryService implements OnModuleInit {
     if (delivery.status !== 'DRAFT') {
       throw new BadRequestException('Can only ship deliveries in DRAFT status');
     }
-    delivery.status = 'SHIPPED';
-    delivery.updatedBy = userId || null;
-    return this.repo.save(delivery);
+    const result = await this.repo.update(
+      { id, companyId: delivery.companyId, status: 'DRAFT' },
+      { status: 'SHIPPED', updatedBy: isUuid(userId) ? userId : null },
+    );
+    if (!result.affected) throw new ConflictException('Delivery status changed. Refresh and try again.');
+    return this.findOne(id, companyId, allowedDivisionIds);
   }
 
   async deliver(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
-    if (!['SHIPPED', 'DISPATCHED', 'DRAFT'].includes(String(delivery.status || '').toUpperCase())) {
-      throw new BadRequestException('Can only mark deliveries as delivered when in SHIPPED, DISPATCHED or DRAFT status');
-    }
-    delivery.status = 'DELIVERED';
-    delivery.updatedBy = userId || null;
-    await this.repo.save(delivery);
-    // Auto-confirm so stock ledger entries and stock balances are deducted immediately
-    return this.confirm(id, userId, companyId, allowedDivisionIds);
+    await this.repo.manager.transaction(async (manager) => {
+      const locked = await manager.findOne(SalesDelivery, {
+        where: { id, companyId: delivery.companyId }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('Delivery not found');
+      if (!isDispatchedDnStatus(locked.status)) {
+        throw new BadRequestException('Confirm and post stock-out before acknowledging delivery.');
+      }
+      const posting = (await inspectDeliveryStock(manager, [id])).get(id);
+      if (posting?.state !== 'COMPLETE') {
+        throw new ConflictException('Full stock-out could not be verified. Confirm or reconcile the delivery before acknowledging it.');
+      }
+      if (locked.status !== 'DELIVERED') {
+        await manager.update(SalesDelivery, id, {
+          status: 'DELIVERED', updatedBy: isUuid(userId) ? userId : null,
+        });
+      }
+    });
+    return this.findOne(id, companyId, allowedDivisionIds);
   }
 
   async confirm(
@@ -1714,13 +1751,6 @@ export class SalesDeliveryService implements OnModuleInit {
     req?: any,
   ): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
-    if (delivery.status === 'CONFIRMED') {
-      return delivery;
-    }
-    if (!['DELIVERED', 'SHIPPED', 'DISPATCHED'].includes(String(delivery.status || '').toUpperCase())) {
-      throw new BadRequestException('Can only confirm deliveries in DELIVERED or SHIPPED status');
-    }
-
     // Stock override (negative finished-goods stock) is an Administrator decision with a reason.
     let stockOverrideAllowed = false;
     if (overrideOptions?.stockOverride === true) {
@@ -1744,22 +1774,7 @@ export class SalesDeliveryService implements OnModuleInit {
     let packingGate: { overridden: PackingShortfall[] } = { overridden: [] };
     let overDispatchOverridden: SocOverDispatch[] = [];
 
-    const lines = await this.lineRepo.find({ where: { deliveryId: id } });
-    if (lines.length === 0) {
-      throw new BadRequestException('Delivery has no lines to confirm');
-    }
-
-    const warehouseId = delivery.warehouseId;
-    if (!warehouseId) {
-      throw new BadRequestException('Delivery must have a warehouse assigned before confirmation');
-    }
-
     const safeUserId = isUuid(userId) ? userId : null;
-    // Deduct in a fixed item/warehouse order so two deliveries touching the
-    // same items always take their balance locks in the same order (no deadlock).
-    const orderedLines = [...lines].sort((a, b) =>
-      `${a.itemId}|${a.warehouseId || warehouseId}`.localeCompare(`${b.itemId}|${b.warehouseId || warehouseId}`),
-    );
 
     // C4: ledger rows, balance deductions and the CONFIRMED status are written
     // in ONE transaction while the delivery row is locked. A second concurrent
@@ -1770,29 +1785,33 @@ export class SalesDeliveryService implements OnModuleInit {
         .getRepository(SalesDelivery)
         .createQueryBuilder('d')
         .setLock('pessimistic_write')
-        .where('d.id = :id', { id: delivery.id })
+        .where('d.id = :id AND d.company_id = :companyId', { id, companyId: delivery.companyId })
         .getOne();
       if (!locked) {
         throw new NotFoundException(`Delivery ${delivery.deliveryNumber} not found`);
       }
-      if (locked.status === 'CONFIRMED') {
-        return false;
-      }
-      if (!['DELIVERED', 'SHIPPED', 'DISPATCHED'].includes(String(locked.status || '').toUpperCase())) {
-        throw new BadRequestException('Can only confirm deliveries in DELIVERED or SHIPPED status');
+      const status = String(locked.status || '').toUpperCase();
+      if (status !== 'DRAFT' && !isDispatchedDnStatus(status)) {
+        throw new BadRequestException('This delivery cannot be confirmed in its current status.');
       }
 
-      // Legacy guard: stock was already deducted for this delivery by an older
-      // (non-atomic) confirm, so never deduct it twice (and never re-gate it).
-      const existingLedgerCount = await manager.getRepository(StockLedger).count({
-        where: { companyId: delivery.companyId, referenceType: 'SALES_DELIVERY', referenceId: delivery.id },
-      });
+      const posting = (await inspectDeliveryStock(manager, [id])).get(id)!;
+      if (posting.state === 'INCOMPLETE' || (status === 'CONFIRMED' && posting.state !== 'COMPLETE')) {
+        throw new ConflictException('Existing stock-out does not match every delivery line. Reconcile the ledger before confirming.');
+      }
+      if (posting.state === 'COMPLETE' && (status === 'CONFIRMED' || status === 'DELIVERED')) return false;
 
-      if (existingLedgerCount === 0) {
+      const lines = await manager.find(SalesDeliveryLine, { where: { deliveryId: id } });
+      if (!lines.length) throw new BadRequestException('Delivery has no lines to confirm');
+      if (posting.invalidLines.length) {
+        throw new BadRequestException(`Invalid item, warehouse, quantity, or UOM on delivery lines: ${posting.invalidLines.map((n) => n ?? 'unnumbered').join(', ')}`);
+      }
+
+      if (posting.state === 'UNPOSTED') {
         // H1: over-dispatch against the SOC ordered quantity, for EVERY SOC item.
         // Locks the affected Sales Orders first (FOR UPDATE, in id order).
         if (typeof (manager as any).query === 'function') {
-          const overDispatch = await findSocOverDispatch(manager, delivery.companyId, delivery.salesOrderId, delivery.id, lines);
+          const overDispatch = await findSocOverDispatch(manager, locked.companyId, locked.salesOrderId, delivery.id, lines);
           if (overDispatch.length > 0) {
             if (overrideOptions?.packingOverride !== true) {
               throw new BadRequestException({
@@ -1807,9 +1826,9 @@ export class SalesDeliveryService implements OnModuleInit {
         }
         // SOC Packing Checkpoint (packing-governed items), under the same locks.
         packingGate = await this.assertSocPackingCheckpoint({
-          companyId: delivery.companyId,
+          companyId: locked.companyId,
           lines,
-          headerSalesOrderId: delivery.salesOrderId,
+          headerSalesOrderId: locked.salesOrderId,
           excludeDeliveryId: delivery.id,
           packingOverride: overrideOptions?.packingOverride,
           packingOverrideReason: overrideOptions?.packingOverrideReason,
@@ -1825,13 +1844,13 @@ export class SalesDeliveryService implements OnModuleInit {
       if (this.customerCreditService) {
         if (typeof (manager as any).query === 'function') {
           await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-            `${delivery.companyId}|CUSTOMER_CREDIT|${delivery.customerId}`,
+            `${locked.companyId}|CUSTOMER_CREDIT|${locked.customerId}`,
           ]);
         }
         const { overrideAuditNote } = await this.customerCreditService.assertAllowedOrOverride({
-          companyId: delivery.companyId,
-          customerId: delivery.customerId,
-          proposedAmount: Number(delivery.totalAmount) || 0,
+          companyId: locked.companyId,
+          customerId: locked.customerId,
+          proposedAmount: Number(locked.totalAmount) || 0,
           documentLabel: `Confirm Delivery ${delivery.deliveryNumber}`,
           creditOverride: overrideOptions?.creditOverride,
           creditOverrideReason: overrideOptions?.creditOverrideReason,
@@ -1844,105 +1863,20 @@ export class SalesDeliveryService implements OnModuleInit {
         creditOverrideNote = overrideAuditNote;
       }
 
-      if (existingLedgerCount === 0) {
-        const postings: Array<{
-          line: SalesDeliveryLine;
-          lineWarehouse: string;
-          baseQty: number;
-          baseUomId: string;
-          notesStr: string;
-          txDate: Date;
-        }> = [];
-        for (const line of orderedLines) {
-          if (!line.itemId) {
-            throw new BadRequestException(`Delivery line ${line.lineNumber} has no item assigned`);
-          }
-          if (!line.uomId) {
-            throw new BadRequestException(`Delivery line ${line.lineNumber} has no UOM assigned`);
-          }
-          const lineWarehouse = line.warehouseId || warehouseId;
-          const rawQty = Number(line.quantity || 0);
-
-          // Resolve item and base UOM to ensure accurate physical stock deduction
-          const item = await this.itemRepo.findOne({
-            where: { id: line.itemId },
-            relations: ['baseUom'],
-          });
-
-          const lineUom = await this.uomRepo.findOne({ where: { id: line.uomId } });
-          const lineUomCode = (lineUom?.code || '').toUpperCase();
-          const baseUomId = item?.baseUomId || line.uomId;
-          const baseUomCode = (item?.baseUom?.code || lineUomCode || 'PCS').toUpperCase();
-
-          // Convert quantity to base UOM if line UOM differs (e.g. GRS -> 144 PCS, CTN -> cartons * exactPcsPerCarton)
-          // For (CS) items where packagingSize is a 3-decimal GRS approximation (e.g. 10.556 GRS = 1,520 PCS/CTN),
-          // snap whole-carton GRS/CTN dispatches to exact integer PCS/CTN to avoid 10.556 * 144 = 1,520.064 drift.
-          let baseQty = rawQty;
-          if (line.uomId !== baseUomId && lineUomCode !== baseUomCode) {
-            const itemPkgSize = Number(item?.packagingSize) || 0;
-            const isCS =
-              (item?.itemCode || '').toUpperCase().includes('SPK-011') ||
-              (item?.itemCode || '').toUpperCase().includes('SPK-012') ||
-              (item?.itemCode || '').toUpperCase().includes('SPK-013') ||
-              (item?.name || '').toUpperCase().includes('(CS)');
-            const effectiveGrossPerCarton = itemPkgSize > 0 ? itemPkgSize : (isCS ? 10.555556 : 10);
-            const rawPcsPerCarton = effectiveGrossPerCarton * 144;
-            const exactPcsPerCarton =
-              Math.abs(rawPcsPerCarton - Math.round(rawPcsPerCarton)) <= 0.15
-                ? Math.round(rawPcsPerCarton)
-                : rawPcsPerCarton;
-
-            if (lineUomCode === 'GRS' && baseUomCode === 'PCS') {
-              if (itemPkgSize > 0 && rawQty > 0) {
-                const approxCartons = rawQty / itemPkgSize;
-                const nearestCartons = Math.round(approxCartons);
-                if (nearestCartons > 0 && Math.abs(approxCartons - nearestCartons) < 0.01) {
-                  baseQty = nearestCartons * exactPcsPerCarton;
-                } else {
-                  baseQty = Math.round(rawQty * 144);
-                }
-              } else {
-                baseQty = rawQty * 144;
-              }
-            } else if (lineUomCode === 'CTN' && baseUomCode === 'PCS') {
-              baseQty = Math.round(rawQty * exactPcsPerCarton);
-            } else if (lineUomCode === 'PCS' && baseUomCode === 'GRS') {
-              baseQty = rawQty / 144;
-            } else {
-              // Check global UOM conversions table
-              const conv = await this.uomConversionRepo.findOne({
-                where: { fromUomId: line.uomId, toUomId: baseUomId },
-              });
-              if (conv && Number(conv.conversionFactor) > 0) {
-                baseQty = rawQty * Number(conv.conversionFactor);
-              } else {
-                const invConv = await this.uomConversionRepo.findOne({
-                  where: { fromUomId: baseUomId, toUomId: line.uomId },
-                });
-                if (invConv && Number(invConv.conversionFactor) > 0) {
-                  baseQty = rawQty / Number(invConv.conversionFactor);
-                }
-              }
-            }
-          }
-
-          const txDate = delivery.deliveryDate ? new Date(delivery.deliveryDate) : new Date();
-          const customerName = delivery.customer?.companyName || (delivery.customer as any)?.name || '';
-          const notesStr = customerName
-            ? `Sales delivery to ${customerName} (${delivery.deliveryNumber}) confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`
-            : `Sales delivery ${delivery.deliveryNumber} confirmed (${rawQty} ${lineUomCode || 'GRS'} = ${baseQty} ${baseUomCode})`;
-
-          postings.push({ line, lineWarehouse, baseQty, baseUomId, notesStr, txDate });
-        }
+      if (posting.state === 'UNPOSTED') {
+        // Lock balances in a fixed order to avoid deadlocks between deliveries.
+        const postings = [...posting.lines].sort((a, b) =>
+          `${a.itemId}|${a.warehouseId}`.localeCompare(`${b.itemId}|${b.warehouseId}`),
+        );
 
         // C5: never take finished-goods stock below zero without an audited
         // Administrator override. Checked per item + warehouse (all lines added
         // together) against the total on hand across batch and unbatched rows.
         const need = new Map<string, { itemId: string; warehouseId: string; qty: number; label: string }>();
         for (const p of postings) {
-          const key = `${p.line.itemId}|${p.lineWarehouse}`;
-          const cur = need.get(key) || { itemId: String(p.line.itemId), warehouseId: p.lineWarehouse, qty: 0, label: String(p.line.description || p.line.itemId) };
-          cur.qty += p.baseQty;
+          const key = `${p.itemId}|${p.warehouseId}`;
+          const cur = need.get(key) || { itemId: String(p.itemId), warehouseId: p.warehouseId, qty: 0, label: p.itemId };
+          cur.qty += p.quantity;
           need.set(key, cur);
         }
         if (typeof (manager as any).query === 'function') {
@@ -1951,7 +1885,7 @@ export class SalesDeliveryService implements OnModuleInit {
               `SELECT COALESCE(SUM(on_hand), 0)::float AS on_hand
                  FROM inventory_balances
                 WHERE company_id = $1 AND item_id = $2 AND warehouse_id = $3 AND status = 'ACTIVE'`,
-              [delivery.companyId, n.itemId, n.warehouseId],
+              [locked.companyId, n.itemId, n.warehouseId],
             );
             if (!Array.isArray(rows)) continue; // balance not readable here (e.g. isolated tests)
             const onHand = Number(rows[0]?.on_hand ?? 0);
@@ -1973,41 +1907,43 @@ export class SalesDeliveryService implements OnModuleInit {
         }
 
         for (const p of postings) {
+          const txDate = locked.deliveryDate ? new Date(locked.deliveryDate) : new Date();
           await this.ledgerService.create({
-            companyId: delivery.companyId,
+            companyId: locked.companyId,
             transactionType: 'SALES_DELIVERY',
-            transactionDate: p.txDate,
-            itemId: p.line.itemId as string,
-            warehouseId: p.lineWarehouse,
-            quantity: p.baseQty,
-            uomId: p.baseUomId,
+            transactionDate: txDate,
+            itemId: p.itemId as string,
+            warehouseId: p.warehouseId,
+            quantity: p.quantity,
+            uomId: p.uomId,
             direction: 'OUT',
             referenceType: 'SALES_DELIVERY',
             referenceId: delivery.id,
             referenceNumber: delivery.deliveryNumber,
-            notes: p.notesStr,
+            notes: `Sales delivery ${locked.deliveryNumber} confirmed (${p.rawQuantity} ${p.lineUom} = ${p.quantity} ${p.baseUom})`,
             createdBy: isUuid(userId) ? userId : undefined,
           }, manager);
 
           await this.balanceService.updateBalance(
-            delivery.companyId,
-            p.line.itemId as string,
-            p.lineWarehouse,
+            locked.companyId,
+            p.itemId as string,
+            p.warehouseId,
             null,
             null,
-            p.baseUomId,
-            p.baseQty,
+            p.uomId,
+            p.quantity,
             'OUT',
             manager,
             stockOverrideAllowed && stockShortfalls.length > 0,
           );
         }
-      } else {
-        this.logger.warn(`Ledger entries already exist for delivery ${delivery.deliveryNumber}. Skipping balance re-deduction.`);
+        if ((await inspectDeliveryStock(manager, [id])).get(id)?.state !== 'COMPLETE') {
+          throw new ConflictException('Stock-out does not match the delivery lines. Confirmation was rolled back.');
+        }
       }
 
       if (creditOverrideNote) {
-        delivery.notes = delivery.notes ? `${delivery.notes}\n${creditOverrideNote}` : creditOverrideNote;
+        delivery.notes = locked.notes ? `${locked.notes}\n${creditOverrideNote}` : creditOverrideNote;
       }
       await manager.update(SalesDelivery, delivery.id, {
         status: 'CONFIRMED',
@@ -2019,7 +1955,7 @@ export class SalesDeliveryService implements OnModuleInit {
       // the dispatched delivery lines in THIS transaction. Any failure rolls the
       // whole confirmation back; nothing is incremented, so nothing can double count.
       if (typeof (manager as any).query === 'function') {
-        const orderIds = await resolveAffectedOrderIds(manager, delivery.companyId, delivery.salesOrderId, lines);
+        const orderIds = await resolveAffectedOrderIds(manager, locked.companyId, locked.salesOrderId, lines);
         await recomputeSocFulfilment(manager, orderIds);
       }
 
@@ -2054,8 +1990,7 @@ export class SalesDeliveryService implements OnModuleInit {
     });
 
     if (!didConfirm) {
-      // Another request confirmed this delivery first (and updated the sales
-      // order). Do not touch stock or shipped quantities again.
+      // A verified confirmation or delivery acknowledgement is already in place.
       return this.findOne(id, companyId, allowedDivisionIds);
     }
 
@@ -2311,6 +2246,10 @@ export class SalesDeliveryService implements OnModuleInit {
       if (!locked) throw new NotFoundException(`Delivery ${delivery.deliveryNumber} not found`);
       if (String(locked.status || '').toUpperCase() === 'CANCELLED') {
         throw new BadRequestException('This delivery note is already cancelled.');
+      }
+
+      if (String(locked.status || '').toUpperCase() !== statusUpper) {
+        throw new ConflictException('Delivery status changed. Refresh before cancelling.');
       }
 
       for (const entry of grouped.values()) {

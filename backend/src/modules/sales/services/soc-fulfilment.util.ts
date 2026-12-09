@@ -2,14 +2,179 @@ import type { EntityManager } from 'typeorm';
 import { deliveryLineSocTag, normalizeSoc } from './sales-delivery-packing-gate';
 
 /**
- * Delivery Note statuses whose lines count as dispatched against a Sales Order.
- * `DISPATCHED` is a legacy gate-exit status and is treated exactly like `SHIPPED`.
+ * Delivery Note statuses used by dispatch workflows. Legacy gate-exit statuses
+ * count toward SOC fulfilment only after verifying their stock posting.
  */
 export const SHIPPED_DN_STATUSES = ['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED'] as const;
 
 /** True when a Delivery Note in this status has left (or is leaving) the premises. */
 export function isDispatchedDnStatus(status: unknown): boolean {
   return (SHIPPED_DN_STATUSES as readonly string[]).includes(String(status || '').trim().toUpperCase());
+}
+
+export type DeliveryStockState = 'UNPOSTED' | 'COMPLETE' | 'INCOMPLETE';
+
+interface DeliveryStockLine {
+  lineId: string;
+  lineNumber: number | null;
+  itemId: string;
+  warehouseId: string;
+  uomId: string;
+  quantity: number;
+  rawQuantity: number;
+  lineUom: string;
+  baseUom: string;
+}
+
+interface StockSourceLine {
+  delivery_id: string;
+  line_id: string;
+  line_number: number | null;
+  item_id: string | null;
+  warehouse_id: string | null;
+  uom_id: string | null;
+  base_uom_id: string | null;
+  quantity: string;
+  line_uom: string | null;
+  base_uom: string | null;
+  packaging_size: string | null;
+  item_code: string | null;
+  item_name: string | null;
+  direct_factor: string | null;
+  inverse_factor: string | null;
+}
+
+function stockLine(row: StockSourceLine): DeliveryStockLine | null {
+  const rawQuantity = Number(row.quantity);
+  const lineUom = row.line_uom?.toUpperCase();
+  const baseUom = row.base_uom?.toUpperCase();
+  if (!row.item_id || !row.warehouse_id || !row.uom_id || !row.base_uom_id
+      || !lineUom || !baseUom || !Number.isFinite(rawQuantity) || rawQuantity <= 0) return null;
+
+  let quantity = rawQuantity;
+  if (row.uom_id !== row.base_uom_id && lineUom !== baseUom) {
+    const packageSize = Number(row.packaging_size) || 0;
+    const isCs = /SPK-01[123]/i.test(row.item_code || '') || /\(CS\)/i.test(row.item_name || '');
+    const rawPieces = (packageSize > 0 ? packageSize : isCs ? 10.555556 : 10) * 144;
+    const wholePieces = Math.round(rawPieces);
+    const piecesPerCarton = Math.abs(rawPieces - wholePieces) <= 0.15 ? wholePieces : rawPieces;
+    if (lineUom === 'GRS' && baseUom === 'PCS') {
+      const cartons = packageSize > 0 ? rawQuantity / packageSize : 0;
+      const wholeCartons = Math.round(cartons);
+      quantity = packageSize <= 0 ? rawQuantity * 144
+        : wholeCartons > 0 && Math.abs(cartons - wholeCartons) < 0.01
+          ? wholeCartons * piecesPerCarton : Math.round(rawQuantity * 144);
+    } else if (lineUom === 'CTN' && baseUom === 'PCS') {
+      quantity = Math.round(rawQuantity * piecesPerCarton);
+    } else if (lineUom === 'PCS' && baseUom === 'GRS') {
+      quantity = rawQuantity / 144;
+    } else if (Number(row.direct_factor) > 0) {
+      quantity = rawQuantity * Number(row.direct_factor);
+    } else if (Number(row.inverse_factor) > 0) {
+      quantity = rawQuantity / Number(row.inverse_factor);
+    } else {
+      return null;
+    }
+  }
+
+  quantity = round4(quantity);
+  if (!Number.isFinite(quantity) || quantity <= 0) return null;
+  return {
+    lineId: row.line_id, lineNumber: row.line_number,
+    itemId: row.item_id, warehouseId: row.warehouse_id, uomId: row.base_uom_id,
+    quantity, rawQuantity, lineUom, baseUom,
+  };
+}
+
+const stockKey = (itemId: string, warehouseId: string, uomId: string) =>
+  `${itemId}|${warehouseId}|${uomId}`;
+
+/**
+ * Compare every line's stock requirement with the net ledger for the delivery.
+ * Older ledger rows have no line id, so match quantities by item, warehouse
+ * and base UOM. Reversal rows reduce net stock-out. Quantities use ledger precision.
+ */
+export async function inspectDeliveryStock(
+  manager: EntityManager,
+  deliveryIds: string[],
+): Promise<Map<string, { state: DeliveryStockState; lines: DeliveryStockLine[]; invalidLines: Array<number | null> }>> {
+  const byId = new Map<string, {
+    state: DeliveryStockState;
+    lines: DeliveryStockLine[];
+    invalidLines: Array<number | null>;
+  }>(deliveryIds.map((id) => [id, { state: 'UNPOSTED', lines: [], invalidLines: [] }]));
+  if (!byId.size) return byId;
+
+  const sourceRows: StockSourceLine[] = await manager.query(
+    `SELECT d.id AS delivery_id, l.id AS line_id, l.line_number, i.id AS item_id,
+            COALESCE(l.warehouse_id, d.warehouse_id) AS warehouse_id,
+            l.uom_id, COALESCE(i.base_uom_id, l.uom_id) AS base_uom_id, l.quantity,
+            lu.code AS line_uom, bu.code AS base_uom, i.packaging_size, i.item_code, i.name AS item_name,
+            direct.factor AS direct_factor, inverse.factor AS inverse_factor
+       FROM erp_sales.sales_deliveries d
+       JOIN erp_sales.sales_delivery_lines l ON l.delivery_id = d.id
+       LEFT JOIN public.items i ON i.id = l.item_id AND i.company_id = d.company_id
+       LEFT JOIN public.uoms lu ON lu.id = l.uom_id
+       LEFT JOIN public.uoms bu ON bu.id = COALESCE(i.base_uom_id, l.uom_id)
+       LEFT JOIN LATERAL (
+         SELECT c.conversion_factor AS factor FROM public.uom_conversions c
+          WHERE c.from_uom_id = l.uom_id AND c.to_uom_id = i.base_uom_id AND c.conversion_factor > 0
+          ORDER BY c.is_active DESC, c.updated_at DESC, c.id LIMIT 1
+       ) direct ON lu.code <> bu.code
+       LEFT JOIN LATERAL (
+         SELECT c.conversion_factor AS factor FROM public.uom_conversions c
+          WHERE c.from_uom_id = i.base_uom_id AND c.to_uom_id = l.uom_id AND c.conversion_factor > 0
+          ORDER BY c.is_active DESC, c.updated_at DESC, c.id LIMIT 1
+       ) inverse ON lu.code <> bu.code AND direct.factor IS NULL
+      WHERE d.id = ANY($1::uuid[]) AND d.deleted_at IS NULL
+      ORDER BY d.id, l.line_number, l.id`,
+    [Array.from(byId.keys())],
+  );
+  for (const row of sourceRows) {
+    const document = byId.get(row.delivery_id)!;
+    const line = stockLine(row);
+    if (line) document.lines.push(line);
+    else document.invalidLines.push(row.line_number);
+  }
+
+  const ledgerRows: Array<{ delivery_id: string; item_id: string; warehouse_id: string; uom_id: string; quantity: string }> =
+    await manager.query(
+      `SELECT d.id AS delivery_id, sl.item_id, sl.warehouse_id, sl.uom_id,
+              SUM(CASE WHEN UPPER(sl.direction) = 'OUT' THEN sl.quantity ELSE -sl.quantity END) AS quantity
+         FROM erp_sales.sales_deliveries d
+         JOIN public.stock_ledger sl ON sl.company_id = d.company_id AND sl.reference_id = d.id
+        WHERE d.id = ANY($1::uuid[]) AND sl.reference_type = 'SALES_DELIVERY'
+        GROUP BY d.id, sl.item_id, sl.warehouse_id, sl.uom_id`,
+      [Array.from(byId.keys())],
+    );
+  const actual = new Map<string, Map<string, number>>();
+  for (const row of ledgerRows) {
+    const quantities = actual.get(row.delivery_id) ?? new Map<string, number>();
+    quantities.set(stockKey(row.item_id, row.warehouse_id, row.uom_id), Math.round(Number(row.quantity) * 10000));
+    actual.set(row.delivery_id, quantities);
+  }
+  for (const [id, document] of byId) {
+    const posted = actual.get(id);
+    if (!posted) continue;
+    const expected = new Map<string, number>();
+    for (const line of document.lines) {
+      const key = stockKey(line.itemId, line.warehouseId, line.uomId);
+      expected.set(key, (expected.get(key) ?? 0) + Math.round(line.quantity * 10000));
+    }
+    document.state = !document.invalidLines.length && expected.size > 0 && expected.size === posted.size
+      && [...expected].every(([key, quantity]) => posted.get(key) === quantity) ? 'COMPLETE' : 'INCOMPLETE';
+  }
+  return byId;
+}
+
+/** Confirmed is the established posting status; verify legacy status-only records. */
+export async function findUnpostedDispatchIds(
+  manager: EntityManager,
+  deliveries: Array<{ id: string; status: string }>,
+): Promise<Set<string>> {
+  const legacy = deliveries.filter(({ status }) => isDispatchedDnStatus(status) && status.trim().toUpperCase() !== 'CONFIRMED');
+  const posting = await inspectDeliveryStock(manager, [...new Set(legacy.map(({ id }) => id))]);
+  return new Set([...posting].filter(([, record]) => record.state !== 'COMPLETE').map(([id]) => id));
 }
 
 /** Sales Order statuses whose fulfilment is frozen and never re-derived from deliveries. */
@@ -134,7 +299,7 @@ export async function loadNetDispatchedByItem(
     exclude = ` AND d.id <> $${dnParams.length}::uuid`;
   }
   const dnLines: any = await manager.query(
-    `SELECT l.item_id, l.quantity::float AS qty, l.description, d.sales_order_id
+    `SELECT l.item_id, l.quantity::float AS qty, l.description, d.sales_order_id, d.id AS delivery_id, d.status
        FROM erp_sales.sales_delivery_lines l
        JOIN erp_sales.sales_deliveries d ON d.id = l.delivery_id
       WHERE d.company_id = $1 AND d.deleted_at IS NULL
@@ -142,9 +307,13 @@ export async function loadNetDispatchedByItem(
         AND (d.sales_order_id = $3 OR ($4 <> '' AND l.description ILIKE '%' || $4 || '%'))${exclude}`,
     dnParams,
   );
+  const candidateLines = Array.isArray(dnLines) ? dnLines : [];
+  const unposted = await findUnpostedDispatchIds(manager, candidateLines.map((line) => ({
+    id: line.delivery_id, status: line.status,
+  })));
   const net = new Map<string, number>();
-  for (const l of Array.isArray(dnLines) ? dnLines : []) {
-    if (!l.item_id || !belongs(l.description, l.sales_order_id)) continue;
+  for (const l of candidateLines) {
+    if (unposted.has(l.delivery_id) || !l.item_id || !belongs(l.description, l.sales_order_id)) continue;
     net.set(String(l.item_id), (net.get(String(l.item_id)) || 0) + (Number(l.qty) || 0));
   }
 
