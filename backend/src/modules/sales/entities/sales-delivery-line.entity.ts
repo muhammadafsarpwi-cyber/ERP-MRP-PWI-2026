@@ -46,6 +46,10 @@ export class SalesDeliveryLine {
   @JoinColumn({ name: 'warehouse_id' })
   warehouse: Warehouse;
 
+  /** Packing style dispatched (Daily Packing Entry "Style: …"); null on legacy lines. */
+  @Column({ name: 'packing_style', type: 'varchar', length: 150, nullable: true })
+  packingStyle: string | null;
+
   @Column({ name: 'unit_price', type: 'decimal', precision: 15, scale: 6, default: 0 })
   unitPrice: number;
 

@@ -39,8 +39,12 @@ import {
   FgrWarehouseStock,
   packingCartonsOf,
   packingGrossOf,
+  packingStyleKey,
   packingWeightKgOf,
 } from './fgr-available.util';
+
+const isUuidLike = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
 /** YYYY-MM-DD of a date in the server's local calendar (toISOString() would shift it to UTC). */
 const localDateKey = (d: Date): string =>
@@ -2166,7 +2170,11 @@ export class SalesAnalyticsService implements OnModuleDestroy {
    * FGR Available: live ready finished goods by customer, SOC, item and packing
    * style (see `computeFgrAvailable`). Only rows with ready stock above zero.
    */
-  async getFgrAvailable(companyId: string, allowedDivisionIds?: DivisionAccess) {
+  async getFgrAvailable(
+    companyId: string,
+    allowedDivisionIds?: DivisionAccess,
+    opts: { excludeDeliveryId?: string } = {},
+  ) {
     const manager = typeof this.orderRepo.manager?.query === 'function' ? this.orderRepo.manager : null;
     if (!manager) return [];
     const rawOrders = await this.orderRepo.find({
@@ -2222,13 +2230,15 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         [companyId],
       ),
       manager.query(
-        `SELECT so.order_number AS header_soc, sdl.item_id, sdl.description, sdl.quantity::float AS qty
+        `SELECT so.order_number AS header_soc, sdl.item_id, sdl.description, sdl.quantity::float AS qty,
+                sdl.packing_style
            FROM erp_sales.sales_delivery_lines sdl
            JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
            LEFT JOIN erp_sales.sales_orders so ON so.id = sd.sales_order_id
           WHERE sd.company_id = $1 AND sd.deleted_at IS NULL
-            AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')`,
-        [companyId],
+            AND sd.status IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')
+            AND ($2::uuid IS NULL OR sd.id <> $2::uuid)`,
+        [companyId, isUuidLike(opts.excludeDeliveryId) ? opts.excludeDeliveryId : null],
       ),
       manager.query(
         `SELECT b.item_id AS "itemId", i.item_code AS "itemCode", i.name AS "itemName",
@@ -2247,13 +2257,17 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     ]);
 
     // Same SOC attribution as Order Fulfillment: the line's own [SOC: …] tag, else the header SOC.
+    // Lines with a packing style are deducted from that style first; legacy lines FIFO.
     const dispatchedBySocItem = new Map<string, number>();
+    const dispatchedBySocItemStyle = new Map<string, number>();
     for (const r of shippedRows) {
       const socMatch = r.description?.match(/SOC[:\s]+(SOC-[A-Za-z0-9-]+|[0-9A-Za-z-]+)/i);
       const soc = normalizeSocNo(socMatch ? socMatch[1].trim() : r.header_soc);
       if (!soc || !r.item_id) continue;
-      const key = `${soc}__${r.item_id}`;
-      dispatchedBySocItem.set(key, (dispatchedBySocItem.get(key) || 0) + (Number(r.qty) || 0));
+      const style = String(r.packing_style || '').trim();
+      const target = style ? dispatchedBySocItemStyle : dispatchedBySocItem;
+      const key = style ? `${soc}__${r.item_id}__${packingStyleKey(style)}` : `${soc}__${r.item_id}`;
+      target.set(key, (target.get(key) || 0) + (Number(r.qty) || 0));
     }
 
     const toBatch = (r: any): FgrPackingBatch => {
@@ -2300,12 +2314,32 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       openOrders,
       batches: [...stockRows, ...entryRows].map(toBatch),
       dispatchedBySocItem,
+      dispatchedBySocItemStyle,
       scopeDivisionIds: isUnrestricted(allowedDivisionIds)
         ? null
         : new Set(toDivisionList(allowedDivisionIds).map(String)),
       warehouseByItem,
       itemPriceById,
     });
+  }
+
+  /**
+   * Ready packing styles of one SOC item, from FGR Available (all divisions):
+   * what a Sales Delivery line may dispatch per style. `excludeDeliveryId`
+   * leaves that delivery's own confirmed lines out of the deduction.
+   */
+  async getSocItemPackingStyles(
+    companyId: string,
+    socNo: string,
+    itemId: string,
+    opts: { excludeDeliveryId?: string } = {},
+  ): Promise<Array<{ packingStyle: string; readyCartons: number; readyQty: number; uom: string }>> {
+    const soc = normalizeSocNo(socNo);
+    if (!soc || !itemId) return [];
+    const rows = await this.getFgrAvailable(companyId, undefined, opts);
+    return rows
+      .filter((r) => !r.isSafetyStock && r.itemId === itemId && normalizeSocNo(r.socNo) === soc)
+      .map((r) => ({ packingStyle: r.packingStyle, readyCartons: r.readyCartons, readyQty: r.readyQty, uom: r.uom }));
   }
 
   /**

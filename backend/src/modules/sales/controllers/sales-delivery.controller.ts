@@ -73,6 +73,28 @@ export class SalesDeliveryController {
     return { success: true, data: { enabled, bySoc } };
   }
 
+  @Get('packing-styles')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.deliveries.view', 'sales.deliveries.create')
+  @ApiOperation({ summary: 'Ready packing styles and cartons (FGR Available) for a SOC item on a delivery line' })
+  async getPackingStyles(
+    @Req() req: any,
+    @Query('socId') socId?: string,
+    @Query('socNo') socNo?: string,
+    @Query('itemId') itemId?: string,
+    @Query('excludeDeliveryId') excludeDeliveryId?: string,
+  ) {
+    const companyId = req.erpUser?.defaultCompanyId;
+    const data = await this.service.getPackingStyleOptions(companyId, {
+      socId,
+      socNo: socNo ? String(socNo).slice(0, 100) : undefined,
+      itemId,
+      excludeDeliveryId,
+    });
+    return { success: true, data };
+  }
+
   @Get(':id')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()

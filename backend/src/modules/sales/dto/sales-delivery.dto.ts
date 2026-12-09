@@ -46,6 +46,12 @@ export class CreateSalesDeliveryLineDto {
   @IsOptional()
   warehouseId?: string;
 
+  @ApiPropertyOptional({ description: 'Packing style dispatched (required when the SOC item has stock in 2+ styles)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(150)
+  packingStyle?: string;
+
   @ApiProperty({ description: 'Unit price' })
   @IsNumber()
   @IsNotEmpty()

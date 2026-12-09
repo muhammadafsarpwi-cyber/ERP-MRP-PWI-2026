@@ -49,8 +49,30 @@ import {
   isSuperAdminUser,
   lineRequestedGrs,
   linePackingPosition,
+  lineSocNo,
   loadSocPackingAvailability,
 } from '../../utils/socPackingGate';
+
+/** Ready packing style of a SOC item (FGR Available), for the Delivery Note line picker. */
+interface ReadyPackingStyle {
+  packingStyle: string;
+  readyCartons: number;
+  readyQty: number;
+  uom: string;
+}
+
+/** SOC + item a delivery line's packing style belongs to ('' when the line has neither). */
+const packingStyleScopeOf = (line: any): string => {
+  const soc = lineSocNo(line);
+  return soc && line?.itemId ? `${soc.toUpperCase()}__${line.itemId}` : '';
+};
+
+/** The line's chosen packing style, ignored once its SOC or item changed. */
+const chosenPackingStyleOf = (line: any): string => {
+  const style = String(line?.packingStyle || '').trim();
+  if (!style) return '';
+  return line?.packingStyleFor && line.packingStyleFor !== packingStyleScopeOf(line) ? '' : style;
+};
 import {
   openWhatsAppWithTemplate,
 } from '../../utils/whatsappTemplateRenderer';
@@ -1271,6 +1293,101 @@ const SalesDeliveryManagement: React.FC = () => {
     () => findLinePackingShortfalls(lineItems, draftPackingAvailability),
     [lineItems, draftPackingAvailability],
   );
+  // Packing Style per line: live ready styles and cartons (FGR Available) per SOC + item.
+  // null = loading. Reloaded each time the form opens.
+  const [readyStyles, setReadyStyles] = useState<Record<string, ReadyPackingStyle[] | null>>({});
+  const readyStylesRef = useRef(readyStyles);
+  readyStylesRef.current = readyStyles;
+  useEffect(() => {
+    // Reset the ref too, so the loader below (same commit) refetches every scope.
+    readyStylesRef.current = {};
+    setReadyStyles({});
+  }, [modalVisible, editingItem?.id]);
+  const readyStyleScopes = useMemo(
+    () => Array.from(new Set(lineItems.map(packingStyleScopeOf).filter(Boolean))).sort().join('|'),
+    [lineItems],
+  );
+  useEffect(() => {
+    if (!modalVisible || !readyStyleScopes) return;
+    const missing = readyStyleScopes.split('|').filter((k) => !(k in readyStylesRef.current));
+    if (missing.length === 0) return;
+    setReadyStyles((prev) => ({ ...prev, ...Object.fromEntries(missing.map((k) => [k, null])) }));
+    missing.forEach((scope) => {
+      const sep = scope.lastIndexOf('__');
+      const socNo = scope.slice(0, sep);
+      const itemId = scope.slice(sep + 2);
+      apiService
+        .get<any>('/sales/deliveries/packing-styles', {
+          socNo,
+          itemId,
+          ...(editingItem?.id ? { excludeDeliveryId: editingItem.id } : {}),
+        })
+        .then((res: any) => {
+          const payload = res?.data?.data ?? res?.data;
+          const styles: ReadyPackingStyle[] = Array.isArray(payload?.styles) ? payload.styles : [];
+          setReadyStyles((prev) => ({ ...prev, [scope]: styles }));
+        })
+        .catch(() => setReadyStyles((prev) => ({ ...prev, [scope]: [] })));
+    });
+  }, [readyStyleScopes, modalVisible, editingItem?.id]);
+  // Exactly one ready style: select it on lines that have none.
+  useEffect(() => {
+    let changed = false;
+    const next = lineItems.map((l) => {
+      const scope = packingStyleScopeOf(l);
+      const styles = scope ? readyStyles[scope] : null;
+      if (!styles || styles.length !== 1 || chosenPackingStyleOf(l)) return l;
+      changed = true;
+      return { ...l, packingStyle: styles[0].packingStyle, packingStyleFor: scope } as ERPLine;
+    });
+    if (changed) setLineItems(next);
+  }, [readyStyles, lineItems]);
+  const setLinePackingStyle = (lineId: string, style: string | undefined) => {
+    setLineItems((prev) =>
+      prev.map((l) =>
+        l.id === lineId ? ({ ...l, packingStyle: style || null, packingStyleFor: packingStyleScopeOf(l) } as ERPLine) : l,
+      ),
+    );
+  };
+  const packingStyleIssues = useMemo(() => {
+    const issues: Array<{ lineIds: string[]; message: string }> = [];
+    const fmt = (n: number) => formatQtyClean(Math.round(n * 100) / 100);
+    const sums = new Map<string, { qty: number; lineIds: string[]; style: ReadyPackingStyle; label: string }>();
+    lineItems.forEach((l) => {
+      const scope = packingStyleScopeOf(l);
+      const styles = scope ? readyStyles[scope] : null;
+      if (!styles || styles.length === 0) return;
+      const label = `${l.itemCode || l.itemName || 'Item'} · ${lineSocNo(l as any)}`;
+      const chosen = chosenPackingStyleOf(l);
+      if (!chosen) {
+        if (styles.length > 1) {
+          issues.push({ lineIds: [l.id], message: `${label}: select a Packing Style (${styles.length} styles have ready stock).` });
+        }
+        return;
+      }
+      const style = styles.find((st) => st.packingStyle.toLowerCase() === chosen.toLowerCase());
+      if (!style) {
+        issues.push({ lineIds: [l.id], message: `${label}: "${chosen}" has no ready stock. Select another Packing Style.` });
+        return;
+      }
+      const qty = String(style.uom).toUpperCase() === 'GRS' ? (lineRequestedGrs(l) ?? Number(l.quantity)) : Number(l.quantity);
+      const key = `${scope}__${style.packingStyle.toLowerCase()}`;
+      const cur = sums.get(key) || { qty: 0, lineIds: [], style, label };
+      cur.qty += Number(qty) || 0;
+      cur.lineIds.push(l.id);
+      sums.set(key, cur);
+    });
+    sums.forEach(({ qty, lineIds, style, label }) => {
+      if (Math.round(qty * 100) / 100 <= style.readyQty + 0.01) return;
+      issues.push({
+        lineIds,
+        message:
+          `${label}: ${fmt(qty)} ${style.uom} requested in "${style.packingStyle}", but only ${fmt(style.readyQty)} ${style.uom} ` +
+          `(${fmt(style.readyCartons)} CTN) is ready. Reduce the quantity, or add a second line for another packing style.`,
+      });
+    });
+    return issues;
+  }, [lineItems, readyStyles]);
   useEffect(() => {
     let active = true;
     if (!draftSocKey) {
@@ -2593,6 +2710,8 @@ const SalesDeliveryManagement: React.FC = () => {
           packageQuantity: pkgQty,
           salesOrderId: lineOrder?.id || fullDelivery.salesOrderId,
           salesOrderNumber: lineSocNo,
+          packingStyle: l.packingStyle || null,
+          packingStyleFor: l.packingStyle && lineSocNo && l.itemId ? `${String(lineSocNo).toUpperCase()}__${l.itemId}` : undefined,
           customerPo: lineOrder?.customerPo || (fullDelivery as any).customerPo,
           orderQuantity: lineOrderQty,
           pastReceived: lineOrderQty != null ? pastShipped : undefined,
@@ -2723,6 +2842,10 @@ const SalesDeliveryManagement: React.FC = () => {
         message.warning('Add at least one line item');
         return;
       }
+      if (packingStyleIssues.length > 0) {
+        message.error(packingStyleIssues[0].message);
+        return;
+      }
 
       const soIds = Array.isArray(values.salesOrderIds) ? values.salesOrderIds : (values.salesOrderId ? [values.salesOrderId] : []);
       const primarySoId = soIds[0] || values.salesOrderId || null;
@@ -2784,6 +2907,7 @@ const SalesDeliveryManagement: React.FC = () => {
             description: (l.itemName || (l as any).description || 'Item') + pkgNote + socNote,
             quantity: qty,
             uomId: l.uomId,
+            packingStyle: chosenPackingStyleOf(l) || undefined,
             warehouseId: l.warehouseId || values.warehouseId,
             unitPrice: rate,
             taxAmount: lineTax,
@@ -5148,9 +5272,11 @@ const SalesDeliveryManagement: React.FC = () => {
                 type="primary"
                 size="large"
                 loading={isSubmitting}
-                disabled={isSubmitting || (draftPackingShortfalls.length > 0 && !isSuperAdmin)}
+                disabled={isSubmitting || (draftPackingShortfalls.length > 0 && !isSuperAdmin) || packingStyleIssues.length > 0}
                 title={
-                  draftPackingShortfalls.length > 0 && !isSuperAdmin
+                  packingStyleIssues.length > 0
+                    ? 'Select a Packing Style with enough ready cartons on every line'
+                    : draftPackingShortfalls.length > 0 && !isSuperAdmin
                     ? 'Delivery quantity exceeds the packed stock available for the SOC'
                     : undefined
                 }
@@ -5384,11 +5510,36 @@ const SalesDeliveryManagement: React.FC = () => {
             orderId={form.getFieldValue('salesOrderId')}
             warehouseId={form.getFieldValue('warehouseId')}
             renderLineExtra={(line) => {
+              const scope = packingStyleScopeOf(line);
+              const styles = scope ? readyStyles[scope] : undefined;
+              const chosen = chosenPackingStyleOf(line);
+              const styleIssue = packingStyleIssues.some((i) => i.lineIds.includes(line.id));
+              const stylePicker =
+                styles === null ? (
+                  <span style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>Loading packing styles…</span>
+                ) : styles && styles.length > 0 ? (
+                  <Select
+                    size="small"
+                    value={chosen || undefined}
+                    placeholder="Packing Style"
+                    status={styleIssue ? 'error' : undefined}
+                    allowClear={styles.length > 1}
+                    onChange={(v) => setLinePackingStyle(line.id, v)}
+                    style={{ minWidth: 260 }}
+                    popupMatchSelectWidth={false}
+                    options={styles.map((st) => ({
+                      value: st.packingStyle,
+                      label: `${st.packingStyle} · ${formatQtyClean(st.readyCartons)} CTN ready (${formatQtyClean(st.readyQty)} ${st.uom})`,
+                    }))}
+                  />
+                ) : null;
               const pos = linePackingPosition(draftPackingAvailability, line);
-              if (!pos || !pos.gated) return null;
+              if (!pos || !pos.gated) return stylePicker;
               const short = draftPackingShortfalls.some((s) => s.lineIds.includes(line.id));
               const requested = lineRequestedGrs(line);
               return (
+                <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: token.marginXS }}>
+                {stylePicker}
                 <Tooltip
                   title={`Packed ${formatQtyClean(pos.packedGrs)} GRS for this SOC in Daily Packing Entry, already dispatched ${formatQtyClean(pos.dispatchedGrs)} GRS${requested !== null ? `, this delivery ${formatQtyClean(requested)} GRS` : ''}.`}
                 >
@@ -5400,9 +5551,25 @@ const SalesDeliveryManagement: React.FC = () => {
                     {short ? ' (exceeded)' : ''}
                   </Tag>
                 </Tooltip>
+                </span>
               );
             }}
           />
+          {packingStyleIssues.length > 0 && (
+            <Alert
+              type="error"
+              showIcon
+              style={{ margin: `${token.marginXS}px 0 ${token.marginSM}px` }}
+              message="Packing Style needs attention before this delivery can be saved."
+              description={
+                <ul style={{ margin: 0, paddingLeft: token.paddingMD }}>
+                  {packingStyleIssues.map((i) => (
+                    <li key={i.message}>{i.message}</li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
           {draftPackingShortfalls.length > 0 && (
             <Alert
               type={isSuperAdmin ? 'warning' : 'error'}

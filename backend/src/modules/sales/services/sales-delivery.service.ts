@@ -19,6 +19,9 @@ import {
 } from '../../../common/utils/admin-override.util';
 import { populateAuditNames } from '../../organization/helpers/audit-names';
 import { ProductionEntryService } from '../../production/services/production-entry.service';
+import { SalesAnalyticsService } from './sales-analytics.service';
+import { packingStyleKey } from './fgr-available.util';
+import { normalizePackingStyle } from '../../../common/packing-style.util';
 import {
   PackingGateLine,
   PackingShortfall,
@@ -117,6 +120,10 @@ export class SalesDeliveryService implements OnModuleInit {
     @Optional()
     @Inject(forwardRef(() => ProductionEntryService))
     private readonly productionEntryService?: ProductionEntryService,
+    // Packing Style per line: ready styles of a SOC item from FGR Available.
+    @Optional()
+    @Inject(forwardRef(() => SalesAnalyticsService))
+    private readonly analyticsService?: SalesAnalyticsService,
   ) {}
 
   async onModuleInit() {
@@ -365,6 +372,142 @@ export class SalesDeliveryService implements OnModuleInit {
     });
   }
 
+  /**
+   * Ready packing styles (FGR Available) of a SOC item for the Delivery Note
+   * line: style, ready cartons and ready quantity in the item's sales unit.
+   * The SOC is given by Sales Order id or SOC number.
+   */
+  async getPackingStyleOptions(
+    companyId: string,
+    params: { socId?: string; socNo?: string; itemId?: string; excludeDeliveryId?: string },
+  ): Promise<{ socNo: string | null; styles: Array<{ packingStyle: string; readyCartons: number; readyQty: number; uom: string }> }> {
+    if (!this.analyticsService || !isUuid(params.itemId)) return { socNo: null, styles: [] };
+    let socNo = String(params.socNo || '').trim();
+    if (!socNo && isUuid(params.socId)) {
+      const order = await this.orderRepo.findOne({ where: { id: params.socId as string, companyId } });
+      socNo = String(order?.orderNumber || '');
+    }
+    if (!socNo) return { socNo: null, styles: [] };
+    const styles = await this.analyticsService.getSocItemPackingStyles(companyId, socNo, params.itemId as string, {
+      excludeDeliveryId: params.excludeDeliveryId,
+    });
+    return { socNo, styles: styles.sort((a, b) => b.readyCartons - a.readyCartons || a.packingStyle.localeCompare(b.packingStyle)) };
+  }
+
+  /**
+   * Packing Style check for Delivery Note lines (save and confirm). For each
+   * SOC item with ready stock in FGR Available:
+   *   - one ready style: a line without a style gets it;
+   *   - two or more: every line must name one;
+   *   - the named style must have ready stock, and the lines of one SOC item
+   *     and style together may not exceed its ready quantity (a second line is
+   *     needed for another style). A Super Administrator packing override
+   *     (`packingOverride`) lifts the quantity cap only.
+   * Lines are updated in place with the resolved, normalised style.
+   * SOC items without packing data in FGR Available are not checked.
+   */
+  async applyPackingStyles(params: {
+    companyId: string;
+    lines: Array<{ lineNumber?: number; itemId?: string | null; uomId?: string | null; quantity?: any; description?: string | null; packingStyle?: string | null }>;
+    headerSalesOrderId?: string | null;
+    excludeDeliveryId?: string;
+    packingOverride?: boolean;
+    req?: any;
+  }): Promise<void> {
+    const lines = params.lines || [];
+    lines.forEach((l) => {
+      const style = normalizePackingStyle(l.packingStyle);
+      l.packingStyle = style || null;
+    });
+    if (!this.analyticsService) return;
+    const active = lines.filter((l) => isUuid(l.itemId || undefined) && Number(l.quantity) > 0);
+    if (active.length === 0) return;
+
+    let headerSoc = '';
+    if (isUuid(params.headerSalesOrderId || undefined)) {
+      const order = await this.orderRepo.findOne({ where: { id: params.headerSalesOrderId as string, companyId: params.companyId } });
+      headerSoc = String(order?.orderNumber || '');
+    }
+    const socOf = (l: { description?: string | null }) => deliveryLineSocTag(l.description) || headerSoc;
+    if (!active.some((l) => socOf(l))) return;
+
+    const fgrRows = await this.analyticsService.getFgrAvailable(params.companyId, undefined, {
+      excludeDeliveryId: params.excludeDeliveryId,
+    });
+    const stylesOf = (soc: string, itemId: string) =>
+      fgrRows.filter((r) => !r.isSafetyStock && r.itemId === itemId && normalizeSoc(r.socNo) === normalizeSoc(soc));
+
+    const itemIds = Array.from(new Set(active.map((l) => String(l.itemId))));
+    const uomIds = Array.from(new Set(active.map((l) => l.uomId).filter((u): u is string => isUuid(u || undefined))));
+    const [items, uoms] = await Promise.all([
+      this.itemRepo.find({ where: itemIds.map((id) => ({ id })) as any, relations: ['salesUom', 'baseUom'] }),
+      uomIds.length ? this.uomRepo.find({ where: uomIds.map((id) => ({ id })) as any }) : Promise.resolve([] as Uom[]),
+    ]);
+    const itemById = new Map((items || []).map((i: any) => [String(i.id), i]));
+    const uomCodeById = new Map((uoms || []).map((u: any) => [String(u.id), String(u.code || '')]));
+    const fmt = (n: number) => (Math.round(n * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const list = (rows: typeof fgrRows) =>
+      rows.map((r) => `${r.packingStyle} (${fmt(r.readyCartons)} CTN, ${fmt(r.readyQty)} ${r.uom})`).join('; ');
+
+    const requested = new Map<string, { qty: number; lineNos: number[]; soc: string; itemCode: string; row: (typeof fgrRows)[number] }>();
+    const errors: string[] = [];
+    active.forEach((l) => {
+      const soc = socOf(l);
+      if (!soc) return;
+      const rows = stylesOf(soc, String(l.itemId));
+      if (rows.length === 0) return;
+      const item: any = itemById.get(String(l.itemId));
+      const itemCode = String(item?.itemCode || l.itemId);
+      const lineNo = l.lineNumber || lines.indexOf(l) + 1;
+      if (!l.packingStyle) {
+        if (rows.length === 1) {
+          l.packingStyle = rows[0].packingStyle;
+        } else {
+          errors.push(
+            `Line ${lineNo} (SOC ${soc}, item ${itemCode}): select a Packing Style. Ready styles: ${list(rows)}.`,
+          );
+          return;
+        }
+      }
+      const row = rows.find((r) => packingStyleKey(r.packingStyle) === packingStyleKey(l.packingStyle));
+      if (!row) {
+        errors.push(
+          `Line ${lineNo} (SOC ${soc}, item ${itemCode}): Packing Style "${l.packingStyle}" has no ready stock. Ready styles: ${list(rows)}.`,
+        );
+        return;
+      }
+      l.packingStyle = row.packingStyle;
+      const unit = (l.uomId && uomCodeById.get(String(l.uomId))) || item?.salesUom?.code || item?.baseUom?.code || row.uom;
+      const qty =
+        String(row.uom).toUpperCase() === 'GRS'
+          ? (toGrs(l.quantity, unit, item?.packagingSize) ?? Number(l.quantity))
+          : Number(l.quantity);
+      const key = `${normalizeSoc(soc)}__${l.itemId}__${packingStyleKey(row.packingStyle)}`;
+      const cur = requested.get(key) || { qty: 0, lineNos: [], soc, itemCode, row };
+      cur.qty += Number(qty) || 0;
+      cur.lineNos.push(lineNo);
+      requested.set(key, cur);
+    });
+
+    let capLifted = false;
+    if (params.packingOverride === true && requested.size > 0) {
+      capLifted = await isSuperAdministratorRequest(params.req, this.repo.manager);
+    }
+    if (!capLifted) {
+      requested.forEach(({ qty, lineNos, soc, itemCode, row }) => {
+        if (Math.round(qty * 100) / 100 <= row.readyQty + 0.01) return;
+        errors.push(
+          `Line ${lineNos.join(', ')} (SOC ${soc}, item ${itemCode}): ${fmt(qty)} ${row.uom} requested in "${row.packingStyle}", ` +
+            `but only ${fmt(row.readyQty)} ${row.uom} (${fmt(row.readyCartons)} CTN) of that style is ready. ` +
+            'Reduce the quantity, or add a second line for another packing style.',
+        );
+      });
+    }
+    if (errors.length > 0) {
+      throw new BadRequestException({ code: 'PACKING_STYLE_REQUIRED', message: errors.join(' ') });
+    }
+  }
+
   /** Super Administrator emergency dispatch override: role and reason checks. */
   private async assertSuperAdminDispatchOverride(req: any, reason: string | undefined): Promise<void> {
     const isSuperAdmin = await isSuperAdministratorRequest(req, this.repo.manager);
@@ -425,6 +568,14 @@ export class SalesDeliveryService implements OnModuleInit {
       headerSalesOrderId: dto.salesOrderId,
       packingOverride: dto.packingOverride,
       packingOverrideReason: dto.packingOverrideReason,
+      req,
+    });
+    // Packing Style per line (auto-selected when the SOC item has one ready style).
+    await this.applyPackingStyles({
+      companyId: dto.companyId,
+      lines: dto.lines || [],
+      headerSalesOrderId: dto.salesOrderId,
+      packingOverride: dto.packingOverride,
       req,
     });
 
@@ -523,6 +674,7 @@ export class SalesDeliveryService implements OnModuleInit {
           description: lineDto.description || null,
           quantity: qty,
           uomId: isUuid(lineDto.uomId) ? lineDto.uomId : null,
+          packingStyle: lineDto.packingStyle || null,
           warehouseId: isUuid(lineDto.warehouseId) ? lineDto.warehouseId : (isUuid(saved.warehouseId) ? saved.warehouseId : null),
           unitPrice: rate,
           taxAmount: lTax,
@@ -1521,6 +1673,28 @@ export class SalesDeliveryService implements OnModuleInit {
         req,
       });
     }
+    if (Array.isArray(dto.lines) && dto.lines.length > 0) {
+      if (stockPosted) {
+        // Posted lines keep their stored style unless the override edit names one.
+        dto.lines.forEach((l: any) => {
+          const ex = existingLines.find((e) => e.id === l?.id);
+          if (!l.packingStyle && ex?.packingStyle) l.packingStyle = ex.packingStyle;
+          l.packingStyle = normalizePackingStyle(l.packingStyle) || null;
+        });
+      } else {
+        dto.lines.forEach((l: any) => {
+          if (!l.description && l.itemName) l.description = l.itemName;
+        });
+        await this.applyPackingStyles({
+          companyId: delivery.companyId,
+          lines: dto.lines,
+          headerSalesOrderId: dto.salesOrderId !== undefined ? dto.salesOrderId : delivery.salesOrderId,
+          excludeDeliveryId: id,
+          packingOverride: dto.packingOverride,
+          req,
+        });
+      }
+    }
 
     let pendingLines: SalesDeliveryLine[] | null = null;
     if (dto.lines && Array.isArray(dto.lines) && dto.lines.length > 0) {
@@ -1565,6 +1739,7 @@ export class SalesDeliveryService implements OnModuleInit {
           description: l.description || l.itemName || null,
           quantity: qty,
           uomId: isUuid(l.uomId) ? l.uomId : null,
+          packingStyle: l.packingStyle || null,
           warehouseId: isUuid(l.warehouseId) ? l.warehouseId : (isUuid(delivery.warehouseId) ? delivery.warehouseId : null),
           unitPrice: rate,
           taxAmount: lTax,
@@ -1839,6 +2014,21 @@ export class SalesDeliveryService implements OnModuleInit {
           req,
           manager,
         });
+        // Packing Style: required when the SOC item has 2+ ready styles; capped per style.
+        const storedStyles = lines.map((l) => l.packingStyle || null);
+        await this.applyPackingStyles({
+          companyId: locked.companyId,
+          lines,
+          headerSalesOrderId: locked.salesOrderId,
+          excludeDeliveryId: delivery.id,
+          packingOverride: overrideOptions?.packingOverride,
+          req,
+        });
+        for (let i = 0; i < lines.length; i++) {
+          if ((lines[i].packingStyle || null) !== storedStyles[i] && typeof (manager as any).update === 'function') {
+            await manager.update(SalesDeliveryLine, { id: lines[i].id }, { packingStyle: lines[i].packingStyle || null });
+          }
+        }
       }
 
       // H4: credit policy is evaluated INSIDE the confirmation transaction,

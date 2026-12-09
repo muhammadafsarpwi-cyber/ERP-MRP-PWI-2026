@@ -94,6 +94,11 @@ export function packingStyleOf(remarks: unknown): string {
   return style || NOT_RECORDED_STYLE;
 }
 
+/** Comparison key for a packing style: normalised spelling, case-insensitive. */
+export function packingStyleKey(style: unknown): string {
+  return (normalizePackingStyle(style) || NOT_RECORDED_STYLE).toLowerCase();
+}
+
 export function packingBatchNoOf(remarks: unknown): string {
   const m = String(remarks ?? '').match(/Batch:\s*([^|\s\]]+)/i);
   return m ? m[1].trim() : '';
@@ -148,7 +153,10 @@ interface Piece {
 /**
  * Ready stock rows with a positive quantity only (zero rows are never returned).
  *
- * - `dispatchedBySocItem` is keyed `${normalizeSocNo(soc)}__${itemId}` in the item's sales unit.
+ * - `dispatchedBySocItem` is keyed `${normalizeSocNo(soc)}__${itemId}` in the item's sales unit
+ *   (delivery lines without a packing style: first in, first out).
+ * - `dispatchedBySocItemStyle` is keyed `${normalizeSocNo(soc)}__${itemId}__${packingStyleKey(style)}`:
+ *   delivery lines that name their packing style, taken from batches of that style first.
  * - `scopeDivisionIds` (null = all) limits Safety Stock batches and warehouse items to the division.
  * - `warehouseByItem`, when given, reconciles every item to the live warehouse on-hand:
  *     packing batches above the warehouse figure are removed from Safety Stock first
@@ -160,6 +168,7 @@ export function computeFgrAvailable(input: {
   openOrders: FgrOpenOrder[];
   batches: FgrPackingBatch[];
   dispatchedBySocItem: Map<string, number>;
+  dispatchedBySocItemStyle?: Map<string, number> | null;
   scopeDivisionIds?: Set<string> | null;
   warehouseByItem?: Map<string, FgrWarehouseStock> | null;
   /** Item selling / cost price per sales unit, used when the SOC has no price. */
@@ -199,16 +208,36 @@ export function computeFgrAvailable(input: {
 
   // 2. Dispatches of a SOC item come off its oldest batches first.
   const pieces: Piece[] = [];
+  //    Lines that name their packing style come off batches of that exact style
+  //    first (oldest first); any excess, and legacy lines without a style, then
+  //    come off the remaining batches first in, first out.
   groups.forEach((g, groupKey) => {
     const sorted = [...g.batches].sort((a, b) => time(a.packedAt) - time(b.packedAt));
+    const lefts = sorted.map((b) => Number(b.qty) || 0);
     let toConsume = g.order ? Math.max(0, Number(input.dispatchedBySocItem.get(groupKey)) || 0) : 0;
-    for (const b of sorted) {
-      const qty = Number(b.qty) || 0;
-      const used = Math.min(qty, toConsume);
-      toConsume -= used;
-      const left = qty - used;
-      if (left > 0.0001) pieces.push({ groupKey, order: g.order, batch: b, left, cut: 0 });
+    if (g.order && input.dispatchedBySocItemStyle) {
+      const styleKeys = new Set(sorted.map((b) => packingStyleKey(packingStyleOf(b.remarks))));
+      input.dispatchedBySocItemStyle.forEach((qty, key) => {
+        if (!key.startsWith(`${groupKey}__`)) return;
+        const style = key.slice(groupKey.length + 2);
+        let styled = Math.max(0, Number(qty) || 0);
+        if (styleKeys.has(style)) {
+          sorted.forEach((b, i) => {
+            if (styled <= 0 || packingStyleKey(packingStyleOf(b.remarks)) !== style) return;
+            const used = Math.min(lefts[i], styled);
+            lefts[i] -= used;
+            styled -= used;
+          });
+        }
+        toConsume += styled;
+      });
     }
+    sorted.forEach((b, i) => {
+      const used = Math.min(lefts[i], toConsume);
+      toConsume -= used;
+      const left = lefts[i] - used;
+      if (left > 0.0001) pieces.push({ groupKey, order: g.order, batch: b, left, cut: 0 });
+    });
   });
 
   // 3. Reconcile each item to the live warehouse on-hand.
