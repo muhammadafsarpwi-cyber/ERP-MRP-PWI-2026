@@ -68,6 +68,10 @@ dayjs.extend(isSameOrAfter);
 interface SalesDelivery {
   id: string;
   deliveryNumber: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  createdByName?: string | null;
+  updatedByName?: string | null;
   salesOrderId: string;
   salesOrderNumber?: string;
   customerPo?: string | null;
@@ -206,12 +210,29 @@ const initialConfirmModalState: DeliveryActionConfirmState = {
 
 const LEGACY_DELIVERIES_CACHE_KEY = '/sales/deliveries';
 const LEGACY_ORDERS_MODAL_CACHE_KEY = '/sales/deliveries:sales-orders';
-const SALES_DELIVERIES_CACHE_KEY = '/sales/deliveries:v3';
+const SALES_DELIVERIES_CACHE_KEY = '/sales/deliveries:v4';
 const SALES_ORDERS_MODAL_CACHE_KEY = '/sales/deliveries:sales-orders:v2';
 
 const DELIVERY_STAGES = ['ALL', 'DRAFT', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
 type DeliveryStage = typeof DELIVERY_STAGES[number];
 const deliveryStatus = (status?: string) => (status || '').toUpperCase();
+const deliveryAuditTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Karachi',
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+function formatDeliveryUpdater(delivery: SalesDelivery): string {
+  const name = delivery.updatedByName?.trim();
+  const updatedAt = Date.parse(delivery.updatedAt || '');
+  const createdAt = Date.parse(delivery.createdAt || '');
+  if (!name || !Number.isFinite(updatedAt) || updatedAt <= createdAt) return '—';
+  return `${name} · ${deliveryAuditTime.format(updatedAt)} PKT`;
+}
 
 const normalizeSalesUomCode = (raw?: string | null): string => {
   const upper = String(raw || '').toUpperCase().trim();
@@ -3427,6 +3448,10 @@ const SalesDeliveryManagement: React.FC = () => {
         return (
           <div className="inv-doc-cell">
             <div className="inv-doc-code">{record.deliveryNumber}</div>
+            <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
+              <div>Created by: {record.createdByName?.trim() || '—'}</div>
+              <div>Updated by: {formatDeliveryUpdater(record)}</div>
+            </div>
             {linkedInvoiceNo && (
               <div className="inv-sub-row">
                 <Tag

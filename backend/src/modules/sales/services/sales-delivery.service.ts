@@ -17,6 +17,7 @@ import {
   recordAdminOverrideAudit,
   describeLineChanges,
 } from '../../../common/utils/admin-override.util';
+import { populateAuditNames } from '../../organization/helpers/audit-names';
 import { ProductionEntryService } from '../../production/services/production-entry.service';
 import {
   PackingGateLine,
@@ -581,11 +582,14 @@ export class SalesDeliveryService implements OnModuleInit {
     qb.orderBy(`sd.${field}`, order);
     qb.skip((page - 1) * limit).take(limit);
     const [rawDeliveries, total] = await qb.getManyAndCount();
-    const data = (await this.enrichDeliveriesWithSocData(rawDeliveries)).map((delivery) => {
-      // The shared list also feeds Customer Analytics, which sums its lines.
-      // Keep the document visible for reconciliation; detail still returns its original lines.
-      return delivery.stockPostingPending ? { ...delivery, lines: [] } : delivery;
-    });
+    const data = (await this.enrichDeliveriesWithSocData(rawDeliveries)).map((delivery) => ({
+      ...delivery,
+      // Keep unposted documents visible without counting their lines as dispatched.
+      ...(delivery.stockPostingPending ? { lines: [] } : {}),
+      createdByName: null,
+      updatedByName: null,
+    }));
+    await populateAuditNames(this.repo.manager.connection, data);
     const gatePassMeta = await this.getNextGatePassNumber(companyId);
     return { data, total, ...gatePassMeta } as any;
   }
