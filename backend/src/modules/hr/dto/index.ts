@@ -12,4 +12,8 @@ export {
   HR_OVERTIME_STATUSES,
   CreateAdvanceDto, UpdateAdvanceDto, ApproveAdvanceDto, RejectAdvanceDto,
   DisburseAdvanceDto, RecoverAdvanceDto, GetAdvancesDto, HR_ADVANCE_STATUSES, HR_ADVANCE_SORTABLE,
-} from './hr.dto';
+  UpdateAdvanceInstallmentDto, PauseAdvanceDeductionDto, ResumeAdvanceDeductionDto,
+} from './hr.dto';export {
+  UpdateHrPayrollSettingsDto, CreateHrAllowanceTypeDto, UpdateHrAllowanceTypeDto,
+  UpdateHrEmployeeCompensationDto, UpsertHrEmployeeAllowanceDto,
+} from './hr-payroll.dto';

@@ -16,6 +16,7 @@ import { JournalType } from '../../finance/entities/finance-journal.entity';
 import {
   CreateAdvanceDto, UpdateAdvanceDto, ApproveAdvanceDto, RejectAdvanceDto,
   DisburseAdvanceDto, RecoverAdvanceDto, HR_ADVANCE_STATUSES,
+  UpdateAdvanceInstallmentDto, PauseAdvanceDeductionDto, ResumeAdvanceDeductionDto,
 } from '../dto';
 import crypto from 'crypto';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
@@ -185,7 +186,7 @@ export class HrAdvancesService {
         cancelled: 0, pending: 0, approved: 0, rejected: 0, disbursed: 0,
         partiallyRecovered: 0, recovered: 0,
         totalRequested: 0, totalApproved: 0, totalDisbursed: 0, totalRecovered: 0,
-        totalOutstanding: 0, total: 0,
+        totalOutstanding: 0, loans: 0, pausedDeductions: 0, nextPayrollDeduction: 0, total: 0,
         notes: { outstanding: 'DERIVED' },
       },
       records: [] as any[],
@@ -213,6 +214,8 @@ export class HrAdvancesService {
     if (opts.dateFrom) qb.andWhere(`TO_CHAR(r.requestDate, 'YYYY-MM-DD') >= :dateFrom`, { dateFrom: opts.dateFrom });
     if (opts.dateTo) qb.andWhere(`TO_CHAR(r.requestDate, 'YYYY-MM-DD') <= :dateTo`, { dateTo: opts.dateTo });
     if (includeStatus && opts.status) qb.andWhere('r.status = :status', { status: opts.status });
+    if (opts.advanceType) qb.andWhere('r.advanceType = :advanceType', { advanceType: opts.advanceType });
+    if (opts.deductionStatus) qb.andWhere('r.deductionStatus = :deductionStatus', { deductionStatus: opts.deductionStatus });
     if (opts.search) qb.andWhere('(e.firstName ILIKE :s OR e.lastName ILIKE :s OR e.employeeCode ILIKE :s)', { s: `%${opts.search}%` });
   }
 
@@ -244,6 +247,11 @@ export class HrAdvancesService {
     // outstanding_amount is DERIVED (never stored).
     qb.addSelect('(r.disbursedAmount - r.recoveredAmount)', 'outstanding_amount');
     qb.addSelect('r.currency', 'currency');
+    qb.addSelect('r.advanceType', 'advance_type');
+    qb.addSelect('r.installmentAmount', 'installment_amount');
+    qb.addSelect('r.deductionStatus', 'deduction_status');
+    qb.addSelect(`TO_CHAR(r.deductionPausedAt AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')`, 'deduction_paused_at');
+    qb.addSelect('r.deductionPauseReason', 'deduction_pause_reason');
     qb.addSelect('r.reason', 'reason');
     qb.addSelect('r.remarks', 'remarks');
     qb.addSelect('r.decisionRemarks', 'decision_remarks');
@@ -335,11 +343,22 @@ export class HrAdvancesService {
     qb.addSelect(`COUNT(*) FILTER (WHERE r.status = 'DISBURSED')`, 'disbursed');
     qb.addSelect(`COUNT(*) FILTER (WHERE r.status = 'PARTIALLY_RECOVERED')`, 'partially_recovered');
     qb.addSelect(`COUNT(*) FILTER (WHERE r.status = 'RECOVERED')`, 'recovered');
-    qb.addSelect(`COALESCE(SUM(r.requestedAmount), 0)`, 'requested');
-    qb.addSelect(`COALESCE(SUM(r.approvedAmount), 0)`, 'approved');
-    qb.addSelect(`COALESCE(SUM(r.disbursedAmount), 0)`, 'disbursed');
-    qb.addSelect(`COALESCE(SUM(r.recoveredAmount), 0)`, 'recovered');
-    qb.addSelect(`COALESCE(SUM(r.disbursedAmount - r.recoveredAmount), 0)`, 'outstanding');
+    // Sum aliases must differ from the count aliases above (same-name raw
+    // columns overwrite each other).
+    qb.addSelect(`COALESCE(SUM(r.requestedAmount), 0)`, 'sum_requested');
+    qb.addSelect(`COALESCE(SUM(r.approvedAmount), 0)`, 'sum_approved');
+    qb.addSelect(`COALESCE(SUM(r.disbursedAmount), 0)`, 'sum_disbursed');
+    qb.addSelect(`COALESCE(SUM(r.recoveredAmount), 0)`, 'sum_recovered');
+    qb.addSelect(`COALESCE(SUM(r.disbursedAmount - r.recoveredAmount), 0)`, 'sum_outstanding');
+    qb.addSelect(`COUNT(*) FILTER (WHERE r.advanceType = 'LOAN')`, 'loans');
+    qb.addSelect(`COUNT(*) FILTER (WHERE r.deductionStatus = 'PAUSED' AND r.status IN ('DISBURSED', 'PARTIALLY_RECOVERED'))`, 'paused');
+    // Next payroll deduction: installment (or the full balance when none is set),
+    // capped at the outstanding balance, for open balances that are not paused.
+    qb.addSelect(
+      `COALESCE(SUM(LEAST(COALESCE(r.installmentAmount, r.disbursedAmount - r.recoveredAmount), r.disbursedAmount - r.recoveredAmount)) ` +
+        `FILTER (WHERE r.status IN ('DISBURSED', 'PARTIALLY_RECOVERED') AND r.deductionStatus = 'ACTIVE'), 0)`,
+      'next_deduction',
+    );
     qb.addSelect('COUNT(*)', 'total');
     this.addJoins(qb);
     this.applyFilters(qb, companyId, opts, false);
@@ -353,11 +372,14 @@ export class HrAdvancesService {
       disbursed: Number(row.disbursed) || 0,
       partiallyRecovered: Number(row.partially_recovered) || 0,
       recovered: Number(row.recovered) || 0,
-      totalRequested: round4(row.requested),
-      totalApproved: round4(row.approved),
-      totalDisbursed: round4(row.disbursed),
-      totalRecovered: round4(row.recovered),
-      totalOutstanding: round4(row.outstanding),
+      totalRequested: round4(row.sum_requested),
+      totalApproved: round4(row.sum_approved),
+      totalDisbursed: round4(row.sum_disbursed),
+      totalRecovered: round4(row.sum_recovered),
+      totalOutstanding: round4(row.sum_outstanding),
+      loans: Number(row.loans) || 0,
+      pausedDeductions: Number(row.paused) || 0,
+      nextPayrollDeduction: round2(row.next_deduction),
       total: Number(row.total) || 0,
       notes: { outstanding: 'DERIVED' },
     };
@@ -491,6 +513,7 @@ export class HrAdvancesService {
 
     this.assertPositiveAmount(dto.requestedAmount, 'requestedAmount');
     const requestDate = this.assertValidDate(dto.requestDate ?? fmt(new Date()));
+    this.assertInstallment(dto.installmentAmount, dto.requestedAmount);
 
     const employee = await this.resolveEmployee(user, companyId, dto.employeeId);
     if (!employee.isActive || employee.status !== 'ACTIVE') {
@@ -513,6 +536,9 @@ export class HrAdvancesService {
           disbursedAmount: 0,
           recoveredAmount: 0,
           currency: this.currencyOf(employee),
+          advanceType: dto.advanceType ?? 'ADVANCE',
+          installmentAmount: dto.installmentAmount != null ? round2(dto.installmentAmount) : null,
+          deductionStatus: 'ACTIVE',
           reason: dto.reason,
           remarks: dto.remarks ?? null,
           status: 'PENDING',
@@ -571,6 +597,18 @@ export class HrAdvancesService {
           rec.reason = dto.reason;
           changed.push('reason');
         }
+        if (dto.advanceType !== undefined && dto.advanceType !== rec.advanceType) {
+          rec.advanceType = dto.advanceType;
+          changed.push('advance_type');
+        }
+        if (dto.installmentAmount !== undefined) {
+          const next = round2(dto.installmentAmount);
+          if (rec.installmentAmount == null || round2(rec.installmentAmount) !== next) {
+            rec.installmentAmount = next;
+            changed.push('installment_amount');
+          }
+        }
+        this.assertInstallment(rec.installmentAmount, rec.requestedAmount);
         if (dto.remarks !== undefined && (dto.remarks ?? null) !== rec.remarks) {
           rec.remarks = dto.remarks ?? null;
           changed.push('remarks');
@@ -650,6 +688,14 @@ export class HrAdvancesService {
 
       const changed: string[] = ['status'];
       if (Math.abs(approvedAmount - Number(rec.requestedAmount)) > 0.0001) changed.push('approved_amount');
+      if (dto.installmentAmount != null) {
+        rec.installmentAmount = round2(dto.installmentAmount);
+        changed.push('installment_amount');
+      }
+      this.assertInstallment(rec.installmentAmount, approvedAmount);
+      if (rec.advanceType === 'LOAN' && rec.installmentAmount == null) {
+        throw new BadRequestException('A loan needs a monthly installment amount before approval');
+      }
 
       rec.status = 'APPROVED';
       rec.approvedAmount = approvedAmount;
@@ -858,6 +904,81 @@ export class HrAdvancesService {
     return this.getById(authUserId, id);
   }
 
+  // ── installments / payroll deduction ────────────────────────────────────────
+
+  /** Installment must be positive and not above the amount it recovers. */
+  private assertInstallment(installment: unknown, amount: unknown) {
+    if (installment === null || installment === undefined) return;
+    const i = Number(installment);
+    if (!Number.isFinite(i) || i <= 0) throw new BadRequestException('Installment amount must be greater than zero');
+    if (i - Number(amount) > 0.005) throw new BadRequestException('Installment amount cannot exceed the advance amount');
+  }
+
+  /** Change the monthly installment while the advance / loan is still open. */
+  async setInstallment(authUserId: string, id: string, dto: UpdateAdvanceInstallmentDto) {
+    const user = await this.resolveAuthUser(authUserId);
+    const companyId = user.defaultCompanyId;
+    if (!companyId) throw new BadRequestException('No default company configured for this account');
+
+    await this.dataSource.transaction(async (manager) => {
+      const rec = await this.loadAdvanceForUpdate(manager, companyId, id);
+      if (!['PENDING', 'APPROVED', 'DISBURSED', 'PARTIALLY_RECOVERED'].includes(rec.status)) {
+        throw new BadRequestException('The installment can only be changed on an open advance');
+      }
+      const basis = ['DISBURSED', 'PARTIALLY_RECOVERED'].includes(rec.status)
+        ? Number(rec.disbursedAmount) - Number(rec.recoveredAmount)
+        : Number(rec.approvedAmount ?? rec.requestedAmount);
+      const next = round2(dto.installmentAmount);
+      this.assertInstallment(next, basis);
+      rec.installmentAmount = next;
+      rec.updatedBy = user.id;
+      const saved = await manager.save(HrAdvance, rec);
+      await this.recordTransition(
+        manager, user.id, companyId, saved,
+        'INSTALLMENT_CHANGED', rec.status, rec.status, next, ['installment_amount'], dto.remarks ?? null,
+      );
+    });
+    return this.getById(authUserId, id);
+  }
+
+  /** Stop payroll deduction (e.g. hardship); the balance stays outstanding. */
+  async pauseDeduction(authUserId: string, id: string, dto: PauseAdvanceDeductionDto) {
+    return this.changeDeduction(authUserId, id, 'PAUSED', dto.reason);
+  }
+
+  /** Restart payroll deduction from the next payroll run. */
+  async resumeDeduction(authUserId: string, id: string, dto: ResumeAdvanceDeductionDto) {
+    return this.changeDeduction(authUserId, id, 'ACTIVE', dto.remarks ?? null);
+  }
+
+  private async changeDeduction(authUserId: string, id: string, next: 'ACTIVE' | 'PAUSED', remarks: string | null) {
+    const user = await this.resolveAuthUser(authUserId);
+    const companyId = user.defaultCompanyId;
+    if (!companyId) throw new BadRequestException('No default company configured for this account');
+
+    await this.dataSource.transaction(async (manager) => {
+      const rec = await this.loadAdvanceForUpdate(manager, companyId, id);
+      if (!['APPROVED', 'DISBURSED', 'PARTIALLY_RECOVERED'].includes(rec.status)) {
+        throw new BadRequestException('Deduction can only be paused or resumed on an approved or disbursed advance');
+      }
+      if (rec.deductionStatus === next) {
+        throw new BadRequestException(next === 'PAUSED' ? 'Deduction is already paused' : 'Deduction is already active');
+      }
+      rec.deductionStatus = next;
+      rec.deductionPausedAt = next === 'PAUSED' ? new Date() : null;
+      rec.deductionPausedBy = next === 'PAUSED' ? user.id : null;
+      rec.deductionPauseReason = next === 'PAUSED' ? remarks : null;
+      rec.updatedBy = user.id;
+      const saved = await manager.save(HrAdvance, rec);
+      await this.recordTransition(
+        manager, user.id, companyId, saved,
+        next === 'PAUSED' ? 'DEDUCTION_PAUSED' : 'DEDUCTION_RESUMED', rec.status, rec.status, null,
+        ['deduction_status'], remarks,
+      );
+    });
+    return this.getById(authUserId, id);
+  }
+
   // ── helpers ─────────────────────────────────────────────────────────────────
 
   /** Extract the index name from a PG unique-violation error message. */
@@ -871,6 +992,17 @@ export class HrAdvancesService {
 
 function round4(v: unknown): number {
   return Math.round((Number(v) || 0) * 10000) / 10000;
+}
+
+function round2(v: unknown): number {
+  return Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100;
+}
+
+function installmentsLeft(outstanding: unknown, installment: unknown): number | null {
+  const o = Number(outstanding) || 0;
+  const i = Number(installment) || 0;
+  if (i <= 0) return null;
+  return o <= 0 ? 0 : Math.ceil(o / i - 1e-9);
 }
 
 function toFixed4(v: number): string {
@@ -888,6 +1020,15 @@ function mapAdvanceRow(row: Record<string, unknown>) {
     recoveredAmount: round4(row.recovered_amount),
     outstandingAmount: round4(row.outstanding_amount),
     currency: String(row.currency ?? 'PKR'),
+    advanceType: String(row.advance_type ?? 'ADVANCE'),
+    installmentAmount: row.installment_amount != null ? round2(row.installment_amount) : null,
+    deduction: {
+      status: String(row.deduction_status ?? 'ACTIVE'),
+      pausedAt: (row.deduction_paused_at as string | null) ?? null,
+      pauseReason: (row.deduction_pause_reason as string | null) ?? null,
+      /** Installments left at the current rate (null when no installment is set). */
+      remainingInstallments: installmentsLeft(row.outstanding_amount, row.installment_amount),
+    },
     reason: String(row.reason),
     remarks: (row.remarks as string | null) ?? null,
     decisionRemarks: (row.decision_remarks as string | null) ?? null,

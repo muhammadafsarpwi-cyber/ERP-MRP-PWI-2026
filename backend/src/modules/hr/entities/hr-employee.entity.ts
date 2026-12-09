@@ -76,4 +76,31 @@ export class HrEmployee extends BaseEntity {
 
   @Column({ type: 'varchar', length: 3, default: 'PKR' })
   currency: string;
+
+  // ── Compensation & statutory (Phase 2). Read: hr.payroll.view; write: hr.payroll.update.
+  /** MONTHLY (salaried), DAILY (daily-wage) or PIECE_RATE. */
+  @Column({ name: 'pay_type', type: 'varchar', length: 20, default: 'MONTHLY' })
+  payType: string;
+
+  /** PKR. Monthly salary for MONTHLY, day wage for DAILY, rate per piece for PIECE_RATE. */
+  @Column({ name: 'base_rate', type: 'numeric', precision: 19, scale: 2, nullable: true })
+  baseRate: string | number | null;
+
+  @Column({ name: 'bank_name', type: 'varchar', length: 150, nullable: true })
+  bankName: string | null;
+
+  @Column({ name: 'bank_account_no', type: 'varchar', length: 60, nullable: true })
+  bankAccountNo: string | null;
+
+  @Column({ name: 'eobi_enabled', type: 'boolean', default: false })
+  eobiEnabled: boolean;
+
+  @Column({ name: 'eobi_no', type: 'varchar', length: 40, nullable: true })
+  eobiNo: string | null;
+
+  @Column({ name: 'sessi_enabled', type: 'boolean', default: false })
+  sessiEnabled: boolean;
+
+  @Column({ name: 'sessi_no', type: 'varchar', length: 40, nullable: true })
+  sessiNo: string | null;
 }

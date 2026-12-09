@@ -4,7 +4,7 @@ import {
   HrDesignation, HrEmployee, HrEmployeeDocument, HrEmployeeSkill, HrEmployeeTraining,
   HrEmployeeHistory, HrAttendance, HrLeaveRequest, HrLeaveType, HrShift, HrHoliday,
   HrShiftRoster, HrRegularization, HrAttendanceHistory, HrOvertime, HrOvertimeHistory,
-  HrAdvance, HrAdvanceHistory,
+  HrAdvance, HrAdvanceHistory, HrAllowanceType, HrEmployeeAllowance, HrPayrollSettings,
 } from './entities';
 import { HrService } from './services/hr.service';
 import { HrRegularizationsService } from './services/hr-regularizations.service';
@@ -23,6 +23,7 @@ import { UserModule } from '../user/user.module';
 import { BarcodeModule } from '../barcode/barcode.module';
 import { FinanceModule } from '../finance/finance.module';
 import { HrDivisionScopeService } from './services/hr-division-scope.service';
+import { HrPayrollService } from './services/hr-payroll.service';
 
 @Module({
   imports: [
@@ -31,7 +32,7 @@ import { HrDivisionScopeService } from './services/hr-division-scope.service';
       HrEmployeeHistory, HrAttendance, HrLeaveRequest, HrLeaveType, HrShift, HrHoliday,
       HrShiftRoster, Department, Division, Section, ErpUser,
       HrRegularization, HrAttendanceHistory, HrOvertime, HrOvertimeHistory,
-      HrAdvance, HrAdvanceHistory,
+      HrAdvance, HrAdvanceHistory, HrAllowanceType, HrEmployeeAllowance, HrPayrollSettings,
     ]),
     forwardRef(() => AuthModule),
     forwardRef(() => PermissionModule),
@@ -40,7 +41,7 @@ import { HrDivisionScopeService } from './services/hr-division-scope.service';
     FinanceModule,
   ],
   controllers: [HrController, HrDashboardController],
-  providers: [HrService, HrDashboardService, HrRegularizationsService, HrOvertimeService, HrAdvancesService, HrDivisionScopeService],
+  providers: [HrService, HrDashboardService, HrRegularizationsService, HrOvertimeService, HrAdvancesService, HrDivisionScopeService, HrPayrollService],
   exports: [HrService],
 })
 export class HrModule {}

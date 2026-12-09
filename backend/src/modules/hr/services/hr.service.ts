@@ -29,6 +29,17 @@ import { BarcodeEntityType } from '../../barcode/entities/barcode.entity';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import type { DivisionAccess } from '../../../common/division-scope.util';
 import { applyHrDepartmentScope, applyHrEmployeeScope } from './hr-division-scope.service';
+import { HrPayrollService } from './hr-payroll.service';
+import { classifyWorkedDay, HrPayrollRules } from '../hr-payroll-rules';
+
+/**
+ * SQL test for a late check-in: after shift start plus the company grace
+ * period. `grace` is an integer from validated settings (safe to inline).
+ */
+function lateCheckInSql(grace: number): string {
+  const g = Math.max(0, Math.floor(Number(grace) || 0));
+  return `(a.checkIn AT TIME ZONE 'UTC')::time > (s."start_time"::time + make_interval(mins => ${g}))`;
+}
 
 export interface MyAttendanceQuery {
   from?: string;
@@ -42,6 +53,8 @@ export interface MyAttendanceQuery {
 export interface AttendanceRegisterQuery {
   /** Server-derived division access (set by the controller, never by the client). */
   allowedDivisionIds?: DivisionAccess;
+  /** Company late-grace minutes (server-derived from payroll settings). */
+  lateGraceMinutes?: number;
   from?: string;
   to?: string;
   divisionId?: string;
@@ -121,6 +134,7 @@ export class HrService {
     @InjectRepository(Section) private readonly sectionRepo: Repository<Section>,
     @InjectRepository(ErpUser) private readonly userRepo: Repository<ErpUser>,
     private readonly barcodeService: BarcodeService,
+    private readonly payrollService: HrPayrollService,
   ) {}
   private readonly logger = new Logger(HrService.name);
 
@@ -286,6 +300,7 @@ export class HrService {
     employeeId: string,
     opts: { from: string; to: string },
   ) {
+    const grace = (await this.payrollService.getRules(companyId)).lateGraceMinutes;
     const qb = this.attendanceRepo.createQueryBuilder('a');
     qb.select('COUNT(*)', 'total');
     qb.addSelect(`COUNT(*) FILTER (WHERE a.status = 'PRESENT')`, 'present');
@@ -295,7 +310,7 @@ export class HrService {
     qb.addSelect(`COUNT(*) FILTER (WHERE a.status = 'HOLIDAY')`, 'holiday');
     qb.addSelect(`COUNT(*) FILTER (WHERE a.status = 'WEEKEND')`, 'weekend');
     qb.addSelect(
-      `COUNT(*) FILTER (WHERE a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND (a.checkIn AT TIME ZONE 'UTC')::time > s."start_time"::time)`,
+      `COUNT(*) FILTER (WHERE a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND ${lateCheckInSql(grace)})`,
       'late',
     );
     qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
@@ -362,11 +377,13 @@ export class HrService {
     const { from, to } = this.resolveRange(options);
     const page = Number(options.page) || 1;
     const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 500);
+    const rules = await this.payrollService.getRules(companyId);
+    const scoped = { ...options, from, to, lateGraceMinutes: rules.lateGraceMinutes };
 
     const [records, total, summary] = await Promise.all([
-      this.fetchRegisterRecords(companyId, { ...options, from, to, page, limit }),
-      this.countRegisterRecords(companyId, { ...options, from, to }),
-      this.summarizeRegister(companyId, { ...options, from, to }),
+      this.fetchRegisterRecords(companyId, { ...scoped, page, limit }),
+      this.countRegisterRecords(companyId, scoped),
+      this.summarizeRegister(companyId, scoped),
     ]);
 
     return {
@@ -451,7 +468,7 @@ export class HrService {
       // LATE is a derived status (check-in after the shift start), not a stored value.
       qb.andWhere(
         `a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s."start_time" IS NOT NULL ` +
-          `AND (a.checkIn AT TIME ZONE 'UTC')::time > s."start_time"::time`,
+          `AND ${lateCheckInSql(opts.lateGraceMinutes ?? 0)}`,
       );
     } else if (opts.status) {
       qb.andWhere('a.status = :status', { status: opts.status });
@@ -499,7 +516,7 @@ export class HrService {
     qb.addSelect('s.startTime', 'shift_start_time');
     qb.addSelect('s.endTime', 'shift_end_time');
     qb.addSelect(
-      `CASE WHEN a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND (a.checkIn AT TIME ZONE 'UTC')::time > s."start_time"::time ` +
+      `CASE WHEN a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND ${lateCheckInSql(opts.lateGraceMinutes ?? 0)} ` +
         `THEN (ROUND(EXTRACT(EPOCH FROM ((a.checkIn AT TIME ZONE 'UTC')::time - s."start_time"::time)) / 60))::int ELSE NULL END`,
       'late_minutes',
     );
@@ -516,7 +533,8 @@ export class HrService {
     qb.offset((opts.page - 1) * opts.limit).limit(opts.limit);
 
     const rows = await qb.getRawMany<Record<string, unknown>>();
-    return rows.map(mapRegisterRow);
+    const rules = await this.payrollService.getRules(companyId);
+    return rows.map((row) => mapRegisterRow(row, rules));
   }
 
   private async countRegisterRecords(
@@ -547,7 +565,7 @@ export class HrService {
     qb.addSelect(`COUNT(*) FILTER (WHERE a.status = 'WEEKEND')`, 'weekend');
     qb.addSelect('COUNT(DISTINCT a.employeeId)', 'employees_covered');
     qb.addSelect(
-      `COUNT(*) FILTER (WHERE a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND (a.checkIn AT TIME ZONE 'UTC')::time > s."start_time"::time)`,
+      `COUNT(*) FILTER (WHERE a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND ${lateCheckInSql(opts.lateGraceMinutes ?? 0)})`,
       'late',
     );
     qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
@@ -2504,7 +2522,7 @@ function mapAttendanceRow(row: Record<string, unknown>) {
 }
 
 /** Maps a raw register row (employee/org/shift/middleware joined) into a stable response object. */
-function mapRegisterRow(row: Record<string, unknown>) {
+function mapRegisterRow(row: Record<string, unknown>, rules?: Pick<HrPayrollRules, 'halfDayMinutes' | 'absentMinutes' | 'lateGraceMinutes'>) {
   const duration = (() => {
     const inT = row.check_in as string | null;
     const outT = row.check_out as string | null;
@@ -2549,7 +2567,10 @@ function mapRegisterRow(row: Record<string, unknown>) {
     checkOut: (row.check_out as string | null) ?? null,
     durationMinutes: duration,
     lateMinutes,
+    // lateMinutes is only set when check-in is beyond the company grace period.
     late: lateMinutes !== null && lateMinutes > 0,
+    /** Rule-derived status from worked minutes (ABSENT / HALF_DAY), null when the stored status stands. */
+    ruleStatus: rules ? classifyWorkedDay(String(row.status), duration, rules) : null,
     overtimeMinutes: Number(row.overtime_minutes) || 0,
     remarks: (row.remarks as string | null) ?? null,
     shift: row.shift_id

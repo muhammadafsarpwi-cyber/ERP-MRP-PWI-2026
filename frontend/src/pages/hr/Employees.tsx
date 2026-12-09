@@ -13,7 +13,7 @@ import {
   ToolOutlined, BuildOutlined, DatabaseOutlined, ProjectOutlined, TagOutlined,
   MinusOutlined, WarningOutlined, SyncOutlined, IdcardOutlined, CalendarOutlined,
   HomeOutlined, InboxOutlined, FileTextOutlined, ImportOutlined, ThunderboltOutlined,
-  ClockCircleOutlined,
+  ClockCircleOutlined, WalletOutlined, CalculatorOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -22,6 +22,8 @@ import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
 import { PageHeader, DraggableResizableModal } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
+import EmployeeCompensationDrawer from './EmployeeCompensationDrawer';
+import PayrollSetupDrawer from './PayrollSetupDrawer';
 import '../../styles/erp-table.css';
 import '../master-data/itemManagement.css';
 
@@ -287,6 +289,11 @@ const EmployeesPage: React.FC = () => {
   const canDelete = can('hr.employee.delete');
   const canExport = can('hr.employee.export');
   const canPrint = can('hr.employee.print');
+  // Pay, bank and allowance details are payroll-only.
+  const canViewPayroll = can('hr.payroll.view');
+  const canEditPayroll = can('hr.payroll.update');
+  const [compensationFor, setCompensationFor] = useState<{ id: string; label: string } | null>(null);
+  const [payrollSetupOpen, setPayrollSetupOpen] = useState(false);
   const [data, setData] = useState<Employee[]>([]);
   const [allEmployees, setAllEmployees] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(false);
@@ -1427,7 +1434,7 @@ const EmployeesPage: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 130,
+      width: 160,
       align: 'center',
       fixed: 'right',
       render: (_, record) => (
@@ -1447,6 +1454,16 @@ const EmployeesPage: React.FC = () => {
                 size="small"
                 icon={<EditOutlined style={{ color: '#f59e0b' }} />}
                 onClick={() => handleOpenEdit(record)}
+              />
+            </Tooltip>
+          )}
+          {canViewPayroll && (
+            <Tooltip title="Compensation & Allowances">
+              <Button
+                type="text"
+                size="small"
+                icon={<WalletOutlined />}
+                onClick={() => setCompensationFor({ id: record.id, label: `${record.employeeCode} — ${record.firstName} ${record.lastName ?? ''}`.trim() })}
               />
             </Tooltip>
           )}
@@ -1500,6 +1517,11 @@ const EmployeesPage: React.FC = () => {
         showBreadcrumbs
         extra={
           <Space size={8} wrap>
+            {canViewPayroll && (
+              <Button icon={<CalculatorOutlined />} onClick={() => setPayrollSetupOpen(true)}>
+                Payroll Setup
+              </Button>
+            )}
             {canCreate && (
               <Button
                 type="primary"
@@ -2815,6 +2837,17 @@ const EmployeesPage: React.FC = () => {
             </span>
           </div>
         </div>
+      )}
+      {canViewPayroll && (
+        <>
+          <EmployeeCompensationDrawer
+            employeeId={compensationFor?.id ?? null}
+            employeeLabel={compensationFor?.label}
+            onClose={() => setCompensationFor(null)}
+            canEdit={canEditPayroll}
+          />
+          <PayrollSetupDrawer open={payrollSetupOpen} onClose={() => setPayrollSetupOpen(false)} canEdit={canEditPayroll} />
+        </>
       )}
     </div>
   );

@@ -15,4 +15,4 @@ export { HrAttendanceHistory } from './hr-attendance-history.entity';
 export { HrOvertime } from './hr-overtime.entity';
 export { HrOvertimeHistory } from './hr-overtime-history.entity';
 export { HrAdvance } from './hr-advance.entity';
-export { HrAdvanceHistory } from './hr-advance-history.entity';
+export { HrAdvanceHistory } from './hr-advance-history.entity';export { HrAllowanceType, HrEmployeeAllowance, HrPayrollSettings } from './hr-payroll.entities';

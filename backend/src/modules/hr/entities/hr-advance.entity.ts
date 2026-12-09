@@ -82,4 +82,26 @@ export class HrAdvance extends BaseEntity {
 
   @Column({ name: 'decision_remarks', type: 'text', nullable: true })
   decisionRemarks: string | null;
+
+  // ── Phase 2: type, installments and payroll-deduction state.
+  /** ADVANCE (short-term, salary advance) or LOAN (longer-term, installments). */
+  @Column({ name: 'advance_type', type: 'varchar', length: 10, default: 'ADVANCE' })
+  advanceType: string;
+
+  /** Monthly payroll deduction in PKR (null = recovered manually / in full). */
+  @Column({ name: 'installment_amount', type: 'numeric', precision: 19, scale: 2, nullable: true })
+  installmentAmount: string | number | null;
+
+  /** ACTIVE = deduct from payroll; PAUSED = skip deduction until resumed. */
+  @Column({ name: 'deduction_status', type: 'varchar', length: 10, default: 'ACTIVE' })
+  deductionStatus: string;
+
+  @Column({ name: 'deduction_paused_at', type: 'timestamptz', nullable: true })
+  deductionPausedAt: Date | null;
+
+  @Column({ name: 'deduction_paused_by', type: 'uuid', nullable: true })
+  deductionPausedBy: string | null;
+
+  @Column({ name: 'deduction_pause_reason', type: 'varchar', length: 255, nullable: true })
+  deductionPauseReason: string | null;
 }

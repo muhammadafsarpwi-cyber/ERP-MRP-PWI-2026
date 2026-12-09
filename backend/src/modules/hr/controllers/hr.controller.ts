@@ -8,8 +8,10 @@ import { HrDivisionScopeService } from '../services/hr-division-scope.service';
 import { resolveScopedCompanyId } from '../../../common/company-scope.util';
 import { PermissionService } from '../../permission/services/permission.service';
 import {
-  HR_PAYROLL_UPDATE_PERMISSION, HR_PAYROLL_VIEW_PERMISSION, stripEmployeePay, stripEmployeePayRows,
+  HR_PAYROLL_UPDATE_PERMISSION, HR_PAYROLL_VIEW_PERMISSION, filterPayHistory, stripEmployeePay, stripEmployeePayRows,
+  stripOvertimePay,
 } from '../hr-pay-privacy.util';
+import { HrPayrollService } from '../services/hr-payroll.service';
 import {
   CreateHrDesignationDto, CreateHrEmployeeDto, UpdateHrEmployeeDto, CreateHrAttendanceDto,
   CreateHrLeaveRequestDto, UpdateHrLeaveRequestDto, ApproveHrLeaveDto, RejectHrLeaveDto,
@@ -20,6 +22,9 @@ import {
   CreateOvertimeDto, UpdateOvertimeDto, ApproveOvertimeDto, RejectOvertimeDto, GetOvertimeDto,
   CreateAdvanceDto, UpdateAdvanceDto, ApproveAdvanceDto, RejectAdvanceDto,
   DisburseAdvanceDto, RecoverAdvanceDto, GetAdvancesDto,
+  UpdateAdvanceInstallmentDto, PauseAdvanceDeductionDto, ResumeAdvanceDeductionDto,
+  UpdateHrPayrollSettingsDto, CreateHrAllowanceTypeDto, UpdateHrAllowanceTypeDto,
+  UpdateHrEmployeeCompensationDto, UpsertHrEmployeeAllowanceDto,
 } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
@@ -41,6 +46,7 @@ export class HrController {
     // H5: every HR record is checked against the caller's divisions through
     // its employee (employee → department → division).
     private readonly hrScope: HrDivisionScopeService,
+    private readonly payrollService: HrPayrollService,
     // Salary privacy: pay fields are returned only to `hr.payroll.view`
     // holders. Optional so unit tests may omit it (then pay is always hidden).
     @Optional() private readonly permissionService?: PermissionService,
@@ -62,6 +68,12 @@ export class HrController {
     if (await this.hasPayrollPermission(req, HR_PAYROLL_VIEW_PERMISSION)) return data;
     if (Array.isArray(data)) return stripEmployeePayRows(data) as unknown as T;
     return stripEmployeePay(data);
+  }
+
+  /** Strips the overtime pay block (rate / amounts) unless the caller holds `hr.payroll.view`. */
+  private async maskOvertimePay<T>(req: any, data: T): Promise<T> {
+    if (await this.hasPayrollPermission(req, HR_PAYROLL_VIEW_PERMISSION)) return data;
+    return stripOvertimePay(data);
   }
 
   /** Pay fields may be written only by `hr.payroll.update` holders. */
@@ -287,7 +299,8 @@ export class HrController {
   @RequirePermission('hr.employee.view')
   async listHistories(@Param('id') id: string, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'employee', id);
-    const data = await this.hrService.listHistories(id);
+    const rows = await this.hrService.listHistories(id);
+    const data = (await this.hasPayrollPermission(req, HR_PAYROLL_VIEW_PERMISSION)) ? rows : filterPayHistory(rows);
     return { success: true, data };
   }
 
@@ -562,7 +575,7 @@ export class HrController {
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.overtime.view')
   async listOvertime(@Query() query: GetOvertimeDto, @Request() req: any) {
-    const data = await this.overtimeService.listOvertime(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) });
+    const data = await this.maskOvertimePay(req, await this.overtimeService.listOvertime(req.user?.id, { ...query, allowedDivisionIds: this.hrScope.access(req) }));
     return { success: true, data };
   }
 
@@ -580,7 +593,7 @@ export class HrController {
   @RequirePermission('hr.overtime.view')
   async overtimeById(@Param('id') id: string, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'overtime', id);
-    const data = await this.overtimeService.getById(req.user?.id, id);
+    const data = await this.maskOvertimePay(req, await this.overtimeService.getById(req.user?.id, id));
     return { success: true, data };
   }
 
@@ -589,7 +602,7 @@ export class HrController {
   @RequirePermission('hr.overtime.create')
   async createOvertime(@Body() dto: CreateOvertimeDto, @Request() req: any) {
     await this.hrScope.assertBody(req, dto);
-    const data = await this.overtimeService.create(req.user?.id, dto);
+    const data = await this.maskOvertimePay(req, await this.overtimeService.create(req.user?.id, dto));
     return { success: true, data, message: 'Overtime request submitted successfully.' };
   }
 
@@ -599,7 +612,7 @@ export class HrController {
   async updateOvertime(@Param('id') id: string, @Body() dto: UpdateOvertimeDto, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'overtime', id);
     await this.hrScope.assertBody(req, dto);
-    const data = await this.overtimeService.update(req.user?.id, id, dto);
+    const data = await this.maskOvertimePay(req, await this.overtimeService.update(req.user?.id, id, dto));
     return { success: true, data, message: 'Overtime request updated' };
   }
 
@@ -609,7 +622,7 @@ export class HrController {
   @HttpCode(HttpStatus.OK)
   async approveOvertime(@Param('id') id: string, @Body() dto: ApproveOvertimeDto, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'overtime', id);
-    const data = await this.overtimeService.approve(req.user?.id, id, dto);
+    const data = await this.maskOvertimePay(req, await this.overtimeService.approve(req.user?.id, id, dto));
     return { success: true, data, message: 'Overtime approved successfully.' };
   }
 
@@ -619,7 +632,7 @@ export class HrController {
   @HttpCode(HttpStatus.OK)
   async rejectOvertime(@Param('id') id: string, @Body() dto: RejectOvertimeDto, @Request() req: any) {
     await this.hrScope.assertRecord(req, 'overtime', id);
-    const data = await this.overtimeService.reject(req.user?.id, id, dto);
+    const data = await this.maskOvertimePay(req, await this.overtimeService.reject(req.user?.id, id, dto));
     return { success: true, data, message: 'Overtime rejected.' };
   }
 
@@ -747,5 +760,113 @@ export class HrController {
     await this.hrScope.assertRecord(req, 'advance', id);
     const data = await this.advancesService.recover(req.user?.id, id, dto);
     return { success: true, data, message: 'Loan recovery recorded' };
+  }
+
+  @Patch('advances/:id/installment')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.advance.approve', 'hr.payroll.update')
+  @HttpCode(HttpStatus.OK)
+  async setAdvanceInstallment(@Param('id') id: string, @Body() dto: UpdateAdvanceInstallmentDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
+    const data = await this.advancesService.setInstallment(req.user?.id, id, dto);
+    return { success: true, data, message: 'Installment updated' };
+  }
+
+  @Patch('advances/:id/pause-deduction')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.advance.approve', 'hr.payroll.update')
+  @HttpCode(HttpStatus.OK)
+  async pauseAdvanceDeduction(@Param('id') id: string, @Body() dto: PauseAdvanceDeductionDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
+    const data = await this.advancesService.pauseDeduction(req.user?.id, id, dto);
+    return { success: true, data, message: 'Payroll deduction paused' };
+  }
+
+  @Patch('advances/:id/resume-deduction')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.advance.approve', 'hr.payroll.update')
+  @HttpCode(HttpStatus.OK)
+  async resumeAdvanceDeduction(@Param('id') id: string, @Body() dto: ResumeAdvanceDeductionDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'advance', id);
+    const data = await this.advancesService.resumeDeduction(req.user?.id, id, dto);
+    return { success: true, data, message: 'Payroll deduction resumed' };
+  }
+
+  // ---- Payroll foundations: rules, allowance master, compensation ----
+  @Get('payroll/settings')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.attendance.view', 'hr.payroll.view')
+  async payrollSettings(@Request() req: any) {
+    const data = await this.payrollService.getSettings(resolveScopedCompanyId(req));
+    return { success: true, data };
+  }
+
+  @Patch('payroll/settings')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.update')
+  async updatePayrollSettings(@Body() dto: UpdateHrPayrollSettingsDto, @Request() req: any) {
+    const data = await this.payrollService.updateSettings(resolveScopedCompanyId(req), dto, req.erpUser?.id ?? null);
+    return { success: true, data, message: 'Attendance and overtime rules saved' };
+  }
+
+  @Get('payroll/allowance-types')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.view')
+  async allowanceTypes(@Request() req: any) {
+    const data = await this.payrollService.listAllowanceTypes(resolveScopedCompanyId(req));
+    return { success: true, data };
+  }
+
+  @Post('payroll/allowance-types')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.update')
+  async createAllowanceType(@Body() dto: CreateHrAllowanceTypeDto, @Request() req: any) {
+    const data = await this.payrollService.createAllowanceType(resolveScopedCompanyId(req), dto, req.erpUser?.id ?? null);
+    return { success: true, data, message: 'Allowance type created' };
+  }
+
+  @Patch('payroll/allowance-types/:id')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.update')
+  async updateAllowanceType(@Param('id') id: string, @Body() dto: UpdateHrAllowanceTypeDto, @Request() req: any) {
+    const data = await this.payrollService.updateAllowanceType(resolveScopedCompanyId(req), id, dto, req.erpUser?.id ?? null);
+    return { success: true, data, message: 'Allowance type updated' };
+  }
+
+  @Get('employees/:id/compensation')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.view')
+  async employeeCompensation(@Param('id') id: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
+    const data = await this.payrollService.getCompensation(resolveScopedCompanyId(req), id);
+    return { success: true, data };
+  }
+
+  @Patch('employees/:id/compensation')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.update')
+  async updateEmployeeCompensation(@Param('id') id: string, @Body() dto: UpdateHrEmployeeCompensationDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
+    const data = await this.payrollService.updateCompensation(resolveScopedCompanyId(req), id, dto, req.erpUser?.id ?? null);
+    return { success: true, data, message: 'Compensation saved' };
+  }
+
+  @Post('employees/:id/allowances')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.update')
+  async upsertEmployeeAllowance(@Param('id') id: string, @Body() dto: UpsertHrEmployeeAllowanceDto, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
+    const data = await this.payrollService.upsertEmployeeAllowance(resolveScopedCompanyId(req), id, dto, req.erpUser?.id ?? null);
+    return { success: true, data, message: 'Allowance saved' };
+  }
+
+  @Delete('employees/:id/allowances/:allowanceId')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.update')
+  @HttpCode(HttpStatus.OK)
+  async removeEmployeeAllowance(@Param('id') id: string, @Param('allowanceId') allowanceId: string, @Request() req: any) {
+    await this.hrScope.assertRecord(req, 'employee', id);
+    const data = await this.payrollService.removeEmployeeAllowance(resolveScopedCompanyId(req), id, allowanceId, req.erpUser?.id ?? null);
+    return { success: true, data, message: 'Allowance removed' };
   }
 }

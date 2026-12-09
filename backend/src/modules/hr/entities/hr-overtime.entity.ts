@@ -72,4 +72,23 @@ export class HrOvertime extends BaseEntity {
 
   @Column({ name: 'decision_remarks', type: 'text', nullable: true })
   decisionRemarks: string | null;
+
+  // ── Pay snapshot (Phase 2). Visible only with hr.payroll.view.
+  /** PKR hourly basis at the time of the request (null when it cannot be derived). */
+  @Column({ name: 'hourly_rate', type: 'numeric', precision: 19, scale: 2, nullable: true })
+  hourlyRate: string | number | null;
+
+  @Column({ name: 'overtime_multiplier', type: 'numeric', precision: 5, scale: 2, nullable: true })
+  overtimeMultiplier: string | number | null;
+
+  /** requested_hours x hourly_rate x multiplier, rounded to 2 decimals. Never approves anything. */
+  @Column({ name: 'candidate_amount', type: 'numeric', precision: 19, scale: 2, nullable: true })
+  candidateAmount: string | number | null;
+
+  /** approved_hours x hourly_rate x multiplier, set only on approval. */
+  @Column({ name: 'approved_amount', type: 'numeric', precision: 19, scale: 2, nullable: true })
+  approvedAmount: string | number | null;
+
+  @Column({ type: 'varchar', length: 3, default: 'PKR' })
+  currency: string;
 }

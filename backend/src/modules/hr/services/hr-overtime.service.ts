@@ -14,6 +14,8 @@ import { CreateOvertimeDto, UpdateOvertimeDto, ApproveOvertimeDto, RejectOvertim
 import crypto from 'crypto';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { assertNotSelfApproval } from '../hr-self-approval.util';
+import { HrPayrollService } from './hr-payroll.service';
+import { hourlyRateFor, overtimeAmount, round2 } from '../hr-payroll-rules';
 
 const HR_OT_BLOCKED_STATUSES = new Set(['LEAVE', 'HOLIDAY', 'WEEKEND']);
 
@@ -73,7 +75,22 @@ export class HrOvertimeService {
     @InjectRepository(Division) private readonly divisionRepo: Repository<Division>,
     @InjectRepository(Section) private readonly sectionRepo: Repository<Section>,
     @InjectRepository(ErpUser) private readonly userRepo: Repository<ErpUser>,
+    private readonly payrollService: HrPayrollService,
   ) {}
+
+  /**
+   * PKR pay snapshot for an overtime request: hourly basis from the employee's
+   * pay type and base rate, the company multiplier, and the amount for the
+   * given hours (2 decimals). Computing an amount never approves anything.
+   */
+  private async paySnapshot(companyId: string, employee: HrEmployee, shiftId: string | null, hours: unknown) {
+    const rules = await this.payrollService.getRules(companyId);
+    const shift = shiftId ? await this.shiftRepo.findOne({ where: { id: shiftId, companyId } }) : null;
+    const shiftHours = shift?.workingHours != null ? Number(shift.workingHours) : null;
+    const hourlyRate = hourlyRateFor(employee, rules, shiftHours);
+    const multiplier = round2(rules.overtimeMultiplier);
+    return { hourlyRate, multiplier, amount: overtimeAmount(hours, hourlyRate, multiplier) };
+  }
 
   // ── auth helpers ────────────────────────────────────────────────────────────
 
@@ -242,6 +259,11 @@ export class HrOvertimeService {
     qb.addSelect(`TO_CHAR(r.overtimeDate, 'YYYY-MM-DD')`, 'overtime_date');
     qb.addSelect('r.requestedHours', 'requested_hours');
     qb.addSelect('r.approvedHours', 'approved_hours');
+    qb.addSelect('r.hourlyRate', 'hourly_rate');
+    qb.addSelect('r.overtimeMultiplier', 'overtime_multiplier');
+    qb.addSelect('r.candidateAmount', 'candidate_amount');
+    qb.addSelect('r.approvedAmount', 'approved_amount');
+    qb.addSelect('r.currency', 'currency');
     qb.addSelect('r.reason', 'reason');
     qb.addSelect('r.remarks', 'remarks');
     qb.addSelect('r.decisionRemarks', 'decision_remarks');
@@ -304,6 +326,7 @@ export class HrOvertimeService {
     qb.addSelect(`COUNT(*) FILTER (WHERE r.status = 'REJECTED')`, 'rejected');
     qb.addSelect(`COALESCE(SUM(r.requestedHours), 0)`, 'requested_hours');
     qb.addSelect(`COALESCE(SUM(r.approvedHours), 0)`, 'approved_hours');
+    qb.addSelect(`COALESCE(SUM(r.approvedAmount) FILTER (WHERE r.status = 'APPROVED'), 0)`, 'approved_amount');
     qb.addSelect('COUNT(*)', 'total');
     this.addJoins(qb);
     this.applyFilters(qb, companyId, opts, false);
@@ -324,6 +347,7 @@ export class HrOvertimeService {
       today: Number(tRow.c) || 0,
       totalRequestedHours: Math.round((Number(row.requested_hours) || 0) * 100) / 100,
       totalApprovedHours: Math.round((Number(row.approved_hours) || 0) * 100) / 100,
+      totalApprovedAmount: round2(row.approved_amount),
       total: Number(row.total) || 0,
       notes: { candidateOvertime: 'COMPUTED' },
     };
@@ -425,6 +449,7 @@ export class HrOvertimeService {
     }
 
     const refNo = 'OT-' + crypto.randomUUID().replace(/-/g, '').substring(0, 8).toUpperCase();
+    const pay = await this.paySnapshot(companyId, employee, shiftId, dto.requestedHours);
 
     const rec = this.otRepo.create({
       refNo,
@@ -435,6 +460,11 @@ export class HrOvertimeService {
       shiftId,
       requestedHours: dto.requestedHours,
       approvedHours: null,
+      hourlyRate: pay.hourlyRate,
+      overtimeMultiplier: pay.multiplier,
+      candidateAmount: pay.amount,
+      approvedAmount: null,
+      currency: 'PKR',
       reason: dto.reason,
       remarks: dto.remarks ?? null,
       status: 'PENDING',
@@ -469,6 +499,15 @@ export class HrOvertimeService {
     if (dto.requestedHours !== undefined) rec.requestedHours = dto.requestedHours;
     if (dto.reason !== undefined) rec.reason = dto.reason;
     if (dto.remarks !== undefined) rec.remarks = dto.remarks;
+    if (dto.requestedHours !== undefined || dto.shiftId !== undefined) {
+      const employee = await this.employeeRepo.findOne({ where: { id: rec.employeeId, companyId } });
+      if (employee) {
+        const pay = await this.paySnapshot(companyId, employee, rec.shiftId, rec.requestedHours);
+        rec.hourlyRate = pay.hourlyRate;
+        rec.overtimeMultiplier = pay.multiplier;
+        rec.candidateAmount = pay.amount;
+      }
+    }
     rec.updatedBy = user.id;
     await this.otRepo.save(rec);
     return this.getById(authUserId, rec.id);
@@ -508,7 +547,7 @@ export class HrOvertimeService {
       if (!rec) throw new NotFoundException('Overtime request not found');
       if (rec.status !== 'PENDING') throw new BadRequestException('Only pending overtime requests can be approved');
 
-      const employee = await manager.findOne(HrEmployee, { where: { id: rec.employeeId }, select: ['id', 'employeeCode'] });
+      const employee = await manager.findOne(HrEmployee, { where: { id: rec.employeeId } });
       assertNotSelfApproval(
         user,
         { submittedBy: rec.submittedBy, employeeId: rec.employeeId, employeeCode: employee?.employeeCode ?? null },
@@ -519,6 +558,20 @@ export class HrOvertimeService {
       const approvedHours = dto.approvedHours != null ? Number(dto.approvedHours) : requested;
       const changed: string[] = ['status'];
       if (Math.abs(approvedHours - requested) > 0.0001) changed.push('approved_hours');
+
+      // Approved amount uses the rate snapshot taken at request time; when the
+      // request predates Phase 2 the rate is derived now.
+      let hourlyRate = rec.hourlyRate != null ? Number(rec.hourlyRate) : null;
+      let multiplier = rec.overtimeMultiplier != null ? Number(rec.overtimeMultiplier) : null;
+      if ((hourlyRate === null || multiplier === null) && employee) {
+        const pay = await this.paySnapshot(companyId, employee, rec.shiftId, requested);
+        hourlyRate = hourlyRate ?? pay.hourlyRate;
+        multiplier = multiplier ?? pay.multiplier;
+        rec.hourlyRate = hourlyRate;
+        rec.overtimeMultiplier = multiplier;
+        rec.candidateAmount = overtimeAmount(requested, hourlyRate, multiplier ?? 1);
+      }
+      rec.approvedAmount = overtimeAmount(approvedHours, hourlyRate, multiplier ?? 1);
 
       rec.status = 'APPROVED';
       rec.approvedHours = approvedHours;
@@ -572,6 +625,14 @@ function mapRow(row: Record<string, unknown>) {
     overtimeDate: String(row.overtime_date),
     requestedHours: Number(row.requested_hours) || 0,
     approvedHours: row.approved_hours != null ? Number(row.approved_hours) : null,
+    // PKR pay snapshot — removed by the controller unless the caller holds hr.payroll.view.
+    pay: {
+      currency: (row.currency as string | null) ?? 'PKR',
+      hourlyRate: row.hourly_rate != null ? round2(row.hourly_rate) : null,
+      multiplier: row.overtime_multiplier != null ? round2(row.overtime_multiplier) : null,
+      candidateAmount: row.candidate_amount != null ? round2(row.candidate_amount) : null,
+      approvedAmount: row.approved_amount != null ? round2(row.approved_amount) : null,
+    },
     reason: String(row.reason),
     remarks: (row.remarks as string | null) ?? null,
     decisionRemarks: (row.decision_remarks as string | null) ?? null,

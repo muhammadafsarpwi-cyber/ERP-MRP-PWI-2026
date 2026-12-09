@@ -549,6 +549,12 @@ export class CreateAdvanceDto {
   @IsString() @IsNotEmpty() @MinLength(3) @MaxLength(255) reason: string;
 
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(2000) remarks?: string;
+
+  @ApiPropertyOptional({ enum: ['ADVANCE', 'LOAN'], description: 'ADVANCE (default) or LOAN.' })
+  @IsOptional() @IsIn(['ADVANCE', 'LOAN']) advanceType?: string;
+
+  @ApiPropertyOptional({ description: 'Monthly payroll deduction in PKR (must not exceed the amount).' })
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) installmentAmount?: number;
 }
 
 /** Update a PENDING advance request (self-service edits before decision). */
@@ -557,6 +563,8 @@ export class UpdateAdvanceDto {
   @ApiPropertyOptional() @IsOptional() @IsNumber({ maxDecimalPlaces: 4 }) @Min(0.0001) requestedAmount?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() @MinLength(3) @MaxLength(255) reason?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(2000) remarks?: string;
+  @ApiPropertyOptional({ enum: ['ADVANCE', 'LOAN'] }) @IsOptional() @IsIn(['ADVANCE', 'LOAN']) advanceType?: string;
+  @ApiPropertyOptional() @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) installmentAmount?: number;
 }
 
 /**
@@ -566,6 +574,9 @@ export class UpdateAdvanceDto {
 export class ApproveAdvanceDto {
   @ApiPropertyOptional({ description: 'Approved advance amount (<= requested). Defaults to requested.' })
   @IsOptional() @IsNumber({ maxDecimalPlaces: 4 }) @Min(0.0001) approvedAmount?: number;
+
+  @ApiPropertyOptional({ description: 'Monthly installment (PKR) set by the approver.' })
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) installmentAmount?: number;
 
   @ApiPropertyOptional({ description: 'Optional approval/decision remarks.' })
   @IsOptional() @IsString() @MaxLength(2000) remarks?: string;
@@ -580,7 +591,7 @@ export class RejectAdvanceDto {
 /**
  * Disburse an approved advance. The amount is NOT client-supplied: a single
  * full disbursement of the approved amount is posted (APPROVED -> DISBURSED)
- * and the finance journal is created server-side (DR 1100 / CR 1000).
+ * and the finance journal is created server-side (DR 1180 / CR 1000).
  */
 export class DisburseAdvanceDto {
   @ApiPropertyOptional({ description: 'Optional disbursement remarks (no amount is accepted).' })
@@ -594,6 +605,25 @@ export class RecoverAdvanceDto {
 
   @ApiPropertyOptional({ description: 'Optional recovery remarks.' })
   @IsOptional() @IsString() @MaxLength(2000) remarks?: string;
+}
+
+/** Change the monthly installment of an advance / loan (any open state). */
+export class UpdateAdvanceInstallmentDto {
+  @ApiProperty({ description: 'Monthly payroll deduction in PKR.' })
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) installmentAmount: number;
+
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(255) remarks?: string;
+}
+
+/** Pause payroll deduction of an advance / loan installment. */
+export class PauseAdvanceDeductionDto {
+  @ApiProperty({ description: 'Why deduction is paused (e.g. hardship, leave without pay).' })
+  @IsString() @IsNotEmpty() @MinLength(3) @MaxLength(255) reason: string;
+}
+
+/** Resume payroll deduction of an advance / loan installment. */
+export class ResumeAdvanceDeductionDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(255) remarks?: string;
 }
 
 /** Sort columns accepted for the advance list query. */
@@ -618,6 +648,10 @@ export class GetAdvancesDto {
 
   @ApiPropertyOptional({ description: 'Filter by exact request status.' })
   @IsOptional() @IsString() @IsIn(HR_ADVANCE_STATUSES) status?: string;
+
+  @ApiPropertyOptional({ enum: ['ADVANCE', 'LOAN'] }) @IsOptional() @IsIn(['ADVANCE', 'LOAN']) advanceType?: string;
+
+  @ApiPropertyOptional({ enum: ['ACTIVE', 'PAUSED'] }) @IsOptional() @IsIn(['ACTIVE', 'PAUSED']) deductionStatus?: string;
 
   @ApiPropertyOptional({ description: 'Search employee code or name.' })
   @IsOptional() @IsString() @MaxLength(100) search?: string;
