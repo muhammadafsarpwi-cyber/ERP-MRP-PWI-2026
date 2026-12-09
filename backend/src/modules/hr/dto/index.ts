@@ -17,3 +17,6 @@ export {
   UpdateHrPayrollSettingsDto, CreateHrAllowanceTypeDto, UpdateHrAllowanceTypeDto,
   UpdateHrEmployeeCompensationDto, UpsertHrEmployeeAllowanceDto,
 } from './hr-payroll.dto';
+export {
+  CreatePayrollRunDto, UpdatePayrollLineDto, GetPayrollRunsDto, GetPayrollCostingSummaryDto, PAYROLL_RUN_STATUSES,
+} from './hr-payroll-run.dto';

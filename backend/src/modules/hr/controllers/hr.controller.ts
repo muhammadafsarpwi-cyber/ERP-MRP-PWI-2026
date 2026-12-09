@@ -12,6 +12,7 @@ import {
   stripOvertimePay,
 } from '../hr-pay-privacy.util';
 import { HrPayrollService } from '../services/hr-payroll.service';
+import { HrPayrollRunService } from '../services/hr-payroll-run.service';
 import {
   CreateHrDesignationDto, CreateHrEmployeeDto, UpdateHrEmployeeDto, CreateHrAttendanceDto,
   CreateHrLeaveRequestDto, UpdateHrLeaveRequestDto, ApproveHrLeaveDto, RejectHrLeaveDto,
@@ -25,6 +26,7 @@ import {
   UpdateAdvanceInstallmentDto, PauseAdvanceDeductionDto, ResumeAdvanceDeductionDto,
   UpdateHrPayrollSettingsDto, CreateHrAllowanceTypeDto, UpdateHrAllowanceTypeDto,
   UpdateHrEmployeeCompensationDto, UpsertHrEmployeeAllowanceDto,
+  CreatePayrollRunDto, UpdatePayrollLineDto, GetPayrollRunsDto, GetPayrollCostingSummaryDto,
 } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
@@ -47,6 +49,7 @@ export class HrController {
     // its employee (employee → department → division).
     private readonly hrScope: HrDivisionScopeService,
     private readonly payrollService: HrPayrollService,
+    private readonly payrollRunService: HrPayrollRunService,
     // Salary privacy: pay fields are returned only to `hr.payroll.view`
     // holders. Optional so unit tests may omit it (then pay is always hidden).
     @Optional() private readonly permissionService?: PermissionService,
@@ -868,5 +871,98 @@ export class HrController {
     await this.hrScope.assertRecord(req, 'employee', id);
     const data = await this.payrollService.removeEmployeeAllowance(resolveScopedCompanyId(req), id, allowanceId, req.erpUser?.id ?? null);
     return { success: true, data, message: 'Allowance removed' };
+  }
+
+  // ---- Payroll engine (Phase 3). Company from the caller's scope; division checked per run. ----
+  /** Acting user's ERP id — required for approve / post audit and segregation of duties. */
+  private actorId(req: any): string {
+    const id = req?.erpUser?.id;
+    if (!id) throw new ForbiddenException('User account is not provisioned');
+    return id;
+  }
+
+  @Get('payroll/runs')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.view')
+  async payrollRuns(@Query() query: GetPayrollRunsDto, @Request() req: any) {
+    const data = await this.payrollRunService.listRuns(resolveScopedCompanyId(req), this.hrScope.access(req), query);
+    return { success: true, data };
+  }
+
+  @Get('payroll/costing-summary')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.view')
+  async payrollCostingSummary(@Query() query: GetPayrollCostingSummaryDto, @Request() req: any) {
+    const data = await this.payrollRunService.costingSummary(resolveScopedCompanyId(req), this.hrScope.access(req), query);
+    return { success: true, data };
+  }
+
+  @Get('payroll/runs/:id')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.view')
+  async payrollRun(@Param('id') id: string, @Request() req: any) {
+    const data = await this.payrollRunService.getRun(resolveScopedCompanyId(req), this.hrScope.access(req), id);
+    return { success: true, data };
+  }
+
+  @Post('payroll/runs')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.create')
+  async createPayrollRun(@Body() dto: CreatePayrollRunDto, @Request() req: any) {
+    const data = await this.payrollRunService.createRun(resolveScopedCompanyId(req), this.hrScope.access(req), dto, this.actorId(req));
+    return { success: true, data, message: 'Payroll calculated' };
+  }
+
+  @Post('payroll/runs/:id/recalculate')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.create')
+  @HttpCode(HttpStatus.OK)
+  async recalculatePayrollRun(@Param('id') id: string, @Request() req: any) {
+    const data = await this.payrollRunService.recalculate(resolveScopedCompanyId(req), this.hrScope.access(req), id, this.actorId(req));
+    return { success: true, data, message: 'Payroll recalculated' };
+  }
+
+  @Delete('payroll/runs/:id')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.create')
+  @HttpCode(HttpStatus.OK)
+  async deletePayrollRun(@Param('id') id: string, @Request() req: any) {
+    const data = await this.payrollRunService.deleteRun(resolveScopedCompanyId(req), this.hrScope.access(req), id);
+    return { success: true, data, message: 'Draft payroll deleted' };
+  }
+
+  @Patch('payroll/runs/:id/lines/:lineId')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.update')
+  async updatePayrollLine(@Param('id') id: string, @Param('lineId') lineId: string, @Body() dto: UpdatePayrollLineDto, @Request() req: any) {
+    const data = await this.payrollRunService.updateLine(resolveScopedCompanyId(req), this.hrScope.access(req), id, lineId, dto, this.actorId(req));
+    return { success: true, data, message: 'Payroll line updated' };
+  }
+
+  @Patch('payroll/runs/:id/approve')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.approve')
+  @HttpCode(HttpStatus.OK)
+  async approvePayrollRun(@Param('id') id: string, @Request() req: any) {
+    const data = await this.payrollRunService.approve(resolveScopedCompanyId(req), this.hrScope.access(req), id, this.actorId(req));
+    return { success: true, data, message: 'Payroll approved' };
+  }
+
+  @Patch('payroll/runs/:id/reopen')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.approve')
+  @HttpCode(HttpStatus.OK)
+  async reopenPayrollRun(@Param('id') id: string, @Request() req: any) {
+    const data = await this.payrollRunService.reopen(resolveScopedCompanyId(req), this.hrScope.access(req), id, this.actorId(req));
+    return { success: true, data, message: 'Payroll returned to draft' };
+  }
+
+  @Post('payroll/runs/:id/post')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.approve')
+  @HttpCode(HttpStatus.OK)
+  async postPayrollRun(@Param('id') id: string, @Request() req: any) {
+    const data = await this.payrollRunService.post(resolveScopedCompanyId(req), this.hrScope.access(req), id, this.actorId(req));
+    return { success: true, data, message: 'Payroll posted to the general ledger' };
   }
 }

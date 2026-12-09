@@ -270,3 +270,141 @@ export async function removeEmployeeAllowance(employeeId: string, allowanceId: s
   const res = await apiService.delete<{ data: EmployeeCompensation }>(`/hr/employees/${employeeId}/allowances/${allowanceId}`);
   return res.data;
 }
+
+/* ── Payroll runs (Phase 3) ─────────────────────────────────────────────── */
+
+export type PayrollRunStatus = 'DRAFT' | 'APPROVED' | 'POSTED';
+
+export interface PayrollRunTotals {
+  basic: number;
+  allowances: number;
+  overtime: number;
+  otherEarnings: number;
+  gross: number;
+  advanceDeductions: number;
+  otherDeductions: number;
+  net: number;
+}
+
+export interface PayrollRun {
+  id: string;
+  runNo: string;
+  divisionId: string | null;
+  divisionName: string;
+  year: number;
+  month: number;
+  period: string;
+  periodStart: string;
+  periodEnd: string;
+  status: PayrollRunStatus;
+  currency: string;
+  employeeCount: number;
+  totals: PayrollRunTotals;
+  remarks: string | null;
+  journalNumber: string | null;
+  audit: {
+    createdBy: string | null;
+    approvedBy: string | null;
+    approvedAt: string | null;
+    postedBy: string | null;
+    postedAt: string | null;
+    calculatedAt: string | null;
+  };
+}
+
+export interface PayrollLine {
+  id: string;
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  departmentName: string | null;
+  designationName: string | null;
+  payType: PayType;
+  baseRate: number;
+  workingDays: number;
+  paidDays: number;
+  units: number;
+  basicPay: number;
+  allowances: Array<{ allowanceTypeId: string; name: string; amount: number }>;
+  allowancesTotal: number;
+  overtimeHours: number;
+  overtimeAmount: number;
+  otherEarnings: number;
+  grossPay: number;
+  advanceDeductions: number;
+  advanceBreakdown: Array<{ advanceId: string; refNo: string; advanceType: string; amount: number }>;
+  otherDeductions: number;
+  totalDeductions: number;
+  netPay: number;
+  bankName: string | null;
+  bankAccountNo: string | null;
+  notes: string[];
+  remarks: string | null;
+}
+
+export interface PayrollRunDetail extends PayrollRun {
+  lines: PayrollLine[];
+}
+
+export interface PayrollCostingSummary {
+  currency: string;
+  basis: string;
+  items: Array<{
+    period: string;
+    divisionId: string | null;
+    divisionName: string;
+    runNo: string;
+    status: PayrollRunStatus;
+    employeeCount: number;
+    salaries: number;
+    overtime: number;
+    allowances: number;
+    total: number;
+  }>;
+  totals: { salaries: number; overtime: number; allowances: number; total: number };
+}
+
+export async function fetchPayrollRuns(filters: { year?: number; status?: string }): Promise<PayrollRun[]> {
+  const res = await apiService.get<{ data: PayrollRun[] }>('/hr/payroll/runs', clean({ ...filters }));
+  return Array.isArray(res.data) ? res.data : [];
+}
+
+export async function fetchPayrollRun(id: string): Promise<PayrollRunDetail> {
+  const res = await apiService.get<{ data: PayrollRunDetail }>(`/hr/payroll/runs/${id}`);
+  return res.data;
+}
+
+export async function createPayrollRun(payload: { year: number; month: number; divisionId?: string; remarks?: string }): Promise<PayrollRunDetail> {
+  const res = await apiService.post<{ data: PayrollRunDetail }>('/hr/payroll/runs', clean({ ...payload }));
+  return res.data;
+}
+
+type RunAction = 'recalculate' | 'approve' | 'reopen' | 'post';
+export async function payrollRunAction(id: string, action: RunAction): Promise<PayrollRunDetail> {
+  const url = `/hr/payroll/runs/${id}/${action}`;
+  const res = action === 'recalculate' || action === 'post'
+    ? await apiService.post<{ data: PayrollRunDetail }>(url)
+    : await apiService.patch<{ data: PayrollRunDetail }>(url);
+  return res.data;
+}
+
+export const deletePayrollRun = (id: string) => apiService.delete(`/hr/payroll/runs/${id}`);
+
+export async function updatePayrollLine(
+  runId: string,
+  lineId: string,
+  payload: { paidDays?: number; units?: number; otherEarnings?: number; otherDeductions?: number; remarks?: string },
+): Promise<PayrollRunDetail> {
+  const res = await apiService.patch<{ data: PayrollRunDetail }>(`/hr/payroll/runs/${runId}/lines/${lineId}`, clean({ ...payload }));
+  return res.data;
+}
+
+export async function fetchPayrollCostingSummary(q: { from?: string; to?: string; includeApproved?: boolean }): Promise<PayrollCostingSummary> {
+  const res = await apiService.get<{ data: PayrollCostingSummary }>('/hr/payroll/costing-summary', clean({ ...q }));
+  return res.data;
+}
+
+export async function fetchDivisionOptions(): Promise<Array<{ id: string; name: string }>> {
+  const res = await apiService.get<{ data: Array<{ id: string; name: string }> }>('/divisions', { limit: 200, status: 'ACTIVE' });
+  return Array.isArray(res.data) ? res.data.map((d) => ({ id: d.id, name: d.name })) : [];
+}

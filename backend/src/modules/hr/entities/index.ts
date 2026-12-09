@@ -16,3 +16,4 @@ export { HrOvertime } from './hr-overtime.entity';
 export { HrOvertimeHistory } from './hr-overtime-history.entity';
 export { HrAdvance } from './hr-advance.entity';
 export { HrAdvanceHistory } from './hr-advance-history.entity';export { HrAllowanceType, HrEmployeeAllowance, HrPayrollSettings } from './hr-payroll.entities';
+export { HrPayrollRun, HrPayrollLine } from './hr-payroll-run.entities';

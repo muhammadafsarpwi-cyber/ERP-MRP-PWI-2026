@@ -28,6 +28,7 @@ import LiveMap from './pages/hr/LiveMap';
 import Regularizations from './pages/hr/Regularizations';
 import OvertimeApproval from './pages/hr/OvertimeApproval';
 import EmployeeAdvances from './pages/hr/EmployeeAdvances';
+import Payroll from './pages/hr/Payroll';
 import HrComingSoon from './pages/hr/HrComingSoon';
 import QcPage from './pages/qc/QcPage';
 import NotificationsPage from './pages/notifications/NotificationsPage';
@@ -284,7 +285,7 @@ const App: React.FC = () => {
                   <Route path="/hr/advances" element={<EmployeeAdvances />} />
                   <Route path="/hr/employee-documents" element={<HrComingSoon section="Employee Documents" />} />
                   <Route path="/hr/attendance-exceptions" element={<HrComingSoon section="Attendance Exceptions" />} />
-                  <Route path="/hr/payroll" element={<HrComingSoon section="Payroll" />} />
+                  <Route path="/hr/payroll" element={<Payroll />} />
                   <Route path="/hr/final-settlement" element={<HrComingSoon section="Final Settlement" />} />
                   <Route path="/hr/employees" element={<EmployeesPage />} />
                   <Route path="/hr/attendance" element={<Navigate to="/hr/attendance-register" replace />} />
