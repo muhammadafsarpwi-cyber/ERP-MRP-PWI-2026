@@ -2,6 +2,7 @@ import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakd
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { exactPackingSocPatterns, isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
 import { normalizeSoc as normalizePackingSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
+import { isOpenWithoutNipplePacking } from '../../sales/services/spoke-nipple-position.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -6119,7 +6120,7 @@ addToDept(org, {
    * SOCs in a single pair of queries. Sales Intelligence (Order Fulfillment,
    * Items & FG) calls this so it shows exactly what Daily Packing Entry shows.
    *
-   * Rows: active hand-packing production entries and opening-stock packing
+   * Rows: active hand-packing production entries ready for dispatch and opening-stock packing
    * rows in `stock_ledger` whose remarks / notes contain the SOC number (same
    * as `ILIKE '%SOC%'`). Result: SOC (as passed in) -> item id AND item code ->
    * packed cartons / gross / pieces.
@@ -6149,10 +6150,10 @@ addToDept(org, {
       exclude = ` AND pe.id <> $${params.length}::uuid`;
     }
     const entries: Array<Record<string, any>> = await this.entryRepo.manager.query(
-      `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.actual_quantity::float AS pcs
+      `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.packing_mode AS "packingMode", pe.actual_quantity::float AS pcs
          FROM production_entries pe
          LEFT JOIN items i ON i.id = pe.item_id
-        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no ILIKE 'HAND-PACK%'
+        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.deleted_at IS NULL AND pe.machine_no ILIKE 'HAND-PACK%'
           AND pe.remarks ILIKE ANY($2::text[])${scope}${exclude}`,
       params,
     );
@@ -6181,7 +6182,7 @@ addToDept(org, {
       cur.packedPcs += pcs;
     };
     const lowerSocs = socs.map((soc) => [soc, normalizePackingSoc(soc)] as const);
-    for (const row of [...entries, ...openStock]) {
+    for (const row of [...entries.filter((entry) => !isOpenWithoutNipplePacking(entry)), ...openStock]) {
       const text = String(row.remarks || '');
       const assignedSoc = normalizePackingSoc(packingSoc(text));
       const pcs = Number(row.pcs || 0);
@@ -6223,10 +6224,10 @@ addToDept(org, {
       scope = ` AND pe.division_id = ANY($${params.length}::uuid[])`;
     }
     const entries: Array<Record<string, any>> = await this.entryRepo.manager.query(
-      `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.actual_quantity::float AS pcs
+      `SELECT pe.item_id AS "itemId", i.item_code AS "itemCode", pe.remarks, pe.packing_mode AS "packingMode", pe.actual_quantity::float AS pcs
          FROM production_entries pe
          LEFT JOIN items i ON i.id = pe.item_id
-        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.machine_no ILIKE 'HAND-PACK%'
+        WHERE pe.company_id = $1 AND pe.is_active = true AND pe.deleted_at IS NULL AND pe.machine_no ILIKE 'HAND-PACK%'
           AND pe.remarks ILIKE ANY($2::text[])${scope}`,
       params,
     );
@@ -6261,7 +6262,7 @@ addToDept(org, {
       if (batchNo && !cur.batchNos.includes(batchNo)) cur.batchNos.push(batchNo);
     };
     const lowerSocs = socs.map((soc) => [soc, normalizePackingSoc(soc)] as const);
-    for (const row of [...entries, ...openStock]) {
+    for (const row of [...entries.filter((entry) => !isOpenWithoutNipplePacking(entry)), ...openStock]) {
       const text = String(row.remarks || '');
       const assignedSoc = normalizePackingSoc(packingSoc(text));
       const pcs = Number(row.pcs || 0);

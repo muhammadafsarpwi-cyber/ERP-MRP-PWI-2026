@@ -1,5 +1,5 @@
 import type { EntityManager } from 'typeorm';
-import { exactPackingSocPatterns, packingSoc } from '../../production/services/production-open-stock.service';
+import { exactPackingSocPatterns, packingSoc, resolveHandPackingUom } from '../../production/services/production-open-stock.service';
 import { deliveryLineSocTag, normalizeSoc, toGrs } from './sales-delivery-packing-gate';
 import { inspectDeliveryStock, SHIPPED_DN_STATUSES } from './soc-fulfilment.util';
 import { isOpenWithoutNipplePacking } from './spoke-nipple-position.util';
@@ -107,7 +107,7 @@ function accumulate(total: Quantity, row: Quantity) {
 
 function packingQuantity(row: Packing, item: ItemActivity): Quantity {
   const raw = Number(row.qty) * (row.direction === 'OUT' ? -1 : 1);
-  const unit = normalizeUom(row.uom.toUpperCase());
+  const unit = normalizeUom(resolveHandPackingUom(row.qty, row.uom, row.remarks).trim().toUpperCase());
   const grs = toGrs(raw, unit, item.pcsPerCarton / PIECES_PER_GROSS) ?? 0;
   const pcs = unit === 'PCS' ? raw : unit === 'CTN' ? raw * item.pcsPerCarton : grs * PIECES_PER_GROSS;
   const cartons = pcs / item.pcsPerCarton;

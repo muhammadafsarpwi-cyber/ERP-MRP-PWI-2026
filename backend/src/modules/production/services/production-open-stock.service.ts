@@ -41,6 +41,16 @@ export function exactPackingSocPatterns(value: unknown) {
   };
 }
 
+/** Interpret legacy hand-packing records whose stored value is explicitly documented in PCS. */
+export function resolveHandPackingUom(quantity: unknown, unit: string, remarks: string): string {
+  if (unit?.trim().toUpperCase() !== 'BKTS' || !/\[HAND PACKING\]/i.test(remarks)) return unit;
+  const annotation = remarks.match(/\bCartons:\s*[\d,.]+\s*\([\d,.]+\s*Gross\s*\/\s*([\d,]+)\s*PCS\)/i);
+  if (!annotation) return unit;
+
+  const documentedPieces = Number(annotation[1].replace(/,/g, ''));
+  return documentedPieces > 0 && Number(quantity) === documentedPieces ? 'PCS' : unit;
+}
+
 export const isCustomerPackingSoc = (soc: string): boolean =>
   Boolean(soc && !/^(SAFETY[_\s-]*STOCK|N\/A|—|-)$/i.test(soc));
 
@@ -115,7 +125,8 @@ export async function packingSocOptions(
   const packed = new Map<string, number>();
   for (const row of allocations) {
     const key = normalizeSoc(packingSoc(row.label));
-    const gross = toGrs(row.qty, row.code, orders[0].packaging_size);
+    const unit = resolveHandPackingUom(row.qty, row.code, row.label);
+    const gross = toGrs(row.qty, unit, orders[0].packaging_size);
     if (key && gross != null) packed.set(key, (packed.get(key) ?? 0) + gross);
   }
   const positions = new Map<string, PackingSocOption & { ordered: number; shipped: number; hasOpen: boolean }>();
