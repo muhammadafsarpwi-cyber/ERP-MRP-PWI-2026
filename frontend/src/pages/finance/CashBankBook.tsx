@@ -44,7 +44,8 @@ const CashBankBook: React.FC = () => {
   const navigate = useNavigate();
   const { can } = usePermission();
   const canManageAccounts = can('finance.account.view');
-  const canCreateContra = can('finance.journal.create');
+  // A contra transfer posts immediately, so it needs both create and post rights.
+  const canCreateContra = can('finance.journal.create') && can('finance.journal.post');
   const canExport = can('finance.report.cash_bank_book.export');
   const canPrint = can('finance.report.cash_bank_book.print');
 

@@ -160,7 +160,8 @@ const JournalEntries: React.FC = () => {
     form.setFieldsValue({
       entryDate: dayjs(),
       paymentMode: 'BANK_TRANSFER',
-      postImmediately: true,
+      // Save as draft by default; a second user with posting rights posts it.
+      postImmediately: false,
     });
     setLines([
       { key: '1', debit: 0, credit: 0 },
@@ -185,7 +186,7 @@ const JournalEntries: React.FC = () => {
           paymentMode: values.paymentMode || 'BANK_TRANSFER',
           chequeNumber: values.chequeNumber || null,
           description: values.description || undefined,
-          postImmediately: values.postImmediately !== false,
+          postImmediately: values.postImmediately === true,
         });
       } else if (voucherMode === 'PAYMENT' || voucherMode === 'RECEIPT') {
         const amt = Number(values.amount || 0);
@@ -236,7 +237,7 @@ const JournalEntries: React.FC = () => {
           chequeDate: values.chequeDate ? values.chequeDate.format('YYYY-MM-DD') : null,
           bankAccountId: values.cashBankAccountId || null,
           description: values.description || `${voucherMode === 'PAYMENT' ? 'Payment' : 'Receipt'} Voucher`,
-          postImmediately: values.postImmediately !== false,
+          postImmediately: values.postImmediately === true,
           lines: payloadLines,
         });
       } else {
@@ -253,13 +254,13 @@ const JournalEntries: React.FC = () => {
           entryDate: values.entryDate.format('YYYY-MM-DD'),
           divisionId: values.divisionId || null,
           description: values.description || 'General Journal Voucher',
-          postImmediately: values.postImmediately !== false,
+          postImmediately: values.postImmediately === true,
           lines: cleanLines,
         });
       }
 
       message.success(
-        values.postImmediately !== false
+        values.postImmediately === true
           ? 'Voucher saved and posted to General Ledger'
           : 'Voucher saved as Draft',
       );
@@ -609,8 +610,13 @@ const JournalEntries: React.FC = () => {
               </Form.Item>
             </Col>
             <Col xs={24} sm={8}>
-              <Form.Item name="postImmediately" label="Post to GL Immediately" valuePropName="checked">
-                <Switch checkedChildren="Post Now" unCheckedChildren="Draft" />
+              <Form.Item
+                name="postImmediately"
+                label="Post to GL Immediately"
+                valuePropName="checked"
+                tooltip={canPost ? undefined : 'Requires posting permission. The voucher is saved as a draft.'}
+              >
+                <Switch checkedChildren="Post Now" unCheckedChildren="Draft" disabled={!canPost} />
               </Form.Item>
             </Col>
           </Row>

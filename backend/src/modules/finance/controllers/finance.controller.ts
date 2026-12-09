@@ -12,11 +12,13 @@ import {
   UseGuards,
   Request,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
-import { FinanceService } from '../services/finance.service';
+import { FinanceService, DivisionFilter } from '../services/finance.service';
 import {
   CreateAccountDto,
+  UpdateAccountDto,
   CreateJournalDto,
   CreateFiscalYearDto,
   ClosePeriodDto,
@@ -25,13 +27,63 @@ import {
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
+import { PermissionService } from '../../permission/services/permission.service';
+import { isUnrestricted, toDivisionList } from '../../../common/division-scope.util';
+
+const POST_PERMISSION = 'finance.journal.post';
 
 @ApiTags('finance')
 @Controller('finance')
-@UseGuards(SupabaseJwtGuard, OrgScopeGuard)
+@UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
 @ApiBearerAuth()
 export class FinanceController {
-  constructor(private readonly financeService: FinanceService) {}
+  constructor(
+    private readonly financeService: FinanceService,
+    @Optional() private readonly permissionService?: PermissionService,
+  ) {}
+
+  /** Allowed divisions for this request; undefined = every division. */
+  private allowedDivisions(req: any): string[] | undefined {
+    const access = req?.allowedDivisionIds;
+    return isUnrestricted(access) ? undefined : toDivisionList(access);
+  }
+
+  /** H3: a requested division must be allowed; no request = the allowed list. */
+  private scopeDivision(req: any, requested?: string): DivisionFilter {
+    const allowed = this.allowedDivisions(req);
+    if (!allowed) return requested || undefined;
+    if (requested) {
+      if (!allowed.includes(requested)) throw new ForbiddenException('This division is outside your access');
+      return requested;
+    }
+    return allowed;
+  }
+
+  /** Divisions a new voucher writes to must all be allowed (and present) for a restricted user. */
+  private assertWriteDivisions(req: any, header?: string | null, lines: Array<{ divisionId?: string | null }> = []) {
+    const allowed = this.allowedDivisions(req);
+    if (!allowed) return;
+    if (!header) throw new ForbiddenException('Select a division for this voucher');
+    const ids = [header, ...lines.map((l) => l.divisionId).filter(Boolean)] as string[];
+    if (ids.some((d) => !allowed.includes(d))) throw new ForbiddenException('This division is outside your access');
+  }
+
+  /** H1: posting in the same step as saving needs the posting permission. */
+  private async assertCanPost(req: any) {
+    const userId = req?.erpUser?.id;
+    let ok = false;
+    if (userId && this.permissionService) {
+      ok = await this.permissionService.checkUserPermission(userId, POST_PERMISSION).catch(() => false);
+    }
+    if (!ok) {
+      throw new ForbiddenException('Posting to the general ledger requires the finance.journal.post permission. Save as draft instead.');
+    }
+  }
+
+  private actorIds(req: any): string[] {
+    return [req?.erpUser?.id, req?.user?.id].filter((v): v is string => Boolean(v));
+  }
 
   private resolveCompany(req: any, requestedCompanyId?: string): string {
     const scopes = req?.orgScopes || [];
@@ -107,7 +159,7 @@ export class FinanceController {
   async updateAccount(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() dto: Partial<CreateAccountDto>,
+    @Body() dto: UpdateAccountDto,
   ) {
     const resolvedCompanyId = this.resolveCompany(req);
     const data = await this.financeService.updateAccount(id, dto, resolvedCompanyId);
@@ -222,7 +274,7 @@ export class FinanceController {
       status,
       journalType,
       voucherType,
-      divisionId,
+      divisionId: this.scopeDivision(req, divisionId),
       from,
       to,
       includeArchived,
@@ -236,7 +288,7 @@ export class FinanceController {
   @RequirePermission('finance.journal.view')
   async findJournal(@Request() req: any, @Param('id') id: string) {
     const resolvedCompanyId = this.resolveCompany(req);
-    const data = await this.financeService.findJournal(id, resolvedCompanyId);
+    const data = await this.financeService.findJournal(id, resolvedCompanyId, this.allowedDivisions(req));
     return { success: true, data };
   }
 
@@ -246,6 +298,8 @@ export class FinanceController {
   @RequirePermission('finance.journal.create')
   async createJournal(@Body() dto: CreateJournalDto, @Request() req: any) {
     const resolvedCompanyId = this.resolveCompany(req, dto.companyId);
+    if (dto.postImmediately) await this.assertCanPost(req);
+    this.assertWriteDivisions(req, dto.divisionId, dto.lines || []);
     const data = await this.financeService.createJournal(dto, req.user?.id, resolvedCompanyId);
     return { success: true, data, message: 'Voucher saved successfully' };
   }
@@ -257,6 +311,9 @@ export class FinanceController {
   @ApiOperation({ summary: 'Create and post a Cash / Bank Contra Transfer Voucher (CV)' })
   async createContraTransfer(@Body() dto: CreateContraTransferDto, @Request() req: any) {
     const resolvedCompanyId = this.resolveCompany(req, dto.companyId);
+    // A contra transfer posts immediately unless explicitly saved as draft.
+    if (dto.postImmediately !== false) await this.assertCanPost(req);
+    this.assertWriteDivisions(req, dto.divisionId);
     const data = await this.financeService.createContraTransfer(dto, req.user?.id, resolvedCompanyId);
     return { success: true, data, message: 'Contra transfer recorded successfully' };
   }
@@ -268,7 +325,10 @@ export class FinanceController {
   @HttpCode(HttpStatus.OK)
   async postJournal(@Param('id') id: string, @Request() req: any) {
     const resolvedCompanyId = this.resolveCompany(req);
-    const data = await this.financeService.postJournal(id, req.user?.id, resolvedCompanyId);
+    const data = await this.financeService.postJournal(id, req.user?.id, resolvedCompanyId, {
+      actorIds: this.actorIds(req),
+      allowedDivisions: this.allowedDivisions(req),
+    });
     return { success: true, data, message: 'Voucher posted successfully' };
   }
 
@@ -279,7 +339,13 @@ export class FinanceController {
   @HttpCode(HttpStatus.OK)
   async reverseJournal(@Param('id') id: string, @Request() req: any) {
     const resolvedCompanyId = this.resolveCompany(req);
-    const data = await this.financeService.reverseJournal(id, req.user?.id, resolvedCompanyId, req.body?.reason);
+    const data = await this.financeService.reverseJournal(
+      id,
+      req.user?.id,
+      resolvedCompanyId,
+      req.body?.reason,
+      this.allowedDivisions(req),
+    );
     return { success: true, data, message: 'Voucher reversed successfully' };
   }
 
@@ -290,7 +356,7 @@ export class FinanceController {
   @HttpCode(HttpStatus.OK)
   async deleteJournal(@Request() req: any, @Param('id') id: string) {
     const resolvedCompanyId = this.resolveCompany(req);
-    await this.financeService.deleteJournal(id, resolvedCompanyId);
+    await this.financeService.deleteJournal(id, resolvedCompanyId, this.allowedDivisions(req));
     return { success: true, message: 'Draft voucher deleted' };
   }
 
@@ -307,7 +373,7 @@ export class FinanceController {
     @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompany(req, companyId);
-    const data = await this.financeService.trialBalance(resolvedCompanyId, from, to, divisionId);
+    const data = await this.financeService.trialBalance(resolvedCompanyId, from, to, this.scopeDivision(req, divisionId));
     return { success: true, ...data };
   }
 
@@ -329,7 +395,7 @@ export class FinanceController {
       accountId,
       from,
       to,
-      divisionId,
+      this.scopeDivision(req, divisionId),
     );
     return { success: true, ...result };
   }
@@ -352,7 +418,7 @@ export class FinanceController {
       accountId,
       from,
       to,
-      divisionId,
+      this.scopeDivision(req, divisionId),
     );
     return { success: true, ...result };
   }
@@ -369,7 +435,7 @@ export class FinanceController {
     @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompany(req, companyId);
-    const data = await this.financeService.plStatement(resolvedCompanyId, from, to, divisionId);
+    const data = await this.financeService.plStatement(resolvedCompanyId, from, to, this.scopeDivision(req, divisionId));
     return { success: true, ...data };
   }
 
@@ -384,7 +450,7 @@ export class FinanceController {
     @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompany(req, companyId);
-    const data = await this.financeService.balanceSheet(resolvedCompanyId, asOf, divisionId);
+    const data = await this.financeService.balanceSheet(resolvedCompanyId, asOf, this.scopeDivision(req, divisionId));
     return { success: true, ...data };
   }
 
@@ -399,7 +465,7 @@ export class FinanceController {
     @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompany(req, companyId);
-    const data = await this.financeService.arReport(resolvedCompanyId, asOf, divisionId);
+    const data = await this.financeService.arReport(resolvedCompanyId, asOf, this.scopeDivision(req, divisionId));
     return { success: true, ...data };
   }
 
@@ -414,7 +480,7 @@ export class FinanceController {
     @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompany(req, companyId);
-    const data = await this.financeService.apReport(resolvedCompanyId, asOf, divisionId);
+    const data = await this.financeService.apReport(resolvedCompanyId, asOf, this.scopeDivision(req, divisionId));
     return { success: true, ...data };
   }
 }

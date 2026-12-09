@@ -22,6 +22,7 @@ import {
 } from '../entities';
 import {
   CreateAccountDto,
+  UpdateAccountDto,
   CreateJournalDto,
   CreateFiscalYearDto,
   CreateContraTransferDto,
@@ -29,6 +30,21 @@ import {
 import { FinanceAutoPostingService } from './finance-auto-posting.service';
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
+
+/**
+ * Division filter for reads: one division id, or the caller's allowed list
+ * (an empty list means "no access" and matches nothing). Undefined = all.
+ */
+export type DivisionFilter = string | string[] | undefined;
+const divList = (d: DivisionFilter): string[] => (Array.isArray(d) ? d : d ? [d] : []);
+
+/** Calendar date (YYYY-MM-DD) of a journal date, in server local time. */
+export function toLocalDateStr(d: Date | string): string {
+  if (typeof d === 'string') return d.slice(0, 10);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
 
 @Injectable()
 export class FinanceService {
@@ -142,11 +158,24 @@ export class FinanceService {
     return this.accountRepo.save(acct);
   }
 
-  async updateAccount(id: string, dto: Partial<CreateAccountDto>, companyId?: string) {
+  async updateAccount(id: string, dto: UpdateAccountDto, companyId?: string) {
     const acct = await this.accountRepo.findOne({ where: { id } });
     if (!acct) throw new NotFoundException('Account not found');
     if (companyId && acct.companyId !== companyId) {
       throw new ForbiddenException('Account belongs to another company');
+    }
+    // H4: once an account carries postings its classification is frozen.
+    const changes: string[] = [];
+    if (dto.accountType !== undefined && dto.accountType !== acct.accountType) changes.push('account type');
+    if (dto.normalBalance !== undefined && dto.normalBalance !== acct.normalBalance) changes.push('normal balance');
+    if (dto.isBankCash !== undefined && Boolean(dto.isBankCash) !== Boolean(acct.isBankCash)) changes.push('cash / bank flag');
+    if (changes.length) {
+      const usage = await this.lineRepo.count({ where: { accountId: id } });
+      if (usage > 0) {
+        throw new BadRequestException(
+          `The ${changes.join(', ')} of ${acct.accountCode} cannot change: the account has ${usage} journal posting(s)`,
+        );
+      }
     }
     if (dto.accountCode && dto.accountCode.trim() !== acct.accountCode) {
       const dup = await this.accountRepo.findOne({
@@ -156,17 +185,29 @@ export class FinanceService {
         throw new BadRequestException(`Account code '${dto.accountCode}' already exists`);
       }
     }
-    Object.assign(acct, {
-      ...dto,
-      accountCode: dto.accountCode ? dto.accountCode.trim() : acct.accountCode,
-      accountName: dto.accountName ? dto.accountName.trim() : acct.accountName,
-      bankName: dto.bankName !== undefined ? dto.bankName?.trim() || null : acct.bankName,
-      bankAccountNumber:
-        dto.bankAccountNumber !== undefined
-          ? dto.bankAccountNumber?.trim() || null
-          : acct.bankAccountNumber,
-      notes: dto.notes !== undefined ? dto.notes?.trim() || null : acct.notes,
-    });
+    for (const [key, refId] of [['groupId', dto.groupId], ['parentAccountId', dto.parentAccountId]] as const) {
+      if (!refId) continue;
+      if (key === 'parentAccountId' && refId === id) throw new BadRequestException('An account cannot be its own parent');
+      const repo: any = key === 'groupId' ? this.groupRepo : this.accountRepo;
+      const ref = await repo.findOne({ where: { id: refId, companyId: acct.companyId } });
+      if (!ref) throw new BadRequestException(`${key === 'groupId' ? 'Account group' : 'Parent account'} not found in this company`);
+    }
+
+    const pick = <K extends keyof UpdateAccountDto>(k: K) => dto[k] !== undefined;
+    if (pick('accountCode')) acct.accountCode = dto.accountCode!.trim();
+    if (pick('accountName')) acct.accountName = dto.accountName!.trim();
+    if (pick('accountType')) acct.accountType = dto.accountType as any;
+    if (pick('normalBalance')) acct.normalBalance = dto.normalBalance as any;
+    if (pick('groupId')) acct.groupId = dto.groupId ?? null;
+    if (pick('parentAccountId')) acct.parentAccountId = dto.parentAccountId ?? null;
+    if (pick('currency')) acct.currency = (dto.currency || 'PKR').toUpperCase();
+    if (pick('isBankCash')) acct.isBankCash = Boolean(dto.isBankCash);
+    if (pick('isAr')) acct.isAr = Boolean(dto.isAr);
+    if (pick('isAp')) acct.isAp = Boolean(dto.isAp);
+    if (pick('bankName')) acct.bankName = dto.bankName?.trim() || null;
+    if (pick('bankAccountNumber')) acct.bankAccountNumber = dto.bankAccountNumber?.trim() || null;
+    if (pick('notes')) acct.notes = dto.notes?.trim() || null;
+    if (pick('status')) acct.status = dto.status as any;
     return this.accountRepo.save(acct);
   }
 
@@ -291,7 +332,7 @@ export class FinanceService {
       status?: string;
       journalType?: string;
       voucherType?: string;
-      divisionId?: string;
+      divisionId?: DivisionFilter;
       from?: string;
       to?: string;
       includeArchived?: string;
@@ -319,7 +360,15 @@ export class FinanceService {
 
     if (query.journalType) qb.andWhere('j.journalType = :jt', { jt: query.journalType });
     if (query.voucherType) qb.andWhere('j.voucherType = :vt', { vt: query.voucherType });
-    if (query.divisionId) qb.andWhere('j.divisionId = :divisionId', { divisionId: query.divisionId });
+    if (query.divisionId) {
+      // A journal belongs to a division through its header or any of its lines.
+      qb.andWhere(
+        `(j.division_id = ANY(CAST(:divisionIds AS uuid[])) OR EXISTS (
+           SELECT 1 FROM public.finance_journal_lines dl
+            WHERE dl.journal_id = j.id AND dl.division_id = ANY(CAST(:divisionIds AS uuid[]))))`,
+        { divisionIds: divList(query.divisionId) },
+      );
+    }
     if (query.from) qb.andWhere('j.entryDate >= :from', { from: query.from });
     if (query.to) qb.andWhere('j.entryDate <= :to', { to: query.to });
 
@@ -422,7 +471,56 @@ export class FinanceService {
     }));
   }
 
-  async findJournal(id: string, companyId?: string) {
+  /**
+   * Division scope for one journal. `allowed` undefined = unrestricted.
+   * Read: the header or any line is in an allowed division.
+   * Change (post / reverse / delete): every division on it is allowed and it
+   * has at least one, so a restricted user never touches shared entries.
+   */
+  assertJournalDivision(
+    journal: { divisionId?: string | null; lines?: Array<{ divisionId?: string | null }> },
+    allowed: string[] | undefined,
+    mode: 'read' | 'change',
+  ) {
+    if (!allowed) return;
+    const divs = [journal.divisionId, ...(journal.lines || []).map((l) => l.divisionId)].filter(
+      (v): v is string => Boolean(v),
+    );
+    const ok =
+      mode === 'read'
+        ? divs.some((d) => allowed.includes(d))
+        : divs.length > 0 && divs.every((d) => allowed.includes(d));
+    if (!ok) throw new ForbiddenException('This voucher is outside your division access');
+  }
+
+  /**
+   * The OPEN accounting period that covers `date`. Rejects instead of
+   * leaving period_id empty: no period / fiscal year for the date, or a
+   * closed period / fiscal year, blocks the entry.
+   */
+  async resolveOpenPeriod(companyId: string, date: Date | string, manager?: any) {
+    const d = toLocalDateStr(date);
+    const runner = manager && typeof manager.query === 'function' ? manager : this.dataSource;
+    const rows: any[] = await runner.query(
+      `SELECT p.id, p.period_code, p.period_name, p.status, p.fiscal_year_id, fy.status AS fy_status, fy.fy_name
+         FROM public.finance_accounting_periods p
+         JOIN public.finance_fiscal_years fy ON fy.id = p.fiscal_year_id
+        WHERE fy.company_id = $1 AND p.start_date <= $2::date AND p.end_date >= $2::date
+        ORDER BY p.start_date DESC
+        LIMIT 1`,
+      [companyId, d],
+    );
+    const p = rows?.[0];
+    if (!p) {
+      throw new BadRequestException(`No accounting period covers ${d}. Create the fiscal year for this date first.`);
+    }
+    if (String(p.status).toUpperCase() !== 'OPEN' || String(p.fy_status || 'OPEN').toUpperCase() !== 'OPEN') {
+      throw new ForbiddenException(`Accounting period ${p.period_name || p.period_code} (${p.fy_name}) is closed for ${d}`);
+    }
+    return { periodId: p.id as string, fiscalYearId: p.fiscal_year_id as string };
+  }
+
+  async findJournal(id: string, companyId?: string, allowedDivisions?: string[]) {
     const j = await this.journalRepo.findOne({
       where: { id },
       relations: ['lines', 'lines.account', 'period', 'fiscalYear'],
@@ -432,6 +530,7 @@ export class FinanceService {
     if (companyId && j.companyId !== companyId) {
       throw new ForbiddenException('Journal belongs to another company');
     }
+    this.assertJournalDivision(j, allowedDivisions, 'read');
     const [enriched] = await this.enrichJournalsMetadata([j], j.companyId);
     return enriched || j;
   }
@@ -485,28 +584,15 @@ export class FinanceService {
         where: { id: l.accountId, companyId: effectiveCompanyId },
       });
       if (!acct) throw new BadRequestException(`Account ${l.accountId} not found in company`);
+      if (acct.status && acct.status !== 'ACTIVE') {
+        throw new BadRequestException(`Account ${acct.accountCode} ${acct.accountName} is inactive`);
+      }
     }
 
-    let periodId = dto.periodId ?? null;
-    let fiscalYearId = dto.fiscalYearId ?? null;
-    if (!periodId) {
-      const period = await this.periodRepo
-        .createQueryBuilder('p')
-        .innerJoinAndSelect('p.fiscalYear', 'fy')
-        .where('fy.company_id = :companyId', { companyId: effectiveCompanyId })
-        .andWhere('p.start_date <= :d AND p.end_date >= :d', { d: dto.entryDate })
-        .andWhere('p.status = :st', { st: 'OPEN' })
-        .getOne()
-        .catch(() => null);
-      if (period) {
-        periodId = period.id;
-        fiscalYearId = fiscalYearId || period.fiscalYearId;
-      } else if (!fiscalYearId) {
-        const fy = await this.fyRepo.findOne({
-          where: { companyId: effectiveCompanyId, status: 'OPEN' },
-        });
-        fiscalYearId = fy?.id ?? null;
-      }
+    // H2: the entry date must fall in an OPEN period; never leave period_id empty.
+    const { periodId, fiscalYearId } = await this.resolveOpenPeriod(effectiveCompanyId, dto.entryDate);
+    if (dto.periodId && dto.periodId !== periodId) {
+      throw new BadRequestException('The selected accounting period does not match the entry date');
     }
 
     const voucherType = this.getVoucherPrefix(dto.journalType, dto.voucherType);
@@ -550,7 +636,9 @@ export class FinanceService {
 
     const saved = await this.journalRepo.save(journal);
     if (dto.postImmediately) {
-      return this.postJournal(saved.id, actorId, effectiveCompanyId);
+      // One-step "save and post": the controller has already required
+      // finance.journal.post, so this is the poster's own entry by design.
+      return this.postJournal(saved.id, actorId, effectiveCompanyId, { allowSelfPost: true });
     }
     return this.findJournal(saved.id, effectiveCompanyId);
   }
@@ -609,11 +697,22 @@ export class FinanceService {
     );
   }
 
-  async postJournal(id: string, actorId?: string, companyId?: string) {
+  async postJournal(
+    id: string,
+    actorId?: string,
+    companyId?: string,
+    opts: { actorIds?: Array<string | null | undefined>; allowedDivisions?: string[]; allowSelfPost?: boolean } = {},
+  ) {
     const journal = await this.journalRepo.findOne({ where: { id }, relations: ['lines'] });
     if (!journal) throw new NotFoundException('Journal not found');
     if (companyId && journal.companyId !== companyId) {
       throw new ForbiddenException('Journal belongs to another company');
+    }
+    this.assertJournalDivision(journal, opts.allowedDivisions, 'change');
+    // H1: maker-checker. The creator may be stored as the ERP user id or the login id.
+    const me = new Set([actorId, ...(opts.actorIds || [])].filter((v): v is string => Boolean(v)));
+    if (!opts.allowSelfPost && journal.createdBy && me.has(journal.createdBy)) {
+      throw new ForbiddenException('You cannot post a voucher you created. Another user with posting rights must post it.');
     }
     if (journal.status === JournalStatus.POSTED) {
       throw new BadRequestException('Journal is already posted');
@@ -624,13 +723,11 @@ export class FinanceService {
     if (Math.abs(Number(journal.totalDebit) - Number(journal.totalCredit)) > 0.0001) {
       throw new BadRequestException('Cannot post unbalanced journal');
     }
-    if (journal.periodId) {
-      const period = await this.periodRepo.findOne({ where: { id: journal.periodId } });
-      if (period && period.status !== 'OPEN') {
-        throw new ForbiddenException(`Accounting period ${period.periodCode} is closed`);
-      }
-    }
+    // H2: re-resolve from the entry date so a period closed since saving blocks posting.
+    const { periodId, fiscalYearId } = await this.resolveOpenPeriod(journal.companyId, journal.entryDate);
     await withTransaction(this.dataSource, async (manager) => {
+      journal.periodId = periodId;
+      journal.fiscalYearId = fiscalYearId;
       journal.status = JournalStatus.POSTED;
       journal.postedAt = new Date();
       journal.postedBy = actorId ?? null;
@@ -658,7 +755,7 @@ export class FinanceService {
    * behaviour flipped the original to REVERSED, which dropped it from reports
    * while the mirror stayed in, double-counting the reversal.)
    */
-  async reverseJournal(id: string, actorId?: string, companyId?: string, reason?: string) {
+  async reverseJournal(id: string, actorId?: string, companyId?: string, reason?: string, allowedDivisions?: string[]) {
     const isUuidLike = (v: any) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
     const actor = isUuidLike(actorId) ? actorId! : null;
     await withTransaction(this.dataSource, async (manager) => {
@@ -677,6 +774,11 @@ export class FinanceService {
       }
       const journal = await jRepo.findOne({ where: { id }, relations: ['lines'] });
       if (!journal) throw new NotFoundException('Journal not found');
+      this.assertJournalDivision(journal, allowedDivisions, 'change');
+      // H2: a reversal is dated today and must land in today's OPEN period,
+      // never in the (possibly closed) period of the original.
+      const reversalDate = toLocalDateStr(new Date());
+      const revPeriod = await this.resolveOpenPeriod(journal.companyId, reversalDate, manager);
       if (/^Reversal of /i.test(String(journal.description || '')) || /_REVERSAL$|^REVERSAL$/.test(String(journal.referenceType || ''))) {
         throw new BadRequestException(`${journal.journalNumber} is itself a reversal journal and cannot be reversed again.`);
       }
@@ -711,9 +813,9 @@ export class FinanceService {
         journalNumber: num,
         journalType: JournalType.GENERAL,
         voucherType: 'JV',
-        entryDate: new Date(),
-        periodId: journal.periodId,
-        fiscalYearId: journal.fiscalYearId,
+        entryDate: new Date(`${reversalDate}T00:00:00`),
+        periodId: revPeriod.periodId,
+        fiscalYearId: revPeriod.fiscalYearId,
         referenceType: revType,
         referenceId: revRefId,
         divisionId: journal.divisionId ?? null,
@@ -741,12 +843,13 @@ export class FinanceService {
     return this.findJournal(id, companyId);
   }
 
-  async deleteJournal(id: string, companyId?: string) {
-    const journal = await this.journalRepo.findOne({ where: { id } });
+  async deleteJournal(id: string, companyId?: string, allowedDivisions?: string[]) {
+    const journal = await this.journalRepo.findOne({ where: { id }, relations: ['lines'] });
     if (!journal) throw new NotFoundException('Journal not found');
     if (companyId && journal.companyId !== companyId) {
       throw new ForbiddenException('Journal belongs to another company');
     }
+    this.assertJournalDivision(journal, allowedDivisions, 'change');
     if (journal.status === JournalStatus.POSTED) {
       throw new ForbiddenException('Posted journals cannot be deleted; reverse them instead');
     }
@@ -755,7 +858,7 @@ export class FinanceService {
   }
 
   // ---------------- Enterprise Reports ----------------
-  async trialBalance(companyId: string, from?: string, to?: string, divisionId?: string) {
+  async trialBalance(companyId: string, from?: string, to?: string, divisionId?: DivisionFilter) {
     const qb = this.lineRepo
       .createQueryBuilder('l')
       .innerJoin('finance_journals', 'j', 'j.id = l.journal_id')
@@ -801,7 +904,7 @@ export class FinanceService {
 
     qb.where('j.company_id = :companyId', { companyId }).andWhere("j.status = 'POSTED'");
     if (to) qb.andWhere('j.entry_date <= :toDate', { toDate: to });
-    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = :divisionId', { divisionId });
+    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))', { divisionIds: divList(divisionId) });
 
     qb.groupBy('a.id')
       .addGroupBy('a.account_code')
@@ -876,7 +979,7 @@ export class FinanceService {
     accountId?: string,
     from?: string,
     to?: string,
-    divisionId?: string,
+    divisionId?: DivisionFilter,
   ) {
     let selectedAccount: FinanceAccount | null = null;
     if (accountId) {
@@ -895,7 +998,7 @@ export class FinanceService {
         .andWhere("j.status = 'POSTED'")
         .andWhere('l.account_id = :accountId', { accountId })
         .andWhere('j.entry_date < :from', { from });
-      if (divisionId) opQb.andWhere('COALESCE(l.division_id, j.division_id) = :divisionId', { divisionId });
+      if (divisionId) opQb.andWhere('COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))', { divisionIds: divList(divisionId) });
       const op = await opQb.getRawOne();
       const dr = Number(op?.dr || 0);
       const cr = Number(op?.cr || 0);
@@ -913,7 +1016,7 @@ export class FinanceService {
     if (accountId) qb.andWhere('l.account_id = :accountId', { accountId });
     if (from) qb.andWhere('j.entry_date >= :from', { from });
     if (to) qb.andWhere('j.entry_date <= :to', { to });
-    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = :divisionId', { divisionId });
+    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))', { divisionIds: divList(divisionId) });
 
     qb.orderBy('j.entryDate', 'ASC')
       .addOrderBy('j.createdAt', 'ASC')
@@ -988,7 +1091,7 @@ export class FinanceService {
     accountId?: string,
     from?: string,
     to?: string,
-    divisionId?: string,
+    divisionId?: DivisionFilter,
   ) {
     await this.autoPosting.ensureSystemArAccounts(companyId);
     const cashBankAccounts = await this.listBankCashAccounts(companyId);
@@ -1012,6 +1115,10 @@ export class FinanceService {
               .andWhere("j.status = 'POSTED'")
               .andWhere('l.account_id = :aid', { aid: acct.id })
               .andWhere('j.entry_date < :from', { from })
+              .andWhere(
+                divisionId ? 'COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))' : '1=1',
+                { divisionIds: divList(divisionId) },
+              )
               .getRawOne()
           : null;
 
@@ -1026,7 +1133,7 @@ export class FinanceService {
         if (from) periodQb.andWhere('j.entry_date >= :from', { from });
         if (to) periodQb.andWhere('j.entry_date <= :to', { to });
         if (divisionId) {
-          periodQb.andWhere('COALESCE(l.division_id, j.division_id) = :divisionId', { divisionId });
+          periodQb.andWhere('COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))', { divisionIds: divList(divisionId) });
         }
         const pRow = await periodQb.getRawOne();
 
@@ -1070,7 +1177,7 @@ export class FinanceService {
     if (qb) {
       if (from) qb.andWhere('j.entry_date >= :from', { from });
       if (to) qb.andWhere('j.entry_date <= :to', { to });
-      if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = :divisionId', { divisionId });
+      if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))', { divisionIds: divList(divisionId) });
       qb.orderBy('j.entryDate', 'ASC')
         .addOrderBy('j.createdAt', 'ASC')
         .addOrderBy('j.journalNumber', 'ASC');
@@ -1135,7 +1242,7 @@ export class FinanceService {
     };
   }
 
-  async plStatement(companyId: string, from?: string, to?: string, divisionId?: string) {
+  async plStatement(companyId: string, from?: string, to?: string, divisionId?: DivisionFilter) {
     const qb = this.lineRepo
       .createQueryBuilder('l')
       .innerJoin('finance_journals', 'j', 'j.id = l.journal_id')
@@ -1153,7 +1260,7 @@ export class FinanceService {
 
     if (from) qb.andWhere('j.entry_date >= :from', { from });
     if (to) qb.andWhere('j.entry_date <= :to', { to });
-    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = :divisionId', { divisionId });
+    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))', { divisionIds: divList(divisionId) });
 
     qb.groupBy('a.id')
       .addGroupBy('a.account_code')
@@ -1228,9 +1335,10 @@ export class FinanceService {
                  AND a.account_type IN ('REVENUE', 'EXPENSE')
                  ${from ? 'AND j.entry_date >= $2' : ''}
                  ${to ? `AND j.entry_date <= $${from ? 3 : 2}` : ''}
+                 ${divisionId ? `AND COALESCE(l.division_id, j.division_id) = ANY($${2 + (from ? 1 : 0) + (to ? 1 : 0)}::uuid[])` : ''}
                GROUP BY COALESCE(d.name, 'Head Office / Shared'), COALESCE(l.division_id, j.division_id)
                ORDER BY revenue DESC`,
-              [companyId, ...(from ? [from] : []), ...(to ? [to] : [])],
+              [companyId, ...(from ? [from] : []), ...(to ? [to] : []), ...(divisionId ? [divList(divisionId)] : [])],
             )
             .catch(() => [])
         : [];
@@ -1261,7 +1369,7 @@ export class FinanceService {
     };
   }
 
-  async balanceSheet(companyId: string, asOf?: string, divisionId?: string) {
+  async balanceSheet(companyId: string, asOf?: string, divisionId?: DivisionFilter) {
     const qb = this.lineRepo
       .createQueryBuilder('l')
       .innerJoin('finance_journals', 'j', 'j.id = l.journal_id')
@@ -1277,7 +1385,7 @@ export class FinanceService {
       .andWhere("j.status = 'POSTED'")
       .andWhere("a.account_type IN ('ASSET','LIABILITY','EQUITY')");
     if (asOf) qb.andWhere('j.entry_date <= :asOf', { asOf });
-    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = :divisionId', { divisionId });
+    if (divisionId) qb.andWhere('COALESCE(l.division_id, j.division_id) = ANY(CAST(:divisionIds AS uuid[]))', { divisionIds: divList(divisionId) });
 
     qb.groupBy('a.id')
       .addGroupBy('a.account_code')
@@ -1335,7 +1443,7 @@ export class FinanceService {
     };
   }
 
-  async arReport(companyId: string, asOf?: string, divisionId?: string) {
+  async arReport(companyId: string, asOf?: string, divisionId?: DivisionFilter) {
     const asOfDate = asOf ? new Date(`${asOf}T00:00:00Z`) : new Date();
     const asOfStr = asOfDate.toISOString().slice(0, 10);
 
@@ -1384,9 +1492,9 @@ export class FinanceService {
            AND si.deleted_at IS NULL
            AND LOWER(COALESCE(si.status, 'pending')) IN ('posted', 'partial', 'paid', 'settled')
            AND si.invoice_date <= $2::date
-           ${divisionId ? 'AND COALESCE(si.division_id, so.division_id) = $3::uuid' : ''}
+           ${divisionId ? 'AND COALESCE(si.division_id, so.division_id) = ANY($3::uuid[])' : ''}
          ORDER BY si.invoice_date ASC`,
-        divisionId ? [companyId, asOfStr, divisionId] : [companyId, asOfStr],
+        divisionId ? [companyId, asOfStr, divList(divisionId)] : [companyId, asOfStr],
       )
       .catch(() => []);
 
@@ -1399,9 +1507,9 @@ export class FinanceService {
            AND cr.status = 'POSTED'
            AND COALESCE(cr.clearance_status, 'CLEARED') <> 'BOUNCED'
            AND cr.receipt_date <= $2::date
-           ${divisionId ? 'AND cr.division_id = $3::uuid' : ''}
+           ${divisionId ? 'AND cr.division_id = ANY($3::uuid[])' : ''}
          GROUP BY cr.customer_id`,
-        divisionId ? [companyId, asOfStr, divisionId] : [companyId, asOfStr],
+        divisionId ? [companyId, asOfStr, divList(divisionId)] : [companyId, asOfStr],
       )
       .catch(() => []);
 
@@ -1516,7 +1624,7 @@ export class FinanceService {
     };
   }
 
-  async apReport(companyId: string, asOf?: string, divisionId?: string) {
+  async apReport(companyId: string, asOf?: string, divisionId?: DivisionFilter) {
     const asOfDate = asOf ? new Date(`${asOf}T00:00:00Z`) : new Date();
     const asOfStr = asOfDate.toISOString().slice(0, 10);
 
@@ -1577,12 +1685,12 @@ export class FinanceService {
          WHERE gr.company_id = $1
            AND gr.status = 'POSTED'
            AND COALESCE(gr.receipt_date::date, gr.created_at::date) <= $2::date
-           ${divisionId ? 'AND gr.division_id = $3::uuid' : ''}
+           ${divisionId ? 'AND gr.division_id = ANY($3::uuid[])' : ''}
          GROUP BY gr.id, gr.receipt_code, gr.grn_number, gr.receipt_date, gr.supplier_id,
                   s.supplier_code, s.name, gr.division_id, d.name
          HAVING SUM(COALESCE(grl.quantity_accepted, 0) * COALESCE(grl.unit_price, 0)) > 0.01
          ORDER BY gr.receipt_date ASC`,
-        divisionId ? [companyId, asOfStr, divisionId] : [companyId, asOfStr],
+        divisionId ? [companyId, asOfStr, divList(divisionId)] : [companyId, asOfStr],
       )
       .catch(() => []);
 

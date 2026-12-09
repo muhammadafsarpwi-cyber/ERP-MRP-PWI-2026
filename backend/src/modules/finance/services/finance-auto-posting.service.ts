@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
 import { FinanceJournal, FinanceJournalLine, JournalStatus, JournalType } from '../entities';
@@ -193,29 +193,37 @@ export class FinanceAutoPostingService {
     return `${prefix}${String(nextNum).padStart(6, '0')}`;
   }
 
+  /**
+   * H2: automatic journals must land in an OPEN accounting period that
+   * covers the entry date. No period, or a closed period / fiscal year,
+   * rejects the posting (and the caller's transaction) instead of leaving
+   * period_id empty.
+   */
   private async resolvePeriod(
     companyId: string,
     entryDate: Date,
     manager?: EntityManager,
   ): Promise<{ periodId: string | null; fiscalYearId: string | null }> {
+    const d = entryDate instanceof Date ? entryDate : new Date(String(entryDate));
+    const dateStr = Number.isNaN(d.getTime())
+      ? String(entryDate).slice(0, 10)
+      : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const periodRepo = manager ? manager.getRepository(FinanceAccountingPeriod) : this.periodRepo;
-    const fyRepo = manager ? manager.getRepository(FinanceFiscalYear) : this.fyRepo;
-    const dateStr = entryDate instanceof Date ? entryDate.toISOString().slice(0, 10) : String(entryDate).slice(0, 10);
-
-    if (periodRepo && typeof periodRepo.createQueryBuilder === 'function') {
-      const period = await periodRepo
-        .createQueryBuilder('p')
-        .innerJoinAndSelect('p.fiscalYear', 'fy')
-        .where('fy.company_id = :companyId', { companyId })
-        .andWhere('p.start_date <= :d AND p.end_date >= :d', { d: dateStr })
-        .andWhere('p.status = :st', { st: 'OPEN' })
-        .getOne()
-        .catch(() => null);
-      if (period) return { periodId: period.id, fiscalYearId: period.fiscalYearId };
+    const period = await periodRepo
+      .createQueryBuilder('p')
+      .innerJoinAndSelect('p.fiscalYear', 'fy')
+      .where('fy.company_id = :companyId', { companyId })
+      .andWhere('p.start_date <= :d AND p.end_date >= :d', { d: dateStr })
+      .orderBy('p.start_date', 'DESC')
+      .getOne();
+    if (!period) {
+      throw new BadRequestException(`No accounting period covers ${dateStr}. Create the fiscal year for this date first.`);
     }
-
-    const fy = await fyRepo?.findOne?.({ where: { companyId, status: 'OPEN' } }).catch(() => null);
-    return { periodId: null, fiscalYearId: fy?.id ?? null };
+    const fyStatus = String((period as any).fiscalYear?.status || 'OPEN').toUpperCase();
+    if (String(period.status).toUpperCase() !== 'OPEN' || fyStatus !== 'OPEN') {
+      throw new ForbiddenException(`Accounting period ${period.periodName || period.periodCode} is closed for ${dateStr}`);
+    }
+    return { periodId: period.id, fiscalYearId: period.fiscalYearId };
   }
 
   private async resolveLineAccount(

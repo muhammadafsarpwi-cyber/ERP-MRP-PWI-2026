@@ -1,1 +1,1 @@
-export { CreateAccountDto, CreateJournalLineDto, CreateJournalDto, CreateFiscalYearDto, ClosePeriodDto } from './finance.dto';
+export { CreateAccountDto, UpdateAccountDto, CreateJournalLineDto, CreateJournalDto, CreateFiscalYearDto, ClosePeriodDto } from './finance.dto';

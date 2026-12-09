@@ -34,6 +34,28 @@ export class CreateAccountDto {
   @ApiPropertyOptional({ enum: ['ACTIVE', 'INACTIVE'] }) @IsOptional() @IsIn(['ACTIVE', 'INACTIVE']) status?: string;
 }
 
+/**
+ * PATCH /finance/accounts/:id. Company is never changeable. Account type,
+ * normal balance and the bank / cash flag are rejected by the service once
+ * the account has journal postings.
+ */
+export class UpdateAccountDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() @IsNotEmpty() @MaxLength(50) accountCode?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) accountName?: string;
+  @ApiPropertyOptional({ enum: AccountType }) @IsOptional() @IsIn(Object.values(AccountType)) accountType?: string;
+  @ApiPropertyOptional({ enum: NormalBalance }) @IsOptional() @IsIn(Object.values(NormalBalance)) normalBalance?: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() groupId?: string | null;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() parentAccountId?: string | null;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(3) currency?: string;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() isBankCash?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() isAr?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() isAp?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) bankName?: string | null;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80) bankAccountNumber?: string | null;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000) notes?: string | null;
+  @ApiPropertyOptional({ enum: ['ACTIVE', 'INACTIVE'] }) @IsOptional() @IsIn(['ACTIVE', 'INACTIVE']) status?: string;
+}
+
 export class CreateJournalLineDto {
   @ApiProperty() @IsUUID() @IsNotEmpty() accountId: string;
   @ApiPropertyOptional() @IsString() @IsOptional() @MaxLength(500) description?: string;
