@@ -4324,7 +4324,8 @@ const CustomerAnalytics: React.FC = () => {
                                 aria-label={`View packed details for ${item.itemCode}`}
                                 onClick={() => setActivityTarget({
                                   orderId: selectedSocContract.orderId, itemId: item.itemId!,
-                                  socNumber: selectedSocContract.socNumber, itemCode: item.itemCode, kind: 'packed',
+                                  socNumber: selectedSocContract.socNumber, itemCode: item.itemCode, itemName: item.itemName,
+                                  customer: selectedCustomerModal.name, kind: 'packed',
                                 })}>
                                 {fmtDemandQty(item.activityTotals?.packed.qty ?? item.packedQty)} {item.activityTotals?.uom || uom}
                               </Button>
@@ -4357,7 +4358,8 @@ const CustomerAnalytics: React.FC = () => {
                                 aria-label={`View dispatched details for ${item.itemCode}`}
                                 onClick={() => setActivityTarget({
                                   orderId: selectedSocContract.orderId, itemId: item.itemId!,
-                                  socNumber: selectedSocContract.socNumber, itemCode: item.itemCode, kind: 'dispatched',
+                                  socNumber: selectedSocContract.socNumber, itemCode: item.itemCode, itemName: item.itemName,
+                                  customer: selectedCustomerModal.name, kind: 'dispatched',
                                 })}>
                                 {fmtDemandQty(item.activityTotals?.dispatched.qty ?? item.dispatchedQty)} {item.activityTotals?.uom || uom}
                               </Button>
