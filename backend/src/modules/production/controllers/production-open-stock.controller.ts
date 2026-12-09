@@ -13,12 +13,14 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { DivisionScopeGuard, divisionFilterFromRequest } from '../../auth/guards/division-scope.guard';
+import { auditActorFromRequest } from '../../../common/utils/activity-log.util';
 import { ProductionOpenStockService } from '../services/production-open-stock.service';
 import {
   PostProductionOpenStockDto,
@@ -339,7 +341,19 @@ export class ProductionOpenStockController {
     return await this.openStockService.allocateSafetyStock(companyId, {
       ...dto,
       userId,
-    });
+    }, divisionFilterFromRequest(req.allowedDivisionIds));
+  }
+
+  @Patch('packing/:id/reassign-soc')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.production.entries.update', 'manufacturing.packing.update')
+  async reassignPackingSoc(
+    @Req() req: any, @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: { targetSoc: string; expectedSoc: string; reason: string },
+  ) {
+    return this.openStockService.reassignPackingSoc(this.getCompanyId(req), id, dto,
+      auditActorFromRequest(req), divisionFilterFromRequest(req.allowedDivisionIds));
   }
 }
 

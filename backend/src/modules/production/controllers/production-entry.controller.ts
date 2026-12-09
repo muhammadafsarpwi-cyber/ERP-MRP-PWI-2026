@@ -414,6 +414,14 @@ export class ProductionEntryController {
     return { success: true, data };
   }
 
+  @Get('entries/packing-soc-options')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.packing.view', 'manufacturing.production.entries.view')
+  async packingSocOptions(@Req() req: any, @Query('itemId', ParseUUIDPipe) itemId: string) {
+    return this.entryService.listPackingSocOptions(this.getCompanyId(req), itemId, this.divisions(req));
+  }
+
   @Get('entries/packing-soc-summary')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()

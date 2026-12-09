@@ -21,6 +21,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
+import { usePermission } from '../../../hooks/usePermission';
 import { useUserStore } from '../../../store/userStore';
 import { tabSessionCache } from '../../../services/tabSessionCache';
 import {
@@ -265,7 +266,9 @@ const FILTER_CACHE_KEY = `${TAB_CACHE_KEY}:register_filters`;
 /** Cached register rows remember the filters they were loaded with. */
 interface RecentLogsCache { sig: string; rows: RecentPackingLog[]; total: number; page: number; activity?: any[]; stock?: RecentPackingLog[] }
 
-export interface RecentPackingLog {
+export type PackingSocChoice = { id: string; orderNumber: string; customer: string; remainingGross: number };
+
+interface RecentPackingLog {
   id: string;
   batchNo: string;
   divisionName?: string;
@@ -1794,7 +1797,6 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   /** Edit mode: what the entry being edited already consumed, per item and store. */
   const editOwnConsumptionRef = useRef<OwnConsumptionIndex | null>(null);
-  const [editingOriginalSocNo, setEditingOriginalSocNo] = useState<string>('');
   const [viewModalData, setViewModalData] = useState<RecentPackingLog | null>(null);
   const [viewLoading, setViewLoading] = useState<boolean>(false);
 
@@ -1818,6 +1820,13 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const [allocateSourceBatch, setAllocateSourceBatch] = useState<RecentPackingLog | null>(null);
   const [allocateSelectedBatchIds, setAllocateSelectedBatchIds] = useState<string[]>([]);
   const [allocateBatchCartonOverrides, setAllocateBatchCartonOverrides] = useState<Record<string, number>>({});
+  const { can, canInDivision, isAdmin } = usePermission();
+  const [reassignRow, setReassignRow] = useState<RecentPackingLog | null>(null);
+  const [reassignTarget, setReassignTarget] = useState<string>();
+  const [reassignReason, setReassignReason] = useState('');
+  const [reassigning, setReassigning] = useState(false);
+  const [socChoiceRevision, setSocChoiceRevision] = useState(0);
+  const [socChoices, setSocChoices] = useState<Record<string, PackingSocChoice[]>>({});
   const [allocateTargetCustomer, setAllocateTargetCustomer] = useState<string>('');
   const [allocateTargetSoc, setAllocateTargetSoc] = useState<string>('');
   const [allocatePackagingStyle, setAllocatePackagingStyle] = useState<string>('Customer Branded Printed Bag');
@@ -1871,6 +1880,22 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     const session = tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY);
     return session && Array.isArray(session.stock) ? session.stock : [];
   });
+  const socChoiceItems = [...new Set([...masterItems.map((item) => item.itemId), reassignRow?.fgItemId,
+    ...activeStockEntries.filter((row) => allocateSelectedBatchIds.includes(row.id)).map((row) => row.fgItemId),
+  ].filter(Boolean))].sort().join(',');
+  useEffect(() => {
+    if (!socChoiceItems) return;
+    const controller = new AbortController();
+    setSocChoices({});
+    void Promise.all(socChoiceItems.split(',').map(async (itemId) => {
+      const choices = await apiService.get<PackingSocChoice[]>('/production/entries/packing-soc-options',
+        { itemId }, { signal: controller.signal });
+      return [itemId, choices] as const;
+    })).then((entries) => {
+      if (!controller.signal.aborted) setSocChoices(Object.fromEntries(entries));
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [socChoiceItems, socChoiceRevision]);
   // Register filters (Main Dashboard filter bar). Never "All Divisions": the
   // division is filled from the allowed list before the first request.
   const allowedDivisions = useAllowedDivisions();
@@ -4350,7 +4375,6 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         return;
       }
       setEditingEntryId(r.id);
-      setEditingOriginalSocNo(r.socNo && r.socNo !== '—' ? r.socNo : '');
       setCurrentBatchNo(r.batchNo);
       if (r.entryDate) {
         const parsed = dayjs(r.entryDate, 'DD/MM/YYYY');
@@ -4452,7 +4476,6 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   const handleCancelEdit = useCallback(() => {
     setEditingEntryId(null);
     editOwnConsumptionRef.current = null;
-    setEditingOriginalSocNo('');
     setSelectedPackingDeptId('');
     setLockedSession(null);
     const autoNo = `PKG-${dayjs().format('YYYY')}-${String(Math.floor(Math.random() * 900) + 100).padStart(4, '0')}`;
@@ -4979,78 +5002,23 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     return opts;
   }, [customers, selectedCustomer, watchedDivisionId, selectedDivisionId]);
 
-  // Open SOCs matching the selected customer (preserving already-linked historical SOC when editing)
-  const matchingCustomerSocs = useMemo(() => {
-    return filterAvailableCustomerSocs(salesOrders, selectedCustomer, {
-      preserveSocNo: editingEntryId ? editingOriginalSocNo : undefined,
-    });
-  }, [selectedCustomer, salesOrders, editingEntryId, editingOriginalSocNo]);
-
+  const packingSocChoices = (socChoices[masterItems[0]?.itemId] ?? [])
+    .filter((choice) => choice.customer.toLowerCase().trim() === selectedCustomer?.toLowerCase().trim()
+      && masterItems.every(({ itemId }) => !itemId || socChoices[itemId]?.some((option) => option.id === choice.id)));
 
   // Handle Customer selection change
   const handleCustomerChange = (val?: string) => {
     setSelectedCustomer(val || undefined);
     form.setFieldsValue({ customerName: val });
 
-    if (!val || val === 'SAFETY STOCK') {
-      setSocNo(val === 'SAFETY STOCK' ? 'SAFETY_STOCK' : '');
-      form.setFieldsValue({ customerSocNo: val === 'SAFETY STOCK' ? 'SAFETY_STOCK' : '' });
-      return;
-    }
-
-    const matches = filterAvailableCustomerSocs(salesOrders, val, {
-      preserveSocNo: editingEntryId ? editingOriginalSocNo : undefined,
-    });
-
-    const targetItemKey = masterItems[0]?.key || 'item-0';
-    if (matches.length === 1) {
-      // Exactly 1 SOC: automatically auto-populate and preset FG item and cartons
-      const singleSoc = matches[0].orderNumber || matches[0].order_number;
-      setSocNo(singleSoc);
-      form.setFieldsValue({ customerSocNo: singleSoc });
-
-      const firstItem = matches[0].items?.[0];
-      if (firstItem) {
-        const itId = firstItem.item?.id || firstItem.itemId;
-        if (itId) {
-          handleProductSelect(targetItemKey, itId);
-        }
-      }
-    } else if (matches.length > 1) {
-      // Multiple SOCs: set default to first, allow user to change
-      const firstSoc = matches[0].orderNumber || matches[0].order_number;
-      setSocNo(firstSoc);
-      form.setFieldsValue({ customerSocNo: firstSoc });
-
-      const firstItem = matches[0].items?.[0];
-      if (firstItem) {
-        const itId = firstItem.item?.id || firstItem.itemId;
-        if (itId) {
-          handleProductSelect(targetItemKey, itId);
-        }
-      }
-    } else {
-      setSocNo('');
-      form.setFieldsValue({ customerSocNo: '' });
-    }
+    const nextSoc = val === 'SAFETY STOCK' ? 'SAFETY_STOCK' : '';
+    setSocNo(nextSoc);
+    form.setFieldsValue({ customerSocNo: nextSoc });
   };
 
-  // Handle SOC selection change
-  const handleSocChange = (socNum: string) => {
-    setSocNo(socNum);
-    form.setFieldsValue({ customerSocNo: socNum });
-    const targetItemKey = masterItems[0]?.key || 'item-0';
-
-    const order = salesOrders.find(
-      (so) => (so.orderNumber || so.order_number) === socNum
-    );
-    if (order && order.items && order.items.length > 0) {
-      const firstItem = order.items[0];
-      const itId = firstItem.item?.id || firstItem.itemId;
-      if (itId) {
-        handleProductSelect(targetItemKey, itId);
-      }
-    }
+  const handleSocChange = (selectedSoc: string) => {
+    setSocNo(selectedSoc);
+    form.setFieldsValue({ customerSocNo: selectedSoc });
   };
 
   // Load Inventory & Sales Order impact for the inspected item
@@ -5523,11 +5491,11 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         // it was — it is never deleted and re-created behind their back.
         res = await apiService.put(`/production/entries/${editingEntryId}`, payload);
         setEditingEntryId(null);
-        setEditingOriginalSocNo('');
         editOwnConsumptionRef.current = null;
       } else {
         res = await apiService.post('/production/entries', payload);
       }
+      setSocChoiceRevision((revision) => revision + 1);
 
       // Auto-increment Batch Number (e.g. PKG-2026-0239 -> PKG-2026-0240)
       const match = activeBatchNo.match(/(\d+)$/);
@@ -6268,6 +6236,47 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     components: [],
   } as unknown as PackingMasterItemRow);
 
+  const renderReassignModal = () => {
+    if (!reassignRow) return null;
+    const choices = (socChoices[reassignRow.fgItemId || ''] ?? []).filter((choice) =>
+      choice.orderNumber !== reassignRow.socNo && choice.remainingGross + 0.00001 >= reassignRow.pcs / 144);
+    return (
+      <Modal title="Reassign SOC" open onCancel={() => { if (!reassigning) setReassignRow(null); }}
+        okText="Reassign SOC" confirmLoading={reassigning}
+        okButtonProps={{ disabled: !choices.some((choice) => choice.orderNumber === reassignTarget) || !reassignReason.trim() }}
+        onOk={async () => {
+          setReassigning(true);
+          try {
+            await apiService.patch('/production/open-stock/packing/' + reassignRow.id + '/reassign-soc', {
+              targetSoc: reassignTarget, expectedSoc: reassignRow.socNo, reason: reassignReason.trim(),
+            });
+            message.success('Packing entry reassigned.');
+            setReassignRow(null);
+            setSocChoiceRevision((revision) => revision + 1);
+            void loadRecentEntries({ page: 1 });
+          } catch (error: any) {
+            message.error(error?.response?.data?.message || 'Could not reassign the packing entry.');
+          } finally {
+            setReassigning(false);
+          }
+        }}>
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Typography.Text>{reassignRow.entryNumber || reassignRow.batchNo} · {reassignRow.fgItemCode} · {formatNumber(reassignRow.cartons, 2)} CTN / {formatNumber(reassignRow.gross, 2)} GRS</Typography.Text>
+          <Typography.Text type="secondary">Current SOC: {reassignRow.socNo}</Typography.Text>
+          <Select aria-label="Destination SOC" placeholder="Select a destination SOC" style={{ width: '100%' }}
+            showSearch optionFilterProp="label" value={reassignTarget} onChange={setReassignTarget}
+            options={choices.map((choice) => ({
+              value: choice.orderNumber,
+              label: choice.orderNumber + ' · ' + choice.customer + ' · ' + formatNumber(choice.remainingGross, 2) + ' GRS remaining',
+            }))}
+            notFoundContent="No eligible SOC has enough remaining quantity" />
+          <Input.TextArea aria-label="Reason" placeholder="Enter the reassignment reason" maxLength={500}
+            value={reassignReason} onChange={(event) => setReassignReason(event.target.value)} />
+        </Space>
+      </Modal>
+    );
+  };
+
   const renderSaveReviewModal = () => (
     <Modal
       open={saveReviewModalVisible}
@@ -6631,11 +6640,19 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     const totalSelectedGross = Math.round(totalSelectedCartons * 10 * 100) / 100;
     const totalSelectedPcs = Math.round(totalSelectedCartons * 1440);
 
-    const targetCustomerMatches = filterAvailableCustomerSocs(salesOrders, allocateTargetCustomer);
-
-    const activeTargetOrder = targetCustomerMatches.find(
-      (so) => (so.orderNumber || so.order_number) === allocateTargetSoc
-    );
+    const requirements = new Map<string, number>();
+    for (const row of selectedBatches) {
+      const itemId = row.fgItemId || '';
+      const cartons = allocateBatchCartonOverrides[row.id] ?? row.cartons;
+      const gross = row.cartons > 0 ? Math.round(row.pcs * cartons / row.cartons) / 144 : 0;
+      requirements.set(itemId, (requirements.get(itemId) || 0) + gross);
+    }
+    const requiredItems = [...requirements.keys()];
+    const eligibleTargets = (socChoices[requiredItems[0]] ?? []).filter((choice) =>
+      choice.customer.toLowerCase().trim() === allocateTargetCustomer.toLowerCase().trim() &&
+      requiredItems.every((id) => (socChoices[id]?.find((item) => item.orderNumber === choice.orderNumber)?.remainingGross ?? 0)
+        >= (requirements.get(id) ?? 0)));
+    const activeTargetOrder = eligibleTargets.find((choice) => choice.orderNumber === allocateTargetSoc);
 
     const handleSelectAllFiltered = () => {
       const filteredIds = filteredSafetyStockLogs.map((s) => s.id);
@@ -6657,8 +6674,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         message.error('Please select the Target Customer.');
         return;
       }
-      if (!allocateTargetSoc) {
-        message.error('Please select the Target SOC #.');
+      if (!activeTargetOrder) {
+        message.error('Select an SOC with enough remaining quantity for the selected items.');
         return;
       }
       if (totalSelectedCartons <= 0) {
@@ -6674,52 +6691,18 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
 
         for (const batch of selectedBatches) {
           const shiftCartons = allocateBatchCartonOverrides[batch.id] ?? batch.cartons ?? 1;
-          try {
-            await apiService.post('/production/open-stock/allocate-safety-stock', {
-              sourceId: batch.id,
-              isOpeningStock: Boolean(batch.isOpeningStock),
-              shiftCartons,
-              totalCartons: batch.cartons || 1,
-              targetCustomer: allocateTargetCustomer,
-              targetSoc: allocateTargetSoc,
-              shiftDate: shiftDateFormatted,
-              packagingStyle: allocatePackagingStyle || batch.packagingStyle,
-            });
-          } catch (allocErr) {
-            console.warn('Backend allocate endpoint failed, fallback in progress:', allocErr);
-            // Fallback: direct patch
-            if (batch.isOpeningStock) {
-              const oldNotes = String(batch.rawEntry?.notes || '');
-              let newNotes = oldNotes;
-              if (newNotes.includes('Customer:')) {
-                newNotes = newNotes
-                  .replace(/Customer:\s*[^|\]]+/i, `Customer: ${allocateTargetCustomer}`)
-                  .replace(/SOC:\s*[^|\]]+/i, `SOC: ${allocateTargetSoc}`);
-              } else {
-                newNotes = `Customer: ${allocateTargetCustomer} | SOC: ${allocateTargetSoc} | ${newNotes}`;
-              }
-              newNotes += ` | [SHIFTED FROM SAFETY STOCK on ${shiftDateFormatted}] to ${allocateTargetCustomer} (${allocateTargetSoc}) (${shiftCartons} CTN)`;
-              await apiService.patch(`/production/open-stock/history/${batch.id}`, { notes: newNotes, transactionDate: shiftDateFormatted });
-            }
-          }
+          await apiService.post('/production/open-stock/allocate-safety-stock', {
+            sourceId: batch.id,
+            isOpeningStock: Boolean(batch.isOpeningStock),
+            shiftCartons,
+            totalCartons: batch.cartons || 1,
+            targetCustomer: activeTargetOrder.customer,
+            targetSoc: activeTargetOrder.orderNumber,
+            shiftDate: shiftDateFormatted,
+            packagingStyle: allocatePackagingStyle || batch.packagingStyle,
+          });
+          setAllocateSelectedBatchIds((ids) => ids.filter((id) => id !== batch.id));
         }
-
-        // Update local register state immediately
-        const shiftDisplayDate = dayjs(shiftDateFormatted).format('DD/MM/YYYY');
-        setRecentSavedEntries((prev) =>
-          prev.map((r) => {
-            const isMatch = selectedBatches.some((sb) => sb.id === r.id || sb.batchNo === r.batchNo);
-            if (!isMatch) return r;
-            const shiftCartons = allocateBatchCartonOverrides[r.id] ?? r.cartons;
-            return {
-              ...r,
-              customerName: allocateTargetCustomer,
-              socNo: allocateTargetSoc,
-              cartons: shiftCartons,
-              allocatedFromSafetyStock: true,
-            };
-          })
-        );
 
         message.success(
           `Successfully allocated ${totalSelectedCartons} Cartons (${selectedBatches.length} batches) to ${allocateTargetCustomer} (SOC: ${allocateTargetSoc}) recorded on ${dayjs(shiftDateFormatted).format('DD-MMM-YYYY')}!`
@@ -6734,6 +6717,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         const msg = err?.response?.data?.message || err?.message || 'Failed to allocate stock to customer order';
         message.error(msg);
       } finally {
+        setSocChoiceRevision((n) => n + 1);
+        void loadRecentEntries();
         setAllocating(false);
       }
     };
@@ -6962,12 +6947,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   value={allocateTargetCustomer || undefined}
                   onChange={(cust) => {
                     setAllocateTargetCustomer(cust);
-                    const matches = filterAvailableCustomerSocs(salesOrders, String(cust));
-                    if (matches.length === 1) {
-                      setAllocateTargetSoc(matches[0].orderNumber || matches[0].order_number);
-                    } else {
-                      setAllocateTargetSoc('');
-                    }
+                    setAllocateTargetSoc('');
                   }}
                   options={customers.map((c) => ({
                     value: String(c.companyName || c.name),
@@ -6981,25 +6961,21 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text-muted, #94a3b8)', marginBottom: 4, display: 'block' }}>
                   Target SOC #:
                 </span>
-                {targetCustomerMatches.length > 0 ? (
-                  <Select
-                    placeholder="Select SOC #"
-                    style={{ width: '100%', fontWeight: 700 }}
-                    value={allocateTargetSoc || undefined}
-                    onChange={(val) => setAllocateTargetSoc(val)}
-                    options={targetCustomerMatches.map((so) => ({
-                      value: so.orderNumber || so.order_number,
-                      label: `${so.orderNumber || so.order_number} (${so.status || 'Active'})`,
-                    }))}
-                  />
-                ) : (
-                  <Input
-                    placeholder="Type SOC # (e.g. 5818)"
-                    value={allocateTargetSoc}
-                    onChange={(e) => setAllocateTargetSoc(e.target.value)}
-                    style={{ fontWeight: 700, borderRadius: 6 }}
-                  />
-                )}
+                <Select
+                  placeholder="Select an eligible SOC"
+                  style={{ width: '100%' }}
+                  value={activeTargetOrder?.orderNumber}
+                  onChange={setAllocateTargetSoc}
+                  options={eligibleTargets.map((choice) => ({
+                    value: choice.orderNumber,
+                    label: choice.orderNumber + ' (' + requiredItems.map((id) => {
+                      const balance = socChoices[id]?.find((row) => row.orderNumber === choice.orderNumber)?.remainingGross ?? 0;
+                      const item = selectedBatches.find((row) => row.fgItemId === id);
+                      return item?.fgItemCode + ': ' + formatNumber(balance, 2) + ' GRS remaining';
+                    }).join(' · ') + ')',
+                  }))}
+                  notFoundContent="No SOC has enough remaining quantity for the selected items"
+                />
               </Col>
 
               {/* Customer Packaging Style / Poly Bag */}
@@ -7043,22 +7019,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 </div>
               </Col>
 
-              {/* Active Order Item Requirements Info */}
-              {activeTargetOrder && activeTargetOrder.items && (
-                <Col span={24}>
-                  <div style={{ background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.25)', borderRadius: 6, padding: '8px 12px', fontSize: 12 }}>
-                    <div style={{ fontWeight: 700, color: '#38bdf8', marginBottom: 4 }}>
-                      Order {activeTargetOrder.orderNumber} Requirements:
-                    </div>
-                    {activeTargetOrder.items.map((it: any, i: number) => (
-                      <div key={i} style={{ display: 'flex', justifyContent: 'space-between', color: '#cbd5e1', fontSize: 11.5 }}>
-                        <span>• {it.item?.itemCode || 'FG'} ({it.item?.name || it.description})</span>
-                        <strong style={{ color: '#38bdf8' }}>{it.quantity} Cartons Ordered</strong>
-                      </div>
-                    ))}
-                  </div>
-                </Col>
-              )}
+
             </Row>
           </div>
 
@@ -7080,7 +7041,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               <Button
                 type="primary"
                 loading={allocating}
-                disabled={selectedBatches.length === 0 || !allocateTargetCustomer || !allocateTargetSoc}
+                disabled={selectedBatches.length === 0 || !activeTargetOrder}
                 onClick={handleExecuteAllocate}
                 icon={<SwapOutlined />}
                 style={{
@@ -9815,6 +9776,22 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                             </Tag>
                           </Tooltip>
                         )}
+                        {(isShift || isFromSafetyStock) && !parentRow.isActivityEvent && (isAdmin || (
+                          parentRow.divisionId
+                            ? canInDivision('manufacturing.packing.update', parentRow.divisionId) || canInDivision('manufacturing.production.entries.update', parentRow.divisionId)
+                            : can('manufacturing.packing.update') || can('manufacturing.production.entries.update')
+                        )) && (
+                          <Tooltip title="Reassign SOC">
+                            <Button type="text" size="small" aria-label="Reassign SOC"
+                              icon={<SwapOutlined style={{ color: antToken.colorPrimary }} />}
+                              onClick={() => {
+                                setReassignTarget(undefined);
+                                setReassignReason('');
+                                setReassignRow(parentRow);
+                                setSocChoiceRevision((revision) => revision + 1);
+                              }} />
+                          </Tooltip>
+                        )}
                         <Tooltip title="View Details">
                           <Button
                             type="text"
@@ -10519,66 +10496,32 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             {/* SOC # — Enlarged width (lg={6}) so full order number and cartons are clearly visible */}
             <Col xs={24} sm={8} lg={6}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: (selectedCustomer !== 'SAFETY STOCK' && !socNo) ? '#ef4444' : '#059669', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: (selectedCustomer !== 'SAFETY STOCK' && !socNo) ? antToken.colorError : antToken.colorSuccess, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
                   <span>
-                    📋 SOC #{matchingCustomerSocs.length > 0 ? ` (${matchingCustomerSocs.length} ${matchingCustomerSocs.length === 1 ? 'Order' : 'Orders'} Available)` : ''}
+                    SOC {packingSocChoices.length > 0 ? `(${packingSocChoices.length} available)` : ''}
                   </span>
-                  {(selectedCustomer !== 'SAFETY STOCK' && !socNo) ? <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span> : <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span>}
+                  {(selectedCustomer !== 'SAFETY STOCK' && !socNo) ? <span style={{ color: antToken.colorError, fontWeight: 900 }}>*</span> : <span style={{ color: antToken.colorSuccess, fontWeight: 900 }}>✔</span>}
                 </span>
                 {selectedCustomer === 'SAFETY STOCK' ? (
                   <Input
                     disabled
-                    style={{ fontWeight: 700, borderRadius: 6, width: '100%', background: 'rgba(234, 179, 8, 0.1)', color: '#eab308' }}
-                    value="N/A (Safety Stock)"
+                    style={{ fontWeight: 700, borderRadius: antToken.borderRadius, width: '100%', background: antToken.colorWarningBg, color: antToken.colorWarningText }}
+                    value="Safety Stock"
                   />
-                ) : matchingCustomerSocs.length > 0 ? (
+                 ) : (
                   <Select
                     status={!socNo ? 'error' : undefined}
-                    placeholder="Select SOC # (Required)..."
-                    style={{ width: '100%', fontWeight: 700, borderColor: socNo ? '#10b981' : undefined }}
+                    showSearch optionFilterProp="label"
+                    placeholder={masterItems[0]?.itemId ? 'Select an eligible SOC' : 'Select a finished good first'}
+                    style={{ width: '100%', fontWeight: 700 }}
                     value={socNo || undefined}
                     onChange={handleSocChange}
                     popupMatchSelectWidth={false}
-                    options={(() => {
-                      const opts = matchingCustomerSocs.map((so) => {
-                        const totalCtn = so.items?.reduce((acc: number, it: any) => {
-                          const itemFactors = getItemPackagingFactors(it.item?.itemCode, it.item?.name || it.description);
-                          const ctnFromOrder = it.packageQuantity || it.pkg_quantity || it.pkgQuantity;
-                          const itemCtn = ctnFromOrder ? Number(ctnFromOrder) : Math.round((Number(it.quantity) || 0) / itemFactors.grossPerCarton);
-                          return acc + itemCtn;
-                        }, 0) || 0;
-                        const orderNum = so.orderNumber || so.order_number;
-                        const isHistoricalLinked = Boolean(editingEntryId) && !isSocOpenForNewPacking(so);
-                        const statusLabel = `${so.status || 'Active'}${isHistoricalLinked ? ' · Linked' : ''}`;
-                        return {
-                          value: orderNum,
-                          label: `${orderNum} (${totalCtn} CTN · ${statusLabel})`,
-                        };
-                      });
-                      if (
-                        editingEntryId &&
-                        editingOriginalSocNo &&
-                        editingOriginalSocNo !== 'SAFETY_STOCK' &&
-                        !opts.some((o) => String(o.value).toLowerCase() === editingOriginalSocNo.toLowerCase())
-                      ) {
-                        opts.push({
-                          value: editingOriginalSocNo,
-                          label: `${editingOriginalSocNo} (Linked Historical Order)`,
-                        });
-                      }
-                      return opts;
-                    })()}
-                  />
-                ) : (
-                  <Input
-                    placeholder="e.g. 5805 (Required)"
-                    status={!socNo ? 'error' : undefined}
-                    style={{ fontWeight: 700, borderRadius: 6, width: '100%', borderColor: socNo ? '#10b981' : undefined }}
-                    value={socNo}
-                    onChange={(e) => {
-                      setSocNo(e.target.value);
-                      form.setFieldsValue({ customerSocNo: e.target.value });
-                    }}
+                    options={packingSocChoices.map((choice) => ({
+                      value: choice.orderNumber,
+                      label: choice.orderNumber + ' (' + formatNumber(choice.remainingGross, 2) + ' GRS remaining)',
+                    }))}
+                    notFoundContent="No open SOC has a remaining balance for this item"
                   />
                 )}
               </div>
@@ -11675,6 +11618,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         {renderSuccessModal()}
         {renderViewModal()}
         {renderAllocateModal()}
+        {renderReassignModal()}
         {renderAddNippleModal()}
       </div>
     );
@@ -12214,6 +12158,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         {renderSuccessModal()}
         {renderViewModal()}
         {renderAllocateModal()}
+        {renderReassignModal()}
         {renderAddNippleModal()}
       </Form>
     </div>

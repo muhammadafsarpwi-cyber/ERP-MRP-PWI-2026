@@ -1,12 +1,15 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In } from 'typeorm';
+import { Repository, DataSource, EntityManager, In } from 'typeorm';
 import { Item, ItemType, Uom } from '../../item/entities';
 import { Warehouse, Department, Division } from '../../organization/entities';
 import { StockLedger, InventoryBalance, Batch } from '../../inventory/entities';
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
 import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
-import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
+import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { normalizeSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
+import { loadNetDispatchedByItem } from '../../sales/services/soc-fulfilment.util';
+import { applyDivisionScopeFilter, assertDivisionInScope } from '../../../common/division-scope.util';
 import { REVERSAL_ORIGIN_PATTERN } from '../../../common/stock-movement.classifier';
 import { PostProductionOpenStockDto, PostProductionStockAdjustmentDto } from '../dto/production-open-stock.dto';
 
@@ -21,6 +24,122 @@ const PRODUCTION_ITEM_TYPES = [
 
 /** Stable key for a (warehouse, item) pair — used by the reconciliation report. */
 const pairKey = (warehouseId: string, itemId: string): string => `${warehouseId}|${itemId}`;
+
+const CLOSED_SOC_STATUSES = ['DRAFT', 'CANCELLED', 'CANCELED', 'CLOSED', 'COMPLETED', 'DELIVERED', 'DISPATCHED', 'SHIPPED', 'VOID', 'REJECTED'];
+
+export const packingSoc = (remarks: unknown): string =>
+  String(remarks || '').match(/\bSOC:\s*([^|\]\r\n]+)/i)?.[1]?.trim() || '';
+
+export const isCustomerPackingSoc = (soc: string): boolean =>
+  Boolean(soc && !/^(SAFETY[_\s-]*STOCK|N\/A|—|-)$/i.test(soc));
+
+const INACTIVE_SOC_LINE_STATUSES = ['DRAFT', 'CANCELLED', 'CANCELED', 'VOID', 'REJECTED', 'INACTIVE'];
+
+type SafetyStockShift = {
+  sourceId: string;
+  isOpeningStock: boolean;
+  shiftCartons: number;
+  targetSoc: string;
+  shiftDate: string;
+  packagingStyle?: string;
+  userId?: string;
+};
+
+async function assertSinglePackingItem(manager: EntityManager, entryId: string, itemId: string) {
+  const [otherOutput] = await manager.query(
+    `SELECT 1 FROM public.production_entry_items
+      WHERE production_entry_id = $1 AND item_id <> $2 AND actual_quantity > 0
+        AND entry_kind = 'OUTPUT' AND is_active AND deleted_at IS NULL LIMIT 1`, [entryId, itemId],
+  );
+  if (otherOutput) throw new BadRequestException('This packing batch has multiple items. Allocate each item separately.');
+}
+
+type PackingSocOption = { id: string; orderNumber: string; customer: string; remainingGross: number };
+
+export async function packingSocOptions(
+  manager: EntityManager, companyId: string, itemId: string, divisions?: string[],
+  target?: { soc: string; excludeEntryId?: string },
+): Promise<PackingSocOption[]> {
+  const orders = await manager.query(
+    `SELECT so.id, so.order_number, COALESCE(c.company_name, pc.name) AS customer,
+            l.quantity, l.shipped_quantity, UPPER(TRIM(COALESCE(l.status,''))) AS line_status, u.code, i.packaging_size
+       FROM erp_sales.sales_orders so
+       JOIN erp_sales.sales_order_items l ON l.sales_order_id = so.id
+       JOIN public.items i ON i.id = l.item_id AND i.company_id = so.company_id
+       LEFT JOIN public.uoms u ON u.id = l.uom_id
+       LEFT JOIN erp_sales.customers c ON c.id = so.customer_id
+       LEFT JOIN public.customers pc ON pc.id = so.customer_id
+      WHERE so.company_id = $1 AND so.deleted_at IS NULL AND l.item_id = $2
+        AND ($3::uuid[] IS NULL OR COALESCE(so.division_id, i.division_id) = ANY($3::uuid[]))
+        AND (NOT (UPPER(TRIM(COALESCE(so.status,''))) = ANY($4::text[])))
+        AND NOT (UPPER(TRIM(COALESCE(l.status,''))) = ANY($6::text[]))
+        AND l.quantity > 0
+        AND ($5::text IS NULL OR UPPER(so.order_number) = UPPER($5))
+      ORDER BY so.order_number, l.id${target ? ' FOR UPDATE OF so, l' : ''}`,
+    [companyId, itemId, divisions ?? null, CLOSED_SOC_STATUSES, target?.soc ?? null, INACTIVE_SOC_LINE_STATUSES],
+  );
+  if (!orders.length) return [];
+  const allocations = await manager.query(
+    `SELECT pe.remarks AS label, pe.actual_quantity AS qty, u.code
+       FROM public.production_entries pe LEFT JOIN public.uoms u ON u.id = pe.uom_id
+      WHERE pe.company_id = $1 AND pe.item_id = $2 AND pe.deleted_at IS NULL AND pe.is_active
+        AND pe.machine_no ILIKE 'HAND-PACK%' AND ($3::uuid IS NULL OR pe.id <> $3)
+      UNION ALL
+     SELECT pe.remarks, output.actual_quantity, u.code
+       FROM public.production_entry_items output
+       JOIN public.production_entries pe ON pe.id = output.production_entry_id
+       LEFT JOIN public.uoms u ON u.id = COALESCE(output.uom_id, pe.uom_id)
+      WHERE pe.company_id = $1 AND output.item_id = $2 AND pe.item_id <> $2
+        AND pe.deleted_at IS NULL AND pe.is_active AND output.deleted_at IS NULL
+        AND output.is_active AND output.entry_kind = 'OUTPUT'
+        AND pe.machine_no ILIKE 'HAND-PACK%' AND ($3::uuid IS NULL OR pe.id <> $3)
+      UNION ALL
+     SELECT sl.notes AS label, CASE WHEN sl.direction = 'OUT' THEN -sl.quantity ELSE sl.quantity END, u.code
+       FROM public.stock_ledger sl LEFT JOIN public.uoms u ON u.id = sl.uom_id
+      WHERE sl.company_id = $1 AND sl.item_id = $2
+        AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
+        AND sl.notes ILIKE '%SOC:%'`,
+    [companyId, itemId, target?.excludeEntryId ?? null],
+  );
+  const packed = new Map<string, number>();
+  for (const row of allocations) {
+    const key = normalizeSoc(packingSoc(row.label));
+    const gross = toGrs(row.qty, row.code, orders[0].packaging_size);
+    if (key && gross != null) packed.set(key, (packed.get(key) ?? 0) + gross);
+  }
+  const positions = new Map<string, PackingSocOption & { ordered: number; shipped: number; hasOpen: boolean }>();
+  for (const row of orders) {
+    const ordered = toGrs(row.quantity, row.code, row.packaging_size);
+    const shipped = toGrs(row.shipped_quantity, row.code, row.packaging_size);
+    if (ordered == null || shipped == null) continue;
+    const position = positions.get(row.id) ?? {
+      id: row.id, orderNumber: row.order_number, customer: row.customer ?? '',
+      ordered: 0, shipped: 0, remainingGross: 0, hasOpen: false,
+    };
+    position.ordered += ordered;
+    const lineClosed = CLOSED_SOC_STATUSES.includes(row.line_status);
+    position.shipped += lineClosed ? Math.max(ordered, shipped) : shipped;
+    position.hasOpen ||= !lineClosed && ordered > shipped;
+    positions.set(row.id, position);
+  }
+  return [...positions.values()].filter((position) => position.hasOpen && position.customer)
+    .map(({ ordered, shipped, hasOpen, ...option }) => ({
+      ...option,
+      remainingGross: Math.max(0, ordered - Math.max(shipped, packed.get(normalizeSoc(option.orderNumber)) ?? 0)),
+    }));
+}
+
+export async function requirePackingSoc(
+  manager: EntityManager, companyId: string, itemId: string, soc: string, gross: number,
+  divisions?: string[], excludeEntryId?: string,
+): Promise<PackingSocOption> {
+  const [position] = await packingSocOptions(manager, companyId, itemId, divisions, { soc, excludeEntryId });
+  if (!position) throw new BadRequestException(`SOC ${soc} is not open with an active line for this item.`);
+  if (!Number.isFinite(gross) || gross <= 0 || gross > position.remainingGross + 0.00001) {
+    throw new BadRequestException(`SOC ${soc} has only ${position.remainingGross.toFixed(2)} GRS remaining for this item.`);
+  }
+  return position;
+}
 
 @Injectable()
 export class ProductionOpenStockService {
@@ -1439,6 +1558,12 @@ export class ProductionOpenStockService {
     if (!entry) {
       throw new BadRequestException('Transaction record not found.');
     }
+    const previousSoc = packingSoc(entry.notes);
+    const nextSoc = packingSoc(notes);
+    if (normalizeSoc(previousSoc) !== normalizeSoc(nextSoc)
+      && (isCustomerPackingSoc(previousSoc) || isCustomerPackingSoc(nextSoc))) {
+      throw new BadRequestException('Use the packing allocation workflow to change the SOC.');
+    }
     entry.notes = notes;
     await this.ledgerRepo.save(entry);
     return { success: true, message: 'Stock ledger entry updated successfully', data: entry };
@@ -1449,34 +1574,137 @@ export class ProductionOpenStockService {
    * Handles partial splits cleanly: retains remaining cartons in Safety Stock, and allocates
    * requested cartons to customer with a dedicated production entry and stock ledger row.
    */
-  async allocateSafetyStock(
-    companyId: string,
-    dto: {
-      sourceId: string;
-      isOpeningStock: boolean;
-      shiftCartons: number;
-      totalCartons: number;
-      targetCustomer: string;
-      targetSoc: string;
-      shiftDate: string;
-      packagingStyle?: string;
-      userId?: string;
-    },
+  async reassignPackingSoc(
+    companyId: string, entryId: string, dto: { targetSoc: string; expectedSoc: string; reason: string },
+    actor: Parameters<typeof recordActivityLog>[1]['actor'], divisions?: string[],
   ) {
-    const { sourceId, isOpeningStock, shiftCartons, totalCartons, targetCustomer, targetSoc, shiftDate, packagingStyle, userId } = dto;
+    const reason = typeof dto.reason === 'string' ? dto.reason.trim() : '';
+    if (!reason || reason.length > 500) throw new BadRequestException('Enter a reason of up to 500 characters.');
+    if (typeof dto.targetSoc !== 'string' || !isCustomerPackingSoc(dto.targetSoc.trim())) {
+      throw new BadRequestException('Select a destination SOC.');
+    }
+    return this.dataSource.transaction(async (manager) => {
+      const [production] = await manager.query(
+        `SELECT pe.*, u.code AS uom_code, i.packaging_size
+           FROM public.production_entries pe
+           LEFT JOIN public.uoms u ON u.id = pe.uom_id JOIN public.items i ON i.id = pe.item_id
+          WHERE pe.id = $1 AND pe.company_id = $2 AND pe.is_active AND pe.deleted_at IS NULL
+            AND pe.machine_no ILIKE 'HAND-PACK%' FOR UPDATE OF pe`, [entryId, companyId],
+      );
+      const [opening] = production ? [] : await manager.query(
+        `SELECT sl.notes AS remarks, sl.reference_number AS entry_number, sl.item_id,
+                sl.quantity AS actual_quantity, i.division_id, i.packaging_size, u.code AS uom_code
+           FROM public.stock_ledger sl JOIN public.items i ON i.id = sl.item_id
+           LEFT JOIN public.uoms u ON u.id = sl.uom_id
+          WHERE sl.id = $1 AND sl.company_id = $2 AND sl.direction = 'IN'
+            AND sl.reference_type IN ('PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK')
+          FOR UPDATE OF sl`, [entryId, companyId],
+      );
+      const entry = production ?? opening;
+      if (!entry) throw new BadRequestException('Packing entry was not found.');
+      assertDivisionInScope(entry.division_id, divisions);
+      const oldSoc = packingSoc(entry.remarks);
+      if (!isCustomerPackingSoc(oldSoc) || normalizeSoc(oldSoc) !== normalizeSoc(dto.expectedSoc)) {
+        throw new BadRequestException('The current SOC has changed. Refresh the packing ledger and try again.');
+      }
+      if (normalizeSoc(oldSoc) === normalizeSoc(dto.targetSoc)) {
+        throw new BadRequestException('Select a different SOC.');
+      }
+      const [shift] = !production ? [] : await manager.query(
+        `SELECT id FROM public.packing_activity_logs WHERE company_id = $1 AND production_entry_id = $2
+           AND activity_type = 'SHIFTED_TO_SOC' LIMIT 1`, [companyId, entryId],
+      );
+      if (!shift && !/SHIFTED FROM SAFETY STOCK|ALLOCATED FROM SAFETY STOCK/i.test(entry.remarks)) {
+        throw new BadRequestException('Only packing entries shifted from Safety Stock can be reassigned.');
+      }
+      if (production) await assertSinglePackingItem(manager, entryId, entry.item_id);
+      const orders: Array<{ id: string; company_id: string; order_number: string }> = await manager.query(
+        `SELECT id, company_id, order_number FROM erp_sales.sales_orders
+          WHERE company_id = $1 AND UPPER(order_number) = ANY($2::text[]) ORDER BY id FOR UPDATE`,
+        [companyId, [oldSoc.toUpperCase(), dto.targetSoc.trim().toUpperCase()]],
+      );
+      const oldOrder = orders.find((order) => normalizeSoc(order.order_number) === normalizeSoc(oldSoc));
+      if (oldOrder) {
+        const [shippedLine] = await manager.query(
+          'SELECT 1 FROM erp_sales.sales_order_items WHERE sales_order_id = $1 AND item_id = $2 AND shipped_quantity > 0 LIMIT 1',
+          [oldOrder.id, entry.item_id],
+        );
+        const dispatched = (await loadNetDispatchedByItem(manager, oldOrder)).get(entry.item_id) ?? 0;
+        if (shippedLine || dispatched > 0) {
+          throw new BadRequestException('This item has dispatched quantity on the original SOC and cannot be reassigned here.');
+        }
+      }
+      const destination = await requirePackingSoc(manager, companyId, entry.item_id, dto.targetSoc.trim(),
+        toGrs(entry.actual_quantity, entry.uom_code, entry.packaging_size) ?? 0, divisions);
+      const oldCustomer = String(entry.remarks).match(/\bCustomer:\s*([^|\]\r\n]+)/i)?.[1]?.trim() ?? '';
+      const changeTags = (label: string) => label
+        .replace(/(\bSOC:\s*)[^|\]\r\n]+/gi, (_, prefix) => prefix + destination.orderNumber + ' ')
+        .replace(/(\bCustomer:\s*)[^|\]\r\n]+/gi, (_, prefix) => prefix + destination.customer + ' ')
+        .replaceAll('(' + oldSoc + ')', '(' + destination.orderNumber + ')')
+        .trim();
+      const remarks = changeTags(entry.remarks);
+      if (opening) {
+        await manager.query('UPDATE public.stock_ledger SET notes = $2 WHERE id = $1', [entryId, remarks]);
+      } else {
+        await manager.query(
+          'UPDATE public.production_entries SET remarks = $1, updated_by = COALESCE($2, updated_by), updated_at = NOW() WHERE id = $3',
+          [remarks, actor?.userId ?? null, entryId],
+        );
+        const receipts = await manager.query(
+          `SELECT id, notes FROM public.stock_ledger
+            WHERE company_id = $1 AND (reference_id = $2 OR reference_number = $3)
+              AND reference_type = 'PRODUCTION_ENTRY' AND transaction_type = 'PRODUCTION_RECEIPT'
+              AND notes ILIKE '%SOC:%' FOR UPDATE`,
+          [companyId, entryId, entry.entry_number],
+        );
+        for (const receipt of receipts) {
+          if (normalizeSoc(packingSoc(receipt.notes)) === normalizeSoc(oldSoc)) {
+            await manager.query('UPDATE public.stock_ledger SET notes = $2 WHERE id = $1',
+              [receipt.id, changeTags(receipt.notes)]);
+          }
+        }
+        await manager.query(
+          `UPDATE public.packing_activity_logs SET soc_no = $3::text, customer_name = $4::text,
+              notes = CASE WHEN $6::text = '' THEN replace(notes, $5::text, $3::text)
+                ELSE replace(replace(notes, $5::text, $3::text), $6::text, $4::text) END
+            WHERE company_id = $1 AND production_entry_id = $2 AND UPPER(soc_no) = UPPER($5::text)`,
+          [companyId, entryId, destination.orderNumber, destination.customer, oldSoc, oldCustomer],
+        );
+      }
+      await recordActivityLog(manager, {
+        actor, action: 'PACKING_SOC_REASSIGNED', targetType: opening ? 'stock_ledger' : 'production_entries',
+        targetId: entryId, targetName: entry.entry_number,
+        details: JSON.stringify({ oldSoc, newSoc: destination.orderNumber, oldCustomer, newCustomer: destination.customer,
+          quantity: entry.actual_quantity, uom: entry.uom_code, reason }),
+      });
+      return { entryNumber: entry.entry_number, oldSoc, orderNumber: destination.orderNumber, customer: destination.customer };
+    });
+  }
+
+  async allocateSafetyStock(companyId: string, dto: SafetyStockShift, divisions?: string[]) {
+    return this.dataSource.transaction((manager) => this.allocateSafetyStockWithin(manager, companyId, dto, divisions));
+  }
+
+  private async allocateSafetyStockWithin(
+    manager: EntityManager, companyId: string, dto: SafetyStockShift, divisions?: string[],
+  ) {
+    const { sourceId, isOpeningStock, shiftCartons, shiftDate, packagingStyle, userId } = dto;
+    let targetCustomer: string;
+    let targetSoc = typeof dto.targetSoc === 'string' ? dto.targetSoc.trim() : '';
 
     if (!sourceId) throw new BadRequestException('Source batch ID is required.');
-    if (!targetCustomer) throw new BadRequestException('Target customer is required.');
     if (!targetSoc) throw new BadRequestException('Target SOC # is required.');
-    if (shiftCartons <= 0) throw new BadRequestException('Shift cartons must be greater than 0.');
+    if (!Number.isFinite(shiftCartons) || shiftCartons <= 0) throw new BadRequestException('Shift cartons must be greater than 0.');
 
     const shiftDateFormatted = shiftDate || new Date().toISOString().slice(0, 10);
 
     if (isOpeningStock) {
-      const entry = await this.ledgerRepo.findOne({
+      const entry = await manager.getRepository(StockLedger).findOne({
         where: { id: sourceId, companyId },
+        lock: { mode: 'pessimistic_write' },
       });
-      if (!entry) {
+      if (!entry || entry.direction !== 'IN'
+        || !['PRODUCTION_ITEM_OPEN_STOCK', 'PRODUCTION_STOCK_ADJUSTMENT', 'OPENING_STOCK'].includes(entry.referenceType || '')) {
         throw new BadRequestException('Source opening stock entry not found.');
       }
 
@@ -1491,7 +1719,16 @@ export class ProductionOpenStockService {
       }
 
       const totalPcs = Number(entry.quantity || 0);
-      const effectiveTotalCartons = totalCartons > 0 ? totalCartons : Math.round(totalPcs / 1440) || 1;
+      const effectiveTotalCartons = Number(oldNotesGuard.match(/Cartons:\s*([\d.]+)/i)?.[1] || oldNotesGuard.match(/\[([\d.]+)\s*CTN/i)?.[1]) || Math.round(totalPcs / 1440) || 1;
+      if (isCustomerPackingSoc(packingSoc(oldNotesGuard)) || shiftCartons > effectiveTotalCartons) {
+        throw new BadRequestException('The selected quantity is no longer available in Safety Stock.');
+      }
+      const [item] = await manager.query('SELECT division_id FROM public.items WHERE id = $1 AND company_id = $2', [entry.itemId, companyId]);
+      assertDivisionInScope(item?.division_id, divisions);
+      const destination = await requirePackingSoc(manager, companyId, entry.itemId, targetSoc,
+        Math.round(shiftCartons * totalPcs / effectiveTotalCartons) / 144, divisions);
+      targetCustomer = destination.customer;
+      targetSoc = destination.orderNumber;
       const isPartial = shiftCartons < effectiveTotalCartons;
 
       if (isPartial) {
@@ -1526,12 +1763,12 @@ export class ProductionOpenStockService {
 
         entry.quantity = remainingPcs as any;
         entry.notes = remainingNotes;
-        await this.ledgerRepo.save(entry);
+        await manager.getRepository(StockLedger).save(entry);
 
         // 2. Insert new stock ledger row for Customer allocation
         const custNotes = `Customer: ${targetCustomer} | SOC: ${targetSoc} | Cartons: ${shiftCartons} | Gross: ${shiftGross} | Batch: ${batchNo} | [Customer: ${targetCustomer}] [SOC: ${targetSoc}] [${shiftCartons} CTN / ${shiftGross} GRS] | [SHIFTED FROM SAFETY STOCK on ${shiftDateFormatted}] to ${targetCustomer} (${targetSoc}) (${shiftCartons} CTN / ${shiftGross} GRS)`;
 
-        await this.dataSource.query(`
+        await manager.query(`
           INSERT INTO public.stock_ledger (
             id, company_id, transaction_type, transaction_date, item_id, warehouse_id,
             quantity, uom_id, direction, reference_type, reference_number, batch_id,
@@ -1564,7 +1801,7 @@ export class ProductionOpenStockService {
         // Full allocation of entire opening batch
         const oldNotes = String(entry.notes || '');
         let newNotes = oldNotes;
-        if (newNotes.includes('Customer:')) {
+        if (/Customer:/i.test(newNotes) && /SOC:/i.test(newNotes)) {
           newNotes = newNotes
             .replace(/Customer:\s*[^|\]]+/i, `Customer: ${targetCustomer}`)
             .replace(/SOC:\s*[^|\]]+/i, `SOC: ${targetSoc}`)
@@ -1577,7 +1814,7 @@ export class ProductionOpenStockService {
 
         entry.notes = newNotes;
         entry.transactionDate = shiftDateFormatted as any;
-        await this.ledgerRepo.save(entry);
+        await manager.getRepository(StockLedger).save(entry);
 
         return {
           success: true,
@@ -1588,14 +1825,16 @@ export class ProductionOpenStockService {
       }
     } else {
       // Production entry batch allocation
-      const peRows: any[] = await this.dataSource.query(`
-        SELECT * FROM public.production_entries WHERE id = $1 AND company_id = $2
+      const peRows: any[] = await manager.query(`
+        SELECT * FROM public.production_entries WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL
+          AND is_active AND machine_no ILIKE 'HAND-PACK%' FOR UPDATE
       `, [sourceId, companyId]);
 
       if (peRows.length === 0) {
         throw new BadRequestException('Source production entry not found.');
       }
       const pe = peRows[0];
+      await assertSinglePackingItem(manager, pe.id, pe.item_id);
       const remarks = String(pe.remarks || '');
       const preservedMode = String(pe.packing_mode || 'FULL_SET');
 
@@ -1613,7 +1852,15 @@ export class ProductionOpenStockService {
       }
 
       const totalPcs = Number(pe.actual_quantity || 0);
-      const effectiveTotalCartons = totalCartons > 0 ? totalCartons : Math.round(totalPcs / 1440) || 1;
+      const effectiveTotalCartons = Number(remarks.match(/Cartons:\s*([\d.]+)/i)?.[1]) || Math.round(totalPcs / 1440) || 1;
+      assertDivisionInScope(pe.division_id, divisions);
+      if (isCustomerPackingSoc(packingSoc(remarks)) || shiftCartons > effectiveTotalCartons) {
+        throw new BadRequestException('The selected quantity is no longer available in Safety Stock.');
+      }
+      const destination = await requirePackingSoc(manager, companyId, pe.item_id, targetSoc,
+        Math.round(shiftCartons * totalPcs / effectiveTotalCartons) / 144, divisions);
+      targetCustomer = destination.customer;
+      targetSoc = destination.orderNumber;
       const isPartial = shiftCartons < effectiveTotalCartons;
 
       const batchMatch = remarks.match(/Batch:\s*([^|]+)/i);
@@ -1631,57 +1878,53 @@ export class ProductionOpenStockService {
       const kgPerPcs = totalPcs > 0 && batchWeightKg > 0 ? batchWeightKg / totalPcs : 0;
 
       const logShiftActivity = async (targetEntryId: string, entryNo: string | null, loggedBatchNo: string) => {
-        try {
-          const itemRows: any[] = pe.item_id
-            ? await this.dataSource.query(`SELECT item_code, name FROM public.items WHERE id = $1 LIMIT 1`, [pe.item_id])
-            : [];
-          const itemCode = itemRows[0]?.item_code || null;
-          const itemName = itemRows[0]?.name || null;
-          const notes = `Safety Stock -> ${targetCustomer} (${targetSoc}) · ${shiftCartons} CTN (${shiftGrossCalc} GRS) · Originally packed ${origPackedDate}`;
-          await this.dataSource.query(
-            `INSERT INTO public.packing_activity_logs (
-              company_id, production_entry_id, source_entry_id, entry_number, batch_no,
-              activity_type, activity_date, original_packed_date, item_id, item_code, item_name,
-              from_customer, from_soc, customer_name, soc_no, cartons, gross, pcs,
-              status, notes, created_by
-            ) VALUES (
-              $1, $2, $3, $4, $5,
-              'SHIFTED_TO_SOC', $6, $7, $8, $9, $10,
-              'SAFETY STOCK', 'SAFETY_STOCK', $11, $12, $13, $14, $15,
-              'SHIFTED_TO_SOC', $16, $17
-            )
-            ON CONFLICT (production_entry_id, activity_type, activity_date)
-            WHERE production_entry_id IS NOT NULL
-            DO UPDATE SET
-              customer_name = EXCLUDED.customer_name,
-              soc_no = EXCLUDED.soc_no,
-              cartons = EXCLUDED.cartons,
-              gross = EXCLUDED.gross,
-              pcs = EXCLUDED.pcs,
-              notes = EXCLUDED.notes`,
-            [
-              companyId,
-              targetEntryId,
-              pe.id,
-              entryNo,
-              loggedBatchNo,
-              shiftDateFormatted,
-              origPackedDate,
-              pe.item_id || null,
-              itemCode,
-              itemName,
-              targetCustomer,
-              targetSoc,
-              shiftCartons,
-              shiftGrossCalc,
-              shiftPcsCalc,
-              notes,
-              userId || null,
-            ],
-          );
-        } catch (logErr: any) {
-          this.logger.warn(`Could not write SHIFTED_TO_SOC packing_activity_logs row: ${logErr?.message || logErr}`);
-        }
+        const itemRows: any[] = pe.item_id
+          ? await manager.query(`SELECT item_code, name FROM public.items WHERE id = $1 LIMIT 1`, [pe.item_id])
+          : [];
+        const itemCode = itemRows[0]?.item_code || null;
+        const itemName = itemRows[0]?.name || null;
+        const notes = `Safety Stock -> ${targetCustomer} (${targetSoc}) · ${shiftCartons} CTN (${shiftGrossCalc} GRS) · Originally packed ${origPackedDate}`;
+        await manager.query(
+          `INSERT INTO public.packing_activity_logs (
+            company_id, production_entry_id, source_entry_id, entry_number, batch_no,
+            activity_type, activity_date, original_packed_date, item_id, item_code, item_name,
+            from_customer, from_soc, customer_name, soc_no, cartons, gross, pcs,
+            status, notes, created_by
+          ) VALUES (
+            $1, $2, $3, $4, $5,
+            'SHIFTED_TO_SOC', $6, $7, $8, $9, $10,
+            'SAFETY STOCK', 'SAFETY_STOCK', $11, $12, $13, $14, $15,
+            'SHIFTED_TO_SOC', $16, $17
+          )
+          ON CONFLICT (production_entry_id, activity_type, activity_date)
+          WHERE production_entry_id IS NOT NULL
+          DO UPDATE SET
+            customer_name = EXCLUDED.customer_name,
+            soc_no = EXCLUDED.soc_no,
+            cartons = EXCLUDED.cartons,
+            gross = EXCLUDED.gross,
+            pcs = EXCLUDED.pcs,
+            notes = EXCLUDED.notes`,
+          [
+            companyId,
+            targetEntryId,
+            pe.id,
+            entryNo,
+            loggedBatchNo,
+            shiftDateFormatted,
+            origPackedDate,
+            pe.item_id || null,
+            itemCode,
+            itemName,
+            targetCustomer,
+            targetSoc,
+            shiftCartons,
+            shiftGrossCalc,
+            shiftPcsCalc,
+            notes,
+            userId || null,
+          ],
+        );
       };
 
       if (isPartial) {
@@ -1706,13 +1949,13 @@ export class ProductionOpenStockService {
 
         const lockedFormulaTargetPcs = Math.round((125 + (Math.max(0, Number(pe.overtime_hours) || 0) * (125 / 8))) * 1440);
 
-        await this.dataSource.query(`
+        await manager.query(`
           UPDATE public.production_entries
           SET actual_quantity = $1, target_quantity = $4, remarks = $2, updated_at = NOW()
           WHERE id = $3
         `, [remainingPcs, remainingRemarks, pe.id, lockedFormulaTargetPcs]);
 
-        await this.dataSource.query(`
+        await manager.query(`
           UPDATE public.production_entry_items
           SET actual_quantity = $1, target_quantity = $4, remarks = $2, updated_at = NOW()
           WHERE production_entry_id = $3 AND COALESCE(line_number, 1) < 1000
@@ -1721,7 +1964,7 @@ export class ProductionOpenStockService {
         // Generate a proper sequential PE-YYYY-XXXXX entry_number so child entries never have NULL entry_number
         const year = new Date().getFullYear();
         const pePrefix = `PE-${year}-`;
-        const maxPeRows: any[] = await this.dataSource.query(
+        const maxPeRows: any[] = await manager.query(
           `SELECT COALESCE(MAX(CAST(SUBSTRING(entry_number FROM 'PE-[0-9]{4}-([0-9]+)') AS INT)), 0) AS max_no
              FROM public.production_entries
             WHERE company_id = $1 AND entry_number ~ '^PE-[0-9]{4}-[0-9]+$'`,
@@ -1736,7 +1979,7 @@ export class ProductionOpenStockService {
           : '';
         const peRemarks = `[HAND PACKING] Batch: ${newBatchNo} | Division: Spoke Division | DivCode: DIV-SPD | SOC: ${targetSoc} | Customer: ${targetCustomer} | Style: ${packagingStyle || 'Customer Box'} | Line: Spoke Boxing & Nipple Station A | OT: 0h | Cartons: ${shiftCartons} (${shiftGross} Gross / ${shiftPcs} PCS) | Weight: ${shiftWeightKg} KG | SpokePackingMode: ${preservedMode}${pendingNippleTag ? ` | ${pendingNippleTag.trim()}` : ''} | Orig. Packed: ${origPackedDate} | [SHIFTED FROM SAFETY STOCK on ${shiftDateFormatted}] | Allocated from Safety Stock (Orig. Batch: ${batchNo})`;
 
-        const newPeInsert: any[] = await this.dataSource.query(`
+        const newPeInsert: any[] = await manager.query(`
           INSERT INTO public.production_entries (
             id, company_id, entry_number, division_id, section_id, department_id, warehouse_id,
             entry_date, shift_id, machine_no, operator_name, supervisor_name,
@@ -1762,7 +2005,7 @@ export class ProductionOpenStockService {
         const newPeNumber = newPeInsert[0]?.entry_number || generatedPeNo;
 
         if (newPeId) {
-          await this.dataSource.query(`
+          await manager.query(`
             INSERT INTO public.production_entry_items (
               id, company_id, production_entry_id, line_number, entry_kind, item_id, uom_id,
               target_quantity, actual_quantity, scrap_quantity, remarks, created_at, updated_at
@@ -1772,7 +2015,7 @@ export class ProductionOpenStockService {
           `, [companyId, newPeId, pe.item_id, pe.uom_id, shiftPcs, peRemarks]);
 
           // Check parent's net PRODUCTION_RECEIPT in stock_ledger and transfer or credit atomically
-          const parentNetRows: any[] = await this.dataSource.query(
+          const parentNetRows: any[] = await manager.query(
             `SELECT COALESCE(SUM(CASE WHEN transaction_type = 'PRODUCTION_RECEIPT' THEN quantity
                                       WHEN transaction_type = 'PRODUCTION_REVERSAL' THEN -quantity
                                       ELSE 0 END), 0) AS net_pcs
@@ -1786,7 +2029,7 @@ export class ProductionOpenStockService {
           const parentNetPcs = Number(parentNetRows?.[0]?.net_pcs || 0);
 
           if (parentNetPcs >= shiftPcs) {
-            await this.dataSource.query(`
+            await manager.query(`
               INSERT INTO public.stock_ledger (
                 id, company_id, transaction_type, transaction_date, item_id, warehouse_id,
                 quantity, uom_id, direction, reference_type, reference_id, reference_number,
@@ -1805,7 +2048,7 @@ export class ProductionOpenStockService {
           } else {
             const missingFromBalancePcs = Math.max(0, shiftPcs - Math.max(0, parentNetPcs));
             if (parentNetPcs > 0) {
-              await this.dataSource.query(`
+              await manager.query(`
                 INSERT INTO public.stock_ledger (
                   id, company_id, transaction_type, transaction_date, item_id, warehouse_id,
                   quantity, uom_id, direction, reference_type, reference_id, reference_number,
@@ -1832,11 +2075,12 @@ export class ProductionOpenStockService {
                 pe.uom_id,
                 missingFromBalancePcs,
                 'IN',
+                manager,
               );
             }
           }
 
-          await this.dataSource.query(`
+          await manager.query(`
             INSERT INTO public.stock_ledger (
               id, company_id, transaction_type, transaction_date, item_id, warehouse_id,
               quantity, uom_id, direction, reference_type, reference_id, reference_number,
@@ -1866,7 +2110,7 @@ export class ProductionOpenStockService {
           .replace(/Customer:\s*[^|\]]+/i, `Customer: ${targetCustomer}`)
           .replace(/SOC:\s*[^|\]]+/i, `SOC: ${targetSoc}`)
           .replace(/Style:\s*[^|\]]+/i, `Style: ${packagingStyle || 'Customer Box'}`);
-        if (!/Customer:/i.test(peRemarks)) {
+        if (!/Customer:/i.test(peRemarks) || !/SOC:/i.test(peRemarks)) {
           peRemarks = `[HAND PACKING] Batch: ${batchNo} | Customer: ${targetCustomer} | SOC: ${targetSoc} | Style: ${packagingStyle || 'Customer Box'} | Cartons: ${shiftCartons} (${shiftGrossCalc} Gross / ${shiftPcsCalc} PCS)`;
         }
         if (!/Orig\.\s*Packed:/i.test(peRemarks)) {
@@ -1875,13 +2119,13 @@ export class ProductionOpenStockService {
         peRemarks = peRemarks.replace(/\|?\s*\[SHIFTED FROM SAFETY STOCK[^\]]*\]/gi, '').trim();
         peRemarks += ` | [SHIFTED FROM SAFETY STOCK on ${shiftDateFormatted}] | Allocated from Safety Stock`;
 
-        await this.dataSource.query(`
+        await manager.query(`
           UPDATE public.production_entries
           SET remarks = $1, updated_at = NOW()
           WHERE id = $2
         `, [peRemarks, pe.id]);
 
-        await this.dataSource.query(`
+        await manager.query(`
           UPDATE public.stock_ledger
           SET notes = $1
           WHERE (reference_id = $2 OR reference_number = $3)
@@ -1891,7 +2135,7 @@ export class ProductionOpenStockService {
 
         // Idempotently ensure the shifted FULL_SET entry has its FG receipt posted in stock_ledger & inventory_balances
         if (pe.item_id && pe.warehouse_id && pe.uom_id && totalPcs > 0) {
-          const existingNetRows: any[] = await this.dataSource.query(
+          const existingNetRows: any[] = await manager.query(
             `SELECT COALESCE(SUM(CASE WHEN transaction_type = 'PRODUCTION_RECEIPT' THEN quantity
                                       WHEN transaction_type = 'PRODUCTION_REVERSAL' THEN -quantity
                                       ELSE 0 END), 0) AS net_pcs
@@ -1914,8 +2158,9 @@ export class ProductionOpenStockService {
               pe.uom_id,
               missingPcs,
               'IN',
+              manager,
             );
-            await this.dataSource.query(`
+            await manager.query(`
               INSERT INTO public.stock_ledger (
                 id, company_id, transaction_type, transaction_date, item_id, warehouse_id,
                 quantity, uom_id, direction, reference_type, reference_id, reference_number,

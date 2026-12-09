@@ -1,5 +1,7 @@
 import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
+import { isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
+import { normalizeSoc as normalizePackingSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -2036,6 +2038,39 @@ addToDept(org, {
     };
   }
 
+  async listPackingSocOptions(companyId: string, itemId: string, divisions?: string[]) {
+    return (await packingSocOptions(this.entryRepo.manager, companyId, itemId, divisions))
+      .filter((option) => option.remainingGross > 0);
+  }
+
+  private async validatePackingAssignment(
+    manager: EntityManager, entry: ProductionEntry, soc: string, outputs: OutputLine[],
+    divisions?: string[], excludeEntryId?: string,
+  ): Promise<void> {
+    const lines = [{ itemId: entry.itemId, uomId: entry.uomId, actualQuantity: entry.actualQuantity },
+      ...outputs.filter((line) => line.itemId && line.itemId !== entry.itemId && Number(line.actualQuantity) > 0)];
+    const quantities = new Map<string, number>();
+    for (const line of lines) {
+      const itemId = line.itemId!;
+      const [unit] = await manager.query(
+        'SELECT u.code, i.packaging_size FROM public.uoms u JOIN public.items i ON i.id = $2 WHERE u.id = $1',
+        [line.uomId ?? entry.uomId, itemId],
+      );
+      const gross = toGrs(line.actualQuantity, unit?.code, unit?.packaging_size);
+      if (gross == null || gross <= 0) throw new BadRequestException('Enter a positive packing quantity with a supported unit.');
+      quantities.set(itemId, (quantities.get(itemId) ?? 0) + gross);
+    }
+    let destination: Awaited<ReturnType<typeof requirePackingSoc>> | undefined;
+    for (const [itemId, gross] of quantities) {
+      destination = await requirePackingSoc(manager, entry.companyId, itemId, soc, gross, divisions, excludeEntryId);
+    }
+    if (!destination) throw new BadRequestException('Select an item for this packing assignment.');
+    entry.remarks = (entry.remarks || '').replace(/(\bSOC:\s*)[^|\]\r\n]+/i, (_, prefix) => prefix + destination.orderNumber + ' ');
+    entry.remarks = /\bCustomer:/i.test(entry.remarks)
+      ? entry.remarks.replace(/(\bCustomer:\s*)[^|\]\r\n]+/i, (_, prefix) => prefix + destination.customer + ' ')
+      : entry.remarks + ' | Customer: ' + destination.customer;
+  }
+
   async create(
     dto: CreateProductionEntryDto,
     companyId: string,
@@ -2201,19 +2236,28 @@ addToDept(org, {
       updatedBy: userId ?? null,
     });
 
+    const newSoc = packingSoc(entry.remarks);
+    const hasPackingAssignment = this.isHandPackingRef(entry) && isCustomerPackingSoc(newSoc);
+    const createOutputs = onlyOutputLines(dto.items) ?? [];
     let saved: ProductionEntry;
-    if (resolved.shouldPostInventory) {
+    if (resolved.shouldPostInventory || hasPackingAssignment) {
       // Atomic: entry creation + inventory posting in one transaction. If the
       // posting fails (insufficient stock, unknown source store, etc.) the entry
       // row is rolled back too — no orphaned/unposted production records. Every
       // production item (max 2, independent) posts its own OUT/IN pair.
       saved = await this.entryRepo.manager.transaction(async (manager) => {
+        if (hasPackingAssignment) await this.validatePackingAssignment(manager, entry, newSoc, createOutputs, allowedDivisionIds);
         const saved = await manager.getRepository(ProductionEntry).save(entry);
-        await this.postInventoryAndConsume(
-          manager, companyId, saved, resolved.warehouseId!, sourceStoreId,
-          onlyOutputLines(dto.items) ?? [], userId, dto.componentWarehouses,
-          dto.componentRejections, dto.componentConsumptions,
-        );
+        if (resolved.shouldPostInventory) {
+          await this.postInventoryAndConsume(
+            manager, companyId, saved, resolved.warehouseId!, sourceStoreId,
+            onlyOutputLines(dto.items) ?? [], userId, dto.componentWarehouses,
+            dto.componentRejections, dto.componentConsumptions,
+          );
+        }
+        if (hasPackingAssignment) {
+          await this.persistChildren(saved.id, companyId, createOutputs, dto.downtimes ?? [], userId, false, manager);
+        }
         await this.auditBreakdownOverride(manager, saved, breakdownOverride, actor, userId, 'created');
         return saved;
       });
@@ -2227,7 +2271,7 @@ addToDept(org, {
       saved = await this.entryRepo.save(entry);
     }
 
-    await this.persistChildren(saved.id, companyId, onlyOutputLines(dto.items) ?? [], dto.downtimes ?? [], userId, false);
+    if (!hasPackingAssignment) await this.persistChildren(saved.id, companyId, createOutputs, dto.downtimes ?? [], userId, false);
 
     // Auto-create centralized barcode registry entry
     try {
@@ -2470,7 +2514,24 @@ addToDept(org, {
           ? lockRepo.createQueryBuilder('pe_lock')
           : null;
         if (typeof lockQb?.setLock === 'function') {
-          await lockQb.setLock('pessimistic_write').where('pe_lock.id = :id', { id: entry.id }).getOne();
+          const locked = await lockQb.setLock('pessimistic_write').where('pe_lock.id = :id', { id: entry.id }).getOne();
+          if (locked && this.isHandPackingRef(entry)
+            && normalizePackingSoc(packingSoc(locked.remarks)) !== normalizePackingSoc(packingSoc(prevRemarksBeforeUpdate))) {
+            throw new BadRequestException('The SOC changed while this entry was being edited. Refresh and try again.');
+          }
+        }
+      }
+      if (this.isHandPackingRef(entry)) {
+        const nextSoc = packingSoc(entry.remarks);
+        const socChanged = normalizePackingSoc(nextSoc) !== normalizePackingSoc(packingSoc(prevRemarksBeforeUpdate));
+        if (socChanged && /SHIFTED FROM SAFETY STOCK|ALLOCATED FROM SAFETY STOCK/i.test(prevRemarksBeforeUpdate)) {
+          throw new BadRequestException('Use Reassign SOC for a shifted packing entry.');
+        }
+        if (isCustomerPackingSoc(nextSoc) && (socChanged || quantityOrItemChanged || dto.uomId !== undefined || requestedItems !== undefined)) {
+          const assignedOutputs = requestedItems ?? await manager.getRepository(ProductionEntryItem).find({
+            where: { productionEntryId: entry.id, entryKind: ProductionEntryItemKind.OUTPUT, isActive: true },
+          });
+          await this.validatePackingAssignment(manager, entry, nextSoc, assignedOutputs, allowedDivisionIds, entry.id);
         }
       }
       let previous: PostedMovements | null = null;
@@ -6109,10 +6170,10 @@ addToDept(org, {
       cur.packedGross += grs;
       cur.packedPcs += pcs;
     };
-    const lowerSocs = socs.map((soc) => [soc, soc.toLowerCase()] as const);
+    const lowerSocs = socs.map((soc) => [soc, normalizePackingSoc(soc)] as const);
     for (const row of [...entries, ...openStock]) {
       const text = String(row.remarks || '');
-      const lowerText = text.toLowerCase();
+      const assignedSoc = normalizePackingSoc(packingSoc(text));
       const pcs = Number(row.pcs || 0);
       const ctnMatch = text.match(/Cartons:\s*([\d.]+)/i) || text.match(/\[([\d.]+)\s*CTN/i);
       const grsMatch = text.match(/Gross:\s*([\d.]+)/i) || text.match(/\(([\d.]+)\s*Gross/i) || text.match(/([\d.]+)\s*GRS/i);
@@ -6120,7 +6181,7 @@ addToDept(org, {
       const grs = grsMatch ? Number(grsMatch[1]) : Math.round(pcs / 144);
       for (const [soc, lowerSoc] of lowerSocs) {
         // Same match as ILIKE '%<soc>%'
-        if (!lowerText.includes(lowerSoc)) continue;
+        if (assignedSoc !== lowerSoc) continue;
         add(soc, row.itemId, ctn, grs, pcs);
         if (row.itemCode && row.itemCode !== row.itemId) add(soc, row.itemCode, ctn, grs, pcs);
       }
@@ -6189,10 +6250,10 @@ addToDept(org, {
       cur.pcs += pcs;
       if (batchNo && !cur.batchNos.includes(batchNo)) cur.batchNos.push(batchNo);
     };
-    const lowerSocs = socs.map((soc) => [soc, soc.toLowerCase()] as const);
+    const lowerSocs = socs.map((soc) => [soc, normalizePackingSoc(soc)] as const);
     for (const row of [...entries, ...openStock]) {
       const text = String(row.remarks || '');
-      const lowerText = text.toLowerCase();
+      const assignedSoc = normalizePackingSoc(packingSoc(text));
       const pcs = Number(row.pcs || 0);
       const ctnMatch = text.match(/Cartons:\s*([\d.]+)/i) || text.match(/\[([\d.]+)\s*CTN/i);
       const grsMatch = text.match(/Gross:\s*([\d.]+)/i) || text.match(/\(([\d.]+)\s*Gross/i) || text.match(/([\d.]+)\s*GRS/i);
@@ -6201,7 +6262,7 @@ addToDept(org, {
       const style = normalizePackingStyle(text.match(/Style:\s*([^|\]\n]+)/i)?.[1]) || 'Not recorded';
       const batchNo = (text.match(/Batch:\s*([^|\s\]]+)/i)?.[1] || '').trim();
       for (const [soc, lowerSoc] of lowerSocs) {
-        if (!lowerText.includes(lowerSoc)) continue;
+        if (assignedSoc !== lowerSoc) continue;
         add(soc, row.itemId, style, batchNo, ctn, grs, pcs);
         if (row.itemCode && row.itemCode !== row.itemId) add(soc, row.itemCode, style, batchNo, ctn, grs, pcs);
       }
