@@ -17,7 +17,15 @@ export interface AutoPostingLine {
   divisionId?: string | null;
   partyType?: string | null;
   partyId?: string | null;
+  /** Line-level source link; defaults to the journal's reference. */
+  referenceType?: string | null;
+  referenceId?: string | null;
 }
+
+/** Line reference that links a reversal line to the exact journal it reverses (M1). */
+export const JOURNAL_REVERSAL_LINK = 'JOURNAL_REVERSAL';
+
+const toCents = (n: unknown): number => Math.round((Number(n) || 0) * 100);
 
 interface CorporateCoaSeedItem {
   code: string;
@@ -262,6 +270,87 @@ export class FinanceAutoPostingService {
   }
 
   /**
+   * M4: audit columns hold the ERP user id. Callers may pass the login
+   * (Supabase) id; it is mapped to the ERP user. Unknown ids become null.
+   */
+  async resolveErpUserId(id?: string | null, manager?: EntityManager): Promise<string | null> {
+    if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
+    const runner: any = manager ?? this.journalRepo?.manager;
+    if (!runner || typeof runner.query !== 'function') return id;
+    const rows = await runner
+      .query(`SELECT id FROM public.erp_users WHERE id = $1 OR auth_user_id = $1 ORDER BY (id = $1) DESC LIMIT 1`, [id])
+      .catch(() => null);
+    if (!rows) return id;
+    return rows[0]?.id ?? null;
+  }
+
+  /** True when other accounts roll up into this one (a header / group account). */
+  async isHeaderAccount(accountId: string, manager?: EntityManager): Promise<boolean> {
+    const repo = manager ? manager.getRepository(FinanceAccount) : this.accountRepo;
+    if (!repo || typeof repo.count !== 'function') return false;
+    return (await repo.count({ where: { parentAccountId: accountId } })) > 0;
+  }
+
+  /**
+   * M5: automatic postings never hit a header account. A system code that
+   * resolves to a header (e.g. 1010 Bank Accounts) is redirected to its first
+   * active sub-account; a header with none is rejected.
+   */
+  private async postableAccount(account: FinanceAccount, accountRepo: Repository<FinanceAccount>): Promise<FinanceAccount> {
+    if (typeof accountRepo?.find !== 'function') return account;
+    const children = await accountRepo.find({
+      where: { parentAccountId: account.id, companyId: account.companyId },
+      order: { accountCode: 'ASC' },
+    });
+    if (!children?.length) return account;
+    const child = children.find((c) => !c.status || c.status === 'ACTIVE');
+    if (!child) {
+      throw new Error(`Account ${account.accountCode} is a header account with no active sub-account to post to`);
+    }
+    this.logger.warn(`Header account ${account.accountCode} redirected to ${child.accountCode}`);
+    return child;
+  }
+
+  /**
+   * M5: rejects a posting that would leave any cash / bank account below
+   * zero. Locks the affected accounts so concurrent postings are serialized.
+   * Pass only lines of a journal that is not yet POSTED.
+   */
+  async assertCashNotNegative(
+    manager: EntityManager | undefined,
+    companyId: string,
+    lines: Array<{ accountId: string; debit: number; credit: number }>,
+  ): Promise<void> {
+    const runner: any = manager ?? this.journalRepo?.manager;
+    if (!runner || typeof runner.query !== 'function') return;
+    const net = new Map<string, number>();
+    for (const l of lines) net.set(l.accountId, (net.get(l.accountId) ?? 0) + toCents(l.debit) - toCents(l.credit));
+    const outflows = [...net.entries()].filter(([, v]) => v < 0).map(([k]) => k);
+    if (!outflows.length) return;
+    const accounts: Array<{ id: string; account_code: string; account_name: string }> = await runner.query(
+      `SELECT id, account_code, account_name FROM public.finance_accounts
+        WHERE company_id = $1 AND id = ANY($2::uuid[]) AND is_bank_cash
+        ORDER BY id FOR UPDATE`,
+      [companyId, outflows],
+    );
+    for (const a of accounts || []) {
+      const [row] = await runner.query(
+        `SELECT COALESCE(SUM(l.debit - l.credit), 0) AS bal
+           FROM public.finance_journal_lines l
+           JOIN public.finance_journals j ON j.id = l.journal_id
+          WHERE j.company_id = $1 AND j.status = 'POSTED' AND l.account_id = $2`,
+        [companyId, a.id],
+      );
+      const after = toCents(row?.bal) + (net.get(a.id) ?? 0);
+      if (after < 0) {
+        throw new BadRequestException(
+          `${a.account_code} ${a.account_name} would go negative (available Rs ${(toCents(row?.bal) / 100).toFixed(2)})`,
+        );
+      }
+    }
+  }
+
+  /**
    * Creates and immediately posts a balanced automatic journal.
    */
   async postAutoJournal(input: {
@@ -307,36 +396,67 @@ export class FinanceAutoPostingService {
     const lineRepo = manager ? manager.getRepository(FinanceJournalLine) : this.lineRepo;
     const accountRepo = manager ? manager.getRepository(FinanceAccount) : this.accountRepo;
 
-    const nonZeroLines = lines.filter(
-      (l) => Math.abs(Number(l.debit || 0)) > 0.0001 || Math.abs(Number(l.credit || 0)) > 0.0001,
-    );
-
-    const totalDebit = Math.round(nonZeroLines.reduce((s, l) => s + Number(l.debit || 0), 0) * 10000) / 10000;
-    const totalCredit = Math.round(nonZeroLines.reduce((s, l) => s + Number(l.credit || 0), 0) * 10000) / 10000;
-    if (nonZeroLines.length === 0 || Math.abs(totalDebit - totalCredit) > 0.01) {
-      throw new Error(`Auto-journal unbalanced: debit ${totalDebit} <> credit ${totalCredit}`);
+    // M2: lines are posted in whole paisa (2 decimals) and the journal must
+    // balance exactly. The unrounded source must already balance (within half
+    // a paisa); a rounding residual of at most one paisa per line is absorbed
+    // by the largest line on the heavier side.
+    const rawDebit = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
+    const rawCredit = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
+    if (Math.abs(rawDebit - rawCredit) >= 0.005) {
+      throw new Error(`Auto-journal unbalanced: debit ${rawDebit} <> credit ${rawCredit}`);
     }
+    const rounded = lines
+      .map((l) => ({ ...l, dc: toCents(l.debit), cc: toCents(l.credit) }))
+      .filter((l) => l.dc !== 0 || l.cc !== 0);
+    let residual = rounded.reduce((s, l) => s + l.dc - l.cc, 0);
+    if (residual !== 0) {
+      if (Math.abs(residual) > rounded.length) {
+        throw new Error(`Auto-journal unbalanced after rounding by ${residual / 100}`);
+      }
+      const side = residual > 0 ? 'dc' : 'cc';
+      const target = rounded.filter((l) => l[side] > 0).sort((a, b) => b[side] - a[side])[0];
+      if (!target) throw new Error('Auto-journal cannot be balanced to 2 decimals');
+      target[side] -= Math.abs(residual);
+      residual = 0;
+    }
+    const nonZeroLines = rounded.filter((l) => l.dc !== 0 || l.cc !== 0);
+    if (nonZeroLines.length === 0) {
+      throw new Error('Auto-journal has no amounts');
+    }
+    const totalDebit = nonZeroLines.reduce((s, l) => s + l.dc, 0) / 100;
+    const totalCredit = nonZeroLines.reduce((s, l) => s + l.cc, 0) / 100;
+    const actor = await this.resolveErpUserId(actorId, manager);
 
     const journalLines: FinanceJournalLine[] = [];
     let lineNumber = 1;
     for (const l of nonZeroLines) {
-      const account = await this.resolveLineAccount(companyId, l, accountRepo, manager);
-      if (!account) {
+      const resolved = await this.resolveLineAccount(companyId, l, accountRepo, manager);
+      if (!resolved) {
         throw new Error(`Auto-journal account ${l.accountCode} not found for company ${companyId}`);
       }
+      const account = await this.postableAccount(resolved, accountRepo);
       journalLines.push(
         lineRepo.create({
           lineNumber: lineNumber++,
           accountId: account.id,
           description: l.description ?? description,
-          debit: Math.round((Number(l.debit) || 0) * 10000) / 10000,
-          credit: Math.round((Number(l.credit) || 0) * 10000) / 10000,
-          referenceType,
-          referenceId,
+          debit: l.dc / 100,
+          credit: l.cc / 100,
+          referenceType: l.referenceType ?? referenceType,
+          referenceId: l.referenceId ?? referenceId,
           divisionId: l.divisionId ?? divisionId ?? null,
           partyType: l.partyType ?? partyType ?? null,
           partyId: l.partyId ?? partyId ?? null,
+          createdBy: actor,
         }),
+      );
+    }
+    // M5: supplier / expense payments may not drive a cash or bank account below zero.
+    if (journalType === JournalType.PAYMENT || journalType === JournalType.EXPENSE) {
+      await this.assertCashNotNegative(
+        manager,
+        companyId,
+        journalLines.map((jl) => ({ accountId: jl.accountId, debit: Number(jl.debit), credit: Number(jl.credit) })),
       );
     }
 
@@ -365,8 +485,8 @@ export class FinanceAutoPostingService {
       totalDebit,
       totalCredit,
       postedAt: new Date(),
-      postedBy: actorId ?? null,
-      createdBy: actorId ?? null,
+      postedBy: actor,
+      createdBy: actor,
       lines: journalLines,
     });
 
@@ -483,7 +603,8 @@ export class FinanceAutoPostingService {
       voucherType: 'RV',
       entryDate: new Date(),
       description: `Customer payment against invoice ${invoiceNo}`,
-      referenceType: 'SALES_INVOICE',
+      // M1: own reference type so reversing the invoice never reverses this receipt.
+      referenceType: 'SALES_INVOICE_RECEIPT',
       referenceId: invoiceId,
       actorId,
       manager,
@@ -928,12 +1049,8 @@ export class FinanceAutoPostingService {
     const found = (await journalRepo.find({ where, order: { createdAt: 'ASC' } })) || [];
     const posted = found.filter((j) => !j.status || j.status === JournalStatus.POSTED);
     if (!posted.length) return null;
-    const reversals =
-      (await journalRepo.find({ where: { companyId, referenceType: `${referenceType}_REVERSAL`, referenceId } })) || [];
-    const reversed = new Set(
-      reversals.map((j) => (String(j.description || '').match(/Reversal of (\S+)/) || [])[1]).filter(Boolean),
-    );
-    return posted.find((j) => !reversed.has(j.journalNumber)) || null;
+    const reversed = await this.reversedJournalIds(journalRepo, posted.map((j) => j.id));
+    return posted.find((j) => !reversed.has(j.id)) || null;
   }
 
   /**
@@ -944,6 +1061,25 @@ export class FinanceAutoPostingService {
    * the document to zero. Idempotent: a journal already reversed is skipped.
    * Returns the journal numbers that were reversed.
    */
+  /**
+   * M1: ids (of `journalIds`) that already have a POSTED reversal, found by
+   * the explicit line link (reference_type JOURNAL_REVERSAL, reference_id =
+   * reversed journal id), never by description text.
+   */
+  async reversedJournalIds(repoOrManager: any, journalIds: string[]): Promise<Set<string>> {
+    if (!journalIds.length) return new Set();
+    const runner: any = repoOrManager?.manager ?? repoOrManager;
+    if (!runner || typeof runner.query !== 'function') return new Set();
+    const rows: Array<{ id: string }> = await runner.query(
+      `SELECT DISTINCT l.reference_id AS id
+         FROM public.finance_journal_lines l
+         JOIN public.finance_journals j ON j.id = l.journal_id AND j.status = 'POSTED'
+        WHERE l.reference_type = $1 AND l.reference_id = ANY($2::uuid[])`,
+      [JOURNAL_REVERSAL_LINK, journalIds],
+    );
+    return new Set((rows || []).map((r) => r.id));
+  }
+
   async reverseDocumentJournals(input: {
     companyId: string;
     referenceType: string;
@@ -965,22 +1101,19 @@ export class FinanceAutoPostingService {
       relations: ['lines'],
       order: { createdAt: 'ASC' },
     });
-    const candidates = (originals || []).filter(
-      (j) => !input.journalTypes || input.journalTypes.includes(String(j.journalType)),
-    );
+    // M1: an invoice reversal never takes the customer receipts recorded
+    // against it (legacy receipts used the invoice's reference type).
+    const defaultTypes = input.referenceType === 'SALES_INVOICE' ? [JournalType.SALES_INVOICE as string] : undefined;
+    const types = input.journalTypes ?? defaultTypes;
+    const candidates = (originals || []).filter((j) => !types || types.includes(String(j.journalType)));
     if (!candidates.length) return [];
 
     const reversalType = `${input.referenceType}_REVERSAL`;
-    const prior = await journalRepo.find({
-      where: { companyId: input.companyId, referenceType: reversalType, referenceId: input.referenceId },
-    });
-    const alreadyReversed = new Set(
-      (prior || []).map((j) => (String(j.description || '').match(/Reversal of (\S+)/) || [])[1]).filter(Boolean),
-    );
+    const alreadyReversed = await this.reversedJournalIds(input.manager, candidates.map((j) => j.id));
 
     const reversed: string[] = [];
     for (const j of candidates) {
-      if (alreadyReversed.has(j.journalNumber)) continue;
+      if (alreadyReversed.has(j.id)) continue;
       await this.postAutoJournal({
         companyId: input.companyId,
         journalType: j.journalType,
@@ -1000,6 +1133,8 @@ export class FinanceAutoPostingService {
           debit: Number(l.credit || 0),
           credit: Number(l.debit || 0),
           description: `Reversal: ${l.description || j.description || ''}`.slice(0, 255),
+          referenceType: JOURNAL_REVERSAL_LINK,
+          referenceId: j.id,
           divisionId: l.divisionId ?? null,
           partyType: l.partyType ?? null,
           partyId: l.partyId ?? null,
@@ -1105,6 +1240,72 @@ export class FinanceAutoPostingService {
       manager: input.manager,
       lines: delta > 0 ? [inventoryLine, offsetLine] : [offsetLine, inventoryLine],
     });
+  }
+
+  /**
+   * One-off, idempotent GL backfill for POSTED Store Issue Notes that were
+   * posted before inventory journals could be stored (journal type
+   * INVENTORY). Uses the same delta sync and reference type
+   * (STORE_ISSUE_NOTE, keyed by the issue id) as the Store module, so a later
+   * edit / cancel of the issue books only the difference, and re-running
+   * this books nothing. DR 5210 Store Consumption (5600 for maintenance job
+   * cards) / CR 1210 Raw Material Inventory at the issue's stock-ledger cost.
+   */
+  async backfillStoreIssueJournals(input: {
+    manager: EntityManager;
+    companyId: string;
+    issueIds: string[];
+    actorId?: string | null;
+  }): Promise<Array<{ issueId: string; issueNumber: string; amount: number; journalNumber: string | null }>> {
+    const issues: Array<any> = await input.manager.query(
+      `SELECT mi.id, mi.issue_number, mi.issue_date::text AS issue_date, mi.division_id, mi.reference_document,
+              mi.status, w.name AS warehouse_name, w.warehouse_code, d.name AS department_name,
+              COALESCE((SELECT SUM(CASE WHEN sl.direction = 'IN' THEN COALESCE(sl.total_cost, 0) ELSE -COALESCE(sl.total_cost, 0) END)
+                          FROM stock_ledger sl
+                         WHERE sl.company_id = mi.company_id AND sl.reference_type = 'MATERIAL_ISSUE'
+                           AND sl.reference_id = mi.id AND sl.transaction_type <> 'MATERIAL_RETURN_SCRAP'), 0) AS value
+         FROM material_issues mi
+         LEFT JOIN stores st ON st.id = mi.store_id
+         LEFT JOIN warehouses w ON w.id = st.warehouse_id
+         LEFT JOIN departments d ON d.id = COALESCE(mi.department_id, mi.issued_to_department_id)
+        WHERE mi.company_id = $1 AND mi.id = ANY($2::uuid[])
+        ORDER BY mi.issue_date, mi.issue_number`,
+      [input.companyId, input.issueIds],
+    );
+    if (issues.length !== input.issueIds.length) {
+      throw new Error(`Expected ${input.issueIds.length} store issues, found ${issues.length}`);
+    }
+    const out: Array<{ issueId: string; issueNumber: string; amount: number; journalNumber: string | null }> = [];
+    for (const i of issues) {
+      if (i.status !== 'POSTED') throw new Error(`${i.issue_number} is ${i.status}, not POSTED`);
+      const memoParts = [
+        i.warehouse_name ? `Warehouse: ${i.warehouse_code ? `${i.warehouse_code} ` : ''}${i.warehouse_name}` : null,
+        i.department_name ? `Department: ${i.department_name}` : null,
+      ].filter(Boolean);
+      const offset = String(i.reference_document || '').startsWith('Job Card:') ? '5600' : '5210';
+      const journal = await this.syncInventoryDocumentJournal({
+        manager: input.manager,
+        companyId: input.companyId,
+        referenceType: 'STORE_ISSUE_NOTE',
+        referenceId: i.id,
+        documentNumber: i.issue_number,
+        documentLabel: 'Store Issue Note',
+        entryDate: new Date(`${String(i.issue_date).slice(0, 10)}T00:00:00`),
+        targetInventoryChange: Number(i.value) || 0,
+        offsetAccountCode: offset,
+        divisionId: i.division_id ?? null,
+        memo: memoParts.length ? memoParts.join(' | ') : null,
+        reason: 'GL backfill',
+        actorId: input.actorId ?? null,
+      });
+      out.push({
+        issueId: i.id,
+        issueNumber: i.issue_number,
+        amount: Math.abs(Math.round(Number(i.value) * 100) / 100),
+        journalNumber: journal?.journalNumber ?? null,
+      });
+    }
+    return out;
   }
 
   /**

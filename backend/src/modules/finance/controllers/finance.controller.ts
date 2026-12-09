@@ -81,6 +81,11 @@ export class FinanceController {
     }
   }
 
+  /** M4: audit columns store the ERP user id, never the login id. */
+  private erpActor(req: any): string | undefined {
+    return req?.erpUser?.id || undefined;
+  }
+
   private actorIds(req: any): string[] {
     return [req?.erpUser?.id, req?.user?.id].filter((v): v is string => Boolean(v));
   }
@@ -300,7 +305,7 @@ export class FinanceController {
     const resolvedCompanyId = this.resolveCompany(req, dto.companyId);
     if (dto.postImmediately) await this.assertCanPost(req);
     this.assertWriteDivisions(req, dto.divisionId, dto.lines || []);
-    const data = await this.financeService.createJournal(dto, req.user?.id, resolvedCompanyId);
+    const data = await this.financeService.createJournal(dto, this.erpActor(req), resolvedCompanyId);
     return { success: true, data, message: 'Voucher saved successfully' };
   }
 
@@ -314,7 +319,7 @@ export class FinanceController {
     // A contra transfer posts immediately unless explicitly saved as draft.
     if (dto.postImmediately !== false) await this.assertCanPost(req);
     this.assertWriteDivisions(req, dto.divisionId);
-    const data = await this.financeService.createContraTransfer(dto, req.user?.id, resolvedCompanyId);
+    const data = await this.financeService.createContraTransfer(dto, this.erpActor(req), resolvedCompanyId);
     return { success: true, data, message: 'Contra transfer recorded successfully' };
   }
 
@@ -325,7 +330,7 @@ export class FinanceController {
   @HttpCode(HttpStatus.OK)
   async postJournal(@Param('id') id: string, @Request() req: any) {
     const resolvedCompanyId = this.resolveCompany(req);
-    const data = await this.financeService.postJournal(id, req.user?.id, resolvedCompanyId, {
+    const data = await this.financeService.postJournal(id, this.erpActor(req), resolvedCompanyId, {
       actorIds: this.actorIds(req),
       allowedDivisions: this.allowedDivisions(req),
     });
@@ -341,7 +346,7 @@ export class FinanceController {
     const resolvedCompanyId = this.resolveCompany(req);
     const data = await this.financeService.reverseJournal(
       id,
-      req.user?.id,
+      this.erpActor(req),
       resolvedCompanyId,
       req.body?.reason,
       this.allowedDivisions(req),
@@ -356,7 +361,7 @@ export class FinanceController {
   @HttpCode(HttpStatus.OK)
   async deleteJournal(@Request() req: any, @Param('id') id: string) {
     const resolvedCompanyId = this.resolveCompany(req);
-    await this.financeService.deleteJournal(id, resolvedCompanyId, this.allowedDivisions(req));
+    await this.financeService.deleteJournal(id, resolvedCompanyId, this.allowedDivisions(req), this.erpActor(req));
     return { success: true, message: 'Draft voucher deleted' };
   }
 

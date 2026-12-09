@@ -27,7 +27,7 @@ import {
   CreateFiscalYearDto,
   CreateContraTransferDto,
 } from '../dto/finance.dto';
-import { FinanceAutoPostingService } from './finance-auto-posting.service';
+import { FinanceAutoPostingService, JOURNAL_REVERSAL_LINK } from './finance-auto-posting.service';
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -417,7 +417,7 @@ export class FinanceService {
       ),
     );
 
-    const numbers = journals.map((j) => j.journalNumber).filter(Boolean);
+    const ids = journals.map((j) => j.id).filter(Boolean);
     const [divRows, custRows, suppRows, revRows] = await Promise.all([
       divIds.length
         ? this.dataSource
@@ -442,14 +442,16 @@ export class FinanceService {
             )
             .catch(() => [])
         : Promise.resolve([]),
-      numbers.length
+      ids.length
         ? this.dataSource
             .query(
-              `SELECT journal_number, substring(description from '^Reversal of ([^ ]+)') AS original
-               FROM public.finance_journals
-               WHERE company_id = $1 AND status = 'POSTED' AND description LIKE 'Reversal of %'
-                 AND substring(description from '^Reversal of ([^ ]+)') = ANY($2::text[])`,
-              [companyId, numbers],
+              `SELECT DISTINCT ON (l.reference_id) l.reference_id AS original, j.journal_number
+                 FROM public.finance_journal_lines l
+                 JOIN public.finance_journals j ON j.id = l.journal_id
+                WHERE j.company_id = $1 AND j.status = 'POSTED'
+                  AND l.reference_type = $3 AND l.reference_id = ANY($2::uuid[])
+                ORDER BY l.reference_id, j.created_at`,
+              [companyId, ids, JOURNAL_REVERSAL_LINK],
             )
             .catch(() => [])
         : Promise.resolve([]),
@@ -466,8 +468,8 @@ export class FinanceService {
       divisionName: j.divisionId ? divMap.get(j.divisionId) || null : null,
       partyName: j.partyId ? partyMap.get(j.partyId) || null : null,
       // Original journals stay POSTED when reversed; this flags them for the UI.
-      isReversed: reversedBy.has(j.journalNumber) || j.status === JournalStatus.REVERSED,
-      reversedByJournalNumber: reversedBy.get(j.journalNumber) || null,
+      isReversed: reversedBy.has(j.id) || j.status === JournalStatus.REVERSED,
+      reversedByJournalNumber: reversedBy.get(j.id) || null,
     }));
   }
 
@@ -566,11 +568,18 @@ export class FinanceService {
     if (!dto.lines || dto.lines.length < 2) {
       throw new BadRequestException('A journal must have at least two lines');
     }
-    const totalDebit = dto.lines.reduce((s, l) => s + Number(l.debit || 0), 0);
-    const totalCredit = dto.lines.reduce((s, l) => s + Number(l.credit || 0), 0);
-    if (Math.abs(totalDebit - totalCredit) > 0.0001 || totalDebit <= 0) {
+    // M2: amounts are whole paisa (2 decimals) and must balance exactly.
+    for (const l of dto.lines) {
+      l.debit = round2(l.debit || 0);
+      l.credit = round2(l.credit || 0);
+    }
+    const debitCents = dto.lines.reduce((s, l) => s + Math.round(l.debit * 100), 0);
+    const creditCents = dto.lines.reduce((s, l) => s + Math.round(l.credit * 100), 0);
+    const totalDebit = debitCents / 100;
+    const totalCredit = creditCents / 100;
+    if (debitCents !== creditCents || debitCents <= 0) {
       throw new BadRequestException(
-        `Journal must balance and exceed zero: debit ${totalDebit} <> credit ${totalCredit}`,
+        `Journal must balance and exceed zero: debit ${totalDebit.toFixed(2)} <> credit ${totalCredit.toFixed(2)}`,
       );
     }
     for (const l of dto.lines) {
@@ -587,6 +596,11 @@ export class FinanceService {
       if (acct.status && acct.status !== 'ACTIVE') {
         throw new BadRequestException(`Account ${acct.accountCode} ${acct.accountName} is inactive`);
       }
+      if (await this.autoPosting.isHeaderAccount(acct.id)) {
+        throw new BadRequestException(
+          `${acct.accountCode} ${acct.accountName} is a header account. Post to one of its sub-accounts.`,
+        );
+      }
     }
 
     // H2: the entry date must fall in an OPEN period; never leave period_id empty.
@@ -595,6 +609,7 @@ export class FinanceService {
       throw new BadRequestException('The selected accounting period does not match the entry date');
     }
 
+    const actor = await this.autoPosting.resolveErpUserId(actorId);
     const voucherType = this.getVoucherPrefix(dto.journalType, dto.voucherType);
     const num = await this.nextJournalNumber(effectiveCompanyId, dto.journalType, voucherType);
     const journal = this.journalRepo.create({
@@ -614,9 +629,9 @@ export class FinanceService {
       bankAccountId: dto.bankAccountId ?? null,
       description: dto.description ?? null,
       status: JournalStatus.DRAFT,
-      totalDebit: round2(totalDebit),
-      totalCredit: round2(totalCredit),
-      createdBy: actorId ?? null,
+      totalDebit,
+      totalCredit,
+      createdBy: actor,
       lines: dto.lines.map((l, i) =>
         this.lineRepo.create({
           lineNumber: i + 1,
@@ -629,7 +644,7 @@ export class FinanceService {
           divisionId: l.divisionId ?? dto.divisionId ?? null,
           partyType: l.partyType ?? dto.partyType ?? null,
           partyId: l.partyId ?? dto.partyId ?? null,
-          createdBy: actorId ?? null,
+          createdBy: actor,
         }),
       ),
     });
@@ -659,6 +674,17 @@ export class FinanceService {
     ]);
     if (!fromAcct || !toAcct) {
       throw new NotFoundException('Selected source or destination cash/bank account not found');
+    }
+    // M5: a contra moves money between cash / bank accounts of one currency.
+    for (const a of [fromAcct, toAcct]) {
+      if (!a.isBankCash) {
+        throw new BadRequestException(`${a.accountCode} ${a.accountName} is not a cash or bank account`);
+      }
+    }
+    if ((fromAcct.currency || 'PKR').toUpperCase() !== (toAcct.currency || 'PKR').toUpperCase()) {
+      throw new BadRequestException(
+        `Contra accounts must share a currency (${fromAcct.currency || 'PKR'} vs ${toAcct.currency || 'PKR'})`,
+      );
     }
 
     const narration =
@@ -725,12 +751,23 @@ export class FinanceService {
     }
     // H2: re-resolve from the entry date so a period closed since saving blocks posting.
     const { periodId, fiscalYearId } = await this.resolveOpenPeriod(journal.companyId, journal.entryDate);
+    for (const l of journal.lines || []) {
+      if (await this.autoPosting.isHeaderAccount(l.accountId)) {
+        throw new BadRequestException('This voucher posts to a header account. Move the line to a sub-account first.');
+      }
+    }
     await withTransaction(this.dataSource, async (manager) => {
+      // M5: cash / bank may not go below zero (accounts locked for the check).
+      await this.autoPosting.assertCashNotNegative(
+        manager,
+        journal.companyId,
+        (journal.lines || []).map((l) => ({ accountId: l.accountId, debit: Number(l.debit), credit: Number(l.credit) })),
+      );
       journal.periodId = periodId;
       journal.fiscalYearId = fiscalYearId;
       journal.status = JournalStatus.POSTED;
       journal.postedAt = new Date();
-      journal.postedBy = actorId ?? null;
+      journal.postedBy = await this.autoPosting.resolveErpUserId(actorId);
       await manager.save(journal);
       const totals = await manager
         .createQueryBuilder(FinanceJournalLine, 'l')
@@ -779,15 +816,18 @@ export class FinanceService {
       // never in the (possibly closed) period of the original.
       const reversalDate = toLocalDateStr(new Date());
       const revPeriod = await this.resolveOpenPeriod(journal.companyId, reversalDate, manager);
-      if (/^Reversal of /i.test(String(journal.description || '')) || /_REVERSAL$|^REVERSAL$/.test(String(journal.referenceType || ''))) {
+      const isReversal =
+        /_REVERSAL$|^REVERSAL$/.test(String(journal.referenceType || '')) ||
+        (journal.lines || []).some((l) => l.referenceType === JOURNAL_REVERSAL_LINK);
+      if (isReversal) {
         throw new BadRequestException(`${journal.journalNumber} is itself a reversal journal and cannot be reversed again.`);
       }
 
       const revType = journal.referenceType ? `${journal.referenceType}_REVERSAL` : 'REVERSAL';
       const revRefId = journal.referenceId || journal.id;
-      const existing = await jRepo.find({ where: { companyId: journal.companyId, referenceType: revType, referenceId: revRefId } });
-      const prefix = `Reversal of ${journal.journalNumber}`;
-      if ((existing || []).some((j) => j.status === JournalStatus.POSTED && (String(j.description || '') === prefix || String(j.description || '').startsWith(`${prefix} `)))) {
+      // M1: "already reversed" is the explicit line link to this journal id.
+      const already = await this.autoPosting.reversedJournalIds(manager, [journal.id]);
+      if (already.has(journal.id)) {
         throw new BadRequestException(`Journal ${journal.journalNumber} has already been reversed.`);
       }
 
@@ -800,8 +840,8 @@ export class FinanceService {
           description: `Reversal of ${journal.journalNumber}: ${l.description ?? ''}`.slice(0, 500),
           debit: l.credit,
           credit: l.debit,
-          referenceType: revType,
-          referenceId: revRefId,
+          referenceType: JOURNAL_REVERSAL_LINK,
+          referenceId: journal.id,
           divisionId: l.divisionId ?? journal.divisionId ?? null,
           partyType: l.partyType ?? journal.partyType ?? null,
           partyId: l.partyId ?? journal.partyId ?? null,
@@ -843,7 +883,7 @@ export class FinanceService {
     return this.findJournal(id, companyId);
   }
 
-  async deleteJournal(id: string, companyId?: string, allowedDivisions?: string[]) {
+  async deleteJournal(id: string, companyId?: string, allowedDivisions?: string[], actorId?: string) {
     const journal = await this.journalRepo.findOne({ where: { id }, relations: ['lines'] });
     if (!journal) throw new NotFoundException('Journal not found');
     if (companyId && journal.companyId !== companyId) {
@@ -853,7 +893,18 @@ export class FinanceService {
     if (journal.status === JournalStatus.POSTED) {
       throw new ForbiddenException('Posted journals cannot be deleted; reverse them instead');
     }
-    await this.journalRepo.remove(journal);
+    // M3: deletion is permanent, so it is recorded in the activity log in the same transaction.
+    await withTransaction(this.dataSource, async (manager) => {
+      await manager.remove(journal);
+      await recordActivityLog(manager, {
+        actorId: actorId ?? null,
+        action: 'JOURNAL_DELETED',
+        targetType: 'FINANCE_JOURNAL',
+        targetId: journal.id,
+        targetName: journal.journalNumber,
+        details: `${journal.status} voucher ${journal.journalNumber} (${journal.journalType}, Rs ${Number(journal.totalDebit || 0).toFixed(2)}, dated ${toLocalDateStr(journal.entryDate)}) deleted.`,
+      });
+    });
     return { success: true };
   }
 
@@ -1409,16 +1460,16 @@ export class FinanceService {
       return { ...r, balance: bal };
     });
 
-    // Include cumulative unclosed Revenue - Expense (Current Period Profit/Loss) in Equity
-    const pl = await this.plStatement(companyId, undefined, asOf, divisionId).catch(() => ({
-      netProfit: 0,
-    }));
+    // M6: all Revenue - Expense never closed to retained earnings, from the
+    // first posting up to the as-of date. Errors propagate: a balance sheet
+    // without its profit line would be wrong, not "zero profit".
+    const pl = await this.plStatement(companyId, undefined, asOf, divisionId);
     const currentYearNetProfit = round2(Number(pl?.netProfit || 0));
     if (Math.abs(currentYearNetProfit) > 0.001) {
       items.push({
         accountId: null,
         accountCode: '3999',
-        accountName: 'Current Period Net Profit / (Loss)',
+        accountName: `Unclosed Net Profit / (Loss) to ${asOf || 'date'}`,
         accountType: 'EQUITY',
         normalBalance: 'CREDIT',
         totalDebit: 0,
@@ -1436,7 +1487,10 @@ export class FinanceService {
       assets,
       liabilities,
       baseEquity,
+      // Kept for existing screens; equals unclosedNetProfit (all unclosed years).
       currentYearNetProfit,
+      unclosedNetProfit: currentYearNetProfit,
+      unclosedNetProfitLabel: `Unclosed net profit / (loss) to ${asOf || 'date'} (no year-end close posted)`,
       equity,
       totalLiabilitiesAndEquity,
       balanced: Math.abs(assets - totalLiabilitiesAndEquity) < 0.01,
