@@ -137,8 +137,8 @@ interface CustomerStat {
   totalDispatchedGross: number;
   totalDispatchedCartons: number;
   totalOrderValue: number;
-  pendingGross: number;
-  remainingToPackGross?: number;
+  undispatchedGross: number;
+  remainingToPackGross: number;
   fulfillmentPct: number;
   readyToDispatchGross: number;
   readyToDispatchCartons: number;
@@ -155,7 +155,6 @@ interface CustomerStat {
   packedUomBuckets?: AnalyticsUomBucket[];
   dispatchedUomBuckets?: AnalyticsUomBucket[];
   readyUomBuckets?: AnalyticsUomBucket[];
-  pendingUomBuckets?: AnalyticsUomBucket[];
   toPackUomBuckets?: AnalyticsUomBucket[];
 }
 
@@ -252,7 +251,7 @@ interface ItemStat {
   warehouseFgrGross?: number;
 }
 
-const CUSTOMER_ANALYTICS_SNAPSHOT_PREFIX = 'customer_analytics_snapshot_v3_';
+const CUSTOMER_ANALYTICS_SNAPSHOT_PREFIX = 'customer_analytics_snapshot_v4_';
 const CUSTOMER_ANALYTICS_MASTERS_KEY = 'customer_analytics_masters_v2';
 
 function purgeLegacyAnalyticsSessionCache() {
@@ -686,7 +685,7 @@ const CustomerAnalytics: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'card' | 'table'>('card');
   const [searchText, setSearchText] = useState('');
-  const [sortBy, setSortBy] = useState<'orders' | 'dispatched' | 'packed' | 'value' | 'pending' | 'ready'>('dispatched');
+  const [sortBy, setSortBy] = useState<'orders' | 'dispatched' | 'packed' | 'value' | 'toPack' | 'ready'>('dispatched');
   const [chartView, setChartView] = useState<'customers' | 'items'>('customers');
   const [customerPage, setCustomerPage] = useState(1);
   const [customers, setCustomers] = useState<CustomerStat[]>(initialSnapshot?.customers || []);
@@ -1109,7 +1108,8 @@ const CustomerAnalytics: React.FC = () => {
             totalDispatchedGross: 0,
             totalDispatchedCartons: 0,
             totalOrderValue: 0,
-            pendingGross: 0,
+            undispatchedGross: 0,
+            remainingToPackGross: 0,
             fulfillmentPct: 0,
             readyToDispatchGross: 0,
             readyToDispatchCartons: 0,
@@ -1228,7 +1228,8 @@ const CustomerAnalytics: React.FC = () => {
             totalDispatchedGross: 0,
             totalDispatchedCartons: 0,
             totalOrderValue: 0,
-            pendingGross: 0,
+            undispatchedGross: 0,
+            remainingToPackGross: 0,
             fulfillmentPct: 0,
             readyToDispatchGross: 0,
             readyToDispatchCartons: 0,
@@ -1854,7 +1855,7 @@ const CustomerAnalytics: React.FC = () => {
         const totalDispatchedCartons = sumSocTotals((soc) => soc.totalDispatchedCartons);
         const totalPackedGross = sumSocTotals((soc) => soc.totalPackedQty);
         const totalPackedCartons = sumSocTotals((soc) => soc.totalPackedCartons);
-        const pendingGross = sumSocTotals((soc) => soc.totalPendingQty);
+        const undispatchedGross = sumSocTotals((soc) => soc.totalPendingQty);
         const remainingToPackGross = sumSocTotals((soc) => soc.totalToPackQty);
         const readyToDispatchGross = sumSocTotals((soc) => soc.totalReadyToDispatchQty);
         const readyToDispatchCartons = sumSocTotals((soc) => soc.totalReadyToDispatchCartons);
@@ -1879,9 +1880,6 @@ const CustomerAnalytics: React.FC = () => {
         const readyUomBuckets = summarizeUomBuckets(
           socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.readyToDispatchQty })),
         );
-        const pendingUomBuckets = summarizeUomBuckets(
-          socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.remainingPendingQty })),
-        );
         const toPackUomBuckets = summarizeUomBuckets(
           socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.toPackQty })),
         );
@@ -1904,7 +1902,7 @@ const CustomerAnalytics: React.FC = () => {
           totalDispatchedCartons,
           totalPackedGross,
           totalPackedCartons,
-          pendingGross,
+          undispatchedGross,
           remainingToPackGross,
           fulfillmentPct: custFulfillmentPct,
           readyToDispatchGross,
@@ -1919,7 +1917,6 @@ const CustomerAnalytics: React.FC = () => {
           packedUomBuckets,
           dispatchedUomBuckets,
           readyUomBuckets,
-          pendingUomBuckets,
           toPackUomBuckets,
         };
       });
@@ -2062,7 +2059,8 @@ const CustomerAnalytics: React.FC = () => {
         totalDispatchedGross: 0,
         totalDispatchedCartons: 0,
         totalOrderValue: 0,
-        pendingGross: 0,
+        undispatchedGross: 0,
+        remainingToPackGross: 0,
         fulfillmentPct: 100, // 100% available ready buffer
         readyToDispatchGross: totalSafetyPrimaryQty,
         readyToDispatchCartons: totalSafetyCartons,
@@ -2181,7 +2179,7 @@ const CustomerAnalytics: React.FC = () => {
       if (sortBy === 'orders') return b.totalOrders - a.totalOrders;
       if (sortBy === 'dispatched') return b.totalDispatchedGross - a.totalDispatchedGross;
       if (sortBy === 'value') return b.totalOrderValue - a.totalOrderValue;
-      if (sortBy === 'pending') return b.pendingGross - a.pendingGross;
+      if (sortBy === 'toPack') return b.remainingToPackGross - a.remainingToPackGross;
       return 0;
     });
     return list;
@@ -2207,29 +2205,27 @@ const CustomerAnalytics: React.FC = () => {
     [filteredCustomers]
   );
 
-  // Dynamic routing based on fulfillment percentage & remaining pending qty:
-  // - Pending: active, unfulfilled, or partially fulfilled (< 100% fulfillment or pendingGross > 0)
-  // - Done: 100% fulfilled (fulfillmentPct >= 100 and pendingGross <= 0)
-  const pendingCustomers = useMemo(
-    () => nonSafetyCustomers.filter((c) => c.fulfillmentPct < 100 || c.pendingGross > 0),
+  // Keep orders with packed stock in Open Orders until their dispatch is complete.
+  const openCustomers = useMemo(
+    () => nonSafetyCustomers.filter((c) => c.fulfillmentPct < 100 || c.undispatchedGross > 0),
     [nonSafetyCustomers]
   );
   const doneCustomers = useMemo(
-    () => nonSafetyCustomers.filter((c) => c.fulfillmentPct >= 100 && c.pendingGross <= 0),
+    () => nonSafetyCustomers.filter((c) => c.fulfillmentPct >= 100 && c.undispatchedGross <= 0),
     [nonSafetyCustomers]
   );
 
   const onlyCustomers = useMemo(() => {
-    if (activeTab === 'pending') return pendingCustomers;
+    if (activeTab === 'pending') return openCustomers;
     if (activeTab === 'done') return doneCustomers;
     return nonSafetyCustomers;
-  }, [activeTab, pendingCustomers, doneCustomers, nonSafetyCustomers]);
+  }, [activeTab, openCustomers, doneCustomers, nonSafetyCustomers]);
 
   const tableCustomers = useMemo(() => {
-    if (activeTab === 'pending') return pendingCustomers;
+    if (activeTab === 'pending') return openCustomers;
     if (activeTab === 'done') return doneCustomers;
     return filteredCustomers;
-  }, [activeTab, pendingCustomers, doneCustomers, filteredCustomers]);
+  }, [activeTab, openCustomers, doneCustomers, filteredCustomers]);
 
   const safetyStockStat = useMemo(() => customers.find((c) => c.isSafetyStock), [customers]);
   const safetyBufferSummary = useMemo(
@@ -2375,7 +2371,7 @@ const CustomerAnalytics: React.FC = () => {
     const demand = inUnit(customer.totalOrderedGross, customer.orderedUomBuckets);
     const dispatched = inUnit(customer.totalDispatchedGross, customer.dispatchedUomBuckets);
     const ready = inUnit(customer.readyToDispatchGross, customer.readyUomBuckets);
-    const toPack = inUnit(customer.remainingToPackGross ?? 0, customer.toPackUomBuckets);
+    const toPack = inUnit(customer.remainingToPackGross, customer.toPackUomBuckets);
     const asPercent = (qty: number) => demand > 0 ? qty / demand * 100 : 0;
     return { demand, dispatchedPct: asPercent(dispatched), readyPct: asPercent(ready), toPackPct: asPercent(toPack) };
   };
@@ -2384,7 +2380,7 @@ const CustomerAnalytics: React.FC = () => {
     const unit = customer.primaryUom || activeDivisionUnitFallback || 'GRS';
     const { demand, dispatchedPct, readyPct, toPackPct } = customerDemandSegments(customer, unit);
     return (
-      <Tooltip title={`Demand: ${formatCustomerMetric(customer.totalOrderedGross, unit, customer.orderedUomBuckets, true)} · Dispatched: ${formatCustomerMetric(customer.totalDispatchedGross, unit, customer.dispatchedUomBuckets, true)} · Ready to Dispatch: ${formatCustomerMetric(customer.readyToDispatchGross, unit, customer.readyUomBuckets, true)} · Remaining to Pack: ${formatCustomerMetric(customer.remainingToPackGross ?? 0, unit, customer.toPackUomBuckets, true)}`}>
+      <Tooltip title={`Demand: ${formatCustomerMetric(customer.totalOrderedGross, unit, customer.orderedUomBuckets, true)} · Dispatched: ${formatCustomerMetric(customer.totalDispatchedGross, unit, customer.dispatchedUomBuckets, true)} · Ready to Dispatch: ${formatCustomerMetric(customer.readyToDispatchGross, unit, customer.readyUomBuckets, true)} · To Pack: ${formatCustomerMetric(customer.remainingToPackGross, unit, customer.toPackUomBuckets, true)}`}>
         <Progress size="small" showInfo={false} percent={dispatchedPct + readyPct}
           success={{ percent: dispatchedPct, strokeColor: token.colorPrimary }}
           strokeColor={token.colorSuccess}
@@ -2488,13 +2484,13 @@ const CustomerAnalytics: React.FC = () => {
       },
     },
     {
-      title: `REMAINING TO PACK${unitHdrSuffix}`,
-      key: 'pending',
+      title: `TO PACK${unitHdrSuffix}`,
+      key: 'toPack',
       width: 155,
       align: 'right' as const,
       render: (_: any, c: CustomerStat) => (
         <span style={{ fontWeight: 700, color: token.colorWarningText }}>
-          {formatCustomerMetric(c.remainingToPackGross ?? 0, c.primaryUom, c.toPackUomBuckets)}
+          {formatCustomerMetric(c.remainingToPackGross, c.primaryUom, c.toPackUomBuckets)}
         </span>
       ),
     },
@@ -2885,7 +2881,7 @@ const CustomerAnalytics: React.FC = () => {
               </span>
               <span className="ca-legend-item">
                 <span className="ca-legend-dot ca-legend-ordered" style={{ background: token.colorWarningBg, borderColor: token.colorWarningBorder }} />
-                <span>Remaining to Pack</span>
+                <span>To Pack</span>
               </span>
             </div>
 
@@ -2917,7 +2913,6 @@ const CustomerAnalytics: React.FC = () => {
                 const orderedGross = c.totalOrderedGross || 0;
                 const dispatchedGross = c.totalDispatchedGross || 0;
                 const readyGross = c.readyToDispatchGross || 0;
-                const pendingGross = c.remainingToPackGross ?? 0;
                 const cUnit = c.primaryUom || activeDivisionUnitFallback || 'GRS';
                 const { demand, dispatchedPct, readyPct, toPackPct } = customerDemandSegments(c, cUnit);
                 const maxVol = Math.max(1, ...customers
@@ -2928,7 +2923,7 @@ const CustomerAnalytics: React.FC = () => {
                 const orderedStr = formatCustomerMetric(orderedGross, cUnit, c.orderedUomBuckets, true);
                 const dispatchedStr = formatCustomerMetric(dispatchedGross, cUnit, c.dispatchedUomBuckets, true);
                 const readyStr = formatCustomerMetric(readyGross, cUnit, c.readyUomBuckets, true);
-                const pendingStr = formatCustomerMetric(pendingGross, cUnit, c.toPackUomBuckets, true);
+                const toPackStr = formatCustomerMetric(c.remainingToPackGross, cUnit, c.toPackUomBuckets, true);
 
                 return (
                   <div key={c.id} className="ca-dual-row">
@@ -2953,7 +2948,7 @@ const CustomerAnalytics: React.FC = () => {
                               <div>Demand: <strong>{orderedStr}</strong></div>
                               <div style={{ color: token.colorPrimary }}>Dispatched: <strong>{dispatchedStr}</strong> ({Math.round(dispatchedPct)}%)</div>
                               <div style={{ color: token.colorSuccess }}>Ready to Dispatch: <strong>{readyStr}</strong> ({Math.round(readyPct)}%)</div>
-                              <div style={{ color: token.colorWarning }}>Remaining to Pack: <strong>{pendingStr}</strong></div>
+                              <div style={{ color: token.colorWarning }}>To Pack: <strong>{toPackStr}</strong></div>
                             </div>
                           }
                         >
@@ -2994,7 +2989,7 @@ const CustomerAnalytics: React.FC = () => {
                           <span>Ready to Dispatch:</span> <strong style={{ color: token.colorSuccessText }}>{readyStr}</strong>
                         </span>
                         <span className="ca-submetric-pill pill-pending">
-                          <span>Remaining to Pack:</span> <strong style={{ color: token.colorWarningText }}>{pendingStr}</strong>
+                          <span>To Pack:</span> <strong style={{ color: token.colorWarningText }}>{toPackStr}</strong>
                         </span>
                       </div>
                     </div>
@@ -3147,7 +3142,7 @@ const CustomerAnalytics: React.FC = () => {
         )}
       </div>
 
-      {/* ── Tabs: Pending | Done | All | Items ── */}
+      {/* ── Tabs: Open Orders | Done | All | Items ── */}
       <div className="ca-section">
         <div className="ca-section-toolbar">
           <div className="ca-tabs">
@@ -3156,7 +3151,7 @@ const CustomerAnalytics: React.FC = () => {
               className={`ca-tab ca-tab-pending ${activeTab === 'pending' ? 'active' : ''}`}
               onClick={() => setActiveTab('pending')}
             >
-              <ClockCircleOutlined /> Pending ({pendingCustomers.length})
+              <ClockCircleOutlined /> Open Orders ({openCustomers.length})
             </button>
             <button
               type="button"
@@ -3199,7 +3194,7 @@ const CustomerAnalytics: React.FC = () => {
                 <Option value="dispatched">Sort: Dispatched ↓</Option>
                 <Option value="packed">Sort: Total Packed ↓</Option>
                 <Option value="ready">Sort: Ready to Dispatch ↓</Option>
-                <Option value="pending">Sort: Pending ↓</Option>
+                <Option value="toPack">Sort: To Pack ↓</Option>
                 <Option value="orders">Sort: Orders ↓</Option>
                 <Option value="value">Sort: Value ↓</Option>
               </Select>
@@ -3362,7 +3357,7 @@ const CustomerAnalytics: React.FC = () => {
                                 )}
                               </div>
                               <div className="ca-stat">
-                                <div className="ca-stat-label">Remaining to Pack</div>
+                                <div className="ca-stat-label">To Pack</div>
                                 <div
                                   className="ca-stat-val"
                                   style={{
@@ -3370,7 +3365,7 @@ const CustomerAnalytics: React.FC = () => {
                                     fontWeight: 700,
                                   }}
                                 >
-                                  {formatCustomerMetric(c.remainingToPackGross ?? 0, cUnit, c.toPackUomBuckets, true)}
+                                  {formatCustomerMetric(c.remainingToPackGross, cUnit, c.toPackUomBuckets, true)}
                                 </div>
                               </div>
                               <div className="ca-stat">
@@ -3916,15 +3911,15 @@ const CustomerAnalytics: React.FC = () => {
                   </Tag>
                   <Tag
                     color={
-                      selectedCustomerModal.fulfillmentPct >= 100 && selectedCustomerModal.pendingGross <= 0
+                      selectedCustomerModal.fulfillmentPct >= 100 && selectedCustomerModal.undispatchedGross <= 0
                         ? 'success'
                         : 'warning'
                     }
                     style={{ margin: 0, fontWeight: 700 }}
                   >
-                    {selectedCustomerModal.fulfillmentPct >= 100 && selectedCustomerModal.pendingGross <= 0
+                    {selectedCustomerModal.fulfillmentPct >= 100 && selectedCustomerModal.undispatchedGross <= 0
                       ? '100% Fulfilled (Done)'
-                      : `${selectedCustomerModal.fulfillmentPct}% Fulfilled • Pending`}
+                      : `${selectedCustomerModal.fulfillmentPct}% Dispatched`}
                   </Tag>
                 </div>
                 <div className="ca-soc-modal-subtitle">
@@ -4022,7 +4017,7 @@ const CustomerAnalytics: React.FC = () => {
                 </span>
               </div>
               <div className="ca-soc-kpi-box">
-                <span className="ca-soc-kpi-label">Remaining to Pack</span>
+                <span className="ca-soc-kpi-label">To Pack</span>
                 <span
                   className="ca-soc-kpi-val"
                   style={{
@@ -4030,7 +4025,7 @@ const CustomerAnalytics: React.FC = () => {
                   }}
                 >
                   {formatCustomerMetric(
-                    selectedCustomerModal.remainingToPackGross ?? 0,
+                    selectedCustomerModal.remainingToPackGross,
                     modalFallbackUom,
                     selectedCustomerModal.toPackUomBuckets,
                     true,
