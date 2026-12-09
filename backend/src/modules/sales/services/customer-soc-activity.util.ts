@@ -1,6 +1,5 @@
 import type { EntityManager } from 'typeorm';
 import { exactPackingSocPatterns, packingSoc } from '../../production/services/production-open-stock.service';
-import { packingCartonsOf } from './fgr-available.util';
 import { deliveryLineSocTag, normalizeSoc, toGrs } from './sales-delivery-packing-gate';
 import { inspectDeliveryStock, SHIPPED_DN_STATUSES } from './soc-fulfilment.util';
 import { isOpenWithoutNipplePacking } from './spoke-nipple-position.util';
@@ -31,7 +30,7 @@ export interface ItemActivityTotals {
 
 export interface ItemActivity extends ItemActivityTotals {
   itemId: string;
-  packSize: number;
+  pcsPerCarton: number;
   packingRows: Activity[];
   dispatchRows: Activity[];
 }
@@ -46,7 +45,7 @@ interface OrderItem {
   order_id: string;
   item_id: string;
   uom: string;
-  pack_size: number;
+  gross_per_carton: number | null;
 }
 
 interface Packing {
@@ -84,6 +83,15 @@ interface Movement {
   note: string | null;
 }
 
+const PIECES_PER_GROSS = 144;
+const DEFAULT_PIECES_PER_CARTON = 1440;
+
+function resolvePiecesPerCarton(grossPerCarton: number | null): number {
+  // Item Master stores gross per carton to three decimals and displays whole pieces per carton.
+  const pieces = Math.round(Number(grossPerCarton) * PIECES_PER_GROSS);
+  return Number.isFinite(pieces) && pieces > 0 ? pieces : DEFAULT_PIECES_PER_CARTON;
+}
+
 const zero = (): Quantity => ({ cartons: 0, pcs: 0, grs: 0, qty: 0 });
 const round2 = (qty: number) => Math.round(qty * 100) / 100;
 const aliases: Record<string, string> = { GROSS: 'GRS', PC: 'PCS', EA: 'PCS', CARTON: 'CTN' };
@@ -100,9 +108,9 @@ function accumulate(total: Quantity, row: Quantity) {
 function packingQuantity(row: Packing, item: ItemActivity): Quantity {
   const raw = Number(row.qty) * (row.direction === 'OUT' ? -1 : 1);
   const unit = normalizeUom(row.uom.toUpperCase());
-  const grs = toGrs(raw, unit, item.packSize) ?? 0;
-  const pcs = unit === 'PCS' ? raw : grs * 144;
-  const cartons = grs ? Math.sign(raw) * Math.abs(packingCartonsOf(row.remarks, Math.abs(pcs))) : 0;
+  const grs = toGrs(raw, unit, item.pcsPerCarton / PIECES_PER_GROSS) ?? 0;
+  const pcs = unit === 'PCS' ? raw : unit === 'CTN' ? raw * item.pcsPerCarton : grs * PIECES_PER_GROSS;
+  const cartons = pcs / item.pcsPerCarton;
   const qty = item.uom === unit ? raw : item.uom === 'GRS' ? grs : item.uom === 'PCS' ? pcs : item.uom === 'CTN' ? cartons : 0;
   return { cartons, pcs, grs, qty };
 }
@@ -123,7 +131,7 @@ export async function loadCustomerSocActivity(
   const items: OrderItem[] = await manager.query(
     `SELECT DISTINCT ON (l.sales_order_id, l.item_id) l.sales_order_id AS order_id, l.item_id,
             UPPER(COALESCE(u.code, su.code, bu.code, 'PCS')) AS uom,
-            COALESCE(NULLIF(i.packaging_size, 0), CASE WHEN i.item_code ~* 'SPK-01[123]' OR i.name ILIKE '%(CS)%' THEN 10.556 ELSE 10 END)::float AS pack_size
+            i.packaging_size::float AS gross_per_carton
        FROM erp_sales.sales_order_items l JOIN public.items i ON i.id = l.item_id AND i.company_id = $1
        LEFT JOIN public.uoms u ON u.id = l.uom_id
        LEFT JOIN public.uoms su ON su.id = i.sales_uom_id
@@ -135,7 +143,7 @@ export async function loadCustomerSocActivity(
   const pairs = new Map<string, ItemActivity>();
   for (const item of items) {
     pairs.set(pairKey(item.order_id, item.item_id), {
-      itemId: item.item_id, uom: normalizeUom(item.uom), packSize: item.pack_size,
+      itemId: item.item_id, uom: normalizeUom(item.uom), pcsPerCarton: resolvePiecesPerCarton(item.gross_per_carton),
       packed: zero(), dispatched: zero(), packingRows: [], dispatchRows: [],
     });
   }
@@ -247,13 +255,10 @@ export async function loadCustomerSocActivity(
     if (!line) continue;
     const unit = normalizeUom(line.lineUom);
     const baseUom = normalizeUom(line.baseUom);
-    const gross = toGrs(line.rawQuantity, unit, item.packSize);
+    const gross = toGrs(line.rawQuantity, unit, item.pcsPerCarton / PIECES_PER_GROSS);
     const grs = gross ?? 0;
-    const pcs = baseUom === 'PCS' ? line.quantity : grs * 144;
-    const packPieces = item.packSize * 144;
-    const roundedPackPieces = Math.round(packPieces);
-    const perCarton = Math.abs(packPieces - roundedPackPieces) <= 0.15 ? roundedPackPieces : packPieces;
-    const cartons = unit === 'CTN' ? line.rawQuantity : gross !== null && perCarton > 0 ? pcs / perCarton : 0;
+    const pcs = baseUom === 'PCS' ? line.quantity : grs * PIECES_PER_GROSS;
+    const cartons = unit === 'CTN' ? line.rawQuantity : pcs / item.pcsPerCarton;
     const qty = item.uom === unit ? line.rawQuantity : item.uom === baseUom ? line.quantity
       : item.uom === 'GRS' ? grs : item.uom === 'PCS' ? pcs : item.uom === 'CTN' ? cartons : 0;
     const amount = { cartons, pcs, grs, qty };
