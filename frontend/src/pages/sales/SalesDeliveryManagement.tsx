@@ -206,10 +206,12 @@ const initialConfirmModalState: DeliveryActionConfirmState = {
 
 const LEGACY_DELIVERIES_CACHE_KEY = '/sales/deliveries';
 const LEGACY_ORDERS_MODAL_CACHE_KEY = '/sales/deliveries:sales-orders';
-const SALES_DELIVERIES_CACHE_KEY = '/sales/deliveries:v2';
+const SALES_DELIVERIES_CACHE_KEY = '/sales/deliveries:v3';
 const SALES_ORDERS_MODAL_CACHE_KEY = '/sales/deliveries:sales-orders:v2';
 
-const STATUS_OPTIONS = ['All statuses', 'DRAFT', 'SHIPPED', 'DELIVERED', 'CONFIRMED', 'CANCELLED'];
+const DELIVERY_STAGES = ['ALL', 'DRAFT', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
+type DeliveryStage = typeof DELIVERY_STAGES[number];
+const deliveryStatus = (status?: string) => (status || '').toUpperCase();
 
 const normalizeSalesUomCode = (raw?: string | null): string => {
   const upper = String(raw || '').toUpperCase().trim();
@@ -962,6 +964,20 @@ const reconcileDeliveriesPointInTime = (
 const SalesDeliveryManagement: React.FC = () => {
   const { message } = App.useApp();
   const { token } = theme.useToken();
+  const stageColors = {
+    ALL: { background: token.colorFillSecondary, color: token.colorText, borderColor: token.colorBorder },
+    DRAFT: { background: token.colorWarningBg, color: token.colorWarningText, borderColor: token.colorWarning },
+    CONFIRMED: { background: token.colorInfoBg, color: token.colorInfoText, borderColor: token.colorInfo },
+    SHIPPED: { background: token.colorPrimaryBg, color: token.colorPrimaryText, borderColor: token.colorPrimary },
+    DELIVERED: { background: token.colorSuccessBg, color: token.colorSuccessText, borderColor: token.colorSuccess },
+    CANCELLED: { background: token.colorErrorBg, color: token.colorErrorText, borderColor: token.colorError },
+  };
+  const statusBadgeStyle = (status?: string) => {
+    const stage = deliveryStatus(status);
+    return DELIVERY_STAGES.find((value) => value === stage)
+      ? stageColors[stage as DeliveryStage]
+      : stage === 'DISPATCHED' ? stageColors.SHIPPED : stageColors.ALL;
+  };
   const location = useLocation();
   const {
     can,
@@ -1042,7 +1058,7 @@ const SalesDeliveryManagement: React.FC = () => {
   const [pageSize, setPageSize] = useState(10);
 
   // Chevron Process filter state
-  const [activeChevron, setActiveChevron] = useState<string>('ALL');
+  const [activeChevron, setActiveChevron] = useState<DeliveryStage>('ALL');
 
   // Filter States
   const [filtersCollapsed, setFiltersCollapsed] = useState(true);
@@ -1050,7 +1066,6 @@ const SalesDeliveryManagement: React.FC = () => {
   const [divisions, setDivisions] = useState<Array<{ id: string; divisionCode: string; name: string }>>([]);
   const [filterCarrier, setFilterCarrier] = useState<string | undefined>(undefined);
   const [filterCustomer, setFilterCustomer] = useState<string | undefined>(undefined);
-  const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
   const [filterSoc, setFilterSoc] = useState<string | undefined>(undefined);
   const [filterQuickPeriod, setFilterQuickPeriod] = useState<string>('THIS_WEEK');
   const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(() =>
@@ -1161,12 +1176,12 @@ const SalesDeliveryManagement: React.FC = () => {
     if (filterDivision) count++;
     if (filterCarrier) count++;
     if (filterCustomer) count++;
-    if (filterStatus && filterStatus !== 'All statuses') count++;
+    if (activeChevron !== 'ALL') count++;
     if (filterSoc) count++;
     if (filterDateFrom) count++;
     if (filterDateTo) count++;
     return count;
-  }, [filterDivision, filterCarrier, filterCustomer, filterStatus, filterSoc, filterDateFrom, filterDateTo]);
+  }, [filterDivision, filterCarrier, filterCustomer, activeChevron, filterSoc, filterDateFrom, filterDateTo]);
 
   // Modals
   const [modalVisible, setModalVisible] = useState(false);
@@ -1442,14 +1457,19 @@ const SalesDeliveryManagement: React.FC = () => {
     }
     setLoading(true);
     try {
-      const params: any = { page: 1, limit: 300 };
-      const response = await apiService.get<{ data: SalesDelivery[]; total: number; nextGatePassNumber?: string }>(
-        '/sales/deliveries',
-        params,
-        { useEtag: !forceRefresh },
+      const limit = 300;
+      const loadPage = (page: number) => apiService.get<{ data: SalesDelivery[]; total: number; nextGatePassNumber?: string }>(
+        '/sales/deliveries', { page, limit }, { useEtag: !forceRefresh },
       );
-      const items = response.data || [];
-      const resolvedTotal = response.total || items.length;
+      const response = await loadPage(1);
+      const firstPage = response.data || [];
+      const resolvedTotal = response.total ?? firstPage.length;
+      const deliveriesById = new Map(firstPage.map((delivery) => [delivery.id, delivery]));
+      for (let page = 2; page <= Math.ceil(resolvedTotal / limit); page++) {
+        const { data: deliveries } = await loadPage(page);
+        for (const delivery of deliveries || []) deliveriesById.set(delivery.id, delivery);
+      }
+      const items = [...deliveriesById.values()];
       setData(items);
       setTotal(resolvedTotal);
       if (response.nextGatePassNumber) {
@@ -1551,13 +1571,14 @@ const SalesDeliveryManagement: React.FC = () => {
 
   // Chevron status counts
   const chevronCounts = useMemo(() => {
-    return {
-      all: reconciledData.length,
-      draft: reconciledData.filter(d => (d.status || '').toUpperCase() === 'DRAFT').length,
-      shipped: reconciledData.filter(d => ['SHIPPED', 'DISPATCHED'].includes((d.status || '').toUpperCase())).length,
-      delivered: reconciledData.filter(d => ['DELIVERED', 'CONFIRMED'].includes((d.status || '').toUpperCase())).length,
-      cancelled: reconciledData.filter(d => (d.status || '').toUpperCase() === 'CANCELLED').length,
-    };
+    const counts = { ALL: reconciledData.length, DRAFT: 0, CONFIRMED: 0, SHIPPED: 0, DELIVERED: 0, CANCELLED: 0 };
+    for (const delivery of reconciledData) {
+      const status = deliveryStatus(delivery.status);
+      if (status === 'DRAFT' || status === 'CONFIRMED' || status === 'SHIPPED' || status === 'DELIVERED' || status === 'CANCELLED') {
+        counts[status]++;
+      }
+    }
+    return counts;
   }, [reconciledData]);
 
   // Available carriers from data
@@ -1591,12 +1612,7 @@ const SalesDeliveryManagement: React.FC = () => {
   const displayedDeliveries = useMemo(() => {
     const searchTerm = search.trim().toLowerCase();
     return reconciledData.filter(d => {
-      const status = (d.status || '').toUpperCase();
-      // Chevron filter
-      if (activeChevron === 'DRAFT' && status !== 'DRAFT') return false;
-      if (activeChevron === 'SHIPPED' && status !== 'SHIPPED' && status !== 'DISPATCHED') return false;
-      if (activeChevron === 'DELIVERED' && !['DELIVERED', 'CONFIRMED'].includes(status)) return false;
-      if (activeChevron === 'CANCELLED' && status !== 'CANCELLED') return false;
+      if (activeChevron !== 'ALL' && deliveryStatus(d.status) !== activeChevron) return false;
 
       // Division filter
       if (filterDivision) {
@@ -1611,9 +1627,6 @@ const SalesDeliveryManagement: React.FC = () => {
 
       // Customer filter
       if (filterCustomer && d.customerId !== filterCustomer) return false;
-
-      // Status filter
-      if (filterStatus && filterStatus !== 'All statuses' && status !== filterStatus.toUpperCase()) return false;
 
       // SOC # filter
       if (filterSoc) {
@@ -1660,7 +1673,7 @@ const SalesDeliveryManagement: React.FC = () => {
 
       return true;
     });
-  }, [reconciledData, activeChevron, filterDivision, filterCarrier, filterCustomer, filterStatus, filterSoc, filterDateFrom, filterDateTo, search, getCustomerDisplayName]);
+  }, [reconciledData, activeChevron, filterDivision, filterCarrier, filterCustomer, filterSoc, filterDateFrom, filterDateTo, search, getCustomerDisplayName]);
 
   // Clear all filters handler (zero network traffic)
   const handleClearAll = () => {
@@ -1668,7 +1681,6 @@ const SalesDeliveryManagement: React.FC = () => {
     setFilterDivision(isDivisionRestricted ? selectableDivisions[0]?.id : undefined);
     setFilterCarrier(undefined);
     setFilterCustomer(undefined);
-    setFilterStatus(undefined);
     setFilterSoc(undefined);
     setFilterQuickPeriod('ALL');
     setFilterDateFrom(undefined);
@@ -3912,17 +3924,9 @@ const SalesDeliveryManagement: React.FC = () => {
       width: 130,
       align: 'center',
       render: (_, record) => {
-        const s = (record.status || '').toUpperCase();
-        let cls = 'status-pending';
-        if (s === 'DELIVERED' || s === 'CONFIRMED') cls = 'status-paid';
-        else if (s === 'SHIPPED' || s === 'DISPATCHED') cls = 'status-partial';
-        else if (s === 'CANCELLED') cls = 'status-cancelled';
-
-        return (
-          <span className={`inv-status-pill ${cls}`}>
-            {record.status}
-          </span>
-        );
+        return <Tag style={{ ...statusBadgeStyle(record.status), fontWeight: token.fontWeightStrong, marginInlineEnd: 0 }}>
+          {record.status}
+        </Tag>;
       },
     },
     {
@@ -4258,7 +4262,6 @@ const SalesDeliveryManagement: React.FC = () => {
         return {
           title: 'Draft Deliveries Sheet',
           stageBadge: 'STAGE 1: DRAFT & PREPARATION',
-          badgeBg: '#e89a24',
           description: 'Deliveries prepared in warehouse, awaiting vehicle dispatch clearance and gate pass generation.',
           card1: {
             title: 'Draft Deliveries',
@@ -4302,67 +4305,71 @@ const SalesDeliveryManagement: React.FC = () => {
           },
         };
 
-      case 'SHIPPED':
+      case 'CONFIRMED':
+      case 'SHIPPED': {
+        const confirmed = activeChevron === 'CONFIRMED';
+        const accent = confirmed ? token.colorInfo : token.colorPrimary;
         return {
-          title: 'In-Transit Shipments Sheet',
-          stageBadge: 'STAGE 2: DISPATCHED & IN-TRANSIT',
-          badgeBg: '#3b8fd9',
-          description: 'Shipments that departed factory with assigned transport carriers and are en route to destination.',
+          title: confirmed ? 'Confirmed Deliveries Sheet' : 'In-Transit Shipments Sheet',
+          stageBadge: confirmed ? 'Confirmed' : 'Shipped',
+          description: confirmed ? 'Delivery notes confirmed and posted.' : 'Shipments in transit.',
           card1: {
-            title: 'In-Transit Shipments',
+            title: confirmed ? 'Confirmed Deliveries' : 'In-Transit Shipments',
             value: `${activeSheetMetrics.totalNotes}`,
-            unit: 'Active Consignments',
-            sub: `${activeSheetMetrics.distinctCarriersCount} Logistics carriers moving`,
-            bg: 'linear-gradient(135deg, rgba(59, 143, 217, 0.22) 0%, rgba(29, 78, 216, 0.32) 100%)',
-            glow: '#3b8fd9',
+            unit: confirmed ? 'Delivery Notes' : 'Active Consignments',
+            sub: confirmed
+              ? `${activeSheetMetrics.distinctCustomersCount} Customers`
+              : `${activeSheetMetrics.distinctCarriersCount} Carriers in transit`,
+            bg: confirmed ? token.colorInfoBg : token.colorPrimaryBg,
+            glow: accent,
             icon: <CarOutlined />,
           },
           card2: {
-            title: `Dispatched Qty en Route (${uomUnit})`,
+            title: confirmed ? `Confirmed Quantity (${uomUnit})` : `Dispatched Quantity in Transit (${uomUnit})`,
             value: qtyCompactStr,
             fullTitle: qtyFullTitle,
             unit: uomUnit,
-            sub: activeSheetMetrics.uomBreakdownSub || 'Consignments currently in transit',
+            sub: activeSheetMetrics.uomBreakdownSub || (confirmed ? 'Quantity on confirmed delivery notes' : 'Consignments in transit'),
             bg: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(6, 95, 70, 0.32) 100%)',
             glow: '#10b981',
             icon: <InboxOutlined />,
           },
           card3: {
-            title: `En-Route ${pkgNoun} & SKUs`,
+            title: confirmed ? `Confirmed ${pkgNoun} & SKUs` : `In-Transit ${pkgNoun} & SKUs`,
             value: pkgValStr,
             unit: pkgUnit,
             sub: activeSheetMetrics.pkgBreakdownSub
               ? `${activeSheetMetrics.pkgBreakdownSub} | ${activeSheetMetrics.distinctItemsCount} SKUs`
-              : `${activeSheetMetrics.distinctItemsCount} Product lines in vehicle`,
+              : `${activeSheetMetrics.distinctItemsCount} Product lines`,
             bg: 'linear-gradient(135deg, rgba(232, 154, 36, 0.2) 0%, rgba(180, 83, 9, 0.32) 100%)',
             glow: '#e89a24',
             icon: <ShopOutlined />,
           },
           card4: {
-            title: 'In-Transit Valuation',
+            title: confirmed ? 'Confirmed Net Value' : 'In-Transit Valuation',
             value: compactValStr,
             fullTitle: valFullTitle,
             unit: 'PKR',
-            sub: 'Active cargo goods valuation',
+            sub: confirmed ? 'Value of confirmed delivery notes' : 'Value of goods in transit',
             bg: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2) 0%, rgba(91, 33, 182, 0.32) 100%)',
             glow: '#8b5cf6',
             icon: <SafetyCertificateOutlined />,
           },
         };
+      }
 
       case 'DELIVERED':
         return {
           title: 'Delivered Consignments Sheet',
-          stageBadge: 'STAGE 3: DELIVERED & RECEIVED',
-          badgeBg: '#2ecc71',
+          stageBadge: 'Delivered',
           description: 'Shipments successfully received and acknowledged at customer destination warehouses.',
           card1: {
             title: 'Delivered Consignments',
             value: `${activeSheetMetrics.totalNotes}`,
-            unit: 'Confirmed Notes',
+            unit: 'Delivered Notes',
             sub: `${activeSheetMetrics.distinctCustomersCount} Satisfied customer accounts`,
-            bg: 'linear-gradient(135deg, rgba(46, 204, 113, 0.22) 0%, rgba(4, 120, 87, 0.32) 100%)',
-            glow: '#2ecc71',
+            bg: token.colorSuccessBg,
+            glow: token.colorSuccess,
             icon: <CheckCircleOutlined />,
           },
           card2: {
@@ -4402,7 +4409,6 @@ const SalesDeliveryManagement: React.FC = () => {
         return {
           title: 'Cancelled Dispatches Sheet',
           stageBadge: 'STAGE: CANCELLED & VOIDED',
-          badgeBg: '#d96b6b',
           description: 'Voided delivery orders; inventory allocations restored to available finished goods stock.',
           card1: {
             title: 'Cancelled Deliveries',
@@ -4448,7 +4454,6 @@ const SalesDeliveryManagement: React.FC = () => {
         return {
           title: 'All Sales Deliveries Sheet',
           stageBadge: 'GLOBAL PIPELINE REPOSITORY',
-          badgeBg: '#344558',
           description: 'Master sheet displaying total sales deliveries across all logistics dispatch stages.',
           card1: {
             title: 'Total Deliveries',
@@ -4492,7 +4497,7 @@ const SalesDeliveryManagement: React.FC = () => {
           },
         };
     }
-  }, [activeChevron, activeSheetMetrics]);
+  }, [activeChevron, activeSheetMetrics, token]);
 
   return (
     <div className="inv-page-container">
@@ -4505,37 +4510,25 @@ const SalesDeliveryManagement: React.FC = () => {
         </div>
 
         {/* Process Chevron Ribbon (True Interlocking Arrow Pipeline) */}
-        <div className="inv-chevron-ribbon">
-          <div
-            className={`inv-chevron-item chev-all ${activeChevron === 'ALL' ? 'active' : ''}`}
-            onClick={() => { setActiveChevron('ALL'); setPage(1); }}
-          >
-            ALL ({chevronCounts.all})
-          </div>
-          <div
-            className={`inv-chevron-item chev-pending ${activeChevron === 'DRAFT' ? 'active' : ''}`}
-            onClick={() => { setActiveChevron('DRAFT'); setPage(1); }}
-          >
-            DRAFT ({chevronCounts.draft})
-          </div>
-          <div
-            className={`inv-chevron-item chev-partial ${activeChevron === 'SHIPPED' ? 'active' : ''}`}
-            onClick={() => { setActiveChevron('SHIPPED'); setPage(1); }}
-          >
-            SHIPPED ({chevronCounts.shipped})
-          </div>
-          <div
-            className={`inv-chevron-item chev-paid ${activeChevron === 'DELIVERED' ? 'active' : ''}`}
-            onClick={() => { setActiveChevron('DELIVERED'); setPage(1); }}
-          >
-            DELIVERED ({chevronCounts.delivered})
-          </div>
-          <div
-            className={`inv-chevron-item chev-cancelled ${activeChevron === 'CANCELLED' ? 'active' : ''}`}
-            onClick={() => { setActiveChevron('CANCELLED'); setPage(1); }}
-          >
-            CANCELLED ({chevronCounts.cancelled})
-          </div>
+        <div className="inv-chevron-ribbon" role="group" aria-label="Delivery status">
+          {DELIVERY_STAGES.map((stage, index) => {
+            const selected = activeChevron === stage;
+            const colors = stageColors[stage];
+            return (
+              <button key={stage} type="button" aria-pressed={selected}
+                className={`inv-chevron-item ${selected ? 'active' : ''}`}
+                style={{
+                  border: 0,
+                  background: colors.background,
+                  boxShadow: `inset 0 -${selected ? 4 : 2}px 0 ${colors.borderColor}`,
+                  zIndex: DELIVERY_STAGES.length - index,
+                }}
+                onClick={() => { setActiveChevron(stage); setPage(1); }}
+              >
+                <span style={{ color: colors.color, textShadow: 'none' }}>{stage} ({chevronCounts[stage]})</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Distinctive Mint Green Accent Line */}
@@ -4545,7 +4538,7 @@ const SalesDeliveryManagement: React.FC = () => {
         <div className="delivery-sheet-header-banner">
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
-              <span className="delivery-sheet-badge" style={{ backgroundColor: currentSheetConfig.badgeBg }}>
+              <span className="delivery-sheet-badge" style={stageColors[activeChevron]}>
                 {currentSheetConfig.stageBadge}
               </span>
               <h3 className="delivery-sheet-title">{currentSheetConfig.title}</h3>
@@ -4569,7 +4562,7 @@ const SalesDeliveryManagement: React.FC = () => {
               <div className="delivery-kpi-title">{currentSheetConfig.card1.title}</div>
             </div>
             <div className="delivery-kpi-value-row">
-              <span className="delivery-kpi-value">{currentSheetConfig.card1.value}</span>
+              <span className="delivery-kpi-value" style={{ color: token.colorText }}>{currentSheetConfig.card1.value}</span>
               <span className="delivery-kpi-unit">{currentSheetConfig.card1.unit}</span>
             </div>
             <div className="delivery-kpi-sub">{currentSheetConfig.card1.sub}</div>
@@ -4844,11 +4837,11 @@ const SalesDeliveryManagement: React.FC = () => {
                   placeholder="All statuses"
                   allowClear
                   className="inv-filter-box-select"
-                  value={filterStatus}
-                  onChange={(val) => setFilterStatus(val)}
+                  value={activeChevron === 'ALL' ? undefined : activeChevron}
+                  onChange={(stage: DeliveryStage | undefined) => { setActiveChevron(stage ?? 'ALL'); setPage(1); }}
                 >
-                  {STATUS_OPTIONS.map(s => (
-                    <Select.Option key={s} value={s}>{s}</Select.Option>
+                  {DELIVERY_STAGES.map((stage) => (
+                    <Select.Option key={stage} value={stage}>{stage === 'ALL' ? 'All statuses' : stage}</Select.Option>
                   ))}
                 </Select>
               </div>
@@ -5824,7 +5817,7 @@ const SalesDeliveryManagement: React.FC = () => {
             <CarOutlined style={{ color: '#2563eb' }} />
             <span style={{ fontWeight: 800 }}>Delivery Note Details: {detailItem?.deliveryNumber}</span>
             {detailItem?.status && (
-              <Tag color={['DELIVERED', 'CONFIRMED'].includes(detailItem.status.toUpperCase()) ? 'green' : 'orange'} style={{ fontWeight: 700, marginLeft: 6 }}>
+              <Tag style={{ ...statusBadgeStyle(detailItem.status), fontWeight: token.fontWeightStrong, marginInlineStart: token.marginXXS }}>
                 {detailItem.status}
               </Tag>
             )}
@@ -5912,7 +5905,7 @@ const SalesDeliveryManagement: React.FC = () => {
                   <div className="doc-sidebar-total-label">TOTAL DISPATCH VALUE</div>
                   <div className="doc-sidebar-total-val">Rs {formatDecimal(detailItem.totalAmount || 0)}</div>
                   <div className="doc-sidebar-total-sub">
-                    Status: <span style={{ fontWeight: 700, color: ['DELIVERED', 'CONFIRMED'].includes((detailItem.status || '').toUpperCase()) ? '#10b981' : '#f59e0b' }}>{detailItem.status}</span>
+                    Status: <span style={{ fontWeight: 700, color: statusBadgeStyle(detailItem.status).color }}>{detailItem.status}</span>
                   </div>
                 </div>
 
@@ -6312,14 +6305,6 @@ const SalesDeliveryManagement: React.FC = () => {
                   const rec = confirmModal.record!;
                   const verificationSummary = summarizeLinesTaxVerification(rec.lines, 0);
                   const statusUpper = String(rec.status || '').toUpperCase();
-                  const statusColor =
-                    statusUpper === 'DELIVERED' || statusUpper === 'CONFIRMED'
-                      ? 'green'
-                      : statusUpper === 'SHIPPED'
-                        ? 'blue'
-                        : statusUpper === 'CANCELLED'
-                          ? 'red'
-                          : 'orange';
                   const carrierDisplay = [rec.carrier || 'Standard Transport', rec.trackingNumber]
                     .filter(Boolean)
                     .join(' · ');
@@ -6340,7 +6325,7 @@ const SalesDeliveryManagement: React.FC = () => {
                             value: (
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                 <span>{rec.deliveryNumber}</span>
-                                <Tag color={statusColor} style={{ margin: 0, fontWeight: 700, fontSize: 11 }}>
+                                <Tag style={{ ...statusBadgeStyle(rec.status), margin: 0, fontWeight: token.fontWeightStrong, fontSize: token.fontSizeSM }}>
                                   {rec.status}
                                 </Tag>
                               </span>
