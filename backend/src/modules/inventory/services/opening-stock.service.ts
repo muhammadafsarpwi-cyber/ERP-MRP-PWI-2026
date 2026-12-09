@@ -15,6 +15,7 @@ import { recordActivityLog } from '../../../common/utils/activity-log.util';
 export const OPENING_STOCK_GL_REFERENCE = 'OPENING_STOCK';
 export const OPENING_BALANCE_EQUITY_ACCOUNT = '3900';
 const RAW_MATERIAL_INVENTORY_ACCOUNT = '1210';
+const PRODUCTION_OPENING_STOCK_REFERENCE = 'PRODUCTION_ITEM_OPEN_STOCK';
 const OPENING_REASON_MIN = 5;
 
 /** Ledger reference types that belong to an Opening Stock batch. */
@@ -408,26 +409,57 @@ export class OpeningStockService implements OnModuleInit {
            AND (i.cost_price IS NULL OR i.cost_price = 0)
       `);
 
-      await this.dataSource.query(`
-        UPDATE inventory_balances ib
-           SET unit_cost = COALESCE(NULLIF(ib.unit_cost, 0), i.cost_price),
-               average_cost = COALESCE(NULLIF(ib.average_cost, 0), i.cost_price)
-          FROM items i
-         WHERE i.id = ib.item_id
-           AND COALESCE(i.cost_price, 0) > 0
-           AND (ib.unit_cost IS NULL OR ib.unit_cost = 0 OR ib.average_cost IS NULL OR ib.average_cost = 0)
-      `);
+      // Item Master records a cost amount without its pricing UOM. Even when the
+      // posting UOM matches the base UOM, the source cost may be per KG or per GRS.
+      const skippedProductionRows: Array<{ id: string; item_code: string; uom_code: string | null }> =
+        await this.dataSource.query(
+          `SELECT sl.id, i.item_code, u.code AS uom_code
+             FROM stock_ledger sl
+             JOIN items i ON i.id = sl.item_id AND i.company_id = sl.company_id
+             LEFT JOIN uoms u ON u.id = sl.uom_id
+            WHERE sl.reference_type = $1
+              AND UPPER(sl.transaction_type) = 'OPENING'
+              AND COALESCE(sl.unit_cost, 0) = 0
+              AND COALESCE(i.cost_price, 0) > 0`,
+          [PRODUCTION_OPENING_STOCK_REFERENCE],
+        );
+      for (const row of skippedProductionRows) {
+        this.logger.warn(
+          `Skipped opening-stock cost backfill for ledger ${row.id}, item ${row.item_code} (${row.uom_code ?? 'unknown UOM'}). Item Master pricing UOM is unverified.`,
+        );
+      }
 
-      await this.dataSource.query(`
-        UPDATE stock_ledger sl
-           SET unit_cost = i.cost_price,
-               total_cost = ROUND((sl.quantity * i.cost_price)::numeric, 4)
-          FROM items i
-         WHERE i.id = sl.item_id
-           AND UPPER(sl.transaction_type) = 'OPENING'
-           AND (sl.unit_cost IS NULL OR sl.unit_cost = 0)
-           AND COALESCE(i.cost_price, 0) > 0
-      `);
+      await this.dataSource.query(
+        `UPDATE inventory_balances ib
+            SET unit_cost = COALESCE(NULLIF(ib.unit_cost, 0), i.cost_price),
+                average_cost = COALESCE(NULLIF(ib.average_cost, 0), i.cost_price)
+           FROM items i
+          WHERE i.id = ib.item_id
+            AND COALESCE(i.cost_price, 0) > 0
+            AND (ib.unit_cost IS NULL OR ib.unit_cost = 0 OR ib.average_cost IS NULL OR ib.average_cost = 0)
+            AND NOT EXISTS (
+              SELECT 1 FROM stock_ledger sl
+               WHERE sl.reference_type = $1
+                 AND sl.company_id = ib.company_id AND sl.item_id = ib.item_id
+                 AND sl.warehouse_id = ib.warehouse_id AND sl.uom_id = ib.uom_id
+                 AND sl.location_id IS NOT DISTINCT FROM ib.location_id
+                 AND sl.batch_id IS NOT DISTINCT FROM ib.batch_id
+            )`,
+        [PRODUCTION_OPENING_STOCK_REFERENCE],
+      );
+
+      await this.dataSource.query(
+        `UPDATE stock_ledger sl
+            SET unit_cost = i.cost_price,
+                total_cost = ROUND((sl.quantity * i.cost_price)::numeric, 4)
+           FROM items i
+          WHERE i.id = sl.item_id
+            AND UPPER(sl.transaction_type) = 'OPENING'
+            AND sl.reference_type IS DISTINCT FROM $1
+            AND COALESCE(sl.unit_cost, 0) = 0
+            AND COALESCE(i.cost_price, 0) > 0`,
+        [PRODUCTION_OPENING_STOCK_REFERENCE],
+      );
 
       await this.dataSource.query(`
         UPDATE component_changes cc
