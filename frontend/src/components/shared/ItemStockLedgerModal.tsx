@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Modal, Table, Tag, Typography, Row, Col, Card, Spin, Alert, Button, Space, Input, Tooltip, Select } from 'antd';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { Modal, Table, Tag, Typography, Row, Col, Card, Spin, Alert, Button, Space, Input, Tooltip, Select, theme } from 'antd';
 import {
   InboxOutlined, RollbackOutlined, DatabaseOutlined, HistoryOutlined,
   ReloadOutlined, DownloadOutlined, ArrowUpOutlined, ArrowDownOutlined,
@@ -10,7 +10,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
-import { formatNumber } from '../../utils/numberFormat';
+import { formatNumber, roundToTwoDecimals } from '../../utils/numberFormat';
 import { formatApiError } from '../../utils/apiError';
 import { useThemeStore } from '../../theme/themeStore';
 import { exportItemLedgerPdf, printItemLedger, shareItemLedgerWhatsApp, cleanRemarks } from '../../utils/itemLedgerExport';
@@ -40,13 +40,32 @@ export interface StockLedgerMovement {
   department?: { id: string; name: string } | null;
 }
 
+const PIECES_PER_GROSS = 144;
+const DEFAULT_PIECES_PER_CARTON = 1440;
+const GROSS_UOMS = ['GRS', 'GROSS'];
+const COUNT_UOMS = ['PCS', 'PC', 'PIECE', 'PIECES', 'EA', 'NO', 'NOS', ...GROSS_UOMS];
+
+interface ItemPackingSpec {
+  pcsPerCarton?: number | string | null;
+  packagingSize?: number | string | null;
+}
+
+function resolvePiecesPerCarton(item: ItemPackingSpec): number | undefined {
+  const pieces = Number(item.pcsPerCarton);
+  if (Number.isFinite(pieces) && pieces > 0) return pieces;
+
+  // Item Master stores gross per carton to three decimals and displays whole pieces per carton.
+  const fromGross = Math.round(Number(item.packagingSize) * PIECES_PER_GROSS);
+  return Number.isFinite(fromGross) && fromGross > 0 ? fromGross : undefined;
+}
+
 export interface ItemStockLedgerData {
   item: {
     id: string;
     itemCode: string;
     name: string;
     uomCode: string;
-  };
+  } & ItemPackingSpec;
   summary: {
     totalIn: number;
     totalOut: number;
@@ -96,6 +115,9 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ItemStockLedgerData | null>(null);
+  const [pcsPerCarton, setPcsPerCarton] = useState<number | null>(null);
+  const ledgerRequest = useRef(0);
+  const { token } = theme.useToken();
   const [filterText, setFilterText] = useState('');
   const [isMinimized, setIsMinimized] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -215,6 +237,7 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
   const fetchLedger = useCallback(async (forceRefresh = false) => {
     const targetId = itemId || itemCode;
     if (!targetId) return;
+    const request = ++ledgerRequest.current;
     setLoading(true);
     setError(null);
     try {
@@ -236,11 +259,26 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
           reqConfig,
         );
       }
-      setData(res?.data || res);
+      const ledger: ItemStockLedgerData = res?.data || res;
+      if (request !== ledgerRequest.current) return;
+      let cartonSize: number | null = resolvePiecesPerCarton(ledger.item) ?? null;
+      if (cartonSize === null && COUNT_UOMS.includes(ledger.item.uomCode.toUpperCase().trim())) {
+        try {
+          const item = await apiService.get<{ data: ItemPackingSpec }>(
+            `/master-data/items/${ledger.item.id}`, undefined, { ...reqConfig, silent: true },
+          );
+          cartonSize = resolvePiecesPerCarton(item.data) ?? DEFAULT_PIECES_PER_CARTON;
+        } catch {
+          // Keep movement history available if the Item Master lookup fails.
+        }
+      }
+      if (request !== ledgerRequest.current) return;
+      setPcsPerCarton(cartonSize);
+      setData(ledger);
     } catch (err) {
-      setError(formatApiError(err, 'Failed to load item movement history.'));
+      if (request === ledgerRequest.current) setError(formatApiError(err, 'Failed to load item movement history.'));
     } finally {
-      setLoading(false);
+      if (request === ledgerRequest.current) setLoading(false);
     }
   }, [itemId, itemCode, selectedWarehouseId]);
 
@@ -249,68 +287,32 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
       setFilterText('');
       setIsMinimized(false);
       void fetchLedger();
+      return () => { ledgerRequest.current += 1; };
     } else {
       setData(null);
+      setPcsPerCarton(null);
       setError(null);
       setIsMinimized(false);
     }
   }, [open, itemId, itemCode, fetchLedger]);
 
-  const activeItemCode = data?.item?.itemCode || itemCode || '';
-  const currentUom = (data?.item?.uomCode || 'PCS').toUpperCase();
-  const isFgItem =
-    currentUom === 'PCS' ||
-    currentUom === 'GRS' ||
-    currentUom === 'PIECES' ||
-    currentUom === 'NO' ||
-    currentUom === 'NOS' ||
-    activeItemCode.toUpperCase().startsWith('SPI-FG') ||
-    activeItemCode.toUpperCase().startsWith('FG-') ||
-    activeItemCode.toUpperCase().includes('SPK') ||
-    activeItemCode.toUpperCase().includes('NP');
+  const currentUom = (data?.item?.uomCode || 'PCS').toUpperCase().trim();
+  const isFgItem = COUNT_UOMS.includes(currentUom);
 
   const formatUnitBreakdown = useCallback((rawQty: number) => {
     if (!isFgItem) return null;
-    const isPcs = currentUom !== 'GRS';
-    let pcs = 0;
-    let gross = 0;
-    if (isPcs) {
-      pcs = rawQty;
-      gross = rawQty / 144;
-    } else {
-      gross = rawQty;
-      pcs = rawQty * 144;
-    }
-
-    const absPcs = Math.abs(pcs);
-    const absGross = Math.abs(gross);
-
-    // Factory Dual Packing Standard:
-    // 1. CS Packing (011 / 012 / CS): 1 Carton = 1,520 PCS = 10.555556 Gross
-    // 2. Standard Packing: 1 Carton = 1,440 PCS = 10 Gross
-    const isCSItem = activeItemCode.toUpperCase().includes('011') ||
-                     activeItemCode.toUpperCase().includes('012') ||
-                     activeItemCode.toUpperCase().includes('CS');
-    const isCSMultiple = absPcs > 0 && absPcs % 1520 === 0 && absPcs % 1440 !== 0;
-    const isStdMultiple = absPcs > 0 && absPcs % 1440 === 0;
-
-    const grossPerCarton = (isCSMultiple || (!isStdMultiple && isCSItem)) ? (1520 / 144) : 10;
-    const cartons = gross / grossPerCarton;
-
-    const roundCartons = Math.round(cartons);
-    const fmtCtn = `${formatNumber(roundCartons, 0)} CTN`;
-    const fmtGrs = `${absGross % 1 === 0 ? formatNumber(gross, 0) : formatNumber(gross, 2)} GRS`;
-    const fmtPcs = `${formatNumber(pcs, 0)} PCS`;
-
+    const pcs = GROSS_UOMS.includes(currentUom) ? rawQty * PIECES_PER_GROSS : rawQty;
+    const gross = roundToTwoDecimals(pcs / PIECES_PER_GROSS);
+    const cartons = pcsPerCarton === null ? null : roundToTwoDecimals(pcs / pcsPerCarton);
     return {
       gross,
-      cartons: roundCartons,
+      cartons,
       pcs,
-      fmtCtn,
-      fmtGrs,
-      fmtPcs,
+      fmtCtn: cartons === null ? null : `${formatNumber(cartons)} CTN`,
+      fmtGrs: `${formatNumber(gross)} GRS`,
+      fmtPcs: `${formatNumber(pcs, 0)} PCS`,
     };
-  }, [isFgItem, currentUom, activeItemCode]);
+  }, [isFgItem, currentUom, pcsPerCarton]);
 
   const filteredMovements = useMemo(() => {
     if (!data?.movements) return [];
@@ -654,7 +656,7 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
       title: (
         <div>
           <div>Received (+ IN)</div>
-          <div style={{ fontSize: 9.5, fontWeight: 600, color: isDark ? '#34d399' : '#059669' }}>CTN • GRS • PCS</div>
+          <div style={{ fontSize: 9.5, fontWeight: 600, color: token.colorSuccessText }}>CTN • GRS • PCS</div>
         </div>
       ),
       dataIndex: 'inQuantity',
@@ -670,20 +672,20 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
         if (conv) {
           return (
             <div style={{ textAlign: 'right', lineHeight: 1.2 }}>
-              <div style={{ color: isDark ? '#34d399' : '#059669', fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
-                +{conv.fmtCtn}
+              <div style={{ color: token.colorSuccessText, fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
+                {conv.fmtCtn && `+${conv.fmtCtn}`}
               </div>
-              <div style={{ color: isDark ? '#6ee7b7' : '#047857', fontWeight: 700, fontSize: 10.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
+              <div style={{ color: token.colorSuccessText, fontWeight: 700, fontSize: 10.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
                 +{conv.fmtGrs}
               </div>
-              <div style={{ color: isDark ? '#94a3b8' : '#64748b', fontWeight: 600, fontSize: 9.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
+              <div style={{ color: token.colorTextSecondary, fontWeight: 600, fontSize: 9.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
                 +{conv.fmtPcs}
               </div>
             </div>
           );
         }
         return (
-          <span style={{ color: isDark ? '#34d399' : '#059669', fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
+          <span style={{ color: token.colorSuccessText, fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
             +{formatNumber(v, 2)}
           </span>
         );
@@ -693,7 +695,7 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
       title: (
         <div>
           <div>Issued (- OUT)</div>
-          <div style={{ fontSize: 9.5, fontWeight: 600, color: isDark ? '#f87171' : '#dc2626' }}>CTN • GRS • PCS</div>
+          <div style={{ fontSize: 9.5, fontWeight: 600, color: token.colorErrorText }}>CTN • GRS • PCS</div>
         </div>
       ),
       dataIndex: 'outQuantity',
@@ -715,20 +717,20 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
         if (conv) {
           return (
             <div style={{ textAlign: 'right', lineHeight: 1.2 }}>
-              <div style={{ color: isDark ? '#f87171' : '#dc2626', fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
-                -{conv.fmtCtn}
+              <div style={{ color: token.colorErrorText, fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
+                {conv.fmtCtn && `-${conv.fmtCtn}`}
               </div>
-              <div style={{ color: isDark ? '#fca5a5' : '#b91c1c', fontWeight: 700, fontSize: 10.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
+              <div style={{ color: token.colorErrorText, fontWeight: 700, fontSize: 10.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
                 -{conv.fmtGrs}
               </div>
-              <div style={{ color: isDark ? '#94a3b8' : '#64748b', fontWeight: 600, fontSize: 9.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
+              <div style={{ color: token.colorTextSecondary, fontWeight: 600, fontSize: 9.5, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
                 -{conv.fmtPcs}
               </div>
             </div>
           );
         }
         return (
-          <span style={{ color: isDark ? '#f87171' : '#dc2626', fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
+          <span style={{ color: token.colorErrorText, fontWeight: 800, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
             -{formatNumber(v, 2)}
           </span>
         );
@@ -738,7 +740,7 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
       title: (
         <div>
           <div>Running Balance</div>
-          <div style={{ fontSize: 9.5, fontWeight: 600, color: isDark ? '#38bdf8' : '#0284c7' }}>CTN • GRS • PCS</div>
+          <div style={{ fontSize: 9.5, fontWeight: 600, color: token.colorInfoText }}>CTN • GRS • PCS</div>
         </div>
       ),
       dataIndex: 'runningBalance',
@@ -752,20 +754,20 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
             <div style={{ textAlign: 'right', lineHeight: 1.2 }}>
               <div
                 style={{
-                  color: isDark ? '#38bdf8' : '#0284c7',
+                  color: token.colorInfoText,
                   fontWeight: 800,
                   fontSize: 12.5,
                   fontVariantNumeric: 'tabular-nums',
-                  background: isDark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(2, 132, 199, 0.08)',
+                  background: token.colorInfoBg,
                   padding: '2px 6px',
                   borderRadius: 4,
-                  border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.28)' : 'rgba(2, 132, 199, 0.25)'}`,
+                  border: `1px solid ${token.colorInfoBorder}`,
                   display: 'inline-block',
                 }}
               >
-                {conv.fmtCtn} • {conv.fmtGrs}
+                {[conv.fmtCtn, conv.fmtGrs].filter(Boolean).join(' • ')}
               </div>
-              <div style={{ color: isDark ? '#94a3b8' : '#64748b', fontWeight: 600, fontSize: 10, fontVariantNumeric: 'tabular-nums', marginTop: 2 }}>
+              <div style={{ color: token.colorTextSecondary, fontWeight: 600, fontSize: 10, fontVariantNumeric: 'tabular-nums', marginTop: 2 }}>
                 {conv.fmtPcs}
               </div>
             </div>
@@ -774,14 +776,14 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
         return (
           <span
             style={{
-              color: isDark ? '#38bdf8' : '#0284c7',
+              color: token.colorInfoText,
               fontWeight: 800,
               fontSize: 13,
               fontVariantNumeric: 'tabular-nums',
-              background: isDark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(2, 132, 199, 0.08)',
+              background: token.colorInfoBg,
               padding: '3px 8px',
               borderRadius: 4,
-              border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.28)' : 'rgba(2, 132, 199, 0.25)'}`,
+              border: `1px solid ${token.colorInfoBorder}`,
               display: 'inline-block',
             }}
           >
@@ -1214,6 +1216,10 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
         />
       ) : (
         <>
+          {data && isFgItem && pcsPerCarton === null && (
+            <Alert type="warning" showIcon message="Carton size is unavailable. Quantities are shown in gross and pieces."
+              style={{ marginBottom: token.marginSM }} />
+          )}
           {/* ━━━ EXECUTIVE METRIC CARDS ━━━━━━━━━━━━━━━━━━━━━━━ */}
           {(() => {
             const inConv = formatUnitBreakdown(data?.summary.totalIn || 0);
@@ -1242,24 +1248,24 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
                       </div>
                       {inConv ? (
                         <div style={{ marginTop: 4 }}>
-                          <div style={{ fontSize: 18, fontWeight: 800, color: isDark ? '#34d399' : '#059669', lineHeight: 1.2 }}>
+                          <div style={{ fontSize: 18, fontWeight: 800, color: token.colorSuccessText, lineHeight: 1.2 }}>
                             +{inConv.fmtGrs}
                           </div>
-                          <div style={{ fontSize: 12, fontWeight: 700, color: isDark ? '#6ee7b7' : '#047857', marginTop: 2 }}>
-                            +{inConv.fmtCtn}
+                          <div style={{ fontSize: 12, fontWeight: 700, color: token.colorSuccessText, marginTop: 2 }}>
+                            {inConv.fmtCtn && `+${inConv.fmtCtn}`}
                           </div>
-                          <div style={{ fontSize: 11, color: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 600, marginTop: 2 }}>
+                          <div style={{ fontSize: 11, color: token.colorText, fontWeight: 600, marginTop: 2 }}>
                             (+{inConv.fmtPcs})
                           </div>
                         </div>
                       ) : (
-                        <div style={{ fontSize: 19, fontWeight: 800, color: isDark ? '#34d399' : '#059669', marginTop: 4 }}>
+                        <div style={{ fontSize: 19, fontWeight: 800, color: token.colorSuccessText, marginTop: 4 }}>
                           +{formatNumber(data?.summary.totalIn || 0, 2)}
-                          <span style={{ fontSize: 12, color: isDark ? '#6ee7b7' : '#047857', marginLeft: 4 }}>{uom}</span>
+                          <span style={{ fontSize: 12, color: token.colorSuccessText, marginLeft: 4 }}>{uom}</span>
                         </div>
                       )}
                     </div>
-                    <InboxOutlined style={{ fontSize: 28, color: isDark ? '#34d399' : '#059669', opacity: 0.85 }} />
+                    <InboxOutlined style={{ fontSize: 28, color: token.colorSuccessText, opacity: 0.85 }} />
                   </div>
                 </Col>
 
@@ -1283,24 +1289,24 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
                       </div>
                       {outConv ? (
                         <div style={{ marginTop: 4 }}>
-                          <div style={{ fontSize: 18, fontWeight: 800, color: isDark ? '#f87171' : '#dc2626', lineHeight: 1.2 }}>
+                          <div style={{ fontSize: 18, fontWeight: 800, color: token.colorErrorText, lineHeight: 1.2 }}>
                             -{outConv.fmtGrs}
                           </div>
-                          <div style={{ fontSize: 12, fontWeight: 700, color: isDark ? '#fca5a5' : '#b91c1c', marginTop: 2 }}>
-                            -{outConv.fmtCtn}
+                          <div style={{ fontSize: 12, fontWeight: 700, color: token.colorErrorText, marginTop: 2 }}>
+                            {outConv.fmtCtn && `-${outConv.fmtCtn}`}
                           </div>
-                          <div style={{ fontSize: 11, color: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 600, marginTop: 2 }}>
+                          <div style={{ fontSize: 11, color: token.colorText, fontWeight: 600, marginTop: 2 }}>
                             (-{outConv.fmtPcs})
                           </div>
                         </div>
                       ) : (
-                        <div style={{ fontSize: 19, fontWeight: 800, color: isDark ? '#f87171' : '#dc2626', marginTop: 4 }}>
+                        <div style={{ fontSize: 19, fontWeight: 800, color: token.colorErrorText, marginTop: 4 }}>
                           -{formatNumber(data?.summary.totalOut || 0, 2)}
-                          <span style={{ fontSize: 12, color: isDark ? '#fca5a5' : '#b91c1c', marginLeft: 4 }}>{uom}</span>
+                          <span style={{ fontSize: 12, color: token.colorErrorText, marginLeft: 4 }}>{uom}</span>
                         </div>
                       )}
                     </div>
-                    <RollbackOutlined style={{ fontSize: 28, color: isDark ? '#f87171' : '#dc2626', opacity: 0.85 }} />
+                    <RollbackOutlined style={{ fontSize: 28, color: token.colorErrorText, opacity: 0.85 }} />
                   </div>
                 </Col>
 
@@ -1324,24 +1330,24 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
                       </div>
                       {balConv ? (
                         <div style={{ marginTop: 4 }}>
-                          <div style={{ fontSize: 18, fontWeight: 800, color: isDark ? '#38bdf8' : '#0284c7', lineHeight: 1.2 }}>
+                          <div style={{ fontSize: 18, fontWeight: 800, color: token.colorInfoText, lineHeight: 1.2 }}>
                             ={balConv.fmtGrs}
                           </div>
-                          <div style={{ fontSize: 12, fontWeight: 700, color: isDark ? '#7dd3fc' : '#0369a1', marginTop: 2 }}>
-                            +{balConv.fmtCtn}
+                          <div style={{ fontSize: 12, fontWeight: 700, color: token.colorInfoText, marginTop: 2 }}>
+                            {balConv.fmtCtn}
                           </div>
-                          <div style={{ fontSize: 11, color: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 600, marginTop: 2 }}>
+                          <div style={{ fontSize: 11, color: token.colorText, fontWeight: 600, marginTop: 2 }}>
                             (={balConv.fmtPcs})
                           </div>
                         </div>
                       ) : (
-                        <div style={{ fontSize: 19, fontWeight: 800, color: isDark ? '#38bdf8' : '#0284c7', marginTop: 4 }}>
+                        <div style={{ fontSize: 19, fontWeight: 800, color: token.colorInfoText, marginTop: 4 }}>
                           ={formatNumber(data?.summary.currentBalance || 0, 2)}
-                          <span style={{ fontSize: 12, color: isDark ? '#7dd3fc' : '#0369a1', marginLeft: 4 }}>{uom}</span>
+                          <span style={{ fontSize: 12, color: token.colorInfoText, marginLeft: 4 }}>{uom}</span>
                         </div>
                       )}
                     </div>
-                    <DatabaseOutlined style={{ fontSize: 28, color: isDark ? '#38bdf8' : '#0284c7', opacity: 0.85 }} />
+                    <DatabaseOutlined style={{ fontSize: 28, color: token.colorInfoText, opacity: 0.85 }} />
                   </div>
                 </Col>
 
