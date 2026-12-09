@@ -4,6 +4,7 @@ import { PAY_TYPE_LABELS } from './hrPayrollApi';
 /** Theme colours passed in from `theme.useToken()` so printed pages follow the design tokens. */
 export interface PrintPalette {
   colorText: string;
+  colorBgContainer: string;
   colorTextSecondary: string;
   colorBorder: string;
   colorFillAlter: string;
@@ -20,7 +21,7 @@ const esc = (v: unknown) => String(v ?? '')
 
 const money = (n: number) => Number(n || 0).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-const maskAccount = (v: string | null) => (v && v.length > 4 ? `****${v.slice(-4)}` : v ?? '—');
+const maskAccount = (v: string | null) => v ? `****${v.slice(-4)}` : '—';
 
 function payslipHtml(run: PayrollRun, line: PayrollLine, companyName: string): string {
   const earnings: Array<[string, number]> = [
@@ -45,8 +46,8 @@ function payslipHtml(run: PayrollRun, line: PayrollLine, companyName: string): s
   return `
   <section class="slip">
     <header>
-      <div><div class="company">${esc(companyName)}</div><div class="muted">Payslip — ${esc(periodLabel(run))}</div></div>
-      <div class="muted right">${esc(run.runNo)}<br/>${esc(run.divisionName)}</div>
+      <div><div class="company">${esc(companyName)}</div><div class="muted">${esc(periodLabel(run))}</div></div>
+      <div class="muted right">${esc(run.runNo)}<br/>${esc(run.divisionName)}<br/>${run.status === 'POSTED' ? 'Posted' : run.status === 'APPROVED' ? 'Approved — awaiting posting' : 'Draft — for review'}</div>
     </header>
     <table class="info">
       <tr><th>Employee</th><td>${esc(line.employeeName)} (${esc(line.employeeCode)})</td><th>Pay Type</th><td>${esc(PAY_TYPE_LABELS[line.payType] ?? line.payType)}</td></tr>
@@ -72,7 +73,7 @@ export function printPayslips(run: PayrollRun, lines: PayrollLine[], palette: Pr
   const p = palette;
   win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>Payslips ${esc(run.runNo)}</title>
   <style>
-    body { font-family: ${p.fontFamily}; color: ${p.colorText}; margin: 0; }
+    body { font-family: ${p.fontFamily}; color: ${p.colorText}; background: ${p.colorBgContainer}; margin: 0; }
     .slip { padding: 28px 32px; page-break-after: always; }
     .slip:last-child { page-break-after: auto; }
     header { display: flex; justify-content: space-between; border-bottom: 2px solid ${p.colorPrimary}; padding-bottom: 8px; margin-bottom: 12px; }

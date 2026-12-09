@@ -881,6 +881,14 @@ export class HrController {
     return id;
   }
 
+  @Get('payroll/divisions')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.create')
+  async payrollRunDivisions(@Request() req: any) {
+    const data = await this.payrollRunService.listRunDivisions(resolveScopedCompanyId(req), this.hrScope.access(req));
+    return { success: true, data };
+  }
+
   @Get('payroll/runs')
   @UseGuards(PermissionGuard)
   @RequirePermission('hr.payroll.view')
@@ -902,6 +910,14 @@ export class HrController {
   @RequirePermission('hr.payroll.view')
   async payrollRun(@Param('id') id: string, @Request() req: any) {
     const data = await this.payrollRunService.getRun(resolveScopedCompanyId(req), this.hrScope.access(req), id);
+    return { success: true, data };
+  }
+
+  @Get('payroll/runs/:id/export')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('hr.payroll.export')
+  async payrollRunExport(@Param('id') id: string, @Request() req: any) {
+    const data = await this.payrollRunService.getRun(resolveScopedCompanyId(req), this.hrScope.access(req), id, true);
     return { success: true, data };
   }
 

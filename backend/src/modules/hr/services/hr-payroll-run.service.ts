@@ -8,7 +8,7 @@ import { HrAdvance } from '../entities/hr-advance.entity';
 import { HrAdvanceHistory } from '../entities/hr-advance-history.entity';
 import { HrPayrollService } from './hr-payroll.service';
 import { FinanceAutoPostingService, EMPLOYEE_ADVANCES_ACCOUNT_CODE } from '../../finance/services/finance-auto-posting.service';
-import { JournalType } from '../../finance/entities/finance-journal.entity';
+import { JournalStatus, JournalType } from '../../finance/entities/finance-journal.entity';
 import { DivisionAccess, isUnrestricted, toDivisionList } from '../../../common/division-scope.util';
 import { round2, toNumberOrNull } from '../hr-payroll-rules';
 import { CreatePayrollRunDto, UpdatePayrollLineDto } from '../dto/hr-payroll-run.dto';
@@ -19,8 +19,8 @@ export const PAYROLL_ACCOUNTS = {
   overtime: ['5310', '5300'],
   allowances: ['5320', '5300'],
   advances: [EMPLOYEE_ADVANCES_ACCOUNT_CODE],
-  otherDeductions: ['4200'],
-  payable: ['2120', '2110'],
+  otherDeductions: ['2110'],
+  payable: ['2120'],
 } as const;
 
 const NIL_DIVISION = '00000000-0000-0000-0000-000000000000';
@@ -73,6 +73,16 @@ export class HrPayrollRunService {
 
   // ── read ────────────────────────────────────────────────────────────────────
 
+  async listRunDivisions(companyId: string, access: DivisionAccess | undefined) {
+    return this.dataSource.query(
+      `SELECT id, name FROM public.divisions
+        WHERE company_id = $1 AND is_active AND status = 'ACTIVE'
+          AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
+        ORDER BY name`,
+      [companyId, isUnrestricted(access) ? null : toDivisionList(access)],
+    );
+  }
+
   async listRuns(companyId: string, access: DivisionAccess | undefined, q: { year?: number; status?: string; divisionId?: string }) {
     const params: unknown[] = [companyId];
     let where = 'r.company_id = $1 AND r.is_active';
@@ -99,7 +109,7 @@ export class HrPayrollRunService {
     return rows.map(mapRunRow);
   }
 
-  async getRun(companyId: string, access: DivisionAccess | undefined, id: string) {
+  async getRun(companyId: string, access: DivisionAccess | undefined, id: string, includeBankAccount = false) {
     const runs = await this.dataSource.query(
       `SELECT r.*, dv.name AS division_name, cu.display_name AS created_by_name,
               au.display_name AS approved_by_name, pu.display_name AS posted_by_name, j.journal_number
@@ -116,10 +126,10 @@ export class HrPayrollRunService {
     const run = mapRunRow(runs[0]);
     this.assertDivisionAccess(access, run.divisionId);
     const lines = await this.dataSource.getRepository(HrPayrollLine).find({
-      where: { runId: id, isActive: true },
+      where: { runId: id, companyId, isActive: true },
       order: { employeeCode: 'ASC' },
     });
-    return { ...run, lines: lines.map(mapLine) };
+    return { ...run, lines: lines.map((line) => mapLine(line, includeBankAccount)) };
   }
 
   /**
@@ -187,7 +197,7 @@ export class HrPayrollRunService {
     const divisionId = dto.divisionId || null;
     this.assertDivisionAccess(access, divisionId);
     if (divisionId) {
-      const [div] = await this.dataSource.query(`SELECT id FROM public.divisions WHERE id = $1 AND company_id = $2`, [divisionId, companyId]);
+      const [div] = await this.dataSource.query(`SELECT id FROM public.divisions WHERE id = $1 AND company_id = $2 AND is_active AND status = 'ACTIVE'`, [divisionId, companyId]);
       if (!div) throw new BadRequestException('Division not found in the current company');
     }
     const now = new Date();
@@ -259,7 +269,7 @@ export class HrPayrollRunService {
       const run = await this.loadRun(manager, companyId, runId, true);
       this.assertDivisionAccess(access, run.divisionId);
       if (run.status !== 'DRAFT') throw new BadRequestException('Lines are locked once the payroll is approved');
-      const line = await manager.findOne(HrPayrollLine, { where: { id: lineId, runId, isActive: true } });
+      const line = await manager.findOne(HrPayrollLine, { where: { id: lineId, runId, companyId, isActive: true } });
       if (!line) throw new NotFoundException('Payroll line not found');
 
       if (dto.paidDays !== undefined) {
@@ -323,33 +333,40 @@ export class HrPayrollRunService {
    *  - recovers each advance installment (balances re-checked under lock),
    *  - posts one balanced journal:
    *      DR 5300 salaries (basic + other earnings), DR 5310 overtime, DR 5320 allowances
-   *      CR 1180 employee advances, CR 4200 other deductions, CR 2120 salaries payable (net)
+   *      CR 1180 employee advances, CR 2110 deductions payable, CR 2120 salaries payable (net)
    */
   async post(companyId: string, access: DivisionAccess | undefined, id: string, actorId: string) {
     await this.dataSource.transaction(async (manager) => {
       const run = await this.loadRun(manager, companyId, id, true);
       this.assertDivisionAccess(access, run.divisionId);
       if (run.status !== 'APPROVED') throw new BadRequestException('Only an approved payroll can be posted');
-      const lines = await manager.find(HrPayrollLine, { where: { runId: run.id, isActive: true } });
+      const lines = await manager.find(HrPayrollLine, { where: { runId: run.id, companyId, isActive: true } });
       if (!lines.length) throw new BadRequestException('A payroll with no employees cannot be posted');
 
-      // 1. Advance / loan recoveries — balances may have moved since approval.
-      const byAdvance = new Map<string, { amount: number; refNo: string }>();
-      for (const l of lines) {
-        for (const a of l.advanceBreakdown ?? []) {
-          if (!(a.amount > 0)) continue;
-          const cur = byAdvance.get(a.advanceId);
-          byAdvance.set(a.advanceId, { amount: round2((cur?.amount ?? 0) + a.amount), refNo: a.refNo });
+      // Validate each approved recovery against the current loan under a row lock.
+      const recoveries = lines.flatMap((line) => {
+        const items = (line.advanceBreakdown ?? []).filter((item) => item.amount > 0);
+        if (round2(items.reduce((sum, item) => sum + item.amount, 0)) !== round2(line.advanceDeductions)) {
+          throw new ConflictException('Advance deductions do not match the approved payroll. Return it to draft and recalculate.');
         }
+        return items.map((item) => ({ ...item, employeeId: line.employeeId }));
+      }).sort((a, b) => a.advanceId.localeCompare(b.advanceId));
+
+      if (new Set(recoveries.map(({ advanceId }) => advanceId)).size !== recoveries.length) {
+        throw new ConflictException('An advance appears more than once in this payroll. Return it to draft and recalculate.');
       }
-      for (const [advanceId, { amount, refNo }] of byAdvance) {
-        const adv = await manager.findOne(HrAdvance, { where: { id: advanceId, companyId }, lock: { mode: 'pessimistic_write' } });
-        if (!adv || !OPEN_ADVANCE.includes(adv.status)) {
-          throw new ConflictException(`Advance ${refNo} is no longer open. Return the payroll to draft and recalculate.`);
+      for (const { advanceId, amount, refNo, employeeId, installment } of recoveries) {
+        const adv = await manager.findOne(HrAdvance, {
+          where: { id: advanceId, companyId, employeeId, isActive: true },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!adv || !OPEN_ADVANCE.includes(adv.status) || adv.deductionStatus !== 'ACTIVE') {
+          throw new ConflictException(`Advance ${refNo} is closed or paused. Return the payroll to draft and recalculate.`);
         }
         const outstanding = round2(Number(adv.disbursedAmount) - Number(adv.recoveredAmount));
-        if (amount - outstanding > 0.005) {
-          throw new ConflictException(`Advance ${refNo} balance changed (outstanding ${outstanding.toFixed(2)}). Return the payroll to draft and recalculate.`);
+        const currentInstallment = toNumberOrNull(adv.installmentAmount);
+        if (adv.currency !== 'PKR' || currentInstallment !== installment || amount > Math.min(outstanding, currentInstallment ?? outstanding)) {
+          throw new ConflictException(`Advance ${refNo} terms or balance changed. Return the payroll to draft and recalculate.`);
         }
         const fromStatus = adv.status;
         adv.recoveredAmount = round2(Number(adv.recoveredAmount) + amount);
@@ -405,10 +422,15 @@ export class HrPayrollRunService {
         manager,
       });
 
+      if (!journal?.id || journal.status !== JournalStatus.POSTED
+          || round2(journal.totalDebit) !== round2(salaries + overtime + allowances)
+          || round2(journal.totalCredit) !== round2(advances + other + net)) {
+        throw new ConflictException('The posted journal does not match the approved payroll.');
+      }
       run.status = 'POSTED';
       run.postedBy = actorId;
       run.postedAt = new Date();
-      run.journalId = journal?.id ?? null;
+      run.journalId = journal.id;
       run.updatedBy = actorId;
       await manager.save(HrPayrollRun, run);
     });
@@ -424,13 +446,14 @@ export class HrPayrollRunService {
 
     const employees: any[] = await manager.query(
       `SELECT e.id, e.employee_code, e.first_name, e.last_name, e.pay_type, e.base_rate, e.monthly_salary,
-              e.join_date::text AS join_date, e.termination_date::text AS termination_date,
+              e.join_date::text AS join_date, e.termination_date::text AS termination_date, e.currency,
               e.bank_name, e.bank_account_no, d.name AS department_name,
               COALESCE(des.designation_name, e.job_title) AS designation_name
          FROM public.hr_employees e
-         LEFT JOIN public.departments d ON d.id = e.department_id
+         LEFT JOIN public.departments d ON d.id = e.department_id AND d.company_id = e.company_id
          LEFT JOIN public.hr_designations des ON des.id = e.designation_id
-        WHERE e.company_id = $1 AND e.is_active AND e.status = 'ACTIVE'
+        WHERE e.company_id = $1 AND e.is_active
+          AND (e.status = 'ACTIVE' OR e.termination_date BETWEEN $4::date AND $3::date)
           -- Division run: that division; unassigned run (nil id): no department / division.
           AND COALESCE(d.division_id, $2::uuid) = $2::uuid
           AND (e.join_date IS NULL OR e.join_date <= $3::date)
@@ -443,20 +466,25 @@ export class HrPayrollRunService {
         ORDER BY e.employee_code`,
       [run.companyId, run.divisionId ?? NIL_DIVISION, end, start, run.year, run.month, run.id],
     );
+    const nonPkrEmployees = employees.filter((employee) => (employee.currency || 'PKR').toUpperCase() !== 'PKR');
+    if (nonPkrEmployees.length) {
+      throw new BadRequestException(`Set compensation in PKR before calculating payroll for ${nonPkrEmployees.map((employee) => employee.employee_code).join(', ')}.`);
+    }
     const ids = employees.map((e) => e.id);
 
     const [allowanceRows, overtimeRows, attendanceRows, advanceRows] = ids.length ? await Promise.all([
       manager.query(
         `SELECT ea.employee_id, ea.allowance_type_id, t.name, ea.amount
-           FROM public.hr_employee_allowances ea JOIN public.hr_allowance_types t ON t.id = ea.allowance_type_id
-          WHERE ea.company_id = $1 AND ea.is_active AND t.status = 'ACTIVE' AND ea.employee_id = ANY($2::uuid[])
+           FROM public.hr_employee_allowances ea JOIN public.hr_allowance_types t ON t.id = ea.allowance_type_id AND t.company_id = ea.company_id
+          WHERE ea.company_id = $1 AND ea.is_active AND t.is_active AND t.status = 'ACTIVE' AND ea.employee_id = ANY($2::uuid[])
             AND (ea.effective_from IS NULL OR ea.effective_from <= $3::date)
           ORDER BY t.name`,
         [run.companyId, ids, end],
       ),
       manager.query(
         `SELECT employee_id, COALESCE(SUM(approved_hours), 0) AS hours, COALESCE(SUM(approved_amount), 0) AS amount,
-                COUNT(*) FILTER (WHERE approved_amount IS NULL) AS unpriced
+                COUNT(*) FILTER (WHERE approved_amount IS NULL) AS unpriced,
+                COUNT(*) FILTER (WHERE COALESCE(currency, 'PKR') <> 'PKR') AS non_pkr
            FROM public.hr_overtime
           WHERE company_id = $1 AND is_active AND status = 'APPROVED' AND employee_id = ANY($2::uuid[])
             AND overtime_date BETWEEN $3::date AND $4::date
@@ -464,21 +492,30 @@ export class HrPayrollRunService {
         [run.companyId, ids, start, end],
       ),
       manager.query(
-        `SELECT employee_id,
-                SUM(CASE WHEN status IN ('PRESENT', 'LATE') THEN 1 WHEN status = 'HALF_DAY' THEN 0.5 ELSE 0 END) AS days
-           FROM public.hr_attendance
-          WHERE company_id = $1 AND employee_id = ANY($2::uuid[]) AND attendance_date BETWEEN $3::date AND $4::date
-          GROUP BY employee_id`,
+        `SELECT daily.employee_id, SUM(daily.paid_day) AS days
+           FROM (
+             SELECT a.employee_id, a.attendance_date,
+                    MAX(CASE WHEN a.status IN ('PRESENT', 'LATE') THEN 1 WHEN a.status = 'HALF_DAY' THEN 0.5 ELSE 0 END) AS paid_day
+               FROM public.hr_attendance a
+               JOIN public.hr_employees e ON e.id = a.employee_id AND e.company_id = a.company_id
+              WHERE a.company_id = $1 AND a.is_active AND a.employee_id = ANY($2::uuid[])
+                AND a.attendance_date BETWEEN $3::date AND $4::date
+                AND (e.join_date IS NULL OR a.attendance_date >= e.join_date)
+                AND (e.termination_date IS NULL OR a.attendance_date <= e.termination_date)
+              GROUP BY a.employee_id, a.attendance_date
+           ) daily
+          GROUP BY daily.employee_id`,
         [run.companyId, ids, start, end],
       ),
       manager.query(
-        `SELECT id, employee_id, ref_no, advance_type, installment_amount,
+        `SELECT id, employee_id, ref_no, advance_type, installment_amount, currency,
                 (disbursed_amount - recovered_amount) AS outstanding
            FROM public.hr_advances
           WHERE company_id = $1 AND is_active AND status = ANY($3) AND deduction_status = 'ACTIVE'
             AND employee_id = ANY($2::uuid[]) AND disbursed_amount - recovered_amount > 0
-          ORDER BY request_date, created_at`,
-        [run.companyId, ids, OPEN_ADVANCE],
+            AND (disbursed_at IS NULL OR disbursed_at < ($4::date + 1))
+          ORDER BY request_date, created_at, id`,
+        [run.companyId, ids, OPEN_ADVANCE, end],
       ),
     ]) : [[], [], [], []];
 
@@ -518,6 +555,9 @@ export class HrPayrollRunService {
       if (payType === 'PIECE_RATE' && !units) notes.push('Enter units produced');
 
       const ot = otBy.get(e.id);
+      if (Number(ot?.non_pkr) > 0 || (advancesBy.get(e.id) ?? []).some((advance: any) => advance.currency !== 'PKR')) {
+        throw new BadRequestException(`Overtime and advance recoveries must be in PKR for ${e.employee_code}.`);
+      }
       if (ot && Number(ot.unpriced) > 0) notes.push(`${ot.unpriced} approved overtime request(s) have no amount`);
 
       const outstandingAdvances: PayrollAdvanceItem[] = (advancesBy.get(e.id) ?? []).map((a: any) => {
@@ -683,7 +723,7 @@ function mapRunRow(r: any) {
   };
 }
 
-function mapLine(l: HrPayrollLine) {
+function mapLine(l: HrPayrollLine, includeBankAccount: boolean) {
   return {
     id: l.id,
     employeeId: l.employeeId,
@@ -709,7 +749,7 @@ function mapLine(l: HrPayrollLine) {
     totalDeductions: round2(l.totalDeductions),
     netPay: round2(l.netPay),
     bankName: l.bankName,
-    bankAccountNo: l.bankAccountNo,
+    bankAccountNo: includeBankAccount || !l.bankAccountNo ? l.bankAccountNo : `****${l.bankAccountNo.slice(-4)}`,
     notes: l.notes ?? [],
     remarks: l.remarks,
   };

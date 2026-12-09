@@ -15,7 +15,7 @@ import { describeRequestError } from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import {
   PAY_TYPE_LABELS, createPayrollRun, deletePayrollRun, fetchDivisionOptions, fetchPayrollCostingSummary,
-  fetchPayrollRun, fetchPayrollRuns, formatPkr, payrollRunAction, updatePayrollLine,
+  fetchPayrollRun, fetchPayrollRunExport, fetchPayrollRuns, formatPkr, payrollRunAction, updatePayrollLine,
 } from './hrPayrollApi';
 import type { PayrollCostingSummary, PayrollLine, PayrollRun, PayrollRunDetail, PayrollRunStatus } from './hrPayrollApi';
 import { exportPayrollToExcel, periodLabel, printPayslips } from './payrollExport';
@@ -25,16 +25,23 @@ const { Text } = Typography;
 const UNASSIGNED = '__unassigned__';
 
 const STATUS_LABEL: Record<PayrollRunStatus, string> = { DRAFT: 'Draft', APPROVED: 'Approved', POSTED: 'Posted' };
-const STATUS_COLOR: Record<PayrollRunStatus, string> = { DRAFT: 'gold', APPROVED: 'blue', POSTED: 'green' };
 
 const Payroll: React.FC = () => {
   const { token } = theme.useToken();
   const { message } = AntApp.useApp();
-  const { can } = usePermission();
-  const canCreate = can('hr.payroll.create');
-  const canEdit = can('hr.payroll.update');
-  const canApprove = can('hr.payroll.approve');
-  const canExport = can('hr.payroll.export');
+  const { can, canInDivision, divisionsUnrestricted, permissionDivisionScopes, isLoaded } = usePermission();
+  const canView = can('hr.payroll.view');
+  const canAccessRun = (permission: string, divisionId: string | null) => divisionId
+    ? canInDivision(permission, divisionId)
+    : can(permission) && divisionsUnrestricted && !permissionDivisionScopes[permission];
+  const canCreateUnassigned = canAccessRun('hr.payroll.create', null);
+  const createDivisions = (divisions: Array<{ id: string; name: string }>) =>
+    divisions.filter(({ id }) => canInDivision('hr.payroll.create', id));
+  const statusStyles: Record<PayrollRunStatus, React.CSSProperties> = {
+    DRAFT: { color: token.colorWarningText, background: token.colorWarningBg, borderColor: token.colorWarningBorder },
+    APPROVED: { color: token.colorInfoText, background: token.colorInfoBg, borderColor: token.colorInfoBorder },
+    POSTED: { color: token.colorSuccessText, background: token.colorSuccessBg, borderColor: token.colorSuccessBorder },
+  };
 
   const [year, setYear] = useState<number>(dayjs().year());
   const [status, setStatus] = useState<PayrollRunStatus | undefined>();
@@ -46,6 +53,7 @@ const Payroll: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm();
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const [detail, setDetail] = useState<PayrollRunDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -60,6 +68,7 @@ const Payroll: React.FC = () => {
 
   const palette = {
     colorText: token.colorText,
+    colorBgContainer: token.colorBgContainer,
     colorTextSecondary: token.colorTextSecondary,
     colorBorder: token.colorBorder,
     colorFillAlter: token.colorFillAlter,
@@ -79,8 +88,10 @@ const Payroll: React.FC = () => {
     }
   }, [year, status]);
 
-  useEffect(() => { void loadRuns(); }, [loadRuns]);
-  useEffect(() => { fetchDivisionOptions().then(setDivisions).catch(() => setDivisions([])); }, []);
+  useEffect(() => { if (canView) void loadRuns(); }, [canView, loadRuns]);
+  useEffect(() => {
+    if (canView && can('hr.payroll.create')) void fetchDivisionOptions().then(setDivisions).catch(() => setDivisions([]));
+  }, [can, canView]);
 
   const loadCosting = useCallback(async () => {
     setCostLoading(true);
@@ -202,7 +213,19 @@ const Payroll: React.FC = () => {
 
   const doPrint = (lines: PayrollLine[]) => {
     if (!detail) return;
-    if (!printPayslips(detail, lines, palette, 'Payslip')) message.warning('Allow pop-ups to print payslips');
+    if (!printPayslips(detail, lines, palette)) message.warning('Allow pop-ups to print payslips');
+  };
+
+  const exportRun = async (runId: string) => {
+    setExporting(true);
+    try {
+      const register = await fetchPayrollRunExport(runId);
+      exportPayrollToExcel(register, register.lines);
+    } catch (err) {
+      message.error(describeRequestError(err));
+    } finally {
+      setExporting(false);
+    }
   };
 
   /* ── tables ─────────────────────────────────────────────────────────── */
@@ -223,7 +246,7 @@ const Payroll: React.FC = () => {
       render: (_, r) => formatPkr(r.totals.advanceDeductions + r.totals.otherDeductions),
     },
     { title: 'Net Pay', key: 'net', align: 'right', width: 150, render: (_, r) => <Text strong>{formatPkr(r.totals.net)}</Text> },
-    { title: 'Status', dataIndex: 'status', width: 110, render: (v: PayrollRunStatus) => <Tag color={STATUS_COLOR[v]}>{STATUS_LABEL[v]}</Tag> },
+    { title: 'Status', dataIndex: 'status', width: 110, render: (v: PayrollRunStatus) => <Tag style={statusStyles[v]}>{STATUS_LABEL[v]}</Tag> },
     { title: 'Journal', dataIndex: 'journalNumber', width: 130, render: (v: string | null) => v ?? '—' },
     {
       title: '', key: 'open', width: 56, fixed: 'right',
@@ -232,6 +255,11 @@ const Payroll: React.FC = () => {
   ];
 
   const isDraft = detail?.status === 'DRAFT';
+  const canCreate = canCreateUnassigned || createDivisions(divisions).length > 0;
+  const canManageDraft = detail && canAccessRun('hr.payroll.create', detail.divisionId);
+  const canEdit = detail && canAccessRun('hr.payroll.update', detail.divisionId);
+  const canApprove = detail && canAccessRun('hr.payroll.approve', detail.divisionId);
+  const canExport = detail && canAccessRun('hr.payroll.export', detail.divisionId);
 
   const lineColumns: ColumnsType<PayrollLine> = [
     {
@@ -299,6 +327,9 @@ const Payroll: React.FC = () => {
   const linesWithNotes = (detail?.lines ?? []).filter((l) => l.notes.length).length;
   const yearOptions = Array.from({ length: 6 }, (_, i) => dayjs().year() - i).map((y) => ({ value: y, label: String(y) }));
 
+  if (!isLoaded) return <Card loading />;
+  if (!canView) return <Alert type="warning" showIcon message="You do not have permission to view payroll." />;
+
   return (
     <div>
       <PageHeader
@@ -355,7 +386,7 @@ const Payroll: React.FC = () => {
           },
           {
             key: 'costing',
-            label: 'Costing Summary',
+            label: 'Payroll Totals',
             children: (
               <Card
                 className="erp-section-card"
@@ -375,7 +406,7 @@ const Payroll: React.FC = () => {
               >
                 <Alert
                   type="info" showIcon style={{ marginBottom: token.marginSM }}
-                  message="Read-only totals for reconciling the Product Costing Sheet: Salaries (basic + other earnings), Overtime, and Allowances & Benefits, in PKR."
+                  message="Period totals for salaries, overtime, and allowances in PKR."
                 />
                 <Table
                   size="small"
@@ -387,7 +418,7 @@ const Payroll: React.FC = () => {
                     { title: 'Period', dataIndex: 'period', width: 100 },
                     { title: 'Division', dataIndex: 'divisionName' },
                     { title: 'Run', dataIndex: 'runNo', width: 160 },
-                    { title: 'Status', dataIndex: 'status', width: 100, render: (v: PayrollRunStatus) => <Tag color={STATUS_COLOR[v]}>{STATUS_LABEL[v]}</Tag> },
+                    { title: 'Status', dataIndex: 'status', width: 100, render: (v: PayrollRunStatus) => <Tag style={statusStyles[v]}>{STATUS_LABEL[v]}</Tag> },
                     { title: 'Employees', dataIndex: 'employeeCount', align: 'right', width: 100 },
                     { title: 'Salaries', dataIndex: 'salaries', align: 'right', render: (v: number) => formatPkr(v) },
                     { title: 'Overtime', dataIndex: 'overtime', align: 'right', render: (v: number) => formatPkr(v) },
@@ -427,7 +458,10 @@ const Payroll: React.FC = () => {
           <Form.Item name="divisionId" label="Division" rules={[{ required: true, message: 'Select a division' }]}>
             <Select
               placeholder="Select division"
-              options={[...divisions.map((d) => ({ value: d.id, label: d.name })), { value: UNASSIGNED, label: 'Employees without a division' }]}
+              options={[
+                ...createDivisions(divisions).map((d) => ({ value: d.id, label: d.name })),
+                ...(canCreateUnassigned ? [{ value: UNASSIGNED, label: 'Employees without a division' }] : []),
+              ]}
             />
           </Form.Item>
           <Form.Item name="remarks" label="Remarks">
@@ -448,11 +482,11 @@ const Payroll: React.FC = () => {
         width="92%"
         extra={detail && (
           <Space wrap>
-            <Tag color={STATUS_COLOR[detail.status]}>{STATUS_LABEL[detail.status]}</Tag>
-            {isDraft && canCreate && (
+            <Tag style={statusStyles[detail.status]}>{STATUS_LABEL[detail.status]}</Tag>
+            {isDraft && canManageDraft && (
               <Button icon={<ReloadOutlined />} loading={busy} onClick={() => runAction('recalculate')}>Recalculate</Button>
             )}
-            {isDraft && canCreate && (
+            {isDraft && canManageDraft && (
               <Popconfirm title="Delete this draft payroll?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={removeRun}>
                 <Button danger icon={<DeleteOutlined />} loading={busy}>Delete</Button>
               </Popconfirm>
@@ -463,7 +497,9 @@ const Payroll: React.FC = () => {
               </Popconfirm>
             )}
             {detail.status === 'APPROVED' && canApprove && (
-              <Button icon={<RollbackOutlined />} loading={busy} onClick={() => runAction('reopen')}>Return to Draft</Button>
+              <Popconfirm title="Remove approval and return this payroll to draft?" okText="Return to Draft" onConfirm={() => runAction('reopen')}>
+                <Button icon={<RollbackOutlined />} loading={busy}>Return to Draft</Button>
+              </Popconfirm>
             )}
             {detail.status === 'APPROVED' && canApprove && (
               <Popconfirm
@@ -475,7 +511,7 @@ const Payroll: React.FC = () => {
               </Popconfirm>
             )}
             {canExport && (
-              <Button icon={<FileExcelOutlined />} onClick={() => exportPayrollToExcel(detail, detail.lines)}>Export Excel</Button>
+              <Button icon={<FileExcelOutlined />} loading={exporting} onClick={() => void exportRun(detail.id)}>Export Excel</Button>
             )}
             <Button icon={<PrinterOutlined />} onClick={() => doPrint(detail.lines)} disabled={!detail.lines.length}>Print Payslips</Button>
           </Space>

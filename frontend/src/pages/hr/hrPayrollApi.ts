@@ -374,6 +374,11 @@ export async function fetchPayrollRun(id: string): Promise<PayrollRunDetail> {
   return res.data;
 }
 
+export async function fetchPayrollRunExport(id: string): Promise<PayrollRunDetail> {
+  const res = await apiService.get<{ data: PayrollRunDetail }>(`/hr/payroll/runs/${id}/export`);
+  return res.data;
+}
+
 export async function createPayrollRun(payload: { year: number; month: number; divisionId?: string; remarks?: string }): Promise<PayrollRunDetail> {
   const res = await apiService.post<{ data: PayrollRunDetail }>('/hr/payroll/runs', clean({ ...payload }));
   return res.data;
@@ -405,6 +410,6 @@ export async function fetchPayrollCostingSummary(q: { from?: string; to?: string
 }
 
 export async function fetchDivisionOptions(): Promise<Array<{ id: string; name: string }>> {
-  const res = await apiService.get<{ data: Array<{ id: string; name: string }> }>('/divisions', { limit: 200, status: 'ACTIVE' });
+  const res = await apiService.get<{ data: Array<{ id: string; name: string }> }>('/hr/payroll/divisions');
   return Array.isArray(res.data) ? res.data.map((d) => ({ id: d.id, name: d.name })) : [];
 }
