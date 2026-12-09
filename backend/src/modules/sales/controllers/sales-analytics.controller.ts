@@ -2,6 +2,9 @@ import {
   Controller,
   Get,
   Patch,
+  Post,
+  ParseUUIDPipe,
+  BadRequestException,
   Body,
   Query,
   Param,
@@ -153,6 +156,36 @@ export class SalesAnalyticsController {
   async getCustomerAnalytics(@Query() filter: SalesAnalyticsFilterDto, @Request() req: any) {
     const data = await this.analyticsService.getCustomerSalesAnalytics(
       this.resolveCompanyId(req), filter, this.divisionScope(req, filter),
+    );
+    return { success: true, data };
+  }
+
+  @Post('customer-analytics/soc-activity')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('customer.analytics.view', 'sales.analytics.view')
+  async getCustomerSocActivityTotals(@Body('orderIds') orderIds: unknown, @Request() req: any) {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!Array.isArray(orderIds) || orderIds.length > 500 || !orderIds.every((id) => typeof id === 'string' && uuid.test(id))) {
+      throw new BadRequestException('Provide up to 500 valid sales order IDs');
+    }
+    const data = await this.analyticsService.getCustomerSocActivity(
+      this.resolveCompanyId(req), [...new Set(orderIds)], this.divisionScope(req),
+    );
+    return { success: true, data };
+  }
+
+  @Get('customer-analytics/soc-activity/:orderId/:itemId')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('customer.analytics.view', 'sales.analytics.view')
+  async getCustomerSocItemActivity(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Request() req: any,
+  ) {
+    const data = await this.analyticsService.getCustomerSocActivity(
+      this.resolveCompanyId(req), [orderId], this.divisionScope(req), itemId,
     );
     return { success: true, data };
   }

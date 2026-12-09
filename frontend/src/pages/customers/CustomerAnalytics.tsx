@@ -14,6 +14,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
 import DraggableResizableModal from '../../components/shared/DraggableResizableModal';
+import CustomerSocActivityModal, { type SocActivityTarget } from './CustomerSocActivityModal';
 import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import {
   AnalyticsUomBucket,
@@ -21,6 +22,7 @@ import {
   ItemMasterUomRecord,
   SPOKE_DIVISION_DEFAULT_ID,
   SafetyItemDetail,
+  type SocActivityTotals,
   UomConversionRecord,
   buildItemMasterIndex,
   buildSafetyBufferDockSummary,
@@ -53,6 +55,8 @@ export type { SafetyItemDetail };
 
 export interface SocItemDetail {
   key: string;
+  itemId?: string;
+  activityTotals?: SocActivityTotals;
   itemCode: string;
   itemName: string;
   orderedQty: number;
@@ -251,7 +255,7 @@ interface ItemStat {
   warehouseFgrGross?: number;
 }
 
-const CUSTOMER_ANALYTICS_SNAPSHOT_PREFIX = 'customer_analytics_snapshot_v4_';
+const CUSTOMER_ANALYTICS_SNAPSHOT_PREFIX = 'customer_analytics_snapshot_v5_';
 const CUSTOMER_ANALYTICS_MASTERS_KEY = 'customer_analytics_masters_v2';
 
 function purgeLegacyAnalyticsSessionCache() {
@@ -702,6 +706,7 @@ const CustomerAnalytics: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'pending' | 'done' | 'all' | 'items'>('all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [selectedSocNumber, setSelectedSocNumber] = useState<string | null>(null);
+  const [activityTarget, setActivityTarget] = useState<SocActivityTarget | null>(null);
   const loadedDivisionRef = useRef<string | null>(initialSnapshot ? SPOKE_DIVISION_DEFAULT_ID : null);
 
   const selectedDivisionObj = useMemo(() => {
@@ -747,6 +752,7 @@ const CustomerAnalytics: React.FC = () => {
   }, []);
 
   const closeCustomerSocModal = useCallback(() => {
+    setActivityTarget(null);
     setSelectedCustomerId(null);
     setSelectedSocNumber(null);
   }, []);
@@ -899,18 +905,17 @@ const CustomerAnalytics: React.FC = () => {
       };
       const orders: any[] = rawOrders.filter(isCommittedOrder);
 
-      // Canonical packed quantities per SOC + item, from the same backend summary that powers
-      // Daily Packing Entry and Sales Intelligence (no row limit). Fetched in batches while the
-      // rest of the page is computed; if it fails, the packing entries loaded above are used.
-      const canonicalPackingPromise = loadCanonicalSocPacking(
-        orders.map((o) => String(o.orderNumber || o.order_number || o.socNumber || '').trim()),
-      );
+      const orderIds = [...new Set(orders.map((o) => o.id).filter(Boolean))];
+      const activityPromise = orderIds.length
+        ? apiService.post<{ data: Record<string, SocActivityTotals> }>('/sales/analytics/customer-analytics/soc-activity', { orderIds })
+          .then((response) => response.data).catch(() => null)
+        : Promise.resolve(null);
 
       // Strictly keep CONFIRMED / DELIVERED / SHIPPED deliveries (exclude CANCELLED, DRAFT, VOID & deliveries for excluded orders)
       const deliveries: any[] = rawDeliveries.filter((d: any) => {
         if (!d) return false;
         const s = String(d.status || '').toUpperCase().trim();
-        if (s === 'CANCELLED' || s === 'DRAFT' || s === 'VOID') return false;
+        if (!['CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED'].includes(s) || d.stockPostingPending) return false;
         const dOrderId = String(d.salesOrderId || d.sales_order_id || d.salesOrder?.id || '');
         if (dOrderId && excludedOrderIds.has(dOrderId)) return false;
         const dSocNo = canonicalizeSocKey(
@@ -1185,6 +1190,7 @@ const CustomerAnalytics: React.FC = () => {
           const lineTotal = Number(item.lineTotal || item.line_total || (qty * Number(item.unitPrice || item.unit_price || 0)));
 
           const socItem = findOrCreateSocItem(socEntry, code, name, hintPkgSize, lineUom, orderDiv);
+          socItem.itemId = item.itemId || item.item_id || itemObj.id || socItem.itemId;
           if (socItem.isGrossUnit) {
             const exactOrd = convertGrossToExactPcsAndCartons(qty, socItem.grossPerCarton, socItem.itemCode, socItem.itemName);
             stat.totalOrderedGross += qty;
@@ -1737,15 +1743,16 @@ const CustomerAnalytics: React.FC = () => {
         }
       }
 
-      // Packed Qty of every official SOC = the canonical backend packing summary, so it is
-      // identical to Daily Packing Entry and Sales Intelligence. GRS items only: their packed
-      // quantity is counted in pieces; other units keep the packing entries parsed above.
-      const canonicalPacking = await canonicalPackingPromise;
-      if (canonicalPacking) {
-        for (const socList of custSocMap.values()) {
-          for (const soc of socList) {
-            if (!soc.isOfficialOrder) continue;
-            applyCanonicalSocPacking(soc, canonicalPacking[String(soc.socNumber || '').trim()]);
+      const activity = await activityPromise;
+      const canonicalPacking = activity ? null : await loadCanonicalSocPacking(
+        orders.map((order) => String(order.orderNumber || order.order_number || order.socNumber || '')),
+      );
+      for (const socList of custSocMap.values()) {
+        for (const soc of socList) {
+          if (!soc.isOfficialOrder) continue;
+          if (canonicalPacking) applyCanonicalSocPacking(soc, canonicalPacking[soc.socNumber.trim()]);
+          for (const item of soc.items) {
+            if (item.itemId) item.activityTotals = activity?.[soc.orderId + '|' + item.itemId];
           }
         }
       }
@@ -4312,11 +4319,23 @@ const CustomerAnalytics: React.FC = () => {
                         const isGrossItem = item.isGrossUnit !== false;
                         return (
                           <div>
-                            <div style={{ fontWeight: 700, color: '#0d9488', fontSize: 13 }}>
-                              {fmtDemandQty(item.packedQty)} {uom}
-                            </div>
+                            {item.itemId && selectedSocContract.isOfficialOrder ? (
+                              <Button type="link" size="small" style={{ paddingInline: 0, fontWeight: 700, color: token.colorSuccessText }}
+                                aria-label={`View packed details for ${item.itemCode}`}
+                                onClick={() => setActivityTarget({
+                                  orderId: selectedSocContract.orderId, itemId: item.itemId!,
+                                  socNumber: selectedSocContract.socNumber, itemCode: item.itemCode, kind: 'packed',
+                                })}>
+                                {fmtDemandQty(item.activityTotals?.packed.qty ?? item.packedQty)} {item.activityTotals?.uom || uom}
+                              </Button>
+                            ) : (
+                              <div style={{ fontWeight: 700, color: token.colorSuccessText, fontSize: 13 }}>
+                                {fmtDemandQty(item.packedQty)} {uom}
+                              </div>
+                            )}
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
-                              {formatSocSubLine(item.packedCartons, item.packedPcs, pkg, isGrossItem)}
+                              {formatSocSubLine(item.activityTotals?.packed.cartons ?? item.packedCartons,
+                                item.activityTotals?.packed.pcs ?? item.packedPcs, pkg, isGrossItem)}
                             </div>
                           </div>
                         );
@@ -4333,11 +4352,23 @@ const CustomerAnalytics: React.FC = () => {
                         const isGrossItem = item.isGrossUnit !== false;
                         return (
                           <div>
-                            <div style={{ fontWeight: 700, color: '#0284c7', fontSize: 13 }}>
-                              {fmtDemandQty(item.dispatchedQty)} {uom}
-                            </div>
+                            {item.itemId && selectedSocContract.isOfficialOrder ? (
+                              <Button type="link" size="small" style={{ paddingInline: 0, fontWeight: 700, color: token.colorInfoText }}
+                                aria-label={`View dispatched details for ${item.itemCode}`}
+                                onClick={() => setActivityTarget({
+                                  orderId: selectedSocContract.orderId, itemId: item.itemId!,
+                                  socNumber: selectedSocContract.socNumber, itemCode: item.itemCode, kind: 'dispatched',
+                                })}>
+                                {fmtDemandQty(item.activityTotals?.dispatched.qty ?? item.dispatchedQty)} {item.activityTotals?.uom || uom}
+                              </Button>
+                            ) : (
+                              <div style={{ fontWeight: 700, color: token.colorInfoText, fontSize: 13 }}>
+                                {fmtDemandQty(item.dispatchedQty)} {uom}
+                              </div>
+                            )}
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
-                              {formatSocSubLine(item.dispatchedCartons, item.dispatchedPcs, pkg, isGrossItem)}
+                              {formatSocSubLine(item.activityTotals?.dispatched.cartons ?? item.dispatchedCartons,
+                                item.activityTotals?.dispatched.pcs ?? item.dispatchedPcs, pkg, isGrossItem)}
                             </div>
                             {!!item.excessDispatchQty && (
                               <Tag color="warning" style={{ marginInlineEnd: 0 }}>
@@ -4503,6 +4534,7 @@ const CustomerAnalytics: React.FC = () => {
           );
         })()}
       </DraggableResizableModal>
+      <CustomerSocActivityModal target={activityTarget} onClose={() => setActivityTarget(null)} />
     </div>
   );
 };

@@ -1,4 +1,5 @@
-import { Injectable, Logger, Inject, forwardRef, OnModuleDestroy, Optional } from '@nestjs/common';
+import { Injectable, Logger, Inject, forwardRef, OnModuleDestroy, Optional, NotFoundException } from '@nestjs/common';
+import { loadCustomerSocActivity, type ItemActivity, type ItemActivityTotals } from './customer-soc-activity.util';
 import { cacheInvalidationBus } from '../../../common/cache/cache-invalidation-bus';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
@@ -969,6 +970,19 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       if (r.quotation_id) ids.add(String(r.quotation_id));
     });
     return ids;
+  }
+
+  async getCustomerSocActivity(companyId: string, orderIds: string[], divisionIds?: string[]): Promise<Record<string, ItemActivityTotals>>;
+  async getCustomerSocActivity(companyId: string, orderIds: string[], divisionIds: string[] | undefined, itemId: string): Promise<ItemActivity>;
+  async getCustomerSocActivity(companyId: string, orderIds: string[], divisionIds?: string[], itemId?: string) {
+    const { pairs } = await loadCustomerSocActivity(this.orderRepo.manager, companyId, orderIds, divisionIds, itemId);
+    if (itemId) {
+      const activity = pairs.get(orderIds[0] + '|' + itemId);
+      if (!activity) throw new NotFoundException('SOC item not found');
+      return activity;
+    }
+
+    return Object.fromEntries([...pairs].map(([key, { uom, packed, dispatched }]) => [key, { uom, packed, dispatched }]));
   }
 
   async getCustomerSalesAnalytics(

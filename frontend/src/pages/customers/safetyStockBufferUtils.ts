@@ -792,7 +792,22 @@ export function splitItemDisplayName(itemName?: string | null): { primary: strin
   };
 }
 
+export interface SocActivityQuantity {
+  cartons: number;
+  pcs: number;
+  grs: number;
+  qty: number;
+}
+
+export interface SocActivityTotals {
+  uom: string;
+  packed: SocActivityQuantity;
+  dispatched: SocActivityQuantity;
+}
+
 export interface ReconcilableSocItemInput {
+  itemId?: string;
+  activityTotals?: SocActivityTotals;
   key: string;
   itemCode: string;
   itemName: string;
@@ -811,6 +826,8 @@ export interface ReconcilableSocItemInput {
 }
 
 export interface ReconciledSocItemOutput {
+  itemId?: string;
+  activityTotals?: SocActivityTotals;
   key: string;
   itemCode: string;
   itemName: string;
@@ -977,6 +994,55 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
   const finalized: ReconciledSocOutput[] = working.map((soc) => {
     const items: ReconciledSocItemOutput[] = soc.items.map((it) => {
       const orderedUnits = Math.max(0, Math.round(it.orderedUnits));
+      if (it.activityTotals) {
+        const { packed, dispatched, uom } = it.activityTotals;
+        const asQty = (value: number) => Math.round(value * 100) / 100;
+        const orderedQty = asQty(Number(it.orderedQtyRaw ?? (it.isGrossUnit ? orderedUnits / 144 : orderedUnits / 100)));
+        const units = splitOrderDemand(Math.round(orderedQty * 100), Math.round(packed.qty * 100), Math.round(dispatched.qty * 100));
+        const orderedPcs = it.isGrossUnit ? orderedUnits : 0;
+        const pieces = splitOrderDemand(orderedPcs, Math.max(0, packed.pcs), dispatched.pcs);
+        const cartons = (pcs: number, cents: number) => it.isGrossUnit
+          ? snapFloat(pcs / it.pcsPerCarton)
+          : it.grossPerCarton > 0 ? snapFloat(cents / 100 / it.grossPerCarton) : 0;
+        const excessQty = asQty(dispatched.qty - units.fulfilled / 100);
+        const reportedDispatchedPcs = pieces.fulfilled;
+        return {
+          key: it.key,
+          itemId: it.itemId,
+          itemCode: it.itemCode,
+          itemName: it.itemName,
+          activityTotals: it.activityTotals,
+          orderedQty,
+          orderedPcs,
+          orderedCartons: cartons(orderedPcs, orderedQty * 100),
+          packedQty: packed.qty,
+          packedPcs: packed.pcs,
+          packedCartons: packed.cartons,
+          dispatchedQty: units.fulfilled / 100,
+          dispatchedPcs: reportedDispatchedPcs,
+          dispatchedCartons: excessQty > 0 ? cartons(reportedDispatchedPcs, units.fulfilled) : dispatched.cartons,
+          readyToDispatchQty: units.ready / 100,
+          readyToDispatchPcs: pieces.ready,
+          readyToDispatchCartons: cartons(pieces.ready, units.ready),
+          remainingPendingQty: units.pending / 100,
+          remainingPendingPcs: pieces.pending,
+          remainingPendingCartons: cartons(pieces.pending, units.pending),
+          toPackQty: units.toPack / 100,
+          toPackPcs: pieces.toPack,
+          toPackCartons: cartons(pieces.toPack, units.toPack),
+          excessDispatchQty: excessQty,
+          overDispatchedQty: asQty(Math.max(0, dispatched.qty - packed.qty)),
+          overDispatchedPcs: Math.max(0, dispatched.pcs - packed.pcs),
+          overDispatchedCartons: asQty(Math.max(0, dispatched.cartons - packed.cartons)),
+          pcsPerCarton: it.pcsPerCarton,
+          grossPerCarton: it.grossPerCarton,
+          fulfillmentPct: orderedQty > 0 ? Math.round(units.fulfilled / orderedQty) : 0,
+          isOrderItem: it.isOrderItem,
+          primaryUom: uom,
+          packagingUnitCode: it.packagingUnitCode,
+          isGrossUnit: it.isGrossUnit,
+        };
+      }
       const actualDispatchedUnits = Math.max(0, Math.round(it.dispatchedUnits));
       const recordedPackedUnits = Math.max(0, Math.round(it.packedUnits));
       const packedUnits = soc.isDelivered
@@ -1019,6 +1085,7 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
 
         return {
           key: it.key,
+          itemId: it.itemId,
           itemCode: it.itemCode,
           itemName: it.itemName,
           orderedQty,
@@ -1059,6 +1126,7 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
 
       return {
         key: it.key,
+        itemId: it.itemId,
         itemCode: it.itemCode,
         itemName: it.itemName,
         orderedQty: toNative(orderedUnits),
@@ -1118,17 +1186,13 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
     const totalPackedQty = round2(items.reduce((s, i) => s + i.packedQty, 0));
     const totalDispatchedQty = round2(items.reduce((s, i) => s + i.dispatchedQty, 0));
     const totalReadyToDispatchQty = round2(items.reduce((s, i) => s + i.readyToDispatchQty, 0));
-    const totalPendingQty = soc.isDelivered
-      ? 0
-      : round2(items.reduce((s, i) => s + i.remainingPendingQty, 0));
-    const totalToPackQty = soc.isDelivered
-      ? 0
-      : round2(items.reduce((s, i) => s + i.toPackQty, 0));
+    const totalPendingQty = round2(items.reduce((s, i) => s + i.remainingPendingQty, 0));
+    const totalToPackQty = round2(items.reduce((s, i) => s + i.toPackQty, 0));
     const sumQty = (f: (i: ReconciledSocItemOutput) => number) => round2(items.reduce((s, i) => s + f(i), 0));
     const sumPcs = (f: (i: ReconciledSocItemOutput) => number) => items.reduce((s, i) => s + f(i), 0);
     const sumCtn = (f: (i: ReconciledSocItemOutput) => number) => snapFloat(items.reduce((s, i) => s + f(i), 0));
 
-    const socPct = soc.isDelivered
+    const socPct = soc.isDelivered && !items.some((it) => it.activityTotals)
       ? 100
       : totalOrderedQty > 0
       ? Math.min(100, Math.round((totalDispatchedQty / totalOrderedQty) * 100))
