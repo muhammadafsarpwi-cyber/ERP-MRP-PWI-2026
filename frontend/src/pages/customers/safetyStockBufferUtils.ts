@@ -832,23 +832,12 @@ export interface ReconciledSocItemOutput {
   toPackQty: number;
   toPackPcs: number;
   toPackCartons: number;
+  /** Posted dispatch above ordered demand, excluded from the demand split. */
+  excessDispatchQty?: number;
   /** Dispatched beyond this SOC's own packed quantity (open SOCs only). */
   overDispatchedQty?: number;
   overDispatchedPcs?: number;
   overDispatchedCartons?: number;
-  /**
-   * Customer-level stock view: Ready to Dispatch / To Pack after the customer's
-   * over-dispatched SOCs are covered from the packed surplus of its other SOCs
-   * (same item). Summed per customer or item this equals total packed minus total
-   * dispatched, i.e. the physical FG still in the warehouse. Per-SOC rows show the
-   * SOC's own figures instead; the packed quantity itself is never moved.
-   */
-  stockReadyToDispatchQty?: number;
-  stockReadyToDispatchPcs?: number;
-  stockReadyToDispatchCartons?: number;
-  stockToPackQty?: number;
-  stockToPackPcs?: number;
-  stockToPackCartons?: number;
   pcsPerCarton: number;
   grossPerCarton: number;
   fulfillmentPct: number;
@@ -887,6 +876,8 @@ export interface ReconciledSocOutput {
   totalDispatchedPcs: number;
   totalDispatchedCartons: number;
   totalReadyToDispatchQty: number;
+  /** @deprecated Use totalReadyToDispatchQty for the same SOC demand balance. */
+  totalStockReadyToDispatchQty?: number;
   totalReadyToDispatchPcs: number;
   totalReadyToDispatchCartons: number;
   totalPendingQty: number;
@@ -898,33 +889,20 @@ export interface ReconciledSocOutput {
   totalOverDispatchedQty?: number;
   totalOverDispatchedPcs?: number;
   totalOverDispatchedCartons?: number;
-  totalStockReadyToDispatchQty?: number;
-  totalStockReadyToDispatchPcs?: number;
-  totalStockReadyToDispatchCartons?: number;
-  totalStockToPackQty?: number;
-  totalStockToPackPcs?: number;
-  totalStockToPackCartons?: number;
   fulfillmentPct: number;
   items: ReconciledSocItemOutput[];
 }
 
-/**
- * Reconciles a customer's SOC contracts.
- *
- * - Packed Qty of an open SOC is exactly what was packed against it (the same figure
- *   as Daily Packing Entry and Sales Intelligence). It is never reduced to cover
- *   another SOC.
- * - Ready to Dispatch of a SOC = max(0, own packed - own dispatched). When a SOC has
- *   dispatched more than it packed, Ready is 0 and the excess is reported as
- *   Over-Dispatched.
- * - The `stock*` fields keep the customer-level stock view: an over-dispatched SOC is
- *   covered from the packed surplus of the customer's other SOCs for the same item,
- *   so summed per customer / item: Ready == total packed - total dispatched.
- * Supports both GRS/PCS/CTN items and non-GRS metric/weight units (e.g. M/COIL, KG/ROLL).
- */
+/** Splits demand within one SOC item, so unfilled demand and packed stock stay with their order. */
+function splitOrderDemand(ordered: number, packed: number, dispatched: number) {
+  const fulfilled = Math.min(ordered, dispatched);
+  const pending = ordered - fulfilled;
+  const ready = Math.min(pending, Math.max(0, packed - dispatched));
+  return { fulfilled, pending, ready, toPack: pending - ready };
+}
+
+/** Reconciles GRS items in pieces and other units in hundredths of their primary UOM. */
 export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): ReconciledSocOutput[] {
-  // Deep-clone working state so input is not mutated.
-  // For non-GRS items (M, KG, etc.), convert native units to integer centi-units (* 100) for exact transfer math.
   const working = rawSocs.map((soc) => {
     const isDelivered =
       String(soc.status || '').toUpperCase() === 'DELIVERED' ||
@@ -968,7 +946,6 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
             packagingUnitCode: normalizeUomCode(it.packagingUnitCode) || 'CTN',
             orderedUnits,
             packedUnits,
-            stockPackedUnits: packedUnits,
             dispatchedUnits,
             pcsPerCarton: it.pcsPerCarton > 0 ? it.pcsPerCarton : resolveExactPcsPerCarton(it.grossPerCarton, it.itemCode, it.itemName),
             grossPerCarton: it.grossPerCarton > 0 ? it.grossPerCarton : 10,
@@ -988,7 +965,6 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
           packagingUnitCode: normalizeUomCode(it.packagingUnitCode) || 'PKG',
           orderedUnits,
           packedUnits,
-          stockPackedUnits: packedUnits,
           dispatchedUnits,
           pcsPerCarton: 0,
           grossPerCarton: it.grossPerCarton > 0 ? it.grossPerCarton : 0,
@@ -997,71 +973,19 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
     };
   });
 
-  // Customer-level stock view only (stockPackedUnits): cover each over-dispatched SOC
-  // from the packed surplus of the customer's other SOCs for the same item.
-  // packedUnits (the SOC's own Packed Qty) is left untouched.
-  const itemCodes = new Set<string>();
-  for (const soc of working) {
-    for (const it of soc.items) {
-      itemCodes.add(normCodeKey(it.itemCode));
-    }
-  }
-
-  for (const itemKey of itemCodes) {
-    const entries: Array<{ soc: (typeof working)[number]; item: (typeof working)[number]['items'][number] }> = [];
-    for (const soc of working) {
-      for (const it of soc.items) {
-        if (normCodeKey(it.itemCode) === itemKey) {
-          entries.push({ soc, item: it });
-        }
-      }
-    }
-    if (entries.length < 2) continue;
-
-    const needers = entries
-      .filter((e) => e.item.dispatchedUnits > e.item.stockPackedUnits)
-      .sort((a, b) => Number(b.soc.isDelivered) - Number(a.soc.isDelivered));
-
-    for (const needer of needers) {
-      let deficit = needer.item.dispatchedUnits - needer.item.stockPackedUnits;
-      if (deficit <= 0) continue;
-
-      for (const donor of entries) {
-        if (donor === needer || deficit <= 0) continue;
-        const surplus = Math.max(0, donor.item.stockPackedUnits - donor.item.dispatchedUnits);
-        if (surplus <= 0) continue;
-        const take = Math.min(deficit, surplus);
-        donor.item.stockPackedUnits -= take;
-        needer.item.stockPackedUnits += take;
-        deficit -= take;
-      }
-    }
-  }
-
   // Finalize exact quantities, packaging counts, Ready to Dispatch, and Remaining Order Balance
   const finalized: ReconciledSocOutput[] = working.map((soc) => {
     const items: ReconciledSocItemOutput[] = soc.items.map((it) => {
       const orderedUnits = Math.max(0, Math.round(it.orderedUnits));
-      const dispatchedUnits = Math.max(0, Math.round(it.dispatchedUnits));
-      // Own Packed Qty: exactly what was packed against this SOC. A Delivered / Closed SOC
-      // counts as fully packed (same rule as Sales Intelligence Order Fulfillment).
-      let packedUnits = Math.max(0, Math.round(it.packedUnits));
-      let stockPackedUnits = Math.max(0, Math.round(it.stockPackedUnits));
-      if (soc.isDelivered) {
-        packedUnits = Math.max(packedUnits, dispatchedUnits, orderedUnits);
-        stockPackedUnits = Math.max(stockPackedUnits, dispatchedUnits, orderedUnits);
-      }
-
-      const readyUnits = soc.isDelivered ? 0 : Math.max(0, packedUnits - dispatchedUnits);
-      const overDispatchedUnits = soc.isDelivered ? 0 : Math.max(0, dispatchedUnits - packedUnits);
-      const remainingUnits = soc.isDelivered ? 0 : Math.max(0, orderedUnits - dispatchedUnits);
-      const toPackUnits = soc.isDelivered
-        ? 0
-        : Math.max(0, orderedUnits - Math.max(packedUnits, dispatchedUnits));
-      const stockReadyUnits = soc.isDelivered ? 0 : Math.max(0, stockPackedUnits - dispatchedUnits);
-      const stockToPackUnits = soc.isDelivered
-        ? 0
-        : Math.max(0, orderedUnits - Math.max(stockPackedUnits, dispatchedUnits));
+      const actualDispatchedUnits = Math.max(0, Math.round(it.dispatchedUnits));
+      const recordedPackedUnits = Math.max(0, Math.round(it.packedUnits));
+      const packedUnits = soc.isDelivered
+        ? Math.max(recordedPackedUnits, actualDispatchedUnits, orderedUnits)
+        : recordedPackedUnits;
+      const {
+        fulfilled: dispatchedUnits, pending: remainingUnits, ready: readyUnits, toPack: toPackUnits,
+      } = splitOrderDemand(orderedUnits, packedUnits, actualDispatchedUnits);
+      const overDispatchedUnits = soc.isDelivered ? 0 : Math.max(0, actualDispatchedUnits - packedUnits);
 
       const itemPct =
         orderedUnits > 0
@@ -1083,28 +1007,15 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
 
         const orderedQty = hasRawOrdered ? round2(Number(it.orderedQtyRaw)) : toGrs(orderedUnits);
         const rawDispQty = hasRawDispatched
-          ? round2(Number(it.dispatchedQtyRaw || 0))
-          : toGrs(dispatchedUnits);
-        const dispatchedQty = soc.isDelivered ? Math.max(rawDispQty, orderedQty) : rawDispQty;
-        const readyToDispatchQty = toGrs(readyUnits);
-        const rawPackedGrs = toGrs(packedUnits);
-        const packedQty = soc.isDelivered
-          ? Math.max(rawPackedGrs, dispatchedQty, orderedQty)
-          : rawPackedGrs;
-        const remainingPendingQty = soc.isDelivered
-          ? 0
-          : Math.max(0, round2(orderedQty - dispatchedQty));
-        const toPackQty = soc.isDelivered
-          ? 0
-          : hasRawOrdered
-          ? Math.max(0, round2(remainingPendingQty - readyToDispatchQty))
-          : toGrs(toPackUnits);
-        const stockReadyToDispatchQty = toGrs(stockReadyUnits);
-        const stockToPackQty = soc.isDelivered
-          ? 0
-          : hasRawOrdered
-          ? Math.max(0, round2(remainingPendingQty - stockReadyToDispatchQty))
-          : toGrs(stockToPackUnits);
+          ? Math.max(0, round2(Number(it.dispatchedQtyRaw || 0)))
+          : toGrs(actualDispatchedUnits);
+        const actualDispatchedQty = soc.isDelivered ? Math.max(rawDispQty, orderedQty) : rawDispQty;
+        const packedQty = soc.isDelivered ? Math.max(toGrs(packedUnits), actualDispatchedQty) : toGrs(packedUnits);
+        const { fulfilled, pending, ready, toPack } = splitOrderDemand(orderedQty, packedQty, actualDispatchedQty);
+        const dispatchedQty = round2(fulfilled);
+        const readyToDispatchQty = round2(ready);
+        const remainingPendingQty = round2(pending);
+        const toPackQty = round2(toPack);
 
         return {
           key: it.key,
@@ -1128,15 +1039,10 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
           toPackQty,
           toPackPcs: toPackUnits,
           toPackCartons: toCtn(toPackUnits),
+          excessDispatchQty: round2(actualDispatchedQty - dispatchedQty),
           overDispatchedQty: toGrs(overDispatchedUnits),
           overDispatchedPcs: overDispatchedUnits,
           overDispatchedCartons: toCtn(overDispatchedUnits),
-          stockReadyToDispatchQty,
-          stockReadyToDispatchPcs: stockReadyUnits,
-          stockReadyToDispatchCartons: toCtn(stockReadyUnits),
-          stockToPackQty,
-          stockToPackPcs: stockToPackUnits,
-          stockToPackCartons: toCtn(stockToPackUnits),
           pcsPerCarton,
           grossPerCarton: it.grossPerCarton,
           fulfillmentPct: soc.isDelivered ? 100 : itemPct,
@@ -1173,15 +1079,10 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
         toPackQty: toNative(toPackUnits),
         toPackPcs: 0,
         toPackCartons: toPkg(toPackUnits),
+        excessDispatchQty: toNative(actualDispatchedUnits - dispatchedUnits),
         overDispatchedQty: toNative(overDispatchedUnits),
         overDispatchedPcs: 0,
         overDispatchedCartons: toPkg(overDispatchedUnits),
-        stockReadyToDispatchQty: toNative(stockReadyUnits),
-        stockReadyToDispatchPcs: 0,
-        stockReadyToDispatchCartons: toPkg(stockReadyUnits),
-        stockToPackQty: toNative(stockToPackUnits),
-        stockToPackPcs: 0,
-        stockToPackCartons: toPkg(stockToPackUnits),
         pcsPerCarton: 0,
         grossPerCarton: pkgSize,
         fulfillmentPct: soc.isDelivered ? 100 : itemPct,
@@ -1253,6 +1154,7 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
       totalDispatchedPcs,
       totalDispatchedCartons,
       totalReadyToDispatchQty,
+      totalStockReadyToDispatchQty: totalReadyToDispatchQty,
       totalReadyToDispatchPcs,
       totalReadyToDispatchCartons,
       totalPendingQty,
@@ -1264,12 +1166,6 @@ export function reconcileCustomerSocContracts(rawSocs: ReconcilableSocInput[]): 
       totalOverDispatchedQty: sumQty((i) => i.overDispatchedQty ?? 0),
       totalOverDispatchedPcs: sumPcs((i) => i.overDispatchedPcs ?? 0),
       totalOverDispatchedCartons: sumCtn((i) => i.overDispatchedCartons ?? 0),
-      totalStockReadyToDispatchQty: sumQty((i) => i.stockReadyToDispatchQty ?? 0),
-      totalStockReadyToDispatchPcs: sumPcs((i) => i.stockReadyToDispatchPcs ?? 0),
-      totalStockReadyToDispatchCartons: sumCtn((i) => i.stockReadyToDispatchCartons ?? 0),
-      totalStockToPackQty: soc.isDelivered ? 0 : sumQty((i) => i.stockToPackQty ?? 0),
-      totalStockToPackPcs: sumPcs((i) => i.stockToPackPcs ?? 0),
-      totalStockToPackCartons: sumCtn((i) => i.stockToPackCartons ?? 0),
       fulfillmentPct: socPct,
       items,
     };
@@ -1455,18 +1351,18 @@ export function buildUnifiedItemRollupFromCustomers(params: {
         entry._dispatchedPieces += Number(sIt.dispatchedPcs || 0);
         entry.totalDispatchedCartons += Number(sIt.dispatchedCartons || 0);
 
-        // Item totals use the customer-level stock view (packed - dispatched across SOCs).
-        entry.readyFgrGross += Number(sIt.stockReadyToDispatchQty ?? sIt.readyToDispatchQty ?? 0);
-        entry.readyFgrPieces += Number(sIt.stockReadyToDispatchPcs ?? sIt.readyToDispatchPcs ?? 0);
-        entry.readyFgrCartons += Number(sIt.stockReadyToDispatchCartons ?? sIt.readyToDispatchCartons ?? 0);
+        // Items use the same SOC line allocations as the customer totals.
+        entry.readyFgrGross += Number(sIt.readyToDispatchQty ?? 0);
+        entry.readyFgrPieces += Number(sIt.readyToDispatchPcs ?? 0);
+        entry.readyFgrCartons += Number(sIt.readyToDispatchCartons ?? 0);
 
         entry.undispatchedGross += Number(sIt.remainingPendingQty || 0);
         entry.undispatchedPieces += Number(sIt.remainingPendingPcs || 0);
         entry.undispatchedCartons += Number(sIt.remainingPendingCartons || 0);
 
-        entry.balancePendingGross += Number(sIt.stockToPackQty ?? sIt.toPackQty ?? 0);
-        entry.balancePendingPieces += Number(sIt.stockToPackPcs ?? sIt.toPackPcs ?? 0);
-        entry.balancePendingCartons += Number(sIt.stockToPackCartons ?? sIt.toPackCartons ?? 0);
+        entry.balancePendingGross += Number(sIt.toPackQty ?? 0);
+        entry.balancePendingPieces += Number(sIt.toPackPcs ?? 0);
+        entry.balancePendingCartons += Number(sIt.toPackCartons ?? 0);
 
         const cid = cust.id || cust.name;
         if (cid && !entry._custIds.has(cid)) {

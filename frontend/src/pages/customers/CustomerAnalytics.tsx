@@ -83,15 +83,10 @@ export interface SocItemDetail {
   orderedQtyRaw?: number;
   packedQtyRaw?: number;
   dispatchedQtyRaw?: number;
+  excessDispatchQty?: number;
   overDispatchedQty?: number;
   overDispatchedPcs?: number;
   overDispatchedCartons?: number;
-  stockReadyToDispatchQty?: number;
-  stockReadyToDispatchPcs?: number;
-  stockReadyToDispatchCartons?: number;
-  stockToPackQty?: number;
-  stockToPackPcs?: number;
-  stockToPackCartons?: number;
   totalPackedGross?: number;
   totalPackedCartons?: number;
   warehouseFgrGross?: number;
@@ -126,12 +121,6 @@ export interface SocContractSummary {
   totalOverDispatchedQty?: number;
   totalOverDispatchedPcs?: number;
   totalOverDispatchedCartons?: number;
-  totalStockReadyToDispatchQty?: number;
-  totalStockReadyToDispatchPcs?: number;
-  totalStockReadyToDispatchCartons?: number;
-  totalStockToPackQty?: number;
-  totalStockToPackPcs?: number;
-  totalStockToPackCartons?: number;
   primaryUom?: string;
   packagingUnitCode?: string;
 }
@@ -149,6 +138,7 @@ interface CustomerStat {
   totalDispatchedCartons: number;
   totalOrderValue: number;
   pendingGross: number;
+  remainingToPackGross?: number;
   fulfillmentPct: number;
   readyToDispatchGross: number;
   readyToDispatchCartons: number;
@@ -166,6 +156,7 @@ interface CustomerStat {
   dispatchedUomBuckets?: AnalyticsUomBucket[];
   readyUomBuckets?: AnalyticsUomBucket[];
   pendingUomBuckets?: AnalyticsUomBucket[];
+  toPackUomBuckets?: AnalyticsUomBucket[];
 }
 
 export interface ItemCustomerRef {
@@ -261,7 +252,7 @@ interface ItemStat {
   warehouseFgrGross?: number;
 }
 
-const CUSTOMER_ANALYTICS_SNAPSHOT_PREFIX = 'customer_analytics_snapshot_v2_';
+const CUSTOMER_ANALYTICS_SNAPSHOT_PREFIX = 'customer_analytics_snapshot_v3_';
 const CUSTOMER_ANALYTICS_MASTERS_KEY = 'customer_analytics_masters_v2';
 
 function purgeLegacyAnalyticsSessionCache() {
@@ -661,6 +652,8 @@ const fmtNum = (n: number, dec = 0) =>
   n === undefined || n === null || isNaN(n)
     ? '—'
     : n.toLocaleString('en-PK', { maximumFractionDigits: dec, minimumFractionDigits: dec });
+
+const fmtDemandQty = (qty: number) => qty.toLocaleString('en-PK', { maximumFractionDigits: 2 });
 
 function getCustomerDisplayName(c: any): string {
   if (!c) return '';
@@ -1854,41 +1847,18 @@ const CustomerAnalytics: React.FC = () => {
         const rawSocs = custSocMap.get(c.id) || [];
         const finalizedSocs: SocContractSummary[] = reconcileCustomerSocContracts(rawSocs);
 
-        // System-wide strict sync: Customer Card figures MUST match actual reconciled deliveries & packing
-        const totalOrderedGross = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalOrderedQty, 0) * 100) / 100
-          : Math.round(c.totalOrderedGross * 100) / 100;
-        const totalDispatchedGross = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalDispatchedQty, 0) * 100) / 100
-          : Math.round(c.totalDispatchedGross * 100) / 100;
-        const totalDispatchedCartons = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalDispatchedCartons, 0) * 10) / 10
-          : Math.round(c.totalDispatchedCartons);
-        const totalPackedGross = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalPackedQty, 0) * 100) / 100
-          : Math.round(packed.gross * 100) / 100;
-        const totalPackedCartons = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalPackedCartons, 0) * 10) / 10
-          : packed.gross > 0 && packed.cartons > 0
-          ? Math.round((totalPackedGross / packed.gross) * packed.cartons)
-          : Math.round(totalPackedGross / 10);
-        const pendingGross = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + x.totalPendingQty, 0) * 100) / 100
-          : Math.max(0, Math.round((totalOrderedGross - totalDispatchedGross) * 100) / 100);
-        const totalOrders = finalizedSocs.length > 0 ? finalizedSocs.length : c.totalOrders;
-
-        // Ready to dispatch = exact sum of undispatched packed FG across open SOCs
-        // Customer level = total packed - total dispatched (stock view): an over-dispatched SOC
-        // is covered by the packed surplus of the customer's other SOCs, so this is the physical
-        // FG still in the warehouse. Each SOC row keeps its own Packed / Ready figures.
-        const readyToDispatchGross = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + (x.totalStockReadyToDispatchQty ?? x.totalReadyToDispatchQty), 0) * 100) / 100
-          : Math.max(0, Math.round((totalPackedGross - totalDispatchedGross) * 100) / 100);
-        const readyToDispatchCartons = finalizedSocs.length > 0
-          ? Math.round(finalizedSocs.reduce((s, x) => s + (x.totalStockReadyToDispatchCartons ?? x.totalReadyToDispatchCartons), 0) * 10) / 10
-          : totalPackedGross > 0 && packed.cartons > 0
-          ? Math.round((readyToDispatchGross / totalPackedGross) * packed.cartons)
-          : Math.round(readyToDispatchGross / 10);
+        const sumSocTotals = (getQty: (soc: SocContractSummary) => number) =>
+          Math.round(finalizedSocs.reduce((sum, soc) => sum + getQty(soc), 0) * 100) / 100;
+        const totalOrderedGross = sumSocTotals((soc) => soc.totalOrderedQty);
+        const totalDispatchedGross = sumSocTotals((soc) => soc.totalDispatchedQty);
+        const totalDispatchedCartons = sumSocTotals((soc) => soc.totalDispatchedCartons);
+        const totalPackedGross = sumSocTotals((soc) => soc.totalPackedQty);
+        const totalPackedCartons = sumSocTotals((soc) => soc.totalPackedCartons);
+        const pendingGross = sumSocTotals((soc) => soc.totalPendingQty);
+        const remainingToPackGross = sumSocTotals((soc) => soc.totalToPackQty);
+        const readyToDispatchGross = sumSocTotals((soc) => soc.totalReadyToDispatchQty);
+        const readyToDispatchCartons = sumSocTotals((soc) => soc.totalReadyToDispatchCartons);
+        const totalOrders = finalizedSocs.length || c.totalOrders;
 
         const custFulfillmentPct =
           totalOrderedGross > 0
@@ -1907,10 +1877,13 @@ const CustomerAnalytics: React.FC = () => {
           socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.dispatchedQty })),
         );
         const readyUomBuckets = summarizeUomBuckets(
-          socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.stockReadyToDispatchQty ?? it.readyToDispatchQty })),
+          socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.readyToDispatchQty })),
         );
         const pendingUomBuckets = summarizeUomBuckets(
           socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.remainingPendingQty })),
+        );
+        const toPackUomBuckets = summarizeUomBuckets(
+          socItemsFlat.map((it) => ({ unitCode: it.primaryUom || divFallbackUnit, qty: it.toPackQty })),
         );
         const primaryUom =
           orderedUomBuckets[0]?.unitCode ||
@@ -1932,6 +1905,7 @@ const CustomerAnalytics: React.FC = () => {
           totalPackedGross,
           totalPackedCartons,
           pendingGross,
+          remainingToPackGross,
           fulfillmentPct: custFulfillmentPct,
           readyToDispatchGross,
           readyToDispatchCartons,
@@ -1946,6 +1920,7 @@ const CustomerAnalytics: React.FC = () => {
           dispatchedUomBuckets,
           readyUomBuckets,
           pendingUomBuckets,
+          toPackUomBuckets,
         };
       });
 
@@ -2390,8 +2365,33 @@ const CustomerAnalytics: React.FC = () => {
       return buckets.map((b) => `${fmtNum(b.value, b.decimals)} ${b.unitCode}`).join(' · ');
     }
     const unit = buckets?.[0]?.unitCode || unitFallback || activeDivisionUnitFallback || 'GRS';
-    const numStr = fmtNum(val, 0);
+    const numStr = fmtDemandQty(val);
     return showSuffix || !activeDivisionUnitFallback ? `${numStr} ${unit}` : numStr;
+  };
+
+  const customerDemandSegments = (customer: CustomerStat, unit: string) => {
+    const inUnit = (total: number, buckets?: AnalyticsUomBucket[]) =>
+      buckets?.length ? buckets.find((bucket) => bucket.unitCode === unit)?.value ?? 0 : total;
+    const demand = inUnit(customer.totalOrderedGross, customer.orderedUomBuckets);
+    const dispatched = inUnit(customer.totalDispatchedGross, customer.dispatchedUomBuckets);
+    const ready = inUnit(customer.readyToDispatchGross, customer.readyUomBuckets);
+    const toPack = inUnit(customer.remainingToPackGross ?? 0, customer.toPackUomBuckets);
+    const asPercent = (qty: number) => demand > 0 ? qty / demand * 100 : 0;
+    return { demand, dispatchedPct: asPercent(dispatched), readyPct: asPercent(ready), toPackPct: asPercent(toPack) };
+  };
+
+  const renderCustomerDemandProgress = (customer: CustomerStat) => {
+    const unit = customer.primaryUom || activeDivisionUnitFallback || 'GRS';
+    const { demand, dispatchedPct, readyPct, toPackPct } = customerDemandSegments(customer, unit);
+    return (
+      <Tooltip title={`Demand: ${formatCustomerMetric(customer.totalOrderedGross, unit, customer.orderedUomBuckets, true)} · Dispatched: ${formatCustomerMetric(customer.totalDispatchedGross, unit, customer.dispatchedUomBuckets, true)} · Ready to Dispatch: ${formatCustomerMetric(customer.readyToDispatchGross, unit, customer.readyUomBuckets, true)} · Remaining to Pack: ${formatCustomerMetric(customer.remainingToPackGross ?? 0, unit, customer.toPackUomBuckets, true)}`}>
+        <Progress size="small" showInfo={false} percent={dispatchedPct + readyPct}
+          success={{ percent: dispatchedPct, strokeColor: token.colorPrimary }}
+          strokeColor={token.colorSuccess}
+          trailColor={demand > 0 && toPackPct > 0 ? token.colorWarningBg : token.colorFillSecondary}
+        />
+      </Tooltip>
+    );
   };
 
   const tableColumns = [
@@ -2479,7 +2479,7 @@ const CustomerAnalytics: React.FC = () => {
         const unit = c.readyUomBuckets?.[0]?.unitCode || c.primaryUom || activeDivisionUnitFallback || 'GRS';
         const pkgLabel = c.packagingUnitCode || 'CTN';
         return (
-          <span style={{ fontWeight: 700, color: c.readyToDispatchGross > 0 ? '#0284c7' : 'var(--theme-text-muted, #94a3b8)' }}>
+          <span style={{ fontWeight: 700, color: c.readyToDispatchGross > 0 ? token.colorSuccessText : token.colorTextSecondary }}>
             {c.readyToDispatchGross > 0
               ? `${formatCustomerMetric(c.readyToDispatchGross, c.primaryUom, c.readyUomBuckets, true)}${c.readyToDispatchCartons ? ` (${fmtNum(c.readyToDispatchCartons, 0)} ${pkgLabel})` : ''}`
               : `0 ${unit}`}
@@ -2488,13 +2488,13 @@ const CustomerAnalytics: React.FC = () => {
       },
     },
     {
-      title: `PENDING${unitHdrSuffix}`,
+      title: `REMAINING TO PACK${unitHdrSuffix}`,
       key: 'pending',
-      width: 135,
+      width: 155,
       align: 'right' as const,
       render: (_: any, c: CustomerStat) => (
-        <span style={{ fontWeight: 700, color: c.pendingGross > 0 ? '#f59e0b' : '#10b981' }}>
-          {c.pendingGross > 0 ? formatCustomerMetric(c.pendingGross, c.primaryUom, c.pendingUomBuckets) : '✅ 0'}
+        <span style={{ fontWeight: 700, color: token.colorWarningText }}>
+          {formatCustomerMetric(c.remainingToPackGross ?? 0, c.primaryUom, c.toPackUomBuckets)}
         </span>
       ),
     },
@@ -2502,19 +2502,12 @@ const CustomerAnalytics: React.FC = () => {
       title: 'FULFILLMENT',
       key: 'fulfillment',
       width: 160,
-      render: (_: any, c: CustomerStat) => {
-        const clr = getFulfillmentColor(c.fulfillmentPct);
-        return (
-          <div>
-            <Progress
-              percent={c.fulfillmentPct}
-              size="small"
-              strokeColor={clr}
-              format={(p) => <span style={{ fontSize: 10, fontWeight: 700, color: clr }}>{p}%</span>}
-            />
-          </div>
-        );
-      },
+      render: (_: any, c: CustomerStat) => (
+        <div>
+          <span style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary }}>{c.fulfillmentPct}% Dispatched</span>
+          {renderCustomerDemandProgress(c)}
+        </div>
+      ),
     },
     {
       title: 'TOP ITEM',
@@ -2883,16 +2876,16 @@ const CustomerAnalytics: React.FC = () => {
           <div className="ca-chart-toggles">
             <div className="ca-chart-legend">
               <span className="ca-legend-item">
-                <span className="ca-legend-dot ca-legend-dispatched" />
+                <span className="ca-legend-dot ca-legend-dispatched" style={{ background: token.colorPrimary }} />
                 <span>Dispatched (Solid)</span>
               </span>
               <span className="ca-legend-item">
-                <span className="ca-legend-dot ca-legend-ready" />
+                <span className="ca-legend-dot ca-legend-ready" style={{ background: token.colorSuccess }} />
                 <span>Ready to Dispatch (Packed)</span>
               </span>
               <span className="ca-legend-item">
-                <span className="ca-legend-dot ca-legend-ordered" />
-                <span>Ordered Demand</span>
+                <span className="ca-legend-dot ca-legend-ordered" style={{ background: token.colorWarningBg, borderColor: token.colorWarningBorder }} />
+                <span>Remaining to Pack</span>
               </span>
             </div>
 
@@ -2924,29 +2917,18 @@ const CustomerAnalytics: React.FC = () => {
                 const orderedGross = c.totalOrderedGross || 0;
                 const dispatchedGross = c.totalDispatchedGross || 0;
                 const readyGross = c.readyToDispatchGross || 0;
-                const pendingGross = c.pendingGross ?? Math.max(0, orderedGross - dispatchedGross);
+                const pendingGross = c.remainingToPackGross ?? 0;
                 const cUnit = c.primaryUom || activeDivisionUnitFallback || 'GRS';
-
-                const sameUnitPeers = customers.filter(
-                  (x) => !x.isSafetyStock && (x.primaryUom || activeDivisionUnitFallback || 'GRS') === cUnit,
-                );
-                const maxVol = Math.max(
-                  ...sameUnitPeers.map((x) =>
-                    Math.max(x.totalOrderedGross, (x.totalDispatchedGross || 0) + (x.readyToDispatchGross || 0)),
-                  ),
-                  1,
-                );
-                const envelopeTotal = Math.max(orderedGross, dispatchedGross + readyGross);
-                const capsuleWidth = Math.min(100, Math.max(8, (envelopeTotal / maxVol) * 100));
-
-                const dispatchedPct = envelopeTotal > 0 ? (dispatchedGross / envelopeTotal) * 100 : 0;
-                const readyPct = envelopeTotal > 0 ? (readyGross / envelopeTotal) * 100 : 0;
-                const pendingPct = Math.max(0, 100 - dispatchedPct - readyPct);
+                const { demand, dispatchedPct, readyPct, toPackPct } = customerDemandSegments(c, cUnit);
+                const maxVol = Math.max(1, ...customers
+                  .filter((peer) => !peer.isSafetyStock && (peer.primaryUom || activeDivisionUnitFallback || 'GRS') === cUnit)
+                  .map((peer) => customerDemandSegments(peer, cUnit).demand));
+                const capsuleWidth = Math.min(100, Math.max(8, demand / maxVol * 100));
                 const clr = COLORS[i % COLORS.length];
                 const orderedStr = formatCustomerMetric(orderedGross, cUnit, c.orderedUomBuckets, true);
                 const dispatchedStr = formatCustomerMetric(dispatchedGross, cUnit, c.dispatchedUomBuckets, true);
                 const readyStr = formatCustomerMetric(readyGross, cUnit, c.readyUomBuckets, true);
-                const pendingStr = formatCustomerMetric(pendingGross, cUnit, c.pendingUomBuckets, true);
+                const pendingStr = formatCustomerMetric(pendingGross, cUnit, c.toPackUomBuckets, true);
 
                 return (
                   <div key={c.id} className="ca-dual-row">
@@ -2968,10 +2950,10 @@ const CustomerAnalytics: React.FC = () => {
                           title={
                             <div>
                               <div style={{ fontWeight: 800, marginBottom: 4 }}>{c.name}</div>
-                              <div>📦 Ordered Demand: <strong>{orderedStr}</strong></div>
-                              <div style={{ color: '#818cf8' }}>🚚 Dispatched: <strong>{dispatchedStr}</strong> ({Math.round((dispatchedGross / Math.max(orderedGross, 1)) * 100)}%)</div>
-                              <div style={{ color: '#34d399' }}>🛡️ Ready to Dispatch: <strong>{readyStr}</strong> ({Math.round((readyGross / Math.max(orderedGross, 1)) * 100)}%)</div>
-                              <div style={{ color: '#fbbf24' }}>⏳ Pending Production: <strong>{pendingStr}</strong></div>
+                              <div>Demand: <strong>{orderedStr}</strong></div>
+                              <div style={{ color: token.colorPrimary }}>Dispatched: <strong>{dispatchedStr}</strong> ({Math.round(dispatchedPct)}%)</div>
+                              <div style={{ color: token.colorSuccess }}>Ready to Dispatch: <strong>{readyStr}</strong> ({Math.round(readyPct)}%)</div>
+                              <div style={{ color: token.colorWarning }}>Remaining to Pack: <strong>{pendingStr}</strong></div>
                             </div>
                           }
                         >
@@ -2982,19 +2964,19 @@ const CustomerAnalytics: React.FC = () => {
                             {dispatchedPct > 0 && (
                               <div
                                 className="ca-seg-dispatched"
-                                style={{ width: `${dispatchedPct}%` }}
+                                style={{ width: `${dispatchedPct}%`, background: token.colorPrimary, boxShadow: 'none' }}
                               />
                             )}
                             {readyPct > 0 && (
                               <div
                                 className="ca-seg-ready"
-                                style={{ width: `${readyPct}%` }}
+                                style={{ width: `${readyPct}%`, background: token.colorSuccess, borderColor: token.colorBorder, boxShadow: 'none' }}
                               />
                             )}
-                            {pendingPct > 0 && (
+                            {toPackPct > 0 && (
                               <div
                                 className="ca-seg-pending"
-                                style={{ width: `${pendingPct}%` }}
+                                style={{ width: `${toPackPct}%`, background: token.colorWarningBg, flexGrow: 0 }}
                               />
                             )}
                           </div>
@@ -3003,21 +2985,17 @@ const CustomerAnalytics: React.FC = () => {
 
                       <div className="ca-multi-submetrics">
                         <span className="ca-submetric-pill">
-                          <span>📦 Demand:</span> <strong>{orderedStr}</strong>
+                          <span>Demand:</span> <strong>{orderedStr}</strong>
                         </span>
                         <span className="ca-submetric-pill pill-dispatched">
-                          <span>🚚 Dispatched:</span> <strong>{dispatchedStr}</strong>
+                          <span>Dispatched:</span> <strong>{dispatchedStr}</strong>
                         </span>
-                        {readyGross > 0 && (
-                          <span className="ca-submetric-pill pill-ready">
-                            <span>🛡️ Ready:</span> <strong>{readyStr}</strong>
-                          </span>
-                        )}
-                        {pendingGross > 0 && (
-                          <span className="ca-submetric-pill pill-pending">
-                            <span>⏳ Pending:</span> <strong>{pendingStr}</strong>
-                          </span>
-                        )}
+                        <span className="ca-submetric-pill pill-ready">
+                          <span>Ready to Dispatch:</span> <strong style={{ color: token.colorSuccessText }}>{readyStr}</strong>
+                        </span>
+                        <span className="ca-submetric-pill pill-pending">
+                          <span>Remaining to Pack:</span> <strong style={{ color: token.colorWarningText }}>{pendingStr}</strong>
+                        </span>
                       </div>
                     </div>
 
@@ -3029,12 +3007,12 @@ const CustomerAnalytics: React.FC = () => {
                         {c.fulfillmentPct}% Fulfilled
                       </Tag>
                       {readyGross > 0 && (
-                        <span style={{ fontSize: 10, color: '#10b981', fontWeight: 700 }}>
-                          +{Math.round((readyGross / Math.max(orderedGross, 1)) * 100)}% Packed Ready
+                        <span style={{ fontSize: 10, color: token.colorSuccessText, fontWeight: 700 }}>
+                          {Math.round(readyPct)}% Ready to Dispatch
                         </span>
                       )}
                       <span className="ca-dual-fraction">
-                        {fmtNum(dispatchedGross, 0)} / {fmtNum(orderedGross, 0)} {cUnit}
+                        {dispatchedStr} / {orderedStr}
                       </span>
                     </div>
                   </div>
@@ -3332,13 +3310,7 @@ const CustomerAnalytics: React.FC = () => {
                                 {c.fulfillmentPct}%
                               </span>
                             </div>
-                            <Progress
-                              percent={c.fulfillmentPct}
-                              showInfo={false}
-                              size="small"
-                              strokeColor={accentColor}
-                              style={{ marginBottom: 10 }}
-                            />
+                            <div style={{ marginBottom: token.marginXS }}>{renderCustomerDemandProgress(c)}</div>
 
                             <div className="ca-card-stats">
                               {(() => {
@@ -3375,10 +3347,10 @@ const CustomerAnalytics: React.FC = () => {
                                 )}
                               </div>
                               <div className="ca-stat ca-stat-ready">
-                                <div className="ca-stat-label ca-stat-label-ready">
+                                <div className="ca-stat-label ca-stat-label-ready" style={{ color: token.colorSuccessText }}>
                                   READY TO DISPATCH
                                 </div>
-                                <div className="ca-stat-val ca-stat-val-ready">
+                                <div className="ca-stat-val ca-stat-val-ready" style={{ color: token.colorSuccessText }}>
                                   {c.readyToDispatchGross > 0
                                     ? formatCustomerMetric(c.readyToDispatchGross, cUnit, c.readyUomBuckets, true)
                                     : `0 ${cUnit}`}
@@ -3390,15 +3362,15 @@ const CustomerAnalytics: React.FC = () => {
                                 )}
                               </div>
                               <div className="ca-stat">
-                                <div className="ca-stat-label">Pending</div>
+                                <div className="ca-stat-label">Remaining to Pack</div>
                                 <div
                                   className="ca-stat-val"
                                   style={{
-                                    color: c.pendingGross > 0 ? '#f59e0b' : '#10b981',
+                                    color: token.colorWarningText,
                                     fontWeight: 700,
                                   }}
                                 >
-                                  {c.pendingGross > 0 ? formatCustomerMetric(c.pendingGross, cUnit, c.pendingUomBuckets, true) : '✅ Done'}
+                                  {formatCustomerMetric(c.remainingToPackGross ?? 0, cUnit, c.toPackUomBuckets, true)}
                                 </div>
                               </div>
                               <div className="ca-stat">
@@ -4040,7 +4012,7 @@ const CustomerAnalytics: React.FC = () => {
               </div>
               <div className="ca-soc-kpi-box">
                 <span className="ca-soc-kpi-label">Ready to Dispatch</span>
-                <span className="ca-soc-kpi-val" style={{ color: '#10b981' }}>
+                <span className="ca-soc-kpi-val" style={{ color: token.colorSuccessText }}>
                   {formatCustomerMetric(
                     selectedCustomerModal.readyToDispatchGross,
                     modalFallbackUom,
@@ -4050,17 +4022,17 @@ const CustomerAnalytics: React.FC = () => {
                 </span>
               </div>
               <div className="ca-soc-kpi-box">
-                <span className="ca-soc-kpi-label">Remaining Pending</span>
+                <span className="ca-soc-kpi-label">Remaining to Pack</span>
                 <span
                   className="ca-soc-kpi-val"
                   style={{
-                    color: selectedCustomerModal.pendingGross > 0 ? '#f59e0b' : '#10b981',
+                    color: token.colorWarningText,
                   }}
                 >
                   {formatCustomerMetric(
-                    selectedCustomerModal.pendingGross,
+                    selectedCustomerModal.remainingToPackGross ?? 0,
                     modalFallbackUom,
-                    selectedCustomerModal.pendingUomBuckets,
+                    selectedCustomerModal.toPackUomBuckets,
                     true,
                   )}
                 </span>
@@ -4135,28 +4107,28 @@ const CustomerAnalytics: React.FC = () => {
                             <div className="ca-soc-metric">
                               <span className="ca-soc-metric-lbl">Ordered</span>
                               <span className="ca-soc-metric-val">
-                                {fmtNum(soc.totalOrderedQty, 0)} {cardUom}
+                                {fmtDemandQty(soc.totalOrderedQty)} {cardUom}
                               </span>
                             </div>
                             <div className="ca-soc-metric">
-                              <span className="ca-soc-metric-lbl" style={{ color: '#0d9488' }}>Packed</span>
-                              <span className="ca-soc-metric-val" style={{ color: '#0d9488' }}>
-                                {fmtNum(soc.totalPackedQty, 0)} {cardUom}
+                              <span className="ca-soc-metric-lbl" style={{ color: token.colorTextSecondary }}>Packed</span>
+                              <span className="ca-soc-metric-val" style={{ color: token.colorTextSecondary }}>
+                                {fmtDemandQty(soc.totalPackedQty)} {cardUom}
                               </span>
                             </div>
                             <div className="ca-soc-metric">
-                              <span className="ca-soc-metric-lbl" style={{ color: '#0284c7' }}>Dispatched</span>
-                              <span className="ca-soc-metric-val" style={{ color: '#0284c7' }}>
-                                {fmtNum(soc.totalDispatchedQty, 0)} {cardUom}
+                              <span className="ca-soc-metric-lbl" style={{ color: token.colorPrimaryText }}>Dispatched</span>
+                              <span className="ca-soc-metric-val" style={{ color: token.colorPrimaryText }}>
+                                {fmtDemandQty(soc.totalDispatchedQty)} {cardUom}
                               </span>
                             </div>
                             <div className="ca-soc-metric">
-                              <span className="ca-soc-metric-lbl" style={{ color: '#10b981' }}>Ready FG</span>
-                              <span className="ca-soc-metric-val" style={{ color: '#10b981' }}>
-                                {fmtNum(soc.totalReadyToDispatchQty, 0)} {cardUom}
+                              <span className="ca-soc-metric-lbl" style={{ color: token.colorSuccessText }}>Ready to Dispatch</span>
+                              <span className="ca-soc-metric-val" style={{ color: token.colorSuccessText }}>
+                                {fmtDemandQty(soc.totalReadyToDispatchQty)} {cardUom}
                               </span>
                               {(soc.totalOverDispatchedQty || 0) > 0 && (
-                                <Tooltip title="This SOC has dispatched more than was packed against it. The extra quantity was shipped from stock packed for another SOC.">
+                                <Tooltip title="This SOC dispatched more than was packed against it.">
                                   <Tag color="orange" style={{ marginTop: 2, marginInlineEnd: 0, fontSize: 10, fontWeight: 700 }}>
                                     Over-Dispatched: {fmtNum(soc.totalOverDispatchedQty || 0, 0)} {cardUom}
                                   </Tag>
@@ -4164,12 +4136,12 @@ const CustomerAnalytics: React.FC = () => {
                               )}
                             </div>
                             <div className="ca-soc-metric">
-                              <span className="ca-soc-metric-lbl">Balance</span>
+                              <span className="ca-soc-metric-lbl">Remaining to Pack</span>
                               <span
                                 className="ca-soc-metric-val"
-                                style={{ color: soc.totalPendingQty > 0 ? '#f59e0b' : '#10b981' }}
+                                style={{ color: token.colorWarningText }}
                               >
-                                {soc.totalPendingQty > 0 ? `${fmtNum(soc.totalPendingQty, 0)} ${cardUom}` : `0 ${cardUom}`}
+                                {`${fmtDemandQty(soc.totalToPackQty)} ${cardUom}`}
                               </span>
                             </div>
                           </div>
@@ -4238,21 +4210,21 @@ const CustomerAnalytics: React.FC = () => {
                   </div>
                   <div className="ca-soc-active-right">
                     <span>
-                      Ordered: <strong>{fmtNum(selectedSocContract.totalOrderedQty, 0)} {socUnit}</strong>
+                      Ordered: <strong>{fmtDemandQty(selectedSocContract.totalOrderedQty)} {socUnit}</strong>
                     </span>
                     <span>•</span>
                     <span style={{ color: '#0d9488' }}>
-                      Packed: <strong>{fmtNum(selectedSocContract.totalPackedQty, 0)} {socUnit}</strong>
+                      Packed: <strong>{fmtDemandQty(selectedSocContract.totalPackedQty)} {socUnit}</strong>
                     </span>
                     <span>•</span>
                     <span style={{ color: '#0284c7' }}>
-                      Dispatched: <strong>{fmtNum(selectedSocContract.totalDispatchedQty, 0)} {socUnit}</strong>
+                      Dispatched: <strong>{fmtDemandQty(selectedSocContract.totalDispatchedQty)} {socUnit}</strong>
                     </span>
                     <span>•</span>
                     <span className="ca-soc-ready-banner-chip">
                       Ready to Dispatch:{' '}
                       <strong>
-                        {fmtNum(selectedSocContract.totalReadyToDispatchQty, 0)} {socUnit} (
+                        {fmtDemandQty(selectedSocContract.totalReadyToDispatchQty)} {socUnit} (
                         {fmtCleanCtn(selectedSocContract.totalReadyToDispatchCartons)} {socPkgUnit})
                       </strong>
                     </span>
@@ -4269,7 +4241,7 @@ const CustomerAnalytics: React.FC = () => {
                     )}
                     <span>•</span>
                     <span style={{ color: selectedSocContract.totalPendingQty > 0 ? '#f59e0b' : '#10b981' }}>
-                      Remaining Balance: <strong>{fmtNum(selectedSocContract.totalPendingQty, 0)} {socUnit}</strong>
+                      Remaining Balance: <strong>{fmtDemandQty(selectedSocContract.totalPendingQty)} {socUnit}</strong>
                     </span>
                   </div>
                 </div>
@@ -4325,7 +4297,7 @@ const CustomerAnalytics: React.FC = () => {
                         return (
                           <div>
                             <div style={{ fontWeight: 700, color: token.colorText, fontSize: 13 }}>
-                              {fmtNum(item.orderedQty, 0)} {uom}
+                              {fmtDemandQty(item.orderedQty)} {uom}
                             </div>
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
                               {formatSocSubLine(item.orderedCartons, item.orderedPcs, pkg, isGrossItem)}
@@ -4346,7 +4318,7 @@ const CustomerAnalytics: React.FC = () => {
                         return (
                           <div>
                             <div style={{ fontWeight: 700, color: '#0d9488', fontSize: 13 }}>
-                              {fmtNum(item.packedQty, 0)} {uom}
+                              {fmtDemandQty(item.packedQty)} {uom}
                             </div>
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
                               {formatSocSubLine(item.packedCartons, item.packedPcs, pkg, isGrossItem)}
@@ -4367,18 +4339,23 @@ const CustomerAnalytics: React.FC = () => {
                         return (
                           <div>
                             <div style={{ fontWeight: 700, color: '#0284c7', fontSize: 13 }}>
-                              {fmtNum(item.dispatchedQty, 0)} {uom}
+                              {fmtDemandQty(item.dispatchedQty)} {uom}
                             </div>
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
                               {formatSocSubLine(item.dispatchedCartons, item.dispatchedPcs, pkg, isGrossItem)}
                             </div>
+                            {!!item.excessDispatchQty && (
+                              <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                                Above Demand: {fmtDemandQty(item.excessDispatchQty)} {uom}
+                              </Tag>
+                            )}
                           </div>
                         );
                       },
                     },
                     {
                       title: (
-                        <span style={{ color: '#10b981', fontWeight: 800 }}>
+                        <span style={{ color: token.colorSuccessText, fontWeight: 800 }}>
                           READY TO DISPATCH
                         </span>
                       ),
@@ -4395,11 +4372,11 @@ const CustomerAnalytics: React.FC = () => {
                             <div
                               style={{
                                 fontWeight: 800,
-                                color: hasReady ? '#10b981' : token.colorTextSecondary,
+                                color: hasReady ? token.colorSuccessText : token.colorTextSecondary,
                                 fontSize: 13,
                               }}
                             >
-                              {fmtNum(item.readyToDispatchQty, 0)} {uom}
+                              {fmtDemandQty(item.readyToDispatchQty)} {uom}
                             </div>
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
                               {formatSocSubLine(item.readyToDispatchCartons, item.readyToDispatchPcs, pkg, isGrossItem)}
@@ -4434,7 +4411,7 @@ const CustomerAnalytics: React.FC = () => {
                               }}
                             >
                               {item.remainingPendingQty > 0
-                                ? `${fmtNum(item.remainingPendingQty, 0)} ${uom}`
+                                ? `${fmtDemandQty(item.remainingPendingQty)} ${uom}`
                                 : `0 ${uom} (Done)`}
                             </div>
                             <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
@@ -4449,7 +4426,7 @@ const CustomerAnalytics: React.FC = () => {
                             {item.remainingPendingQty > 0 && (
                               <div className="ca-soc-topack-sub">
                                 {item.toPackQty > 0
-                                  ? `To Pack: ${fmtNum(item.toPackQty, 0)} ${uom} (${fmtCleanCtn(item.toPackCartons)} ${pkg})`
+                                  ? `To Pack: ${fmtDemandQty(item.toPackQty)} ${uom} (${fmtCleanCtn(item.toPackCartons)} ${pkg})`
                                   : 'Fully Packed • Ready to Ship'}
                               </div>
                             )}
@@ -4466,7 +4443,7 @@ const CustomerAnalytics: React.FC = () => {
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={2} align="right">
                           <div>
-                            <strong>{fmtNum(selectedSocContract.totalOrderedQty, 0)} {socUnit}</strong>
+                            <strong>{fmtDemandQty(selectedSocContract.totalOrderedQty)} {socUnit}</strong>
                           </div>
                           <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
                             {formatSocSubLine(selectedSocContract.totalOrderedCartons, selectedSocContract.totalOrderedPcs, socPkgUnit, socIsGross)}
@@ -4475,7 +4452,7 @@ const CustomerAnalytics: React.FC = () => {
                         <Table.Summary.Cell index={3} align="right">
                           <div>
                             <strong style={{ color: '#0d9488' }}>
-                              {fmtNum(selectedSocContract.totalPackedQty, 0)} {socUnit}
+                              {fmtDemandQty(selectedSocContract.totalPackedQty)} {socUnit}
                             </strong>
                           </div>
                           <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
@@ -4485,7 +4462,7 @@ const CustomerAnalytics: React.FC = () => {
                         <Table.Summary.Cell index={4} align="right">
                           <div>
                             <strong style={{ color: '#0284c7' }}>
-                              {fmtNum(selectedSocContract.totalDispatchedQty, 0)} {socUnit}
+                              {fmtDemandQty(selectedSocContract.totalDispatchedQty)} {socUnit}
                             </strong>
                           </div>
                           <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
@@ -4495,7 +4472,7 @@ const CustomerAnalytics: React.FC = () => {
                         <Table.Summary.Cell index={5} align="right">
                           <div>
                             <strong style={{ color: '#10b981' }}>
-                              {fmtNum(selectedSocContract.totalReadyToDispatchQty, 0)} {socUnit}
+                              {fmtDemandQty(selectedSocContract.totalReadyToDispatchQty)} {socUnit}
                             </strong>
                           </div>
                           <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
@@ -4509,7 +4486,7 @@ const CustomerAnalytics: React.FC = () => {
                                 color: selectedSocContract.totalPendingQty > 0 ? '#f59e0b' : '#10b981',
                               }}
                             >
-                              {fmtNum(selectedSocContract.totalPendingQty, 0)} {socUnit}
+                              {fmtDemandQty(selectedSocContract.totalPendingQty)} {socUnit}
                             </strong>
                           </div>
                           <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
@@ -4517,7 +4494,7 @@ const CustomerAnalytics: React.FC = () => {
                           </div>
                           {selectedSocContract.totalToPackQty > 0 && (
                             <div className="ca-soc-topack-sub">
-                              To Pack: {fmtNum(selectedSocContract.totalToPackQty, 0)} {socUnit} ({fmtCleanCtn(selectedSocContract.totalToPackCartons)} {socPkgUnit})
+                              To Pack: {fmtDemandQty(selectedSocContract.totalToPackQty)} {socUnit} ({fmtCleanCtn(selectedSocContract.totalToPackCartons)} {socPkgUnit})
                             </div>
                           )}
                         </Table.Summary.Cell>

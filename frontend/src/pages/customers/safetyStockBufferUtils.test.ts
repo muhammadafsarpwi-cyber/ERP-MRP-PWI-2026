@@ -352,13 +352,6 @@ describe('safetyStockBufferUtils', () => {
     expect(item011.overDispatchedPcs).toBe(0);
     expect(item011.remainingPendingCartons).toBe(325);
     expect(item011.toPackCartons).toBe(50);
-    // Stock view: the 95 CTN SOC-2026-05645 shipped beyond its own packing come out of this
-    // SOC's surplus -> 180 CTN (273,600 PCS / 1,900 GRS) physically in the warehouse.
-    expect(item011.stockReadyToDispatchCartons).toBe(180);
-    expect(item011.stockReadyToDispatchPcs).toBe(273600);
-    expect(item011.stockReadyToDispatchQty).toBe(1900);
-    expect(item011.stockToPackCartons).toBe(145);
-
     // SPI-FG-SPK-012: 286 CTN packed - 175 CTN dispatched = 111 CTN (168,720 PCS / 1,171.67 GRS)
     expect(item012.packedCartons).toBe(286);
     expect(item012.packedPcs).toBe(434720);
@@ -369,13 +362,10 @@ describe('safetyStockBufferUtils', () => {
     expect(item012.remainingPendingCartons).toBe(170);
     expect(item012.toPackCartons).toBe(59);
 
-    // Contract totals: own Ready = 275 + 111 = 386 CTN; stock Ready = 180 + 111 = 291 CTN (442,320 PCS)
+    // Contract totals: 275 + 111 = 386 CTN ready.
     expect(soc5806.totalReadyToDispatchCartons).toBe(386);
-    expect(soc5806.totalStockReadyToDispatchCartons).toBe(291);
-    expect(soc5806.totalStockReadyToDispatchPcs).toBe(442320);
     expect(soc5806.totalPendingCartons).toBe(495);
     expect(soc5806.totalToPackCartons).toBe(109);
-    expect(soc5806.totalStockToPackCartons).toBe(204);
   });
 
   test('ALI SHAH AUTOS SPI-FG-SPK-004: Packed Qty per SOC matches Daily Packing Entry; over-dispatch is flagged, not borrowed', () => {
@@ -420,18 +410,18 @@ describe('safetyStockBufferUtils', () => {
     expect(s05815.totalOverDispatchedCartons).toBe(23);
     expect(s05815.totalToPackQty).toBe(4960);
 
-    // Customer header (stock view) = total packed - total dispatched = 3,510 - 3,210 = 300 GRS
-    const headerReady = socs.reduce((a, s) => a + (s.totalStockReadyToDispatchQty || 0), 0);
-    expect(headerReady).toBe(300);
-    expect(socs.reduce((a, s) => a + (s.totalStockReadyToDispatchCartons || 0), 0)).toBe(30);
+    // Separate SOCs retain their own ready quantities in the customer rollup.
+    const headerReady = socs.reduce((a, s) => a + s.totalReadyToDispatchQty, 0);
+    expect(headerReady).toBe(530);
+    expect(socs.reduce((a, s) => a + s.totalReadyToDispatchCartons, 0)).toBe(53);
 
-    // Item rollup uses the same stock view
+    // Item rollup sums the same SOC lines.
     const rollup = buildUnifiedItemRollupFromCustomers({
       regularCustomers: [{ id: 'cust-ali', customerCode: 'CUS-ASA', name: 'ALI SHAH AUTOS', socContracts: socs }],
     });
     const item = rollup.find((r) => r.itemCode === 'SPI-FG-SPK-004')!;
     expect(item.totalPackedGross).toBe(3510);
-    expect(item.readyFgrGross).toBe(300);
+    expect(item.readyFgrGross).toBe(530);
     expect(item.balancePendingGross).toBe(Math.round((item.undispatchedGross - item.readyFgrGross) * 100) / 100);
   });
 
@@ -573,7 +563,7 @@ describe('safetyStockBufferUtils', () => {
     expect(aliSocs[0].totalOrderedQty).toBe(6544.72);
     expect(aliSocs[0].totalDispatchedQty).toBe(3114.02);
     expect(aliSocs[0].totalPendingQty).toBe(3430.7);
-    expect(aliSocs[0].totalReadyToDispatchQty).toBe(2956.11);
+    expect(aliSocs[0].totalReadyToDispatchQty).toBe(2955.98);
 
     const unifiedItems = buildUnifiedItemRollupFromCustomers({
       regularCustomers: [
