@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, DatePicker, Descriptions, Input, Select, Space, Table, Tag, Tooltip } from 'antd';
+import { Alert, Button, DatePicker, Descriptions, Input, Select, Space, Table, Tag, Tooltip, theme } from 'antd';
 import {
   BarChartOutlined,
   CalendarOutlined,
@@ -32,6 +32,8 @@ import type {
 } from '../../services/hrAttendanceRegisterService';
 import '../dashboard/dashboard.css';
 import './hr-dashboard.css';
+
+type RegisterRow = AttendanceRegisterRecord & { ruleStatus?: 'HALF_DAY' | 'ABSENT' | null };
 
 interface Kpi {
   key: string;
@@ -95,13 +97,30 @@ const renderEmployee = (rec: AttendanceRegisterRecord) => (
 const renderLate = (rec: AttendanceRegisterRecord) => {
   if (rec.lateMinutes === null) return '—';
   return (
-    <Tooltip title="Derived: check-in time vs the employee's shift start time">
+    <Tooltip title="Check-in exceeded the assigned shift start time plus the applicable grace period.">
       <Tag color="magenta">{fmtDuration(rec.lateMinutes)} late</Tag>
     </Tooltip>
   );
 };
 
-const DetailRow: React.FC<{ record: AttendanceRegisterRecord }> = ({ record }) => {
+const AttendanceSuggestion: React.FC<{ status: NonNullable<RegisterRow['ruleStatus']> }> = ({ status }) => {
+  const { token } = theme.useToken();
+  const missingPunch = status === 'ABSENT';
+  return (
+    <Tooltip title={missingPunch ? 'A punch is missing and no approved leave covers this date.' : 'Worked time was below half of the assigned shift.'}>
+      <Tag style={{
+        marginInlineEnd: 0,
+        color: missingPunch ? token.colorErrorText : token.colorWarningText,
+        background: missingPunch ? token.colorErrorBg : token.colorWarningBg,
+        borderColor: missingPunch ? token.colorErrorBorder : token.colorWarningBorder,
+      }}>
+        Suggested: {STATUS_LABELS[status]}
+      </Tag>
+    </Tooltip>
+  );
+};
+
+const DetailRow: React.FC<{ record: RegisterRow }> = ({ record }) => {
   const e = record.employee;
   return (
     <div className="erp-ar-detail">
@@ -125,6 +144,9 @@ const DetailRow: React.FC<{ record: AttendanceRegisterRecord }> = ({ record }) =
         <Descriptions.Item label="Late minutes">
           {record.lateMinutes === null ? '—' : `${record.lateMinutes} min (derived)`}
         </Descriptions.Item>
+        {record.ruleStatus && (
+          <Descriptions.Item label="Status Suggestion"><AttendanceSuggestion status={record.ruleStatus} /></Descriptions.Item>
+        )}
         <Descriptions.Item label="Remarks">{record.remarks ?? '—'}</Descriptions.Item>
       </Descriptions>
     </div>
@@ -230,7 +252,7 @@ const AttendanceRegister: React.FC = () => {
     );
   }, [options, divisionId, sectionId]);
 
-  const columns: ColumnsType<AttendanceRegisterRecord> = [
+  const columns: ColumnsType<RegisterRow> = [
     {
       title: 'Employee',
       key: 'employee',
@@ -249,8 +271,13 @@ const AttendanceRegister: React.FC = () => {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 110,
-      render: (s: AttendanceStatus) => <Tag color={STATUS_COLORS[s]}>{STATUS_LABELS[s] ?? s}</Tag>,
+      width: 175,
+      render: (status: AttendanceStatus, record) => (
+        <Space size={[4, 4]} wrap>
+          <Tag color={STATUS_COLORS[status]}>{STATUS_LABELS[status] ?? status}</Tag>
+          {record.ruleStatus && <AttendanceSuggestion status={record.ruleStatus} />}
+        </Space>
+      ),
     },
     {
       title: 'Shift',
@@ -280,7 +307,7 @@ const AttendanceRegister: React.FC = () => {
         { key: 'total', icon: <BarChartOutlined />, tone: 'info', label: 'Records', value: data.summary.total, detail: `${data.range.from} → ${data.range.to}` },
         { key: 'employees', icon: <TeamOutlined />, tone: 'info', label: 'Employees', value: data.summary.employeesCovered },
         { key: 'present', icon: <CheckCircleOutlined />, tone: 'success', label: 'Present', value: data.summary.present },
-        { key: 'late', icon: <FieldTimeOutlined />, tone: 'danger', label: 'Late', value: data.summary.late, detail: 'derived from check-in vs shift' },
+        { key: 'late', icon: <FieldTimeOutlined />, tone: 'danger', label: 'Late', value: data.summary.late, detail: 'After the shift grace period' },
         { key: 'absent', icon: <WarningOutlined />, tone: 'danger', label: 'Absent', value: data.summary.absent },
         { key: 'leave', icon: <CalendarOutlined />, tone: 'warning', label: 'On Leave', value: data.summary.onLeave },
         { key: 'halfday', icon: <ClockCircleOutlined />, tone: 'warning', label: 'Half Day', value: data.summary.halfDay },

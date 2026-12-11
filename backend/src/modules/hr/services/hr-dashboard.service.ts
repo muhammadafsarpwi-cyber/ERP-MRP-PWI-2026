@@ -1,10 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { HrEmployee } from '../entities/hr-employee.entity';
 import { HrAttendance } from '../entities/hr-attendance.entity';
 import { HrLeaveRequest } from '../entities/hr-leave-request.entity';
-import { HrShift } from '../entities/hr-shift.entity';
+import { HrPayrollService } from './hr-payroll.service';
+import { DEFAULT_HR_PAYROLL_RULES } from '../hr-payroll-rules';
+import { attendanceIsLateSql, joinAttendanceRegisterShift } from './hr-attendance-register-rules';
 import { Department } from '../../organization/entities/department.entity';
 import { DivisionAccess, applyDivisionScopeFilter, isUnrestricted } from '../../../common/division-scope.util';
 
@@ -103,6 +105,7 @@ export class HrDashboardService {
     private readonly leaveRequestRepo: Repository<HrLeaveRequest>,
     @InjectRepository(Department)
     private readonly departmentRepo: Repository<Department>,
+    @Optional() private readonly payrollService?: HrPayrollService,
   ) {}
 
   /**
@@ -228,14 +231,7 @@ export class HrDashboardService {
     return qb.getCount();
   }
 
-  /**
-   * Daily attendance breakdown for the trend window. Late is DERIVED from the
-   * recorded check-in time against the assigned shift start time:
-   *   present AND check_in > shift.start_time
-   * The comparison uses UTC-converted times so it is deterministic regardless
-   * of the database session timezone. Rows joined to shifts are matched by
-   * shift id AND company id to stay org-isolated.
-   */
+  /** Daily counts use the same assigned-shift grace rule as the Attendance Register. */
   private async getTrendRaw(
     companyId: string,
     scopedIds: string[] | null,
@@ -248,12 +244,9 @@ export class HrDashboardService {
     qb.select("TO_CHAR(a.attendanceDate, 'YYYY-MM-DD')", 'attendance_date');
     qb.addSelect('a.status', 'status');
     qb.addSelect('COUNT(*)', 'count');
-    qb.addSelect(
-      `COUNT(*) FILTER (WHERE a.status = :lateStatus AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND (a.checkIn AT TIME ZONE 'UTC')::time > s."start_time"::time)`,
-      'late_count',
-    );
-    qb.setParameter('lateStatus', ATTENDANCE_PRESENT);
-    qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
+    const { lateGraceMinutes } = (await this.payrollService?.getRules(companyId)) ?? DEFAULT_HR_PAYROLL_RULES;
+    qb.addSelect(`COUNT(*) FILTER (WHERE ${attendanceIsLateSql(lateGraceMinutes)})`, 'late_count');
+    joinAttendanceRegisterShift(qb);
     qb.where('a.companyId = :companyId', { companyId });
     qb.andWhere('a.attendanceDate BETWEEN :from AND :to', { from, to });
     if (scopedIds !== null) qb.andWhere('a.employeeId IN (:...ids)', { ids: scopedIds });

@@ -373,7 +373,7 @@ const HrDashboard: React.FC = () => {
 
   const notes = data?.notes
     ? [
-        data.notes.lateToday === 'DERIVED' ? 'Late / On Time figures derive from recorded check-in vs each employee\u2019s assigned shift start time.' : null,
+        data.notes.lateToday === 'DERIVED' ? 'Late and On Time figures use the assigned shift start time and applicable grace period.' : null,
         data.notes.outOfZone === 'UNSUPPORTED' ? 'Out of Zone shows 0 — no geo-location tracking exists in the HR module yet.' : null,
         data.notes.documentsExpiring === 'UNSUPPORTED' ? 'Documents Expiring shows 0 — employee documents carry no expiry dates yet.' : null,
       ].filter((x): x is string => Boolean(x))

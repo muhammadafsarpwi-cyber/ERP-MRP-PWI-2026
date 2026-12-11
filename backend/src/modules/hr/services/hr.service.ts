@@ -30,7 +30,7 @@ import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import type { DivisionAccess } from '../../../common/division-scope.util';
 import { applyHrDepartmentScope, applyHrEmployeeScope } from './hr-division-scope.service';
 import { HrPayrollService } from './hr-payroll.service';
-import { classifyWorkedDay, HrPayrollRules } from '../hr-payroll-rules';
+import { attendanceDelayMinutesSql, attendanceIsLateSql, joinAttendanceRegisterShift } from './hr-attendance-register-rules';
 
 /**
  * SQL test for a late check-in: after shift start plus the company grace
@@ -463,13 +463,9 @@ export class HrService {
     if (opts.divisionId) qb.andWhere('d.divisionId = :divisionId', { divisionId: opts.divisionId });
     applyDivisionScopeFilter(qb, 'd.divisionId', opts.allowedDivisionIds); // H5: caller's divisions only
     if (opts.sectionId) qb.andWhere('d.sectionId = :sectionId', { sectionId: opts.sectionId });
-    if (opts.shiftId) qb.andWhere('a.shiftId = :shiftId', { shiftId: opts.shiftId });
+    if (opts.shiftId) qb.andWhere('s.id = :shiftId', { shiftId: opts.shiftId });
     if (opts.status === 'LATE') {
-      // LATE is a derived status (check-in after the shift start), not a stored value.
-      qb.andWhere(
-        `a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s."start_time" IS NOT NULL ` +
-          `AND ${lateCheckInSql(opts.lateGraceMinutes ?? 0)}`,
-      );
+      qb.andWhere(attendanceIsLateSql(opts.lateGraceMinutes ?? 0));
     } else if (opts.status) {
       qb.andWhere('a.status = :status', { status: opts.status });
     }
@@ -489,7 +485,7 @@ export class HrService {
     qb.select('a.id', 'id');
     qb.addSelect(`TO_CHAR(a.attendanceDate, 'YYYY-MM-DD')`, 'attendance_date');
     qb.addSelect('a.status', 'status');
-    qb.addSelect('a.shiftId', 'shift_id');
+    qb.addSelect('s.id', 'shift_id');
     qb.addSelect('a.checkIn', 'check_in');
     qb.addSelect('a.checkOut', 'check_out');
     qb.addSelect('a.overtimeMinutes', 'overtime_minutes');
@@ -515,16 +511,19 @@ export class HrService {
     qb.addSelect('s.shiftName', 'shift_name');
     qb.addSelect('s.startTime', 'shift_start_time');
     qb.addSelect('s.endTime', 'shift_end_time');
+    qb.addSelect('s.workingHours', 'shift_working_hours');
+    qb.addSelect(`EXISTS (SELECT 1 FROM hr_leave_requests lr
+      WHERE lr.company_id = a.companyId AND lr.employee_id = a.employeeId AND lr.is_active = true
+        AND lr.status = 'APPROVED' AND a.attendanceDate BETWEEN lr.start_date AND lr.end_date)`, 'has_approved_leave');
     qb.addSelect(
-      `CASE WHEN a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND ${lateCheckInSql(opts.lateGraceMinutes ?? 0)} ` +
-        `THEN (ROUND(EXTRACT(EPOCH FROM ((a.checkIn AT TIME ZONE 'UTC')::time - s."start_time"::time)) / 60))::int ELSE NULL END`,
+      `CASE WHEN ${attendanceIsLateSql(opts.lateGraceMinutes ?? 0)} THEN CEIL(${attendanceDelayMinutesSql})::int ELSE NULL END`,
       'late_minutes',
     );
     qb.leftJoin(HrEmployee, 'e', 'e.id = a.employeeId AND e.companyId = a.companyId');
     qb.leftJoin(Department, 'd', 'd.id = e.departmentId AND d.companyId = a.companyId');
     qb.leftJoin(Division, 'div', 'div.id = d.divisionId AND div.companyId = a.companyId');
     qb.leftJoin(Section, 'sec', 'sec.id = d.sectionId AND sec.companyId = a.companyId');
-    qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
+    joinAttendanceRegisterShift(qb);
     qb.leftJoin(HrDesignation, 'des', 'des.id = e.designationId AND des.companyId = a.companyId');
     this.applyRegisterFilters(qb, companyId, opts);
     qb.orderBy('a.attendanceDate', 'DESC');
@@ -533,8 +532,7 @@ export class HrService {
     qb.offset((opts.page - 1) * opts.limit).limit(opts.limit);
 
     const rows = await qb.getRawMany<Record<string, unknown>>();
-    const rules = await this.payrollService.getRules(companyId);
-    return rows.map((row) => mapRegisterRow(row, rules));
+    return rows.map(mapRegisterRow);
   }
 
   private async countRegisterRecords(
@@ -546,7 +544,7 @@ export class HrService {
     qb.leftJoin(Department, 'd', 'd.id = e.departmentId AND d.companyId = a.companyId');
     qb.leftJoin(Division, 'div', 'div.id = d.divisionId AND div.companyId = a.companyId');
     qb.leftJoin(Section, 'sec', 'sec.id = d.sectionId AND sec.companyId = a.companyId');
-    qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
+    joinAttendanceRegisterShift(qb);
     this.applyRegisterFilters(qb, companyId, opts);
     return qb.getCount();
   }
@@ -565,10 +563,10 @@ export class HrService {
     qb.addSelect(`COUNT(*) FILTER (WHERE a.status = 'WEEKEND')`, 'weekend');
     qb.addSelect('COUNT(DISTINCT a.employeeId)', 'employees_covered');
     qb.addSelect(
-      `COUNT(*) FILTER (WHERE a.status = 'PRESENT' AND a.checkIn IS NOT NULL AND s.startTime IS NOT NULL AND ${lateCheckInSql(opts.lateGraceMinutes ?? 0)})`,
+      `COUNT(*) FILTER (WHERE ${attendanceIsLateSql(opts.lateGraceMinutes ?? 0)})`,
       'late',
     );
-    qb.leftJoin(HrShift, 's', 's.id = a.shiftId AND s.companyId = a.companyId');
+    joinAttendanceRegisterShift(qb);
     qb.leftJoin(HrEmployee, 'e', 'e.id = a.employeeId AND e.companyId = a.companyId');
     qb.leftJoin(Department, 'd', 'd.id = e.departmentId AND d.companyId = a.companyId');
     this.applyRegisterFilters(qb, companyId, opts);
@@ -2521,23 +2519,35 @@ function mapAttendanceRow(row: Record<string, unknown>) {
   };
 }
 
-/** Maps a raw register row (employee/org/shift/middleware joined) into a stable response object. */
-function mapRegisterRow(row: Record<string, unknown>, rules?: Pick<HrPayrollRules, 'halfDayMinutes' | 'absentMinutes' | 'lateGraceMinutes'>) {
-  const duration = (() => {
-    const inT = row.check_in as string | null;
-    const outT = row.check_out as string | null;
-    if (inT && outT) {
-      const mins = Math.round((Date.parse(outT) - Date.parse(inT)) / 60000);
-      return Number.isFinite(mins) && mins >= 0 ? mins : null;
-    }
-    return null;
-  })();
+function shiftTimeMinutes(value: unknown): number | null {
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(value ?? ''));
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]) + Number(match[3] ?? 0) / 60;
+}
+
+/** Maps a register row without changing the recorded attendance status. */
+function mapRegisterRow(row: Record<string, unknown>) {
+  const checkIn = row.check_in as string | Date | null;
+  const checkOut = row.check_out as string | Date | null;
+  const elapsed = checkIn && checkOut ? (new Date(checkOut).getTime() - new Date(checkIn).getTime()) / 60000 : NaN;
+  const workedMinutes = Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
+  const duration = workedMinutes === null ? null : Math.round(workedMinutes);
+  const status = String(row.status);
+  const start = shiftTimeMinutes(row.shift_start_time);
+  const end = shiftTimeMinutes(row.shift_end_time);
+  const scheduled = start !== null && end !== null && end !== start
+    ? (end - start + 1440) % 1440 : Number(row.shift_working_hours) * 60;
+  let ruleStatus: 'HALF_DAY' | 'ABSENT' | null = null;
+  if (!row.has_approved_leave && !['LEAVE', 'HOLIDAY', 'WEEKEND'].includes(status)) {
+    if (!checkIn || !checkOut) ruleStatus = 'ABSENT';
+    else if (workedMinutes !== null && scheduled > 0 && workedMinutes < scheduled / 2) ruleStatus = 'HALF_DAY';
+  }
   const lateMinutes = row.late_minutes != null ? Number(row.late_minutes) : null;
 
   return {
     id: String(row.id),
     date: String(row.attendance_date),
-    status: String(row.status),
+    status,
     employee: {
       id: String(row.employee_id),
       employeeCode: (row.employee_code as string | null) ?? null,
@@ -2567,10 +2577,8 @@ function mapRegisterRow(row: Record<string, unknown>, rules?: Pick<HrPayrollRule
     checkOut: (row.check_out as string | null) ?? null,
     durationMinutes: duration,
     lateMinutes,
-    // lateMinutes is only set when check-in is beyond the company grace period.
     late: lateMinutes !== null && lateMinutes > 0,
-    /** Rule-derived status from worked minutes (ABSENT / HALF_DAY), null when the stored status stands. */
-    ruleStatus: rules ? classifyWorkedDay(String(row.status), duration, rules) : null,
+    ruleStatus: ruleStatus === status ? null : ruleStatus,
     overtimeMinutes: Number(row.overtime_minutes) || 0,
     remarks: (row.remarks as string | null) ?? null,
     shift: row.shift_id
