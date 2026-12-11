@@ -2402,6 +2402,105 @@ addToDept(org, {
       : entry.remarks + ' | Customer: ' + destination.customer;
   }
 
+  /**
+   * Scrap guards for Daily Production Entry (create and edit):
+   *  - Product Rejection may not exceed the good production of the same line
+   *    (both are in the line's own unit).
+   *  - Process Scrap (KG) must be below the produced weight, and is not
+   *    accepted on stages without cutting scrap (Spiral, Packing, Plating).
+   *  - Rejection above 5 % of production needs a written reason.
+   * Violations are 400 Bad Request with a plain-English message.
+   */
+  private async assertScrapRules(
+    companyId: string,
+    input: {
+      departmentId?: string | null;
+      itemId?: string | null;
+      uomId?: string | null;
+      actualQuantity?: number | null;
+      scrapQuantity?: number | null;
+      processScrapKg?: number | null;
+      items?: Array<{ itemId?: string | null; uomId?: string | null; actualQuantity?: number; scrapQuantity?: number; remarks?: string | null }>;
+      reasonTexts: Array<string | null | undefined>;
+      checkScrap: boolean;
+      checkProcessScrap: boolean;
+    },
+  ): Promise<void> {
+    const n = (v: unknown) => {
+      const x = Number(v);
+      return Number.isFinite(x) ? x : 0;
+    };
+    const fmt = (v: number) => String(Math.round(v * 10000) / 10000);
+    const outputLines = (input.items ?? []).filter((l) => l && (l.itemId || l.actualQuantity !== undefined || l.scrapQuantity !== undefined));
+    const lines = outputLines.length > 0
+      ? outputLines.map((l) => ({ itemId: l.itemId || input.itemId || null, uomId: l.uomId || null, actual: n(l.actualQuantity), scrap: n(l.scrapQuantity), remarks: l.remarks }))
+      : [{ itemId: input.itemId || null, uomId: input.uomId || null, actual: n(input.actualQuantity), scrap: n(input.scrapQuantity), remarks: null as string | null | undefined }];
+
+    const itemIds = Array.from(new Set(lines.map((l) => l.itemId).filter((x): x is string => !!x)));
+    const items = itemIds.length ? await this.itemRepo.find({ where: itemIds.map((id) => ({ id, companyId })) as any, relations: ['baseUom'] }) : [];
+    const itemById = new Map(items.map((i) => [i.id, i]));
+    const uomIds = Array.from(new Set(lines.map((l) => l.uomId).filter((x): x is string => !!x)));
+    const uoms = uomIds.length ? await this.uomRepo.find({ where: uomIds.map((id) => ({ id })) as any }) : [];
+    const uomCodeById = new Map(uoms.map((u) => [u.id, String(u.code || '').toUpperCase().trim()]));
+    const unitOf = (l: (typeof lines)[number]) =>
+      (l.uomId && uomCodeById.get(l.uomId)) || String(itemById.get(l.itemId || '')?.baseUom?.code || '').toUpperCase().trim() || '';
+    const isKg = (u: string) => ['KG', 'KGS', 'KGM', 'KILOGRAM', 'KILOGRAMS'].includes(u);
+    const isLen = (u: string) => ['M', 'MTR', 'METER', 'METRE', 'METERS', 'METRES'].includes(u);
+    const toKg = (qty: number, l: (typeof lines)[number]) => {
+      const u = unitOf(l);
+      const it = itemById.get(l.itemId || '');
+      if (isKg(u)) return qty;
+      if (isLen(u) && n(it?.weightPerMeter) > 0) return qty * n(it?.weightPerMeter);
+      if (n(it?.weightPerPiece) > 0) return qty * n(it?.weightPerPiece);
+      return null;
+    };
+
+    if (input.checkScrap) {
+      for (const l of lines) {
+        if (l.scrap > 0 && l.scrap > l.actual + 1e-9) {
+          const u = unitOf(l) || 'units';
+          throw new BadRequestException(
+            `Product Rejection (${fmt(l.scrap)} ${u}) cannot be greater than the good production (${fmt(l.actual)} ${u}). Enter both quantities in the entry's own unit.`,
+          );
+        }
+      }
+      const totalActual = lines.reduce((sum, l) => sum + l.actual, 0);
+      const totalScrap = lines.reduce((sum, l) => sum + l.scrap, 0);
+      if (totalActual > 0 && totalScrap / totalActual > 0.05) {
+        const pct = Math.round((totalScrap / totalActual) * 10000) / 100;
+        const reason = [...input.reasonTexts, ...lines.map((l) => l.remarks)].some((t) => String(t ?? '').trim().length > 0);
+        if (!reason) {
+          throw new BadRequestException(
+            `Product Rejection is ${pct}% of production (above 5%). Enter the defect reason or remarks before saving.`,
+          );
+        }
+      }
+    }
+
+    const proc = n(input.processScrapKg);
+    if (input.checkProcessScrap && proc > 0) {
+      const dept = input.departmentId ? await this.departmentRepo.findOne({ where: { id: input.departmentId } }) : null;
+      const stage = String(dept?.name || '').trim();
+      const noCuttingScrap = /spiral/i.test(stage) || (/pack|plat/i.test(stage) && !/cutting/i.test(stage));
+      if (noCuttingScrap) {
+        throw new BadRequestException(
+          `Process Scrap (KG) is not recorded on the ${stage} stage. Record rejected product as Product Rejection instead.`,
+        );
+      }
+      let producedKg = 0;
+      let allConverted = true;
+      for (const l of lines) {
+        const kg = toKg(l.actual, l);
+        if (kg === null) { allConverted = false; producedKg += l.actual; } else producedKg += kg;
+      }
+      if (producedKg > 0 && proc >= producedKg) {
+        throw new BadRequestException(
+          `Process Scrap (${fmt(proc)} KG) must be less than the production (${fmt(producedKg)} ${allConverted ? 'KG' : 'in the entry unit'}). Check that the produced quantity was not typed into the scrap field.`,
+        );
+      }
+    }
+  }
+
   async create(
     dto: CreateProductionEntryDto,
     companyId: string,
@@ -2418,6 +2517,18 @@ addToDept(org, {
     if (dto.productionDate?.trim()) {
       dto.entryDate = dto.productionDate.trim();
     }
+    await this.assertScrapRules(companyId, {
+      departmentId: dto.departmentId,
+      itemId: dto.itemId,
+      uomId: dto.uomId,
+      actualQuantity: dto.actualQuantity,
+      scrapQuantity: dto.scrapQuantity,
+      processScrapKg: dto.processScrapKg,
+      items: dto.items as any,
+      reasonTexts: [dto.rejectionRemarks, dto.remarks],
+      checkScrap: true,
+      checkProcessScrap: true,
+    });
     let ot = dto.overtimeHours ? Number(dto.overtimeHours) : 0;
     if (ot <= 0) {
       const match = dto.remarks?.match(/OT:\s*(\d+(?:\.\d+)?)\s*h/i);
@@ -2740,6 +2851,25 @@ addToDept(org, {
     };
     // §19 — moving an existing record INTO a division must also be authorized.
     this.assertDivisionAccess(allowedDivisionIds, merged.divisionId, 'production entry');
+
+    // Scrap guards run only when this edit touches the quantities, so partial
+    // updates (dates, remarks) of older entries are never blocked.
+    const touchesQty = dto.actualQuantity !== undefined || dto.scrapQuantity !== undefined || Array.isArray(dto.items);
+    const touchesProc = dto.processScrapKg !== undefined || (dto.departmentId !== undefined && dto.departmentId !== entry.departmentId);
+    if (touchesQty || touchesProc) {
+      await this.assertScrapRules(companyId, {
+        departmentId: merged.departmentId,
+        itemId: merged.itemId,
+        uomId: merged.uomId,
+        actualQuantity: merged.actualQuantity,
+        scrapQuantity: merged.scrapQuantity,
+        processScrapKg: merged.processScrapKg,
+        items: dto.items as any,
+        reasonTexts: [dto.rejectionRemarks, dto.remarks ?? entry.remarks],
+        checkScrap: touchesQty,
+        checkProcessScrap: touchesProc,
+      });
+    }
 
     let ot = merged.overtimeHours ? Number(merged.overtimeHours) : 0;
     if (ot <= 0) {

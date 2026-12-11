@@ -4,7 +4,7 @@ import {
   Card, Row, Col, Form, Select, DatePicker, Input, InputNumber, Button, Space,
   App, Typography, Switch, Alert, AutoComplete, Tooltip, Tag, Progress, Segmented, Divider,
 } from 'antd';
-import { ScrapEntryWarnings } from './ScrapEntryWarnings';
+import { ScrapEntryWarnings, checkProductionScrap, expectsProcessScrap, productionQtyToKg } from './ScrapEntryWarnings';
 import {
   ArrowLeftOutlined, SaveOutlined, LockOutlined, AimOutlined, InfoCircleOutlined,
   PlusOutlined, DeleteOutlined, ClockCircleOutlined, ThunderboltOutlined,
@@ -1791,7 +1791,16 @@ const EntryForm: React.FC<EntryFormProps> = ({
   // Condition 1 (Meter-Based - CCD): active weight_per_meter (> 0) or LENGTH UOM
   // Condition 2 (Piece-Based - SPD): active weight_per_piece (> 0) or pieces_per_kg (> 0) or COUNT UOM
   // Condition 3 (Direct Weight items): Direct weight in KG (1:1)
+  // The entry's own unit decides how quantities are STORED. A KG entry
+  // (Flattening, Wire Drawing, raw material) stays weight-based even when its
+  // item has a weight per meter; meters are then shown for information only.
+  const isKgEntryUnit = useMemo(
+    () => primaryUomType === 'WEIGHT' || ['KG', 'KGS', 'KGM', 'KILOGRAM', 'KILOGRAMS'].includes(primaryUomCode),
+    [primaryUomType, primaryUomCode],
+  );
+
   const isMeterBased = useMemo(() => {
+    if (isKgEntryUnit) return false;
     const wpm = toNum(effectivePrimaryItem?.weightPerMeter);
     if (wpm > 0) return true;
     if (primaryUomType === 'LENGTH') return true;
@@ -1801,17 +1810,17 @@ const EntryForm: React.FC<EntryFormProps> = ({
     const div = ((effectivePrimaryItem as any)?.division?.name || (effectivePrimaryItem as any)?.divisionName || '').toUpperCase();
     if (div.includes('CABLE') || div.includes('CCD')) return true;
     return false;
-  }, [effectivePrimaryItem, primaryUomType, primaryUomCode]);
+  }, [effectivePrimaryItem, primaryUomType, primaryUomCode, isKgEntryUnit]);
 
   const isPieceBased = useMemo(() => {
-    if (isMeterBased) return false;
+    if (isMeterBased || isKgEntryUnit) return false;
     const wpp = toNum(effectivePrimaryItem?.weightPerPiece);
     const ppk = toNum(effectivePrimaryItem?.piecesPerKg);
     if (wpp > 0 || ppk > 0) return true;
     if (primaryUomType === 'COUNT') return true;
     if (primaryUomCode === 'PCS' || primaryUomCode === 'PC' || primaryUomCode === 'EA' || primaryUomCode === 'NOS') return true;
     return false;
-  }, [isMeterBased, effectivePrimaryItem?.weightPerPiece, effectivePrimaryItem?.piecesPerKg, primaryUomType, primaryUomCode]);
+  }, [isMeterBased, isKgEntryUnit, effectivePrimaryItem?.weightPerPiece, effectivePrimaryItem?.piecesPerKg, primaryUomType, primaryUomCode]);
 
   const isWeightBased = useMemo(() => {
     if (isMeterBased || isPieceBased) return false;
@@ -1821,6 +1830,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
   }, [isMeterBased, isPieceBased, primaryUomType, primaryUomCode]);
 
   const secondaryUnitLabel = isMeterBased ? 'M' : (isPieceBased ? 'PCS' : 'KG');
+  // Informational meters for KG entries whose item has a weight per meter.
+  const kgInfoWpm = isWeightBased ? toNum(effectivePrimaryItem?.weightPerMeter) : 0;
+  const kgAsMeters = (kg: number) => (kgInfoWpm > 0 ? ` (${formatNumber(kg / kgInfoWpm, 2)} M)` : '');
   const secondaryUnitFullLabel = isMeterBased ? 'METERS' : (isPieceBased ? 'PIECES' : 'KILOGRAMS');
   const weightBadgePrefix = isMeterBased ? 'Wt/M:' : (isPieceBased ? 'Wt/Pc:' : 'Wt:');
   const weightBadgeUnit = isMeterBased ? 'KG/M' : (isPieceBased ? 'KG/PC' : 'KG');
@@ -1983,7 +1995,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
       else if (isPieceBased) setRejectionUnit('PCS');
       else setRejectionUnit('KG');
     }
-  }, [isMeterBased, isPieceBased]);
+    // KG entries always take the rejection in KG.
+    if (isWeightBased) setRejectionUnit('KG');
+  }, [isMeterBased, isPieceBased, isWeightBased]);
 
   // If item master per-piece or per-meter weight changes, re-derive peer unit values
   useEffect(() => {
@@ -2239,6 +2253,55 @@ const EntryForm: React.FC<EntryFormProps> = ({
   // Backwards compatibility alias
   const rejectionPct = rejectionPctKg;
 
+  // ── Scrap guards: rejection ≤ good production (same unit), Process Scrap
+  // only on cutting / extrusion stages and below the produced weight,
+  // rejection above 5 % needs verification and a reason. ──────────────────
+  const departmentNameWatch = useMemo(
+    () => lookups.departments.find((d) => d.id === departmentId)?.name ?? null,
+    [lookups.departments, departmentId],
+  );
+  const processScrapAllowed = useMemo(
+    () => expectsProcessScrap(departmentNameWatch, effectivePrimaryItem?.itemCode, machineNoWatch),
+    [departmentNameWatch, effectivePrimaryItem?.itemCode, machineNoWatch],
+  );
+  const scrapCheck = useMemo(() => {
+    if (isFullDowntime) return { error: undefined as string | undefined, highestRejection: 0 };
+    const findItem = (itId?: string | null) => {
+      if (!itId) return null;
+      const base = lookups.items.find((i) => i.id === itId) || departmentItems.find((i) => i.id === itId) || null;
+      const extra = extraItemDetails[itId];
+      return extra ? ({ ...(base || {}), ...extra } as ItemLk) : base;
+    };
+    const unitFor = (lineUomId?: string | null, it?: ItemLk | null) =>
+      lookups.uoms.find((u) => u.id === (lineUomId || uomId))?.code || it?.baseUom?.code || primaryUomCode || '';
+    const rows = ((productionItemsWatch ?? []) as Array<{ itemId?: string; actualQuantity?: number | string; uomId?: string; scrapQuantity?: number | string }>)
+      .filter((r) => !!r.itemId);
+    const lineScrapTotal = rows.reduce((sum, r) => sum + toNum(r.scrapQuantity), 0);
+    const outputs = rows.length > 0
+      ? rows.map((r, idx) => {
+          const it = findItem(r.itemId);
+          const unit = unitFor(r.uomId, it);
+          const produced = toNum(r.actualQuantity);
+          // Header rejection belongs to the first line when lines carry none.
+          const rejected = lineScrapTotal > 0 ? toNum(r.scrapQuantity) : idx === 0 ? toNum(scrapQty) : 0;
+          return { produced, rejected, producedKg: productionQtyToKg(produced, unit, it), label: it?.itemCode };
+        })
+      : [(() => {
+          const it = effectivePrimaryItem as ItemLk | null;
+          const produced = toNum(actualQty);
+          return { produced, rejected: toNum(scrapQty), producedKg: productionQtyToKg(produced, unitFor(uomId, it), it), label: it?.itemCode };
+        })()];
+    return checkProductionScrap(outputs, toNum(processScrapQty), processScrapAllowed);
+  }, [isFullDowntime, lookups.items, lookups.uoms, departmentItems, extraItemDetails, uomId, primaryUomCode, productionItemsWatch,
+      scrapQty, actualQty, effectivePrimaryItem, processScrapQty, processScrapAllowed]);
+
+  // New entries on stages without cutting scrap never carry Process Scrap.
+  useEffect(() => {
+    if (mode === 'create' && !processScrapAllowed && toNum(processScrapQty) > 0) {
+      form.setFieldValue('processScrapKg', 0);
+    }
+  }, [mode, processScrapAllowed, processScrapQty, form]);
+
   // ── Step-by-Step Completion Status (Reordered per user direction) ──────────
   // Step 1: Operator
   // Step 2: Post Directly to Inventory (formerly Step 8)
@@ -2310,11 +2373,25 @@ const EntryForm: React.FC<EntryFormProps> = ({
     // Guard against duplicate submissions (double-click / Enter while saving)
     // and block submission until all required steps are complete:
     if (saving || isSaveDisabled) return;
+    if (scrapCheck.error) {
+      message.error(scrapCheck.error);
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     setSavedEntry(null);
     try {
       const payload: Record<string, unknown> = { ...values };
+      // High rejection: the verified defect reason travels with the rejection remarks.
+      const verificationReason = String(values.rejectionVerificationReason ?? '').trim();
+      if (scrapCheck.highestRejection > 5 && verificationReason) {
+        const existing = String(values.rejectionRemarks ?? '').trim();
+        payload.rejectionRemarks = existing && existing.toLowerCase().includes(verificationReason.toLowerCase())
+          ? existing
+          : [existing, verificationReason].filter(Boolean).join(', ');
+      }
+      delete payload.rejectionVerified;
+      delete payload.rejectionVerificationReason;
       payload.overtimeHours = overtimeHours;
       payload.runningHours = derivedRunning;
       if (isFullDowntime) {
@@ -2758,7 +2835,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
     } finally {
       setSaving(false);
     }
-  }, [mode, id, navigate, lockedContext, machineLinked, ctxIds, plannedHours, downtimeMode, lookups.items, saving, displayTarget, targetQty, achievement, submitBlocked, isSaveDisabled, isFullDowntime, departmentItems, warehouses, lookups.shifts]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, id, navigate, lockedContext, machineLinked, ctxIds, plannedHours, downtimeMode, lookups.items, saving, displayTarget, targetQty, achievement, submitBlocked, isSaveDisabled, isFullDowntime, departmentItems, warehouses, lookups.shifts, scrapCheck]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // PROMPT-35: build the success-confirmation summary from the AUTHORITATIVE
   // saved entity + lookups (labels only — never raw UUIDs). Called only on
@@ -3870,17 +3947,16 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         style={{ width: '100%', height: 38 }}
                         min={0}
                         placeholder="0"
+                        disabled={!processScrapAllowed}
+                        title={processScrapAllowed ? undefined : 'Process Scrap is not recorded on this stage'}
                         className={(processScrapQty !== undefined && processScrapQty !== null && processScrapQty !== '') || isFullDowntime ? 'erp-field-filled' : 'erp-field-unfilled'}
                       />
                     </Form.Item>
                   </div>
 
                   <ScrapEntryWarnings
-                    departmentName={lookups.departments.find((d) => d.id === departmentId)?.name}
-                    processScrapKg={processScrapQty}
-                    producedQty={actualQty}
-                    scrapQty={scrapQty}
-                    uomLabel={isMeterBased ? 'M' : isWeightBased ? 'KG' : 'PCS'}
+                    check={scrapCheck}
+                    clearProcessScrap={toNum(processScrapQty) > 0 ? () => form.setFieldValue('processScrapKg', 0) : undefined}
                   />
 
                   {/* Row 2 — Product Rejection [KG | M / PCS] Multi-Line Breakdown with Add button & Auto Wt/Pc */}
@@ -3966,7 +4042,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         {totalRejectionKg > 0 ? (
                           <span style={{ fontSize: 11.5, fontWeight: 700, color: '#10b981' }}>
-                            Total: {formatNumber(totalRejectionKg, 3)} KG {!isWeightBased ? `(${formatNumber(totalRejectionPcs, isMeterBased ? 2 : 0)} ${secondaryUnitLabel})` : ''}
+                            Total: {formatNumber(totalRejectionKg, 3)} KG {!isWeightBased ? `(${formatNumber(totalRejectionPcs, isMeterBased ? 2 : 0)} ${secondaryUnitLabel})` : kgAsMeters(totalRejectionKg).trim()}
                           </span>
                         ) : null}
 
@@ -4800,7 +4876,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                       <div>
                         <span style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 700, display: 'block' }}>Rejection (KG)</span>
                         <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text, #ffffff)' }}>
-                          {formatNumber(effectiveScrapWeightKg, 3)} KG
+                          {formatNumber(effectiveScrapWeightKg, 3)} KG{kgAsMeters(effectiveScrapWeightKg)}
                         </span>
                       </div>
                     </div>
@@ -4821,7 +4897,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         <GoldOutlined /> Good Weight
                       </span>
                       <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--theme-text, #ffffff)', marginTop: 2 }}>
-                        {formatNumber(multiItemAggregate?.totalKg ?? singleItemKg?.kg ?? 0, 2)} KG
+                        {formatNumber(multiItemAggregate?.totalKg ?? singleItemKg?.kg ?? 0, 2)} KG{kgAsMeters(multiItemAggregate?.totalKg ?? singleItemKg?.kg ?? 0)}
                       </span>
                       <span style={{ fontSize: 9.5, color: 'var(--theme-text-muted, #94a3b8)' }}>Output to Finished Goods</span>
                     </div>

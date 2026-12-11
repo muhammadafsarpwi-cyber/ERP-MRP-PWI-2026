@@ -1782,6 +1782,8 @@ export const ProductionDashboard: React.FC = () => {
       const rows = selectedOtSection === 'all' ? ot?.byOperator ?? [] : ot?.byOperatorDepartment ?? [];
       const byKey = new Map<string, { name: string; dept: string; hours: number }>();
       for (const r of rows) {
+        // Operators with no overtime (or no name) never get a bar.
+        if (!(Number(r.hours) > 0) || !String(r.name ?? '').trim()) continue;
         if (!inSection(r.departmentId, r.departmentName)) continue;
         const cur = byKey.get(r.key) ?? { name: r.name, dept: r.departmentName, hours: 0 };
         cur.hours += r.hours;
@@ -1789,7 +1791,7 @@ export const ProductionDashboard: React.FC = () => {
       }
       return Array.from(byKey.values())
         .map((o) => ({ name: o.name, dept: o.dept, hours: Math.round(o.hours * 10) / 10 }))
-        .filter((o) => o.hours > 0)
+        .filter((o) => o.hours >= 0.1)
         .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
     }
 

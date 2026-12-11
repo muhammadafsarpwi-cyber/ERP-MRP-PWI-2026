@@ -20,7 +20,7 @@ import {
   App,
   Breadcrumb,
 } from 'antd';
-import { ScrapEntryWarnings } from './ScrapEntryWarnings';
+import { ScrapEntryWarnings, checkProductionScrap, expectsProcessScrap, productionQtyToKg } from './ScrapEntryWarnings';
 import {
   SaveOutlined,
   DeleteOutlined,
@@ -286,6 +286,18 @@ export const EditProductionEntry: React.FC = () => {
   // Watch form fields for live calculation
   const watchedItems = Form.useWatch('items', form) as ItemLineState[] | undefined;
   const watchedProcessScrap = Form.useWatch('processScrapKg', form) as number | undefined;
+
+  // Scrap guards (same rules as the create form and the server).
+  const processScrapAllowed = expectsProcessScrap(entry?.department?.name, entry?.item?.itemCode, entry?.machineNo);
+  const scrapCheck = useMemo(() => {
+    const outputs = (watchedItems ?? []).map((line) => {
+      const lineItem: any = lookups.items.find((i) => i.id === line?.itemId) || entry?.item;
+      const unit = (line?.uomId && line.uomId === entry?.uomId ? entry?.uom?.code : lineItem?.baseUom?.code) || entry?.uom?.code || '';
+      const produced = toNum(line?.actualQuantity);
+      return { produced, rejected: toNum(line?.scrapQuantity), producedKg: productionQtyToKg(produced, unit, lineItem), label: lineItem?.itemCode };
+    });
+    return checkProductionScrap(outputs, toNum(watchedProcessScrap), processScrapAllowed);
+  }, [watchedItems, watchedProcessScrap, processScrapAllowed, lookups.items, entry]);
   const watchedDowntimes = Form.useWatch('downtimes', form) as DowntimeLineState[] | undefined;
   const watchedRunning = Form.useWatch('runningHours', form) as number | undefined;
   const watchedOvertime = Form.useWatch('overtimeHours', form) as number | undefined;
@@ -415,6 +427,10 @@ export const EditProductionEntry: React.FC = () => {
 
   // Handle Form Submit
   const handleSave = async (values: any) => {
+    if (scrapCheck.error) {
+      message.error(scrapCheck.error);
+      return;
+    }
     if (!id || saving) return;
     setSaving(true);
     try {
@@ -464,6 +480,9 @@ export const EditProductionEntry: React.FC = () => {
         processScrapKg: Math.max(0, toNum((values as any).processScrapKg ?? 0)),
         targetQuantity: kpis.totalTarget > 0 ? kpis.totalTarget : toNum(entry?.targetQuantity),
         remarks: values.remarks?.trim() || null,
+        ...(scrapCheck.highestRejection > 5 && String(values.rejectionVerificationReason ?? '').trim()
+          ? { rejectionRemarks: String(values.rejectionVerificationReason).trim() }
+          : {}),
         items: itemsPayload,
         downtimes: downtimesPayload,
       };
@@ -935,14 +954,18 @@ export const EditProductionEntry: React.FC = () => {
                 }
                 style={{ marginTop: 14, marginBottom: 0 }}
               >
-                <InputNumber min={0} precision={2} addonAfter="KG" style={{ width: 240, fontWeight: 700 }} />
+                <InputNumber
+                  min={0}
+                  precision={2}
+                  addonAfter="KG"
+                  style={{ width: 240, fontWeight: 700 }}
+                  disabled={!processScrapAllowed}
+                  title={processScrapAllowed ? undefined : 'Process Scrap is not recorded on this stage'}
+                />
               </Form.Item>
               <ScrapEntryWarnings
-                departmentName={entry?.department?.name}
-                processScrapKg={watchedProcessScrap}
-                producedQty={(watchedItems ?? []).reduce((sum, it) => sum + toNum(it?.actualQuantity), 0)}
-                scrapQty={(watchedItems ?? []).reduce((sum, it) => sum + toNum(it?.scrapQuantity), 0)}
-                uomLabel={entry?.uom?.code}
+                check={scrapCheck}
+                clearProcessScrap={toNum(watchedProcessScrap) > 0 ? () => form.setFieldValue('processScrapKg', 0) : undefined}
               />
             </Card>
 
