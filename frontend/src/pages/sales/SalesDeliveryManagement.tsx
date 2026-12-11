@@ -123,6 +123,8 @@ interface SalesDelivery {
   taxAmount: number;
   totalAmount: number;
   status: string;
+  stockPostingVerified?: boolean;
+  stockPostingPending?: boolean;
   notes?: string;
   lines?: any[];
   primaryUom?: string;
@@ -237,7 +239,14 @@ const SALES_ORDERS_MODAL_CACHE_KEY = '/sales/deliveries:sales-orders:v2';
 
 const DELIVERY_STAGES = ['ALL', 'DRAFT', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
 type DeliveryStage = typeof DELIVERY_STAGES[number];
-const deliveryStatus = (status?: string) => (status || '').toUpperCase();
+const deliveryStatus = (status?: string) => (status || '').trim().toUpperCase();
+const legacyConfirmableDeliveryStatuses = new Set(['SHIPPED', 'DISPATCHED', 'DELIVERED']);
+const needsDeliveryConfirmation = (delivery: SalesDelivery) => {
+  const status = deliveryStatus(delivery.status);
+  if (status === 'DRAFT') return delivery.stockPostingVerified !== true;
+  return legacyConfirmableDeliveryStatuses.has(status) &&
+    (delivery.stockPostingVerified === false || (delivery.stockPostingVerified === undefined && delivery.stockPostingPending === true));
+};
 const deliveryAuditTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Karachi',
   day: '2-digit',
@@ -1009,9 +1018,9 @@ const SalesDeliveryManagement: React.FC = () => {
   const { token } = theme.useToken();
   const stageColors = {
     ALL: { background: token.colorFillSecondary, color: token.colorText, borderColor: token.colorBorder },
-    DRAFT: { background: token.colorWarningBg, color: token.colorWarningText, borderColor: token.colorWarning },
-    CONFIRMED: { background: token.colorInfoBg, color: token.colorInfoText, borderColor: token.colorInfo },
-    SHIPPED: { background: token.colorPrimaryBg, color: token.colorPrimaryText, borderColor: token.colorPrimary },
+    DRAFT: { background: token.colorFillTertiary, color: token.colorTextSecondary, borderColor: token.colorTextTertiary },
+    CONFIRMED: { background: token.purple1, color: token.purple8, borderColor: token.purple6 },
+    SHIPPED: { background: token.blue1, color: token.blue8, borderColor: token.blue6 },
     DELIVERED: { background: token.colorSuccessBg, color: token.colorSuccessText, borderColor: token.colorSuccess },
     CANCELLED: { background: token.colorErrorBg, color: token.colorErrorText, borderColor: token.colorError },
   };
@@ -3091,11 +3100,11 @@ const SalesDeliveryManagement: React.FC = () => {
           actionKey: 'ship',
           title: 'Confirm Shipment Dispatch',
           actionBadge: 'STATUS UPDATE: SHIPPED',
-          badgeBg: 'rgba(37, 99, 235, 0.15)',
-          badgeColor: '#2563eb',
+          badgeBg: stageColors.SHIPPED.background,
+          badgeColor: stageColors.SHIPPED.color,
           icon: <CarOutlined />,
-          iconBg: 'rgba(37, 99, 235, 0.15)',
-          iconColor: '#2563eb',
+          iconBg: stageColors.SHIPPED.background,
+          iconColor: stageColors.SHIPPED.color,
           record,
           question: `Are you sure you want to mark ${dnNo} as SHIPPED?`,
           description: `This action will advance the delivery status to SHIPPED. It officially verifies that the carrier has collected the goods and the dispatch is currently in transit.`,
@@ -3103,10 +3112,10 @@ const SalesDeliveryManagement: React.FC = () => {
             `Delivery Note: ${dnNo}`,
             `Carrier / Transport: ${record.carrier || 'N/A'}`,
             `Vehicle / Tracking: ${record.trackingNumber || 'N/A'}`,
-            `Status will advance from DRAFT to SHIPPED.`,
+            `Status will advance from CONFIRMED to SHIPPED.`,
           ],
           confirmBtnText: 'Confirm & Mark as Shipped',
-          confirmBtnColor: '#2563eb',
+          confirmBtnColor: stageColors.SHIPPED.borderColor,
           isDanger: false,
           loading: false,
           loadingStep: '',
@@ -3122,11 +3131,11 @@ const SalesDeliveryManagement: React.FC = () => {
           actionKey: 'deliver',
           title: 'Confirm Destination Delivery',
           actionBadge: 'STATUS UPDATE: DELIVERED',
-          badgeBg: 'rgba(16, 185, 129, 0.15)',
-          badgeColor: '#10b981',
+          badgeBg: stageColors.DELIVERED.background,
+          badgeColor: stageColors.DELIVERED.color,
           icon: <InboxOutlined />,
-          iconBg: 'rgba(16, 185, 129, 0.15)',
-          iconColor: '#059669',
+          iconBg: stageColors.DELIVERED.background,
+          iconColor: stageColors.DELIVERED.color,
           record,
           question: `Are you sure you want to mark ${dnNo} as DELIVERED?`,
           description: `This action updates the delivery status to DELIVERED, confirming that goods have been physically received and accepted at the customer destination.`,
@@ -3134,10 +3143,10 @@ const SalesDeliveryManagement: React.FC = () => {
             `Delivery Note: ${dnNo}`,
             `Customer Destination: ${custName}`,
             `Destination Address: ${record.shipToAddress || 'Customer Warehouse'}`,
-            `Status will advance from SHIPPED to DELIVERED.`,
+            `Status will become DELIVERED.`,
           ],
           confirmBtnText: 'Confirm Delivery Arrival',
-          confirmBtnColor: '#10b981',
+          confirmBtnColor: stageColors.DELIVERED.borderColor,
           isDanger: false,
           loading: false,
           loadingStep: '',
@@ -3151,24 +3160,23 @@ const SalesDeliveryManagement: React.FC = () => {
         setConfirmModal({
           visible: true,
           actionKey: 'confirm',
-          title: 'Post Delivery & Deduct Inventory Stock',
+          title: 'Post Stock & Confirm',
           actionBadge: 'INVENTORY STOCK-OUT',
-          badgeBg: 'rgba(22, 163, 74, 0.15)',
-          badgeColor: '#16a34a',
+          badgeBg: stageColors.CONFIRMED.background,
+          badgeColor: stageColors.CONFIRMED.color,
           icon: <CheckOutlined />,
-          iconBg: 'rgba(22, 163, 74, 0.15)',
-          iconColor: '#16a34a',
+          iconBg: stageColors.CONFIRMED.background,
+          iconColor: stageColors.CONFIRMED.color,
           record,
           question: `Are you sure you want to officially post ${dnNo} and deduct inventory stock?`,
           description: `This action will finalize the delivery note and execute official stock-out transactions in the inventory ledger, reducing warehouse inventory quantities.`,
           impactDetails: [
             `Delivery Note: ${dnNo}`,
-            `Inventory Warehouse: SPI FG Dispatch Warehouse`,
             `Ledger Effect: Deducts finished goods inventory balance`,
             `Status will become CONFIRMED.`,
           ],
-          confirmBtnText: 'Post Delivery & Deduct Stock',
-          confirmBtnColor: '#16a34a',
+          confirmBtnText: 'Post Stock & Confirm',
+          confirmBtnColor: stageColors.CONFIRMED.borderColor,
           isDanger: false,
           loading: false,
           loadingStep: '',
@@ -3220,11 +3228,11 @@ const SalesDeliveryManagement: React.FC = () => {
           actionKey: 'cancel',
           title: 'Cancel Delivery Note',
           actionBadge: 'STATUS: CANCELLED',
-          badgeBg: 'rgba(220, 38, 38, 0.15)',
-          badgeColor: '#dc2626',
+          badgeBg: stageColors.CANCELLED.background,
+          badgeColor: stageColors.CANCELLED.color,
           icon: <StopOutlined />,
-          iconBg: 'rgba(220, 38, 38, 0.15)',
-          iconColor: '#dc2626',
+          iconBg: stageColors.CANCELLED.background,
+          iconColor: stageColors.CANCELLED.color,
           record,
           question: DISPATCHED_DN_STATUSES.has(String(record.status || '').toUpperCase())
             ? `Delivery Note ${dnNo} has already been dispatched. Perform an Administrator forced reversal?`
@@ -3249,7 +3257,7 @@ const SalesDeliveryManagement: React.FC = () => {
           confirmBtnText: DISPATCHED_DN_STATUSES.has(String(record.status || '').toUpperCase())
             ? 'Continue to Forced Reversal'
             : 'Yes, Cancel Delivery Note',
-          confirmBtnColor: '#dc2626',
+          confirmBtnColor: stageColors.CANCELLED.borderColor,
           isDanger: true,
           loading: false,
           loadingStep: '',
@@ -3265,14 +3273,14 @@ const SalesDeliveryManagement: React.FC = () => {
           actionKey: 'restore',
           title: 'Restore Delivery Note to Draft',
           actionBadge: 'RESTORE TO DRAFT',
-          badgeBg: 'rgba(22, 163, 74, 0.15)',
-          badgeColor: '#16a34a',
+          badgeBg: stageColors.DRAFT.background,
+          badgeColor: stageColors.DRAFT.color,
           icon: <RollbackOutlined />,
-          iconBg: 'rgba(22, 163, 74, 0.15)',
-          iconColor: '#16a34a',
+          iconBg: stageColors.DRAFT.background,
+          iconColor: stageColors.DRAFT.color,
           record,
           question: `Restore cancelled Delivery Note ${dnNo} back to DRAFT?`,
-          description: `This will re-open ${dnNo} in DRAFT status so you can edit, ship, deliver, and confirm dispatch cleanly.`,
+          description: `This will reopen ${dnNo} in DRAFT status so you can edit and confirm it before shipping.`,
           impactDetails: [
             `Delivery Note: ${dnNo}`,
             `Customer: ${custName}`,
@@ -3280,7 +3288,7 @@ const SalesDeliveryManagement: React.FC = () => {
             `No stock deduction occurs until the delivery is confirmed.`,
           ],
           confirmBtnText: 'Yes, Restore to Draft',
-          confirmBtnColor: '#16a34a',
+          confirmBtnColor: stageColors.DRAFT.color,
           isDanger: false,
           loading: false,
           loadingStep: '',
@@ -4081,10 +4089,10 @@ const SalesDeliveryManagement: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 200,
+      width: 255,
       align: 'center',
       render: (_, record) => {
-        const s = (record.status || '').toUpperCase();
+        const s = deliveryStatus(record.status);
         return (
           <div className="inv-actions-wrapper">
             <Tooltip title="View Details">
@@ -4179,37 +4187,24 @@ const SalesDeliveryManagement: React.FC = () => {
                 </button>
               </Tooltip>
             )}
-            {s === 'DRAFT' && canUpdate && (
-              <Tooltip title="Ship Delivery">
-                <button
-                  className="inv-action-btn inv-btn-pay"
-                  style={{ backgroundColor: '#3b82f6', color: '#fff' }}
-                  onClick={() => requestActionConfirmation(record, 'ship')}
-                >
-                  <CarOutlined />
-                </button>
+            {canConfirm && s === 'CONFIRMED' && record.stockPostingVerified && (
+              <Tooltip title="Mark Shipped">
+                <Button size="small" aria-label="Mark Shipped" icon={<CarOutlined />} style={stageColors.SHIPPED}
+                  onClick={() => requestActionConfirmation(record, 'ship')} />
               </Tooltip>
             )}
-            {(s === 'SHIPPED' || s === 'DISPATCHED') && canUpdate && (
+            {canConfirm && (s === 'SHIPPED' || s === 'DISPATCHED') && record.stockPostingVerified && (
               <Tooltip title="Mark Delivered">
-                <button
-                  className="inv-action-btn inv-btn-pay"
-                  style={{ backgroundColor: '#10b981', color: '#fff' }}
-                  onClick={() => requestActionConfirmation(record, 'deliver')}
-                >
-                  <InboxOutlined />
-                </button>
+                <Button size="small" aria-label="Mark Delivered" icon={<InboxOutlined />} style={stageColors.DELIVERED}
+                  onClick={() => requestActionConfirmation(record, 'deliver')} />
               </Tooltip>
             )}
-            {s === 'DELIVERED' && canConfirm && (
-              <Tooltip title="Confirm Delivery (Post Stock OUT)">
-                <button
-                  className="inv-action-btn inv-btn-pay"
-                  style={{ backgroundColor: '#16a34a', color: '#fff' }}
-                  onClick={() => requestActionConfirmation(record, 'confirm')}
-                >
-                  <CheckOutlined />
-                </button>
+            {canConfirm && needsDeliveryConfirmation(record) && (
+              <Tooltip title="Post Stock & Confirm">
+                <Button size="small" icon={<CheckOutlined />} style={stageColors.CONFIRMED}
+                  onClick={() => requestActionConfirmation(record, 'confirm')}>
+                  Confirm
+                </Button>
               </Tooltip>
             )}
             {DISPATCHED_DN_STATUSES.has(s) && (
@@ -4242,35 +4237,16 @@ const SalesDeliveryManagement: React.FC = () => {
             )}
             {s !== 'CANCELLED' && (canUpdate || canDelete) && (!DISPATCHED_DN_STATUSES.has(s) || isAdmin || isSuperAdmin) && (
               <Tooltip title={DISPATCHED_DN_STATUSES.has(s) ? 'Forced Reversal (Administrator)' : 'Cancel Delivery'}>
-                <button
-                  className="inv-action-btn inv-btn-cancel"
-                  onClick={() => requestActionConfirmation(record, 'cancel')}
-                >
-                  <StopOutlined />
-                </button>
+                <Button size="small" aria-label="Cancel Delivery" icon={<StopOutlined />} style={stageColors.CANCELLED}
+                  onClick={() => requestActionConfirmation(record, 'cancel')} />
               </Tooltip>
             )}
             {s === 'CANCELLED' && canUpdate && (
               <Tooltip title="Restore Cancelled Delivery Back to Draft">
-                <button
-                  className="inv-action-btn"
-                  style={{
-                    backgroundColor: '#16a34a',
-                    color: '#ffffff',
-                    width: 'auto',
-                    padding: '0 9px',
-                    gap: 4,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    whiteSpace: 'nowrap',
-                  }}
-                  onClick={() => requestActionConfirmation(record, 'restore')}
-                >
-                  <RollbackOutlined />
-                  <span>Restore to Draft</span>
-                </button>
+                <Button size="small" icon={<RollbackOutlined />} style={stageColors.DRAFT}
+                  onClick={() => requestActionConfirmation(record, 'restore')}>
+                  Restore to Draft
+                </Button>
               </Tooltip>
             )}
             {(s === 'DRAFT' || s === 'CANCELLED') && canDelete && (
@@ -4457,7 +4433,7 @@ const SalesDeliveryManagement: React.FC = () => {
       case 'CONFIRMED':
       case 'SHIPPED': {
         const confirmed = activeChevron === 'CONFIRMED';
-        const accent = confirmed ? token.colorInfo : token.colorPrimary;
+        const accent = confirmed ? token.purple6 : token.blue6;
         return {
           title: confirmed ? 'Confirmed Deliveries Sheet' : 'In-Transit Shipments Sheet',
           stageBadge: confirmed ? 'Confirmed' : 'Shipped',
@@ -4469,7 +4445,7 @@ const SalesDeliveryManagement: React.FC = () => {
             sub: confirmed
               ? `${activeSheetMetrics.distinctCustomersCount} Customers`
               : `${activeSheetMetrics.distinctCarriersCount} Carriers in transit`,
-            bg: confirmed ? token.colorInfoBg : token.colorPrimaryBg,
+            bg: confirmed ? token.purple1 : token.blue1,
             glow: accent,
             icon: <CarOutlined />,
           },
@@ -6038,17 +6014,17 @@ const SalesDeliveryManagement: React.FC = () => {
               Print Outward Gate Pass
             </Button>
           ),
-          detailItem && canConfirm && ['DRAFT', 'SHIPPED', 'DISPATCHED', 'DELIVERED'].includes((detailItem.status || '').toUpperCase()) && (
+          detailItem && canConfirm && needsDeliveryConfirmation(detailItem) && (
             <Button
               key="confirm"
               type="primary"
               icon={<CheckOutlined />}
-              style={{ backgroundColor: '#16a34a', borderColor: '#16a34a' }}
+              style={stageColors.CONFIRMED}
               onClick={() => {
                 requestActionConfirmation(detailItem, 'confirm');
               }}
             >
-              Post & Deduct Inventory
+              Post Stock & Confirm
             </Button>
           ),
           detailItem && canCreateInvoice && DISPATCHED_DN_STATUSES.has((detailItem.status || '').toUpperCase()) && (
@@ -6600,11 +6576,7 @@ const SalesDeliveryManagement: React.FC = () => {
                           <span style={{ color: token.colorTextTertiary, display: 'block', fontSize: 11, fontWeight: 600, textTransform: 'uppercase' }}>
                             Current Status
                           </span>
-                          <Tag color={
-                            confirmModal.record.status === 'DELIVERED' ? 'green' :
-                              confirmModal.record.status === 'SHIPPED' ? 'blue' :
-                                confirmModal.record.status === 'CANCELLED' ? 'red' : 'orange'
-                          }>
+                          <Tag style={statusBadgeStyle(confirmModal.record.status)}>
                             {confirmModal.record.status}
                           </Tag>
                         </div>

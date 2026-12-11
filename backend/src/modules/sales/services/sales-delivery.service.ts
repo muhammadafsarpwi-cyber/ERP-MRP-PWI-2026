@@ -854,7 +854,13 @@ export class SalesDeliveryService implements OnModuleInit {
     if (!rawDeliveries || rawDeliveries.length === 0) return [];
 
     const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
-    const unposted = await findUnpostedDispatchIds(this.repo.manager, rawDeliveries);
+    const postings = await inspectDeliveryStock(this.repo.manager, rawDeliveries
+      .filter((delivery) => String(delivery.status || '').trim().toUpperCase() === 'DRAFT' || isDispatchedDnStatus(delivery.status))
+      .map((delivery) => delivery.id));
+    const unposted = new Set(rawDeliveries.filter((delivery) =>
+      isDispatchedDnStatus(delivery.status) && String(delivery.status).trim().toUpperCase() !== 'CONFIRMED'
+      && postings.get(delivery.id)?.state !== 'COMPLETE',
+    ).map((delivery) => delivery.id));
 
     // 1. Collect all distinct SOC numbers referenced across the deliveries
     const allSocNumbers = new Set<string>();
@@ -1474,6 +1480,7 @@ export class SalesDeliveryService implements OnModuleInit {
         ...sd,
         salesOrder: leanSalesOrder,
         stockPostingPending: unposted.has(sd.id),
+        stockPostingVerified: postings.get(sd.id)?.state === 'COMPLETE',
         lines,
         salesOrderNumber: sd.salesOrder?.orderNumber || (delSocs.length > 0 ? delSocs.join(', ') : null),
         salesOrderNumbers: delSocs,
@@ -1880,14 +1887,21 @@ export class SalesDeliveryService implements OnModuleInit {
 
   async ship(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
-    if (delivery.status !== 'DRAFT') {
-      throw new BadRequestException('Can only ship deliveries in DRAFT status');
-    }
-    const result = await this.repo.update(
-      { id, companyId: delivery.companyId, status: 'DRAFT' },
-      { status: 'SHIPPED', updatedBy: isUuid(userId) ? userId : null },
-    );
-    if (!result.affected) throw new ConflictException('Delivery status changed. Refresh and try again.');
+    await this.repo.manager.transaction(async (manager) => {
+      const locked = await manager.findOne(SalesDelivery, {
+        where: { id, companyId: delivery.companyId }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('Delivery not found');
+      if (locked.status !== 'CONFIRMED') {
+        throw new BadRequestException('Confirm and post stock-out before marking the delivery as shipped.');
+      }
+      if ((await inspectDeliveryStock(manager, [id])).get(id)?.state !== 'COMPLETE') {
+        throw new ConflictException('Full stock-out could not be verified. Reconcile the delivery before shipping.');
+      }
+      await manager.update(SalesDelivery, id, {
+        status: 'SHIPPED', updatedBy: isUuid(userId) ? userId : null,
+      });
+    });
     return this.findOne(id, companyId, allowedDivisionIds);
   }
 
@@ -1978,7 +1992,7 @@ export class SalesDeliveryService implements OnModuleInit {
       if (posting.state === 'INCOMPLETE' || (status === 'CONFIRMED' && posting.state !== 'COMPLETE')) {
         throw new ConflictException('Existing stock-out does not match every delivery line. Reconcile the ledger before confirming.');
       }
-      if (posting.state === 'COMPLETE' && (status === 'CONFIRMED' || status === 'DELIVERED')) return false;
+      if (posting.state === 'COMPLETE' && isDispatchedDnStatus(status)) return false;
 
       const lines = await manager.find(SalesDeliveryLine, { where: { deliveryId: id } });
       if (!lines.length) throw new BadRequestException('Delivery has no lines to confirm');
@@ -2190,9 +2204,11 @@ export class SalesDeliveryService implements OnModuleInit {
 
     delivery.status = 'CONFIRMED';
     delivery.updatedBy = safeUserId;
+    delivery.stockPostingVerified = true;
+    delivery.stockPostingPending = false;
     await this.recordPackingOverride(
       req,
-      { id: delivery.id, deliveryNumber: delivery.deliveryNumber, status: 'DELIVERED' },
+      { id: delivery.id, deliveryNumber: delivery.deliveryNumber, status: 'CONFIRMED' },
       overrideOptions?.packingOverrideReason,
       packingGate.overridden,
       'confirm',
