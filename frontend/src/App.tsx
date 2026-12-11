@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import MainLayout from './components/layout/MainLayout';
 import { installGlobalModalWindows, ModalWindowDock } from './components/shared/GlobalModalWindows';
 import ProtectedRoute from './components/auth/ProtectedRoute';
@@ -134,7 +134,6 @@ import {
   MaterialRequestManagement,
   MaterialIssueManagement,
   MaterialReturnManagement,
-  MaterialReceiptManagement,
   StoreStockBalance,
   StoreItemLedger,
   MachineToolLifeHistory,
@@ -158,6 +157,11 @@ import GeneralReports from './pages/reports/GeneralReports';
 import { VisitorManagement, VisitorLocationManagement } from './pages/visitor';
 import apiService from './services/api';
 import './App.css';
+
+const LegacyStoreReceiptRedirect: React.FC = () => {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: "/store/goods-receipts", search, hash }} replace />;
+};
 
 const MachineLifecyclePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -353,7 +357,8 @@ const App: React.FC = () => {
                   <Route path="/store/material-requests" element={<MaterialRequestManagement />} />
                   <Route path="/store/pending-approvals" element={<PendingApprovals />} />
                   <Route path="/store/material-issues" element={<StoreIssues />} />
-                  <Route path="/store/material-receipts" element={<MaterialReceiptManagement />} />
+                  <Route path="/store/goods-receipts" element={<GoodsReceiptManagement store />} />
+                  <Route path="/store/material-receipts" element={<LegacyStoreReceiptRedirect />} />
                   <Route path="/store/material-returns" element={<StoreReturns />} />
                   <Route path="/store/transfers" element={<MaterialTransfers />} />
                   <Route path="/store/gate-passes" element={<GatePasses />} />

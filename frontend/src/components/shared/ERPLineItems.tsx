@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Table, Button, Select, InputNumber, Space, Typography, Tag, Input, Tooltip, message } from 'antd';
+import { Table, Button, Select, InputNumber, Space, Typography, Tag, Input, Tooltip, message, theme } from 'antd';
 import {
   PlusOutlined, DeleteOutlined, BarcodeOutlined, CameraOutlined,
   SoundOutlined, AudioMutedOutlined, CheckCircleOutlined, InfoCircleOutlined,
@@ -69,6 +69,8 @@ export interface ERPLineItemsProps {
   orderId?: string;
   /** Extra tags shown under a line's item details (e.g. Sales Delivery's Packed Available for this SOC). */
   renderLineExtra?: (line: ERPLine) => React.ReactNode;
+  /** Format selected item labels when a prefilled item is outside the current lookup results. */
+  renderSelectedItemLabel?: (line: ERPLine, lookupName?: string) => React.ReactNode;
 }
 
 export interface ItemAvailabilityInfo {
@@ -161,7 +163,9 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
   customerId,
   orderId,
   renderLineExtra,
+  renderSelectedItemLabel,
 }) => {
+  const { token } = theme.useToken();
   const isDeliveryContext = context === 'delivery' || Boolean(label && /delivery|dispatch/i.test(label));
 
   const isPurchaseContext = !isDeliveryContext && (
@@ -587,6 +591,7 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
               showSearch
               placeholder="Select item..."
               value={record.itemId}
+              labelRender={renderSelectedItemLabel ? () => renderSelectedItemLabel(record, opt?.name) : undefined}
               style={{ width: '100%' }}
               disabled={disabled}
               filterOption={(input, option) => {
@@ -606,7 +611,7 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
               optionRender={(option) => (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontWeight: 600 }}>{option.data.label}</span>
-                  <span style={{ fontSize: 11, color: '#94a3b8', fontFamily: 'monospace', marginLeft: 8 }}>{option.data.itemCode}</span>
+                  <span style={{ fontSize: 11, color: token.colorTextSecondary, fontFamily: 'monospace', marginLeft: 8 }}>{option.data.itemCode}</span>
                 </div>
               )}
               notFoundContent="No matching items found"

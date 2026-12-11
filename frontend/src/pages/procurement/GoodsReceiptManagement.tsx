@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card,
-  Row, Col, DatePicker, Segmented, Tooltip, Popconfirm, Modal,
+  Row, Col, DatePicker, Segmented, Tooltip, Popconfirm, Modal, theme,
 } from 'antd';
 import {
   PlusOutlined, SearchOutlined, CheckOutlined, ReloadOutlined,
@@ -15,7 +15,8 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { ProcurementAdminActions, ProcurementDocActions } from '../../components/procurement/procurementActions';
-import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
+import { buildGoodsReceiptDoc } from '../../utils/procurementDocBuilders';
+import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 import { printGoodsReceiptDocument, printGatePassDocument } from '../../utils/printTemplates';
@@ -57,17 +58,42 @@ const DEFAULT_DIVISIONS: DivisionOption[] = [
 
 const STATUS_OPTIONS = ['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED', 'POSTED'];
 
-const statusColorMap: Record<string, string> = {
-  DRAFT: 'default',
-  RECEIVED: 'blue',
-  INSPECTION: 'orange',
-  ACCEPTED: 'green',
-  REJECTED: 'red',
-  POSTED: 'purple',
-};
+const isItemName = (name: unknown): name is string =>
+  typeof name === 'string' && !!name.trim() && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(name.trim());
 
-const GoodsReceiptManagement: React.FC = () => {
+async function resolveReceiptItemNames(lines: ERPLine[]): Promise<ERPLine[]> {
+  const missingIds = Array.from(new Set(lines.flatMap((line) => line.itemId && !line.itemName ? [line.itemId] : [])));
+  if (missingIds.length === 0) return lines;
+
+  const results = await Promise.allSettled(missingIds.map((id) =>
+    apiService.get<{ data: { name: string; itemCode?: string } }>('/master-data/items/' + encodeURIComponent(id)),
+  ));
+  const itemsById = new Map(results.flatMap((result, index) =>
+    result.status === 'fulfilled' ? [[missingIds[index], result.value.data] as const] : [],
+  ));
+  return lines.map((line) => {
+    const item = line.itemId && itemsById.get(line.itemId);
+    return item && isItemName(item.name)
+      ? { ...line, itemName: item.name, itemCode: line.itemCode || item.itemCode }
+      : line;
+  });
+}
+
+const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }) => {
   const { message } = App.useApp();
+  const { token } = theme.useToken();
+  const statusColors: Record<string, string> = {
+    RECEIVED: token.colorInfoText,
+    INSPECTION: token.colorWarningText,
+    ACCEPTED: token.colorSuccessText,
+    REJECTED: token.colorErrorText,
+    POSTED: token.colorPrimaryText,
+  };
+  const { can } = usePermission();
+  const useStoreApi = store && (can('store.receive.view') || !can('procurement.receipt.view'));
+  const receiptEndpoint = useStoreApi ? '/store/receipts' : '/procurement/receipts';
+  const canCreateReceipt = !useStoreApi || can('store.receive.create');
+  const canEditReceipt = !useStoreApi || can('procurement.receipt.update') || can('procurement.receipt.create');
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<GoodsReceipt[]>([]);
   const [loading, setLoading] = useState(false);
@@ -100,11 +126,14 @@ const GoodsReceiptManagement: React.FC = () => {
 
   const loadReferences = useCallback(async () => {
     try {
-      const [poRes, prRes, supRes] = await Promise.all([
+      const [poResult, prResult, supResult] = await Promise.allSettled([
         apiService.get<any>('/procurement/orders', { limit: 100 }),
         apiService.get<any>('/procurement/requisitions', { limit: 100 }),
         apiService.get<{ data: Array<{ id: string; name: string }> }>('/procurement/suppliers', { limit: 200 }),
       ]);
+      const poRes = poResult.status === 'fulfilled' ? poResult.value : undefined;
+      const prRes = prResult.status === 'fulfilled' ? prResult.value : undefined;
+      const supRes = supResult.status === 'fulfilled' ? supResult.value : undefined;
       const poList = poRes?.data || (Array.isArray(poRes) ? poRes : []);
       setPurchaseOrders(poList);
       const prList = prRes?.data || (Array.isArray(prRes) ? prRes : []);
@@ -156,7 +185,7 @@ const GoodsReceiptManagement: React.FC = () => {
       const params: any = { page: pageNum, limit: pageSize };
       if (search) params.search = search;
       if (filterStatus) params.status = filterStatus;
-      const response = await apiService.get<{ data: GoodsReceipt[]; total: number }>('/procurement/receipts', params);
+      const response = await apiService.get<{ data: GoodsReceipt[]; total: number }>(receiptEndpoint, params);
       setData(response.data || []);
       setTotal(response.total || 0);
     } catch {
@@ -164,7 +193,7 @@ const GoodsReceiptManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, filterStatus, pageSize, message]);
+  }, [search, filterStatus, pageSize, receiptEndpoint, message]);
 
   useEffect(() => { fetchData(page); }, [page, fetchData]);
 
@@ -191,7 +220,7 @@ const GoodsReceiptManagement: React.FC = () => {
 
   useEffect(() => {
     const poId = searchParams.get('poId');
-    if (poId) {
+    if (poId && canCreateReceipt) {
       setEditingItem(null);
       form.resetFields();
       loadReferences();
@@ -207,13 +236,13 @@ const GoodsReceiptManagement: React.FC = () => {
       setSearchParams({});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
+  }, [searchParams, canCreateReceipt]);
 
   const handleOpenViewModal = async (record: GoodsReceipt) => {
     setViewLoading(true);
     setViewModalVisible(true);
     try {
-      const res = await apiService.get<any>(`/procurement/receipts/${record.id}`);
+      const res = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
       setViewingItem(res?.data || res);
     } catch {
       setViewingItem(record);
@@ -225,7 +254,7 @@ const GoodsReceiptManagement: React.FC = () => {
 
   const handlePrintReceipt = async (record: GoodsReceipt) => {
     try {
-      const res = await apiService.get<any>(`/procurement/receipts/${record.id}`);
+      const res = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
       const detailed = res?.data || res;
       printGoodsReceiptDocument(detailed || record);
     } catch {
@@ -235,7 +264,7 @@ const GoodsReceiptManagement: React.FC = () => {
 
   const handlePrintGatePass = async (record: GoodsReceipt) => {
     try {
-      const res = await apiService.get<any>(`/procurement/receipts/${record.id}`);
+      const res = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
       const detailed = res?.data || res;
       const sName = detailed.supplier?.name || detailed.supplierName || (record.supplierId && suppliers.find((s) => s.id === record.supplierId)?.name) || 'Supplier';
       const itemsList = detailed.lines || detailed.items || [];
@@ -266,7 +295,7 @@ const GoodsReceiptManagement: React.FC = () => {
 
   const handleOpenEditModal = async (record: GoodsReceipt) => {
     try {
-      const res = await apiService.get<any>(`/procurement/receipts/${record.id}`);
+      const res = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
       const detailed = res?.data || res;
       setEditingItem(detailed);
       form.resetFields();
@@ -335,7 +364,7 @@ const GoodsReceiptManagement: React.FC = () => {
           poLineId: l.poLineId,
           itemId: l.itemId,
           itemCode: l.itemCode || l.item?.itemCode,
-          itemName: l.itemName || l.item?.name || l.conditionNotes,
+          itemName: [l.item?.name, l.itemName, poLine?.item?.name, poLine?.itemName].find(isItemName),
           uomId: l.uomId,
           uomCode: l.uomCode || l.uom?.code || 'PCS',
           orderQuantity: ordQty,
@@ -353,7 +382,7 @@ const GoodsReceiptManagement: React.FC = () => {
         };
       });
 
-      setLineItems(mappedLines);
+      setLineItems(await resolveReceiptItemNames(mappedLines));
       setModalVisible(true);
     } catch {
       message.error('Failed to load goods receipt for editing');
@@ -400,7 +429,7 @@ const GoodsReceiptManagement: React.FC = () => {
         await apiService.patch(`/procurement/receipts/${editingItem.id}`, payload);
         message.success(`Goods Receipt ${values.receiptCode} updated successfully`);
       } else {
-        await apiService.post('/procurement/receipts', payload);
+        await apiService.post(receiptEndpoint, payload);
         message.success(`Goods Receipt ${values.receiptCode} created successfully`);
       }
       setModalVisible(false);
@@ -440,7 +469,7 @@ const GoodsReceiptManagement: React.FC = () => {
         });
 
         // Auto-populate line items from PO
-        const linesSource = poData.items || poData.lines || [];
+        const linesSource = poData.lines || poData.items || [];
         const mappedLines: ERPLine[] = linesSource.map((pl: any, idx: number) => {
           const ordQty = Number(pl.quantity || pl.quantityOrdered || 0);
           const pastRec = Number(pl.receivedQuantity || 0);
@@ -454,7 +483,7 @@ const GoodsReceiptManagement: React.FC = () => {
             poLineId: pl.id,
             itemId: pl.itemId || pl.item?.id,
             itemCode: pl.itemCode || pl.item?.itemCode,
-            itemName: pl.itemName || pl.name || pl.item?.name,
+            itemName: [pl.item?.name, pl.itemName, pl.name].find(isItemName),
             uomId: pl.uomId || pl.item?.baseUomId,
             uomCode: pl.uomCode || pl.uom?.code || pl.item?.purchaseUom?.code || pl.item?.baseUom?.code || 'PCS',
             orderQuantity: ordQty,
@@ -472,7 +501,7 @@ const GoodsReceiptManagement: React.FC = () => {
           };
         });
 
-        setLineItems(mappedLines);
+        setLineItems(await resolveReceiptItemNames(mappedLines));
         message.success(`PO #${poData.poCode} loaded with ${mappedLines.length} item(s)`);
       } catch {
         message.error('Failed to load PO details');
@@ -494,10 +523,11 @@ const GoodsReceiptManagement: React.FC = () => {
           const ordQty = Number(prl.quantity || 0);
           return {
             id: `line-${idx + 1}-${Date.now()}`,
-            itemId: prl.itemId,
-            itemName: prl.description || prl.itemName,
+            itemId: prl.itemId || prl.item?.id,
+            itemCode: prl.item?.itemCode || prl.itemCode,
+            itemName: [prl.item?.name, prl.itemName].find(isItemName),
             uomId: prl.uomId,
-            uomCode: prl.uom?.code || 'PCS',
+            uomCode: prl.uom?.code || prl.uomCode || 'PCS',
             orderQuantity: ordQty,
             quantity: ordQty,
             rate: Number(prl.unitPrice || 0),
@@ -508,7 +538,7 @@ const GoodsReceiptManagement: React.FC = () => {
           };
         });
 
-        setLineItems(mappedLines);
+        setLineItems(await resolveReceiptItemNames(mappedLines));
         message.success(`PR #${prData.requisitionCode} loaded with ${mappedLines.length} item(s)`);
       } catch {
         message.error('Failed to load PR details');
@@ -519,7 +549,7 @@ const GoodsReceiptManagement: React.FC = () => {
 
   const handleAction = async (id: string, action: string) => {
     try {
-      await apiService.patch(`/procurement/receipts/${id}/${action}`);
+      await apiService.patch(`${receiptEndpoint}/${id}/${action}`);
       message.success(`Goods receipt marked as ${action}ed successfully`);
       fetchData(page);
     } catch (error: any) {
@@ -530,7 +560,7 @@ const GoodsReceiptManagement: React.FC = () => {
 
   const handleDelete = async (id: string) => {
     try {
-      await apiService.delete(`/procurement/receipts/${id}`);
+      await apiService.delete(`${receiptEndpoint}/${id}`);
       message.success('Goods receipt deleted successfully');
       fetchData(page);
     } catch (error: any) {
@@ -562,9 +592,9 @@ const GoodsReceiptManagement: React.FC = () => {
   const promptReceive = (record: GoodsReceipt) => {
     setConfirmModal({
       open: true,
-      title: '📦 Confirm Goods Arrival (Mark Received)',
+      title: 'Confirm Goods Arrival (Mark Received)',
       message: `Do you want to confirm that shipment for receipt ${record.receiptCode} has physically arrived at the factory/warehouse gate?`,
-      stepExplanation: '💡 Why this step: Confirms physical arrival and advances receipt from DRAFT to RECEIVED so the Quality Control (QC) department can begin inspection.',
+      stepExplanation: 'Why this step: Confirms physical arrival and advances receipt from DRAFT to RECEIVED so the Quality Control (QC) department can begin inspection.',
       confirmText: 'Confirm Physical Arrival',
       cancelText: 'Cancel',
       isDanger: false,
@@ -578,9 +608,9 @@ const GoodsReceiptManagement: React.FC = () => {
   const promptInspect = (record: GoodsReceipt) => {
     setConfirmModal({
       open: true,
-      title: '🔍 Begin Quality Inspection',
+      title: 'Begin Quality Inspection',
       message: `Move goods receipt ${record.receiptCode} into active Quality Inspection?`,
-      stepExplanation: '💡 Why this step: Places items under formal inspection to verify physical condition, coil weights, thread counts, and material specifications.',
+      stepExplanation: 'Why this step: Places items under formal inspection to verify physical condition, coil weights, thread counts, and material specifications.',
       confirmText: 'Start Inspection',
       cancelText: 'Cancel',
       isDanger: false,
@@ -594,9 +624,9 @@ const GoodsReceiptManagement: React.FC = () => {
   const promptAccept = (record: GoodsReceipt) => {
     setConfirmModal({
       open: true,
-      title: '✅ Accept Quality Inspection (Pass Goods)',
+      title: 'Accept Quality Inspection (Pass Goods)',
       message: `Confirm that all received items on ${record.receiptCode} have passed inspection and are accepted?`,
-      stepExplanation: '💡 Why this step: Clears the shipment for inventory warehousing. After acceptance, the goods can be formally posted into the factory stock ledger.',
+      stepExplanation: 'Why this step: Clears the shipment for inventory warehousing. After acceptance, the goods can be formally posted into the factory stock ledger.',
       confirmText: 'Accept Goods',
       cancelText: 'Cancel',
       isDanger: false,
@@ -610,9 +640,9 @@ const GoodsReceiptManagement: React.FC = () => {
   const promptReject = (record: GoodsReceipt) => {
     setConfirmModal({
       open: true,
-      title: '❌ Reject Shipment',
+      title: 'Reject Shipment',
       message: `Reject goods receipt ${record.receiptCode} due to quality defects or specification discrepancies?`,
-      stepExplanation: '💡 Why this step: Blocks items from entering the factory stock and notifies procurement for supplier return/replacement.',
+      stepExplanation: 'Why this step: Blocks items from entering the factory stock and notifies procurement for supplier return/replacement.',
       confirmText: 'Reject Shipment',
       cancelText: 'Cancel',
       isDanger: true,
@@ -626,9 +656,9 @@ const GoodsReceiptManagement: React.FC = () => {
   const promptPost = (record: GoodsReceipt) => {
     setConfirmModal({
       open: true,
-      title: '🏭 Post to Inventory & Stock Ledger',
+      title: 'Post to Inventory & Stock Ledger',
       message: `Permanently post goods receipt ${record.receiptCode} into warehouse inventory?`,
-      stepExplanation: '💡 Why this step: 1) Increases warehouse physical stock, 2) Generates official Stock Ledger IN records, and 3) Marks the linked Purchase Order as fulfilled. This step is irreversible.',
+      stepExplanation: 'Why this step: 1) Increases warehouse physical stock, 2) Generates official Stock Ledger IN records, and 3) Marks the linked Purchase Order as fulfilled. This step is irreversible.',
       confirmText: 'Confirm & Post to Inventory',
       cancelText: 'Cancel',
       isDanger: false,
@@ -642,9 +672,9 @@ const GoodsReceiptManagement: React.FC = () => {
   const promptDelete = (record: GoodsReceipt) => {
     setConfirmModal({
       open: true,
-      title: '🗑️ Delete Goods Receipt Voucher',
+      title: 'Delete Goods Receipt Voucher',
       message: `Are you sure you want to permanently delete receipt ${record.receiptCode}?`,
-      stepExplanation: '💡 Why this step: Completely removes this unposted record and frees the linked Purchase Order so it can be re-received.',
+      stepExplanation: 'Why this step: Completely removes this unposted record and frees the linked Purchase Order so it can be re-received.',
       confirmText: 'Delete Permanently',
       cancelText: 'Cancel',
       isDanger: true,
@@ -658,16 +688,16 @@ const GoodsReceiptManagement: React.FC = () => {
   const promptCancelReceipt = (record: GoodsReceipt) => {
     setConfirmModal({
       open: true,
-      title: '↩️ Reverse Stock & Cancel GRN',
+      title: 'Reverse Stock & Cancel GRN',
       message: `Are you sure you want to REVERSE stock and CANCEL Goods Receipt ${record.receiptCode}?`,
-      stepExplanation: '💡 Why this step: Reverses the posted inventory entries by generating Stock Ledger OUT entries, restores the remaining balance on the linked Purchase Order, and marks the GRN as CANCELLED.',
+      stepExplanation: 'Why this step: Reverses the posted inventory entries by generating Stock Ledger OUT entries, restores the remaining balance on the linked Purchase Order, and marks the GRN as CANCELLED.',
       confirmText: 'Reverse Stock & Cancel',
       cancelText: 'Keep As Is',
       isDanger: true,
       onConfirm: async () => {
         setConfirmModal((prev) => ({ ...prev, open: false }));
         try {
-          await apiService.patch(`/procurement/receipts/${record.id}/cancel`);
+          await apiService.patch(`${receiptEndpoint}/${record.id}/cancel`);
           message.success(`Receipt ${record.receiptCode} reversed and cancelled successfully`);
           fetchData(page);
         } catch (error: any) {
@@ -683,7 +713,7 @@ const GoodsReceiptManagement: React.FC = () => {
     const supplierMap = new Map(suppliers.map((s) => [s.id, s.name]));
 
     const poGroup = {
-      label: <span>🛒 Approved Purchase Orders (PO)</span>,
+      label: <span>Approved Purchase Orders (PO)</span>,
       options: purchaseOrders.map((po) => {
         const sName = (po.supplierId && supplierMap.get(po.supplierId)) || po.supplier?.name || po.supplierName || 'Vendor';
         return {
@@ -694,7 +724,7 @@ const GoodsReceiptManagement: React.FC = () => {
     };
 
     const prGroup = {
-      label: <span>📋 Purchase Requisitions (PR)</span>,
+      label: <span>Purchase Requisitions (PR)</span>,
       options: purchaseRequisitions.map((pr) => ({
         value: `PR:${pr.id}`,
         label: `${pr.requisitionCode} — ${pr.title || pr.department || 'PR'} (${dayjs(pr.requestedDeliveryDate || pr.createdAt).format('DD/MM/YYYY')})`,
@@ -710,7 +740,7 @@ const GoodsReceiptManagement: React.FC = () => {
       dataIndex: 'receiptCode',
       key: 'receiptCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', whiteSpace: 'nowrap' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: token.colorPrimaryText, whiteSpace: 'nowrap' }}>{code}</span>,
     },
     {
       title: 'PO / PR',
@@ -728,7 +758,7 @@ const GoodsReceiptManagement: React.FC = () => {
             {poCode}
           </Tag>
         ) : (
-          <span style={{ color: '#94a3b8' }}>—</span>
+          <span style={{ color: token.colorTextSecondary }}>—</span>
         );
       },
     },
@@ -765,10 +795,10 @@ const GoodsReceiptManagement: React.FC = () => {
       width: 160,
       render: (status: string) => (
         <Space>
-          <Tag color={statusColorMap[status] || 'default'} style={{ fontWeight: 700 }}>
+          <Tag style={{ color: statusColors[status] || token.colorText, fontWeight: 700 }}>
             {status}
           </Tag>
-          {status === 'POSTED' && <Tag color="purple">📦 Stock Posted</Tag>}
+          {status === 'POSTED' && <Tag color="purple">Stock Posted</Tag>}
         </Space>
       ),
     },
@@ -812,7 +842,7 @@ const GoodsReceiptManagement: React.FC = () => {
           </Tooltip>
 
           {/* 4. Edit Receipt */}
-          {record.status !== 'CANCELLED' && (
+          {canEditReceipt && record.status !== 'CANCELLED' && (
             <Tooltip title={record.status === 'POSTED' ? 'Edit Metadata / Notes' : 'Edit Receipt'}>
               <button
                 type="button"
@@ -829,7 +859,7 @@ const GoodsReceiptManagement: React.FC = () => {
             <Button
               size="small"
               type="primary"
-              style={{ background: '#0284c7', borderColor: '#0284c7', height: 30, fontSize: 12, padding: '0 8px' }}
+              style={{ background: token.colorInfo, borderColor: token.colorInfo, height: 30, fontSize: 12, padding: '0 8px' }}
               icon={<CheckCircleOutlined />}
               onClick={() => promptReceive(record)}
             >
@@ -871,7 +901,7 @@ const GoodsReceiptManagement: React.FC = () => {
             <Button
               size="small"
               type="primary"
-              style={{ background: '#7c3aed', borderColor: '#7c3aed', height: 30, fontSize: 12, padding: '0 8px' }}
+              style={{ background: token.colorPrimary, borderColor: token.colorPrimary, height: 30, fontSize: 12, padding: '0 8px' }}
               onClick={() => promptPost(record)}
             >
               Post Stock
@@ -879,7 +909,7 @@ const GoodsReceiptManagement: React.FC = () => {
           )}
 
           {/* 6. Reverse / Cancel for POSTED */}
-          {record.status === 'POSTED' && (
+          {!useStoreApi && record.status === 'POSTED' && (
             <Tooltip title="Reverse Stock & Cancel GRN">
               <button
                 type="button"
@@ -892,15 +922,19 @@ const GoodsReceiptManagement: React.FC = () => {
           )}
 
           {/* PDF / WhatsApp export of the full GRN */}
-          <ProcurementDocActions hidePrint load={() => loadProcurementDoc('receipts', record.id)} />
+          <ProcurementDocActions hidePrint load={async () => {
+            const receipt = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
+            return buildGoodsReceiptDoc(receipt?.data || receipt);
+          }} />
 
           {/* Administrator: cancel any stage, reopen, delete (posted receipts are reversed first) */}
           <ProcurementAdminActions
             documentLabel="Goods receipt"
             code={record.receiptCode}
             status={record.status}
-            endpoint={`/procurement/receipts/${record.id}`}
+            endpoint={`${receiptEndpoint}/${record.id}`}
             cancelStatuses={['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED']}
+            noDelete={useStoreApi && record.status === 'POSTED'}
             deleteStatuses={[]}
             reopenStatuses={['CANCELLED', 'REJECTED']}
             onDone={() => fetchData(page)}
@@ -927,7 +961,7 @@ const GoodsReceiptManagement: React.FC = () => {
     <Card
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <InboxOutlined style={{ fontSize: 20, color: '#38bdf8' }} />
+          <InboxOutlined style={{ fontSize: 20, color: token.colorPrimaryText }} />
           <span>Goods Receipts (Inbound GRN)</span>
         </div>
       }
@@ -936,9 +970,11 @@ const GoodsReceiptManagement: React.FC = () => {
           <Button icon={<ReloadOutlined />} onClick={() => fetchData(page)}>
             Refresh
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>
-            Create Goods Receipt
-          </Button>
+          {canCreateReceipt && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>
+              Create Goods Receipt
+            </Button>
+          )}
         </Space>
       }
     >
@@ -1014,7 +1050,7 @@ const GoodsReceiptManagement: React.FC = () => {
           <Form.Item name="poId" hidden><Input /></Form.Item>
 
           {/* Top Form Controls: Reference PO/PR, Code, Supplier, Origin */}
-          <Card size="small" style={{ marginBottom: 14, background: 'rgba(255, 255, 255, 0.02)', borderColor: 'rgba(255, 255, 255, 0.1)' }}>
+          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter, borderColor: token.colorBorderSecondary }}>
             <Row gutter={16}>
               <Col span={6}>
                 <Form.Item
@@ -1034,8 +1070,8 @@ const GoodsReceiptManagement: React.FC = () => {
                 <Form.Item
                   name="referenceKey"
                   label={
-                    <span style={{ fontWeight: 600, color: '#38bdf8' }}>
-                      📋 Link PO / PR Reference
+                    <span style={{ fontWeight: 600, color: token.colorPrimaryText }}>
+                      Link PO / PR Reference
                       <Tooltip title="Select an existing Purchase Order or Purchase Requisition to automatically load ordered items, supplier, division, and track remaining balance.">
                         <InfoCircleOutlined style={{ marginLeft: 6 }} />
                       </Tooltip>
@@ -1097,7 +1133,7 @@ const GoodsReceiptManagement: React.FC = () => {
                   name="divisionId"
                   label={
                     <span style={{ fontWeight: 600 }}>
-                      <ApartmentOutlined style={{ marginRight: 4, color: '#10b981' }} />
+                      <ApartmentOutlined style={{ marginRight: 4, color: token.colorSuccessText }} />
                       Division
                     </span>
                   }
@@ -1118,7 +1154,7 @@ const GoodsReceiptManagement: React.FC = () => {
                   name="warehouseId"
                   label={
                     <span style={{ fontWeight: 600 }}>
-                      <ShopOutlined style={{ marginRight: 4, color: '#f59e0b' }} />
+                      <ShopOutlined style={{ marginRight: 4, color: token.colorWarning }} />
                       Target Warehouse / Store
                     </span>
                   }
@@ -1160,6 +1196,7 @@ const GoodsReceiptManagement: React.FC = () => {
             warehouseId={watchedWarehouseId}
             warehouseType={selectedWarehouse?.warehouseType}
             label="Receipt Items"
+            renderSelectedItemLabel={(line, lookupName) => [line.itemName, lookupName].find(isItemName) || "Item name unavailable"}
             showAvailability={true}
           />
 
@@ -1177,10 +1214,10 @@ const GoodsReceiptManagement: React.FC = () => {
       <DraggableResizableModal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <EyeOutlined style={{ color: '#38bdf8', fontSize: 18 }} />
+            <EyeOutlined style={{ color: token.colorPrimaryText, fontSize: 18 }} />
             <span style={{ fontWeight: 700, fontSize: 16 }}>Goods Receipt Details: {viewingItem?.receiptCode}</span>
             {viewingItem?.status && (
-              <Tag color={statusColorMap[viewingItem.status] || 'default'} style={{ fontWeight: 700, marginLeft: 8 }}>
+              <Tag style={{ color: statusColors[viewingItem.status] || token.colorText, fontWeight: 700, marginLeft: 8 }}>
                 {viewingItem.status}
               </Tag>
             )}
@@ -1211,7 +1248,7 @@ const GoodsReceiptManagement: React.FC = () => {
             key="print"
             type="primary"
             icon={<PrinterOutlined />}
-            style={{ background: '#f59e0b', borderColor: '#f59e0b' }}
+            style={{ background: token.colorWarning, borderColor: token.colorWarning }}
             onClick={() => viewingItem && handlePrintReceipt(viewingItem)}
           >
             Print GRN Slip
@@ -1219,13 +1256,13 @@ const GoodsReceiptManagement: React.FC = () => {
         ]}
       >
         {viewLoading ? (
-          <div style={{ padding: 40, textAlign: 'center', color: '#94a3b8' }}>Loading receipt details...</div>
+          <div style={{ padding: 40, textAlign: 'center', color: token.colorTextSecondary }}>Loading receipt details...</div>
         ) : viewingItem ? (
           <div>
             <div className="gr-view-meta-grid">
               <div className="gr-view-meta-card">
                 <div className="gr-view-meta-label">Receipt Code</div>
-                <div className="gr-view-meta-val" style={{ color: '#38bdf8', fontFamily: 'monospace' }}>
+                <div className="gr-view-meta-val" style={{ color: token.colorPrimaryText, fontFamily: 'monospace' }}>
                   {viewingItem.receiptCode}
                 </div>
               </div>
@@ -1270,13 +1307,13 @@ const GoodsReceiptManagement: React.FC = () => {
             </div>
 
             {viewingItem.notes && (
-              <div style={{ background: 'var(--theme-surface-alt, rgba(0,0,0,0.02))', border: '1px solid var(--theme-border, #e2e8f0)', borderRadius: 6, padding: '8px 12px', marginBottom: 16 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--theme-text-secondary, #64748b)', textTransform: 'uppercase' }}>Notes: </span>
-                <span style={{ fontSize: 13, color: 'var(--theme-text, #0f172a)' }}>{viewingItem.notes}</span>
+              <div style={{ background: token.colorFillAlter, border: '1px solid ' + token.colorBorderSecondary, borderRadius: 6, padding: '8px 12px', marginBottom: 16 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>Notes: </span>
+                <span style={{ fontSize: 13, color: token.colorText }}>{viewingItem.notes}</span>
               </div>
             )}
 
-            <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--theme-heading, var(--theme-text, #0f172a))', marginBottom: 8 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, color: token.colorTextHeading, marginBottom: 8 }}>
               Received Line Items ({(viewingItem.lines || viewingItem.items || []).length})
             </div>
             <table className="gr-view-table">
@@ -1301,17 +1338,17 @@ const GoodsReceiptManagement: React.FC = () => {
                     <tr key={line.id || idx}>
                       <td>{idx + 1}</td>
                       <td>
-                        <div style={{ fontWeight: 600, color: 'var(--theme-text, #0f172a)' }}>
-                          {line.itemName || line.item?.name || line.conditionNotes || 'Item'}
+                        <div style={{ fontWeight: 600, color: token.colorText }}>
+                          {[line.item?.name, line.itemName].find(isItemName) || 'Item name unavailable'}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--theme-text-secondary, #64748b)' }}>
+                        <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
                           {line.itemCode || line.item?.itemCode || '—'} {line.uomCode || line.uom?.code ? `(${line.uomCode || line.uom?.code})` : ''}
                         </div>
                       </td>
                       <td style={{ textAlign: 'right' }}>{Number(line.quantityOrdered || 0).toLocaleString()}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 700, color: '#0284c7' }}>{qtyRec.toLocaleString()}</td>
-                      <td style={{ textAlign: 'right', color: '#10b981', fontWeight: 600 }}>{Number(line.quantityAccepted || qtyRec).toLocaleString()}</td>
-                      <td style={{ textAlign: 'right', color: Number(line.quantityRejected || 0) > 0 ? '#ef4444' : 'var(--theme-text-muted, #94a3b8)' }}>
+                      <td style={{ textAlign: 'right', fontWeight: 700, color: token.colorInfo }}>{qtyRec.toLocaleString()}</td>
+                      <td style={{ textAlign: 'right', color: token.colorSuccessText, fontWeight: 600 }}>{Number(line.quantityAccepted || qtyRec).toLocaleString()}</td>
+                      <td style={{ textAlign: 'right', color: Number(line.quantityRejected || 0) > 0 ? token.colorErrorText : token.colorTextSecondary }}>
                         {Number(line.quantityRejected || 0).toLocaleString()}
                       </td>
                       <td style={{ textAlign: 'right' }}>PKR {rate.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
@@ -1336,24 +1373,24 @@ const GoodsReceiptManagement: React.FC = () => {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
           {confirmModal.isDanger ? (
-            <ExclamationCircleOutlined style={{ color: '#ef4444', fontSize: 24 }} />
+            <ExclamationCircleOutlined style={{ color: token.colorErrorText, fontSize: 24 }} />
           ) : (
-            <InfoCircleOutlined style={{ color: '#0284c7', fontSize: 24 }} />
+            <InfoCircleOutlined style={{ color: token.colorInfo, fontSize: 24 }} />
           )}
-          <span style={{ fontSize: 16, fontWeight: 700, color: '#0f172a' }}>{confirmModal.title}</span>
+          <span style={{ fontSize: 16, fontWeight: 700, color: token.colorText }}>{confirmModal.title}</span>
         </div>
-        <div style={{ fontSize: 14, color: '#334155', marginBottom: 12, lineHeight: 1.5 }}>
+        <div style={{ fontSize: 14, color: token.colorText, marginBottom: 12, lineHeight: 1.5 }}>
           {confirmModal.message}
         </div>
         {confirmModal.stepExplanation && (
           <div
             style={{
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
+              background: token.colorFillAlter,
+              border: '1px solid ' + token.colorBorderSecondary,
               borderRadius: 6,
               padding: '10px 12px',
               fontSize: 12,
-              color: '#475569',
+              color: token.colorTextSecondary,
               marginBottom: 16,
               lineHeight: 1.4,
             }}
@@ -1368,7 +1405,7 @@ const GoodsReceiptManagement: React.FC = () => {
           <Button
             type="primary"
             danger={confirmModal.isDanger}
-            style={!confirmModal.isDanger ? { background: '#0284c7', borderColor: '#0284c7' } : undefined}
+            style={!confirmModal.isDanger ? { background: token.colorInfo, borderColor: token.colorInfo } : undefined}
             onClick={confirmModal.onConfirm}
           >
             {confirmModal.confirmText || 'Confirm'}

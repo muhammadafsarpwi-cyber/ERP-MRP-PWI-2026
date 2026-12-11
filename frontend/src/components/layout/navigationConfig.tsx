@@ -381,7 +381,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     children: [
       { key: '/store/dashboard', label: 'Store Dashboard', icon: DashboardOutlined, color: 'info', permissions: ['store.view'] },
       { key: 'store:purchase-requisitions', path: PURCHASE_REQUISITIONS_PATH, label: 'Purchase Requisitions', icon: EditOutlined, color: 'orange', permissions: STORE_REQUISITION_PERMISSIONS },
-      { key: '/store/material-receipts', label: 'Material Receipts', icon: ArrowDownOutlined, color: 'success', permissions: ['store.receive.view'] },
+      { key: '/store/goods-receipts', label: 'Goods Receipts', icon: ArrowDownOutlined, color: 'success', permissions: ['store.receive.view', 'procurement.receipt.view'] },
       { key: '/store/material-issues', label: 'Store Issue Notes (SIN)', icon: ArrowUpOutlined, color: 'warning', permissions: ['store.issue.view'] },
       { key: '/store/material-returns', label: 'Material Returns', icon: RollbackOutlined, color: 'info', permissions: ['store.return.view'] },
       { key: '/store/low-stock', label: 'Low Stock / Reorder', icon: WarningOutlined, color: 'orange', permissions: ['store.replenishment.view'] },
