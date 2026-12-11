@@ -3580,10 +3580,6 @@ const SalesDeliveryManagement: React.FC = () => {
         return (
           <div className="inv-doc-cell">
             <div className="inv-doc-code">{record.deliveryNumber}</div>
-            <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
-              <div>Created by: {record.createdByName?.trim() || '—'}</div>
-              <div>Updated by: {formatDeliveryUpdater(record)}</div>
-            </div>
             {linkedInvoiceNo && (
               <div className="inv-sub-row">
                 <Tag
@@ -3610,6 +3606,10 @@ const SalesDeliveryManagement: React.FC = () => {
               <span className="inv-sub-val" style={{ color: '#2563eb', fontWeight: 600 }}>
                 {custName}
               </span>
+            </div>
+            <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, lineHeight: token.lineHeightSM, marginTop: token.marginXXS }}>
+              <div>Created by: {record.createdByName?.trim() || '—'}</div>
+              <div>Updated by: {formatDeliveryUpdater(record)}</div>
             </div>
             {(() => {
               const socList: string[] = (record as any).salesOrderNumbers && (record as any).salesOrderNumbers.length > 0

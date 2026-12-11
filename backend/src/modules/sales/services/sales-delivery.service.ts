@@ -17,7 +17,6 @@ import {
   recordAdminOverrideAudit,
   describeLineChanges,
 } from '../../../common/utils/admin-override.util';
-import { populateAuditNames } from '../../organization/helpers/audit-names';
 import { ProductionEntryService } from '../../production/services/production-entry.service';
 import { SalesAnalyticsService } from './sales-analytics.service';
 import { packingStyleKey } from './fgr-available.util';
@@ -544,6 +543,40 @@ export class SalesDeliveryService implements OnModuleInit {
     });
   }
 
+  private async resolveDeliveryAuditUserId(userId?: string, req?: any): Promise<string | null> {
+    const erpUserId = req?.erpUser?.id;
+    if (isUuid(erpUserId)) return erpUserId;
+    if (!isUuid(userId)) return null;
+
+    const [user] = await this.repo.manager.query<{ id: string }[]>(
+      'SELECT id FROM public.erp_users WHERE id = $1 OR auth_user_id = $1 ORDER BY (id = $1) DESC LIMIT 1',
+      [userId],
+    );
+    return user?.id ?? null;
+  }
+
+  private async attachDeliveryAuditNames(rows: Array<Pick<SalesDelivery, 'createdBy' | 'updatedBy'> & {
+    createdByName: string | null; updatedByName: string | null;
+  }>): Promise<void> {
+    const ids = [...new Set(rows.flatMap(({ createdBy, updatedBy }) => [createdBy, updatedBy]).filter(isUuid))];
+    if (ids.length === 0) return;
+    const users = await this.repo.manager.query<Array<{ id: string; auth_user_id: string | null; display_name: string | null }>>(
+      'SELECT id, auth_user_id, display_name FROM public.erp_users WHERE id = ANY($1::uuid[]) OR auth_user_id = ANY($1::uuid[])',
+      [ids],
+    );
+    const byErpId = new Map(users.map((user) => [user.id, user]));
+    const byAuthId = new Map(users.map((user) => [user.auth_user_id, user]));
+    const displayName = (id: string | null) => {
+      if (!id) return null;
+      const name = (byErpId.get(id) ?? byAuthId.get(id))?.display_name?.trim();
+      return name && !isUuid(name) ? name : null;
+    };
+    for (const row of rows) {
+      row.createdByName = displayName(row.createdBy);
+      row.updatedByName = displayName(row.updatedBy);
+    }
+  }
+
   async create(dto: any, userId?: string, req?: any): Promise<SalesDelivery> {
     const customer = await this.customerRepo.findOne({
       where: { id: dto.customerId, companyId: dto.companyId },
@@ -616,7 +649,7 @@ export class SalesDeliveryService implements OnModuleInit {
       }
     }
 
-    const safeUserId = isUuid(userId) ? userId : null;
+    const safeUserId = await this.resolveDeliveryAuditUserId(userId, req);
     const deliveryNumber = await this.generateDeliveryNumber(dto.companyId);
     let resolvedCustomerPo: string | null = dto.customerPo ? String(dto.customerPo).trim() || null : null;
     if (!resolvedCustomerPo && isUuid(dto.salesOrderId)) {
@@ -649,7 +682,7 @@ export class SalesDeliveryService implements OnModuleInit {
       notes: deliveryNotes,
       status: 'DRAFT',
       createdBy: safeUserId,
-      updatedBy: safeUserId,
+      updatedBy: null,
     });
     const saved = await this.repo.save(delivery) as SalesDelivery;
 
@@ -741,7 +774,7 @@ export class SalesDeliveryService implements OnModuleInit {
       createdByName: null,
       updatedByName: null,
     }));
-    await populateAuditNames(this.repo.manager.connection, data);
+    await this.attachDeliveryAuditNames(data);
     const gatePassMeta = await this.getNextGatePassNumber(companyId);
     return { data, total, ...gatePassMeta } as any;
   }
@@ -1606,7 +1639,7 @@ export class SalesDeliveryService implements OnModuleInit {
 
     const isUuid = (val?: string | null): boolean =>
       typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-    const safeUserId = isUuid(userId) ? userId : null;
+    const safeUserId = await this.resolveDeliveryAuditUserId(userId, req);
 
     let subtotal = Number(delivery.subtotal || 0);
     let taxAmount = Number(delivery.taxAmount || 0);
@@ -1769,6 +1802,7 @@ export class SalesDeliveryService implements OnModuleInit {
         await linesRepo.delete({ deliveryId: id });
         await linesRepo.save(pendingLines);
       }
+      // Only editable delivery fields are written. The creator is set once on insert.
       await deliveryRepo.update(id, {
         salesOrderId: dto.salesOrderId !== undefined ? (dto.salesOrderId || null) : delivery.salesOrderId,
         customerPo: dto.customerPo !== undefined ? (dto.customerPo || null) : delivery.customerPo,
@@ -1855,6 +1889,8 @@ export class SalesDeliveryService implements OnModuleInit {
       throw new BadRequestException('Delivery has no lines to update tax on');
     }
 
+    const safeUserId = await this.resolveDeliveryAuditUserId(userId);
+
     let subtotal = 0;
     let taxAmount = 0;
     let totalAmount = 0;
@@ -1874,7 +1910,6 @@ export class SalesDeliveryService implements OnModuleInit {
       totalAmount += lineTotal;
     }
 
-    const safeUserId = isUuid(userId) ? userId : null;
     await this.repo.update(id, {
       subtotal: Math.round(subtotal * 100) / 100,
       taxAmount: Math.round(taxAmount * 100) / 100,
@@ -1887,6 +1922,7 @@ export class SalesDeliveryService implements OnModuleInit {
 
   async ship(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
+    const auditUserId = await this.resolveDeliveryAuditUserId(userId);
     await this.repo.manager.transaction(async (manager) => {
       const locked = await manager.findOne(SalesDelivery, {
         where: { id, companyId: delivery.companyId }, lock: { mode: 'pessimistic_write' },
@@ -1899,7 +1935,7 @@ export class SalesDeliveryService implements OnModuleInit {
         throw new ConflictException('Full stock-out could not be verified. Reconcile the delivery before shipping.');
       }
       await manager.update(SalesDelivery, id, {
-        status: 'SHIPPED', updatedBy: isUuid(userId) ? userId : null,
+        status: 'SHIPPED', updatedBy: auditUserId,
       });
     });
     return this.findOne(id, companyId, allowedDivisionIds);
@@ -1907,6 +1943,7 @@ export class SalesDeliveryService implements OnModuleInit {
 
   async deliver(id: string, userId?: string, companyId?: string, allowedDivisionIds?: DivisionAccess): Promise<SalesDelivery> {
     const delivery = await this.findOne(id, companyId, allowedDivisionIds);
+    const auditUserId = await this.resolveDeliveryAuditUserId(userId);
     await this.repo.manager.transaction(async (manager) => {
       const locked = await manager.findOne(SalesDelivery, {
         where: { id, companyId: delivery.companyId }, lock: { mode: 'pessimistic_write' },
@@ -1921,7 +1958,7 @@ export class SalesDeliveryService implements OnModuleInit {
       }
       if (locked.status !== 'DELIVERED') {
         await manager.update(SalesDelivery, id, {
-          status: 'DELIVERED', updatedBy: isUuid(userId) ? userId : null,
+          status: 'DELIVERED', updatedBy: auditUserId,
         });
       }
     });
@@ -1967,7 +2004,7 @@ export class SalesDeliveryService implements OnModuleInit {
     let packingGate: { overridden: PackingShortfall[] } = { overridden: [] };
     let overDispatchOverridden: SocOverDispatch[] = [];
 
-    const safeUserId = isUuid(userId) ? userId : null;
+    const safeUserId = await this.resolveDeliveryAuditUserId(userId, req);
 
     // C4: ledger rows, balance deductions and the CONFIRMED status are written
     // in ONE transaction while the delivery row is locked. A second concurrent
@@ -2445,7 +2482,7 @@ export class SalesDeliveryService implements OnModuleInit {
       grouped.set(key, prev);
     }
 
-    const safeUserId = isUuid(userId) ? userId : null;
+    const safeUserId = await this.resolveDeliveryAuditUserId(userId, req);
     await this.repo.manager.transaction(async (manager: EntityManager) => {
       const locked = await manager
         .getRepository(SalesDelivery)
@@ -2548,7 +2585,7 @@ export class SalesDeliveryService implements OnModuleInit {
         `A reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters is required to restore a delivery note to DRAFT.`,
       );
     }
-    const safeUserId = isUuid(userId) ? userId : null;
+    const safeUserId = await this.resolveDeliveryAuditUserId(userId, req);
     await this.repo.manager.transaction(async (manager: EntityManager) => {
       const locked = await manager
         .getRepository(SalesDelivery)
