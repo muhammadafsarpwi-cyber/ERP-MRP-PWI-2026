@@ -191,13 +191,70 @@ function mergeDivisionOptions(fetched: FilterOption[]): FilterOption[] {
   return Array.from(map.values());
 }
 
+const STORE_STAGE_PATTERN = /\bstores?\b|\bwarehouses?\b|\bgodowns?\b|\binventory\b/i;
+
+/**
+ * Store / warehouse / raw-material departments hold stock; they are not
+ * production stages, so the Production Dashboard leaves them out everywhere.
+ */
+export function isStoreStage(name?: string | null, raw?: any): boolean {
+  const n = String(name ?? raw?.name ?? '').trim();
+  const code = String(raw?.departmentCode ?? raw?.department_code ?? raw?.code ?? '').trim();
+  const type = String(raw?.departmentType ?? raw?.department_type ?? '').trim().toUpperCase();
+  if (type === 'STORE' || type === 'WAREHOUSE') return true;
+  if (!n && !code) return false;
+  return STORE_STAGE_PATTERN.test(n) || isRawMaterialName(n) || /\bSTORE\b/i.test(code);
+}
+
+/**
+ * Position of a stage in its division's manufacturing flow.
+ * Control Cable: Flattening → Spiral → PVC → Packing → Cutting & Packing.
+ * Spoke: Straightener → Swagging → Spoke → Spoke Plating → Spoke Packing,
+ * then the nipple line. Other divisions follow the generic process order
+ * below; unknown stages go last, alphabetically.
+ */
+export function stageSequenceRank(name?: string | null): number {
+  const n = String(name ?? '').trim().toLowerCase();
+  if (!n) return 999;
+  // Control Cable line
+  if (n.includes('flatten')) return 10;
+  if (n.includes('spiral')) return 20;
+  if (n.includes('pvc') || n.includes('extru')) return 30;
+  if (n.includes('cutting') && n.includes('pack')) return 50;
+  // Spoke line
+  if (n.includes('wire draw') || n === 'drawing') return 5;
+  if (n.includes('anneal')) return 7;
+  if (n.includes('straight')) return 110;
+  if (n.includes('swag')) return 120;
+  if (n.includes('header')) return 125;
+  if (n.includes('spoke') && n.includes('plat')) return 140;
+  if (n.includes('spoke') && n.includes('pack')) return 150;
+  if (n === 'spoke' || n.startsWith('spoke ')) return 130;
+  // Nipple line
+  if (n.includes('nipple') && n.includes('plat')) return 170;
+  if (n.includes('nipple') && n.includes('pack')) return 180;
+  if (n.includes('nipple')) return 160;
+  // Generic tail stages
+  if (n.includes('assembl')) return 200;
+  if (n.includes('plat')) return 210;
+  if (n.includes('cutting')) return 220;
+  if (n.includes('pack')) return 40;
+  return 900;
+}
+
+function compareStages(aName?: string | null, bName?: string | null): number {
+  const diff = stageSequenceRank(aName) - stageSequenceRank(bName);
+  return diff !== 0 ? diff : String(aName ?? '').localeCompare(String(bName ?? ''));
+}
+
 function filterActiveDepartmentsList(list: FilterOption[]): FilterOption[] {
   return (list || []).filter((d: any) => {
     if (!d) return false;
+    if (isStoreStage(d.name, d)) return false;
     if (d.status && String(d.status).toUpperCase() !== 'ACTIVE') return false;
     if (d.isActive === false || d.is_active === false) return false;
     return true;
-  });
+  }).sort((a, b) => compareStages(a.name, b.name));
 }
 
 interface ServerEntrySummary {
@@ -1023,11 +1080,10 @@ export const ProductionDashboard: React.FC = () => {
         if (rawDeptObj.status && String(rawDeptObj.status).toUpperCase() !== 'ACTIVE') return false;
         if (rawDeptObj.isActive === false || rawDeptObj.is_active === false) return false;
       }
+      // Store / warehouse / raw-material departments are not production stages.
+      if (isStoreStage(deptName || rawDeptObj?.name || rawDeptObj?.departmentName, rawDeptObj)) return false;
       if (departments.length > 0) {
         const nameLower = (deptName || '').trim().toLowerCase();
-        if (nameLower.includes('raw material') || nameLower === 'rm' || nameLower.includes('stores')) {
-          return true;
-        }
         const isSpokePackingAlias =
           nameLower === 'spoke packing' ||
           nameLower === 'hand packing' ||
@@ -1101,7 +1157,9 @@ export const ProductionDashboard: React.FC = () => {
         label: `${d.name} (${abbr})`,
       });
     }
-    return list;
+    // Chips follow the manufacturing flow, never alphabetical order.
+    const [allTab, ...stageTabs] = list;
+    return [allTab, ...stageTabs.sort((a, b) => compareStages(a.name, b.name))];
   }, [departments, prod?.departments, filters.divisionId, isActiveDepartment]);
 
   // Helper to filter machines by section / department adhering to active division & ACTIVE status
@@ -1139,7 +1197,7 @@ export const ProductionDashboard: React.FC = () => {
   );
 
   // ── Department Scorecard Matrix Data (PCS, KG, Rejection %, Plant Time, Overtime) ──
-  const deptMatrix = useMemo(() => {
+  const deptMatrixRaw = useMemo(() => {
     if (prod?.departments && prod.departments.length > 0) {
       const filtered = (
         filters.divisionId
@@ -1363,6 +1421,15 @@ export const ProductionDashboard: React.FC = () => {
         scrapPcsPct: 0,
       }));
   }, [prod, filters.divisionId, departments, activeOtEntries, isActiveDepartment]);
+
+  // Scorecard rows and "All" chart bars: production stages only, in process order.
+  const deptMatrix = useMemo(
+    () =>
+      deptMatrixRaw
+        .filter((d) => !isStoreStage(d.name))
+        .sort((a, b) => compareStages(a.name, b.name)),
+    [deptMatrixRaw],
+  );
 
   /** Recorded unit of a department (by id or name) inside the active division. */
   const unitForDepartment = useCallback(
