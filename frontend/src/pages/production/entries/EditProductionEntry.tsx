@@ -19,6 +19,7 @@ import {
   Spin,
   App,
   Breadcrumb,
+  theme,
 } from 'antd';
 import { ScrapEntryWarnings, checkProductionScrap, expectsProcessScrap, productionQtyToKg } from './ScrapEntryWarnings';
 import {
@@ -78,6 +79,7 @@ export const EditProductionEntry: React.FC = () => {
   const lookups = useLookups();
 
   const [form] = Form.useForm();
+  const { token } = theme.useToken();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -308,6 +310,9 @@ export const EditProductionEntry: React.FC = () => {
     let totalActual = 0;
     let totalProductionKg = 0;
     let totalScrapKg = 0;
+    // KG lines with a weight per meter: meters are shown for information only.
+    const wpmLines: Array<{ qty: number; wpm: number; code: string }> = [];
+    let rejectionMeters = 0;
 
     for (const line of items) {
       const act = toNum(line?.actualQuantity);
@@ -321,6 +326,12 @@ export const EditProductionEntry: React.FC = () => {
         const uom = (lineItem.baseUom?.code || entry?.uom?.code || '').toUpperCase();
         if (uom === 'KG' || uom === 'KILOGRAM') {
           totalProductionKg += act;
+          const wpm = toNum((lineItem as any).weightPerMeter);
+          if (wpm > 0) {
+            wpmLines.push({ qty: Math.max(0, act), wpm, code: lineItem.itemCode || '' });
+            // Each line's rejection belongs to its own item → that item's KG/M.
+            rejectionMeters += scrap / wpm;
+          }
         } else {
           // Convert discrete pieces to KG
           const actKg = lineToKg(act, lineItem);
@@ -330,6 +341,16 @@ export const EditProductionEntry: React.FC = () => {
         }
       }
     }
+
+    // One item → its exact KG/M; 2+ → Σ(qtyᵢ × wtPerMᵢ) ÷ Σ(qtyᵢ).
+    const wpmQty = wpmLines.reduce((acc, l) => acc + l.qty, 0);
+    const avgWtPerM = wpmLines.length === 0 ? 0
+      : wpmLines.length === 1 ? wpmLines[0].wpm
+      : wpmQty > 0 ? wpmLines.reduce((acc, l) => acc + l.qty * l.wpm, 0) / wpmQty
+      : wpmLines.reduce((acc, l) => acc + l.wpm, 0) / wpmLines.length;
+    const isAverageWpm = wpmLines.length >= 2;
+    const wpmBreakdown = wpmLines.map((l, i) => `Item ${i + 1} ${l.code}: ${l.wpm.toFixed(4)} KG/M`).join(' · ');
+    const goodMeters = avgWtPerM > 0 ? totalProductionKg / avgWtPerM : 0;
 
     const totalWeightKg = totalProductionKg + totalScrapKg;
     const rejectionPct = totalWeightKg > 0 ? (totalScrapKg / totalWeightKg) * 100 : 0;
@@ -370,6 +391,11 @@ export const EditProductionEntry: React.FC = () => {
     const efficiencyPct = totalPlanned > 0 ? (running / totalPlanned) * 100 : 0;
 
     return {
+      avgWtPerM,
+      isAverageWpm,
+      wpmBreakdown,
+      goodMeters: Math.round(goodMeters * 100) / 100,
+      rejectionMeters: Math.round(rejectionMeters * 100) / 100,
       totalActual,
       totalTarget,
       totalProductionKg: Math.round(totalProductionKg * 100) / 100,
@@ -706,6 +732,16 @@ export const EditProductionEntry: React.FC = () => {
             <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', marginTop: 2 }}>
               Total: {kpis.totalWeightKg.toFixed(2)} KG
             </div>
+            {kpis.avgWtPerM > 0 && (
+              <Tooltip title={kpis.isAverageWpm ? `Quantity-weighted average of ${kpis.wpmBreakdown}` : kpis.wpmBreakdown}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 2 }}>
+                  {kpis.goodMeters.toLocaleString(undefined, { maximumFractionDigits: 2 })} M ·{' '}
+                  <span style={{ color: token.colorPrimary, fontWeight: 700 }}>
+                    {kpis.isAverageWpm ? 'Avg Wt' : 'Wt'}: {kpis.avgWtPerM.toFixed(4)} KG/M
+                  </span>
+                </div>
+              </Tooltip>
+            )}
           </Card>
         </Col>
 
@@ -721,6 +757,11 @@ export const EditProductionEntry: React.FC = () => {
             <div style={{ fontSize: 11, color: '#f87171', marginTop: 2 }}>
               Rejection: {kpis.rejectionPct.toFixed(2)}%
             </div>
+            {kpis.avgWtPerM > 0 && kpis.totalScrapKg > 0 && (
+              <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 2 }}>
+                {kpis.rejectionMeters.toLocaleString(undefined, { maximumFractionDigits: 2 })} M (info)
+              </div>
+            )}
           </Card>
         </Col>
 

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Card, Row, Col, Form, Select, DatePicker, Input, InputNumber, Button, Space,
-  App, Typography, Switch, Alert, AutoComplete, Tooltip, Tag, Progress, Segmented, Divider,
+  App, Typography, Switch, Alert, AutoComplete, Tooltip, Tag, Progress, Segmented, Divider, theme,
 } from 'antd';
 import { ScrapEntryWarnings, checkProductionScrap, expectsProcessScrap, productionQtyToKg } from './ScrapEntryWarnings';
 import {
@@ -337,7 +337,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
   // When PCS is active, Pieces is editable and KG is read-only.
   const [rejectionUnit, setRejectionUnit] = useState<'KG' | 'PCS' | 'M'>('KG');
   const userSelectedRejectionUnitRef = useRef(false);
-  const [rejectionRows, setRejectionRows] = useState<Array<{ id: string; kg: number | null; pcs: number | null; reason: string }>>([
+  const { token } = theme.useToken();
+  // `itemId` optionally ties a rejection line to one output item (KG entries with 2+ outputs).
+  const [rejectionRows, setRejectionRows] = useState<Array<{ id: string; kg: number | null; pcs: number | null; reason: string; itemId?: string | null }>>([
     { id: 'rej-1', kg: null, pcs: null, reason: '' },
   ]);
   const [extraItemDetails, setExtraItemDetails] = useState<Record<string, ItemLk>>({});
@@ -1006,7 +1008,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
     });
         const loadedScrap = toNum(e.scrapQuantity);
         const loadedReason = extractRejectionRemarks(e.remarks) || '';
-        if (loadedScrap > 0 || loadedReason) {
+        const loadedOutputs = splitEntryItemLines((e as any).items).outputs as any[];
+        const loadedLineScrap = loadedOutputs.reduce((s: number, it: any) => s + toNum(it.scrapQuantity), 0);
+        if (loadedScrap > 0 || loadedLineScrap > 0 || loadedReason) {
           const itmObj = (e as any).item || lookups.items.find((i) => i.id === e.itemId);
           const uomObj = (e as any).uom || lookups.uoms.find((u) => u.id === e.uomId) || itmObj?.baseUom;
           const uCode = (uomObj?.code || '').toUpperCase().trim();
@@ -1015,10 +1019,39 @@ const EntryForm: React.FC<EntryFormProps> = ({
           const itmWpp = toNum(itmObj?.weightPerPiece);
           const itmPpk = toNum(itmObj?.piecesPerKg);
 
-          const isM = itmWpm > 0 || uType === 'LENGTH' || ['M', 'METER', 'METERS', 'MTR'].includes(uCode);
-          const isPcs = !isM && (itmWpp > 0 || itmPpk > 0 || uType === 'COUNT' || ['PCS', 'PC', 'EA', 'NOS'].includes(uCode));
+          // The entry's own unit wins: a KG entry's rejection is stored in KG
+          // even when its item has a weight per meter.
+          const isKgUnit = uType === 'WEIGHT' || ['KG', 'KGS', 'KGM', 'KILOGRAM', 'KILOGRAMS'].includes(uCode);
+          const isM = !isKgUnit && (itmWpm > 0 || uType === 'LENGTH' || ['M', 'METER', 'METERS', 'MTR'].includes(uCode));
+          const isPcs = !isKgUnit && !isM && (itmWpp > 0 || itmPpk > 0 || uType === 'COUNT' || ['PCS', 'PC', 'EA', 'NOS'].includes(uCode));
 
-          if (isPcs) {
+          if (isKgUnit) {
+            setRejectionUnit('KG');
+            userSelectedRejectionUnitRef.current = true;
+            // Multi-output entries keep each line's rejection on its own item;
+            // line 1 opens as "All items" (header rejection belongs to line 1).
+            const perLine = loadedOutputs.length >= 2 && loadedLineScrap > 0
+              ? loadedOutputs
+                  .map((it: any, idx: number) => ({ kg: toNum(it.scrapQuantity), itemId: idx === 0 ? null : (it.itemId ?? null) }))
+                  .filter((r) => r.kg > 0)
+              : [];
+            const rows = perLine.length > 0
+              ? perLine.map((r, idx) => ({
+                  id: `rej-init-${idx}`,
+                  kg: Math.round(r.kg * 10000) / 10000,
+                  pcs: null,
+                  reason: idx === 0 ? loadedReason : '',
+                  itemId: r.itemId,
+                }))
+              : [{
+                  id: 'rej-init',
+                  kg: loadedScrap > 0 ? loadedScrap : (loadedLineScrap > 0 ? Math.round(loadedLineScrap * 10000) / 10000 : null),
+                  pcs: null,
+                  reason: loadedReason,
+                  itemId: null,
+                }];
+            setRejectionRows(rows);
+          } else if (isPcs) {
             setRejectionUnit('PCS');
             userSelectedRejectionUnitRef.current = true;
             const piecesVal = Math.round(loadedScrap);
@@ -1830,9 +1863,45 @@ const EntryForm: React.FC<EntryFormProps> = ({
   }, [isMeterBased, isPieceBased, primaryUomType, primaryUomCode]);
 
   const secondaryUnitLabel = isMeterBased ? 'M' : (isPieceBased ? 'PCS' : 'KG');
-  // Informational meters for KG entries whose item has a weight per meter.
-  const kgInfoWpm = isWeightBased ? toNum(effectivePrimaryItem?.weightPerMeter) : 0;
+  // ── KG entries: output items and their weight per meter (meters are info only) ──
+  const findLookupItem = useCallback((id?: string | null): ItemLk | null => {
+    if (!id) return null;
+    const base = lookups.items.find((i) => i.id === id) || departmentItems.find((i) => i.id === id) || null;
+    const extra = extraItemDetails[id];
+    return extra ? ({ ...(base || {}), ...extra } as ItemLk) : base;
+  }, [lookups.items, departmentItems, extraItemDetails]);
+
+  const kgOutputLines = useMemo(() => {
+    if (!isWeightBased) return [] as Array<{ itemId: string; index: number; itemCode: string; qty: number; wpm: number }>;
+    const rows = ((productionItemsWatch ?? []) as Array<{ itemId?: string; actualQuantity?: number | string }>).filter((r) => !!r.itemId);
+    const list = rows.length > 0
+      ? rows.map((r) => ({ itemId: r.itemId as string, qty: toNum(r.actualQuantity) }))
+      : (effectivePrimaryItem?.id ? [{ itemId: effectivePrimaryItem.id, qty: toNum(actualQty) }] : []);
+    return list.map((l, idx) => {
+      const it = findLookupItem(l.itemId) ?? (effectivePrimaryItem?.id === l.itemId ? effectivePrimaryItem : null);
+      return { itemId: l.itemId, index: idx + 1, itemCode: it?.itemCode || `Item ${idx + 1}`, qty: Math.max(0, l.qty), wpm: toNum(it?.weightPerMeter) };
+    });
+  }, [isWeightBased, productionItemsWatch, effectivePrimaryItem, actualQty, findLookupItem]);
+
+  const hasMultipleKgOutputs = kgOutputLines.length >= 2;
+  const wpmOutputLines = kgOutputLines.filter((l) => l.wpm > 0);
+  const isAverageWpm = wpmOutputLines.length >= 2;
+  // One item → its exact KG/M. Two or more → quantity-weighted average:
+  //   avgWtPerM = Σ(qtyᵢ × wtPerMᵢ) ÷ Σ(qtyᵢ)  (simple average until quantities are entered).
+  const kgInfoWpm = useMemo(() => {
+    if (wpmOutputLines.length === 0) return 0;
+    if (wpmOutputLines.length === 1) return wpmOutputLines[0].wpm;
+    const qtySum = wpmOutputLines.reduce((acc, l) => acc + l.qty, 0);
+    if (qtySum > 0) return wpmOutputLines.reduce((acc, l) => acc + l.qty * l.wpm, 0) / qtySum;
+    return wpmOutputLines.reduce((acc, l) => acc + l.wpm, 0) / wpmOutputLines.length;
+  }, [wpmOutputLines]);
   const kgAsMeters = (kg: number) => (kgInfoWpm > 0 ? ` (${formatNumber(kg / kgInfoWpm, 2)} M)` : '');
+  const wpmBreakdownText = wpmOutputLines.map((l) => `Item ${l.index} ${l.itemCode}: ${formatNumber(l.wpm, 4)} KG/M`).join(' · ');
+  // A rejection line tied to one output item uses that item's own KG/M.
+  const rejectionRowWpm = useCallback((rowItemId?: string | null) => {
+    const own = rowItemId ? kgOutputLines.find((l) => l.itemId === rowItemId)?.wpm ?? 0 : 0;
+    return own > 0 ? own : kgInfoWpm;
+  }, [kgOutputLines, kgInfoWpm]);
   const secondaryUnitFullLabel = isMeterBased ? 'METERS' : (isPieceBased ? 'PIECES' : 'KILOGRAMS');
   const weightBadgePrefix = isMeterBased ? 'Wt/M:' : (isPieceBased ? 'Wt/Pc:' : 'Wt:');
   const weightBadgeUnit = isMeterBased ? 'KG/M' : (isPieceBased ? 'KG/PC' : 'KG');
@@ -1871,13 +1940,27 @@ const EntryForm: React.FC<EntryFormProps> = ({
     return Math.round(sum * 10000) / 10000;
   }, [rejectionRows]);
 
+  // Equivalent meters of the rejection (KG entries, information only).
+  const totalRejectionMeters = useMemo(() => {
+    if (!isWeightBased) return 0;
+    const sum = rejectionRows.reduce((acc, r) => {
+      const w = rejectionRowWpm(r.itemId);
+      return acc + (w > 0 ? toNum(r.kg) / w : 0);
+    }, 0);
+    return Math.round(sum * 100) / 100;
+  }, [isWeightBased, rejectionRows, rejectionRowWpm]);
+  const rejectionAsMeters = (kg: number) => {
+    if (Math.abs(kg - totalRejectionKg) < 0.00005 && totalRejectionMeters > 0) return ` (${formatNumber(totalRejectionMeters, 2)} M)`;
+    return kgAsMeters(kg);
+  };
+
   const totalRejectionPcs = useMemo(() => {
     const sum = rejectionRows.reduce((acc, r) => acc + (toNum(r.pcs)), 0);
     return isMeterBased ? Math.round(sum * 100) / 100 : Math.round(sum);
   }, [rejectionRows, isMeterBased]);
 
   // Sync canonical AntD form fields whenever rejection rows change
-  const syncFormRejection = useCallback((rows: Array<{ id: string; kg: number | null; pcs: number | null; reason: string }>) => {
+  const syncFormRejection = useCallback((rows: Array<{ id: string; kg: number | null; pcs: number | null; reason: string; itemId?: string | null }>) => {
     const hasValue = rows.some((r) => r.kg !== null || r.pcs !== null);
     if (!hasValue) {
       if (isFullDowntime) {
@@ -1942,6 +2025,68 @@ const EntryForm: React.FC<EntryFormProps> = ({
       return updated;
     });
   }, [syncFormRejection]);
+
+  const handleRowItemChange = useCallback((id: string, rowItemId: string | null) => {
+    setRejectionRows((prev) => {
+      const updated = prev.map((r) => (r.id === id ? { ...r, itemId: rowItemId } : r));
+      syncFormRejection(updated);
+      return updated;
+    });
+  }, [syncFormRejection]);
+
+  // KG entries: every output line must be in KG for the rejection panel to
+  // drive the line rejection (mixed units keep their own line values).
+  const lineUnitIsKg = useCallback((lineUomId?: string | null, lineItemId?: string | null) => {
+    const it = findLookupItem(lineItemId);
+    const u = lookups.uoms.find((x) => x.id === (lineUomId || it?.baseUomId));
+    const code = (u?.code || it?.baseUom?.code || '').toUpperCase().trim();
+    return (u?.uomType || '').toUpperCase() === 'WEIGHT' || ['KG', 'KGS', 'KGM', 'KILOGRAM', 'KILOGRAMS'].includes(code);
+  }, [findLookupItem, lookups.uoms]);
+
+  const rejectionDrivesLines = useMemo(() => {
+    if (!isWeightBased) return false;
+    const rows = ((productionItemsWatch ?? []) as Array<{ itemId?: string; uomId?: string }>).filter((r) => !!r.itemId);
+    return rows.length > 0 && rows.every((r) => lineUnitIsKg(r.uomId, r.itemId));
+  }, [isWeightBased, productionItemsWatch, lineUnitIsKg]);
+
+  // One rejection total: the panel lines are written onto the output lines
+  // (a line tied to an item → that item's line; "All items" → line 1, where
+  // header rejection has always belonged), so the header total, the line sum,
+  // the KPI card and the stock posting always agree.
+  useEffect(() => {
+    if (!rejectionDrivesLines || isFullDowntime) return;
+    const lines = (form.getFieldValue('productionItems') ?? []) as Array<{ itemId?: string; scrapQuantity?: number | string | null }>;
+    const firstIdx = lines.findIndex((l) => !!l?.itemId);
+    if (firstIdx < 0) return;
+    const hasValue = rejectionRows.some((r) => r.kg !== null && r.kg !== undefined);
+    const target = lines.map(() => 0);
+    rejectionRows.forEach((r) => {
+      const kg = toNum(r.kg);
+      if (kg <= 0) return;
+      let idx = r.itemId ? lines.findIndex((l) => l?.itemId === r.itemId) : -1;
+      if (idx < 0) idx = firstIdx;
+      target[idx] += kg;
+    });
+    lines.forEach((l, i) => {
+      if (!l?.itemId) return;
+      const cur = l.scrapQuantity;
+      const isBlank = cur === undefined || cur === null || cur === '';
+      if (!hasValue && isBlank) return;
+      const want = Math.round(target[i] * 10000) / 10000;
+      if (isBlank || typeof cur !== 'number' || Math.abs(cur - want) > 0.00001) {
+        form.setFieldValue(['productionItems', i, 'scrapQuantity'], want);
+      }
+    });
+  }, [rejectionDrivesLines, isFullDowntime, rejectionRows, productionItemsWatch, form]);
+
+  // A rejection line tied to an item that is no longer an output falls back to "All items".
+  useEffect(() => {
+    if (!hasMultipleKgOutputs) return;
+    const ids = new Set(kgOutputLines.map((l) => l.itemId));
+    setRejectionRows((prev) => (prev.some((r) => r.itemId && !ids.has(r.itemId))
+      ? prev.map((r) => (r.itemId && !ids.has(r.itemId) ? { ...r, itemId: null } : r))
+      : prev));
+  }, [hasMultipleKgOutputs, kgOutputLines]);
 
   const handleAddRejectionRow = useCallback(() => {
     setRejectionRows((prev) => [
@@ -3689,6 +3834,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                           effectiveDeptId={effectiveDeptId}
                           isProductionItem={isProductionItem}
                           extraItemDetails={extraItemDetails}
+                          scrapFromRejection={rejectionDrivesLines}
                         />
                       ))}
                       {multiItemAggregate && fields.length > 0 && (() => {
@@ -4010,7 +4156,36 @@ const EntryForm: React.FC<EntryFormProps> = ({
                           </Tag>
                         )}
 
-                        {/* Dynamic read-only Auto Per-Piece / Per-Meter / Per-KG Weight Badge */}
+                        {/* KG entries: exact or weighted-average KG/M (information only) */}
+                        {isWeightBased && kgInfoWpm > 0 && (
+                          <Tooltip title={isAverageWpm ? `Quantity-weighted average of ${wpmBreakdownText}` : wpmBreakdownText}>
+                            <div
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 6,
+                                background: token.colorBgContainer,
+                                border: `1px solid ${token.colorBorderSecondary}`,
+                                borderRadius: token.borderRadius,
+                                padding: '3px 8px',
+                                height: 28,
+                              }}
+                            >
+                              <span style={{ fontSize: 11, fontWeight: 600, color: token.colorTextSecondary }}>
+                                {isAverageWpm ? 'Avg Wt:' : 'Wt:'}
+                              </span>
+                              <span style={{ fontSize: 12.5, fontWeight: 800, color: token.colorPrimary }}>
+                                {formatNumber(kgInfoWpm, 4)} KG/M
+                              </span>
+                              <Tag color={isAverageWpm ? 'purple' : 'blue'} style={{ fontSize: 9.5, padding: '0 4px', margin: 0, lineHeight: '16px' }}>
+                                {isAverageWpm ? 'Weighted' : 'Item Master'}
+                              </Tag>
+                            </div>
+                          </Tooltip>
+                        )}
+
+                        {/* Dynamic read-only Auto Per-Piece / Per-Meter Weight Badge */}
+                        {!isWeightBased && (
                         <div
                           style={{
                             display: 'inline-flex',
@@ -4036,13 +4211,14 @@ const EntryForm: React.FC<EntryFormProps> = ({
                             {isWeightBased ? 'Per KG' : (isMetricFactorFromItemMaster ? 'Item Master' : `Auto 1 ${weightBadgeUnit}`)}
                           </Tag>
                         </div>
+                        )}
                       </div>
 
                       {/* Header Right: Total + Add Rejection Button */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         {totalRejectionKg > 0 ? (
                           <span style={{ fontSize: 11.5, fontWeight: 700, color: '#10b981' }}>
-                            Total: {formatNumber(totalRejectionKg, 3)} KG {!isWeightBased ? `(${formatNumber(totalRejectionPcs, isMeterBased ? 2 : 0)} ${secondaryUnitLabel})` : kgAsMeters(totalRejectionKg).trim()}
+                            Total: {formatNumber(totalRejectionKg, 3)} KG {!isWeightBased ? `(${formatNumber(totalRejectionPcs, isMeterBased ? 2 : 0)} ${secondaryUnitLabel})` : rejectionAsMeters(totalRejectionKg).trim()}
                           </span>
                         ) : null}
 
@@ -4094,7 +4270,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
                           color: rejectionUnit !== 'KG' ? '#10b981' : 'var(--theme-text-muted, #94a3b8)',
                         }}
                       >
-                        {rejectionUnit !== 'KG' ? `REJECTION (${secondaryUnitLabel}) ★` : `CALCULATED YIELD (${secondaryUnitLabel})`}
+                        {isWeightBased
+                          ? (hasMultipleKgOutputs ? 'OUTPUT ITEM (OPTIONAL)' : 'METERS (INFO)')
+                          : (rejectionUnit !== 'KG' ? `REJECTION (${secondaryUnitLabel}) ★` : `CALCULATED YIELD (${secondaryUnitLabel})`)}
                       </span>
                       <span
                         style={{
@@ -4183,7 +4361,47 @@ const EntryForm: React.FC<EntryFormProps> = ({
                               )}
                             </div>
 
-                            {/* Secondary Unit Input (Meters / Pieces) */}
+                            {/* KG entries: optional output item + meters for information */}
+                            {isWeightBased ? (
+                              <div>
+                                {hasMultipleKgOutputs ? (
+                                  <Select
+                                    style={{ width: '100%', height: 38 }}
+                                    value={row.itemId ?? '__all'}
+                                    onChange={(v: string) => handleRowItemChange(row.id, v === '__all' ? null : v)}
+                                    aria-label="Rejection output item"
+                                    options={[
+                                      { value: '__all', label: 'All items (Avg Wt)' },
+                                      ...kgOutputLines.map((l) => ({ value: l.itemId, label: `Item ${l.index}: ${l.itemCode}` })),
+                                    ]}
+                                  />
+                                ) : (
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      height: 38,
+                                      background: token.colorFillAlter,
+                                      border: `1px solid ${token.colorBorderSecondary}`,
+                                      borderRadius: token.borderRadius,
+                                      fontSize: 12,
+                                      fontWeight: 700,
+                                      color: token.colorTextSecondary,
+                                    }}
+                                  >
+                                    {toNum(row.kg) > 0 && rejectionRowWpm(row.itemId) > 0
+                                      ? `${formatNumber(toNum(row.kg) / rejectionRowWpm(row.itemId), 2)} M`
+                                      : '—'}
+                                  </div>
+                                )}
+                                {hasMultipleKgOutputs && toNum(row.kg) > 0 && rejectionRowWpm(row.itemId) > 0 && (
+                                  <div style={{ marginTop: 3, fontSize: 11, fontWeight: 600, color: token.colorTextSecondary }}>
+                                    {formatNumber(toNum(row.kg) / rejectionRowWpm(row.itemId), 2)} M at {formatNumber(rejectionRowWpm(row.itemId), 4)} KG/M
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
                             <div>
                               {!isKgActive ? (
                                 <InputNumber
@@ -4241,6 +4459,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                 </div>
                               )}
                             </div>
+                            )}
 
                             {/* Rejection Remarks AutoComplete */}
                             <div>
@@ -4360,7 +4579,29 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         </span>
                       </div>
 
-                      {/* Total Rejection Count (PCS / Secondary) */}
+                      {/* Total Rejection Count (PCS / Secondary); KG entries show meters for information */}
+                      {isWeightBased ? (
+                        kgInfoWpm > 0 ? (
+                          <div
+                            style={{
+                              background: token.colorFillAlter,
+                              border: `1.5px solid ${token.colorInfoBorder}`,
+                              borderRadius: token.borderRadius,
+                              padding: '6px 10px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: token.colorTextSecondary, fontWeight: 700 }}>
+                              Total Rejection (M, Info)
+                            </span>
+                            <span style={{ fontSize: 13, fontWeight: 800, color: token.colorInfo }}>
+                              {formatNumber(totalRejectionMeters, 2)} M
+                            </span>
+                          </div>
+                        ) : <div />
+                      ) : (
                       <div
                         style={{
                           background: 'var(--theme-surface-alt, rgba(30, 41, 59, 0.4))',
@@ -4379,6 +4620,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                           {formatNumber(totalRejectionPcs, isMeterBased ? 2 : 0)} {secondaryUnitLabel}
                         </span>
                       </div>
+                      )}
 
                       {/* Rejection summary rate */}
                       <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', paddingLeft: 6 }}>
@@ -4876,7 +5118,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                       <div>
                         <span style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 700, display: 'block' }}>Rejection (KG)</span>
                         <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text, #ffffff)' }}>
-                          {formatNumber(effectiveScrapWeightKg, 3)} KG{kgAsMeters(effectiveScrapWeightKg)}
+                          {formatNumber(effectiveScrapWeightKg, 3)} KG{rejectionAsMeters(effectiveScrapWeightKg)}
                         </span>
                       </div>
                     </div>
@@ -6906,7 +7148,9 @@ const ProductionItemLine: React.FC<{
   effectiveDeptId?: string;
   isProductionItem?: (i: any, targetDeptId?: string) => boolean;
   extraItemDetails?: Record<string, ItemLk>;
-}> = ({ fieldName, rowNumber, lookups, machineLinked, mtResolution, departmentItems, machineTargetItems = [], isFullDowntime = false, remove, mode = 'create', effectiveDeptId, isProductionItem, extraItemDetails }) => {
+  /** KG entries: line rejection is set from the Product Rejection panel. */
+  scrapFromRejection?: boolean;
+}> = ({ fieldName, rowNumber, lookups, machineLinked, mtResolution, departmentItems, machineTargetItems = [], isFullDowntime = false, remove, mode = 'create', effectiveDeptId, isProductionItem, extraItemDetails, scrapFromRejection = false }) => {
   const lineItemId = Form.useWatch(['productionItems', fieldName, 'itemId']);
   const lineActualQty = Form.useWatch(['productionItems', fieldName, 'actualQuantity']);
   const lineScrapQty = Form.useWatch(['productionItems', fieldName, 'scrapQuantity']);
@@ -7211,7 +7455,13 @@ const ProductionItemLine: React.FC<{
               Scrap / Rejection Quantity
             </span>
             <Form.Item name={[fieldName, 'scrapQuantity']} noStyle>
-              <InputNumber min={0} placeholder="Scrap Qty" style={{ width: '100%', height: 34 }} />
+              <InputNumber
+                min={0}
+                placeholder="Scrap Qty"
+                style={{ width: '100%', height: 34 }}
+                disabled={scrapFromRejection}
+                title={scrapFromRejection ? 'Set from Product Rejection' : undefined}
+              />
             </Form.Item>
           </Col>
           <Col xs={24} sm={8} md={6}>
