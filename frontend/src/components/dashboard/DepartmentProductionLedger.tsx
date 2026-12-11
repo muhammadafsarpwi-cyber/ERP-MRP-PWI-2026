@@ -182,6 +182,8 @@ interface DepartmentProductionLedgerProps {
   departmentId?: string;
   onDepartmentChange?: (deptId: string) => void;
   defaultDepartmentCode?: string;
+  /** Physical unit the department records quantities in (PCS, M or KG). */
+  quantityUnit?: string;
 }
 
 export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProps> = ({
@@ -189,7 +191,10 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
   departmentId,
   onDepartmentChange,
   defaultDepartmentCode = 'SPD-DEPT001',
+  quantityUnit,
 }) => {
+  // Quantity fields carry each entry's own unit: PCS for Spoke, M for PVC/Spiral, KG for Flattening.
+  const qtyUnit = quantityUnit || 'PCS';
   const [selectedDeptCode, setSelectedDeptCode] = useState<string>(() => {
     if (departmentId && departmentId !== 'all') return departmentId;
     if (divisionId && divisionId !== SPOKE_DIVISION_ID) return '';
@@ -469,14 +474,14 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
     const headers = [
       'Date',
       'Source Process',
-      'Inflow PCS',
+      `Inflow ${qtyUnit}`,
       'Inflow KG',
       'Target Process',
-      'Outflow PCS',
+      `Outflow ${qtyUnit}`,
       'Outflow KG',
-      'Scrap PCS',
+      `Scrap ${qtyUnit}`,
       'Scrap KG',
-      'Floor Net Balance PCS',
+      `Floor Net Balance ${qtyUnit}`,
       'Floor Net Balance KG',
       'Shift Entries',
       'OT Hours',
@@ -594,7 +599,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
         width: 130,
         render: (_: unknown, r: DepartmentLedgerTicket) => (
           <div>
-            <div style={{ fontWeight: 700, color: '#10b981' }}>{r.quantityPcs.toLocaleString()} PCS</div>
+            <div style={{ fontWeight: 700, color: '#10b981' }}>{r.quantityPcs.toLocaleString()} {qtyUnit}</div>
             <div className="pwi-ledger-text-muted" style={{ fontSize: 11 }}>({r.quantityKg.toFixed(2)} KG)</div>
           </div>
         ),
@@ -627,7 +632,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
           return (
             <Tooltip
               title={`Ticket Scrap Breakdown:
-• Part Rejection (PCS): ${partRejPcs.toLocaleString()} PCS (${partRejPctPcs.toFixed(2)}% of PCS)
+• Part Rejection (${qtyUnit}): ${partRejPcs.toLocaleString()} ${qtyUnit} (${partRejPctPcs.toFixed(2)}% of ${qtyUnit})
 • Part Rejection (KG): ${formatScrapKg(partRejKg)} KG (${partRejPctKg.toFixed(2)}% of prod KG)
 • Process Scrap: ${formatScrapKg(procScrapKg)} KG (${procScrapPctKg.toFixed(2)}% of prod KG)
 • Total Ticket Loss: ${formatScrapKg(totalScrapKg)} KG (${totalPctKg.toFixed(2)}% total)`}
@@ -685,11 +690,11 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                     <span style={{ fontSize: 8.5, fontWeight: 700, color: 'var(--theme-text-muted, #64748b)', display: 'inline-flex', alignItems: 'center', gap: 2.5 }}>
                       <i style={{ width: 4.5, height: 4.5, borderRadius: '50%', background: '#f97316', display: 'inline-block' }} />
-                      REJ · PCS
+                      REJ · {qtyUnit}
                     </span>
                     <span style={{ fontSize: 11, fontWeight: 800, color: partRejPcs > 0 ? 'var(--theme-text, #0f172a)' : 'var(--theme-text-muted, #94a3b8)', lineHeight: 1.15 }}>
                       {partRejPcs > 0 ? Math.round(partRejPcs).toLocaleString() : '0'}{' '}
-                      <span style={{ fontSize: 8, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>PCS</span>
+                      <span style={{ fontSize: 8, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>{qtyUnit}</span>
                     </span>
                     <span style={{ fontSize: 9.5, fontWeight: 800, color: partRejPcs > 0 ? '#f97316' : 'var(--theme-text-muted, #94a3b8)' }}>
                       {partRejPctPcs.toFixed(2)}%
@@ -750,7 +755,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
             <FileTextOutlined style={{ marginRight: 6, color: '#38bdf8' }} />
             Shift Log Tickets for {record.date} ({record.tickets.length} entries)
           </Text>
-          <Tag color="cyan">Total Day Outflow: {record.outflowPcs.toLocaleString()} PCS ({record.outflowKg.toFixed(2)} KG)</Tag>
+          <Tag color="cyan">Total Day Outflow: {record.outflowPcs.toLocaleString()} {qtyUnit} ({record.outflowKg.toFixed(2)} KG)</Tag>
         </div>
         <Table
           size="small"
@@ -834,14 +839,14 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                 </span>
                 {!isRmStoreStage && r.inflowPcs > 0 && (
                   <span className="pwi-ledger-text-secondary" style={{ fontSize: 11.5, fontWeight: 700 }}>
-                    (≈ {Math.round(r.inflowPcs).toLocaleString()} PCS)
+                    (≈ {Math.round(r.inflowPcs).toLocaleString()} {qtyUnit})
                   </span>
                 )}
               </>
             ) : (
               <>
                 <span className="pwi-ledger-accent-cyan" style={{ fontWeight: 800, fontSize: 13.5 }}>
-                  {Math.round(r.inflowPcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600 }}>PCS</span>
+                  {Math.round(r.inflowPcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600 }}>{qtyUnit}</span>
                 </span>
                 <span className="pwi-ledger-text-secondary" style={{ fontSize: 11.5, fontWeight: 600 }}>
                   ({r.inflowKg.toFixed(2)} KG)
@@ -889,7 +894,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
               ) : (
                 <>
                   <span style={{ fontWeight: 800, color: '#10b981', fontSize: 13.5 }}>
-                    {Math.round(r.outflowPcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600 }}>PCS</span>
+                    {Math.round(r.outflowPcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600 }}>{qtyUnit}</span>
                   </span>
                   <span style={{ fontWeight: 600, color: '#10b981', fontSize: 11.5 }}>
                     ({r.outflowKg.toFixed(2)} KG)
@@ -950,7 +955,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
         return (
           <Tooltip
             title={`Daily Rejection Breakdown:
-• Part Rejection (PCS): ${partRejPcs.toLocaleString()} PCS (${rowScrapPctPcs.toFixed(2)}% of PCS)
+• Part Rejection (${qtyUnit}): ${partRejPcs.toLocaleString()} ${qtyUnit} (${rowScrapPctPcs.toFixed(2)}% of ${qtyUnit})
 • Part Rejection (KG): ${formatScrapKg(partRejKg)} KG (${rowPartRejPctKg.toFixed(2)}% of prod KG)
 • Process Scrap: ${formatScrapKg(procScrapKg)} KG (${procScrapPct.toFixed(2)}% of prod KG)
 • Total Floor Scrap: ${formatScrapKg(totalScrapKg)} KG (${rowScrapPctKg.toFixed(2)}% total)`}
@@ -1034,11 +1039,11 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                     <span style={{ fontSize: 8.5, fontWeight: 700, color: 'var(--theme-text-muted, #64748b)', display: 'inline-flex', alignItems: 'center', gap: 2.5 }}>
                       <i style={{ width: 4.5, height: 4.5, borderRadius: '50%', background: '#f97316', display: 'inline-block' }} />
-                      REJ · PCS
+                      REJ · {qtyUnit}
                     </span>
                     <span style={{ fontSize: 11, fontWeight: 800, color: partRejPcs > 0 ? 'var(--theme-text, #0f172a)' : 'var(--theme-text-muted, #94a3b8)', lineHeight: 1.15 }}>
                       {partRejPcs > 0 ? Math.round(partRejPcs).toLocaleString() : '0'}{' '}
-                      <span style={{ fontSize: 8, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>PCS</span>
+                      <span style={{ fontSize: 8, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>{qtyUnit}</span>
                     </span>
                     <span style={{ fontSize: 9.5, fontWeight: 800, color: partRejPcs > 0 ? '#f97316' : 'var(--theme-text-muted, #94a3b8)' }}>
                       {rowScrapPctPcs.toFixed(2)}%
@@ -1110,7 +1115,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                     className={isPositive ? 'pwi-ledger-accent-cyan' : undefined}
                     style={{ fontWeight: 900, color: isPositive ? undefined : '#ef4444', fontSize: 14 }}
                   >
-                    {Math.round(r.runningFloorBalancePcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600 }}>PCS</span>
+                    {Math.round(r.runningFloorBalancePcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600 }}>{qtyUnit}</span>
                   </div>
                   <div
                     className={isPositive ? 'pwi-ledger-text-secondary' : undefined}
@@ -1763,7 +1768,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
               ) : (
                 <>
                   <div className="pwi-ledger-text-primary" style={{ fontSize: 16, fontWeight: 900, marginTop: 4 }}>
-                    {Math.round(data?.summary?.openingBalancePcs || 0).toLocaleString()} <span style={{ fontSize: 11 }}>PCS</span>
+                    {Math.round(data?.summary?.openingBalancePcs || 0).toLocaleString()} <span style={{ fontSize: 11 }}>{qtyUnit}</span>
                   </div>
                   <div className="pwi-ledger-text-muted" style={{ fontSize: 11, fontWeight: 600 }}>
                     ({(data?.summary?.openingBalanceKg || 0).toFixed(2)} KG)
@@ -1798,13 +1803,13 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                   <div className="pwi-ledger-accent-cyan" style={{ fontSize: 11, fontWeight: 600 }}>
                     {isRmStoreStage
                       ? 'Wire Coil Received from Mill'
-                      : `(≈ ${Math.round(data?.summary?.totalInflowPcs || 0).toLocaleString()} PCS)`}
+                      : `(≈ ${Math.round(data?.summary?.totalInflowPcs || 0).toLocaleString()} ${qtyUnit})`}
                   </div>
                 </>
               ) : (
                 <>
                   <div className="pwi-ledger-accent-cyan" style={{ fontSize: 17, fontWeight: 900, marginTop: 4 }}>
-                    +{Math.round(data?.summary?.totalInflowPcs || 0).toLocaleString()} <span style={{ fontSize: 11 }}>PCS</span>
+                    +{Math.round(data?.summary?.totalInflowPcs || 0).toLocaleString()} <span style={{ fontSize: 11 }}>{qtyUnit}</span>
                   </div>
                   <div className="pwi-ledger-accent-cyan" style={{ fontSize: 11, fontWeight: 600 }}>
                     (+{(data?.summary?.totalInflowKg || 0).toFixed(2)} KG)
@@ -1843,7 +1848,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
               ) : (
                 <>
                   <div style={{ fontSize: 17, fontWeight: 900, color: '#10b981', marginTop: 4 }}>
-                    -{Math.round(data?.summary?.totalOutflowPcs || 0).toLocaleString()} <span style={{ fontSize: 11 }}>PCS</span>
+                    -{Math.round(data?.summary?.totalOutflowPcs || 0).toLocaleString()} <span style={{ fontSize: 11 }}>{qtyUnit}</span>
                   </div>
                   <div style={{ fontSize: 11, color: '#10b981', fontWeight: 600 }}>
                     (-{(data?.summary?.totalOutflowKg || 0).toFixed(2)} KG)
@@ -1855,7 +1860,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
 
           {/* 4. SCRAP & REJECTION — 3-Category Wide Card matching Top Dashboard style:
               1) REJECTION · KG
-              2) REJECTION · PCS
+              2) REJECTION · {qtyUnit}
               3) PROCESS SCRAP (KG)
               with Total loss % badge and clean segmented grid */}
           {(() => {
@@ -1880,7 +1885,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                 <Tooltip
                   title={`Department Scrap & Rejection Engine:
 • Part Rejection (KG): ${partRejKg.toFixed(2)} KG (${partRejPctKg.toFixed(2)}% of prod KG)
-• Part Rejection (PCS): ${partRejPcs.toLocaleString()} PCS (${partRejPctPcs.toFixed(2)}% of prod PCS)
+• Part Rejection (${qtyUnit}): ${partRejPcs.toLocaleString()} ${qtyUnit} (${partRejPctPcs.toFixed(2)}% of prod ${qtyUnit})
 • Process Scrap (KG): ${procScrapKg.toFixed(2)} KG (${procScrapPct.toFixed(2)}% of prod KG)
 • Total Loss: ${totalScrapKg.toFixed(2)} KG (${totalLossPct.toFixed(2)}%)`}
                 >
@@ -1953,15 +1958,15 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, color: 'var(--theme-text-muted, #64748b)', textTransform: 'uppercase' }}>
                           <i style={{ width: 6, height: 6, borderRadius: '50%', background: '#f97316', display: 'inline-block' }} />
-                          Rejection · PCS
+                          Rejection · {qtyUnit}
                         </span>
                         <div style={{ fontSize: 15, fontWeight: 900, color: 'var(--theme-text, #0f172a)', lineHeight: 1.1 }}>
-                          {Math.round(partRejPcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>PCS</span>
+                          {Math.round(partRejPcs).toLocaleString()} <span style={{ fontSize: 10, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>{qtyUnit}</span>
                         </div>
                         <span style={{ fontSize: 10, fontWeight: 800, color: '#f97316' }}>
                           {partRejPctPcs.toFixed(2)}%
                         </span>
-                        <span style={{ fontSize: 8.5, color: 'var(--theme-text-muted, #94a3b8)', lineHeight: 1 }}>of prod PCS</span>
+                        <span style={{ fontSize: 8.5, color: 'var(--theme-text-muted, #94a3b8)', lineHeight: 1 }}>of prod {qtyUnit}</span>
                       </div>
 
                       {/* Segment 3: PROCESS SCRAP */}
@@ -2017,7 +2022,7 @@ export const DepartmentProductionLedger: React.FC<DepartmentProductionLedgerProp
                 ) : (
                   <>
                     <div className="pwi-ledger-accent-cyan" style={{ fontSize: 20, fontWeight: 900, marginTop: 4 }}>
-                      {Math.round(data?.summary?.currentFloorBalancePcs || 0).toLocaleString()} <span style={{ fontSize: 12 }}>PCS</span>
+                      {Math.round(data?.summary?.currentFloorBalancePcs || 0).toLocaleString()} <span style={{ fontSize: 12 }}>{qtyUnit}</span>
                     </div>
                     <div className="pwi-ledger-text-secondary" style={{ fontSize: 12, fontWeight: 700 }}>
                       ({(data?.summary?.currentFloorBalanceKg || 0).toFixed(2)} KG) on {data?.department?.name || 'Floor'}

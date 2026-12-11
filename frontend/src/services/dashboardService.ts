@@ -90,6 +90,8 @@ export interface ProductionSummary {
     enableConversionBridge?: boolean;
     avgWeightPerMeter?: number;
     avgWeightPerPiece?: number;
+    /** Unit actually recorded on this department's entries: PCS, M or KG. */
+    recordedUom?: 'PCS' | 'M' | 'KG' | string | null;
     entryCount: number;
     achievementPercentage: number;
   }>;
@@ -106,6 +108,8 @@ export interface ProductionTrendDay {
   runningHours: number;
   downtimeHours: number;
   achievementPercentage: number;
+  /** Per physical unit (GRS folded into PCS) so a chart never adds meters to pieces. */
+  byUom?: Partial<Record<'PCS' | 'M' | 'KG', { target: number; actual: number }>>;
 }
 
 export interface MachinePerformanceItem {

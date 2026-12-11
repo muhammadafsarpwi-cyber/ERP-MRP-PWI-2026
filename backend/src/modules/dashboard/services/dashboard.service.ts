@@ -20,6 +20,7 @@ import { BomLine } from '../../bom/entities/bom-line.entity';
 import { ProductionRouting, RoutingOperation, RoutingStatus } from '../../production-routing/entities';
 import { ItemBarcode } from '../../item/entities/item-barcode.entity';
 import { UomConversion } from '../../item/entities/uom-conversion.entity';
+import { Uom } from '../../item/entities/uom.entity';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { floorWiseDepartmentRank, sortDepartmentsFloorWise } from '../../../common/floor-wise-department.util';
 import {
@@ -764,8 +765,17 @@ export class DashboardService {
       ), 0)`, 'overtimeHours')
       .addSelect('COALESCE(AVG(it.weight_per_meter), 0)', 'avgWeightPerMeter')
       .addSelect('COALESCE(AVG(it.weight_per_piece), 0.008)', 'avgWeightPerPiece')
+      // Unit actually recorded on this department's entries (dominant class).
+      // Masters can disagree with the floor (e.g. CCD Packing master = PCS,
+      // entries = M), and the dashboard must show the physical unit used.
+      .addSelect(`MODE() WITHIN GROUP (ORDER BY CASE
+          WHEN UPPER(TRIM(COALESCE(uDep.code, ''))) IN ('KG','KGS','KGM','KILOGRAM','KILOGRAMS') THEN 'KG'
+          WHEN UPPER(TRIM(COALESCE(uDep.code, ''))) IN ('M','MTR','METER','METRE','METERS','METRES') THEN 'M'
+          WHEN UPPER(TRIM(COALESCE(uDep.code, ''))) IN ('PCS','PC','PIECE','PIECES','EA','NOS','NO','UNIT','GRS','GROSS') THEN 'PCS'
+          ELSE NULL END)`, 'recordedUom')
       .leftJoin(Department, 'dep', 'dep.id = pe.department_id')
       .leftJoin(Item, 'it', 'it.id = pe.item_id')
+      .leftJoin(Uom, 'uDep', 'uDep.id = pe.uom_id')
       .groupBy('pe.department_id')
       .addGroupBy('dep.name')
       .addGroupBy('dep.division_id')
@@ -790,6 +800,7 @@ export class DashboardService {
         overtimeHours: string;
         avgWeightPerMeter: string;
         avgWeightPerPiece: string;
+        recordedUom: string | null;
       }>();
 
     const num = (v: string | number | null | undefined) => Number(v ?? 0);
@@ -967,6 +978,7 @@ export class DashboardService {
           overtimeHours: '0',
           avgWeightPerMeter: '0',
           avgWeightPerPiece: '0.008',
+          recordedUom: null,
         });
       }
     }
@@ -1187,6 +1199,8 @@ export class DashboardService {
           enableConversionBridge: Boolean((r as any).enableConversionBridge ?? (r as any).enable_conversion_bridge),
           avgWeightPerMeter: num((r as any).avgWeightPerMeter),
           avgWeightPerPiece: num((r as any).avgWeightPerPiece) || 0.008,
+          /** Physical unit recorded on the entries: PCS (GRS folded in), M or KG. */
+          recordedUom: (r as any).recordedUom || null,
           targetQuantity,
           actualQuantity,
           scrapQuantity,
@@ -1381,15 +1395,23 @@ export class DashboardService {
           pe.entry_date,
           pe.department_id,
           pe.shift_id,
+          -- Physical unit class: quantities are stored in each entry's own UOM,
+          -- so the trend keeps PCS / M / KG apart instead of adding meters to pieces.
+          CASE
+            WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('KG','KGS','KGM','KILOGRAM','KILOGRAMS') THEN 'KG'
+            WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('M','MTR','METER','METRE','METERS','METRES') THEN 'M'
+            WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('PCS','PC','PIECE','PIECES','EA','NOS','NO','UNIT','GRS','GROSS') THEN 'PCS'
+            ELSE 'OTHER'
+          END AS uom_class,
           CASE 
             WHEN depTrend.name ILIKE '%pack%' OR pe.department_id = 'd3000000-0000-0000-0000-000000000008' THEN
               -- Packing: target is per shift/day, NOT multiplied per part entry
-              MAX(COALESCE(pe.target_quantity, 0))
+              MAX(COALESCE(pe.target_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END)
             ELSE
               -- Non-packing: sum across machines/lines
-              SUM(COALESCE(pe.target_quantity, 0))
+              SUM(COALESCE(pe.target_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END)
           END AS target_qty,
-          SUM(COALESCE(pe.actual_quantity, 0)) AS actual_qty,
+          SUM(COALESCE(pe.actual_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END) AS actual_qty,
           SUM(COALESCE(pe.scrap_quantity, 0)) AS scrap_qty_pcs,
           SUM(
             COALESCE(pe.process_scrap_kg, 0) + 
@@ -1401,11 +1423,12 @@ export class DashboardService {
         FROM production_entries pe
         INNER JOIN departments depTrend ON depTrend.id = pe.department_id AND depTrend.is_active = true AND depTrend.status = 'ACTIVE'
         LEFT JOIN items itm ON itm.id = pe.item_id
+        LEFT JOIN uoms uTrend ON uTrend.id = pe.uom_id
         WHERE pe.is_active = true
           AND (pe.company_id = $1 OR pe.company_id IS NULL)
           ${dateWhere}
           ${filterWheres}
-        GROUP BY pe.entry_date, pe.department_id, pe.shift_id, depTrend.name
+        GROUP BY pe.entry_date, pe.department_id, pe.shift_id, depTrend.name, uom_class
       )
       SELECT 
         TO_CHAR(entry_date, 'YYYY-MM-DD') AS date,
@@ -1416,7 +1439,13 @@ export class DashboardService {
         COALESCE(SUM(scrap_qty_pcs), 0) AS "scrapPieces",
         COALESCE(SUM(scrap_weight_kg), 0) AS "scrapKg",
         COALESCE(SUM(running_hours), 0) AS "runningHours",
-        COALESCE(SUM(downtime_hours), 0) AS "downtimeHours"
+        COALESCE(SUM(downtime_hours), 0) AS "downtimeHours",
+        COALESCE(SUM(CASE WHEN uom_class = 'PCS' THEN target_qty END), 0) AS "targetPcs",
+        COALESCE(SUM(CASE WHEN uom_class = 'PCS' THEN actual_qty END), 0) AS "actualPcs",
+        COALESCE(SUM(CASE WHEN uom_class = 'M' THEN target_qty END), 0) AS "targetM",
+        COALESCE(SUM(CASE WHEN uom_class = 'M' THEN actual_qty END), 0) AS "actualM",
+        COALESCE(SUM(CASE WHEN uom_class = 'KG' THEN target_qty END), 0) AS "targetKg",
+        COALESCE(SUM(CASE WHEN uom_class = 'KG' THEN actual_qty END), 0) AS "actualKg"
       FROM daily_dept_shift
       GROUP BY entry_date
       ORDER BY entry_date ASC
@@ -1435,6 +1464,12 @@ export class DashboardService {
       runningHours: Math.round(Number(e.runningHours) * 100) / 100,
       downtimeHours: Math.round(Number(e.downtimeHours) * 100) / 100,
       achievementPercentage: Number(e.target) > 0 ? Math.round((Number(e.actual) / Number(e.target)) * 100 * 100) / 100 : 0,
+      // Per physical unit (GRS folded into PCS) — the dashboard plots one unit only.
+      byUom: {
+        PCS: { target: Math.round(Number(e.targetPcs || 0) * 100) / 100, actual: Math.round(Number(e.actualPcs || 0) * 100) / 100 },
+        M: { target: Math.round(Number(e.targetM || 0) * 100) / 100, actual: Math.round(Number(e.actualM || 0) * 100) / 100 },
+        KG: { target: Math.round(Number(e.targetKg || 0) * 100) / 100, actual: Math.round(Number(e.actualKg || 0) * 100) / 100 },
+      },
     }));
   }
 

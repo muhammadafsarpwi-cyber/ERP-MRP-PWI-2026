@@ -272,6 +272,24 @@ const SQL_IS_KG = `${SQL_UOM} IN ('KG','KGS','KGM','KILOGRAM','KILOGRAMS')`;
 const SQL_IS_LEN = `(${SQL_UOM} IN ('M','MTR','METER','METRE','METERS','METRES') OR COALESCE(item.weight_per_meter, 0) > 0)`;
 const SQL_IS_GRS = `${SQL_UOM} IN ('GRS','GROSS')`;
 const SQL_IS_CNT = `(${SQL_UOM} IN ('PCS','PC','PIECE','PIECES','EA','NOS','NO','UNIT') OR COALESCE(item.weight_per_piece, 0) > 0)`;
+/** Normalised physical unit class of an entry: PCS (GRS folded in), M, KG, or the raw code. */
+const SQL_UOM_CLASS =
+  `CASE WHEN ${SQL_IS_KG} THEN 'KG' ` +
+  `WHEN ${SQL_UOM} IN ('M','MTR','METER','METRE','METERS','METRES') THEN 'M' ` +
+  `WHEN ${SQL_IS_GRS} OR ${SQL_UOM} IN ('PCS','PC','PIECE','PIECES','EA','NOS','NO','UNIT') THEN 'PCS' ` +
+  `WHEN ${SQL_UOM} = '' THEN 'UNIT' ELSE ${SQL_UOM} END`;
+/** GRS rows are expressed in PCS inside the PCS class (1 GRS = 144 PCS). */
+const SQL_UOM_CLASS_FACTOR = `(CASE WHEN ${SQL_IS_GRS} THEN 144 ELSE 1 END)`;
+
+export interface ProductionUomBucket {
+  /** KG, M, PCS, or the entry's own code (e.g. GRS, BKTS). */
+  uom: string;
+  entries: number;
+  target: number;
+  actual: number;
+  scrap: number;
+}
+
 const sqlQtyToKg = (col: string): string =>
   `CASE WHEN ${SQL_IS_KG} THEN COALESCE(${col}, 0) ` +
   `WHEN ${SQL_IS_LEN} THEN COALESCE(${col}, 0) * COALESCE(item.weight_per_meter, 0) ` +
@@ -429,6 +447,7 @@ export class ProductionEntryService {
       actualPcs?: number;
       rejectKg?: number;
       rejectPcs?: number;
+      byUom?: ProductionUomBucket[];
       overtime: number;
       downtime: number;
       efficiency: number;
@@ -605,6 +624,12 @@ export class ProductionEntryService {
 
     if (packingSocFilter) summaryQb.andWhere(packingSocCondition, { socTag: packingSocFilter.tag });
 
+    // Per-unit breakdown: quantities are stored in each entry's own UOM (PCS for
+    // spokes, M for PVC/Spiral, KG for Flattening), so the dashboard must pick
+    // one physical unit instead of adding meters to pieces. Cloned before the
+    // aggregate select below so it carries the exact same filters.
+    const byUomQb = typeof (summaryQb as any).clone === 'function' ? summaryQb.clone() : null;
+
     const summaryRow = await summaryQb
       .select([
         'COUNT(pe.id)::int AS "totalEntries"',
@@ -636,6 +661,35 @@ export class ProductionEntryService {
 
     const totalTarget = Number(summaryRow?.totalTarget || 0);
     const totalActual = Number(summaryRow?.totalActual || 0);
+
+    let byUom: ProductionUomBucket[] = [];
+    if (byUomQb) {
+      try {
+        const rows = await byUomQb
+          .select([
+            `${SQL_UOM_CLASS} AS "uom"`,
+            'COUNT(pe.id)::int AS "entries"',
+            `COALESCE(SUM((${PRORATED_TARGET_SQL}) * ${SQL_UOM_CLASS_FACTOR}), 0)::float AS "target"`,
+            `COALESCE(SUM(pe.actual_quantity * ${SQL_UOM_CLASS_FACTOR}), 0)::float AS "actual"`,
+            `COALESCE(SUM(pe.scrap_quantity * ${SQL_UOM_CLASS_FACTOR}), 0)::float AS "scrap"`,
+          ])
+          .groupBy(SQL_UOM_CLASS)
+          .getRawMany();
+        byUom = (rows || [])
+          .map((r: any) => ({
+            uom: String(r.uom || 'UNIT'),
+            entries: Number(r.entries || 0),
+            target: Math.round(Number(r.target || 0) * 100) / 100,
+            actual: Math.round(Number(r.actual || 0) * 100) / 100,
+            scrap: Math.round(Number(r.scrap || 0) * 100) / 100,
+          }))
+          .sort((a, b) => b.entries - a.entries);
+      } catch (err) {
+        this.logger.warn(`Per-UOM summary breakdown failed: ${(err as Error)?.message}`);
+        byUom = [];
+      }
+    }
+
     const summary = {
       total: Number(summaryRow?.totalEntries || 0),
       actual: totalActual,
@@ -653,6 +707,7 @@ export class ProductionEntryService {
       downtime: Number(summaryRow?.totalDowntime || 0),
       efficiency: totalTarget > 0 ? Math.round((totalActual / totalTarget) * 10000) / 100 : Number(summaryRow?.avgEfficiency || 0),
       uniqueOperators: Number(summaryRow?.uniqueOperatorsCount || 0),
+      byUom,
       counts: {
         all: Number(summaryRow?.totalEntries || 0),
         COMPLETED: Number(summaryRow?.completedCount || 0),

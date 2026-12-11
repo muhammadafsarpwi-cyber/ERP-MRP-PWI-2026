@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, DatePicker, Select, Space, Badge, Tooltip, Dropdown } from 'antd';
+import { Button, DatePicker, Select, Space, Badge, Tooltip, Dropdown, theme } from 'antd';
 import {
   AimOutlined,
   CheckCircleOutlined,
@@ -71,13 +71,62 @@ const { RangePicker } = DatePicker;
 const PRODUCTION_DASHBOARD_TAB_ID = '/production/dashboard/v2026_10_7stage';
 export const LAST_ACTIVE_DIVISION_STORAGE_KEY = 'pwi_last_active_division_id';
 
+const SPOKE_DIVISION_ID = 'd1000000-0000-0000-0000-000000000001';
+const CONTROL_CABLE_DIVISION_ID = 'd1000000-0000-0000-0000-000000000002';
+
 const CANONICAL_DIVISIONS: FilterOption[] = [
-  { id: 'd1000000-0000-0000-0000-000000000001', name: 'Spoke Division', divisionCode: 'DIV-SPD' },
-  { id: 'd1000000-0000-0000-0000-000000000002', name: 'Control Cable Division', divisionCode: 'DIV-CCD' },
-  { id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec', name: 'Main Division E-51', divisionCode: 'DIV-PWI' },
-  { id: '0653339b-94d0-4cc5-b880-e07908b2015f', name: 'NB Division', divisionCode: 'DIV-NB' },
+  { id: SPOKE_DIVISION_ID, name: 'Spoke Division', divisionCode: 'DIV-001-SPI' },
+  { id: CONTROL_CABLE_DIVISION_ID, name: 'Control Cable Division', divisionCode: 'DIV-002-CCD' },
+  { id: '0653339b-94d0-4cc5-b880-e07908b2015f', name: 'NB Division', divisionCode: 'DIV-003-NB' },
+  { id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec', name: 'Main Division E-51', divisionCode: 'DIV-004-MDE51' },
   { id: 'd1000000-0000-0000-0000-000000000005', name: 'WRD Division', divisionCode: 'DIV-005-WRD' },
 ];
+
+/**
+ * Physical production units. Entry quantities are stored in each entry's own
+ * UOM, so the dashboard always reports one unit per view and never adds
+ * meters to pieces. GRS is folded into PCS (1 GRS = 144 PCS).
+ */
+export type ProductionUnit = 'PCS' | 'M' | 'KG';
+
+/** Planning unit per division, verified against live production entries. */
+const DIVISION_PRIMARY_UNIT: Record<string, ProductionUnit> = {
+  [SPOKE_DIVISION_ID]: 'PCS',
+  [CONTROL_CABLE_DIVISION_ID]: 'M',
+};
+
+const PRODUCTION_UNIT_NAME: Record<ProductionUnit, string> = {
+  PCS: 'Pieces',
+  M: 'Meters',
+  KG: 'Kilograms',
+};
+
+export function normalizeProductionUnit(raw?: string | null): ProductionUnit | null {
+  const u = String(raw ?? '').trim().toUpperCase();
+  if (!u || u === 'NONE') return null;
+  if (['KG', 'KGS', 'KGM', 'KILOGRAM', 'KILOGRAMS'].includes(u)) return 'KG';
+  if (['M', 'MTR', 'METER', 'METRE', 'METERS', 'METRES'].includes(u)) return 'M';
+  if (['PCS', 'PC', 'PIECE', 'PIECES', 'EA', 'NOS', 'NO', 'UNIT', 'GRS', 'GROSS'].includes(u)) return 'PCS';
+  return null;
+}
+
+/** Full quantity text in a physical unit; PCS also carries its GRS equivalent. */
+function formatUnitQty(value: number, unit: ProductionUnit, withGross = true): string {
+  const v = Number(value || 0);
+  if (unit === 'KG') return `${formatNumber(v, 1)} KG`;
+  if (unit === 'M') return `${formatNumber(v, 0)} M`;
+  return withGross
+    ? `${formatNumber(v, 0)} PCS (${formatNumber(Math.round(v / 144), 0)} GRS)`
+    : `${formatNumber(v, 0)} PCS`;
+}
+
+interface ServerUomBucket {
+  uom: string;
+  entries: number;
+  target: number;
+  actual: number;
+  scrap: number;
+}
 
 const DIVISION_UUID_ALIASES: Record<string, { canonicalId: string; name: string }> = {
   'd1000000-0000-0000-0000-000000000001': { canonicalId: 'd1000000-0000-0000-0000-000000000001', name: 'Spoke Division' },
@@ -99,7 +148,7 @@ function normalizeDivisionId(rawId?: string | null): string | undefined {
 }
 
 function resolveDivisionDisplayName(divId?: string | null, divList: FilterOption[] = []): string {
-  if (!divId) return 'All Divisions';
+  if (!divId) return 'Select Division';
   const normId = normalizeDivisionId(divId) || divId;
   const matched = divList.find((d) => d.id === divId || d.id === normId);
   if (matched) {
@@ -113,10 +162,19 @@ function resolveDivisionDisplayName(divId?: string | null, divList: FilterOption
   return matched?.divisionCode || 'Selected Division';
 }
 
+/**
+ * Division options for the selector. Once the server answers, only the
+ * divisions the user may see are offered (server-side scoping); the canonical
+ * list is just a placeholder until then. There is no cross-unit "All
+ * Divisions" option: divisions plan in different physical units.
+ */
 function mergeDivisionOptions(fetched: FilterOption[]): FilterOption[] {
   const map = new Map<string, FilterOption>();
-  for (const c of CANONICAL_DIVISIONS) {
-    map.set(c.id, { ...c });
+  const hasFetched = (fetched || []).some((d) => d && d.id);
+  if (!hasFetched) {
+    for (const c of CANONICAL_DIVISIONS) {
+      map.set(c.id, { ...c });
+    }
   }
   for (const d of fetched || []) {
     if (!d || !d.id) continue;
@@ -152,6 +210,8 @@ interface ServerEntrySummary {
   actualPcs?: number;
   rejectKg?: number;
   rejectPcs?: number;
+  /** Per physical unit (PCS with GRS folded in, M, KG) — never summed across units. */
+  byUom?: ServerUomBucket[];
   overtime: number;
   downtime: number;
   efficiency: number;
@@ -368,17 +428,17 @@ function resolveDynamicUnits(
     return {
       primaryText: formatNumber(kgVal, 1),
       primaryBadge: 'KG',
-      secondaryText: `${formatNumber(meterVal, 0)} MTR`,
+      secondaryText: `${formatNumber(meterVal, 0)} M`,
     };
   }
 
   // 3. Extrusion / Cable Macro: reporting_uom = 'METER' & secondary_uom = 'KG'
-  if (rep === 'METER' && sec === 'KG') {
+  if ((rep === 'METER' || rep === 'MTR' || rep === 'M') && (sec === 'KG' || sec === 'NONE')) {
     const meterVal = qty;
     const kgVal = Math.round(meterVal * wMeter * 10) / 10;
     return {
       primaryText: formatNumber(meterVal, 0),
-      primaryBadge: 'MTR',
+      primaryBadge: 'M',
       secondaryText: `${formatNumber(kgVal, 1)} KG`,
     };
   }
@@ -461,34 +521,22 @@ export const ProductionDashboard: React.FC = () => {
   const loadSeqRef = useRef<number>(0);
   const deptLoadSeqRef = useRef<number>(0);
 
-  const savedDivisionId = useMemo(() => {
-    try {
-      const raw = localStorage.getItem(LAST_ACTIVE_DIVISION_STORAGE_KEY) || undefined;
-      const normalized = normalizeDivisionId(raw);
-      if (normalized && normalized !== raw) {
-        localStorage.setItem(LAST_ACTIVE_DIVISION_STORAGE_KEY, normalized);
-      }
-      return normalized;
-    } catch {
-      return undefined;
-    }
-  }, []);
+  const { token } = theme.useToken();
 
   const cachedTab = useMemo(() => {
     const raw = tabSessionCache.get<ProductionDashboardTabCache>(PRODUCTION_DASHBOARD_TAB_ID);
     if (!raw) return undefined;
-    // Purge sessions cached before unit-converted rejection totals existed
-    if (raw.entrySummary && raw.entrySummary.rejectKg === undefined) {
-      tabSessionCache.remove(PRODUCTION_DASHBOARD_TAB_ID);
-      return undefined;
-    }
-    // Purge cached ghost data if cached division does not match persisted active division
-    if (savedDivisionId && raw.filters?.divisionId !== savedDivisionId) {
+    // Purge sessions cached before unit-converted / per-unit totals existed,
+    // and any cross-unit "All Divisions" session (no division selected).
+    if (
+      (raw.entrySummary && (raw.entrySummary.rejectKg === undefined || !Array.isArray(raw.entrySummary.byUom))) ||
+      !normalizeDivisionId(raw.filters?.divisionId)
+    ) {
       tabSessionCache.remove(PRODUCTION_DASHBOARD_TAB_ID);
       return undefined;
     }
     return raw;
-  }, [savedDivisionId]);
+  }, []);
 
   const [loading, setLoading] = useState(!cachedTab);
   const [prod, setProd] = useState<ProductionSummary | null>(() => cachedTab?.prod ?? null);
@@ -502,13 +550,12 @@ export const ProductionDashboard: React.FC = () => {
   const [divisions, setDivisions] = useState<FilterOption[]>(CANONICAL_DIVISIONS);
   const [departments, setDepartments] = useState<FilterOption[]>([]);
 
+  // Opens on Spoke Division (or the division kept in this session's tab cache);
+  // restricted users are moved to their primary allowed division once the
+  // server's division list arrives.
   const [filters, setFilters] = useState<DashboardFiltersType & { dateFrom?: string; dateTo?: string }>(() => {
     const base = cachedTab?.filters ?? {};
-    const effectiveDivId = savedDivisionId || normalizeDivisionId(base.divisionId);
-    if (effectiveDivId) {
-      return { ...base, divisionId: effectiveDivId };
-    }
-    return base;
+    return { ...base, divisionId: normalizeDivisionId(base.divisionId) || SPOKE_DIVISION_ID };
   });
   const [showFilters, setShowFilters] = useState(false);
   const [selectedSection, setSelectedSection] = useState<string>('all');
@@ -590,12 +637,10 @@ export const ProductionDashboard: React.FC = () => {
   const handleDivisionChange = useCallback(
     (rawNewDivId?: string) => {
       const newDivId = normalizeDivisionId(rawNewDivId);
+      // A division is always selected: units differ per division, so there is no cross-unit view.
+      if (!newDivId) return;
       try {
-        if (newDivId) {
-          localStorage.setItem(LAST_ACTIVE_DIVISION_STORAGE_KEY, newDivId);
-        } else {
-          localStorage.removeItem(LAST_ACTIVE_DIVISION_STORAGE_KEY);
-        }
+        localStorage.setItem(LAST_ACTIVE_DIVISION_STORAGE_KEY, newDivId);
       } catch {
         // Ignore localStorage access errors in restricted environments
       }
@@ -618,14 +663,14 @@ export const ProductionDashboard: React.FC = () => {
 
       const updated = {
         ...filters,
-        divisionId: newDivId || undefined,
+        divisionId: newDivId,
         departmentId: undefined, // Clear department selection on division change
       };
       setFilters(updated);
 
       // 3. Immediately query departments: WHERE department.division_id = :selectedDivisionId AND status = 'ACTIVE'
       const deptSeq = ++deptLoadSeqRef.current;
-      dashboardService.getFilterDepartments(newDivId || undefined).then((res) => {
+      dashboardService.getFilterDepartments(newDivId).then((res) => {
         if (deptSeq === deptLoadSeqRef.current && res.success) {
           setDepartments(filterActiveDepartmentsList(res.data));
         }
@@ -637,25 +682,16 @@ export const ProductionDashboard: React.FC = () => {
     [filters, load],
   );
 
-  // Restore Last-Active Division from localStorage on mount and cascade all data queries
+  const handleDivisionChangeRef = useRef(handleDivisionChange);
+  handleDivisionChangeRef.current = handleDivisionChange;
+
+  // Open on Spoke Division (or the session's cached division); fall back to the
+  // user's primary allowed division when Spoke is outside their scope.
   useEffect(() => {
-    let persistedDivisionId: string | undefined;
-    try {
-      const rawPersisted = localStorage.getItem(LAST_ACTIVE_DIVISION_STORAGE_KEY) || undefined;
-      persistedDivisionId = normalizeDivisionId(rawPersisted);
-      if (persistedDivisionId && persistedDivisionId !== rawPersisted) {
-        localStorage.setItem(LAST_ACTIVE_DIVISION_STORAGE_KEY, persistedDivisionId);
-      }
-    } catch {
-      persistedDivisionId = undefined;
-    }
+    const activeDivisionId = normalizeDivisionId(filters.divisionId) || SPOKE_DIVISION_ID;
+    const initialFilters = { ...filters, divisionId: activeDivisionId };
 
-    const activeDivisionId = persistedDivisionId || normalizeDivisionId(filters.divisionId);
-    const initialFilters = activeDivisionId
-      ? { ...filters, divisionId: activeDivisionId, departmentId: undefined }
-      : filters;
-
-    if (activeDivisionId && filters.divisionId !== activeDivisionId) {
+    if (filters.divisionId !== activeDivisionId) {
       setFilters(initialFilters);
     }
 
@@ -665,7 +701,16 @@ export const ProductionDashboard: React.FC = () => {
       dashboardService.getFilterDepartments(activeDivisionId, filters.sectionId),
     ]).then(([d, depts]) => {
       if (d.status === 'fulfilled' && d.value.success) {
-        setDivisions(mergeDivisionOptions(d.value.data));
+        const allowed = mergeDivisionOptions(d.value.data);
+        setDivisions(allowed);
+        const allowedIds = (d.value.data || [])
+          .map((x) => normalizeDivisionId(x?.id))
+          .filter((x): x is string => Boolean(x));
+        if (allowedIds.length > 0 && !allowedIds.includes(activeDivisionId)) {
+          const fallbackId = allowedIds.includes(SPOKE_DIVISION_ID) ? SPOKE_DIVISION_ID : allowedIds[0];
+          handleDivisionChangeRef.current(fallbackId);
+          return;
+        }
       }
       if (deptSeq === deptLoadSeqRef.current && depts.status === 'fulfilled' && depts.value.success) {
         setDepartments(filterActiveDepartmentsList(depts.value.data));
@@ -673,7 +718,6 @@ export const ProductionDashboard: React.FC = () => {
     });
 
     if (
-      persistedDivisionId ||
       !tabSessionCache.has(PRODUCTION_DASHBOARD_TAB_ID) ||
       !cachedTab?.prod ||
       !cachedTab?.scrapEntries?.length
@@ -781,11 +825,68 @@ export const ProductionDashboard: React.FC = () => {
     void load(updated);
   };
 
+  // ── Division- & stage-aware production unit ───────────────────────────
+  // Division default: Spoke plans in PCS (GRS), Control Cable in M. Other
+  // divisions use the unit their department masters record in.
+  const divisionUnit = useMemo<ProductionUnit>(() => {
+    const divId = normalizeDivisionId(filters.divisionId);
+    if (divId && DIVISION_PRIMARY_UNIT[divId]) return DIVISION_PRIMARY_UNIT[divId];
+    const counts = new Map<ProductionUnit, number>();
+    for (const d of departments) {
+      const u = normalizeProductionUnit((d as any).primaryUom || (d as any).reportingUom);
+      if (u) counts.set(u, (counts.get(u) || 0) + 1);
+    }
+    let best: ProductionUnit = 'PCS';
+    let bestCount = 0;
+    counts.forEach((n, u) => {
+      if (n > bestCount) {
+        best = u;
+        bestCount = n;
+      }
+    });
+    return best;
+  }, [filters.divisionId, departments]);
+
+  /** Per-unit server buckets (PCS / M / KG), largest entry count first. */
+  const unitBuckets = useMemo(() => {
+    const list = Array.isArray(entrySummary?.byUom) ? entrySummary!.byUom! : [];
+    return list
+      .map((b) => ({ ...b, unit: normalizeProductionUnit(b.uom) }))
+      .filter((b): b is ServerUomBucket & { unit: ProductionUnit } => b.unit !== null && Number(b.entries) > 0)
+      .sort((a, b) => b.entries - a.entries);
+  }, [entrySummary]);
+
+  // Unit shown on every card: the selected stage's recorded unit when a
+  // department filter is applied (PVC → M, Flattening → KG), otherwise the
+  // division's planning unit whenever it has entries.
+  const activeUnit = useMemo<ProductionUnit>(() => {
+    if (filters.departmentId) {
+      if (unitBuckets.length > 0) return unitBuckets[0].unit;
+      const dept = departments.find((d) => d.id === filters.departmentId);
+      return normalizeProductionUnit((dept as any)?.primaryUom || (dept as any)?.reportingUom) || divisionUnit;
+    }
+    if (unitBuckets.some((b) => b.unit === divisionUnit)) return divisionUnit;
+    if (unitBuckets.length > 0) return unitBuckets[0].unit;
+    return divisionUnit;
+  }, [filters.departmentId, unitBuckets, departments, divisionUnit]);
+
   // ── Executive KPI Metrics (Top 6 Cards) ─────────────────────────────
   const kpiMetrics = useMemo(() => {
-    const target = Number(entrySummary?.target ?? prod?.summary?.totalTarget ?? 0);
-    const actual = Number(entrySummary?.actual ?? prod?.summary?.totalActual ?? 0);
+    const hasBuckets = unitBuckets.length > 0;
+    const primaryBucket = unitBuckets.find((b) => b.unit === activeUnit);
+    // Target & Good Production in ONE physical unit only — never PCS + M + KG mixed.
+    const target = hasBuckets
+      ? Number(primaryBucket?.target ?? 0)
+      : Number(entrySummary?.target ?? prod?.summary?.totalTarget ?? 0);
+    const actual = hasBuckets
+      ? Number(primaryBucket?.actual ?? 0)
+      : Number(entrySummary?.actual ?? prod?.summary?.totalActual ?? 0);
     const ach = target > 0 ? (actual / target) * 100 : 0;
+    // Quantities recorded in other units in this scope (e.g. Flattening KG inside Control Cable).
+    const otherUnits = unitBuckets
+      .filter((b) => b.unit !== activeUnit)
+      .map((b) => ({ unit: b.unit, target: Number(b.target || 0), actual: Number(b.actual || 0) }));
+    const rejectPrimary = Number(primaryBucket?.scrap ?? 0);
 
     // Server-provided unit-aware totals, with robust client-side fallback to scrapTotals(scrapEntries)
     const fallbackScrap = scrapTotals(scrapEntries);
@@ -796,11 +897,13 @@ export const ProductionDashboard: React.FC = () => {
           ? entrySummary.actualKg
           : (fallbackScrap?.actualKg && fallbackScrap.actualKg > 0)
             ? fallbackScrap.actualKg
-            : (actual > 0 ? actual * 0.01147 : 0)
+            : activeUnit === 'KG'
+              ? actual
+              : (activeUnit === 'PCS' && actual > 0 ? actual * 0.01147 : 0)
       ) * 10
     ) / 10;
 
-    const producedPcs = Math.round(
+    const producedPcs = activeUnit !== 'PCS' ? 0 : Math.round(
       Number(
         (entrySummary?.actualPcs && entrySummary.actualPcs > 0)
           ? entrySummary.actualPcs
@@ -845,6 +948,10 @@ export const ProductionDashboard: React.FC = () => {
     const pct = (part: number, base: number) => (base > 0 ? (part / base) * 100 : 0);
     const rejectKgPct = pct(rejectKg, producedKg);
     const rejectPcsPct = pct(rejectPcs, producedPcs);
+    // Rejection in the active unit (M for cable stages), against production in the same unit.
+    const rejectUnitQty = activeUnit === 'PCS' ? rejectPcs : activeUnit === 'KG' ? rejectKg : Math.round(rejectPrimary);
+    const rejectUnitBase = activeUnit === 'PCS' ? producedPcs : activeUnit === 'KG' ? producedKg : actual;
+    const rejectUnitPct = activeUnit === 'PCS' ? rejectPcsPct : pct(rejectUnitQty, rejectUnitBase);
     const processScrapPct = pct(processScrap, producedKg);
     const totalRejectionPct = pct(rejectKg + processScrap, producedKg);
 
@@ -852,7 +959,9 @@ export const ProductionDashboard: React.FC = () => {
     const scrap = Math.round((rejectKg + processScrap) * 10) / 10;
     const overtime = Number(entrySummary?.overtime ?? 0);
     const downtime = Number(entrySummary?.downtime ?? prod?.summary?.totalDowntimeHours ?? 0);
-    const plantEff = Number(entrySummary?.efficiency ?? prod?.summary?.efficiencyPercentage ?? (target > 0 ? ach : 0));
+    const plantEff = hasBuckets
+      ? ach
+      : Number(entrySummary?.efficiency ?? prod?.summary?.efficiencyPercentage ?? (target > 0 ? ach : 0));
     const rejectionRate = totalRejectionPct;
 
     return {
@@ -874,22 +983,32 @@ export const ProductionDashboard: React.FC = () => {
       downtime,
       plantEff,
       rejectionRate,
+      unit: activeUnit,
+      otherUnits,
+      rejectUnitQty,
+      rejectUnitBase,
+      rejectUnitPct,
     };
-  }, [entrySummary, prod, scrapEntries]);
+  }, [entrySummary, prod, scrapEntries, unitBuckets, activeUnit]);
 
   // ── Trend Area Chart Data (Target vs Actual) ────────────────────────
   const trendData = useMemo(() => {
     if (trend.length > 0) {
-      return trend.map((d) => ({
-        date: d.date?.slice(5, 10) ?? '',
-        fullDate: d.date,
-        target: Number(d.targetQuantity ?? 0),
-        actual: Number(d.actualQuantity ?? 0),
-        scrap: Number(d.scrapQuantity ?? 0),
-      }));
+      // Plot only the active unit; days logged in other units show as zero, not as mixed totals.
+      return trend.map((d) => {
+        const perUnit = d.byUom?.[activeUnit];
+        return {
+          date: d.date?.slice(5, 10) ?? '',
+          fullDate: d.date,
+          target: Number(perUnit ? perUnit.target : d.targetQuantity ?? 0),
+          actual: Number(perUnit ? perUnit.actual : d.actualQuantity ?? 0),
+          scrap: Number(d.scrapQuantity ?? 0),
+          unit: activeUnit,
+        };
+      });
     }
     return [];
-  }, [trend]);
+  }, [trend, activeUnit]);
 
   // ── View States for Interactive Analytics Panels ────────────────────
   // ── View States for Interactive Analytics Panels ────────────────────
@@ -1051,6 +1170,23 @@ export const ProductionDashboard: React.FC = () => {
             secondaryUom = 'NONE';
           }
 
+          // The unit actually recorded on the floor wins over the master when they
+          // disagree (e.g. CCD Packing master = PCS, entries = M).
+          const recordedUnit = normalizeProductionUnit((d as any).recordedUom);
+          if (recordedUnit && recordedUnit !== normalizeProductionUnit(reportingUom)) {
+            if (recordedUnit === 'M') {
+              reportingUom = 'METER';
+              secondaryUom = 'KG';
+            } else if (recordedUnit === 'KG') {
+              reportingUom = 'KG';
+              secondaryUom = String(secondaryUom).toUpperCase() === 'METER' ? 'METER' : 'NONE';
+            } else {
+              reportingUom = 'PCS';
+              secondaryUom = 'NONE';
+            }
+          }
+          const displayUnit: ProductionUnit = normalizeProductionUnit(reportingUom) || 'PCS';
+
           const enableConversionBridge = Boolean((d as any).bridgeConversion ?? (d as any).enableConversionBridge ?? (deptObj as any)?.bridgeConversion ?? (deptObj as any)?.enableConversionBridge ?? true);
           const avgWeightPerMeter = Number((d as any).avgWeightPerMeter) || Number((deptObj as any)?.avgWeightPerMeter) || 0.035;
           const avgWeightPerPiece = Number((d as any).avgWeightPerPiece) || Number((deptObj as any)?.avgWeightPerPiece) || 0.008;
@@ -1058,11 +1194,11 @@ export const ProductionDashboard: React.FC = () => {
           const isWeightBased = reportingUom.toUpperCase() === 'KG';
 
           // Dynamic produced weight in KG & pieces
-          const actualPcs = isWeightBased ? 0 : actual;
+          const actualPcs = displayUnit === 'PCS' ? actual : 0;
           let producedKg = 0;
           if (isWeightBased) {
             producedKg = Math.round(actual * 10) / 10;
-          } else if (reportingUom === 'MTR' || reportingUom === 'METER') {
+          } else if (displayUnit === 'M') {
             producedKg = Math.round(actual * avgWeightPerMeter * 10) / 10;
           } else {
             producedKg = Math.round(actual * avgWeightPerPiece * 10) / 10;
@@ -1070,11 +1206,12 @@ export const ProductionDashboard: React.FC = () => {
 
           const isNoCuttingDept = deptLower.includes('pack') || deptLower.includes('plat');
 
-          // Part rejection in PCS
+          // Part rejection in the department's own count unit (PCS, or M for cable stages)
           const scrapPcs = isWeightBased
             ? 0
             : Math.round(Number((d as any).productRejectionPieces ?? (d as any).productRejection ?? d.scrapQuantity ?? 0));
-          const scrapPcsPct = actualPcs > 0 ? Math.round((scrapPcs / actualPcs) * 10000) / 100 : 0.0;
+          const scrapPcsPct = actual > 0 && !isWeightBased ? Math.round((scrapPcs / actual) * 10000) / 100 : 0.0;
+          const scrapUnit: ProductionUnit = displayUnit === 'M' ? 'M' : 'PCS';
 
           // Rejection & Process Scrap in KG
           let partRejectKg = 0;
@@ -1088,7 +1225,9 @@ export const ProductionDashboard: React.FC = () => {
           } else {
             const rawProc = Math.round(Number((d as any).processScrapKg || (d as any).processCuttingScrap || 0) * 10) / 10;
             processScrapKg = isNoCuttingDept ? 0 : rawProc;
-            partRejectKg = Number((d as any).productRejectionKg ?? Math.round(scrapPcs * avgWeightPerPiece * 10) / 10);
+            partRejectKg = displayUnit === 'M'
+              ? Math.round(scrapPcs * avgWeightPerMeter * 10) / 10
+              : Number((d as any).productRejectionKg ?? Math.round(scrapPcs * avgWeightPerPiece * 10) / 10);
             scrapKg = Math.round((partRejectKg + processScrapKg) * 10) / 10;
           }
 
@@ -1122,6 +1261,8 @@ export const ProductionDashboard: React.FC = () => {
             netQuantity: Number((d as any).netQuantity || 0),
             reportingUom,
             secondaryUom,
+            displayUnit,
+            scrapUnit,
             enableConversionBridge,
             avgWeightPerMeter,
             avgWeightPerPiece,
@@ -1171,11 +1312,16 @@ export const ProductionDashboard: React.FC = () => {
             reportingUom = 'KG';
             secondaryUom = 'NONE';
           }
+          const displayUnit: ProductionUnit = normalizeProductionUnit(reportingUom) || 'PCS';
           return {
             id: d.id,
             name: d.name,
             reportingUom,
             secondaryUom,
+            displayUnit,
+            scrapUnit: (displayUnit === 'M' ? 'M' : 'PCS') as ProductionUnit,
+            scrapPcs: 0,
+            scrapPcsPct: 0,
             enableConversionBridge: Boolean((d as any).bridgeConversion ?? (d as any).enableConversionBridge),
             avgWeightPerMeter: Number((d as any).avgWeightPerMeter) || 0.035,
             avgWeightPerPiece: Number((d as any).avgWeightPerPiece) || 0.008,
@@ -1207,8 +1353,25 @@ export const ProductionDashboard: React.FC = () => {
       { id: 'd3000000-0000-0000-0000-000000000003', name: 'Spoke', reportingUom: 'GRS', secondaryUom: 'PCS', enableConversionBridge: true, avgWeightPerMeter: 0.035, avgWeightPerPiece: 0.008, target: 0, actual: 0, producedKg: 0, partRejectKg: 0, processScrapKg: 0, scrapKg: 0, scrapPct: 0, runningHours: 0, downHours: 0, totalHours: 0, runningPct: 0, downPct: 0, otHours: 0, eff: 0 },
       { id: 'd3000000-0000-0000-0000-000000000006', name: 'Spoke Plating', reportingUom: 'GRS', secondaryUom: 'PCS', enableConversionBridge: true, avgWeightPerMeter: 0.035, avgWeightPerPiece: 0.008, target: 0, actual: 0, producedKg: 0, partRejectKg: 0, processScrapKg: 0, scrapKg: 0, scrapPct: 0, runningHours: 0, downHours: 0, totalHours: 0, runningPct: 0, downPct: 0, otHours: 0, eff: 0 },
       { id: 'd3000000-0000-0000-0000-000000000008', name: 'Spoke Packing', reportingUom: 'GRS', secondaryUom: 'PCS', enableConversionBridge: true, avgWeightPerMeter: 0.035, avgWeightPerPiece: 0.008, target: 0, actual: 0, producedKg: 0, partRejectKg: 0, processScrapKg: 0, scrapKg: 0, scrapPct: 0, runningHours: 0, downHours: 0, totalHours: 0, runningPct: 0, downPct: 0, otHours: 0, eff: 0 },
-    ].filter((d) => isActiveDepartment(d.id, d.name, d));
+    ]
+      .filter((d) => isActiveDepartment(d.id, d.name, d))
+      .map((d) => ({
+        ...d,
+        displayUnit: (d.reportingUom === 'KG' ? 'KG' : 'PCS') as ProductionUnit,
+        scrapUnit: 'PCS' as ProductionUnit,
+        scrapPcs: 0,
+        scrapPcsPct: 0,
+      }));
   }, [prod, filters.divisionId, departments, activeOtEntries, isActiveDepartment]);
+
+  /** Recorded unit of a department (by id or name) inside the active division. */
+  const unitForDepartment = useCallback(
+    (deptId?: string | null, deptName?: string | null): ProductionUnit => {
+      const row = deptMatrix.find((d) => isExactDeptMatch(d.id, d.name, deptId, deptName));
+      return row?.displayUnit || activeUnit;
+    },
+    [deptMatrix, activeUnit],
+  );
 
   // 1. Machine Output Chart Data
   const filteredMachines = useMemo(() => {
@@ -1218,14 +1381,17 @@ export const ProductionDashboard: React.FC = () => {
   const machineChartData = useMemo(() => {
     // When "All" is selected, display ALL DEPARTMENTS of active division side-by-side
     if (selectedSection === 'all') {
+      // Stages recorded in a different unit (e.g. Flattening KG next to PVC M) are labelled with it.
       return deptMatrix.map((d) => ({
-        name: d.name,
+        name: d.displayUnit !== activeUnit ? `${d.name} (${d.displayUnit})` : d.name,
         fullName: d.name,
         actual: d.actual,
         target: d.target,
         ach: d.eff,
+        unit: d.displayUnit,
       }));
     }
+    const sectionUnit = unitForDepartment(selectedSection, departments.find((d) => d.id === selectedSection)?.name);
 
     return filteredMachines.map((m) => {
       const code = m.machineCode || m.machineName;
@@ -1238,9 +1404,10 @@ export const ProductionDashboard: React.FC = () => {
         actual,
         target,
         ach,
+        unit: sectionUnit,
       };
     });
-  }, [selectedSection, deptMatrix, filteredMachines]);
+  }, [selectedSection, deptMatrix, filteredMachines, activeUnit, unitForDepartment, departments]);
 
   // 2. Downtime vs Running Hours (Plant Utilization & Availability %) Data
   const downtimeChartData = useMemo(() => {
@@ -1738,6 +1905,7 @@ export const ProductionDashboard: React.FC = () => {
         target: kpiMetrics.target,
         actual: kpiMetrics.actual,
         ach: kpiMetrics.ach,
+        unit: kpiMetrics.unit,
       };
     }
     const targetDept = departments.find((d) => d.id === selectedSection);
@@ -1750,6 +1918,7 @@ export const ProductionDashboard: React.FC = () => {
         target: deptMatch.target,
         actual: deptMatch.actual,
         ach: deptMatch.target > 0 ? (deptMatch.actual / deptMatch.target) * 100 : 0,
+        unit: deptMatch.displayUnit,
       };
     }
     const t = filteredMachines.reduce((acc, m) => acc + Number(m.targetQuantity || 0), 0);
@@ -1757,12 +1926,47 @@ export const ProductionDashboard: React.FC = () => {
     return {
       target: t,
       actual: a,
-      ach: t > 0 ? (a / t) * 100 : 85,
+      ach: t > 0 ? (a / t) * 100 : 0,
+      unit: unitForDepartment(selectedSection, targetDept?.name),
     };
-  }, [selectedSection, deptMatrix, kpiMetrics, filteredMachines, departments]);
+  }, [selectedSection, deptMatrix, kpiMetrics, filteredMachines, departments, unitForDepartment]);
 
 
   const activeFilterCount = [filters.divisionId, filters.departmentId, filters.dateFrom].filter(Boolean).length;
+
+  // ── Card subtitles in the active unit ────────────────────────────────
+  const unitLabel = kpiMetrics.unit;
+  const otherUnitsText = (kind: 'target' | 'actual'): string =>
+    kpiMetrics.otherUnits
+      .filter((o) => o[kind] > 0)
+      .map((o) => `${formatCompact(o[kind], 1)} ${o.unit}`)
+      .join(' · ');
+  const targetSubtext = (() => {
+    const extra = otherUnitsText('target');
+    if (unitLabel === 'PCS') {
+      return `${formatCompact(Math.round(kpiMetrics.target / 144), 1)} GRS Planned${extra ? ` · ${extra} other stages` : ''}`;
+    }
+    return `Planned in ${PRODUCTION_UNIT_NAME[unitLabel]} (${unitLabel})${extra ? ` · ${extra} other stages` : ''}`;
+  })();
+  const actualSubtext = (() => {
+    const extra = otherUnitsText('actual');
+    if (unitLabel === 'PCS') {
+      return `${formatCompact(Math.round(kpiMetrics.actual / 144), 1)} GRS · ${formatCompact(kpiMetrics.producedKg, 1)} KG Net${extra ? ` · ${extra}` : ''}`;
+    }
+    if (unitLabel === 'M') {
+      return `${PRODUCTION_UNIT_NAME.M} (M)${extra ? ` · ${extra} recorded` : ''}`;
+    }
+    return `${PRODUCTION_UNIT_NAME.KG} (KG)${extra ? ` · ${extra} recorded` : ''}`;
+  })();
+  const unitTagStyle: React.CSSProperties = {
+    fontSize: token.fontSizeSM,
+    fontWeight: token.fontWeightStrong,
+    color: token.colorTextSecondary,
+  };
+  const unitTooltipFormatter = (v: any, name: any, item: any) => [
+    formatUnitQty(Number(v || 0), (item?.payload?.unit as ProductionUnit) || activeUnit),
+    name,
+  ];
 
   return (
     <TabKeepAlive
@@ -1809,10 +2013,9 @@ export const ProductionDashboard: React.FC = () => {
           <Space size={10} wrap>
             {/* Main Division Filter Dropdown */}
             <Select
-              allowClear
               showSearch
               optionFilterProp="label"
-              placeholder="All Divisions"
+              placeholder="Select Division"
               style={{ minWidth: 200 }}
               value={filters.divisionId}
               onChange={handleDivisionChange}
@@ -2029,10 +2232,9 @@ export const ProductionDashboard: React.FC = () => {
                 Division
               </label>
               <Select
-                allowClear
                 showSearch
                 optionFilterProp="label"
-                placeholder="All Divisions"
+                placeholder="Select Division"
                 style={{ width: '100%' }}
                 value={filters.divisionId}
                 onChange={handleDivisionChange}
@@ -2091,9 +2293,9 @@ export const ProductionDashboard: React.FC = () => {
                 </span>
               </div>
               <div className="pwi-kpi-card__value-row">
-                <span className="pwi-kpi-card__value" title={`${formatNumber(kpiMetrics.target, 0)} PCS`}>
+                <span className="pwi-kpi-card__value" title={formatUnitQty(kpiMetrics.target, unitLabel)}>
                   {formatCompact(kpiMetrics.target)}{' '}
-                  <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>PCS</span>
+                  <span style={unitTagStyle}>{unitLabel}</span>
                 </span>
                 <span className="pwi-kpi-card__trend" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981' }}>
                   +2.1% ▲
@@ -2103,8 +2305,8 @@ export const ProductionDashboard: React.FC = () => {
                 <div style={{ width: '100%', height: '100%', background: '#0ea5e9' }} />
               </div>
               <div className="pwi-kpi-card__subtext">
-                <span style={{ color: '#0ea5e9', fontWeight: 600 }}>
-                  {formatCompact(Math.round(kpiMetrics.target / 144), 1)} GRS Planned
+                <span style={{ color: token.colorInfo, fontWeight: token.fontWeightStrong }}>
+                  {targetSubtext}
                 </span>
                 <RightOutlined style={{ fontSize: 9 }} />
               </div>
@@ -2125,9 +2327,9 @@ export const ProductionDashboard: React.FC = () => {
                 </span>
               </div>
               <div className="pwi-kpi-card__value-row">
-                <span className="pwi-kpi-card__value" title={`${formatNumber(kpiMetrics.actual, 0)} PCS`}>
+                <span className="pwi-kpi-card__value" title={formatUnitQty(kpiMetrics.actual, unitLabel)}>
                   {formatCompact(kpiMetrics.actual)}{' '}
-                  <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)' }}>PCS</span>
+                  <span style={unitTagStyle}>{unitLabel}</span>
                 </span>
                 <span className="pwi-kpi-card__trend" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981' }}>
                   {kpiMetrics.ach.toFixed(1)}% ▲
@@ -2137,8 +2339,8 @@ export const ProductionDashboard: React.FC = () => {
                 <div style={{ width: `${Math.min(100, kpiMetrics.ach)}%`, height: '100%', background: '#10b981' }} />
               </div>
               <div className="pwi-kpi-card__subtext">
-                <span style={{ color: '#10b981', fontWeight: 700 }}>
-                  {formatCompact(Math.round(kpiMetrics.actual / 144), 1)} GRS · {formatCompact(kpiMetrics.producedKg, 1)} KG Net
+                <span style={{ color: token.colorSuccess, fontWeight: token.fontWeightStrong }}>
+                  {actualSubtext}
                 </span>
                 <span>{kpiMetrics.ach.toFixed(1)}% Met</span>
               </div>
@@ -2168,15 +2370,15 @@ export const ProductionDashboard: React.FC = () => {
                 <div style={{ width: `${Math.min(100, kpiMetrics.plantEff)}%`, height: '100%', background: '#3b82f6' }} />
               </div>
               <div className="pwi-kpi-card__subtext">
-                <span>Overall Equipment Effectiveness</span>
+                <span>{`Good vs Target · measured in ${unitLabel}`}</span>
                 <RightOutlined style={{ fontSize: 9 }} />
               </div>
             </div>
           </Tooltip>
 
           {/* CARD 4: SCRAP & REJECTION — wide card.
-              Product Rejection shown in BOTH units (KG and PCS), each with its own %
-              of the matching production base, plus Process Scrap (KG) separately. */}
+              Product Rejection shown in KG and in the active production unit (PCS or M),
+              each with its own % of the matching production base, plus Process Scrap (KG). */}
           <Tooltip title="Click to open Rejection & Scrap Details">
             <div
               className="pwi-kpi-card pwi-kpi-card--wide"
@@ -2210,15 +2412,19 @@ export const ProductionDashboard: React.FC = () => {
                     base: 'of production KG',
                     color: '#ef4444',
                   },
-                  {
-                    key: 'pcs',
-                    title: 'Rejection · PCS',
-                    value: kpiMetrics.rejectPcs,
-                    unit: 'PCS',
-                    pct: kpiMetrics.rejectPcsPct,
-                    base: 'of production PCS',
-                    color: '#f97316',
-                  },
+                  ...(unitLabel !== 'KG'
+                    ? [
+                        {
+                          key: 'unit',
+                          title: `Rejection · ${unitLabel}`,
+                          value: kpiMetrics.rejectUnitQty,
+                          unit: unitLabel,
+                          pct: kpiMetrics.rejectUnitPct,
+                          base: `of production ${unitLabel}`,
+                          color: '#f97316',
+                        },
+                      ]
+                    : []),
                   {
                     key: 'proc',
                     title: 'Process Scrap',
@@ -2255,7 +2461,8 @@ export const ProductionDashboard: React.FC = () => {
 
               <div className="pwi-kpi-card__subtext" style={{ marginTop: 8 }}>
                 <span>
-                  Production base: {formatCompact(kpiMetrics.producedKg, 1)} KG · {formatCompact(kpiMetrics.producedPcs, 1)} PCS
+                  Production base: {formatCompact(kpiMetrics.producedKg, 1)} KG
+                  {unitLabel !== 'KG' ? ` · ${formatCompact(kpiMetrics.rejectUnitBase, 1)} ${unitLabel}` : ''}
                 </span>
                 <RightOutlined style={{ fontSize: 9 }} />
               </div>
@@ -2371,11 +2578,11 @@ export const ProductionDashboard: React.FC = () => {
                     :
                   </span>
                   <span className="pwi-section-tot-target" title="Target Standard">
-                    Plan: <strong>{formatNumber(sectionSummary.target, 0)}</strong>
+                    Plan: <strong>{formatNumber(sectionSummary.target, 0)}</strong> {sectionSummary.unit}
                   </span>
                   <span className="pwi-section-tot-sep">·</span>
                   <span className="pwi-section-tot-actual" title="Actual Good Output">
-                    Actual: <strong>{formatNumber(sectionSummary.actual, 0)}</strong>
+                    Actual: <strong>{formatNumber(sectionSummary.actual, 0)}</strong> {sectionSummary.unit}
                   </span>
                   <span
                     className="pwi-section-tot-pct"
@@ -2412,10 +2619,7 @@ export const ProductionDashboard: React.FC = () => {
                           color: 'var(--theme-text, #0f172a)',
                           boxShadow: '0 4px 16px rgba(0, 0, 0, 0.1)',
                         }}
-                        formatter={(v: any, name: any) => [
-                          `${formatNumber(v, 0)} PCS (${formatNumber(Math.round(Number(v || 0) / 144), 0)} GRS)`,
-                          name,
-                        ]}
+                        formatter={unitTooltipFormatter}
                       />
                       <Legend wrapperStyle={{ fontSize: 11, color: 'var(--theme-text, #0f172a)' }} />
                       <Bar dataKey="target" name="Target Plan" fill="#64748b" radius={[4, 4, 0, 0]} />
@@ -2448,10 +2652,7 @@ export const ProductionDashboard: React.FC = () => {
                         color: 'var(--theme-text, #0f172a)',
                         boxShadow: '0 4px 16px rgba(0, 0, 0, 0.1)',
                       }}
-                      formatter={(v: any, name: any) => [
-                        `${formatNumber(v, 0)} PCS (${formatNumber(Math.round(Number(v || 0) / 144), 0)} GRS)`,
-                        name,
-                      ]}
+                      formatter={unitTooltipFormatter}
                     />
                     <Legend wrapperStyle={{ fontSize: 11, color: 'var(--theme-text, #0f172a)' }} />
                     <Area
@@ -2836,6 +3037,11 @@ export const ProductionDashboard: React.FC = () => {
         <DepartmentProductionLedger
           divisionId={filters.divisionId}
           departmentId={selectedSection !== 'all' ? selectedSection : filters.departmentId}
+          quantityUnit={
+            selectedSection !== 'all'
+              ? unitForDepartment(selectedSection, departments.find((d) => d.id === selectedSection)?.name)
+              : activeUnit
+          }
           onDepartmentChange={(deptId) => {
             if (deptId && deptId !== 'RM-STORE' && deptId !== 'FG-DISPATCH') {
               setSelectedSection(deptId);
@@ -2872,7 +3078,7 @@ export const ProductionDashboard: React.FC = () => {
                     <ThunderboltOutlined className="th-icon" style={{ color: '#3b82f6' }} /> Plant Efficiency (OEE)
                   </th>
                   <th style={{ textAlign: 'right' }}>
-                    <DeleteOutlined className="th-icon" style={{ color: '#ef4444' }} /> Scrap (PCS & KG / %)
+                    <DeleteOutlined className="th-icon" style={{ color: '#ef4444' }} /> Scrap (Unit &amp; KG / %)
                   </th>
                   <th style={{ textAlign: 'right' }}>
                     <ClockCircleOutlined className="th-icon" style={{ color: '#f59e0b' }} /> Plant Time (Running vs Down)
@@ -3013,10 +3219,10 @@ export const ProductionDashboard: React.FC = () => {
                         </div>
                       ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-                          {/* 1. PCS Rejection & PCS % strictly from production PCS */}
+                          {/* 1. Rejection in the department's own unit (PCS or M) & % of its production */}
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
                             <span style={{ fontWeight: 700, fontSize: 13, color: (d as any).scrapPcs > 0 ? '#ef4444' : 'var(--theme-text-muted, #94a3b8)' }}>
-                              {formatNumber((d as any).scrapPcs, 0)} PCS
+                              {formatNumber(d.scrapPcs, 0)} {d.scrapUnit}
                             </span>
                             <span
                               style={{
