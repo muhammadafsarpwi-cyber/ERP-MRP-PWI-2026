@@ -4,6 +4,7 @@ import {
   Card, Row, Col, Form, Select, DatePicker, Input, InputNumber, Button, Space,
   App, Typography, Switch, Alert, AutoComplete, Tooltip, Tag, Progress, Segmented, Divider,
 } from 'antd';
+import { ScrapEntryWarnings } from './ScrapEntryWarnings';
 import {
   ArrowLeftOutlined, SaveOutlined, LockOutlined, AimOutlined, InfoCircleOutlined,
   PlusOutlined, DeleteOutlined, ClockCircleOutlined, ThunderboltOutlined,
@@ -3873,6 +3874,14 @@ const EntryForm: React.FC<EntryFormProps> = ({
                       />
                     </Form.Item>
                   </div>
+
+                  <ScrapEntryWarnings
+                    departmentName={lookups.departments.find((d) => d.id === departmentId)?.name}
+                    processScrapKg={processScrapQty}
+                    producedQty={actualQty}
+                    scrapQty={scrapQty}
+                    uomLabel={isMeterBased ? 'M' : isWeightBased ? 'KG' : 'PCS'}
+                  />
 
                   {/* Row 2 — Product Rejection [KG | M / PCS] Multi-Line Breakdown with Add button & Auto Wt/Pc */}
                   <div

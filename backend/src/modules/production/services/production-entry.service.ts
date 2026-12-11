@@ -7,7 +7,7 @@ import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { normalizePackingStyle } from '../../../common/packing-style.util';
-import { Repository, EntityManager, DeepPartial, In, DataSource, ILike } from 'typeorm';
+import { Repository, EntityManager, DeepPartial, In, DataSource, ILike, QueryFailedError } from 'typeorm';
 import {
   ProductionEntry,
   ProductionEntryItem,
@@ -188,6 +188,10 @@ const bumpBucket = (bucket: MovementBucket, key: string, delta: number): void =>
  * frontend/src/pages/production/entries/overtimeHours.ts, so the KPI total and
  * the table's OT column can never report different hours for the same rows.
  */
+/** Operator identity for overtime: lower-case, trimmed, single-spaced; entries without one stay separate. */
+const OT_OPERATOR_KEY_SQL =
+  "COALESCE(NULLIF(LOWER(REGEXP_REPLACE(TRIM(COALESCE(pe.operator_name, '')), '\\s+', ' ', 'g')), ''), 'entry:' || pe.id::text)";
+
 const OVERTIME_SUM_SQL =
   "CASE WHEN COALESCE(pe.overtime_hours, 0) > 0 THEN pe.overtime_hours " +
   "WHEN pe.remarks ~* 'OT:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*h' " +
@@ -629,6 +633,7 @@ export class ProductionEntryService {
     // one physical unit instead of adding meters to pieces. Cloned before the
     // aggregate select below so it carries the exact same filters.
     const byUomQb = typeof (summaryQb as any).clone === 'function' ? summaryQb.clone() : null;
+    const overtimeQb = typeof (summaryQb as any).clone === 'function' ? summaryQb.clone() : null;
 
     const summaryRow = await summaryQb
       .select([
@@ -690,6 +695,24 @@ export class ProductionEntryService {
       }
     }
 
+    // Overtime is a per-person, per-day figure: an operator running 11 machines
+    // with 4 h overtime on one date worked 4 h overtime, not 44 h. MAX per
+    // normalised operator per date; entries without an operator count once.
+    let totalOvertime = Number(summaryRow?.totalOvertime || 0);
+    if (overtimeQb) {
+      try {
+        const otRows = await overtimeQb
+          .select([`${OT_OPERATOR_KEY_SQL} AS "k"`, 'pe.entry_date AS "d"', `MAX(${OVERTIME_SUM_SQL})::float AS "h"`])
+          .andWhere(`(${OVERTIME_SUM_SQL}) > 0`)
+          .groupBy(OT_OPERATOR_KEY_SQL)
+          .addGroupBy('pe.entry_date')
+          .getRawMany();
+        totalOvertime = Math.round(otRows.reduce((sum: number, r: any) => sum + Number(r.h || 0), 0) * 100) / 100;
+      } catch (err) {
+        this.logger.warn(`De-duplicated overtime total failed: ${(err as Error)?.message}`);
+      }
+    }
+
     const summary = {
       total: Number(summaryRow?.totalEntries || 0),
       actual: totalActual,
@@ -703,7 +726,7 @@ export class ProductionEntryService {
       actualPcs: Math.round(Number(summaryRow?.totalActualPcs || 0)),
       rejectKg: Math.round(Number(summaryRow?.totalRejectKg || 0) * 100) / 100,
       rejectPcs: Math.round(Number(summaryRow?.totalRejectPcs || 0)),
-      overtime: Number(summaryRow?.totalOvertime || 0),
+      overtime: totalOvertime,
       downtime: Number(summaryRow?.totalDowntime || 0),
       efficiency: totalTarget > 0 ? Math.round((totalActual / totalTarget) * 10000) / 100 : Number(summaryRow?.avgEfficiency || 0),
       uniqueOperators: Number(summaryRow?.uniqueOperatorsCount || 0),
@@ -1957,6 +1980,248 @@ addToDept(org, {
    * operator counts and duplicate overtime when operators log multiple machine entries
    * on the same date.
    */
+  /**
+   * Production Dashboard scrap & overtime analytics, aggregated in SQL over
+   * the FULL selected period (no 60-day / 200-row list window).
+   *
+   * Scrap: `scrap_quantity` is stored in the entry's own UOM (M, PCS, KG…) and
+   * is converted to real KG through the Item Master weights (weight per meter
+   * / per piece) — a meter is never labelled as a kilogram. Process scrap is
+   * already KG. Packing & plating have no cutting scrap, so their process
+   * scrap is reported as part rejection (same rule as the department rows).
+   *
+   * Overtime: one operator working several machines on one date has ONE
+   * overtime figure for that date — MAX per normalised operator
+   * (lower-case, trimmed, single-spaced) per date, never the sum over
+   * machines. Machine-wise overtime is MAX per (machine, date, shift).
+   * Missing overtime is never invented.
+   */
+  async getDashboardAnalytics(
+    companyId: string,
+    filters: {
+      divisionId?: string;
+      sectionId?: string;
+      departmentId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      allowedDivisionIds?: string[];
+    } = {},
+  ) {
+    const scoped = () => {
+      const qb = this.entryRepo
+        .createQueryBuilder('pe')
+        .leftJoin('pe.department', 'department')
+        .leftJoin('pe.machine', 'machine')
+        .leftJoin('pe.uom', 'uom')
+        .leftJoin('pe.item', 'item')
+        .where('pe.companyId = :companyId', { companyId })
+        .andWhere('pe.isActive = true');
+      if (filters.divisionId) qb.andWhere('pe.divisionId = :divisionId', { divisionId: filters.divisionId });
+      applyDivisionScopeFilter(qb, 'pe.divisionId', filters.allowedDivisionIds);
+      if (filters.sectionId) qb.andWhere('pe.sectionId = :sectionId', { sectionId: filters.sectionId });
+      if (filters.departmentId) qb.andWhere('pe.departmentId = :departmentId', { departmentId: filters.departmentId });
+      if (filters.dateFrom) qb.andWhere('pe.entryDate >= :dateFrom', { dateFrom: filters.dateFrom });
+      if (filters.dateTo) qb.andWhere('pe.entryDate <= :dateTo', { dateTo: filters.dateTo });
+      return qb;
+    };
+
+    const NO_CUTTING_SQL = "(COALESCE(department.name, '') ILIKE '%pack%' OR COALESCE(department.name, '') ILIKE '%plat%')";
+    const PART_REJECT_KG_SQL =
+      `(${sqlQtyToKg('pe.scrap_quantity')}) + CASE WHEN ${NO_CUTTING_SQL} THEN COALESCE(pe.process_scrap_kg, 0) ELSE 0 END`;
+    const PROCESS_SCRAP_KG_SQL = `CASE WHEN ${NO_CUTTING_SQL} THEN 0 ELSE COALESCE(pe.process_scrap_kg, 0) END`;
+    const HAS_SCRAP_SQL = '(COALESCE(pe.scrap_quantity, 0) > 0 OR COALESCE(pe.process_scrap_kg, 0) > 0)';
+    const MACHINE_CODE_SQL = "COALESCE(machine.machine_code, pe.machine_no, 'Unassigned')";
+    const r2 = (v: unknown) => Math.round(Number(v || 0) * 100) / 100;
+
+    const scrapSelect = [
+      `COUNT(*) FILTER (WHERE ${HAS_SCRAP_SQL})::int AS "entries"`,
+      `COALESCE(SUM(${PART_REJECT_KG_SQL}), 0)::float AS "partRejectKg"`,
+      `COALESCE(SUM(${PROCESS_SCRAP_KG_SQL}), 0)::float AS "processScrapKg"`,
+      `COALESCE(SUM(${sqlQtyToKg('pe.actual_quantity')}), 0)::float AS "producedKg"`,
+    ];
+
+    const [machineRows, departmentRows, otRows] = await Promise.all([
+      scoped()
+        .select([
+          'pe.machine_id AS "machineId"',
+          `${MACHINE_CODE_SQL} AS "machineCode"`,
+          'MAX(machine.name) AS "machineName"',
+          'pe.department_id AS "departmentId"',
+          'MAX(department.name) AS "departmentName"',
+          ...scrapSelect,
+        ])
+        .groupBy('pe.machine_id')
+        .addGroupBy(MACHINE_CODE_SQL)
+        .addGroupBy('pe.department_id')
+        .getRawMany(),
+      scoped()
+        .select([
+          'pe.department_id AS "departmentId"',
+          'MAX(department.name) AS "departmentName"',
+          ...scrapSelect,
+        ])
+        .groupBy('pe.department_id')
+        .getRawMany(),
+      scoped()
+        .select([
+          'pe.id AS "id"',
+          `TO_CHAR(pe.entry_date, 'YYYY-MM-DD') AS "date"`,
+          'pe.shift_id AS "shiftId"',
+          'pe.department_id AS "departmentId"',
+          'department.name AS "departmentName"',
+          'pe.machine_id AS "machineId"',
+          `${MACHINE_CODE_SQL} AS "machineCode"`,
+          'pe.operator_name AS "operatorName"',
+          `(${OVERTIME_SUM_SQL})::float AS "hours"`,
+        ])
+        .andWhere(`(${OVERTIME_SUM_SQL}) > 0`)
+        .getRawMany(),
+    ]);
+
+    const mapScrap = (r: any) => ({
+      entries: Number(r.entries || 0),
+      partRejectKg: r2(r.partRejectKg),
+      processScrapKg: r2(r.processScrapKg),
+      totalScrapKg: r2(Number(r.partRejectKg || 0) + Number(r.processScrapKg || 0)),
+      producedKg: r2(r.producedKg),
+    });
+
+    // ── Overtime de-duplication ───────────────────────────────────────────
+    const normOperator = (name: unknown) => String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const opDay = new Map<string, number>(); // operator|date → max h
+    const opDeptDay = new Map<string, { op: string; dept: string; hours: number }>(); // operator|dept|date
+    const machineSlot = new Map<string, { machine: string; hours: number }>(); // machine|date|shift
+    const names = new Map<string, Map<string, number>>();
+    const deptNames = new Map<string, string>();
+    const machineInfo = new Map<string, { machineId: string | null; machineCode: string; departmentId: string | null }>();
+
+    for (const r of otRows) {
+      const hours = Number(r.hours || 0);
+      if (!(hours > 0)) continue;
+      const opNorm = normOperator(r.operatorName);
+      // Entries without an operator cannot be merged with anyone: one each.
+      const opKey = opNorm || `entry:${r.id}`;
+      const dept = String(r.departmentId || 'unassigned');
+      deptNames.set(dept, r.departmentName || 'Unassigned');
+      if (opNorm) {
+        const spellings = names.get(opKey) ?? new Map<string, number>();
+        const display = String(r.operatorName).trim().replace(/\s+/g, ' ');
+        spellings.set(display, (spellings.get(display) || 0) + 1);
+        names.set(opKey, spellings);
+      }
+
+      const dayKey = `${opKey}|${r.date}`;
+      opDay.set(dayKey, Math.max(opDay.get(dayKey) || 0, hours));
+
+      const deptDayKey = `${opKey}|${dept}|${r.date}`;
+      const dd = opDeptDay.get(deptDayKey);
+      if (!dd || hours > dd.hours) opDeptDay.set(deptDayKey, { op: opKey, dept, hours });
+
+      const machineKey = r.machineId ? String(r.machineId) : `code:${r.machineCode}`;
+      machineInfo.set(machineKey, { machineId: r.machineId || null, machineCode: r.machineCode, departmentId: r.departmentId || null });
+      const slotKey = `${machineKey}|${r.date}|${r.shiftId || ''}`;
+      const slot = machineSlot.get(slotKey);
+      if (!slot || hours > slot.hours) machineSlot.set(slotKey, { machine: machineKey, hours });
+    }
+
+    const displayName = (opKey: string) => {
+      const spellings = names.get(opKey);
+      if (!spellings) return 'Unassigned operator';
+      return [...spellings.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+    };
+
+    let totalHours = 0;
+    const perOperator = new Map<string, { hours: number; days: number }>();
+    for (const [key, hours] of opDay) {
+      totalHours += hours;
+      const opKey = key.slice(0, key.lastIndexOf('|'));
+      if (opKey.startsWith('entry:')) continue;
+      const cur = perOperator.get(opKey) ?? { hours: 0, days: 0 };
+      cur.hours += hours;
+      cur.days += 1;
+      perOperator.set(opKey, cur);
+    }
+
+    const perOperatorDept = new Map<string, { op: string; dept: string; hours: number }>();
+    const perDept = new Map<string, number>();
+    for (const v of opDeptDay.values()) {
+      perDept.set(v.dept, (perDept.get(v.dept) || 0) + v.hours);
+      if (v.op.startsWith('entry:')) continue;
+      const k = `${v.op}|${v.dept}`;
+      const cur = perOperatorDept.get(k) ?? { op: v.op, dept: v.dept, hours: 0 };
+      cur.hours += v.hours;
+      perOperatorDept.set(k, cur);
+    }
+    // Operator's home department = where most of their overtime was worked.
+    const homeDept = new Map<string, string>();
+    for (const v of perOperatorDept.values()) {
+      const best = homeDept.get(v.op);
+      if (!best || (perOperatorDept.get(`${v.op}|${best}`)?.hours || 0) < v.hours) homeDept.set(v.op, v.dept);
+    }
+
+    const perMachine = new Map<string, number>();
+    for (const v of machineSlot.values()) perMachine.set(v.machine, (perMachine.get(v.machine) || 0) + v.hours);
+
+    const deptId = (k: string) => (k === 'unassigned' ? null : k);
+
+    return {
+      scrap: {
+        byMachine: machineRows
+          .map((r: any) => ({
+            machineId: r.machineId || null,
+            machineCode: r.machineCode,
+            machineName: r.machineName || r.machineCode,
+            departmentId: r.departmentId || null,
+            departmentName: r.departmentName || 'Unassigned',
+            ...mapScrap(r),
+          }))
+          .filter((r) => r.totalScrapKg > 0 || r.producedKg > 0),
+        byDepartment: departmentRows.map((r: any) => ({
+          departmentId: r.departmentId || null,
+          departmentName: r.departmentName || 'Unassigned',
+          ...mapScrap(r),
+        })),
+      },
+      overtime: {
+        totalHours: r2(totalHours),
+        byOperator: [...perOperator.entries()]
+          .map(([op, v]) => ({
+            key: op,
+            name: displayName(op),
+            hours: r2(v.hours),
+            days: v.days,
+            departmentId: deptId(homeDept.get(op) || 'unassigned'),
+            departmentName: deptNames.get(homeDept.get(op) || 'unassigned') || 'Unassigned',
+          }))
+          .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name)),
+        byOperatorDepartment: [...perOperatorDept.values()]
+          .map((v) => ({
+            key: v.op,
+            name: displayName(v.op),
+            departmentId: deptId(v.dept),
+            departmentName: deptNames.get(v.dept) || 'Unassigned',
+            hours: r2(v.hours),
+          }))
+          .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name)),
+        byDepartment: [...perDept.entries()]
+          .map(([dept, hours]) => ({ departmentId: deptId(dept), departmentName: deptNames.get(dept) || 'Unassigned', hours: r2(hours) }))
+          .sort((a, b) => b.hours - a.hours),
+        byMachine: [...perMachine.entries()]
+          .map(([key, hours]) => {
+            const info = machineInfo.get(key)!;
+            return {
+              machineId: info.machineId,
+              machineCode: info.machineCode,
+              departmentId: info.departmentId,
+              departmentName: deptNames.get(info.departmentId || 'unassigned') || 'Unassigned',
+              hours: r2(hours),
+            };
+          })
+          .sort((a, b) => b.hours - a.hours || a.machineCode.localeCompare(b.machineCode)),
+      },
+    };
+  }
+
   async getOperatorDailySummary(
     companyId: string,
     filters: {
@@ -2378,6 +2643,58 @@ addToDept(org, {
   }
 
   async update(
+    id: string,
+    dto: UpdateProductionEntryDto,
+    companyId: string,
+    userId?: string,
+    allowedDivisionIds?: string[],
+    actor?: ProductionEntryActor,
+  ): Promise<ProductionEntry> {
+    try {
+      return await this.updateEntry(id, dto, companyId, userId, allowedDivisionIds, actor);
+    } catch (err) {
+      throw this.toUpdateHttpError(err, id);
+    }
+  }
+
+  /**
+   * Database failures during an edit become a descriptive 400 instead of a
+   * bare "500 Internal server error". HTTP exceptions pass through untouched;
+   * anything unrecognised is logged and re-thrown as-is.
+   */
+  private toUpdateHttpError(err: unknown, id: string): unknown {
+    if (!(err instanceof QueryFailedError)) return err;
+    const pgErr = err as QueryFailedError & { code?: string; detail?: string; constraint?: string; column?: string };
+    const code = String(pgErr.code ?? (pgErr as any).driverError?.code ?? '');
+    const detail = String(pgErr.detail ?? (pgErr as any).driverError?.detail ?? '').trim();
+    this.logger.error(`Production entry ${id} update failed [${code}]: ${pgErr.message}${detail ? ` | ${detail}` : ''}`);
+    switch (code) {
+      case '23505':
+        return new ConflictException(`This change duplicates an existing record${detail ? `: ${detail}` : '.'}`);
+      case '23503':
+        return new BadRequestException(`A referenced record does not exist or is in use${detail ? `: ${detail}` : '.'}`);
+      case '23502':
+        return new BadRequestException(`A required value is missing${pgErr.column ? ` (${pgErr.column})` : ''}.`);
+      case '23514':
+        return new BadRequestException(
+          `The change breaks a data rule${pgErr.constraint ? ` (${pgErr.constraint})` : ''}, for example stock that would go negative.`,
+        );
+      case '22P02':
+      case '22003':
+      case '22007':
+      case '22008':
+        return new BadRequestException(`A value has an invalid format or is out of range: ${pgErr.message}`);
+      case '40001':
+      case '40P01':
+      case '55P03':
+      case '57014':
+        return new ConflictException('The entry is busy with another change. Please try saving again.');
+      default:
+        return err;
+    }
+  }
+
+  private async updateEntry(
     id: string,
     dto: UpdateProductionEntryDto,
     companyId: string,
@@ -2947,8 +3264,15 @@ addToDept(org, {
     consumed: Array<{ itemId: string; uomId: string | null; quantity: number; warehouseId: string }>,
     routingCode: string | null,
     userId?: string,
+    manager?: EntityManager,
   ): Promise<void> {
-    await this.entryItemRepo.delete({ productionEntryId: entry.id, entryKind: ProductionEntryItemKind.INPUT });
+    // Must run on the caller's transaction: persistChildren() has already
+    // deleted (and so row-locked) this entry's child lines inside it. A second
+    // pool connection would wait on those locks until statement_timeout
+    // (120 s) and the edit failed with a 500 for every posted entry.
+    const txRepo: any = manager?.getRepository?.(this.entryItemRepo.target);
+    const itemRepo: Repository<ProductionEntryItem> = typeof txRepo?.delete === 'function' ? txRepo : this.entryItemRepo;
+    await itemRepo.delete({ productionEntryId: entry.id, entryKind: ProductionEntryItemKind.INPUT });
     if (!consumed.length) return;
 
     const byItem = new Map<string, { itemId: string; uomId: string | null; quantity: number; warehouseId: string }>();
@@ -2959,7 +3283,7 @@ addToDept(org, {
       else byItem.set(key, { ...line });
     }
     const rows = [...byItem.values()].map((line, idx) =>
-      this.entryItemRepo.create({
+      itemRepo.create({
         companyId,
         productionEntryId: entry.id,
         lineNumber: INPUT_AUDIT_LINE_NUMBER + (idx + 1) * 10,
@@ -2977,7 +3301,7 @@ addToDept(org, {
         updatedBy: userId ?? null,
       }),
     );
-    await this.entryItemRepo.save(rows);
+    await itemRepo.save(rows);
   }
 
   /**
@@ -3139,7 +3463,7 @@ addToDept(org, {
 
     // Restore the consumption audit lines regardless: the ledger may be flat
     // while the child rows were just replaced by `persistChildren`.
-    await this.writeInputAuditLines(companyId, entry, plan.lines, plan.routingCode, userId);
+    await this.writeInputAuditLines(companyId, entry, plan.lines, plan.routingCode, userId, manager);
     if (!deltas.length) return;
 
 

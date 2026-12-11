@@ -20,6 +20,7 @@ import {
   App,
   Breadcrumb,
 } from 'antd';
+import { ScrapEntryWarnings } from './ScrapEntryWarnings';
 import {
   SaveOutlined,
   DeleteOutlined,
@@ -284,6 +285,7 @@ export const EditProductionEntry: React.FC = () => {
 
   // Watch form fields for live calculation
   const watchedItems = Form.useWatch('items', form) as ItemLineState[] | undefined;
+  const watchedProcessScrap = Form.useWatch('processScrapKg', form) as number | undefined;
   const watchedDowntimes = Form.useWatch('downtimes', form) as DowntimeLineState[] | undefined;
   const watchedRunning = Form.useWatch('runningHours', form) as number | undefined;
   const watchedOvertime = Form.useWatch('overtimeHours', form) as number | undefined;
@@ -935,6 +937,13 @@ export const EditProductionEntry: React.FC = () => {
               >
                 <InputNumber min={0} precision={2} addonAfter="KG" style={{ width: 240, fontWeight: 700 }} />
               </Form.Item>
+              <ScrapEntryWarnings
+                departmentName={entry?.department?.name}
+                processScrapKg={watchedProcessScrap}
+                producedQty={(watchedItems ?? []).reduce((sum, it) => sum + toNum(it?.actualQuantity), 0)}
+                scrapQty={(watchedItems ?? []).reduce((sum, it) => sum + toNum(it?.scrapQuantity), 0)}
+                uomLabel={entry?.uom?.code}
+              />
             </Card>
 
             {/* Card 2: Shift Hours & Downtime Tracking */}

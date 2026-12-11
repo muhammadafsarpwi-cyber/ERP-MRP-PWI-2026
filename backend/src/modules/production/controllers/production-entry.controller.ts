@@ -222,6 +222,27 @@ export class ProductionEntryController {
     return { success: true, ...result };
   }
 
+  @Get('entries/dashboard-analytics')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.production.entries.view')
+  @ApiOperation({ summary: 'Production Dashboard scrap (true KG) and de-duplicated overtime over the full selected period' })
+  async dashboardAnalytics(
+    @Req() req: any,
+    @Query('divisionId') divisionId?: string,
+    @Query('sectionId') sectionId?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    const data = await this.entryService.getDashboardAnalytics(companyId, {
+      divisionId, sectionId, departmentId, dateFrom, dateTo,
+      allowedDivisionIds: this.divisions(req),
+    });
+    return { success: true, data };
+  }
+
   @Get('entries/machine-breakdown')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()

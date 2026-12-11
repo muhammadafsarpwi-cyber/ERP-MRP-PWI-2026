@@ -283,6 +283,34 @@ interface ServerEntrySummary {
   };
 }
 
+/** `GET /production/entries/dashboard-analytics` — full-period SQL aggregates. */
+interface DashboardScrapRow {
+  entries: number;
+  partRejectKg: number;
+  processScrapKg: number;
+  totalScrapKg: number;
+  producedKg: number;
+}
+interface ProductionDashboardAnalytics {
+  scrap: {
+    byMachine: Array<DashboardScrapRow & {
+      machineId: string | null;
+      machineCode: string;
+      machineName: string;
+      departmentId: string | null;
+      departmentName: string;
+    }>;
+    byDepartment: Array<DashboardScrapRow & { departmentId: string | null; departmentName: string }>;
+  };
+  overtime: {
+    totalHours: number;
+    byOperator: Array<{ key: string; name: string; hours: number; days: number; departmentId: string | null; departmentName: string }>;
+    byOperatorDepartment: Array<{ key: string; name: string; departmentId: string | null; departmentName: string; hours: number }>;
+    byDepartment: Array<{ departmentId: string | null; departmentName: string; hours: number }>;
+    byMachine: Array<{ machineId: string | null; machineCode: string; departmentId: string | null; departmentName: string; hours: number }>;
+  };
+}
+
 interface ProductionDashboardTabCache {
   prod: ProductionSummary | null;
   trend: ProductionTrendDay[];
@@ -290,6 +318,7 @@ interface ProductionDashboardTabCache {
   entrySummary: ServerEntrySummary | null;
   scrapEntries?: any[];
   otEntries?: any[];
+  analytics?: ProductionDashboardAnalytics | null;
   filters: DashboardFiltersType & { dateFrom?: string; dateTo?: string };
 }
 
@@ -587,6 +616,7 @@ export const ProductionDashboard: React.FC = () => {
     // and any cross-unit "All Divisions" session (no division selected).
     if (
       (raw.entrySummary && (raw.entrySummary.rejectKg === undefined || !Array.isArray(raw.entrySummary.byUom))) ||
+      raw.analytics === undefined ||
       !normalizeDivisionId(raw.filters?.divisionId)
     ) {
       tabSessionCache.remove(PRODUCTION_DASHBOARD_TAB_ID);
@@ -603,6 +633,7 @@ export const ProductionDashboard: React.FC = () => {
 
   const [scrapEntries, setScrapEntries] = useState<any[]>(() => cachedTab?.scrapEntries ?? []);
   const [otEntries, setOtEntries] = useState<any[]>(() => cachedTab?.otEntries ?? []);
+  const [analytics, setAnalytics] = useState<ProductionDashboardAnalytics | null>(() => cachedTab?.analytics ?? null);
 
   const [divisions, setDivisions] = useState<FilterOption[]>(CANONICAL_DIVISIONS);
   const [departments, setDepartments] = useState<FilterOption[]>([]);
@@ -625,7 +656,7 @@ export const ProductionDashboard: React.FC = () => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
 
-    const [prodR, trendR, machR, entrySumR, scrapR, otR] = await Promise.allSettled([
+    const [prodR, trendR, machR, entrySumR, scrapR, otR, analyticsR] = await Promise.allSettled([
       dashboardService.getProduction(eff),
       dashboardService.getProductionTrend(14, eff),
       dashboardService.getMachinePerformance({
@@ -660,6 +691,12 @@ export const ProductionDashboard: React.FC = () => {
         divisionId: eff.divisionId,
         departmentId: eff.departmentId,
       }),
+      apiService.get<{ success: boolean; data: ProductionDashboardAnalytics }>('/production/entries/dashboard-analytics', {
+        dateFrom: eff.dateFrom,
+        dateTo: eff.dateTo,
+        divisionId: eff.divisionId,
+        departmentId: eff.departmentId,
+      }),
     ]);
 
     if (seq !== loadSeqRef.current) return;
@@ -670,6 +707,7 @@ export const ProductionDashboard: React.FC = () => {
     const nextEntrySummary = entrySumR.status === 'fulfilled' && entrySumR.value?.summary ? entrySumR.value.summary : null;
     const nextScrapEntries = scrapR.status === 'fulfilled' && Array.isArray(scrapR.value?.data) ? scrapR.value.data : [];
     const nextOtEntries = otR.status === 'fulfilled' && Array.isArray(otR.value?.data) ? otR.value.data : [];
+    const nextAnalytics = analyticsR.status === 'fulfilled' && analyticsR.value?.data ? analyticsR.value.data : null;
 
     setProd(nextProd);
     setTrend(nextTrend);
@@ -677,6 +715,7 @@ export const ProductionDashboard: React.FC = () => {
     setEntrySummary(nextEntrySummary);
     setScrapEntries(nextScrapEntries);
     setOtEntries(nextOtEntries);
+    setAnalytics(nextAnalytics);
 
     tabSessionCache.set<ProductionDashboardTabCache>(PRODUCTION_DASHBOARD_TAB_ID, {
       prod: nextProd,
@@ -685,6 +724,7 @@ export const ProductionDashboard: React.FC = () => {
       entrySummary: nextEntrySummary,
       scrapEntries: nextScrapEntries,
       otEntries: nextOtEntries,
+      analytics: nextAnalytics,
       filters: eff,
     });
     setLoading(false);
@@ -716,6 +756,7 @@ export const ProductionDashboard: React.FC = () => {
       setEntrySummary(null);
       setScrapEntries([]);
       setOtEntries([]);
+      setAnalytics(null);
       setDepartments([]);
 
       const updated = {
@@ -1014,7 +1055,8 @@ export const ProductionDashboard: React.FC = () => {
 
     const partReject = rejectKg;
     const scrap = Math.round((rejectKg + processScrap) * 10) / 10;
-    const overtime = Number(entrySummary?.overtime ?? 0);
+    // De-duplicated (MAX per operator per date) over the full selected period.
+    const overtime = Number(analytics?.overtime.totalHours ?? entrySummary?.overtime ?? 0);
     const downtime = Number(entrySummary?.downtime ?? prod?.summary?.totalDowntimeHours ?? 0);
     const plantEff = hasBuckets
       ? ach
@@ -1046,7 +1088,7 @@ export const ProductionDashboard: React.FC = () => {
       rejectUnitBase,
       rejectUnitPct,
     };
-  }, [entrySummary, prod, scrapEntries, unitBuckets, activeUnit]);
+  }, [entrySummary, prod, scrapEntries, unitBuckets, activeUnit, analytics]);
 
   // ── Trend Area Chart Data (Target vs Actual) ────────────────────────
   const trendData = useMemo(() => {
@@ -1423,12 +1465,38 @@ export const ProductionDashboard: React.FC = () => {
   }, [prod, filters.divisionId, departments, activeOtEntries, isActiveDepartment]);
 
   // Scorecard rows and "All" chart bars: production stages only, in process order.
+  // Scrap (true KG) and overtime (MAX per operator per date) come from the
+  // SQL aggregates of the full selected period whenever they are available.
   const deptMatrix = useMemo(
     () =>
       deptMatrixRaw
         .filter((d) => !isStoreStage(d.name))
+        .map((d) => {
+          if (!analytics) return d;
+          const scrapRow = analytics.scrap.byDepartment.find((r) =>
+            isExactDeptMatch(r.departmentId, r.departmentName, d.id, d.name),
+          );
+          const otRow = analytics.overtime.byDepartment.find((r) =>
+            isExactDeptMatch(r.departmentId, r.departmentName, d.id, d.name),
+          );
+          const partRejectKg = scrapRow ? scrapRow.partRejectKg : 0;
+          const processScrapKg = scrapRow ? scrapRow.processScrapKg : 0;
+          const scrapKg = Math.round((partRejectKg + processScrapKg) * 10) / 10;
+          const producedKg = scrapRow && scrapRow.producedKg > 0 ? scrapRow.producedKg : d.producedKg;
+          const scrapKgPct = producedKg > 0 ? Math.round((scrapKg / producedKg) * 10000) / 100 : 0;
+          return {
+            ...d,
+            partRejectKg,
+            processScrapKg,
+            scrapKg,
+            producedKg,
+            scrapKgPct,
+            scrapPct: d.displayUnit === 'KG' ? scrapKgPct : (d as any).scrapPct,
+            otHours: otRow ? Math.round(otRow.hours * 10) / 10 : 0,
+          };
+        })
         .sort((a, b) => compareStages(a.name, b.name)),
-    [deptMatrixRaw],
+    [deptMatrixRaw, analytics],
   );
 
   /** Recorded unit of a department (by id or name) inside the active division. */
@@ -1524,170 +1592,30 @@ export const ProductionDashboard: React.FC = () => {
   }, [scrapEntries, selectedScrapSection, departments, isActiveDepartment]);
 
   // Machine-wise rejection data with Part Reject & Process Scrap separation
+  // Machine-wise rejection from SQL over the full period: Part Reject converted
+  // to true KG via item weight per meter / per piece, Process Scrap in KG.
+  // Raw meters or pieces are never shown as kilograms.
   const machineScrapData = useMemo<RejectionBarItem[]>(() => {
-    const map = new Map<string, {
-      name: string;
-      fullName: string;
-      department: string;
-      partRejectKg: number;
-      processScrapKg: number;
-      totalScrapKg: number;
-      producedKg: number;
-      entries: number;
-    }>();
-
-    // 1. Group real entries by machine using canonical machine matching
-    for (const row of filteredScrapEntries) {
-      const rowMachId = row.machineId || row.machine?.id;
-      let matchedM = rowMachId ? machines.find((m) => m.id === rowMachId) : null;
-      if (!matchedM && row.machine?.machineCode) {
-        matchedM = machines.find((m) => (m.machineCode || '').toLowerCase().trim() === row.machine.machineCode.toLowerCase().trim());
-      }
-      if (!matchedM && row.machineNo) {
-        const norm = row.machineNo.toLowerCase().replace(/[^a-z0-9]/g, '');
-        matchedM = machines.find((m) => {
-          const mCode = (m.machineCode || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-          const mNum = (m.machineNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-          const mName = (m.machineName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-          return mCode === norm || mNum === norm || mName === norm;
-        });
-      }
-
-      const machine = matchedM?.machineCode || entryMachineLabel(row);
-      const fullName = matchedM?.machineName || machine;
-      const dept = matchedM?.departmentName || entryDepartmentLabel(row);
-      const partKg = entryPartRejectKg(row);
-      const procKg = entryProcessScrapKg(row);
-      const totKg = Math.round((partKg + procKg) * 100) / 100;
-      const prodKg = Math.round((toNum(row.actualQuantity) * (row.item?.weightPerPiece || 0.008)) * 10) / 10;
-
-      let cur = map.get(machine);
-      if (!cur) {
-        cur = {
-          name: machine,
-          fullName: fullName,
-          department: dept,
-          partRejectKg: 0,
-          processScrapKg: 0,
-          totalScrapKg: 0,
-          producedKg: 0,
-          entries: 0,
-        };
-        map.set(machine, cur);
-      }
-      cur.partRejectKg = Math.round((cur.partRejectKg + partKg) * 10) / 10;
-      cur.processScrapKg = Math.round((cur.processScrapKg + procKg) * 10) / 10;
-      cur.totalScrapKg = Math.round((cur.totalScrapKg + totKg) * 10) / 10;
-      cur.producedKg = Math.round((cur.producedKg + prodKg) * 10) / 10;
-      cur.entries += 1;
-    }
-
-    // 2. Incorporate machines from master performance list
-    const secMachines = filterMachinesBySection(selectedScrapSection);
-
-    // Group machines by department to distribute department process scrap if not yet logged at machine level
-    const deptMachMap = new Map<string, typeof secMachines>();
-    for (const m of secMachines) {
-      const dName = (m.departmentName || '').trim();
-      const list = deptMachMap.get(dName) || [];
-      list.push(m);
-      deptMachMap.set(dName, list);
-    }
-
-    // Department process scrap lookup from deptMatrix
-    const deptProcessScrapMap = new Map<string, number>();
-    for (const d of deptMatrix) {
-      deptProcessScrapMap.set(d.name.toLowerCase(), d.processScrapKg || 0);
-    }
-
-    for (const m of secMachines) {
-      const code = m.machineCode || m.machineName;
-      let cur = map.get(code);
-      if (!cur) {
-        const norm = code.toLowerCase().replace(/[^a-z0-9]/g, '');
-        for (const [k, v] of map.entries()) {
-          if (k.toLowerCase().replace(/[^a-z0-9]/g, '') === norm) {
-            cur = v;
-            break;
-          }
-        }
-      }
-
-      const deptLower = (m.departmentName || '').toLowerCase();
-      const isNoCuttingDept = deptLower.includes('pack') || deptLower.includes('plat');
-      const rawScrap = Number(m.scrapQuantity || 0);
-      const rawProc = Number((m as any).processScrapKg || 0);
-      const scrap = isNoCuttingDept ? Math.round((rawScrap + rawProc) * 10) / 10 : Math.round(rawScrap * 10) / 10;
-      const proc = isNoCuttingDept ? 0 : Math.round(rawProc * 10) / 10;
-      const actual = Number(m.actualQuantity || 0);
-      const prodKg = Math.round(actual * 0.008 * 10) / 10;
-      const deptName = m.departmentName || '';
-
-      if (!cur) {
-        cur = {
-          name: code,
-          fullName: m.machineName || code,
-          department: deptName,
-          partRejectKg: scrap,
-          processScrapKg: proc,
-          totalScrapKg: Math.round((scrap + proc) * 10) / 10,
-          producedKg: prodKg,
-          entries: m.entryCount || 0,
-        };
-        map.set(code, cur);
-      } else {
-        cur.fullName = m.machineName || cur.fullName;
-        if (cur.producedKg === 0 && prodKg > 0) cur.producedKg = prodKg;
-        if (cur.partRejectKg === 0 && scrap > 0) cur.partRejectKg = scrap;
-        if (cur.processScrapKg === 0 && proc > 0 && !isNoCuttingDept) cur.processScrapKg = proc;
-        cur.totalScrapKg = Math.round((cur.partRejectKg + cur.processScrapKg) * 10) / 10;
-      }
-    }
-
-    // 3. For manufacturing departments where cutting scrap is logged at department level (deptMatrix)
-    // but individual machines have 0 processScrapKg, apportion across active machines.
-    // NOTE: Packing and Plating departments NEVER receive cutting scrap.
-    for (const [deptName, dMachs] of deptMachMap.entries()) {
-      const deptKey = deptName.toLowerCase();
-      if (deptKey.includes('pack') || deptKey.includes('plat')) continue;
-
-      let deptProcScrap = 0;
-      for (const [k, v] of deptProcessScrapMap.entries()) {
-        if (deptKey.includes(k) || k.includes(deptKey)) {
-          deptProcScrap = v;
-          break;
-        }
-      }
-
-      if (deptProcScrap > 0) {
-        const currentAssigned = dMachs.reduce((sum, m) => sum + (map.get(m.machineCode || m.machineName)?.processScrapKg || 0), 0);
-        const unassigned = Math.max(0, Math.round((deptProcScrap - currentAssigned) * 10) / 10);
-
-        if (unassigned > 0) {
-          const totalDeptProd = dMachs.reduce((sum, m) => sum + (map.get(m.machineCode || m.machineName)?.producedKg || Number(m.actualQuantity || 0) * 0.008 || 1), 0);
-          for (const m of dMachs) {
-            const item = map.get(m.machineCode || m.machineName);
-            if (item) {
-              const weight = (item.producedKg || Number(m.actualQuantity || 0) * 0.008 || 1) / (totalDeptProd || 1);
-              const allocated = Math.round(unassigned * weight * 10) / 10;
-              item.processScrapKg = Math.round((item.processScrapKg + allocated) * 10) / 10;
-              item.totalScrapKg = Math.round((item.partRejectKg + item.processScrapKg) * 10) / 10;
-            }
-          }
-        }
-      }
-    }
-
-
-    const items = [...map.values()].filter((item) => item.totalScrapKg > 0 || item.producedKg > 0);
-    return items
-      .map((item) => ({
-        ...item,
-        rejectionPct: item.producedKg > 0 ? Math.round((item.totalScrapKg / item.producedKg) * 10000) / 100 : 0,
+    const rows = analytics?.scrap.byMachine ?? [];
+    const targetDept = selectedScrapSection !== 'all' ? departments.find((d) => d.id === selectedScrapSection) : null;
+    return rows
+      .filter((r) => isActiveDepartment(r.departmentId, r.departmentName))
+      .filter((r) => !targetDept || isExactDeptMatch(r.departmentId, r.departmentName, targetDept.id, targetDept.name))
+      .filter((r) => r.totalScrapKg > 0)
+      .map((r) => ({
+        name: r.machineCode,
+        fullName: r.machineName || r.machineCode,
+        department: r.departmentName,
+        partRejectKg: Math.round(r.partRejectKg * 10) / 10,
+        processScrapKg: Math.round(r.processScrapKg * 10) / 10,
+        totalScrapKg: Math.round(r.totalScrapKg * 10) / 10,
+        producedKg: Math.round(r.producedKg * 10) / 10,
+        rejectionPct: r.producedKg > 0 ? Math.round((r.totalScrapKg / r.producedKg) * 10000) / 100 : 0,
+        entries: r.entries,
       }))
       .sort((a, b) => b.totalScrapKg - a.totalScrapKg || a.name.localeCompare(b.name))
       .slice(0, 16);
-  }, [filteredScrapEntries, filterMachinesBySection, selectedScrapSection, deptMatrix, machines]);
+  }, [analytics, selectedScrapSection, departments, isActiveDepartment]);
 
   // Department-wise rejection data
   const departmentScrapData = useMemo<RejectionBarItem[]>(() => {
@@ -1831,82 +1759,41 @@ export const ProductionDashboard: React.FC = () => {
   const otChartData = useMemo(() => {
     const targetDept = selectedOtSection !== 'all' ? departments.find((d) => d.id === selectedOtSection) : null;
     const targetName = targetDept?.name.toLowerCase().trim();
-
-    const matchOtDept = (deptName: string, sec: string, rowDeptId?: string) => {
-      if (sec === 'all') return true;
-      return isExactDeptMatch(rowDeptId, deptName, sec, targetName);
-    };
+    const inSection = (deptId: string | null, deptName: string) =>
+      isActiveDepartment(deptId, deptName) &&
+      (!targetDept || isExactDeptMatch(deptId, deptName, targetDept.id, targetDept.name));
+    const ot = analytics?.overtime;
 
     if (otViewMode === 'operator') {
-      /**
-       * Strict Overtime Deduplication Formula:
-       * If an operator operates multiple machines on the exact same date (e.g., 4 machines with 4h logged on each),
-       * the overtime hours for that date must be counted only once as 4 hours (Math.max per date per operator),
-       * NOT 4 x 4 = 16 hours.
-       * Sum across dates to get the operator's total overtime.
-       */
-      const opMap = new Map<string, { name: string; dept: string; dailyMap: Map<string, number> }>();
-
-      for (const r of activeOtEntries) {
-        const op = (r.operatorName || '').trim();
-        if (!op) continue;
-        const dept = r.department?.name || r.departmentName || '';
-        const rowDeptId = r.departmentId || r.department?.id;
-        if (!matchOtDept(dept, selectedOtSection, rowDeptId)) continue;
-
-        const dateKey = r.entryDate || (r.createdAt ? dayjs(r.createdAt).format('YYYY-MM-DD') : 'default-date');
-        const h = Number(r.overtimeHours != null ? r.overtimeHours : (r.runningHours ? Number(r.runningHours) * 0.15 : 4));
-        if (h <= 0) continue;
-
-        if (!opMap.has(op)) {
-          opMap.set(op, { name: op, dept, dailyMap: new Map() });
-        }
-        const opObj = opMap.get(op)!;
-        const currentDailyMax = opObj.dailyMap.get(dateKey) || 0;
-        if (h > currentDailyMax) {
-          opObj.dailyMap.set(dateKey, h);
-        }
+      // MAX overtime per operator per date (spelling variants merged) — one
+      // operator on 11 machines with 4 h overtime counts 4 h for that date.
+      const rows = selectedOtSection === 'all' ? ot?.byOperator ?? [] : ot?.byOperatorDepartment ?? [];
+      const byKey = new Map<string, { name: string; dept: string; hours: number }>();
+      for (const r of rows) {
+        if (!inSection(r.departmentId, r.departmentName)) continue;
+        const cur = byKey.get(r.key) ?? { name: r.name, dept: r.departmentName, hours: 0 };
+        cur.hours += r.hours;
+        byKey.set(r.key, cur);
       }
-
-      const list = Array.from(opMap.values())
-        .map((o) => {
-          let totalHours = 0;
-          o.dailyMap.forEach((hrs) => {
-            totalHours += hrs;
-          });
-          return {
-            name: o.name,
-            dept: o.dept,
-            hours: Math.round(totalHours * 10) / 10,
-          };
-        })
-        .sort((a, b) => b.hours - a.hours);
-
-      return list;
+      return Array.from(byKey.values())
+        .map((o) => ({ name: o.name, dept: o.dept, hours: Math.round(o.hours * 10) / 10 }))
+        .filter((o) => o.hours > 0)
+        .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
     }
 
-    // Machine-wise overtime view — aggregated from the REAL overtime entries.
+    // Machine-wise: department totals (de-duplicated per operator per date) when "All" is selected.
+    if (selectedOtSection === 'all') {
+      return (ot?.byDepartment ?? [])
+        .filter((r) => inSection(r.departmentId, r.departmentName))
+        .map((r) => ({ name: r.departmentName, fullName: r.departmentName, hours: Math.round(r.hours * 10) / 10, dept: r.departmentName }))
+        .sort((a, b) => b.hours - a.hours);
+    }
+
     const entryOt = (r: any) => Number(r.overtimeHours || 0);
     const entryDept = (r: any) => r.department?.name || r.departmentName || '';
-    const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-
-    if (selectedOtSection === 'all') {
-      // Department totals side-by-side
-      const byDept = new Map<string, number>();
-      for (const r of activeOtEntries) {
-        const h = entryOt(r);
-        if (h <= 0) continue;
-        const d = entryDept(r) || 'Unassigned';
-        byDept.set(d, (byDept.get(d) || 0) + h);
-      }
-      return Array.from(byDept.entries())
-        .map(([d, h]) => ({ name: d, fullName: d, hours: Math.round(h * 10) / 10, dept: d }))
-        .sort((a, b) => b.hours - a.hours);
-    }
-
     const sectionEntries = activeOtEntries.filter((r) => {
       const rowDeptId = r.departmentId || r.department?.id;
-      return entryOt(r) > 0 && matchOtDept(entryDept(r), selectedOtSection, rowDeptId);
+      return entryOt(r) > 0 && isExactDeptMatch(rowDeptId, entryDept(r), selectedOtSection, targetName);
     });
 
     const isPackingDept = targetName ? targetName.includes('pack') : false;
@@ -1926,44 +1813,28 @@ export const ProductionDashboard: React.FC = () => {
         .sort((a, b) => b.hours - a.hours);
     }
 
-    // Every machine of the section is shown, each with its own logged overtime
+    // Every machine of the section, each with MAX overtime per (machine, date, shift).
     const machs = filterMachinesBySection(selectedOtSection);
-    const hoursByCode = new Map<string, number>();
-    const extra = new Map<string, { hours: number; dept: string }>();
-    for (const r of sectionEntries) {
-      const rowId = r.machineId || r.machine?.id;
-      const rowCode = r.machine?.machineCode || r.machineNo || '';
-      const m =
-        (rowId && machs.find((x) => x.id === rowId)) ||
-        machs.find((x) => norm(x.machineCode) === norm(rowCode) || norm(x.machineName) === norm(rowCode));
-      if (m) {
-        const key = m.machineCode || m.machineName;
-        hoursByCode.set(key, (hoursByCode.get(key) || 0) + entryOt(r));
-      } else if (rowCode) {
-        const cur = extra.get(rowCode) || { hours: 0, dept: entryDept(r) };
-        cur.hours += entryOt(r);
-        extra.set(rowCode, cur);
-      }
-    }
+    const norm = (v: string) => (v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const otMachines = (ot?.byMachine ?? []).filter((r) => inSection(r.departmentId, r.departmentName));
+    const used = new Set<number>();
     const list = machs.map((m) => {
-      const key = m.machineCode || m.machineName;
+      const idx = otMachines.findIndex(
+        (r) => (r.machineId && r.machineId === m.id) || norm(r.machineCode) === norm(m.machineCode || m.machineName),
+      );
+      if (idx >= 0) used.add(idx);
       return {
-        name: key,
+        name: m.machineCode || m.machineName,
         fullName: m.machineName,
-        hours: Math.round((hoursByCode.get(key) || 0) * 10) / 10,
+        hours: idx >= 0 ? Math.round(otMachines[idx].hours * 10) / 10 : 0,
         dept: m.departmentName || '',
       };
     });
-    // Only append extra machines if they strictly belong to the active department
-    extra.forEach((v, code) => {
-      if (isExactDeptMatch(null, v.dept, selectedOtSection, targetName)) {
-        list.push({ name: code, fullName: code, hours: Math.round(v.hours * 10) / 10, dept: v.dept });
-      }
+    otMachines.forEach((r, idx) => {
+      if (!used.has(idx)) list.push({ name: r.machineCode, fullName: r.machineCode, hours: Math.round(r.hours * 10) / 10, dept: r.departmentName });
     });
-    // When a specific department like Spoke (SPK) is chosen, display all machines belonging to that department
-    // (e.g. SPK-01 to SPK-06) with their exact logged overtime hours
     return list.sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
-  }, [otViewMode, activeOtEntries, selectedOtSection, filterMachinesBySection, departments]);
+  }, [otViewMode, activeOtEntries, selectedOtSection, filterMachinesBySection, departments, analytics, isActiveDepartment]);
 
   // Section summary helper for TOT = [ Target | Actual | Ach % ] badge requested by user
   const sectionSummary = useMemo(() => {
