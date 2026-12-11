@@ -60,6 +60,8 @@ interface DepartmentLk extends OrgItem { departmentCode: string; divisionId: str
 
 interface Machine {
   id: string;
+  /** Open maintenance job cards on this machine (read-only indicator; never changes the status). */
+  openJobCards?: string[];
   machineId?: string | null;
   machineCode: string;
   machineNumber?: string | null;
@@ -2059,7 +2061,7 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
   const handleStatus = async (m: Machine, status: string) => {
     try {
       await apiService.patch(`/machines/${m.id}/status`, { status });
-      message.success(`Machine ${m.machineCode} set to ${status}`);
+      message.success(`Machine ${m.machineCode} set to ${status === 'INACTIVE' ? 'Inactive' : status === 'ACTIVE' ? 'Active' : status === 'MAINTENANCE' ? 'Maintenance' : status === 'RETIRED' ? 'Retired' : status}`);
       try {
         window.dispatchEvent(new CustomEvent('pwi:machine-status-changed', { detail: { id: m.id, machineCode: m.machineCode, status } }));
         window.dispatchEvent(new CustomEvent('pwi:machine-updated'));
@@ -2984,17 +2986,45 @@ const MachineManagement: React.FC<{ initialMachineId?: string }> = ({ initialMac
       key: 'status',
       width: 125,
       sorter: true,
-      render: (s: string, m: Machine) => (
-        <Space size={6} align="center">
-          <Switch
-            size="small"
-            checked={s === 'ACTIVE'}
-            onChange={(checked) => handleStatus(m, checked ? 'ACTIVE' : 'INACTIVE')}
-            style={{ backgroundColor: s === 'ACTIVE' ? '#10b981' : undefined }}
-          />
-          <StatusBadge status={s} colorMap={STATUS_COLORS} style={{ minWidth: 50, fontSize: 10, padding: '1px 4px', textAlign: 'center' }} />
-        </Space>
-      ),
+      render: (s: string, m: Machine) => {
+        // Manual switch: ON = in service (Active, or Maintenance set by hand), OFF = Inactive.
+        // Job cards never flip it; an open job card shows as a separate badge.
+        const inService = s !== 'INACTIVE' && s !== 'RETIRED';
+        const openCards = m.openJobCards || [];
+        return (
+          <Space size={6} align="center" wrap>
+            <Tooltip title={inService ? 'Switch off to set Inactive (hidden from Production Entry)' : 'Switch on to set Active'}>
+              <Switch
+                size="small"
+                checked={inService}
+                disabled={s === 'RETIRED'}
+                aria-label={inService ? 'Set machine inactive' : 'Set machine active'}
+                onChange={(checked) => handleStatus(m, checked ? 'ACTIVE' : 'INACTIVE')}
+                style={{ backgroundColor: inService ? token.colorSuccess : undefined }}
+              />
+            </Tooltip>
+            <StatusBadge status={s} colorMap={STATUS_COLORS} style={{ minWidth: 50, fontSize: 10, padding: '1px 4px', textAlign: 'center' }} />
+            {openCards.length > 0 && (
+              <Tooltip title={`Open job card${openCards.length > 1 ? 's' : ''}: ${openCards.join(', ')}`}>
+                <Tag
+                  icon={<ToolOutlined />}
+                  style={{
+                    marginInlineEnd: 0,
+                    fontSize: 10,
+                    lineHeight: '16px',
+                    padding: '0 4px',
+                    background: token.colorWarningBg,
+                    borderColor: token.colorWarningBorder,
+                    color: token.colorWarningText,
+                  }}
+                >
+                  {openCards.length > 1 ? `${openCards.length} Job Cards` : 'Job Card Open'}
+                </Tag>
+              </Tooltip>
+            )}
+          </Space>
+        );
+      },
     },
     {
       title: <HeaderCell first="Row" second="Actions" />,

@@ -124,7 +124,31 @@ export class MachineService {
     qb.skip((page - 1) * limit).take(limit);
 
     const [data, total] = await qb.getManyAndCount();
+    await this.attachOpenJobCards(data);
     return { data, total, page, limit };
+  }
+
+  /**
+   * Read-only indicator for Machine Master: the open maintenance job cards on
+   * each machine. Shown as a separate badge; it never changes the machine's
+   * manual Active / Inactive status.
+   */
+  private async attachOpenJobCards(machines: Machine[]): Promise<void> {
+    if (!machines.length) return;
+    try {
+      const rows: Array<{ machine_id: string; nos: string[] }> = await this.machineRepo.query(
+        `SELECT machine_id, array_agg(job_card_no ORDER BY created_at) AS nos
+           FROM maintenance_job_cards
+          WHERE machine_id = ANY($1::uuid[]) AND deleted_at IS NULL AND is_active = true
+            AND current_status NOT IN ('CLOSED', 'CANCELLED', 'APPROVED')
+          GROUP BY machine_id`,
+        [machines.map((m) => m.id)],
+      );
+      const byMachine = new Map(rows.map((r) => [r.machine_id, r.nos || []]));
+      for (const m of machines) (m as any).openJobCards = byMachine.get(m.id) || [];
+    } catch (e: any) {
+      this.logger.warn(`Open job card lookup skipped: ${e?.message || e}`);
+    }
   }
 
   async findOne(id: string, companyId: string): Promise<Machine> {

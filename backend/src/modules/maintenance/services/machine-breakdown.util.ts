@@ -1,5 +1,4 @@
 import { EntityManager } from 'typeorm';
-import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 
 /**
@@ -24,78 +23,30 @@ export interface MachineStatusChange {
 }
 
 /**
- * Bring `machines.status` in line with the machine's breakdown job cards,
- * inside the caller's transaction:
- *  - an open BREAKDOWN / EMERGENCY card on an ACTIVE machine sets it to MAINTENANCE;
- *  - once every breakdown card is CLOSED / CANCELLED, a machine that a card put
- *    into MAINTENANCE is restored to ACTIVE.
- * A machine an operator set to INACTIVE / RETIRED (or to MAINTENANCE by hand)
- * is never overwritten. Every automatic change writes an activity_logs row.
+ * Job cards no longer change the machine's status.
+ *
+ * The Active / Inactive status in Machine Master is set by hand only.
+ * Opening, editing, cancelling, reopening or closing a job card must never
+ * overwrite it. An open breakdown job card is shown as a separate indicator
+ * (see `openJobCards` on the machine list) and still blocks production through
+ * `getMachineBreakdownState`. This function is kept so existing callers stay
+ * unchanged; it only clears the legacy `holds_machine_status` marker on cards
+ * that are no longer open, and never writes `machines`.
  */
 export async function syncMachineMaintenanceStatus(
   manager: EntityManager,
   machineId: string | null | undefined,
-  audit: { actorId?: string | null; actor?: AdminAuditActor | null; source: string },
+  _audit: { actorId?: string | null; actor?: AdminAuditActor | null; source: string },
 ): Promise<MachineStatusChange | null> {
   if (!machineId || typeof manager?.query !== 'function') return null;
-
-  const machines: Array<{ id: string; status: string; machine_code: string }> = await manager.query(
-    `SELECT id, status, machine_code FROM machines WHERE id = $1 FOR UPDATE`,
-    [machineId],
-  );
-  const machine = machines?.[0];
-  if (!machine) return null;
-
-  const open: Array<{ id: string; job_card_no: string }> = await manager.query(
-    `SELECT id, job_card_no FROM maintenance_job_cards
-      WHERE machine_id = $1 AND deleted_at IS NULL AND is_active = true
-        AND maintenance_type IN (${sqlList(BREAKDOWN_MAINTENANCE_TYPES)})
-        AND current_status NOT IN (${sqlList(RELEASED_JOB_CARD_STATUSES)})`,
-    [machineId],
-  );
-
-  let to: string | null = null;
-  if (open.length > 0) {
-    if (machine.status !== 'ACTIVE') return null;
-    to = 'MAINTENANCE';
-    await manager.query(
-      `UPDATE maintenance_job_cards SET holds_machine_status = true WHERE id = ANY($1::uuid[])`,
-      [open.map((c) => c.id)],
-    );
-  } else {
-    if (machine.status !== 'MAINTENANCE') return null;
-    const holders: Array<{ id: string }> = await manager.query(
-      `SELECT id FROM maintenance_job_cards WHERE machine_id = $1 AND holds_machine_status = true`,
-      [machineId],
-    );
-    if (holders.length === 0) return null;
-    to = 'ACTIVE';
-    await manager.query(
-      `UPDATE maintenance_job_cards SET holds_machine_status = false WHERE machine_id = $1 AND holds_machine_status = true`,
-      [machineId],
-    );
-  }
-
-  // `actorId` is the ERP user id (erp_users.id) used for updated_by.
-  const actorId = audit.actorId ?? null;
   await manager.query(
-    `UPDATE machines SET status = $2, updated_at = NOW(), updated_by = COALESCE($3::uuid, updated_by) WHERE id = $1`,
-    [machineId, to, actorId && /^[0-9a-f-]{36}$/i.test(actorId) ? actorId : null],
+    `UPDATE maintenance_job_cards SET holds_machine_status = false
+      WHERE machine_id = $1 AND holds_machine_status = true
+        AND (deleted_at IS NOT NULL OR is_active = false
+             OR current_status IN (${sqlList(RELEASED_JOB_CARD_STATUSES)}))`,
+    [machineId],
   );
-  const cards = open.map((c) => c.job_card_no).join(', ');
-  await recordActivityLog(manager, {
-    actor: audit.actor ?? null,
-    actorId,
-    action: 'MACHINE_STATUS_AUTO_UPDATED',
-    targetType: 'machines',
-    targetId: machine.id,
-    targetName: machine.machine_code,
-    details:
-      to === 'MAINTENANCE'
-        ? `Machine ${machine.machine_code} set from ${machine.status} to MAINTENANCE by breakdown job card ${cards} (${audit.source}).`
-        : `Machine ${machine.machine_code} restored from MAINTENANCE to ACTIVE: all breakdown job cards are closed or cancelled (${audit.source}).`,
-  });
-  return { machineId: machine.id, machineCode: machine.machine_code, from: machine.status, to };
+  return null;
 }
 
 export interface MachineBreakdownJobCard {

@@ -2130,6 +2130,18 @@ addToDept(org, {
       manualTargetQuantity: dto.targetQuantity,
     });
 
+    // A machine set to Inactive / Retired in Machine Master takes no new
+    // production until it is switched back on there. Existing entries on it
+    // stay viewable and editable.
+    if (dto.machineId) {
+      const target = await this.machineRepo.findOne({ where: { id: dto.machineId, companyId } });
+      if (target && (target.status === MachineStatus.INACTIVE || target.status === MachineStatus.RETIRED)) {
+        throw new BadRequestException(
+          `Machine ${target.machineCode} is ${target.status === MachineStatus.RETIRED ? 'Retired' : 'Inactive'} in Machine Master. Set it to Active there before entering production.`,
+        );
+      }
+    }
+
     // C3: an open breakdown job card is advisory only. The entry is saved and
     // the posting is noted in the activity log.
     const breakdownOverride = await this.noteMachineBreakdownForEntry(
