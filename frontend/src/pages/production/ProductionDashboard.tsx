@@ -242,6 +242,15 @@ export function stageSequenceRank(name?: string | null): number {
   return 900;
 }
 
+/**
+ * Natural machine-code order: FT-01, FT-02 … FT-10, SP-01, SPK-01 … — the
+ * physical line sequence, never the bar value.
+ */
+const machineCodeCollator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+export function compareMachineCodes(a?: string | null, b?: string | null): number {
+  return machineCodeCollator.compare(String(a ?? '').trim(), String(b ?? '').trim());
+}
+
 function compareStages(aName?: string | null, bName?: string | null): number {
   const diff = stageSequenceRank(aName) - stageSequenceRank(bName);
   return diff !== 0 ? diff : String(aName ?? '').localeCompare(String(bName ?? ''));
@@ -1613,8 +1622,11 @@ export const ProductionDashboard: React.FC = () => {
         rejectionPct: r.producedKg > 0 ? Math.round((r.totalScrapKg / r.producedKg) * 10000) / 100 : 0,
         entries: r.entries,
       }))
-      .sort((a, b) => b.totalScrapKg - a.totalScrapKg || a.name.localeCompare(b.name))
-      .slice(0, 16);
+      // Keep the 24 heaviest when a stage has more machines than fit, then show
+      // them in machine-code order.
+      .sort((a, b) => b.totalScrapKg - a.totalScrapKg)
+      .slice(0, 24)
+      .sort((a, b) => compareMachineCodes(a.name, b.name));
   }, [analytics, selectedScrapSection, departments, isActiveDepartment]);
 
   // Department-wise rejection data
@@ -1786,7 +1798,7 @@ export const ProductionDashboard: React.FC = () => {
       return (ot?.byDepartment ?? [])
         .filter((r) => inSection(r.departmentId, r.departmentName))
         .map((r) => ({ name: r.departmentName, fullName: r.departmentName, hours: Math.round(r.hours * 10) / 10, dept: r.departmentName }))
-        .sort((a, b) => b.hours - a.hours);
+        .sort((a, b) => compareStages(a.name, b.name));
     }
 
     const entryOt = (r: any) => Number(r.overtimeHours || 0);
@@ -1833,7 +1845,7 @@ export const ProductionDashboard: React.FC = () => {
     otMachines.forEach((r, idx) => {
       if (!used.has(idx)) list.push({ name: r.machineCode, fullName: r.machineCode, hours: Math.round(r.hours * 10) / 10, dept: r.departmentName });
     });
-    return list.sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
+    return list.sort((a, b) => compareMachineCodes(a.name, b.name));
   }, [otViewMode, activeOtEntries, selectedOtSection, filterMachinesBySection, departments, analytics, isActiveDepartment]);
 
   // Section summary helper for TOT = [ Target | Actual | Ach % ] badge requested by user
