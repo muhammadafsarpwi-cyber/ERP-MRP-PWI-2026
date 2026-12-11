@@ -77,10 +77,9 @@ interface ReceiptFilterDraft {
   divisionId?: string;
   supplierId: string;
   status: string;
-  search: string;
 }
 
-const EMPTY_FILTER_DRAFT: ReceiptFilterDraft = { supplierId: '', status: '', search: '' };
+const EMPTY_FILTER_DRAFT: ReceiptFilterDraft = { supplierId: '', status: '' };
 
 const ReceiptFilterCard: React.FC<{
   label: string;
@@ -314,7 +313,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   }, [allowedReceipts, draftDivision, supplierNames]);
 
   const filteredReceipts = useMemo(() => {
-    const term = search.toLowerCase();
+    const term = search.trim().toLowerCase();
     const startDate = receiptDates?.[0]?.format('YYYY-MM-DD');
     const endDate = receiptDates?.[1]?.format('YYYY-MM-DD');
     const division = divisionFilter.divisionParam;
@@ -336,8 +335,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     if (draftDivision) divisionFilter.setDivisionId(draftDivision);
     setFilterSupplier(draft.supplierId);
     setFilterStatus(draft.status);
-    setSearch(draft.search.trim());
-    setDraft((current) => ({ ...current, divisionId: undefined, search: current.search.trim() }));
+    setDraft((current) => ({ ...current, divisionId: undefined }));
     setPage(1);
     setFiltersOpen(false);
   };
@@ -375,7 +373,12 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     setPage(1);
   };
 
-  const clearField = (key: 'supplierId' | 'status' | 'search', setter: (value: string) => void) => () => {
+  const updateSearch = (value: string) => {
+    setSearch(value);
+    setPage(1);
+  };
+
+  const clearField = (key: 'supplierId' | 'status', setter: (value: string) => void) => () => {
     setter('');
     setDraft((current) => ({ ...current, [key]: '' }));
     setPage(1);
@@ -385,11 +388,11 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     { label: 'Division', value: divisionOptions.find(({ value }) => value === divisionFilter.divisionParam)?.label, remove: canSelectAll ? clearDivision : undefined },
     { label: 'Supplier', value: supplierNames.get(filterSupplier), remove: clearField('supplierId', setFilterSupplier) },
     { label: 'Status', value: STATUS_LABELS[filterStatus], remove: clearField('status', setFilterStatus) },
-    { label: 'Search', value: search, remove: clearField('search', setSearch) },
+    { label: 'Search', value: search.trim(), remove: () => updateSearch('') },
     { label: 'Date Range', value: receiptDates?.map((date) => date?.format('DD/MM/YYYY')).filter(Boolean).join(' – '), remove: clearDateRange },
   ].filter((chip) => chip.value);
   const hasDraftChanges = draftDivision !== (divisionFilter.divisionId ?? undefined) ||
-    draft.supplierId !== filterSupplier || draft.status !== filterStatus || draft.search.trim() !== search;
+    draft.supplierId !== filterSupplier || draft.status !== filterStatus;
   const canClearFilters = hasDraftChanges || chips.some((chip) => chip.remove) || datePreset !== 'all';
   const filterControlStyle: React.CSSProperties = { width: '100%', fontSize: 12, fontWeight: 700, color: token.colorTextHeading };
   const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredReceipts.length / pageSize)));
@@ -1181,7 +1184,16 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           paddingBottom: filtersOpen ? 10 : 0, marginBottom: filtersOpen ? 12 : 0,
           borderBottom: filtersOpen ? '1px solid ' + token.colorBorderSecondary : undefined,
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, minWidth: 0, flex: '1 1 360px' }}>
+            <Input
+              aria-label="Search goods receipts"
+              placeholder="Receipt, PO, or GRN #"
+              prefix={<SearchOutlined style={{ color: token.colorTextSecondary }} />}
+              allowClear
+              value={search}
+              onChange={(event) => updateSearch(event.target.value)}
+              style={{ width: 240, maxWidth: '100%' }}
+            />
             <Button type={filtersOpen ? 'primary' : 'default'} icon={<FilterOutlined />} aria-expanded={filtersOpen}
               onClick={() => setFiltersOpen((open) => !open)} style={{ fontWeight: 600, borderRadius: 8 }}>
               {filtersOpen ? 'Close Filters' : 'Open Filters'}
@@ -1208,12 +1220,6 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginInlineStart: 'auto', maxWidth: '100%' }}>
-            <div style={{ width: 190, maxWidth: '100%' }}>
-              <ReceiptFilterCard label="Date Range" icon={<CalendarOutlined />} iconBackground={token.colorInfoBg} iconColor={token.colorInfoText}>
-                <Select aria-label="Date Range" variant="borderless" size="small" value={datePreset} onChange={changeDatePreset}
-                  options={[{ value: 'all', label: 'All Dates' }, ...DATE_RANGE_PRESET_OPTIONS]} style={filterControlStyle} />
-              </ReceiptFilterCard>
-            </div>
             {datePreset === 'custom' && (
               <DatePicker.RangePicker placeholder={['Receipt Date From', 'Receipt Date To']}
                 format="DD/MM/YYYY" value={receiptDates} onChange={(dates) => { setReceiptDates(dates); setPage(1); }}
@@ -1222,13 +1228,19 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
             {!filtersOpen && hasDraftChanges && (
               <Button type="primary" icon={<SearchOutlined />} onClick={applyFilters}>Apply Pending Filters</Button>
             )}
+            <div style={{ width: 190, maxWidth: '100%' }}>
+              <ReceiptFilterCard label="Date Range" icon={<CalendarOutlined />} iconBackground={token.colorInfoBg} iconColor={token.colorInfoText}>
+                <Select aria-label="Date Range" variant="borderless" size="small" value={datePreset} onChange={changeDatePreset}
+                  options={[{ value: 'all', label: 'All Dates' }, ...DATE_RANGE_PRESET_OPTIONS]} style={filterControlStyle} />
+              </ReceiptFilterCard>
+            </div>
           </div>
         </div>
         {filtersOpen && (
           <>
             <div style={{
               display: 'grid', gap: 10, alignItems: 'stretch',
-              gridTemplateColumns: screens.lg ? 'repeat(4, minmax(0, 1fr))' : screens.sm ? 'repeat(2, minmax(0, 1fr))' : '1fr',
+              gridTemplateColumns: screens.md ? 'repeat(3, minmax(0, 1fr))' : '1fr',
             }}>
               <ReceiptFilterCard label="Division" icon={<ShopOutlined />} iconBackground={token.colorWarningBg} iconColor={token.colorWarningText}>
                 <Select aria-label="Division" variant="borderless" size="small" placeholder="Division" loading={!divisionFilter.ready}
@@ -1247,11 +1259,6 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
                 <Select aria-label="Status" variant="borderless" size="small" value={draft.status}
                   options={[{ value: '', label: 'All Statuses' }, ...Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))]}
                   onChange={(status) => setDraft((current) => ({ ...current, status }))} style={filterControlStyle} />
-              </ReceiptFilterCard>
-              <ReceiptFilterCard label="Search" icon={<SearchOutlined />} iconBackground={token.colorPrimaryBg} iconColor={token.colorPrimaryText}>
-                <Input aria-label="Search goods receipts" variant="borderless" size="small" allowClear
-                  placeholder="Receipt, PO, or GRN #" value={draft.search} onPressEnter={applyFilters}
-                  onChange={(event) => setDraft({ ...draft, search: event.target.value })} style={filterControlStyle} />
               </ReceiptFilterCard>
             </div>
             <div style={{
