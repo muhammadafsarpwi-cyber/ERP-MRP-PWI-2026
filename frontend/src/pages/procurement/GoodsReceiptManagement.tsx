@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card,
@@ -12,11 +12,13 @@ import {
   SafetyCertificateOutlined, RollbackOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import dayjs from 'dayjs';
+import dayjs, { type Dayjs } from 'dayjs';
 import apiService from '../../services/api';
 import { ProcurementAdminActions, ProcurementDocActions } from '../../components/procurement/procurementActions';
 import { buildGoodsReceiptDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
+import PageHeader from '../../components/shared/PageHeader';
 import { useUserStore } from '../../store/userStore';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 import { printGoodsReceiptDocument, printGatePassDocument } from '../../utils/printTemplates';
@@ -29,6 +31,8 @@ interface GoodsReceipt {
   receiptCode: string;
   poId?: string;
   poCode?: string;
+  po?: { poCode?: string };
+  supplier?: { name?: string };
   supplierId?: string;
   supplierName?: string;
   divisionId?: string;
@@ -56,7 +60,17 @@ const DEFAULT_DIVISIONS: DivisionOption[] = [
   { id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec', code: 'DIV-004-MDE51', name: 'Main Division E-51' },
 ];
 
-const STATUS_OPTIONS = ['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED', 'POSTED'];
+const STATUS_LABELS: Record<string, string> = {
+  DRAFT: 'Draft',
+  RECEIVED: 'Received',
+  INSPECTION: 'Inspection',
+  ACCEPTED: 'Accepted',
+  REJECTED: 'Rejected',
+  POSTED: 'Posted',
+  CANCELLED: 'Cancelled',
+};
+
+const RECEIPT_FETCH_SIZE = 100;
 
 const isItemName = (name: unknown): name is string =>
   typeof name === 'string' && !!name.trim() && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(name.trim());
@@ -89,7 +103,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     REJECTED: token.colorErrorText,
     POSTED: token.colorPrimaryText,
   };
-  const { can } = usePermission();
+  const { can, user, allowedDivisions, divisionsUnrestricted } = usePermission();
+  const divisionFilter = useDivisionFilter({ defaultAll: true });
   const useStoreApi = store && (can('store.receive.view') || !can('procurement.receipt.view'));
   const receiptEndpoint = useStoreApi ? '/store/receipts' : '/procurement/receipts';
   const canCreateReceipt = !useStoreApi || can('store.receive.create');
@@ -97,13 +112,15 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<GoodsReceipt[]>([]);
   const [loading, setLoading] = useState(false);
-  const [total, setTotal] = useState(0);
+  const listRequest = useRef<AbortController | null>(null);
   const [page, setPage] = useState(1);
   const [modalVisible, setModalVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm();
   const [search, setSearch] = useState('');
-  const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
+  const [filterStatus, setFilterStatus] = useState<string>();
+  const [filterSupplier, setFilterSupplier] = useState<string>();
+  const [receiptDates, setReceiptDates] = useState<[Dayjs | null, Dayjs | null] | null>(null);
   const [pageSize] = useState(20);
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const [companyId, setCompanyId] = useState('');
@@ -179,30 +196,90 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     })();
   }, [loadReferences]);
 
-  const fetchData = useCallback(async (pageNum: number = 1) => {
+  const listCompanyId = user?.defaultCompanyId || companyId;
+  const fetchData = useCallback(async () => {
+    if (!listCompanyId || !divisionFilter.ready) return;
+    listRequest.current?.abort();
+    const request = new AbortController();
+    listRequest.current = request;
     setLoading(true);
     try {
-      const params: any = { page: pageNum, limit: pageSize };
-      if (search) params.search = search;
-      if (filterStatus) params.status = filterStatus;
-      const response = await apiService.get<{ data: GoodsReceipt[]; total: number }>(receiptEndpoint, params);
-      setData(response.data || []);
-      setTotal(response.total || 0);
+      const receipts = new Map<string, GoodsReceipt>();
+      let fetched = 0;
+      let total = 0;
+      let requestPage = 1;
+      // The receipt API paginates but has no division, supplier or date-range filters.
+      do {
+        const response = await apiService.get<{ data: GoodsReceipt[]; total: number }>(receiptEndpoint, {
+          page: requestPage, limit: RECEIPT_FETCH_SIZE, companyId: listCompanyId,
+        }, { signal: request.signal });
+        if (request.signal.aborted) return;
+        if (response.data.length === 0) break;
+        for (const receipt of response.data) receipts.set(receipt.id, receipt);
+        fetched += response.data.length;
+        total = response.total;
+        requestPage += 1;
+      } while (fetched < total);
+      setData(Array.from(receipts.values()));
     } catch {
-      message.error('Failed to fetch goods receipts');
+      if (!request.signal.aborted) message.error('Failed to load goods receipts');
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
-  }, [search, filterStatus, pageSize, receiptEndpoint, message]);
+  }, [listCompanyId, divisionFilter.ready, receiptEndpoint, message]);
 
-  useEffect(() => { fetchData(page); }, [page, fetchData]);
+  useEffect(() => {
+    setData([]);
+    setPage(1);
+    void fetchData();
+    return () => listRequest.current?.abort();
+  }, [fetchData]);
+
+  const scopedReceipts = useMemo(() => {
+    const allowed = new Set(allowedDivisions.map((division) => division.id));
+    const selected = divisionFilter.divisionParam;
+    return data.filter((receipt) =>
+      (divisionsUnrestricted || (receipt.divisionId && allowed.has(receipt.divisionId))) &&
+      (!selected || receipt.divisionId === selected),
+    );
+  }, [allowedDivisions, data, divisionFilter.divisionParam, divisionsUnrestricted]);
+
+  const supplierOptions = useMemo(() => {
+    const names = new Map(suppliers.map((supplier) => [supplier.id, supplier.name]));
+    const options = new Map<string, string>();
+    for (const receipt of scopedReceipts) {
+      if (!receipt.supplierId) continue;
+      const name = receipt.supplier?.name || receipt.supplierName || names.get(receipt.supplierId);
+      if (name) options.set(receipt.supplierId, name);
+    }
+    return Array.from(options, ([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [scopedReceipts, suppliers]);
+
+  const filteredReceipts = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const startDate = receiptDates?.[0]?.format('YYYY-MM-DD');
+    const endDate = receiptDates?.[1]?.format('YYYY-MM-DD');
+    const supplierNames = new Map(supplierOptions.map(({ value, label }) => [value, label]));
+    return scopedReceipts.filter((receipt) => {
+      if (filterStatus && receipt.status !== filterStatus) return false;
+      if (filterSupplier && receipt.supplierId !== filterSupplier) return false;
+      const receiptDate = (startDate || endDate) && receipt.receiptDate
+        ? dayjs(receipt.receiptDate).format('YYYY-MM-DD') : undefined;
+      if (startDate && (!receiptDate || receiptDate < startDate)) return false;
+      if (endDate && (!receiptDate || receiptDate > endDate)) return false;
+      return !term || [receipt.receiptCode, receipt.grnNumber, receipt.poCode, receipt.po?.poCode,
+        receipt.deliveryNoteNumber, receipt.supplierId && supplierNames.get(receipt.supplierId),
+      ].some((value) => value?.toLowerCase().includes(term));
+    });
+  }, [filterStatus, filterSupplier, receiptDates, scopedReceipts, search, supplierOptions]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredReceipts.length / pageSize)));
 
   // Compute auto-generated CGR receipt code (e.g. CGR-2026-0001)
   const generateReceiptCode = useCallback(() => {
     const currentYear = new Date().getFullYear();
-    const nextSeq = (total || data.length || 0) + 1;
+    const nextSeq = data.length + 1;
     return `CGR-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
-  }, [total, data.length]);
+  }, [data.length]);
 
   const handleCreate = () => {
     setEditingItem(null);
@@ -434,7 +511,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       }
       setModalVisible(false);
       setEditingItem(null);
-      fetchData(page);
+      fetchData();
     } catch (error: any) {
       const msg = error?.response?.data?.message;
       message.error(Array.isArray(msg) ? msg[0] : (typeof msg === 'string' ? msg : 'Failed to save goods receipt'));
@@ -551,7 +628,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     try {
       await apiService.patch(`${receiptEndpoint}/${id}/${action}`);
       message.success(`Goods receipt marked as ${action}ed successfully`);
-      fetchData(page);
+      fetchData();
     } catch (error: any) {
       const msg = error?.response?.data?.message;
       message.error(Array.isArray(msg) ? msg[0] : (typeof msg === 'string' ? msg : `Failed to ${action} goods receipt`));
@@ -562,7 +639,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     try {
       await apiService.delete(`${receiptEndpoint}/${id}`);
       message.success('Goods receipt deleted successfully');
-      fetchData(page);
+      fetchData();
     } catch (error: any) {
       const msg = error?.response?.data?.message;
       message.error(Array.isArray(msg) ? msg[0] : (typeof msg === 'string' ? msg : 'Failed to delete goods receipt'));
@@ -699,7 +776,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         try {
           await apiService.patch(`${receiptEndpoint}/${record.id}/cancel`);
           message.success(`Receipt ${record.receiptCode} reversed and cancelled successfully`);
-          fetchData(page);
+          fetchData();
         } catch (error: any) {
           const msg = error?.response?.data?.message;
           message.error(Array.isArray(msg) ? msg[0] : (typeof msg === 'string' ? msg : 'Failed to cancel goods receipt'));
@@ -786,7 +863,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       dataIndex: 'grnNumber',
       key: 'grnNumber',
       width: 120,
-      render: (grn) => (grn ? <Tag color="cyan">{grn}</Tag> : '—'),
+      render: (grn) => (grn ? <Tag style={{ color: token.colorInfoText }}>{grn}</Tag> : '—'),
     },
     {
       title: 'Status',
@@ -937,7 +1014,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
             noDelete={useStoreApi && record.status === 'POSTED'}
             deleteStatuses={[]}
             reopenStatuses={['CANCELLED', 'REJECTED']}
-            onDone={() => fetchData(page)}
+            onDone={() => fetchData()}
           />
 
           {/* 7. Delete (allowed for DRAFT, REJECTED, CANCELLED) */}
@@ -958,68 +1035,102 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   ];
 
   return (
-    <Card
-      title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <InboxOutlined style={{ fontSize: 20, color: token.colorPrimaryText }} />
-          <span>Goods Receipts (Inbound GRN)</span>
-        </div>
-      }
-      extra={
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => fetchData(page)}>
-            Refresh
-          </Button>
-          {canCreateReceipt && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>
-              Create Goods Receipt
+    <>
+      <PageHeader
+        icon={<InboxOutlined />}
+        title="Goods Receipts"
+        extra={
+          <Space wrap>
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchData()}>
+              Refresh
             </Button>
-          )}
-        </Space>
-      }
-    >
-      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-        <Col xs={24} sm={12} md={8}>
-          <Input
-            placeholder="Search receipts, POs, GRN..."
-            prefix={<SearchOutlined />}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onPressEnter={() => fetchData(1)}
-            allowClear
-          />
-        </Col>
-        <Col xs={24} sm={12} md={6}>
-          <Select
-            placeholder="Filter by status"
-            allowClear
-            style={{ width: '100%' }}
-            value={filterStatus}
-            onChange={setFilterStatus}
-          >
-            {STATUS_OPTIONS.map((s) => (
-              <Select.Option key={s} value={s}>{s}</Select.Option>
-            ))}
-          </Select>
-        </Col>
-        <Col xs={24} sm={24} md={4}>
-          <Button type="primary" onClick={() => fetchData(1)} block>Search</Button>
-        </Col>
-      </Row>
-
-      <Table
-        columns={columns}
-        dataSource={data}
-        rowKey="id"
-        loading={loading}
-        scroll={{ x: 'max-content' }}
-        pagination={{ current: page, total, pageSize, onChange: setPage, showSizeChanger: false }}
+            {canCreateReceipt && (
+              <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+                Create Goods Receipt
+              </Button>
+            )}
+          </Space>
+        }
       />
+      <Card>
+        <Row gutter={[12, 12]} align="middle" style={{ marginBottom: token.marginMD }}>
+          <Col flex="2 1 210px">
+            <Input
+              aria-label="Search goods receipts"
+              placeholder="Search receipts, POs, or GRNs"
+              prefix={<SearchOutlined style={{ color: token.colorTextSecondary }} />}
+              value={search}
+              onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+              allowClear
+            />
+          </Col>
+          <Col flex="0 1 232px">
+            {divisionFilter.divisionOptions.length > 1 ? (
+              <DivisionFilterSelect filter={divisionFilter} width={220} onChange={() => {
+                setFilterSupplier(undefined);
+                setPage(1);
+              }} />
+            ) : (
+              <Select
+                aria-label="Division"
+                placeholder="Division"
+                style={{ width: '100%' }}
+                value={divisionFilter.divisionOptions[0]?.value}
+                options={divisionFilter.divisionOptions}
+                loading={!divisionFilter.ready}
+                disabled
+              />
+            )}
+          </Col>
+          <Col flex="1 1 125px">
+            <Select
+              aria-label="Status"
+              placeholder="All Statuses"
+              allowClear
+              style={{ width: '100%' }}
+              value={filterStatus}
+              options={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
+              onChange={(value) => { setFilterStatus(value); setPage(1); }}
+            />
+          </Col>
+          <Col flex="1 1 160px">
+            <Select
+              aria-label="Supplier"
+              placeholder="All Suppliers"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              style={{ width: '100%' }}
+              value={filterSupplier}
+              options={supplierOptions}
+              onChange={(value) => { setFilterSupplier(value); setPage(1); }}
+            />
+          </Col>
+          <Col flex="2 1 235px">
+            <DatePicker.RangePicker
+              placeholder={['Receipt Date From', 'Receipt Date To']}
+              format="DD/MM/YYYY"
+              value={receiptDates}
+              onChange={(value) => { setReceiptDates(value); setPage(1); }}
+              style={{ width: '100%' }}
+            />
+          </Col>
+        </Row>
+
+        <Table
+          columns={columns}
+          dataSource={filteredReceipts}
+          rowKey="id"
+          loading={loading || !divisionFilter.ready}
+          scroll={{ x: 'max-content' }}
+          pagination={{ current: currentPage, total: filteredReceipts.length, pageSize, onChange: setPage, showSizeChanger: false }}
+        />
+      </Card>
 
       {/* Upgraded Desktop Draggable & Resizable Modal */}
       <DraggableResizableModal
         title={editingItem ? `Edit Goods Receipt: ${editingItem.receiptCode}` : "Create Goods Receipt (CGR)"}
-        subtitle={editingItem ? "✏️ Update goods receipt details, header references, or line items" : "🏬 Inbound stock reception with PO/PR verification, store stock balance & live order calculation"}
+        subtitle={editingItem ? "Update goods receipt details, header references, or line items" : "Inbound stock reception with PO/PR verification, store stock balance & live order calculation"}
         open={modalVisible}
         onCancel={() => {
           setModalVisible(false);
@@ -1412,7 +1523,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           </Button>
         </div>
       </Modal>
-    </Card>
+    </>
   );
 };
 
