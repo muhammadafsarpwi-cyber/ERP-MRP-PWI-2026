@@ -928,7 +928,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       render: (code, record) => (
         <a
           onClick={() => handleView(record)}
-          style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', textDecoration: 'underline' }}
+          style={{ fontWeight: 700, fontFamily: 'monospace', color: token.colorPrimaryText, textDecoration: 'underline' }}
         >
           {code}
         </a>
@@ -957,7 +957,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               <Tag color={t === 'URGENT' ? 'red' : 'blue'} style={{ margin: 0 }}>{t}</Tag>
             </Space>
             {origin === 'IMPORT' && (record.importCargoType || record.expectedEta) && (
-              <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>
+              <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
                 {[record.importCargoType, record.incoterm, record.expectedEta ? `ETA ${dayjs(record.expectedEta).format('DD MMM')}` : null].filter(Boolean).join(' • ')}
               </span>
             )}
@@ -1076,7 +1076,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         <Space direction="vertical" size={2}>
           <a
             onClick={() => handleView(record)}
-            style={{ fontWeight: 800, fontFamily: 'monospace', color: '#38bdf8', fontSize: 13.5, textDecoration: 'underline' }}
+            style={{ fontWeight: 800, fontFamily: 'monospace', color: token.colorPrimaryText, fontSize: 13.5, textDecoration: 'underline' }}
           >
             {code}
           </a>
@@ -1101,7 +1101,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
           <Tag color="purple" style={{ fontWeight: 700, fontSize: 12 }}>
             {dept || 'Raw Material Group'}
           </Tag>
-          <span style={{ fontSize: 11, color: '#94a3b8' }}>
+          <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
             {record.title || 'Dynamic Replenishment Sheet'}
           </span>
         </Space>
@@ -1115,10 +1115,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
         const lines = record.lines || [];
         return (
           <Space direction="vertical" size={2}>
-            <div style={{ fontWeight: 600, color: '#f1f5f9' }}>
+            <div style={{ fontWeight: 600, color: token.colorText }}>
               {lines.length} Raw Material Item{lines.length === 1 ? '' : 's'} Consolidated
             </div>
-            <div style={{ fontSize: 11, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ fontSize: 11, color: token.colorWarningText, display: 'flex', alignItems: 'center', gap: 4 }}>
               <AlertOutlined /> Stock below calculated Safety Buffer Line
             </div>
           </Space>
@@ -1137,7 +1137,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         );
         return (
           <div style={{ textAlign: 'right' }}>
-            <span style={{ fontWeight: 800, fontFamily: 'monospace', color: '#10b981', fontSize: 14 }}>
+            <span style={{ fontWeight: 800, fontFamily: 'monospace', color: token.colorSuccessText, fontSize: 14 }}>
               PKR {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
             </span>
           </div>
@@ -1153,7 +1153,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
           <Tag color="gold" style={{ fontWeight: 700 }}>
             {record.status === 'DRAFT' ? 'AWAITING APPROVAL' : record.status}
           </Tag>
-          <span style={{ fontSize: 11, color: '#64748b' }}>
+          <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
             {dayjs(record.createdAt).format('DD/MM/YYYY HH:mm')}
           </span>
         </Space>
@@ -1169,7 +1169,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
             size="small"
             icon={<SlidersOutlined />}
             onClick={() => handleOpenAdjustModal(record)}
-            style={{ borderColor: '#64748b', fontWeight: 600 }}
+            style={{ borderColor: token.colorBorder, fontWeight: 600 }}
           >
             Review & Adjust
           </Button>
@@ -1204,9 +1204,9 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const renderSystemPrExpanded = (record: any) => {
     const lines = record.lines || [];
     return (
-      <div style={{ padding: '14px 18px', background: 'rgba(15, 23, 42, 0.65)', borderRadius: 8, border: '1px solid rgba(56, 189, 248, 0.25)', margin: '4px 0' }}>
+      <div style={{ padding: '14px 18px', background: token.colorFillAlter, borderRadius: 8, border: `1px solid ${token.colorBorder}`, margin: '4px 0' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: token.colorPrimaryText, display: 'flex', alignItems: 'center', gap: 6 }}>
             <PartitionOutlined />
             <span>Deficit Breakdown & Dynamic Calculation Diagnostics</span>
           </div>
@@ -1231,7 +1231,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               key: 'code',
               width: 140,
               render: (_, l: any) => (
-                <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#e2e8f0' }}>
+                <span style={{ fontFamily: 'monospace', fontWeight: 700, color: token.colorText }}>
                   {l.item?.itemCode || l.itemCode || 'RM'}
                 </span>
               ),
@@ -1240,7 +1240,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               title: 'Raw Material Name',
               key: 'name',
               render: (_, l: any) => (
-                <span style={{ fontWeight: 600, color: '#f8fafc' }}>
+                <span style={{ fontWeight: 600, color: token.colorText }}>
                   {l.justification || l.item?.name || l.itemName}
                 </span>
               ),
@@ -1257,7 +1257,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               width: 180,
               align: 'right',
               render: (q) => (
-                <span style={{ fontWeight: 800, color: '#38bdf8', fontSize: 13.5, fontFamily: 'monospace' }}>
+                <span style={{ fontWeight: 800, color: token.colorPrimaryText, fontSize: 13.5, fontFamily: 'monospace' }}>
                   {Number(q || 0).toLocaleString()}
                 </span>
               ),
@@ -1278,7 +1278,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               render: (_, l: any) => {
                 const total = Number(l.estimatedTotalPrice || (Number(l.quantity || 0) * Number(l.estimatedUnitPrice || 0)));
                 return (
-                  <span style={{ fontWeight: 700, color: '#10b981', fontFamily: 'monospace' }}>
+                  <span style={{ fontWeight: 700, color: token.colorSuccessText, fontFamily: 'monospace' }}>
                     Rs {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                   </span>
                 );
@@ -1288,7 +1288,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               title: 'Engine Diagnostics',
               dataIndex: 'notes',
               key: 'notes',
-              render: (n) => <span style={{ fontSize: 11, color: '#94a3b8' }}>{n || 'Calculated via 3-Month Rolling Consumption'}</span>,
+              render: (n) => <span style={{ fontSize: 11, color: token.colorTextSecondary }}>{n || 'Calculated via 3-Month Rolling Consumption'}</span>,
             },
           ]}
         />
@@ -1320,7 +1320,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
             {
               label: (
                 <Space size={6}>
-                  <ThunderboltOutlined style={{ color: '#38bdf8' }} />
+                  <ThunderboltOutlined style={{ color: token.colorPrimaryText }} />
                   <span style={{ fontWeight: 700 }}>System-Generated Pending PRs</span>
                   {systemPrs.length > 0 && (
                     <Badge
@@ -1382,23 +1382,23 @@ const PurchaseRequisitionManagement: React.FC = () => {
               <Card
                 size="small"
                 style={{
-                  background: 'linear-gradient(135deg, rgba(2, 132, 199, 0.15), rgba(15, 23, 42, 0.6))',
-                  border: '1px solid rgba(56, 189, 248, 0.3)',
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorder}`,
                   borderRadius: 8,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div>
-                    <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
+                    <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
                       Replenishment Engine
                     </div>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: '#38bdf8', marginTop: 4 }}>
+                    <div style={{ fontSize: 18, fontWeight: 800, color: token.colorPrimaryText, marginTop: 4 }}>
                       3-Month Horizon
                     </div>
                   </div>
                   <Tag color="cyan" style={{ fontWeight: 700 }}>ACTIVE MODEL</Tag>
                 </div>
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 8 }}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 8 }}>
                   90-day stock consumption + FG sales demand
                 </div>
               </Card>
@@ -1408,23 +1408,23 @@ const PurchaseRequisitionManagement: React.FC = () => {
               <Card
                 size="small"
                 style={{
-                  background: 'linear-gradient(135deg, rgba(239, 68, 68, 0.12), rgba(15, 23, 42, 0.6))',
-                  border: '1px solid rgba(239, 68, 68, 0.3)',
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorder}`,
                   borderRadius: 8,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div>
-                    <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
+                    <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
                       Critical RM Deficits
                     </div>
-                    <div style={{ fontSize: 20, fontWeight: 800, color: '#f87171', marginTop: 4 }}>
+                    <div style={{ fontSize: 20, fontWeight: 800, color: token.colorErrorText, marginTop: 4 }}>
                       {systemKpis.lowStockRMsCount || 0} Material{systemKpis.lowStockRMsCount === 1 ? '' : 's'}
                     </div>
                   </div>
                   <Tag color="error" style={{ fontWeight: 700 }}>BELOW BUFFER</Tag>
                 </div>
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 8 }}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 8 }}>
                   Available stock &lt; calculated safety threshold
                 </div>
               </Card>
@@ -1434,23 +1434,23 @@ const PurchaseRequisitionManagement: React.FC = () => {
               <Card
                 size="small"
                 style={{
-                  background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(15, 23, 42, 0.6))',
-                  border: '1px solid rgba(245, 158, 11, 0.3)',
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorder}`,
                   borderRadius: 8,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div>
-                    <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
+                    <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
                       Pending System PRs
                     </div>
-                    <div style={{ fontSize: 20, fontWeight: 800, color: '#fbbf24', marginTop: 4 }}>
+                    <div style={{ fontSize: 20, fontWeight: 800, color: token.colorWarningText, marginTop: 4 }}>
                       {systemPrs.length} Sheet{systemPrs.length === 1 ? '' : 's'}
                     </div>
                   </div>
                   <Tag color="warning" style={{ fontWeight: 700 }}>AWAITING APPROVAL</Tag>
                 </div>
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 8 }}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 8 }}>
                   Grouped by raw material family & vendor profile
                 </div>
               </Card>
@@ -1460,23 +1460,23 @@ const PurchaseRequisitionManagement: React.FC = () => {
               <Card
                 size="small"
                 style={{
-                  background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(15, 23, 42, 0.6))',
-                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorder}`,
                   borderRadius: 8,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div>
-                    <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
+                    <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700, letterSpacing: 0.5 }}>
                       Procurement Outlay
                     </div>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: '#34d399', marginTop: 4, fontFamily: 'monospace' }}>
+                    <div style={{ fontSize: 18, fontWeight: 800, color: token.colorSuccessText, marginTop: 4, fontFamily: 'monospace' }}>
                       PKR {Math.round(systemKpis.totalEstimatedValue || 0).toLocaleString()}
                     </div>
                   </div>
                   <Tag color="success" style={{ fontWeight: 700 }}>SUGGESTED</Tag>
                 </div>
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 8 }}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 8 }}>
                   Total estimated value for pending replenishments
                 </div>
               </Card>
@@ -1488,16 +1488,16 @@ const PurchaseRequisitionManagement: React.FC = () => {
             message={
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontWeight: 700 }}>
-                  <ThunderboltOutlined style={{ marginRight: 6, color: '#38bdf8' }} />
+                  <ThunderboltOutlined style={{ marginRight: 6, color: token.colorPrimaryText }} />
                   Automated Purchase Requisition (PR) Engine Active
                 </span>
-                <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
                   One-click approval pushes directly to active Purchase Order (PO) ledger
                 </span>
               </div>
             }
             description={
-              <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.6, color: '#cbd5e1' }}>
+              <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.6, color: token.colorText }}>
                 <b>The Reorder Condition:</b> Triggered whenever <code>Current Available Stock &lt; Calculated Safety Stock Buffer</code>.
                 <br />
                 <b>Target Quantity Calculation:</b> <code>Suggested PR Purchase Qty = (3-Month Sales Forecast Qty + Safety Stock Buffer) - Current Available Stock</code>.
@@ -1507,7 +1507,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
             }
             type="info"
             showIcon
-            style={{ marginBottom: 16, background: 'rgba(2, 132, 199, 0.08)', borderColor: 'rgba(56, 189, 248, 0.25)' }}
+            style={{ marginBottom: 16, background: token.colorFillAlter, borderColor: token.colorBorder }}
           />
 
           {/* System-Generated Pending PRs Approval Table */}
@@ -1604,7 +1604,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         <Form form={form} layout="vertical">
           <Form.Item name="companyId" hidden><Input /></Form.Item>
 
-          <Card size="small" style={{ marginBottom: 14, background: 'rgba(255, 255, 255, 0.02)', borderColor: 'rgba(255, 255, 255, 0.1)' }}>
+          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter, borderColor: token.colorBorder }}>
             <Row gutter={16}>
               <Col span={6}>
                 <Form.Item
@@ -1627,7 +1627,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   name="divisionId"
                   label={
                     <span style={{ fontWeight: 600 }}>
-                      <ApartmentOutlined style={{ marginRight: 4, color: '#10b981' }} />
+                      <ApartmentOutlined style={{ marginRight: 4, color: token.colorSuccessText }} />
                       Division
                     </span>
                   }
@@ -1667,7 +1667,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   name="warehouseId"
                   label={
                     <span style={{ fontWeight: 600 }}>
-                      <ShopOutlined style={{ marginRight: 4, color: '#f59e0b' }} />
+                      <ShopOutlined style={{ marginRight: 4, color: token.colorWarningText }} />
                       Target Warehouse / Store
                     </span>
                   }
@@ -1697,7 +1697,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   name="department"
                   label={
                     <span style={{ fontWeight: 600 }}>
-                      <PartitionOutlined style={{ marginRight: 4, color: '#38bdf8' }} />
+                      <PartitionOutlined style={{ marginRight: 4, color: token.colorPrimaryText }} />
                       Department
                     </span>
                   }
@@ -2275,7 +2275,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       <DraggableResizableModal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <SlidersOutlined style={{ color: '#38bdf8', fontSize: 18 }} />
+            <SlidersOutlined style={{ color: token.colorPrimaryText, fontSize: 18 }} />
             <span>Review & Adjust System PR ({selectedSystemPr?.requisitionCode})</span>
           </div>
         }
@@ -2322,29 +2322,29 @@ const PurchaseRequisitionManagement: React.FC = () => {
       >
         <div style={{ padding: '4px 0' }}>
           {/* Header Card */}
-          <Card size="small" style={{ marginBottom: 14, background: 'rgba(15, 23, 42, 0.4)', borderColor: 'rgba(56, 189, 248, 0.2)' }}>
+          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter, borderColor: token.colorBorder }}>
             <Row gutter={16} align="middle">
               <Col span={8}>
-                <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700 }}>
                   Raw Material Family
                 </div>
-                <div style={{ fontSize: 15, fontWeight: 700, color: '#38bdf8', marginTop: 2 }}>
+                <div style={{ fontSize: 15, fontWeight: 700, color: token.colorPrimaryText, marginTop: 2 }}>
                   {selectedSystemPr?.department || 'Raw Materials'}
                 </div>
               </Col>
               <Col span={8}>
-                <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700 }}>
                   Replenishment Policy
                 </div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: '#f1f5f9', marginTop: 2 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: token.colorText, marginTop: 2 }}>
                   3-Month Rolling Sales & Consumption Model
                 </div>
               </Col>
               <Col span={8}>
-                <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700 }}>
                   Total Estimated Outlay
                 </div>
-                <div style={{ fontSize: 15, fontWeight: 800, color: '#10b981', marginTop: 2, fontFamily: 'monospace' }}>
+                <div style={{ fontSize: 15, fontWeight: 800, color: token.colorSuccessText, marginTop: 2, fontFamily: 'monospace' }}>
                   PKR {adjustLines.reduce((acc, l) => acc + (Number(l.quantity || 0) * Number(l.unitPrice || 0)), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                 </div>
               </Col>
@@ -2354,8 +2354,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
           {/* Supplier and Approval Notes row */}
           <Row gutter={16} style={{ marginBottom: 14 }}>
             <Col span={12}>
-              <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 600, color: '#cbd5e1' }}>
-                <ShoppingOutlined style={{ marginRight: 6, color: '#38bdf8' }} />
+              <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 600, color: token.colorText }}>
+                <ShoppingOutlined style={{ marginRight: 6, color: token.colorPrimaryText }} />
                 Assign Target Supplier / Vendor for PO
               </div>
               <Select
@@ -2371,8 +2371,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
               />
             </Col>
             <Col span={12}>
-              <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 600, color: '#cbd5e1' }}>
-                <FileTextOutlined style={{ marginRight: 6, color: '#38bdf8' }} />
+              <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 600, color: token.colorText }}>
+                <FileTextOutlined style={{ marginRight: 6, color: token.colorPrimaryText }} />
                 Approval Notes / Overrides
               </div>
               <Input
@@ -2384,7 +2384,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
           </Row>
 
           {/* Deficit Items Editable Grid */}
-          <div style={{ marginBottom: 8, fontSize: 12, fontWeight: 700, color: '#38bdf8' }}>
+          <div style={{ marginBottom: 8, fontSize: 12, fontWeight: 700, color: token.colorPrimaryText }}>
             Consolidated Deficit Items (Quantities & Rates Override Grid):
           </div>
           <Table
@@ -2403,13 +2403,13 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 dataIndex: 'itemCode',
                 key: 'itemCode',
                 width: 130,
-                render: (c) => <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#e2e8f0' }}>{c}</span>,
+                render: (c) => <span style={{ fontFamily: 'monospace', fontWeight: 700, color: token.colorText }}>{c}</span>,
               },
               {
                 title: 'Raw Material Name',
                 dataIndex: 'itemName',
                 key: 'itemName',
-                render: (n) => <span style={{ fontWeight: 600, color: '#f8fafc' }}>{n}</span>,
+                render: (n) => <span style={{ fontWeight: 600, color: token.colorText }}>{n}</span>,
               },
               {
                 title: 'UOM',
@@ -2476,7 +2476,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 render: (_, r) => {
                   const lineTotal = Number(r.quantity || 0) * Number(r.unitPrice || 0);
                   return (
-                    <span style={{ fontWeight: 800, color: '#10b981', fontFamily: 'monospace' }}>
+                    <span style={{ fontWeight: 800, color: token.colorSuccessText, fontFamily: 'monospace' }}>
                       Rs {lineTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </span>
                   );
