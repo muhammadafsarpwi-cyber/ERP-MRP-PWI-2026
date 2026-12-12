@@ -7,6 +7,12 @@ import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guar
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { ProcurementAuditInterceptor } from '../interceptors/procurement-audit.interceptor';
 
+/**
+ * Store users work on the same receipts, so the create / edit / receive /
+ * inspect / post handlers also accept the matching store.receive.* right (the
+ * same rights that gate /store/receipts). Cancel, reopen and delete stay
+ * procurement-only on purpose.
+ */
 @ApiTags('procurement/receipts')
 @Controller('procurement/receipts')
 @UseGuards(SupabaseJwtGuard)
@@ -25,7 +31,7 @@ export class GoodsReceiptController {
 
   @Post()
   @UseGuards(PermissionGuard)
-  @RequirePermission('procurement.receipt.create')
+  @RequirePermission('procurement.receipt.create', 'store.receive.create')
   @ApiOperation({ summary: 'Create goods receipt' })
   async create(@Body() dto: CreateGoodsReceiptDto, @Req() req: any) {
     const ctx = await this.service.buildOverrideContext(req);
@@ -59,7 +65,7 @@ export class GoodsReceiptController {
 
   @Patch(':id')
   @UseGuards(PermissionGuard)
-  @RequirePermission('procurement.receipt.update', 'procurement.receipt.create')
+  @RequirePermission('procurement.receipt.update', 'procurement.receipt.create', 'store.receive.update', 'store.receive.create')
   @ApiOperation({ summary: 'Update goods receipt' })
   async update(@Param('id') id: string, @Body() dto: UpdateGoodsReceiptDto, @Req() req: any) {
     const ctx = await this.service.buildOverrideContext(req);
@@ -80,7 +86,7 @@ export class GoodsReceiptController {
 
   @Patch(':id/receive')
   @UseGuards(PermissionGuard)
-  @RequirePermission('procurement.receipt.update', 'procurement.receipt.create')
+  @RequirePermission('procurement.receipt.update', 'procurement.receipt.create', 'store.receive.update', 'store.receive.create')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Mark goods receipt as received' })
   async receive(@Param('id') id: string, @Req() req: any) {
@@ -90,7 +96,7 @@ export class GoodsReceiptController {
 
   @Patch(':id/inspect')
   @UseGuards(PermissionGuard)
-  @RequirePermission('procurement.receipt.inspect')
+  @RequirePermission('procurement.receipt.inspect', 'store.receive.update', 'store.receive.create')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Inspect goods receipt' })
   async inspect(@Param('id') id: string, @Req() req: any) {
@@ -100,7 +106,7 @@ export class GoodsReceiptController {
 
   @Patch(':id/accept')
   @UseGuards(PermissionGuard)
-  @RequirePermission('procurement.receipt.inspect')
+  @RequirePermission('procurement.receipt.inspect', 'store.receive.update', 'store.receive.create')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Accept goods receipt' })
   async accept(@Param('id') id: string, @Req() req: any) {
@@ -110,7 +116,7 @@ export class GoodsReceiptController {
 
   @Patch(':id/reject')
   @UseGuards(PermissionGuard)
-  @RequirePermission('procurement.receipt.inspect')
+  @RequirePermission('procurement.receipt.inspect', 'store.receive.update', 'store.receive.create')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reject goods receipt' })
   async reject(@Param('id') id: string, @Req() req: any) {
@@ -122,7 +128,7 @@ export class GoodsReceiptController {
   @RequireOrgScope()
   @UseGuards(OrgScopeGuard)
   @UseGuards(PermissionGuard)
-  @RequirePermission('procurement.receipt.post')
+  @RequirePermission('procurement.receipt.post', 'store.receive.post')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Post goods receipt' })
   async post(@Param('id') id: string, @Req() req: any) {

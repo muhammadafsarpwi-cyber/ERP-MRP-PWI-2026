@@ -1839,12 +1839,12 @@ const PurchaseRequisitionManagement: React.FC = () => {
         title={
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', paddingRight: 24 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <FileTextOutlined style={{ color: '#38bdf8', fontSize: 20 }} />
+              <FileTextOutlined style={{ color: token.colorPrimaryText, fontSize: 20 }} />
               <div>
-                <span style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+                <span style={{ fontSize: 16, fontWeight: 700, color: token.colorText }}>
                   Purchase Requisition Voucher
                 </span>
-                <span style={{ marginLeft: 10, fontFamily: 'monospace', color: '#38bdf8', fontWeight: 700 }}>
+                <span style={{ marginLeft: 10, fontFamily: 'monospace', color: token.colorPrimaryText, fontWeight: 700 }}>
                   {viewingItem?.requisitionCode}
                 </span>
               </div>
@@ -1952,10 +1952,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 {/* 1. Executive Banner */}
                 <div
                   style={{
-                    background: 'linear-gradient(135deg, rgba(15,23,42,0.85) 0%, rgba(30,41,59,0.85) 100%)',
+                    background: token.colorFillAlter,
                     borderRadius: 8,
                     padding: '16px 20px',
-                    border: '1px solid rgba(148,163,184,0.2)',
+                    border: `1px solid ${token.colorBorder}`,
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
@@ -1963,10 +1963,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', letterSpacing: 1, textTransform: 'uppercase' }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: token.colorPrimaryText, letterSpacing: 1, textTransform: 'uppercase' }}>
                       {getCompanyName()} • PROCUREMENT
                     </div>
-                    <div style={{ fontSize: 17, fontWeight: 700, color: '#f8fafc', marginTop: 3 }}>
+                    <div style={{ fontSize: 17, fontWeight: 700, color: token.colorText, marginTop: 3 }}>
                       {viewingItem.title || 'Purchase Requisition'}
                     </div>
                   </div>
@@ -1974,14 +1974,14 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <div
                       style={{
-                        background: 'rgba(56,189,248,0.12)',
-                        border: '1px solid rgba(56,189,248,0.3)',
+                        background: token.colorBgContainer,
+                        border: `1px solid ${token.colorBorder}`,
                         borderRadius: 6,
                         padding: '4px 12px',
                         fontFamily: 'monospace',
                         fontSize: 16,
                         fontWeight: 800,
-                        color: '#38bdf8',
+                        color: token.colorPrimaryText,
                       }}
                     >
                       {viewingItem.requisitionCode}
@@ -1998,10 +1998,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 {/* 2. Visual Workflow Stepper */}
                 <div
                   style={{
-                    background: 'rgba(15,23,42,0.4)',
+                    background: token.colorFillAlter,
                     padding: '12px 20px',
                     borderRadius: 8,
-                    border: '1px solid rgba(148,163,184,0.12)',
+                    border: `1px solid ${token.colorBorder}`,
                     marginBottom: 16,
                   }}
                 >
@@ -2026,31 +2026,31 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   {/* Left Column: Organization & Plant */}
                   <div
                     style={{
-                      background: 'rgba(30,41,59,0.35)',
+                      background: token.colorFillAlter,
                       borderRadius: 8,
                       padding: '14px 18px',
-                      border: '1px solid rgba(148,163,184,0.15)',
+                      border: `1px solid ${token.colorBorder}`,
                     }}
                   >
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: token.colorPrimaryText, textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
                       <ApartmentOutlined /> Organization & Plant
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Requesting Dept:</span>
-                        <span style={{ color: '#f8fafc', fontSize: 13, fontWeight: 700 }}>{viewingItem.department || '—'}</span>
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Requesting Dept:</span>
+                        <span style={{ color: token.colorText, fontSize: 13, fontWeight: 700 }}>{viewingItem.department || '—'}</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Plant / Division:</span>
-                        <span style={{ color: '#f8fafc', fontSize: 13, fontWeight: 500 }}>{meta.division}</span>
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Plant / Division:</span>
+                        <span style={{ color: token.colorText, fontSize: 13, fontWeight: 500 }}>{meta.division}</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Target Store / WH:</span>
-                        <span style={{ color: '#f8fafc', fontSize: 13, fontWeight: 500 }}>{meta.store}</span>
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Target Store / WH:</span>
+                        <span style={{ color: token.colorText, fontSize: 13, fontWeight: 500 }}>{meta.store}</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Project Code:</span>
-                        <span style={{ color: '#cbd5e1', fontSize: 13, fontFamily: 'monospace' }}>{viewingItem.projectCode || '—'}</span>
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Project Code:</span>
+                        <span style={{ color: token.colorText, fontSize: 13, fontFamily: 'monospace' }}>{viewingItem.projectCode || '—'}</span>
                       </div>
                     </div>
                   </div>
@@ -2058,39 +2058,39 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   {/* Right Column: Procurement & Delivery */}
                   <div
                     style={{
-                      background: 'rgba(30,41,59,0.35)',
+                      background: token.colorFillAlter,
                       borderRadius: 8,
                       padding: '14px 18px',
-                      border: '1px solid rgba(148,163,184,0.15)',
+                      border: `1px solid ${token.colorBorder}`,
                     }}
                   >
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: token.colorPrimaryText, textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
                       <ShopOutlined /> Procurement Timeline
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Priority Level:</span>
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Priority Level:</span>
                         <Tag color={viewingItem.requestType === 'URGENT' ? 'red' : 'blue'} style={{ fontWeight: 700, margin: 0 }}>
                           {viewingItem.requestType || 'STANDARD'}
                         </Tag>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Sourcing Origin:</span>
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Sourcing Origin:</span>
                         <Tag color={meta.origin === 'IMPORT' ? 'purple' : 'cyan'} style={{ fontWeight: 700, margin: 0 }}>
                           {meta.origin}
                         </Tag>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Required Delivery:</span>
-                        <span style={{ color: '#f8fafc', fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <CalendarOutlined style={{ color: '#38bdf8' }} />
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Required Delivery:</span>
+                        <span style={{ color: token.colorText, fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <CalendarOutlined style={{ color: token.colorPrimaryText }} />
                           {viewingItem.requestedDeliveryDate ? dayjs(viewingItem.requestedDeliveryDate).format('DD/MM/YYYY') : '—'}
                         </span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center' }}>
-                        <span style={{ width: 150, color: '#94a3b8', fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Date Created:</span>
-                        <span style={{ color: '#cbd5e1', fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <ClockCircleOutlined style={{ color: '#94a3b8' }} />
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Date Created:</span>
+                        <span style={{ color: token.colorText, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <ClockCircleOutlined style={{ color: token.colorTextSecondary }} />
                           {viewingItem.createdAt ? dayjs(viewingItem.createdAt).format('DD/MM/YYYY HH:mm') : '—'}
                         </span>
                       </div>
@@ -2103,17 +2103,17 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   <div
                     style={{
                       marginBottom: 10,
-                      background: 'rgba(56,189,248,0.06)',
-                      border: '1px solid rgba(56,189,248,0.25)',
-                      borderLeft: '4px solid #38bdf8',
+                      background: token.colorFillAlter,
+                      border: `1px solid ${token.colorBorder}`,
+                      borderLeft: `4px solid ${token.colorPrimary}`,
                       borderRadius: '0 8px 8px 0',
                       padding: '10px 16px',
                     }}
                   >
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: token.colorPrimaryText, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
                       Purpose / Justification of Requirement
                     </div>
-                    <div style={{ color: '#f8fafc', fontSize: 13.5, fontWeight: 500 }}>
+                    <div style={{ color: token.colorText, fontSize: 13.5, fontWeight: 500 }}>
                       {viewingItem.description}
                     </div>
                   </div>
@@ -2123,17 +2123,17 @@ const PurchaseRequisitionManagement: React.FC = () => {
                   <div
                     style={{
                       marginBottom: 14,
-                      background: 'rgba(245,158,11,0.06)',
-                      border: '1px solid rgba(245,158,11,0.25)',
-                      borderLeft: '4px solid #f59e0b',
+                      background: token.colorFillAlter,
+                      border: `1px solid ${token.colorBorder}`,
+                      borderLeft: `4px solid ${token.colorWarning}`,
                       borderRadius: '0 8px 8px 0',
                       padding: '10px 16px',
                     }}
                   >
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#f59e0b', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: token.colorWarningText, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
                       Internal Procurement & Store Instructions
                     </div>
-                    <div style={{ color: '#e2e8f0', fontSize: 13, whiteSpace: 'pre-wrap' }}>
+                    <div style={{ color: token.colorText, fontSize: 13, whiteSpace: 'pre-wrap' }}>
                       {meta.cleanNotes}
                     </div>
                   </div>
@@ -2142,12 +2142,12 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 {/* 5. Requisition Items Table */}
                 <div style={{ marginTop: 14 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                    <span style={{ fontSize: 13.5, fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <FileTextOutlined style={{ color: '#38bdf8' }} />
+                    <span style={{ fontSize: 13.5, fontWeight: 700, color: token.colorText, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <FileTextOutlined style={{ color: token.colorPrimaryText }} />
                       Requisition Items ({viewingItem.lines?.length || 0})
                     </span>
-                    <span style={{ fontSize: 12, color: '#94a3b8' }}>
-                      Currency: <strong style={{ color: '#f8fafc' }}>PKR (Pakistani Rupee)</strong>
+                    <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                      Currency: <strong style={{ color: token.colorText }}>PKR (Pakistani Rupee)</strong>
                     </span>
                   </div>
 
@@ -2162,7 +2162,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                         title: '#',
                         width: 45,
                         align: 'center',
-                        render: (_, __, idx) => <span style={{ color: '#94a3b8', fontWeight: 600 }}>{idx + 1}</span>,
+                        render: (_, __, idx) => <span style={{ color: token.colorTextSecondary, fontWeight: 600 }}>{idx + 1}</span>,
                       },
                       {
                         title: 'Item Description & Technical Specifications',
@@ -2170,11 +2170,11 @@ const PurchaseRequisitionManagement: React.FC = () => {
                         key: 'justification',
                         render: (t, r: any) => (
                           <div>
-                            <div style={{ fontWeight: 600, fontSize: 13.5, color: '#f8fafc' }}>
+                            <div style={{ fontWeight: 600, fontSize: 13.5, color: token.colorText }}>
                               {t || r.description || r.item?.name || r.item?.itemCode || '—'}
                             </div>
                             {r.item?.itemCode && (
-                              <div style={{ fontSize: 11, color: '#38bdf8', fontFamily: 'monospace' }}>
+                              <div style={{ fontSize: 11, color: token.colorPrimaryText, fontFamily: 'monospace' }}>
                                 Code: {r.item.itemCode}
                               </div>
                             )}
@@ -2188,7 +2188,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                         width: 120,
                         align: 'right',
                         render: (q) => (
-                          <span style={{ fontWeight: 700, fontSize: 14, color: '#38bdf8' }}>
+                          <span style={{ fontWeight: 700, fontSize: 14, color: token.colorPrimaryText }}>
                             {Number(q || 0).toLocaleString()}
                           </span>
                         ),
@@ -2225,7 +2225,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                         render: (_, r: any) => {
                           const total = Number(r.estimatedTotalPrice || (Number(r.quantity || 0) * Number(r.estimatedUnitPrice || 0)));
                           return (
-                            <span style={{ fontWeight: 700, fontFamily: 'monospace', fontSize: 13.5, color: '#10b981' }}>
+                            <span style={{ fontWeight: 700, fontFamily: 'monospace', fontSize: 13.5, color: token.colorSuccessText }}>
                               Rs {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                             </span>
                           );
@@ -2241,21 +2241,21 @@ const PurchaseRequisitionManagement: React.FC = () => {
                         totalQty += Number(r.quantity || 0);
                       });
                       return (
-                        <Table.Summary.Row style={{ background: 'rgba(15, 23, 42, 0.6)', fontWeight: 700 }}>
+                        <Table.Summary.Row style={{ background: token.colorFillAlter, fontWeight: 700 }}>
                           <Table.Summary.Cell index={0} colSpan={2} align="right">
-                            <span style={{ color: '#94a3b8', fontSize: 13 }}>Summary ({pageData.length} item{pageData.length === 1 ? '' : 's'}):</span>
+                            <span style={{ color: token.colorTextSecondary, fontSize: 13 }}>Summary ({pageData.length} item{pageData.length === 1 ? '' : 's'}):</span>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={1} align="right">
-                            <span style={{ color: '#38bdf8', fontSize: 14 }}>
+                            <span style={{ color: token.colorPrimaryText, fontSize: 14 }}>
                               {totalQty.toLocaleString()}
                             </span>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={2} colSpan={2} align="right">
-                            <span style={{ color: '#94a3b8', fontSize: 13 }}>Grand Total Estimated:</span>
+                            <span style={{ color: token.colorTextSecondary, fontSize: 13 }}>Grand Total Estimated:</span>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={3} align="right">
-                            <div style={{ background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 6, padding: '4px 10px', display: 'inline-block' }}>
-                              <span style={{ color: '#10b981', fontSize: 15, fontWeight: 800 }}>
+                            <div style={{ background: token.colorBgContainer, border: `1px solid ${token.colorBorder}`, borderRadius: 6, padding: '4px 10px', display: 'inline-block' }}>
+                              <span style={{ color: token.colorSuccessText, fontSize: 15, fontWeight: 800 }}>
                                 PKR {totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                               </span>
                             </div>

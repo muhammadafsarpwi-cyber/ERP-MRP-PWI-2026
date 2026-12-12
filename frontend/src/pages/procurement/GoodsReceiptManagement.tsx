@@ -144,12 +144,29 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     REJECTED: token.colorErrorText,
     POSTED: token.colorPrimaryText,
   };
-  const { can, user, allowedDivisions, divisionsUnrestricted } = usePermission();
+  const { can, canAny, permissions, isAdmin, user, allowedDivisions, divisionsUnrestricted } = usePermission();
   const divisionFilter = useDivisionFilter({ defaultAll: true });
   const useStoreApi = store && (can('store.receive.view') || !can('procurement.receipt.view'));
   const receiptEndpoint = useStoreApi ? '/store/receipts' : '/procurement/receipts';
-  const canCreateReceipt = !useStoreApi || can('store.receive.create');
-  const canEditReceipt = !useStoreApi || can('procurement.receipt.update') || can('procurement.receipt.create');
+  // Mirrors the backend guards. Until the permission list is known the server decides.
+  const permits = (...codes: string[]) => isAdmin || permissions.length === 0 || canAny(...codes);
+  const canCreateReceipt = useStoreApi
+    ? permits('store.receive.create')
+    : permits('procurement.receipt.create', 'store.receive.create');
+  const canEditReceipt = permits(
+    'procurement.receipt.update', 'procurement.receipt.create', 'store.receive.update', 'store.receive.create',
+  );
+  const canReceiveReceipt = useStoreApi ? permits('store.receive.update', 'store.receive.create') : canEditReceipt;
+  const canInspectReceipt = useStoreApi
+    ? canReceiveReceipt
+    : permits('procurement.receipt.inspect', 'store.receive.update', 'store.receive.create');
+  const canPostReceipt = useStoreApi
+    ? permits('store.receive.post')
+    : permits('procurement.receipt.post', 'store.receive.post');
+  const canCancelReceipt = useStoreApi
+    ? permits('store.receive.update', 'store.receive.delete')
+    : permits('procurement.receipt.update', 'procurement.receipt.delete');
+  const canDeleteReceipt = permits(useStoreApi ? 'store.receive.delete' : 'procurement.receipt.delete');
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<GoodsReceipt[]>([]);
   const [loading, setLoading] = useState(false);
@@ -1055,7 +1072,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           )}
 
           {/* 5. Workflow Stage Actions */}
-          {record.status === 'DRAFT' && (
+          {canReceiveReceipt && record.status === 'DRAFT' && (
             <Button
               size="small"
               type="primary"
@@ -1066,7 +1083,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
               Receive
             </Button>
           )}
-          {record.status === 'RECEIVED' && (
+          {canInspectReceipt && record.status === 'RECEIVED' && (
             <Button
               size="small"
               type="primary"
@@ -1076,7 +1093,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
               Inspect
             </Button>
           )}
-          {record.status === 'INSPECTION' && (
+          {canInspectReceipt && record.status === 'INSPECTION' && (
             <>
               <Button
                 size="small"
@@ -1097,7 +1114,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
               </Button>
             </>
           )}
-          {record.status === 'ACCEPTED' && (
+          {canPostReceipt && record.status === 'ACCEPTED' && (
             <Button
               size="small"
               type="primary"
@@ -1109,7 +1126,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           )}
 
           {/* 6. Reverse / Cancel for POSTED */}
-          {!useStoreApi && record.status === 'POSTED' && (
+          {!useStoreApi && canCancelReceipt && record.status === 'POSTED' && (
             <Tooltip title="Reverse Stock & Cancel GRN">
               <button
                 type="button"
@@ -1136,12 +1153,14 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
             cancelStatuses={['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED']}
             noDelete={useStoreApi && record.status === 'POSTED'}
             deleteStatuses={[]}
+            canCancel={canCancelReceipt}
+            canDelete={canDeleteReceipt}
             reopenStatuses={['CANCELLED', 'REJECTED']}
             onDone={() => fetchData()}
           />
 
           {/* 7. Delete (allowed for DRAFT, REJECTED, CANCELLED) */}
-          {(record.status === 'DRAFT' || record.status === 'REJECTED' || record.status === 'CANCELLED') && (
+          {canDeleteReceipt && (record.status === 'DRAFT' || record.status === 'REJECTED' || record.status === 'CANCELLED') && (
             <Tooltip title="Delete Permanently">
               <button
                 type="button"
