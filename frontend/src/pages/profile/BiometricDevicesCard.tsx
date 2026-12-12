@@ -3,6 +3,7 @@ import { Alert, Button, Card, Divider, Input, List, Popconfirm, Space, Tag, Typo
 import { DeleteOutlined, MobileOutlined } from '@ant-design/icons';
 import { accentInk } from '../../theme/colorUtils';
 import { FingerprintIcon } from '../auth/BiometricLogin';
+import { detectDeviceLabel } from './deviceLabel';
 import {
   RegisteredPasskey,
   describePasskeyError,
@@ -34,7 +35,10 @@ const BiometricDevicesCard: React.FC<{ userId?: string }> = ({ userId }) => {
   const [loading, setLoading] = useState(true);
   const [registering, setRegistering] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const [deviceLabel, setDeviceLabel] = useState('');
+  const [detectedLabel, setDetectedLabel] = useState('');
+  /** null until the user edits the pre-filled name. */
+  const [editedLabel, setEditedLabel] = useState<string | null>(null);
+  const deviceLabel = editedLabel ?? detectedLabel;
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -52,12 +56,16 @@ const BiometricDevicesCard: React.FC<{ userId?: string }> = ({ userId }) => {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    void detectDeviceLabel().then(setDetectedLabel);
+  }, []);
+
   const register = async () => {
     setRegistering(true);
     setNotice(null);
     try {
-      await registerThisDevice(deviceLabel);
-      setDeviceLabel('');
+      await registerThisDevice(deviceLabel.trim() || detectedLabel);
+      setEditedLabel(null);
       setNotice({ type: 'success', text: 'Fingerprint login is ready on this device.' });
       await load();
     } catch (err) {
@@ -115,15 +123,15 @@ const BiometricDevicesCard: React.FC<{ userId?: string }> = ({ userId }) => {
           <Space wrap size={token.marginXS}>
             <Input
               value={deviceLabel}
-              onChange={(e) => setDeviceLabel(e.target.value)}
+              onChange={(e) => setEditedLabel(e.target.value)}
               onPressEnter={() => {
                 if (!registering) void register();
               }}
               maxLength={120}
               disabled={registering}
               prefix={<MobileOutlined style={{ color: token.colorTextSecondary }} />}
-              placeholder="Device name, e.g. Production Shift Mobile"
-              aria-label="Device name (optional)"
+              placeholder="Device name"
+              aria-label="Device name"
               style={{ width: 300, maxWidth: '100%' }}
             />
             <Button

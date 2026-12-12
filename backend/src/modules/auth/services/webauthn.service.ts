@@ -1,4 +1,13 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
@@ -18,6 +27,7 @@ import { isIP } from 'net';
 import { auditActorFromRequest, recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { withTransaction } from '../../../common/transaction.util';
+import { USER_PASSKEYS_SQL } from '../../../database/migrations/1838000000000-UserPasskeys';
 import { ErpUser } from '../../user/entities/erp-user.entity';
 import { ErpUserService } from '../../user/services/erp-user.service';
 import { PasskeyLoginOptionsDto, PasskeyLoginVerifyDto, PasskeyRegisterVerifyDto } from '../dto/passkey.dto';
@@ -56,7 +66,7 @@ const MAX_PENDING_CHALLENGES = 10_000;
 const LOGIN_FAILED = 'Fingerprint verification failed. Please try again or use your password.';
 
 @Injectable()
-export class WebAuthnService {
+export class WebAuthnService implements OnModuleInit {
   private readonly logger = new Logger(WebAuthnService.name);
 
   /**
@@ -66,6 +76,7 @@ export class WebAuthnService {
    * more than one backend instance.
    */
   private readonly challenges = new Map<string, PendingChallenge>();
+  private tableReady: Promise<void> | null = null;
 
   constructor(
     private readonly configService: ConfigService,
@@ -78,12 +89,39 @@ export class WebAuthnService {
     private readonly dataSource: DataSource,
   ) {}
 
+  /** Checked in the background, so a slow database never delays startup. */
+  onModuleInit(): void {
+    this.ensureTable().catch(() => undefined);
+  }
+
+  /**
+   * Creates `user_passkeys` when migration 1838 has not been applied (migrations
+   * are run by hand here). Looked up once per process; a failure is retried on
+   * the next request.
+   */
+  private ensureTable(): Promise<void> {
+    this.tableReady ??= (async () => {
+      const [{ found }] = await this.dataSource.query(`SELECT to_regclass('public.user_passkeys') IS NOT NULL AS found`);
+      if (found) return;
+      await withTransaction(this.dataSource, (manager) => manager.query(USER_PASSKEYS_SQL));
+      this.logger.log('Created the missing user_passkeys table');
+    })().catch((error: Error) => {
+      this.tableReady = null;
+      this.logger.error(`user_passkeys table is not available: ${error.message}`);
+      throw new ServiceUnavailableException(
+        'Fingerprint login is temporarily unavailable. Please try again shortly or use your password.',
+      );
+    });
+    return this.tableReady;
+  }
+
   // ------------------------------------------------------------------
   // Registration and device list (signed-in user)
   // ------------------------------------------------------------------
 
   async registrationOptions(req: any): Promise<PublicKeyCredentialCreationOptionsJSON> {
     const { origin, rpID } = this.relyingParty(req);
+    await this.ensureTable();
     const user = await this.currentUser(req);
     const existing = await this.passkeyRepository.find({ where: { userId: user.id } });
 
@@ -181,6 +219,7 @@ export class WebAuthnService {
   }
 
   async list(req: any) {
+    await this.ensureTable();
     const user = await this.currentUser(req);
     const rows = await this.passkeyRepository.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
     return rows.map(toPublicPasskey);
@@ -209,6 +248,7 @@ export class WebAuthnService {
 
   async loginOptions(req: any, dto: PasskeyLoginOptionsDto): Promise<PublicKeyCredentialRequestOptionsJSON> {
     const { origin, rpID } = this.relyingParty(req);
+    await this.ensureTable();
     const credentialIds = dto.credentialIds?.length ? dto.credentialIds : null;
 
     let allowed: UserPasskey[] = [];
