@@ -3,8 +3,10 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { auditActorFromRequest, recordActivityLog } from '../../../common/utils/activity-log.util';
 
-/** Failures allowed inside the window before the cooldown starts. */
-const MAX_FAILURES = 3;
+/** Failures inside the window that start the cooldown for one identifier on one IP. */
+const MAX_USER_FAILURES = 3;
+/** Same for a whole IP: higher, because the factory shares one internet connection. */
+const MAX_IP_FAILURES = 20;
 const FAILURE_WINDOW_MS = 60_000;
 const COOLDOWN_MS = 5 * 60_000;
 const MAX_TRACKED_KEYS = 50_000;
@@ -19,9 +21,9 @@ interface AttemptState {
 export type LoginMethod = 'password' | 'fingerprint';
 
 /**
- * Failed-login limit for password and fingerprint sign-in: after 3 failures in
- * 60 seconds, the identifier on that IP address, and the IP address itself, are
- * blocked for 5 minutes. A successful login clears both counters.
+ * Failed-login limit for password and fingerprint sign-in. Within 60 seconds,
+ * 3 failures block that identifier on that IP address, and 20 failures block
+ * the whole IP address, for 5 minutes. A successful login clears both counters.
  *
  * Runs in every environment, unlike AuthRateLimitGuard, which limits request
  * volume. State lives in this process; use a shared store before running more
@@ -52,7 +54,7 @@ export class LoginAttemptService {
     }
 
     const user = this.stateOf(userKey);
-    if (recentFailures(user) + user.pending >= MAX_FAILURES) {
+    if (recentFailures(user) + user.pending >= MAX_USER_FAILURES) {
       throw new HttpException(
         'A login for this account is already being checked. Please wait a moment and try again.',
         HttpStatus.TOO_MANY_REQUESTS,
@@ -67,13 +69,15 @@ export class LoginAttemptService {
       return result;
     } catch (error) {
       if (error instanceof UnauthorizedException) {
-        const nowBlocked = [ipKey, userKey].map((key) => this.recordFailure(key)).some(Boolean);
+        const userBlocked = this.recordFailure(userKey, MAX_USER_FAILURES);
+        const ipBlocked = this.recordFailure(ipKey, MAX_IP_FAILURES);
+        const blocked = ipBlocked ? 'this IP address' : userBlocked ? 'this login' : null;
         this.audit(
           req,
           'LOGIN_FAILED',
           method,
           identifier,
-          `Failed ${method} login${nowBlocked ? '; further attempts blocked for 5 minutes' : ''}`,
+          `Failed ${method} login${blocked ? `; ${blocked} is blocked for 5 minutes` : ''}`,
         );
       }
       throw error;
@@ -92,13 +96,13 @@ export class LoginAttemptService {
   }
 
   /** Returns true when this failure starts the cooldown. */
-  private recordFailure(key: string): boolean {
+  private recordFailure(key: string, maxFailures: number): boolean {
     const now = Date.now();
     const state = this.stateOf(key);
     if (state.blockedUntil > now) return false;
     state.failures = state.failures.filter((at) => at > now - FAILURE_WINDOW_MS);
     state.failures.push(now);
-    if (state.failures.length < MAX_FAILURES) return false;
+    if (state.failures.length < maxFailures) return false;
     state.failures = [];
     state.blockedUntil = now + COOLDOWN_MS;
     return true;
