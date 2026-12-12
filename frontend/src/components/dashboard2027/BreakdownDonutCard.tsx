@@ -4,37 +4,46 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import type { DashboardTopCustomersResponse, ProductionSummary } from '../../services/dashboardService';
 import { fmtCompact, fmtQty } from '../dashboard/dashboardShared';
 import { BentoCard, DarkTooltip } from './primitives';
+import StageDowntimeModal from './StageDowntimeModal';
 import { manufacturingDepartments } from './dashboard2027Data';
+import type { Dashboard2027Filters, PeriodRange } from './dashboard2027Data';
 
 type View = 'Department' | 'Status';
-interface Slice { name: string; value: number; lead: boolean }
+interface Slice { name: string; value: number; lead: boolean; stageId?: string }
 
 interface BreakdownDonutCardProps {
   summary: ProductionSummary | null;
   orderLoad: DashboardTopCustomersResponse['summary'] | null;
   orderUnit: string;
-  /** Applied division: only its departments are plotted. */
-  divisionId?: string;
+  /** Applied filters: only the departments of their division are plotted. */
+  filters: Dashboard2027Filters | null;
+  range: PeriodRange | null;
+  periodLabel: string;
   /** Identifies the applied filters, so the chart never carries over a hover from earlier data. */
   scopeKey: string;
   loading: boolean;
 }
 
 /**
- * Two-tone donut: the leading part in the theme accent, the rest neutral.
+ * Two-tone donut: the largest part in the theme accent, the rest neutral.
+ * Departments follow the process order, and opening one shows its downtime.
  * Departments are compared by production entries because their quantities are
  * recorded in different units and cannot be added together.
  */
 const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({
-  summary, orderLoad, orderUnit, divisionId, scopeKey, loading,
+  summary, orderLoad, orderUnit, filters, range, periodLabel, scopeKey, loading,
 }) => {
   const { token } = theme.useToken();
   const [view, setView] = useState<View>('Department');
+  const [openStage, setOpenStage] = useState<{ id: string; name: string } | null>(null);
+
+  const departments = manufacturingDepartments(summary, filters?.divisionId);
+  const mostEntries = Math.max(0, ...departments.map((d) => d.entryCount));
 
   const slices: Slice[] = view === 'Department'
-    ? manufacturingDepartments(summary, divisionId)
-      .sort((a, b) => b.entryCount - a.entryCount)
-      .map((d, i) => ({ name: d.departmentName, value: d.entryCount, lead: i === 0 }))
+    ? departments.map((d) => ({
+      name: d.departmentName, value: d.entryCount, lead: d.entryCount === mostEntries, stageId: d.departmentId,
+    }))
     : [
       { name: 'Dispatched', value: orderLoad?.totalSoldGross ?? 0, lead: true },
       { name: 'Pending', value: orderLoad?.remainingBalanceGross ?? 0, lead: false },
@@ -44,6 +53,9 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({
   const unit = view === 'Department' ? 'entries' : orderUnit;
   const colorOf = (slice: Slice) => (slice.lead ? token.colorPrimary : token.colorTextTertiary);
   const share = (value: number) => `${((value / total) * 100).toFixed(1)}%`;
+  const open = (slice?: Slice) => {
+    if (slice?.stageId) setOpenStage({ id: slice.stageId, name: slice.name });
+  };
   const missing = view === 'Department' ? !summary : !orderLoad;
   // Recharts keeps its hovered segment when only the data changes: remount instead.
   const chartKey = [scopeKey, view, ...slices.map((s) => `${s.name}:${s.value}`)].join('|');
@@ -54,7 +66,7 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({
   return (
     <BentoCard
       title={view === 'Department' ? 'Department Breakdown' : 'Order Status Breakdown'}
-      subtitle={view === 'Department' ? 'Share of manufacturing entries' : 'Open and new orders in this period'}
+      subtitle={view === 'Department' ? 'Entries in process order. Select a stage for its downtime.' : 'Open and new orders in this period'}
       loading={loading}
       empty={empty}
       extra={(
@@ -86,6 +98,8 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({
                 data={slices}
                 dataKey="value"
                 nameKey="name"
+                onClick={(_, index) => open(slices[index])}
+                style={{ cursor: view === 'Department' ? 'pointer' : undefined }}
                 innerRadius={56}
                 outerRadius={88}
                 startAngle={90}
@@ -117,18 +131,44 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({
           </ResponsiveContainer>
         </div>
         <ul style={{ listStyle: 'none', margin: 0, padding: 0, width: '100%', maxHeight: 220, overflowY: 'auto' }}>
-          {slices.map((slice) => (
-            <li key={slice.name} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0' }}>
-              <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: colorOf(slice) }} />
-              <span style={{ flex: 1, minWidth: 0, color: token.colorText }}>{slice.name}</span>
-              <span style={{ color: token.colorText, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{fmtQty(slice.value)}</span>
-              <span style={{ width: 48, textAlign: 'right', color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
-                {share(slice.value)}
-              </span>
-            </li>
-          ))}
+          {slices.map((slice, index) => {
+            const row = (
+              <>
+                <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: colorOf(slice) }} />
+                <span style={{ flex: 1, minWidth: 0, color: token.colorText }}>
+                  {slice.stageId ? `${index + 1}. ${slice.name}` : slice.name}
+                </span>
+                <span style={{ color: token.colorText, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{fmtQty(slice.value)}</span>
+                <span style={{ width: 48, textAlign: 'right', color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                  {share(slice.value)}
+                </span>
+              </>
+            );
+            return (
+              <li key={slice.stageId ?? slice.name}>
+                {slice.stageId ? (
+                  <button
+                    type="button"
+                    className="d27-stage"
+                    aria-label={`Show downtime for ${slice.name}`}
+                    onClick={() => open(slice)}
+                    style={{ '--d27-stage-hover': token.colorFillTertiary, '--d27-stage-focus': token.colorPrimary } as React.CSSProperties}
+                  >
+                    {row}
+                  </button>
+                ) : <div className="d27-stage">{row}</div>}
+              </li>
+            );
+          })}
         </ul>
       </div>
+      <StageDowntimeModal
+        stage={openStage}
+        filters={filters}
+        range={range}
+        periodLabel={periodLabel}
+        onClose={() => setOpenStage(null)}
+      />
     </BentoCard>
   );
 };

@@ -29,6 +29,7 @@ import {
   DashboardSalesOrderRow,
   DashboardTopCustomersResponse,
 } from './dashboard-sales-top.util';
+import { loadStageDowntime, StageDowntime, StageDowntimeFilters } from './dashboard-downtime.util';
 import { lowStockThresholdFactor } from '../../../common/utils/company-settings.util';
 import { isLooseNippleItem } from '../../sales/services/fgr-available.util';
 
@@ -683,6 +684,11 @@ export class DashboardService {
     applyDivisionScopeFilter(qb, 'pe.divisionId', filters?.allowedDivisionIds);
     const row = await qb.getRawOne<{ lastEntryDate: string | null }>();
     return { lastEntryDate: row?.lastEntryDate ?? null };
+  }
+
+  /** Downtime of one stage by reason. Read only. */
+  async getStageDowntime(companyId: string, filters: StageDowntimeFilters): Promise<StageDowntime> {
+    return loadStageDowntime(this.entryRepo.manager, companyId, filters);
   }
 
   async getProductionSummary(companyId: string, filters?: DashboardFilters) {

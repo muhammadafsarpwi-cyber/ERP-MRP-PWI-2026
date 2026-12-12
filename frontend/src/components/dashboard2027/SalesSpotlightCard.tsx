@@ -72,7 +72,7 @@ const SalesSpotlightCard: React.FC<SalesSpotlightCardProps> = ({ dispatch, sales
         headline={dispatch && `${fmtQty(Math.round(dispatch.quantity))} ${dispatch.unit}`}
         exact={dispatch?.total}
         caption={dispatch
-          ? `${dispatch.unit === 'M' ? '' : `${dispatch.total} · `}${plural(dispatch.deliveryCount, 'delivery', 'deliveries')}`
+          ? `${dispatch.packages ? `${dispatch.packages} · ` : ''}${plural(dispatch.deliveryCount, 'delivery', 'deliveries')}`
           : 'Delivery notes could not be loaded'}
         change={null}
         detail={dispatch ? valueText(dispatch) : ''}

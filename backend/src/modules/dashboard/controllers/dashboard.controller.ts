@@ -14,6 +14,9 @@ import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guar
 import { DivisionScopeGuard, divisionFilterFromRequest } from '../../auth/guards/division-scope.guard';
 import { DashboardService } from '../services/dashboard.service';
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 @ApiTags('dashboard')
 @Controller('dashboard')
 @UseGuards(SupabaseJwtGuard, OrgScopeGuard, DivisionScopeGuard)
@@ -154,6 +157,40 @@ export class DashboardController {
       divisionId,
       dateFrom,
       dateTo,
+      allowedDivisionIds: this.divisions(req),
+    });
+    return { success: true, data };
+  }
+
+  @Get('production/downtime-reasons')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('workspace.dashboard.view', 'manufacturing.dashboard.view', 'manufacturing.production.entries.view')
+  @ApiQuery({ name: 'departmentId', required: true })
+  @ApiQuery({ name: 'divisionId', required: false })
+  @ApiQuery({ name: 'sectionId', required: false })
+  @ApiQuery({ name: 'shiftId', required: false })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiOperation({ summary: 'Downtime hours of one stage by reason, with its maintenance job cards (read only)' })
+  async stageDowntime(
+    @Req() req: any,
+    @Query('departmentId') departmentId?: string,
+    @Query('divisionId') divisionId?: string,
+    @Query('sectionId') sectionId?: string,
+    @Query('shiftId') shiftId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    if (!departmentId || ![departmentId, divisionId, sectionId, shiftId].every((id) => !id || UUID.test(id))) {
+      throw new BadRequestException('A valid departmentId is required, and other ids must be valid.');
+    }
+    if (![dateFrom, dateTo].every((date) => !date || ISO_DATE.test(date))) {
+      throw new BadRequestException('Dates must use the YYYY-MM-DD format.');
+    }
+    const data = await this.dashboardService.getStageDowntime(companyId, {
+      departmentId, divisionId, sectionId, shiftId, dateFrom, dateTo,
       allowedDivisionIds: this.divisions(req),
     });
     return { success: true, data };

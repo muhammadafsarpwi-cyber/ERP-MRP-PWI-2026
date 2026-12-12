@@ -65,6 +65,11 @@ const describeScope = (
   ].filter(Boolean).join(' · ');
 };
 
+/** Meters run into millions, so they keep two decimals: 4.60M. */
+const heroQuantity = (value: number, unit: string): string => (unit === 'M' && value >= 1_000_000
+  ? `${(value / 1_000_000).toFixed(2)}M`
+  : fmtCompact(value));
+
 const sameFilters = (a: Dashboard2027Filters, b: Dashboard2027Filters): boolean =>
   a.divisionId === b.divisionId && a.sectionId === b.sectionId && a.shiftId === b.shiftId && a.preset === b.preset
   && (a.preset !== 'custom' || a.customRange?.join() === b.customRange?.join());
@@ -233,7 +238,9 @@ const Dashboard2027: React.FC = () => {
               summary={data?.productionSummary ?? null}
               orderLoad={orderLoad}
               orderUnit={unit}
-              divisionId={applied?.divisionId}
+              filters={applied}
+              range={data?.range ?? null}
+              periodLabel={dates}
               scopeKey={scopeKey}
               loading={firstLoad}
             />
@@ -251,9 +258,9 @@ const Dashboard2027: React.FC = () => {
               tone="theme"
               chart="bars"
               title="Total Production"
-              headline={production && `${fmtCompact(production.actual)} ${production.unit}`}
+              headline={production && `${heroQuantity(production.actual, production.unit)} ${production.unit}`}
               exact={production ? `${fmtQty(production.actual)} ${production.unit}` : undefined}
-              caption={production?.otherUnits.length ? `Plus ${production.otherUnits.join(' and ')}` : 'Output across all departments'}
+              caption={production?.otherUnits.length ? `Plus ${production.otherUnits.map((o) => `${fmtCompact(o.actual)} ${o.unit}${o.stages ? ` (${o.stages})` : ''}`).join(' and ')}` : 'Output across all departments'}
               change={production && percentChange(production.actual, production.previousActual)}
               detail={production?.previousActual ? changeLabel : 'No earlier period to compare'}
               series={(production?.series ?? []).map((p) => ({ label: p.label, value: p.actual, offDay: p.offDay }))}

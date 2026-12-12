@@ -30,8 +30,8 @@ export interface ProductionDigest {
   actual: number;
   target: number;
   previousActual: number | null;
-  /** Output recorded in other units: listed separately, never added in. */
-  otherUnits: string[];
+  /** Output recorded in other units: listed separately, never added in. `stages` names who records it. */
+  otherUnits: Array<{ unit: string; actual: number; stages: string }>;
   series: TargetActualPoint[];
 }
 
@@ -53,8 +53,10 @@ export interface DispatchPoint { label: string; value: number; text: string; del
 export interface DispatchDigest {
   /** Unit of the charted values and of the customer ranking. */
   unit: string;
-  /** Full total, e.g. "1,250 GRS / 125 CTN" or "48,000 M". */
+  /** Full total, e.g. "1,250 GRS / 125 CTN" or "48,000 M / 120 Coils". */
   total: string;
+  /** What to print beside `quantity`: its cartons or coils, or the full total when units are mixed. */
+  packages: string;
   /** Total in `unit` alone. */
   quantity: number;
   /** Value of the dispatched lines at their order prices, in PKR. */
@@ -161,13 +163,23 @@ const buildProduction = (
   previousTrend: ProductionTrendDay[] | null,
   range: PeriodRange,
   holidays: HolidayRecord[],
+  summary: ProductionSummary | null,
+  divisionId?: string,
+  kind?: ExecutiveKpis['divisionKind'],
 ): ProductionDigest => {
   // The trend API widens a single-day request to its whole month.
   const days = trend.filter((d) => within(d.date, range));
   const activeDays = (unit: TrendUnit) => days.filter((d) => (d.byUom?.[unit]?.actual ?? 0) > 0).length;
   // Pieces, meters and kilograms are never added together: headline the unit
-  // recorded on the most days and list the others beside it.
-  const ranked = TREND_UNITS.filter((u) => activeDays(u) > 0).sort((a, b) => activeDays(b) - activeDays(a));
+  // recorded on the most days and list the others beside it. Control Cable is
+  // measured in meters; only its first stage records kilograms.
+  const ranked = TREND_UNITS.filter((u) => activeDays(u) > 0)
+    .sort((a, b) => Number(kind === 'CABLE' && b === 'M') - Number(kind === 'CABLE' && a === 'M')
+      || activeDays(b) - activeDays(a));
+  const stagesRecording = (u: TrendUnit) => manufacturingDepartments(summary, divisionId)
+    .filter((d) => d.recordedUom === u)
+    .map((d) => d.departmentName)
+    .join(', ');
   const unit = ranked[0] as TrendUnit | undefined;
 
   const read = (d: ProductionTrendDay) => (unit
@@ -186,9 +198,11 @@ const buildProduction = (
     unit: unit ?? 'units',
     ...sum(days),
     previousActual: previousTrend ? sum(previousTrend.filter((d) => within(d.date, previous))).actual : null,
-    otherUnits: ranked.slice(1).map(
-      (u) => `${fmtQty(Math.round(days.reduce((s, d) => s + (d.byUom?.[u]?.actual ?? 0), 0)))} ${u}`,
-    ),
+    otherUnits: ranked.slice(1).map((u) => ({
+      unit: u,
+      actual: days.reduce((s, d) => s + (d.byUom?.[u]?.actual ?? 0), 0),
+      stages: stagesRecording(u),
+    })),
     series: buildBuckets(range).map((b) => ({
       label: b.label,
       ...sum(days.filter((d) => within(d.date, b))),
@@ -389,6 +403,7 @@ interface DeliveryRecord {
   lines?: DeliveryLine[];
   /** Kept by the server on unposted notes, whose `lines` it empties. */
   itemsSummary?: Array<{
+    itemId?: string | null;
     dispatchedQuantity?: number | null;
     uom?: string | null;
     packagingUnit?: string | null;
@@ -398,6 +413,7 @@ interface DeliveryRecord {
 }
 
 interface DeliveryLine {
+  itemId?: string | null;
   quantity?: number | string | null;
   uomCode?: string | null;
   packagingUnit?: string | null;
@@ -430,6 +446,7 @@ const lineValue = (line: DeliveryLine): number =>
  */
 const forDivision = (
   records: DeliveryRecord[],
+  unpackaged: Set<string>,
   divisionId: string | undefined,
   kind: ExecutiveKpis['divisionKind'] | undefined,
 ): DeliveryRecord[] => {
@@ -451,35 +468,45 @@ const forDivision = (
       const lines: DeliveryLine[] = d.stockPostingPending
         ? (d.itemsSummary ?? []).map((i) => ({ ...i, quantity: i.dispatchedQuantity, uomCode: i.uom }))
         : d.lines ?? [];
-      return { ...d, lines: lines.filter((line) => belongs(d, line)) };
+      return {
+        ...d,
+        lines: lines.filter((line) => belongs(d, line)).map((line) => (
+          line.uomCode === 'M' && line.itemId && unpackaged.has(line.itemId) ? { ...line, packagingSize: null } : line)),
+      };
     })
     .filter((d) => d.lines.length > 0);
 };
 
-interface DispatchTotals { quantities: Map<string, number>; cartons: number; deliveries: number }
+interface DispatchTotals { quantities: Map<string, number>; cartons: number; coils: number; deliveries: number }
 
 const sumDeliveries = (deliveries: DeliveryRecord[]): DispatchTotals => {
-  const totals: DispatchTotals = { quantities: new Map(), cartons: 0, deliveries: deliveries.length };
+  const totals: DispatchTotals = { quantities: new Map(), cartons: 0, coils: 0, deliveries: deliveries.length };
   deliveries.forEach((delivery) => (delivery.lines ?? []).forEach((line) => {
     const code = String(line.uomCode || 'GRS').trim().toUpperCase();
     const quantity = Number(line.quantity) || 0;
     addQuantity(totals.quantities, quantity, code);
+    const size = Number(line.packagingSize) || 0;
+    if (code === 'M' && size > 0 && /^coils?$/i.test(line.packagingUnit ?? '')) totals.coils += quantity / size;
     if (GRS_FACTORS[code] && String(line.packagingUnit || 'CTN').toUpperCase() === 'CTN') {
-      const size = Number(line.packagingSize) || 0;
       totals.cartons += (quantity * GRS_FACTORS[code]) / (size > 1 ? size : DEFAULT_GRS_PER_CARTON);
     }
   }));
   return totals;
 };
 
-/** "1,250 GRS / 125 CTN" for Spoke, "48,000 M" for Control Cable, both joined for all divisions. */
-const formatDispatch = ({ quantities, cartons }: DispatchTotals): string =>
-  [...quantities.entries()]
+/** Cartons of the GRS total or coils of the M total; empty when nothing converts. */
+const formatPackages = ({ cartons, coils }: DispatchTotals, unit: string): string => {
+  const text = (count: number, label: string) => (count > 0 ? `${fmtQty(Math.round(count * 10) / 10)} ${label}` : '');
+  if (unit === 'GRS') return text(cartons, 'CTN');
+  return unit === 'M' ? text(coils, 'Coils') : '';
+};
+
+/** "1,250 GRS / 125 CTN" for Spoke, "48,000 M / 120 Coils" for Control Cable, both joined for all divisions. */
+const formatDispatch = (totals: DispatchTotals): string =>
+  [...totals.quantities.entries()]
     .filter(([, value]) => value > 0)
-    .map(([unit, value]) => {
-      const text = `${fmtQty(Math.round(value * 10) / 10)} ${unit}`;
-      return unit === 'GRS' && cartons > 0 ? `${text} / ${fmtQty(Math.round(cartons * 10) / 10)} CTN` : text;
-    })
+    .map(([unit, value]) => [`${fmtQty(Math.round(value * 10) / 10)} ${unit}`, formatPackages(totals, unit)]
+      .filter(Boolean).join(' / '))
     .join(' + ');
 
 /**
@@ -489,10 +516,12 @@ const formatDispatch = ({ quantities, cartons }: DispatchTotals): string =>
 const buildDispatch = (
   records: DeliveryRecord[],
   range: PeriodRange,
+  /** Items whose master has no package size. */
+  unpackaged: Set<string>,
   divisionId?: string,
   kind?: ExecutiveKpis['divisionKind'],
 ): DispatchDigest => {
-  const dispatched = forDivision(records, divisionId, kind).filter((d) =>
+  const dispatched = forDivision(records, unpackaged, divisionId, kind).filter((d) =>
     DISPATCHED_STATUSES.has(String(d.status ?? '').trim().toUpperCase())
     && within(deliveryDate(d), range)
     // Internal stock transfers, left out by the existing dashboard as well.
@@ -532,6 +561,7 @@ const buildDispatch = (
   return {
     unit,
     total: formatDispatch(total) || `0 ${unit}`,
+    packages: recorded.length > 1 ? formatDispatch(total) : formatPackages(total, unit),
     quantity: total.quantities.get(unit) ?? 0,
     estimatedValue: values.reduce((s, v) => s + v, 0),
     unpricedLines: values.filter((v) => v <= 0).length,
@@ -554,11 +584,23 @@ const buildDispatch = (
   };
 };
 
+/** Process order of the two lines. The first match wins; unknown stages follow in the API's order. */
+const STAGE_ORDER = [
+  /straighten/i, /swagg?ing/i, /^spoke( \(header\)| heading)?$/i, /^(spoke )?plating/i, /(spoke|hand) packing/i,
+  /flattening/i, /spiral/i, /pvc/i, /^packing/i, /cutting/i,
+];
+
+export const stageRank = (name: string): number => {
+  const rank = STAGE_ORDER.findIndex((stage) => stage.test(name.trim()));
+  return rank === -1 ? STAGE_ORDER.length : rank;
+};
+
 const STORE_STAGE = /raw material|\brm\b|\bstores?\b|warehouse/i;
 
 /**
  * Manufacturing departments of the applied division that have entries. Store
  * stages are left out: the API reports their purchase receipts as "entries".
+ * Sorted in process order.
  */
 export const manufacturingDepartments = (
   summary: ProductionSummary | null,
@@ -567,7 +609,44 @@ export const manufacturingDepartments = (
   (summary?.departments ?? []).filter((d) =>
     d.entryCount > 0
     && !STORE_STAGE.test(d.departmentName)
-    && (!divisionId || !d.divisionId || d.divisionId === divisionId));
+    && (!divisionId || !d.divisionId || d.divisionId === divisionId))
+    .sort((a, b) => stageRank(a.departmentName) - stageRank(b.departmentName));
+
+/* ── Stage downtime (loaded when a stage is opened) ───────────────────── */
+export interface DowntimeReasonRow { reason: string; hours: number; entryCount: number }
+
+export interface StageDowntime {
+  totalHours: number;
+  entryCount: number;
+  reasons: DowntimeReasonRow[];
+  jobCards: { count: number; openCount: number; hours: number };
+}
+
+export const loadStageDowntime = async (
+  departmentId: string,
+  range: PeriodRange,
+  { divisionId, sectionId, shiftId }: Pick<Dashboard2027Filters, 'divisionId' | 'sectionId' | 'shiftId'>,
+): Promise<StageDowntime> => {
+  const res = await apiService.get<{ success: boolean; data: StageDowntime }>('/dashboard/production/downtime-reasons', {
+    departmentId,
+    dateFrom: range.from,
+    dateTo: range.to,
+    ...(divisionId ? { divisionId } : {}),
+    ...(sectionId ? { sectionId } : {}),
+    ...(shiftId ? { shiftId } : {}),
+  }, { silent: true });
+  if (!res?.success) throw new Error('Request failed');
+  return res.data;
+};
+
+const TOP_REASON_COUNT = 6;
+
+/** The largest reasons, then one `Other` row for the rest and for hours logged simply as "Other". */
+export const groupReasons = (reasons: DowntimeReasonRow[]): { top: DowntimeReasonRow[]; other: DowntimeReasonRow[] } => {
+  const isOther = (r: DowntimeReasonRow) => /^others?$/i.test(r.reason.trim());
+  const named = reasons.filter((r) => !isOther(r)).sort((a, b) => b.hours - a.hours);
+  return { top: named.slice(0, TOP_REASON_COUNT), other: [...reasons.filter(isOther), ...named.slice(TOP_REASON_COUNT)] };
+};
 
 /* ── Loader ───────────────────────────────────────────────────────────── */
 export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<Dashboard2027Data> => {
@@ -592,7 +671,7 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
       return res.data;
     });
 
-  const [trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest, deliveries, holidays] = await Promise.all([
+  const [trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest, deliveries, holidays, items] = await Promise.all([
     take('Production trend', unwrap(dashboardService.getProductionTrend(range.days, production))),
     take('', unwrap(dashboardService.getProductionTrend(range.days, {
       ...production, dateFrom: previous.from, dateTo: previous.to,
@@ -605,13 +684,20 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
     // Optional: without HR access only Sundays are marked.
     take('', apiService.get<{ data?: HolidayRecord[] }>('/hr/holidays', undefined, { silent: true })
       .then((res) => (Array.isArray(res?.data) ? res.data : []))),
+    // Optional: the delivery API assumes a coil size for items that have none.
+    take('', apiService.get<{ data?: Array<{ id: string; packagingSize?: number | string | null }> }>('/items', {
+      view: 'directory', itemTypes: 'FINISHED_GOOD', limit: '5000', ...(divisionId ? { divisionId } : {}),
+    }, { silent: true }).then((res) => (Array.isArray(res?.data) ? res.data : []))),
   ]);
 
-  const dispatch = deliveries ? buildDispatch(deliveries, range, divisionId, kpis?.divisionKind) : null;
+  const unpackaged = new Set((items ?? []).filter((i) => !(Number(i.packagingSize) > 0)).map((i) => i.id));
+  const dispatch = deliveries ? buildDispatch(deliveries, range, unpackaged, divisionId, kpis?.divisionKind) : null;
 
   return {
     range,
-    production: trend ? buildProduction(trend, previousTrend, range, holidays ?? []) : null,
+    production: trend ? buildProduction(
+      trend, previousTrend, range, holidays ?? [], productionSummary, divisionId, kpis?.divisionKind,
+    ) : null,
     productionSummary,
     kpis,
     orderLoad: topCustomers?.summary ?? null,
