@@ -1,4 +1,5 @@
 import { apiService } from './api';
+import { getEmailInboxState } from '../components/layout/headerInboxState';
 
 export interface ChannelSummary {
   configured: boolean;
@@ -8,6 +9,9 @@ export interface ChannelSummary {
   sending: number;
   sent: number;
   failed: number;
+  /** Failures since this user last marked the email panel read. */
+  unseenFailed?: number;
+  lastActivityAt?: string | null;
   lastDeliveryAt: string | null;
 }
 
@@ -26,6 +30,8 @@ const CACHE_TTL_MS = 45_000;
 
 let cachedSummary: CommunicationSummaryData | null = null;
 let cachedAt = 0;
+/** `emailSeenAt` the cached / running request was made with; a different one needs its own request. */
+let requestSeenAt: string | undefined;
 let inFlightPromise: Promise<CommunicationSummaryData | null> | null = null;
 
 /**
@@ -35,22 +41,27 @@ let inFlightPromise: Promise<CommunicationSummaryData | null> | null = null;
  */
 export async function fetchCommunicationSummary(force = false): Promise<CommunicationSummaryData | null> {
   const now = Date.now();
-  if (!force && cachedSummary && now - cachedAt < CACHE_TTL_MS) {
+  const emailSeenAt = getEmailInboxState().readAt;
+  const sameRequest = emailSeenAt === requestSeenAt;
+  if (!force && sameRequest && cachedSummary && now - cachedAt < CACHE_TTL_MS) {
     return cachedSummary;
   }
 
-  if (inFlightPromise) {
+  if (inFlightPromise && sameRequest) {
     return inFlightPromise;
   }
 
-  inFlightPromise = (async () => {
+  requestSeenAt = emailSeenAt;
+  const request = (async () => {
     try {
       const res = await apiService.get<SummaryApiResponse>(
         '/communication/settings/summary',
-        undefined,
+        emailSeenAt ? { emailSeenAt } : undefined,
         { silent: true, useEtag: true },
       );
       if (res?.data) {
+        // A newer request with another `emailSeenAt` owns the cache now.
+        if (emailSeenAt !== requestSeenAt) return res.data;
         cachedSummary = res.data;
         cachedAt = Date.now();
         return cachedSummary;
@@ -58,12 +69,14 @@ export async function fetchCommunicationSummary(force = false): Promise<Communic
       return cachedSummary;
     } catch {
       return cachedSummary;
-    } finally {
-      inFlightPromise = null;
     }
   })();
+  inFlightPromise = request;
+  void request.finally(() => {
+    if (inFlightPromise === request) inFlightPromise = null;
+  });
 
-  return inFlightPromise;
+  return request;
 }
 
 export function invalidateCommunicationSummaryCache(): void {

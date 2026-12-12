@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Badge, Button, Dropdown, Empty, List, Spin, Tooltip, Tag, Dropdown as AntDropdown, MenuProps } from 'antd';
+import { App, Badge, Button, Dropdown, Empty, List, Popconfirm, Spin, Tooltip, Tag, Dropdown as AntDropdown, MenuProps, theme } from 'antd';
 import {
   BellOutlined,
   CheckOutlined,
   UndoOutlined,
   EyeOutlined,
+  DeleteOutlined,
+  MoreOutlined,
   ToolOutlined,
   ShoppingCartOutlined,
   ShoppingOutlined,
@@ -19,7 +21,10 @@ import { apiService } from '../../services/api';
 import { fetchNippleImportAlerts, type NippleImportAlert } from '../../services/nippleAlertsService';
 import { formatDecimal } from '../../utils/numberFormat';
 import { useNavigate } from 'react-router-dom';
+import { useUserStore } from '../../store/userStore';
 import { usePermission } from '../../hooks/usePermission';
+import { getAlertInboxState, NOTIFICATIONS_CHANGED_EVENT, saveAlertInboxState } from './headerInboxState';
+import { notificationRoute } from './notificationRoutes';
 
 interface NotificationItem {
   id: string;
@@ -43,8 +48,6 @@ interface ListResponse {
   data: NotificationItem[];
 }
 
-const POLL_INTERVAL_MS = 30000;
-
 /** Map a notification event code to a module label + icon. */
 function moduleMeta(type: string): { label: string; icon: React.ReactNode } {
   const t = (type || '').toUpperCase();
@@ -59,18 +62,6 @@ function moduleMeta(type: string): { label: string; icon: React.ReactNode } {
   return { label: 'System', icon: <WarningOutlined /> };
 }
 
-/** Map an entityType to the deep-link route base. */
-function entityRoute(entityType: string | null, entityId: string | null): string | null {
-  if (!entityId) return null;
-  const t = (entityType || '').toLowerCase();
-  if (t.includes('job_card') || t.includes('jobcard') || t === 'maintenance') return `/maintenance/job-cards/${entityId}`;
-  if (t.includes('purchase_order') || t.includes('po')) return `/procurement/orders/${entityId}`;
-  if (t.includes('sales_order') || t.includes('so')) return `/sales/orders/${entityId}`;
-  if (t.includes('production_order') || t.includes('production')) return `/production/orders/${entityId}`;
-  if (t.includes('invoice')) return `/finance/journals/${entityId}`;
-  return null;
-}
-
 function formatTime(iso: string): string {
   const d = new Date(iso);
   const diff = Date.now() - d.getTime();
@@ -80,10 +71,16 @@ function formatTime(iso: string): string {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+const alertCode = (alert: NippleImportAlert) => alert.itemId || alert.itemCode;
+
 const NotificationBell: React.FC = () => {
+  const { token } = theme.useToken();
+  const { message } = App.useApp();
+  const userId = useUserStore((state) => state.user?.id);
+  const [alertState, setAlertState] = useState(getAlertInboxState);
   const [unreadCount, setUnreadCount] = useState(0);
   const [items, setItems] = useState<NotificationItem[]>([]);
-  const [nippleAlerts, setNippleAlerts] = useState<NippleImportAlert[]>([]);
+  const [allAlerts, setNippleAlerts] = useState<NippleImportAlert[]>([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const mountedRef = useRef(true);
@@ -91,6 +88,16 @@ const NotificationBell: React.FC = () => {
   const navigate = useNavigate();
   const { canAny } = usePermission();
   const canViewNippleAlerts = canAny('inventory.nipple_demand.view', 'sales.analytics.view');
+  const nippleAlerts = allAlerts.filter((alert) => !alertState.clearedCodes.includes(alertCode(alert)));
+  const unreadAlerts = nippleAlerts.filter((alert) => !alertState.readCodes.includes(alertCode(alert)));
+  const badgeCount = unreadCount + unreadAlerts.length;
+
+  const updateAlertState = (key: 'readCodes' | 'clearedCodes', alerts: NippleImportAlert[]) => {
+    const current = getAlertInboxState();
+    const next = { ...current, [key]: Array.from(new Set([...current[key], ...alerts.map(alertCode)])) };
+    saveAlertInboxState(next);
+    setAlertState(next);
+  };
 
   const refresh = useCallback(async () => {
     const seq = ++countReqRef.current;
@@ -140,16 +147,22 @@ const NotificationBell: React.FC = () => {
 
   useEffect(() => {
     mountedRef.current = true;
+    // The saved state belongs to the user, who may load after the header does.
+    setAlertState(getAlertInboxState());
     void refresh();
     void refreshAlerts();
+    const onChanged = () => void refresh();
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
     };
-  }, [refresh, refreshAlerts]);
+  }, [refresh, refreshAlerts, userId]);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
+      setAlertState(getAlertInboxState());
       loadList();
       refresh();
     }
@@ -183,18 +196,32 @@ const NotificationBell: React.FC = () => {
 
   const markAllRead = async () => {
     try {
-      await apiService.post('/notifications/read-all');
+      await apiService.post('/notifications/read-all', undefined, { silent: true });
+      updateAlertState('readCodes', nippleAlerts);
       setItems((prev) => prev.map((n) => ({ ...n, isRead: true })));
       setUnreadCount(0);
-      refresh();
+      window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
     } catch {
-      /* ignore */
+      message.error('Could not mark notifications as read. Please try again.');
+    }
+  };
+
+  const deleteAll = async () => {
+    try {
+      await apiService.delete('/notifications');
+      updateAlertState('clearedCodes', nippleAlerts);
+      setItems([]);
+      setUnreadCount(0);
+      window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
+      message.success('All notifications deleted');
+    } catch {
+      message.error('Could not delete notifications. Please try again.');
     }
   };
 
   const openItem = (item: NotificationItem) => {
     if (!item.isRead) markRead(item.id);
-    const route = entityRoute(item.entityType, item.entityId);
+    const route = notificationRoute(item.entityType, item.entityId, canAny);
     if (route) {
       setOpen(false);
       navigate(route);
@@ -206,9 +233,11 @@ const NotificationBell: React.FC = () => {
       item.isRead
         ? { key: 'unread', icon: <UndoOutlined />, label: 'Mark as unread' }
         : { key: 'read', icon: <CheckOutlined />, label: 'Mark as read' },
-      { key: 'open', icon: <EyeOutlined />, label: 'Open related record', disabled: !entityRoute(item.entityType, item.entityId) },
+      { key: 'open', icon: <EyeOutlined />, label: 'Open related record', disabled: !notificationRoute(item.entityType, item.entityId, canAny) },
     ],
     onClick: (info) => {
+      // The menu is rendered inside the row, whose own click opens the record.
+      info.domEvent.stopPropagation();
       if (info.key === 'read') markRead(item.id);
       if (info.key === 'unread') markUnread(item.id);
       if (info.key === 'open') openItem(item);
@@ -219,12 +248,12 @@ const NotificationBell: React.FC = () => {
     <div
       data-testid="notification-panel"
       style={{
-        width: 380,
-        background: 'var(--theme-surface)',
-        border: '1px solid var(--theme-border)',
-        borderRadius: 'var(--ui-radius-md)',
+        width: 'min(420px, calc(100vw - 24px))',
+        background: token.colorBgElevated,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: token.borderRadius,
         overflow: 'hidden',
-        boxShadow: '0 6px 24px rgba(0, 0, 0, 0.18)',
+        boxShadow: token.boxShadowSecondary,
       }}
     >
       <div
@@ -233,17 +262,17 @@ const NotificationBell: React.FC = () => {
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '10px 14px',
-          borderBottom: '1px solid var(--theme-border)',
+          borderBottom: `1px solid ${token.colorBorderSecondary}`,
         }}
       >
-        <span style={{ fontWeight: 600, color: 'var(--theme-text)' }}>Notifications</span>
+        <span style={{ fontWeight: 600, color: token.colorText }}>Notifications</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <Button
             type="link"
             size="small"
             onClick={() => {
               void refresh();
-              void refreshAlerts();
+              void loadList();
             }}
             data-testid="notifications-refresh"
           >
@@ -252,40 +281,62 @@ const NotificationBell: React.FC = () => {
           <Button
             type="link"
             size="small"
-            disabled={unreadCount === 0}
+            disabled={badgeCount === 0}
             onClick={markAllRead}
             data-testid="mark-all-read"
           >
-            Mark all as read
+            Mark all read
           </Button>
+          <Popconfirm
+            title="Delete all notifications?"
+            description="Your notifications will be permanently deleted. Stock alerts return tomorrow if still due."
+            okText="Delete All"
+            cancelText="Cancel"
+            okButtonProps={{ danger: true }}
+            placement="bottomRight"
+            styles={{ root: { maxWidth: 320 } }}
+            onConfirm={deleteAll}
+          >
+            <Button
+              type="link"
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              disabled={items.length === 0 && nippleAlerts.length === 0 && unreadCount === 0}
+              data-testid="delete-all-notifications"
+            >
+              Delete All
+            </Button>
+          </Popconfirm>
         </div>
       </div>
       <div style={{ maxHeight: 420, overflowY: 'auto' }}>
         {nippleAlerts.length > 0 && (
-          <div style={{ borderBottom: '1px solid var(--theme-border)' }}>
+          <div style={{ borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
             {nippleAlerts.map((alert) => (
               <div
                 key={`nipple-alert-${alert.itemId || alert.itemCode}`}
                 onClick={() => {
+                  updateAlertState('readCodes', [alert]);
                   setOpen(false);
                   navigate('/inventory/nipple-demand');
                 }}
                 style={{
                   cursor: 'pointer',
                   padding: '10px 14px',
-                  background: 'var(--theme-accent-soft)',
-                  borderBottom: '1px solid var(--theme-border)',
+                  background: alertState.readCodes.includes(alertCode(alert)) ? 'transparent' : token.colorPrimaryBg,
+                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
                   display: 'flex',
                   gap: 8,
                   alignItems: 'flex-start',
                 }}
               >
-                <WarningOutlined style={{ color: '#ef4444', marginTop: 4, flexShrink: 0 }} />
+                <WarningOutlined style={{ color: token.colorError, marginTop: 4, flexShrink: 0 }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--theme-text)' }}>
+                  <div style={{ fontWeight: 600, fontSize: 13, color: token.colorText }}>
                     Order Today: {alert.itemName} ({alert.itemCode})
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--theme-text-muted)', marginTop: 2 }}>
+                  <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 2 }}>
                     Coverage: <strong>{alert.coverageMonths >= 999 ? '999M' : `${alert.coverageMonths.toFixed(1)}M`}</strong>
                     {alert.projectedStockoutDate ? ` · Stockout ${alert.projectedStockoutDate}` : ''} · Order{' '}
                     <strong>{formatDecimal(alert.orderTodayQty, 0)} GRS</strong>
@@ -309,13 +360,13 @@ const NotificationBell: React.FC = () => {
           </div>
         ) : items.length === 0 && nippleAlerts.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No notifications" style={{ padding: 20 }} />
-        ) : (
+        ) : items.length > 0 && (
           <List
             size="small"
             dataSource={items}
             renderItem={(item) => {
               const meta = moduleMeta(item.type);
-              const route = entityRoute(item.entityType, item.entityId);
+              const route = notificationRoute(item.entityType, item.entityId, canAny);
               return (
                 <List.Item
                   onClick={() => openItem(item)}
@@ -324,12 +375,12 @@ const NotificationBell: React.FC = () => {
                   style={{
                     cursor: 'pointer',
                     padding: '10px 14px',
-                    background: item.isRead ? 'transparent' : 'var(--theme-accent-soft)',
-                    borderBottom: `1px solid var(--theme-border)`,
+                    background: item.isRead ? 'transparent' : token.colorPrimaryBg,
+                    borderBottom: `1px solid ${token.colorBorderSecondary}`,
                   }}
                   actions={[
                     <AntDropdown key="actions" menu={actionMenu(item)} trigger={['click']}>
-                      <Button size="small" type="text" icon={<EyeOutlined />} onClick={(e) => e.stopPropagation()} aria-label="Notification actions" data-testid="notification-actions" />
+                      <Button size="small" type="text" icon={<MoreOutlined />} onClick={(e) => e.stopPropagation()} aria-label="Notification actions" data-testid="notification-actions" />
                     </AntDropdown>,
                   ]}
                 >
@@ -341,16 +392,16 @@ const NotificationBell: React.FC = () => {
                         width: 8,
                         height: 8,
                         borderRadius: '50%',
-                        background: item.isRead ? 'var(--theme-border-strong)' : 'var(--theme-danger)',
+                        background: item.isRead ? token.colorBorder : token.colorError,
                       }}
                     />
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ color: 'var(--theme-text-muted)' }}>{meta.icon}</span>
+                        <span style={{ color: token.colorTextSecondary }}>{meta.icon}</span>
                         <div
                           style={{
                             fontWeight: item.isRead ? 400 : 600,
-                            color: 'var(--theme-text)',
+                            color: token.colorText,
                             fontSize: 13,
                           }}
                         >
@@ -358,14 +409,12 @@ const NotificationBell: React.FC = () => {
                         </div>
                       </div>
                       {item.message && (
-                        <div style={{ color: 'var(--theme-text-muted)', fontSize: 12 }}>{item.message}</div>
+                        <div style={{ color: token.colorTextSecondary, fontSize: 12 }}>{item.message}</div>
                       )}
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2, flexWrap: 'wrap' }}>
-                        <span style={{ color: 'var(--theme-text-muted)', fontSize: 11 }}>{formatTime(item.createdAt)}</span>
+                        <span style={{ color: token.colorTextSecondary, fontSize: 11 }}>{formatTime(item.createdAt)}</span>
                         <Tag style={{ fontSize: 10, lineHeight: '14px' }}>{meta.label}</Tag>
-                        {item.entityId && route && (
-                          <Tag color="blue" style={{ fontSize: 10, lineHeight: '14px' }}>#{item.entityId.slice(0, 8)}</Tag>
-                        )}
+                        {route && <span style={{ color: token.colorLink, fontSize: 11 }}>Open</span>}
                       </div>
                     </div>
                   </div>
@@ -391,32 +440,33 @@ const NotificationBell: React.FC = () => {
           role="button"
           aria-label="Notifications"
           tabIndex={0}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setOpen(!open); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpenChange(!open); } }}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
             width: 38,
             height: 38,
-            borderRadius: 'var(--ui-radius-md)',
+            borderRadius: token.borderRadius,
             cursor: 'pointer',
-            color: '#f59e0b',
-            background: 'rgba(245, 158, 11, 0.08)',
-            border: '1px solid rgba(245, 158, 11, 0.22)',
+            color: token.colorWarning,
+            background: token.colorWarningBg,
+            border: `1px solid ${token.colorWarningBorder}`,
             fontSize: 21,
             transition: 'all 0.2s ease',
           }}
         >
           <Badge
-            count={unreadCount + nippleAlerts.length}
+            count={badgeCount}
             overflowCount={99}
             showZero={false}
             offset={[4, -4]}
             styles={{
               root: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
               indicator: {
-                backgroundColor: '#ef4444',
-                boxShadow: '0 0 0 1.5px #ffffff',
+                backgroundColor: token.colorError,
+                color: token.colorWhite,
+                boxShadow: `0 0 0 1.5px ${token.colorBgContainer}`,
                 fontWeight: 700,
                 fontSize: 11,
                 minWidth: 18,
@@ -426,7 +476,7 @@ const NotificationBell: React.FC = () => {
               },
             }}
           >
-            <BellOutlined style={{ fontSize: 21, color: '#f59e0b' }} />
+            <BellOutlined style={{ fontSize: 21, color: token.colorWarning }} />
           </Badge>
         </span>
       </Tooltip>

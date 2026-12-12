@@ -3,7 +3,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { MoreThanOrEqual, Repository } from 'typeorm';
 import { SupabaseJwtGuard } from '../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../auth/guards/permission.guard';
 import { CommunicationSetting } from './entities/communication-setting.entity';
@@ -62,7 +62,11 @@ export class CommunicationSettingController {
     'settings.whatsapp.view',
   )
   @ApiOperation({ summary: 'Communication status summary (unread + delivery counts)' })
-  async summary(@Query('companyId') companyId?: string, @Req() req?: any) {
+  async summary(
+    @Query('companyId') companyId?: string,
+    @Req() req?: any,
+    @Query('emailSeenAt') emailSeenAt?: string,
+  ) {
     // Resolve the user's company server-side (authoritative, RLS-safe)
     let scopedCompany = companyId;
     if (!scopedCompany && req?.user?.id) {
@@ -89,6 +93,18 @@ export class CommunicationSettingController {
         req?.user?.id ? this.notifRepo.count({ where: { userId: req.user.id, isRead: false } }) : Promise.resolve(0),
       ]);
 
+    // Failures the user has not cleared yet. Timestamps reach the client in whole
+    // milliseconds, so start one later to leave out the last one already seen.
+    const seenMs = emailSeenAt ? Date.parse(emailSeenAt) : NaN;
+    const [emailUnseenFailed, emailLastActivity] = await Promise.all([
+      Number.isNaN(seenMs)
+        ? Promise.resolve(emailFailed)
+        : this.deliveryRepo.count({
+            where: { channel: 'EMAIL', status: 'FAILED', updatedAt: MoreThanOrEqual(new Date(seenMs + 1)), ...where },
+          }),
+      this.deliveryRepo.findOne({ where: { channel: 'EMAIL', ...where }, order: { updatedAt: 'DESC' }, select: ['id', 'updatedAt'] }),
+    ]);
+
     const [emailLastDelivery, waLastDelivery] = await Promise.all([
       this.deliveryRepo.findOne({ where: { channel: 'EMAIL', ...where }, order: { createdAt: 'DESC' } }),
       this.deliveryRepo.findOne({ where: { channel: 'WHATSAPP', ...where }, order: { createdAt: 'DESC' } }),
@@ -109,6 +125,8 @@ export class CommunicationSettingController {
           sending: emailSending,
           sent: emailSent,
           failed: emailFailed,
+          unseenFailed: emailUnseenFailed,
+          lastActivityAt: emailLastActivity?.updatedAt || null,
           lastDeliveryAt: emailLastDelivery?.sentAt || emailLastDelivery?.createdAt || null,
         },
         whatsapp: {

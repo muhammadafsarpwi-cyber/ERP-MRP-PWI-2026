@@ -157,6 +157,23 @@ export class NotificationsService {
     return unread.length;
   }
 
+  /**
+   * Permanently delete every notification of the current user. Delivery log rows
+   * are unlinked first because their foreign key cascades: clearing a personal
+   * list must not erase the company's email log or drop a queued message.
+   */
+  async deleteAll(authUserId: string): Promise<number> {
+    return this.repo.manager.transaction(async (manager) => {
+      await manager.query(
+        `UPDATE notification_deliveries SET notification_id = NULL
+          WHERE notification_id IN (SELECT id FROM notifications WHERE user_id = $1)`,
+        [authUserId],
+      );
+      const result = await manager.getRepository(Notification).delete({ userId: authUserId });
+      return result.affected ?? 0;
+    });
+  }
+
   /** Mark a single notification as UNREAD (only the owning user). */
   async markUnread(id: string, authUserId: string): Promise<boolean> {
     const notification = await this.repo.findOne({ where: { id, userId: authUserId } });

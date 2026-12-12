@@ -1,62 +1,137 @@
-import React, { useState, useEffect } from 'react';
-import { Card, List,  Typography, Badge, Button, Space, Tabs } from 'antd';
-import { BellOutlined } from '@ant-design/icons';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { App, Badge, Button, Card, List, Popconfirm, Space, Tabs, Typography, theme } from 'antd';
+import { BellOutlined, CheckOutlined, DeleteOutlined } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
 import { PageHeader } from '../../components/shared';
+import { NOTIFICATIONS_CHANGED_EVENT } from '../../components/layout/headerInboxState';
+import { notificationRoute } from '../../components/layout/notificationRoutes';
+import { usePermission } from '../../hooks/usePermission';
+
+interface NotificationRow {
+  id: string;
+  title: string;
+  message: string | null;
+  entityType: string | null;
+  entityId: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+const PAGE_SIZE = 20;
+
+/** Reloads this page and the header bell. */
+const notifyChanged = () => window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
 
 const NotificationsPage: React.FC = () => {
-  const [notifications, setNotifications] = useState<any[]>([]);
+  const { token } = theme.useToken();
+  const { message } = App.useApp();
+  const { canAny } = usePermission();
+  const navigate = useNavigate();
+  const [rows, setRows] = useState<NotificationRow[]>([]);
+  const [total, setTotal] = useState(0);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [tabKey, setTabKey] = useState('all');
+  const [tabKey, setTabKey] = useState<'all' | 'unread'>('all');
+  const [page, setPage] = useState(1);
+  const requestRef = useRef(0);
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    const request = ++requestRef.current;
     setLoading(true);
     try {
-      const n = await apiService.get<any>('/notifications', { limit: 50 });
-      const u = await apiService.get<any>('/notifications/unread-count');
-      setNotifications(n.data || []);
-      setUnreadCount(u.data?.count || 0);
-    } catch { /* ignore */ }
-    setLoading(false);
-  };
+      const [list, unread] = await Promise.all([
+        apiService.get<{ data: NotificationRow[]; total: number }>('/notifications/paginated', { page, limit: PAGE_SIZE, filter: tabKey }),
+        apiService.get<{ data: { count: number } }>('/notifications/unread-count'),
+      ]);
+      if (request !== requestRef.current) return;
+      setRows(list.data || []);
+      setTotal(list.total || 0);
+      setUnreadCount(unread.data?.count || 0);
+      // Reading the last item of the last page leaves that page empty.
+      if (!list.data?.length && page > 1) setPage(1);
+    } catch {
+      if (request === requestRef.current) message.error('Could not load notifications.');
+    } finally {
+      if (request === requestRef.current) setLoading(false);
+    }
+  }, [message, page, tabKey]);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    void load();
+    const onChanged = () => void load();
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
+  }, [load]);
 
-  const markRead = async (id: string) => {
-    try { await apiService.post(`/notifications/${id}/read`); load(); } catch { /* ignore */ }
+  const run = async (request: () => Promise<unknown>, failure: string, success?: string) => {
+    try {
+      await request();
+      if (success) message.success(success);
+      notifyChanged();
+    } catch {
+      message.error(failure);
+    }
   };
-  const markAllRead = async () => {
-    try { await apiService.post('/notifications/read-all'); load(); } catch { /* ignore */ }
-  };
-
-  const filtered = tabKey === 'unread' ? notifications.filter(n => !n.isRead) : notifications;
+  const markRead = (id: string) => run(
+    () => apiService.post(`/notifications/${id}/read`, undefined, { silent: true }), 'Could not mark the notification as read.');
+  const markAllRead = () => run(
+    () => apiService.post('/notifications/read-all', undefined, { silent: true }), 'Could not mark notifications as read. Please try again.');
+  const deleteAll = () => run(
+    () => apiService.delete('/notifications'), 'Could not delete notifications. Please try again.', 'All notifications deleted');
 
   return (
     <div>
       <PageHeader icon={<BellOutlined />} title="Notifications" showBreadcrumbs
         subtitle="View and manage your ERP notifications"
-        extra={<Badge count={unreadCount}><Button type="primary" onClick={markAllRead}>Mark All Read</Button></Badge>} />
+        extra={
+          <Space wrap>
+            <Badge count={unreadCount}>
+              <Button type="primary" icon={<CheckOutlined />} disabled={unreadCount === 0} onClick={() => void markAllRead()}>Mark all read</Button>
+            </Badge>
+            <Popconfirm title="Delete all notifications?" description="Your notifications will be permanently deleted."
+              okText="Delete All" cancelText="Cancel" okButtonProps={{ danger: true }} placement="bottomRight" onConfirm={deleteAll}>
+              <Button danger icon={<DeleteOutlined />} disabled={total === 0 && unreadCount === 0}>Delete All</Button>
+            </Popconfirm>
+          </Space>
+        } />
       <Card style={{ marginTop: 12 }}>
-        <Tabs activeKey={tabKey} onChange={setTabKey} items={[
-          { key: 'all', label: `All (${notifications.length})` },
+        <Tabs activeKey={tabKey} onChange={(key) => { setTabKey(key as 'all' | 'unread'); setPage(1); }} items={[
+          { key: 'all', label: tabKey === 'all' ? `All (${total})` : 'All' },
           { key: 'unread', label: `Unread (${unreadCount})` },
         ]} />
         <List
           loading={loading}
-          dataSource={filtered}
+          dataSource={rows}
           locale={{ emptyText: 'No notifications' }}
-          renderItem={(item: any) => (
-            <List.Item
-              actions={!item.isRead ? [<Button size="small" onClick={() => markRead(item.id)}>Mark Read</Button>] : []}
-              style={{ background: item.isRead ? 'transparent' : '#f0f5ff', padding: '12px 16px', borderRadius: 6, marginBottom: 4 }}
-            >
-              <List.Item.Meta
-                title={<Space>{!item.isRead && <Badge status="processing" />}<Typography.Text strong>{item.title}</Typography.Text></Space>}
-                description={<div><Typography.Text type="secondary">{item.message || ''}</Typography.Text><br /><Typography.Text type="secondary" style={{ fontSize: 12 }}>{item.entityType} · {new Date(item.createdAt).toLocaleString()}</Typography.Text></div>}
-              />
-            </List.Item>
-          )}
+          pagination={total > PAGE_SIZE ? { current: page, pageSize: PAGE_SIZE, total, onChange: setPage, showSizeChanger: false } : false}
+          renderItem={(item) => {
+            const route = notificationRoute(item.entityType, item.entityId, canAny);
+            return (
+              <List.Item
+                actions={[
+                  ...(route ? [<Button key="open" size="small" type="link" onClick={() => { if (!item.isRead) void markRead(item.id); navigate(route); }}>Open</Button>] : []),
+                  ...(item.isRead ? [] : [<Button key="read" size="small" onClick={() => void markRead(item.id)}>Mark read</Button>]),
+                ]}
+                style={{
+                  background: item.isRead ? 'transparent' : token.colorPrimaryBg, padding: '12px 16px',
+                  borderRadius: token.borderRadius, marginBottom: 4,
+                }}
+              >
+                <List.Item.Meta
+                  title={<Space>{!item.isRead && <Badge status="processing" />}<Typography.Text strong={!item.isRead}>{item.title}</Typography.Text></Space>}
+                  description={
+                    <div>
+                      {item.message && <div style={{ color: token.colorTextSecondary }}>{item.message}</div>}
+                      <span style={{ color: token.colorTextSecondary, fontSize: 12 }}>
+                        {[item.entityType?.replace(/_/g, ' '), new Date(item.createdAt).toLocaleString()].filter(Boolean).join(' · ')}
+                      </span>
+                    </div>
+                  }
+                />
+              </List.Item>
+            );
+          }}
         />
       </Card>
     </div>

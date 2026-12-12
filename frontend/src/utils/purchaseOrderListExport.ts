@@ -86,7 +86,7 @@ const fmtNum = (n: number, decimals = 2): string =>
     maximumFractionDigits: decimals,
   });
 
-async function loadLogoAsDataUrl(): Promise<string | null> {
+export async function loadLogoAsDataUrl(): Promise<string | null> {
   try {
     const logoUrl = getLogoUrl();
     if (!logoUrl) return null;
@@ -300,7 +300,7 @@ export async function downloadPurchaseOrdersPdf(opts: PurchaseOrderListExportOpt
 }
 
 /* ── 3. Formatted Excel (.xlsx) ─────────────────────────────────────────── */
-function colLetters(idx: number): string {
+export function colLetters(idx: number): string {
   let n = idx + 1;
   let s = '';
   while (n > 0) {

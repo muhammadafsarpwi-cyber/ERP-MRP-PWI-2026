@@ -8,7 +8,7 @@ import {
   PlusOutlined, SearchOutlined, CheckOutlined, ReloadOutlined,
   InboxOutlined, ApartmentOutlined, ShopOutlined, GlobalOutlined,
   FileDoneOutlined, InfoCircleOutlined, CheckCircleOutlined, DeleteOutlined,
-  ExclamationCircleOutlined, EyeOutlined, EditOutlined, PrinterOutlined,
+  ExclamationCircleOutlined, EyeOutlined, FileExcelOutlined, FilePdfOutlined, EditOutlined, PrinterOutlined,
   SafetyCertificateOutlined, RollbackOutlined, FilterOutlined, ClearOutlined, CalendarOutlined, ClockCircleOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -25,6 +25,9 @@ import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components
 import {
   printGoodsReceiptSlip, printInwardGatePass, receiptCurrency, receiptDivision, receiptPurchaseType, receiptReference, stripReceiptTags,
 } from '../../utils/goodsReceiptPrint';
+import {
+  buildReceiptRegister, downloadReceiptRegisterPdf, downloadReceiptRegisterXlsx, receiptRegisterHtml,
+} from '../../utils/goodsReceiptListExport';
 import { formatDecimal, formatQty } from '../../utils/numberFormat';
 import './GoodsReceiptManagement.css';
 import './procurementResponsive.css';
@@ -446,6 +449,34 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     { label: 'Search', value: search.trim(), remove: () => updateSearch('') },
     { label: 'Date Range', value: receiptDates?.map((date) => date?.format('DD/MM/YYYY')).filter(Boolean).join(' – '), remove: clearDateRange },
   ].filter((chip) => chip.value);
+
+  const registerFrame = useRef<HTMLIFrameElement>(null);
+  const [registerHtml, setRegisterHtml] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  /** Exports every receipt that matches the applied filters, not only the visible page. */
+  const exportRegister = async (kind: 'excel' | 'pdf' | 'print') => {
+    const register = buildReceiptRegister(
+      filteredReceipts,
+      chips.map((chip) => `${chip.label}: ${chip.value}`),
+      { divisions, statusLabels: STATUS_LABELS },
+    );
+    if (kind === 'print') {
+      setRegisterHtml(receiptRegisterHtml(register));
+      return;
+    }
+    setExporting(true);
+    try {
+      if (kind === 'excel') downloadReceiptRegisterXlsx(register);
+      else await downloadReceiptRegisterPdf(register);
+      message.success(`Goods Receipts ${kind === 'excel' ? 'Excel' : 'PDF'} downloaded`);
+    } catch {
+      message.error(`Could not create the ${kind === 'excel' ? 'Excel' : 'PDF'} file. Please try again.`);
+    } finally {
+      setExporting(false);
+    }
+  };
+  const exportDisabled = loading || exporting || !divisionFilter.ready || filteredReceipts.length === 0;
+
   const hasDraftChanges = draftDivision !== (divisionFilter.divisionId ?? undefined) ||
     draft.supplierId !== filterSupplier || draft.status !== filterStatus;
   const canClearFilters = hasDraftChanges || chips.some((chip) => chip.remove) || datePreset !== 'all';
@@ -1222,6 +1253,9 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
             <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchData()}>
               Refresh
             </Button>
+            <Button icon={<FileExcelOutlined />} disabled={exportDisabled} onClick={() => void exportRegister('excel')}>Excel</Button>
+            <Button icon={<FilePdfOutlined />} disabled={exportDisabled} onClick={() => void exportRegister('pdf')}>PDF</Button>
+            <Button icon={<PrinterOutlined />} disabled={exportDisabled} onClick={() => void exportRegister('print')}>Print View</Button>
             {canCreateReceipt && (
               <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
                 Create Goods Receipt
@@ -1230,6 +1264,29 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           </Space>
         }
       />
+      <Modal
+        title="Print View: Goods Receipts Register"
+        open={registerHtml !== null}
+        onCancel={() => setRegisterHtml(null)}
+        width="min(1180px, 96vw)"
+        centered
+        destroyOnHidden
+        styles={{ body: { padding: token.paddingSM, background: token.colorFillSecondary } }}
+        footer={[
+          <Button key="close" onClick={() => setRegisterHtml(null)}>Close</Button>,
+          <Button key="print" type="primary" icon={<PrinterOutlined />} onClick={() => {
+            registerFrame.current?.contentWindow?.focus();
+            registerFrame.current?.contentWindow?.print();
+          }}>Print</Button>,
+        ]}
+      >
+        <iframe
+          ref={registerFrame}
+          title="Goods Receipts Register"
+          srcDoc={registerHtml ?? ''}
+          style={{ width: '100%', height: '72vh', border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, background: token.colorWhite }}
+        />
+      </Modal>
       <section aria-label="Goods Receipt Filters" style={{
         background: token.colorBgContainer, border: '1px solid ' + token.colorBorderSecondary,
         borderRadius: token.borderRadiusLG, padding: '12px 16px', marginBottom: 14, boxShadow: token.boxShadowTertiary,

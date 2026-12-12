@@ -289,7 +289,10 @@ export class GoodsReceiptService {
       .leftJoinAndSelect('gr.supplier', 'supplier')
       .leftJoinAndSelect('gr.po', 'po')
       .leftJoinAndSelect('gr.warehouse', 'warehouse')
-      .leftJoinAndSelect('gr.division', 'division');
+      .leftJoinAndSelect('gr.division', 'division')
+      // Source PR reference only, for the "PO / PR #" columns.
+      .leftJoin('po.requisition', 'requisition')
+      .addSelect(['requisition.id', 'requisition.requisitionCode']);
 
     let hasWhere = false;
     if (companyId) { qb.where('gr.companyId = :companyId', { companyId }); hasWhere = true; }
@@ -303,7 +306,19 @@ export class GoodsReceiptService {
     qb.skip((page - 1) * limit).take(limit);
     const [data, total] = await qb.getManyAndCount();
 
-    for (const item of data) this.addDisplayFields(item);
+    const amounts: Array<{ receipt_id: string; amount: string }> = data.length
+      ? await this.lineRepo.query(
+          `SELECT receipt_id, SUM(COALESCE(quantity_accepted, quantity_received, 0) * COALESCE(unit_price, 0)) AS amount
+             FROM goods_receipt_lines WHERE receipt_id = ANY($1) GROUP BY receipt_id`,
+          [data.map((item) => item.id)],
+        )
+      : [];
+    const amountById = new Map(amounts.map((row) => [row.receipt_id, Number(row.amount) || 0]));
+    for (const item of data) {
+      this.addDisplayFields(item);
+      // Accepted value in the document currency, before tax.
+      (item as any).totalAmount = amountById.get(item.id) ?? 0;
+    }
 
     return { data, total };
   }

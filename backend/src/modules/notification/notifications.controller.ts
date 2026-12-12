@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Param, Query, Req, Res, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Delete, Get, Post, Param, Query, Req, Res, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { NotificationsService } from './notifications.service';
@@ -95,5 +95,13 @@ export class NotificationsController {
   async markAllRead(@Req() req: any) {
     const updated = await this.notificationsService.markAllRead(this.authUserId(req));
     return { success: true, data: { updated } };
+  }
+
+  @Delete()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Delete all notifications of the current user' })
+  async deleteAll(@Req() req: any) {
+    const deleted = await this.notificationsService.deleteAll(this.authUserId(req));
+    return { success: true, data: { deleted } };
   }
 }
