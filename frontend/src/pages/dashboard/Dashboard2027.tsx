@@ -137,6 +137,7 @@ const Dashboard2027: React.FC = () => {
   const firstLoad = loading && !data;
   const production = data?.production ?? null;
   const sales = data?.sales ?? null;
+  const dispatch = data?.dispatch ?? null;
   const orderLoad = data?.orderLoad ?? null;
   const totals = data?.productionSummary?.summary;
   const unit = orderLoadUnit(data?.kpis ?? null);
@@ -208,13 +209,24 @@ const Dashboard2027: React.FC = () => {
               percent={orderLoad && orderLoad.totalOrderLoadGross > 0 ? orderLoad.fulfillmentPct : null}
               emptyText={orderLoad ? 'No orders in this period' : 'Order figures are unavailable'}
               loading={firstLoad}
+              highlight={dispatch ? {
+                label: 'Total Dispatched',
+                value: dispatch.total,
+                detail: `${fmtQty(dispatch.deliveryCount)} posted ${dispatch.deliveryCount === 1 ? 'delivery' : 'deliveries'}`,
+              } : undefined}
               facts={[
-                { label: 'Dispatched', value: `${fmtQty(orderLoad?.totalSoldGross ?? 0)} ${unit}` },
+                { label: 'Order Load', value: `${fmtQty(orderLoad?.totalOrderLoadGross ?? 0)} ${unit}` },
                 { label: 'Pending', value: `${fmtQty(orderLoad?.remainingBalanceGross ?? 0)} ${unit}` },
                 { label: 'Orders', value: fmtQty(orderLoad?.committedOrdersCount ?? 0) },
               ]}
             />
-            <TopCustomersCard title={customersTitle} rows={data?.customers ?? null} loading={firstLoad} />
+            <TopCustomersCard
+              title={customersTitle}
+              dispatched={data?.dispatchedCustomers ?? null}
+              invoiced={sales?.customers ?? null}
+              dispatchUnit={dispatch?.unit ?? unit}
+              loading={firstLoad}
+            />
             <BreakdownDonutCard
               summary={data?.productionSummary ?? null}
               orderLoad={orderLoad}
@@ -223,7 +235,13 @@ const Dashboard2027: React.FC = () => {
               scopeKey={scopeKey}
               loading={firstLoad}
             />
-            <TargetActualCard key={scopeKey} production={production} periodLabel={dates} loading={firstLoad} />
+            <TargetActualCard
+              production={production}
+              dispatch={dispatch}
+              periodLabel={dates}
+              scopeKey={scopeKey}
+              loading={firstLoad}
+            />
           </div>
 
           <div className="d27-spotlight">

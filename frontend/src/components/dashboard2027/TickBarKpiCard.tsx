@@ -10,12 +10,16 @@ interface TickBarKpiCardProps {
   /** null when the source has nothing to measure. */
   percent: number | null;
   emptyText: string;
+  /** Second headline beside the percentage; shown even when there is no percentage. */
+  highlight?: { label: string; value: string; detail?: string };
   facts: Array<{ label: string; value: string }>;
   loading: boolean;
 }
 
 /** KPI percentage with a strip of vertical ticks as its progress bar. */
-const TickBarKpiCard: React.FC<TickBarKpiCardProps> = ({ title, subtitle, percent, emptyText, facts, loading }) => {
+const TickBarKpiCard: React.FC<TickBarKpiCardProps> = ({
+  title, subtitle, percent, emptyText, highlight, facts, loading,
+}) => {
   const { token } = theme.useToken();
   const value = percent ?? 0;
   const clamped = Math.min(100, Math.max(0, value));
@@ -25,9 +29,26 @@ const TickBarKpiCard: React.FC<TickBarKpiCardProps> = ({ title, subtitle, percen
     : Math.round((clamped / 100) * TICKS);
 
   return (
-    <BentoCard title={title} subtitle={subtitle} loading={loading} empty={percent === null && emptyText}>
-      <div style={{ fontSize: 40, fontWeight: 700, lineHeight: 1.1, color: token.colorTextHeading }}>
-        {value.toFixed(1)}%
+    <BentoCard title={title} subtitle={subtitle} loading={loading} empty={percent === null && !highlight && emptyText}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px 24px' }}>
+        {percent === null ? (
+          <div style={{ color: token.colorTextSecondary }}>{emptyText}</div>
+        ) : (
+          <div style={{ fontSize: 40, fontWeight: 700, lineHeight: 1.1, color: token.colorTextHeading }}>
+            {value.toFixed(1)}%
+          </div>
+        )}
+        {highlight && (
+          <div>
+            <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{highlight.label}</div>
+            <div style={{ color: token.colorTextHeading, fontSize: token.fontSizeHeading4, fontWeight: 700, lineHeight: 1.25 }}>
+              {highlight.value}
+            </div>
+            {highlight.detail && (
+              <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{highlight.detail}</div>
+            )}
+          </div>
+        )}
       </div>
       <div
         role="progressbar"

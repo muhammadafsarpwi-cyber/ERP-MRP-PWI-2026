@@ -1,5 +1,5 @@
-import React from 'react';
-import { theme } from 'antd';
+import React, { useState } from 'react';
+import { Segmented, theme } from 'antd';
 import { fmtQty } from '../dashboard/dashboardShared';
 import { BentoCard } from './primitives';
 import type { CustomerRow, PaymentState } from './dashboard2027Data';
@@ -8,33 +8,50 @@ const PAYMENT_LABEL: Record<PaymentState, string> = { paid: 'Paid', partial: 'Pa
 
 const countText = (row: CustomerRow): string => {
   if (row.countLabel === 'order') return `${fmtQty(row.count)} ${row.count === 1 ? 'order' : 'orders'}`;
-  return `${fmtQty(row.count)} ${row.count === 1 ? 'dispatch' : 'dispatches'}`;
+  return `${fmtQty(row.count)} ${row.count === 1 ? 'delivery' : 'deliveries'}`;
 };
+
+type View = 'By Dispatched' | 'By Invoiced';
 
 interface TopCustomersCardProps {
   title: string;
-  rows: CustomerRow[] | null;
+  dispatched: CustomerRow[] | null;
+  invoiced: CustomerRow[] | null;
+  dispatchUnit: string;
   loading: boolean;
 }
 
-const TopCustomersCard: React.FC<TopCustomersCardProps> = ({ title, rows, loading }) => {
+const TopCustomersCard: React.FC<TopCustomersCardProps> = ({
+  title, dispatched, invoiced, dispatchUnit, loading,
+}) => {
   const { token } = theme.useToken();
+  const [view, setView] = useState<View>('By Dispatched');
+  const byDispatch = view === 'By Dispatched';
+  const rows = byDispatch ? dispatched : invoiced;
   const dotColor: Record<PaymentState, string> = {
     paid: token.colorSuccess,
     partial: token.colorWarning,
     unpaid: token.colorError,
   };
-  const byAmount = rows?.some((r) => r.amount !== null) ?? true;
   let empty: string | false = false;
-  if (!rows) empty = 'Customer sales are unavailable';
-  else if (rows.length === 0) empty = 'No customer sales in this period';
+  if (!rows) empty = byDispatch ? 'Delivery notes are unavailable' : 'Invoices are unavailable';
+  else if (rows.length === 0) empty = byDispatch ? 'No goods dispatched in this period' : 'No invoices in this period';
 
   return (
     <BentoCard
       title={title}
-      subtitle={byAmount ? 'Ranked by invoiced amount' : 'Ranked by dispatched quantity'}
+      subtitle={byDispatch ? `Posted delivery notes, ranked by ${dispatchUnit}` : 'Ranked by invoiced PKR'}
       loading={loading}
       empty={empty}
+      extra={(
+        <Segmented<View>
+          size="small"
+          aria-label="Rank customers by"
+          options={['By Dispatched', 'By Invoiced']}
+          value={view}
+          onChange={setView}
+        />
+      )}
     >
       <ol style={{ listStyle: 'none', margin: 0, padding: 0 }}>
         {rows?.map((row, index) => (
@@ -72,10 +89,10 @@ const TopCustomersCard: React.FC<TopCustomersCardProps> = ({ title, rows, loadin
             </div>
             <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
               <div style={{ color: token.colorText, fontWeight: 600 }}>
-                {row.amount === null ? row.quantity : `PKR ${fmtQty(Math.round(row.amount))}`}
+                {row.primary}
               </div>
-              {row.amount !== null && (
-                <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{row.quantity}</div>
+              {row.secondary && (
+                <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{row.secondary}</div>
               )}
             </div>
           </li>

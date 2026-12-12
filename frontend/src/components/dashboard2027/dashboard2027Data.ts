@@ -36,10 +36,24 @@ export interface CustomerRow {
   id: string;
   name: string;
   count: number;
-  countLabel: 'order' | 'dispatch';
-  quantity: string;
-  amount: number | null;
+  countLabel: 'order' | 'delivery';
+  /** Headline figure of the row, and the supporting one under it. */
+  primary: string;
+  secondary: string;
   payment: PaymentState | null;
+}
+
+export interface DispatchPoint { label: string; value: number; text: string; deliveries: number }
+
+export interface DispatchDigest {
+  /** Unit of the charted values and of the customer ranking. */
+  unit: string;
+  /** Full total, e.g. "1,250 GRS / 125 CTN" or "48,000 M". */
+  total: string;
+  deliveryCount: number;
+  series: DispatchPoint[];
+  byCustomer: DispatchPoint[];
+  customers: CustomerRow[];
 }
 
 export interface SalesDigest {
@@ -57,7 +71,9 @@ export interface Dashboard2027Data {
   kpis: ExecutiveKpis | null;
   orderLoad: DashboardTopCustomersResponse['summary'] | null;
   sales: SalesDigest | null;
-  customers: CustomerRow[] | null;
+  dispatch: DispatchDigest | null;
+  /** By dispatched quantity; falls back to the order-load API without delivery access. */
+  dispatchedCustomers: CustomerRow[] | null;
   /** Sources that could not be loaded, for the warning banner. */
   failed: string[];
 }
@@ -164,36 +180,70 @@ interface InvoiceRecord {
   lines?: Array<{ quantity?: number | string | null; uomCode?: string | null; uom?: { code?: string } | null }>;
 }
 
-const INVOICE_PAGE_SIZE = 500;
-const MAX_INVOICE_PAGES = 40;
+const MAX_PAGES = 40;
 const invoiceDate = (inv: InvoiceRecord): string => String(inv.invoiceDate ?? '').slice(0, 10);
 
+interface DatedListSource<T> {
+  path: string;
+  pageSize: number;
+  dateField: string;
+  /** Unique field, used when paging by date turns out to be unreliable. */
+  numberField: string;
+  dateOf: (row: T) => string;
+}
+
 /**
- * Invoices dated on or after `since`, newest first.
- *
+ * Documents dated on or after `since`. Pages run newest first and stop once
+ * they pass `since`. Many documents share a date, and the server breaks those
+ * ties in no fixed order, so a row repeated across pages means another one was
+ * skipped: the list is then read again in full, by document number.
+ */
+const fetchSince = async <T extends { id: string }>(
+  { path, pageSize, dateField, numberField, dateOf }: DatedListSource<T>,
+  since: string,
+  divisionId?: string,
+): Promise<T[]> => {
+  const readPages = async (sortField: string): Promise<T[] | null> => {
+    const byId = new Map<string, T>();
+    let received = 0;
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const res = await apiService.get<{ data?: T[] }>(path, {
+        page: String(page),
+        limit: String(pageSize),
+        sortField,
+        sortOrder: 'DESC',
+        ...(divisionId ? { divisionId } : {}),
+      }, { silent: true }); // a role without access gets the page banner, not an error popup
+      const rows = Array.isArray(res?.data) ? res.data : [];
+      rows.forEach((row) => byId.set(row.id, row));
+      received += rows.length;
+      const byDate = sortField === dateField;
+      if (byDate && byId.size < received) return null;
+      if (rows.length < pageSize || (byDate && dateOf(rows[rows.length - 1]) < since)) {
+        return [...byId.values()].filter((row) => dateOf(row) >= since);
+      }
+    }
+    // Better no figure than a silently understated one.
+    throw new Error('Too many documents in the selected period');
+  };
+  return (await readPages(dateField)) ?? (await readPages(numberField)) ?? [];
+};
+
+/**
  * Read from the invoice list on purpose. `/sales/analytics/dashboard` updates
  * order statuses as a side effect of being read, and `/customer-rankings`
  * ignores the date range, so neither is suitable for this page.
  */
-const fetchInvoicesSince = async (since: string, divisionId?: string): Promise<InvoiceRecord[]> => {
-  const byId = new Map<string, InvoiceRecord>();
-  for (let page = 1; page <= MAX_INVOICE_PAGES; page += 1) {
-    const res = await apiService.get<{ data?: InvoiceRecord[] }>('/sales/invoices', {
-      page: String(page),
-      limit: String(INVOICE_PAGE_SIZE),
-      sortField: 'invoiceDate',
-      sortOrder: 'DESC',
-      ...(divisionId ? { divisionId } : {}),
-    }, { silent: true }); // a role without invoice access gets the page banner, not an error popup
-    const rows = Array.isArray(res?.data) ? res.data : [];
-    rows.forEach((row) => byId.set(row.id, row));
-    if (rows.length < INVOICE_PAGE_SIZE || invoiceDate(rows[rows.length - 1]) < since) {
-      return [...byId.values()].filter((inv) => invoiceDate(inv) >= since);
-    }
-  }
-  // Better no figure than a silently understated one.
-  throw new Error('Too many invoices in the selected period');
-};
+const fetchInvoicesSince = (since: string, divisionId?: string): Promise<InvoiceRecord[]> =>
+  fetchSince<InvoiceRecord>({
+    path: '/sales/invoices', pageSize: 500, dateField: 'invoiceDate', numberField: 'invoiceNo', dateOf: invoiceDate,
+  }, since, divisionId);
+
+/** 300 is the server's page limit for delivery notes. */
+const fetchDeliveriesSince = (since: string, divisionId?: string): Promise<DeliveryRecord[]> =>
+  fetchSince<DeliveryRecord>({
+    path: '/sales/deliveries', pageSize: 300, dateField: 'deliveryDate', numberField: 'deliveryNumber', dateOf: deliveryDate,
+  }, since, divisionId);
 
 const PIECES_PER_GROSS = 144;
 const GRS_FACTORS: Record<string, number> = {
@@ -263,28 +313,139 @@ const buildSales = (invoices: InvoiceRecord[], range: PeriodRange): SalesDigest 
         name: row.name,
         count: row.orders.size,
         countLabel: 'order' as const,
-        quantity: formatQuantities(row.quantities),
-        amount: row.amount,
+        primary: `PKR ${fmtQty(Math.round(row.amount))}`,
+        secondary: formatQuantities(row.quantities),
         payment: paymentState(row.amount, row.paid),
       })),
   };
 };
 
-/** Used when the user may see the dashboard but not invoices. */
+/** Used when the user may see the dashboard but not delivery notes. */
 const customersFromDispatch = (res: DashboardTopCustomersResponse, unit: string): CustomerRow[] =>
   res.topCustomers.map((c) => ({
     id: c.id,
     name: c.name,
     count: c.deliveryCount,
-    countLabel: 'dispatch' as const,
-    quantity: `${fmtQty(c.salesGross)} ${unit}`,
-    amount: null,
+    countLabel: 'delivery' as const,
+    primary: `${fmtQty(c.salesGross)} ${unit}`,
+    secondary: '',
     payment: null,
   }));
 
-/** The order-load API only converts piece units, so other divisions are not in GRS. */
-export const orderLoadUnit = (kpis: ExecutiveKpis | null): string =>
-  (kpis?.divisionKind === 'SPOKE' ? 'GRS' : 'units');
+/** The order-load API only converts piece units: meters stay meters, mixed scopes have no unit. */
+export const orderLoadUnit = (kpis: ExecutiveKpis | null): string => {
+  if (kpis?.divisionKind === 'SPOKE') return 'GRS';
+  return kpis?.divisionKind === 'CABLE' ? 'M' : 'units';
+};
+
+/* ── Dispatches (delivery notes) ──────────────────────────────────────── */
+interface DeliveryRecord {
+  id: string;
+  customerId?: string | null;
+  customer?: { companyName?: string | null } | null;
+  deliveryDate?: string | null;
+  createdAt?: string | null;
+  status?: string | null;
+  /** Server check: the note is marked dispatched but its stock-out is not posted. */
+  stockPostingPending?: boolean;
+  lines?: Array<{
+    quantity?: number | string | null;
+    uomCode?: string | null;
+    packagingUnit?: string | null;
+    packagingSize?: number | string | null;
+  }>;
+}
+
+const DISPATCHED_STATUSES = new Set(['CONFIRMED', 'SHIPPED', 'DISPATCHED', 'DELIVERED']);
+const DEFAULT_GRS_PER_CARTON = 10;
+const CHART_CUSTOMER_COUNT = 10;
+
+const deliveryDate = (d: DeliveryRecord): string => String(d.deliveryDate || d.createdAt || '').slice(0, 10);
+
+interface DispatchTotals { quantities: Map<string, number>; cartons: number; deliveries: number }
+
+const sumDeliveries = (deliveries: DeliveryRecord[]): DispatchTotals => {
+  const totals: DispatchTotals = { quantities: new Map(), cartons: 0, deliveries: deliveries.length };
+  deliveries.forEach((delivery) => (delivery.lines ?? []).forEach((line) => {
+    const code = String(line.uomCode || 'GRS').trim().toUpperCase();
+    const quantity = Number(line.quantity) || 0;
+    addQuantity(totals.quantities, quantity, code);
+    if (GRS_FACTORS[code] && String(line.packagingUnit || 'CTN').toUpperCase() === 'CTN') {
+      const size = Number(line.packagingSize) || 0;
+      totals.cartons += (quantity * GRS_FACTORS[code]) / (size > 1 ? size : DEFAULT_GRS_PER_CARTON);
+    }
+  }));
+  return totals;
+};
+
+/** "1,250 GRS / 125 CTN" for Spoke, "48,000 M" for Control Cable, both joined for all divisions. */
+const formatDispatch = ({ quantities, cartons }: DispatchTotals): string =>
+  [...quantities.entries()]
+    .filter(([, value]) => value > 0)
+    .map(([unit, value]) => {
+      const text = `${fmtQty(Math.round(value * 10) / 10)} ${unit}`;
+      return unit === 'GRS' && cartons > 0 ? `${text} / ${fmtQty(Math.round(cartons * 10) / 10)} CTN` : text;
+    })
+    .join(' + ');
+
+/**
+ * Dispatched totals from posted delivery notes only. Invoices and payments play
+ * no part, so goods that left the factory count from the day they left.
+ */
+const buildDispatch = (records: DeliveryRecord[], range: PeriodRange, kind?: ExecutiveKpis['divisionKind']): DispatchDigest => {
+  const posted = records.filter((d) =>
+    DISPATCHED_STATUSES.has(String(d.status ?? '').trim().toUpperCase())
+    && !d.stockPostingPending
+    && within(deliveryDate(d), range)
+    // Internal stock transfers, left out by the existing dashboard as well.
+    && !String(d.customer?.companyName ?? '').toUpperCase().includes('SAFETY STOCK'));
+
+  const total = sumDeliveries(posted);
+  // One unit per chart: the division's own, else the first one recorded.
+  const recorded = [...total.quantities.keys()];
+  const preferred = kind === 'CABLE' ? 'M' : 'GRS';
+  const unit = recorded.length === 0 || recorded.includes(preferred) ? preferred : recorded[0];
+
+  const toPoint = (label: string, deliveries: DeliveryRecord[]): DispatchPoint => {
+    const totals = sumDeliveries(deliveries);
+    return {
+      label,
+      value: Math.round((totals.quantities.get(unit) ?? 0) * 10) / 10,
+      text: formatDispatch(totals) || `0 ${unit}`,
+      deliveries: totals.deliveries,
+    };
+  };
+
+  const groups = new Map<string, { name: string; deliveries: DeliveryRecord[] }>();
+  posted.forEach((d) => {
+    const name = d.customer?.companyName?.trim() || 'Customer';
+    const key = d.customerId || name;
+    const group = groups.get(key) ?? { name, deliveries: [] };
+    group.deliveries.push(d);
+    groups.set(key, group);
+  });
+  const ranked = [...groups.entries()]
+    .map(([id, group]) => ({ id, ...toPoint(group.name, group.deliveries) }))
+    .sort((a, b) => b.value - a.value || b.deliveries - a.deliveries);
+
+  return {
+    unit,
+    total: formatDispatch(total) || `0 ${unit}`,
+    deliveryCount: posted.length,
+    series: buildBuckets(range).map((b) => toPoint(b.label, posted.filter((d) => within(deliveryDate(d), b)))),
+    byCustomer: ranked.filter((c) => c.value > 0).slice(0, CHART_CUSTOMER_COUNT)
+      .map(({ label, value, text, deliveries }) => ({ label, value, text, deliveries })),
+    customers: ranked.slice(0, TOP_CUSTOMER_COUNT).map((c) => ({
+      id: c.id,
+      name: c.label,
+      count: c.deliveries,
+      countLabel: 'delivery' as const,
+      primary: c.text,
+      secondary: '',
+      payment: null,
+    })),
+  };
+};
 
 const STORE_STAGE = /raw material|\brm\b|\bstores?\b|warehouse/i;
 
@@ -324,7 +485,7 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
       return res.data;
     });
 
-  const [trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest] = await Promise.all([
+  const [trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest, deliveries] = await Promise.all([
     take('Production trend', unwrap(dashboardService.getProductionTrend(range.days, production))),
     take('', unwrap(dashboardService.getProductionTrend(range.days, {
       ...production, dateFrom: previous.from, dateTo: previous.to,
@@ -333,7 +494,10 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
     take('Operations', unwrap(dashboardService.getExecutiveKpis(sales))),
     take('Order fulfillment', unwrap(dashboardService.getSalesTopCustomers(sales))),
     take('Invoices', fetchInvoicesSince(previous.from, divisionId).then((rows) => buildSales(rows, range))),
+    take('Delivery notes', fetchDeliveriesSince(range.from, divisionId)),
   ]);
+
+  const dispatch = deliveries ? buildDispatch(deliveries, range, kpis?.divisionKind) : null;
 
   return {
     range,
@@ -342,7 +506,8 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
     kpis,
     orderLoad: topCustomers?.summary ?? null,
     sales: salesDigest,
-    customers: salesDigest?.customers
+    dispatch,
+    dispatchedCustomers: dispatch?.customers
       ?? (topCustomers ? customersFromDispatch(topCustomers, orderLoadUnit(kpis)) : null),
     failed,
   };
