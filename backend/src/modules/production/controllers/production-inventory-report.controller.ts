@@ -78,13 +78,18 @@ export class ProductionInventoryReportController {
   @ApiQuery({ name: 'dateFrom', required: false })
   @ApiQuery({ name: 'scrapFrom', required: false })
   @ApiQuery({ name: 'divisionId', required: false })
+  @ApiQuery({ name: 'warehouseDivisionId', required: false, description: 'Count only stock movements in warehouses owned by this division' })
   async bulkLedger(@Req() req: any, @Query() query: any) {
+    if (query.warehouseDivisionId && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String(query.warehouseDivisionId))) {
+      throw new BadRequestException('warehouseDivisionId must be a valid division id');
+    }
     const companyId = this.getCompanyId(req);
     const data = await this.reportService.getBulkLedger(companyId, {
       cutoffDate: query.cutoffDate || query.dateTo,
       dateFrom: query.dateFrom,
       scrapFrom: query.scrapFrom,
       divisionId: query.divisionId,
+      warehouseDivisionId: query.warehouseDivisionId,
       allowedDivisionIds: this.divisions(req),
     });
     return { success: true, data };

@@ -54,6 +54,9 @@ import {
 
 const { Text } = Typography;
 
+/** Stock changes all day, so a held snapshot is reused only briefly before asking the server again. */
+const SNAPSHOT_MAX_AGE_MS = 60_000;
+
 /**
  * Dept-Wise Production Ledger — the Item-Wise ledger re-cut by department.
  *
@@ -235,6 +238,8 @@ const DeptWiseProductionLedger: React.FC = () => {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [divisionsList, setDivisionsList] = useState<Array<{ id: string; name: string; divisionCode?: string }>>([]);
   const divisionDefaulted = useRef(false);
+  /** The ledger waits for the default division, which decides the warehouses it counts. */
+  const [divisionReady, setDivisionReady] = useState(false);
 
   const [master, setMaster] = useState<LedgerMasterData>(() => ({
     rawChains: CHAIN_REGISTRY,
@@ -257,7 +262,13 @@ const DeptWiseProductionLedger: React.FC = () => {
   // start, Production / Issuance / Rejection across the period).
   const periodFrom = useMemo(() => periodStartFor(period, date, rangeStart), [period, date, rangeStart]);
   const viewMode: 'daily' | 'range' = period === 'daily' ? 'daily' : 'range';
-  const win = useMemo(() => resolveLedgerWindow(viewMode, periodFrom, date), [viewMode, periodFrom, date]);
+  // A selected division counts only its own warehouses, like Production Item Open Stock.
+  const win = useMemo(() => {
+    const base = resolveLedgerWindow(viewMode, periodFrom, date);
+    return divisionId === 'ALL'
+      ? base
+      : { ...base, warehouseDivisionId: divisionId, cacheKey: `${base.cacheKey}__wh:${divisionId}` };
+  }, [viewMode, periodFrom, date, divisionId]);
   const endDate = win.endDate;
   const monthFrom = win.scrapFrom;
   const isPeriod = win.isRange;
@@ -281,7 +292,8 @@ const DeptWiseProductionLedger: React.FC = () => {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { if (alive) setDivisionReady(true); });
     return () => { alive = false; };
   }, []);
 
@@ -289,7 +301,7 @@ const DeptWiseProductionLedger: React.FC = () => {
   const load = useCallback(async (force: boolean) => {
     const requestId = ++requestRef.current;
     if (!force) {
-      const cached = peekBulkLedgerSnapshot(win.cacheKey);
+      const cached = peekBulkLedgerSnapshot(win.cacheKey, SNAPSHOT_MAX_AGE_MS);
       if (cached) {
         const m = await ensureLedgerMasterData(false);
         if (requestRef.current !== requestId) return;
@@ -331,8 +343,8 @@ const DeptWiseProductionLedger: React.FC = () => {
   }, [win]);
 
   useEffect(() => {
-    void load(tick > 0);
-  }, [load, tick]);
+    if (divisionReady) void load(tick > 0);
+  }, [divisionReady, load, tick]);
 
   /* ── Division → chains → departments ───────────────────────────────── */
   const chainsForDivision = useCallback((divId: string): ChainDef[] => {

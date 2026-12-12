@@ -89,6 +89,8 @@ export interface BulkLedgerFilters {
   dateFrom?: string;
   scrapFrom?: string;
   divisionId?: string;
+  /** Count only stock movements in warehouses owned by this division. */
+  warehouseDivisionId?: string;
   allowedDivisionIds?: string[];
 }
 
@@ -1505,6 +1507,16 @@ export class ProductionInventoryReportService {
       divFilterSql += ` AND i.division_id = ANY($${4 + divParams.length}::uuid[])`;
     }
 
+    let warehouseScopeSql = '';
+    if (filters.warehouseDivisionId) {
+      divParams.push(filters.warehouseDivisionId);
+      warehouseScopeSql = `
+          AND sl.warehouse_id IN (
+            SELECT w.id FROM public.warehouses w
+            WHERE w.company_id = $1 AND w.division_id = $${4 + divParams.length}::uuid
+          )`;
+    }
+
     // 1) Single-pass stock_ledger aggregation + lean item metadata join
     const ledgerSql = `
       WITH present_items AS (
@@ -1539,7 +1551,7 @@ export class ProductionInventoryReportService {
           MAX(sl.transaction_date) AS "lastMovementDate"
         FROM public.stock_ledger sl
         WHERE sl.company_id = $1
-          AND sl.transaction_date < $3
+          AND sl.transaction_date < $3${warehouseScopeSql}
         GROUP BY sl.item_id
       )
       SELECT

@@ -2123,6 +2123,8 @@ export interface BulkLedgerWindow {
   endDate: string;
   scrapFrom: string;
   cacheKey: string;
+  /** Count only stock movements in warehouses owned by this division (Dept-Wise ledger). */
+  warehouseDivisionId?: string;
 }
 
 export const resolveLedgerWindow = (
@@ -2153,6 +2155,8 @@ export interface CachedLedgerReport {
   monthItems: ReportRow[];
   monthScrap: Record<string, number>;
   chainOpeningOverrides?: Map<string, number>;
+  /** When the server answered (epoch ms). */
+  fetchedAt?: number;
 }
 const ledgerReportCache = new Map<string, CachedLedgerReport>();
 const inFlightBulkLedgerCache = new Map<string, Promise<CachedLedgerReport>>();
@@ -2614,6 +2618,7 @@ export const fetchBulkLedgerSnapshot = async (
       cutoffDate: win.endDate,
       dateFrom: win.periodFrom,
       scrapFrom: win.scrapFrom,
+      ...(win.warehouseDivisionId ? { warehouseDivisionId: win.warehouseDivisionId } : {}),
       ...(forceRefresh ? { nocache: '1' } : {}),
     });
 
@@ -2627,6 +2632,7 @@ export const fetchBulkLedgerSnapshot = async (
       monthItems: displayRows,
       monthScrap: computedMonthScrap,
       chainOpeningOverrides: new Map<string, number>(),
+      fetchedAt: Date.now(),
     };
 
     touchLedgerCache(win.cacheKey, snapshot);
@@ -2645,9 +2651,16 @@ export const fetchBulkLedgerSnapshot = async (
   return promise;
 };
 
-/** Cached snapshot for a window, if one is already held (refreshes its LRU slot). */
-export const peekBulkLedgerSnapshot = (cacheKey: string): CachedLedgerReport | undefined => {
+/**
+ * Cached snapshot for a window, if one is already held (refreshes its LRU slot).
+ * One older than `maxAgeMs` is dropped, so the next fetch asks the server again.
+ */
+export const peekBulkLedgerSnapshot = (cacheKey: string, maxAgeMs = Infinity): CachedLedgerReport | undefined => {
   const hit = ledgerReportCache.get(cacheKey);
+  if (hit && Date.now() - (hit.fetchedAt ?? 0) > maxAgeMs) {
+    ledgerReportCache.delete(cacheKey);
+    return undefined;
+  }
   if (hit) touchLedgerCache(cacheKey, hit);
   return hit;
 };
