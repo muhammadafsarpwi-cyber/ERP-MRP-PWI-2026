@@ -161,6 +161,7 @@ const STORE_REQUISITION_PERMISSIONS = ['procurement.requisition.view', 'inventor
 
 export const NAV_ENTRIES: NavEntry[] = [
   { key: '/dashboard', label: 'Dashboard', icon: DashboardOutlined, color: 'primary', permissions: ['workspace.dashboard.view'] },
+  { key: '/dashboard-2027', label: '2027 Dashboard', icon: PieChartOutlined, color: 'primary', permissions: ['workspace.dashboard.view'] },
 
   { key: '/team-chat', label: 'Team Chat', icon: MessageOutlined, color: 'indigo', permissions: ['workspace.team_chat.view'] },
 

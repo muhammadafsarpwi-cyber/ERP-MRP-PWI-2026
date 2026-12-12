@@ -10,6 +10,7 @@ import ForgotPassword from './pages/auth/ForgotPassword';
 import ResetPassword from './pages/auth/ResetPassword';
 import ChangePassword from './pages/auth/ChangePassword';
 import Dashboard from './pages/dashboard/Dashboard';
+import Dashboard2027 from './pages/dashboard/Dashboard2027';
 import Products from './pages/products/Products';
 import { CustomerManagement, CustomerAnalytics } from './pages/customers';
 import FinancePage from './pages/finance/FinancePage';
@@ -198,6 +199,7 @@ const App: React.FC = () => {
             <MainLayout>
               <Routes>
                   <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/dashboard-2027" element={<Dashboard2027 />} />
                   <Route path="/team-chat" element={<TeamChat />} />
                   <Route path="/reports" element={<GeneralReports />} />
                   <Route
