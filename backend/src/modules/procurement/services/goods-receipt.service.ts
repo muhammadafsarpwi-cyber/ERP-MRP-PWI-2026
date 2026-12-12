@@ -10,6 +10,7 @@ import { Warehouse } from '../../organization/entities/warehouse.entity';
 import { StockLedger } from '../../inventory/entities';
 import { Item, UomConversion } from '../../item/entities';
 import {
+  isBaseCurrency,
   normalizeCurrency,
   requireExchangeRate,
   maxReceivableQty,
@@ -287,7 +288,8 @@ export class GoodsReceiptService {
     const qb = this.repo.createQueryBuilder('gr')
       .leftJoinAndSelect('gr.supplier', 'supplier')
       .leftJoinAndSelect('gr.po', 'po')
-      .leftJoinAndSelect('gr.warehouse', 'warehouse');
+      .leftJoinAndSelect('gr.warehouse', 'warehouse')
+      .leftJoinAndSelect('gr.division', 'division');
 
     let hasWhere = false;
     if (companyId) { qb.where('gr.companyId = :companyId', { companyId }); hasWhere = true; }
@@ -301,12 +303,7 @@ export class GoodsReceiptService {
     qb.skip((page - 1) * limit).take(limit);
     const [data, total] = await qb.getManyAndCount();
 
-    for (const item of data) {
-      (item as any).poCode = item.po?.poCode;
-      (item as any).supplierName = item.supplier?.name;
-      (item as any).warehouseName = item.warehouse?.name;
-      (item as any).divisionId = item.divisionId || item.warehouse?.divisionId || (item.notes?.match(/\[Division:\s*([^\]]+)\]/)?.[1]);
-    }
+    for (const item of data) this.addDisplayFields(item);
 
     return { data, total };
   }
@@ -314,15 +311,42 @@ export class GoodsReceiptService {
   async findOne(id: string, companyId?: string): Promise<GoodsReceipt> {
     const receipt = await this.repo.findOne({
       where: { id },
-      relations: ['supplier', 'po', 'warehouse', 'lines', 'lines.item', 'lines.uom', 'lines.poLine', 'lines.location', 'lines.batch'],
+      relations: ['supplier', 'po', 'po.requisition', 'warehouse', 'division', 'lines', 'lines.item', 'lines.uom', 'lines.poLine', 'lines.location', 'lines.batch'],
     });
     if (!receipt) throw new NotFoundException(`Goods receipt with ID '${id}' not found`);
     this.assertCompanyOwned(receipt, companyId);
-    (receipt as any).poCode = receipt.po?.poCode;
-    (receipt as any).supplierName = receipt.supplier?.name;
-    (receipt as any).warehouseName = receipt.warehouse?.name;
-    (receipt as any).divisionId = receipt.divisionId || receipt.warehouse?.divisionId || (receipt.notes?.match(/\[Division:\s*([^\]]+)\]/)?.[1]);
+    this.addDisplayFields(receipt);
     return receipt;
+  }
+
+  /** Flat, human-readable fields shared by the list, details and print screens. */
+  private addDisplayFields(receipt: GoodsReceipt): void {
+    const view = receipt as any;
+    view.poCode = receipt.po?.poCode;
+    view.supplierName = receipt.supplier?.name;
+    view.warehouseName = receipt.warehouse?.name;
+    view.divisionName = receipt.division?.name;
+    view.divisionCode = receipt.division?.divisionCode;
+    view.divisionId = receipt.divisionId || receipt.warehouse?.divisionId || (receipt.notes?.match(/\[Division:\s*([^\]]+)\]/)?.[1]);
+    view.purchaseType = this.derivePurchaseType(receipt);
+    // TypeORM saves a loaded relation in preference to its id column, which
+    // would discard a later divisionId change on this same object.
+    delete receipt.division;
+  }
+
+  /**
+   * IMPORT when any document says so: the receipt's own origin tag, its
+   * purchase order, a foreign document currency or a foreign supplier. LOCAL is
+   * only the default of those fields, so it never overrides an import signal.
+   */
+  private derivePurchaseType(receipt: GoodsReceipt): 'IMPORT' | 'LOCAL' {
+    const country = String(receipt.supplier?.country || '').trim().toUpperCase();
+    const isImport =
+      /\[Origin:\s*IMPORT\s*\]/i.test(receipt.notes || '') ||
+      String(receipt.po?.purchaseOrigin || '').toUpperCase() === 'IMPORT' ||
+      [receipt.currencyCode, receipt.po?.currencyCode, receipt.supplier?.currencyCode].some((c) => !isBaseCurrency(c)) ||
+      (country !== '' && !['PAKISTAN', 'PK', 'PAK'].includes(country));
+    return isImport ? 'IMPORT' : 'LOCAL';
   }
 
   async receive(id: string, userId?: string, companyId?: string): Promise<GoodsReceipt> {
@@ -703,15 +727,19 @@ export class GoodsReceiptService {
       return this.updatePosted(receipt, dto, userId, ctx);
     }
 
-    // Apply header fields to receipt
+    // Apply header fields to receipt. A relation loaded by findOne() wins over its
+    // id column on save, so drop it or the new supplier / PO / warehouse is lost.
     if (dto.supplierId !== undefined && dto.supplierId.trim().length > 0) {
       receipt.supplierId = dto.supplierId.trim();
+      (receipt as any).supplier = undefined;
     }
     if (poId !== undefined) {
       receipt.poId = (poId && poId.trim().length > 0 ? poId.trim() : null) as any;
+      (receipt as any).po = undefined;
     }
     if (dto.warehouseId !== undefined && dto.warehouseId.trim().length > 0) {
       receipt.warehouseId = dto.warehouseId.trim();
+      (receipt as any).warehouse = undefined;
     }
     if (divisionId !== undefined) {
       receipt.divisionId = divisionId && divisionId.trim().length > 0 ? divisionId.trim() : null;

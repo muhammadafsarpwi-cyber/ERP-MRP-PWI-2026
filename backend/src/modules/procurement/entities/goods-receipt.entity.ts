@@ -4,6 +4,7 @@ import { Company } from '../../organization/entities/company.entity';
 import { PurchaseOrder } from './purchase-order.entity';
 import { Supplier } from './supplier.entity';
 import { Warehouse } from '../../organization/entities/warehouse.entity';
+import { Division } from '../../organization/entities/division.entity';
 import { GoodsReceiptLine } from './goods-receipt-line.entity';
 
 @Entity('goods_receipts')
@@ -41,6 +42,10 @@ export class GoodsReceipt extends BaseEntity {
 
   @Column({ name: 'division_id', type: 'uuid', nullable: true })
   divisionId: string | null;
+
+  @ManyToOne(() => Division, { nullable: true, createForeignKeyConstraints: false })
+  @JoinColumn({ name: 'division_id' })
+  division?: Division | null;
 
   @Column({ name: 'receipt_date', type: 'timestamp with time zone', nullable: true })
   receiptDate: Date | null;

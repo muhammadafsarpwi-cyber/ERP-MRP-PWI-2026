@@ -1,5 +1,6 @@
 import apiService from '../services/api';
 import type { ProcurementDocument } from './procurementDocExport';
+import { receiptCurrency, receiptDivision, receiptPurchaseType, receiptReference, stripReceiptTags } from './goodsReceiptPrint';
 
 /** Unwrap `{ success, data }` API bodies. */
 const unwrap = (res: any) => (res && typeof res === 'object' && 'data' in res && !Array.isArray(res) ? res.data : res);
@@ -139,12 +140,14 @@ export function buildGoodsReceiptDoc(g: any): ProcurementDocument {
     status: g.status,
     partyName: g.supplier?.name || g.supplierName,
     partyPhone: g.supplier?.phone,
-    currency: g.currencyCode || g.po?.currencyCode || 'PKR',
+    currency: receiptCurrency(g),
     meta: [
-      { label: 'PO #', value: g.po?.poCode || g.poCode },
-      { label: 'Warehouse', value: g.warehouse?.name || g.warehouseName },
+      { label: 'PO / PR #', value: receiptReference(g) },
+      { label: 'Division', value: receiptDivision(g) },
+      { label: 'Purchase Type', value: receiptPurchaseType(g) },
+      { label: 'Receiving Warehouse', value: g.warehouse?.name || g.warehouseName },
       { label: 'Delivery Note', value: g.deliveryNoteNumber },
-      ...fxMeta(g.currencyCode, g.exchangeRate),
+      ...fxMeta(receiptCurrency(g), g.exchangeRate || g.po?.exchangeRate),
     ],
     lines: (g.lines || []).map((l: any) => ({
       item: itemCode(l),
@@ -159,7 +162,7 @@ export function buildGoodsReceiptDoc(g: any): ProcurementDocument {
       rate: num(l.unitPrice),
       amount: l.unitPrice != null ? Number(l.quantityAccepted || 0) * Number(l.unitPrice || 0) : null,
     })),
-    notes: String(g.notes || '').replace(/\[(Division|Origin):[^\]]+\]\s*/g, '').trim() || null,
+    notes: stripReceiptTags(g.notes) || null,
   };
 }
 
