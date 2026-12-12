@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import {
   Alert, Table, Button, Checkbox, Dropdown, Input, Select, DatePicker, App, Modal, Tooltip,
   Row, Col, Form, InputNumber, Tag, Badge, Progress, Spin, Card, Space, Segmented, theme,
+  Typography,
 } from 'antd';
 import {
   PlusOutlined, ReloadOutlined, FileTextOutlined, PrinterOutlined,
@@ -85,6 +86,20 @@ interface PurchaseOrderItem {
   uomCode?: string;
 }
 
+/**
+ * Known item rates are PKR, so they only fill a PKR order. Changing the currency
+ * removes pre-filled PKR rates (or restores them) and keeps typed ones.
+ */
+function repriceLines(lines: PurchaseOrderLineForm[], currency?: string): PurchaseOrderLineForm[] {
+  return lines.map((line) => {
+    const known = Number(line.previousRate) || 0;
+    if (!known) return line;
+    const current = Number(line.unitPrice) || 0;
+    const unitPrice = currency === 'PKR' ? (current || known) : (current === known ? 0 : current);
+    return unitPrice === current ? line : { ...line, unitPrice, lineTotal: (Number(line.quantity) || 0) * unitPrice };
+  });
+}
+
 interface PurchaseOrderLineForm {
   id: string;
   itemId?: string;
@@ -94,6 +109,7 @@ interface PurchaseOrderLineForm {
   uomCode?: string;
   uomName?: string;
   quantity: number;
+  /** Last known rate of the item, always in PKR. */
   previousRate?: number;
   unitPrice: number;
   gstPercent: number;
@@ -481,6 +497,34 @@ const PurchaseOrderManagement: React.FC = () => {
   const [linkedPrId, setLinkedPrId] = useState<string | undefined>(undefined);
   const [linkedQtId, setLinkedQtId] = useState<string | undefined>(undefined);
   const watchedDivisionId = Form.useWatch('divisionId', form);
+  const watchedCurrencyCode: string | undefined = Form.useWatch('currencyCode', form);
+  const watchedExchangeRate = Number(Form.useWatch('exchangeRate', form)) || 0;
+  // Undefined until a currency is chosen for an import order.
+  const orderCurrency = modalOrigin === 'IMPORT' ? watchedCurrencyCode : 'PKR';
+  const currencyLabel = orderCurrency === 'PKR' ? 'Rs' : orderCurrency || '';
+  /** Last purchase rate, else item cost, in PKR. Undefined when neither is known. */
+  const knownPkrRate = (itemId?: string): number | undefined => {
+    const item = itemsCatalog.find((it) => it.id === itemId);
+    return (itemId && latestRatesMap.get(itemId)) || Number(item?.costPrice) || undefined;
+  };
+  /** PKR rates must not be filled into a foreign-currency order. */
+  const prefillRate = (itemId?: string): number => (orderCurrency === 'PKR' ? knownPkrRate(itemId) ?? 0 : 0);
+  const foreignRateHint = (line: PurchaseOrderLineForm) => {
+    if (orderCurrency === 'PKR' || !line.itemId) return null;
+    const rate = Number(line.unitPrice) || 0;
+    const pkrRate = knownPkrRate(line.itemId) ?? 0;
+    const looksLikePkr = pkrRate > 0 && Math.abs(rate - pkrRate) <= pkrRate * 0.01;
+    let hint = '';
+    if (!orderCurrency) hint = 'Select the currency first';
+    else if (!rate) hint = `Enter rate in ${orderCurrency}`;
+    else if (looksLikePkr) hint = `Same as the PKR item rate. Check it is in ${orderCurrency}.`;
+    else if (watchedExchangeRate) hint = `= Rs ${formatDecimal(rate * watchedExchangeRate)}`;
+    return (
+      <Typography.Text type={!orderCurrency || looksLikePkr ? 'warning' : 'secondary'} style={{ fontSize: 11, display: 'block', marginTop: 2 }}>
+        {hint}
+      </Typography.Text>
+    );
+  };
   const formDivisions = useMemo(() => plannerDraft && !divisions.some((d) => d.id === plannerDraft.division.id)
     ? [plannerDraft.division, ...divisions] : divisions, [divisions, plannerDraft]);
   const formWarehouses = useMemo(() => plannerDraft
@@ -1180,7 +1224,7 @@ const PurchaseOrderManagement: React.FC = () => {
             uomId: l.uomId || matched?.purchaseUomId || matched?.baseUomId,
             uomCode,
             uomName,
-            previousRate: unitRate,
+            previousRate: knownPkrRate(itId),
             quantity: qty,
             unitPrice: unitRate,
             gstPercent: gst,
@@ -1240,7 +1284,8 @@ const PurchaseOrderManagement: React.FC = () => {
         if (pr.incoterm) updates.incoterm = pr.incoterm;
         if (pr.portOfLoading) updates.portOfLoading = pr.portOfLoading;
         updates.portOfDischarge = pr.portOfDischarge || 'Karachi Port (KICT / PICT / QICT)';
-        if (pr.currencyCode) updates.currencyCode = pr.currencyCode;
+        updates.currencyCode = pr.currencyCode || undefined;
+        updates.exchangeRate = undefined;
         if (pr.expectedEtd) updates.etdDate = dayjs(pr.expectedEtd);
         if (pr.expectedEta) {
           updates.etaDate = dayjs(pr.expectedEta);
@@ -1269,7 +1314,7 @@ const PurchaseOrderManagement: React.FC = () => {
             uomId: l.uomId || matched?.purchaseUomId || matched?.baseUomId,
             uomCode,
             uomName,
-            previousRate: unitRate,
+            previousRate: knownPkrRate(itId),
             quantity: qty,
             unitPrice: unitRate,
             gstPercent: getDefaultPurchaseTaxRate(),
@@ -1347,7 +1392,7 @@ const PurchaseOrderManagement: React.FC = () => {
       warehouseId: whId,
       poCode: '',
       purchaseOrigin: draft ? 'IMPORT' : 'LOCAL',
-      currencyCode: draft ? 'USD' : 'PKR',
+      currencyCode: draft ? undefined : 'PKR',
       portOfDischarge: 'Karachi Port (KICT / PICT / QICT)',
       importStage: 'ORDER_PLACED',
       orderDate: dayjs(),
@@ -1453,7 +1498,6 @@ const PurchaseOrderManagement: React.FC = () => {
             const purUom = ln.uom || matched?.purchaseUom || matched?.baseUom;
             const uomCode = purUom?.code || ln.uomCode || matched?.uomCode || 'GRS';
             const uomName = purUom?.name || 'Gross';
-            const prevRate = latestRatesMap.get(itId) ?? Number(matched?.costPrice ?? ln.unitPrice ?? 360);
             return {
               id: ln.id || String(idx + 1),
               itemId: itId,
@@ -1462,7 +1506,7 @@ const PurchaseOrderManagement: React.FC = () => {
               uomId: ln.uomId || matched?.purchaseUomId || matched?.baseUomId,
               uomCode,
               uomName,
-              previousRate: prevRate,
+              previousRate: knownPkrRate(itId),
               quantity: Number(ln.quantity) || 1,
               unitPrice: Number(ln.unitPrice) || 0,
               gstPercent: getDefaultPurchaseTaxRate(),
@@ -1472,7 +1516,6 @@ const PurchaseOrderManagement: React.FC = () => {
         );
       } else {
         const defaultItem = itemsCatalog[0];
-        const prevRate = defaultItem ? (latestRatesMap.get(defaultItem.id) ?? Number(defaultItem.costPrice ?? 360)) : 360;
         const purUom = defaultItem?.purchaseUom || defaultItem?.baseUom;
         setLines([
           {
@@ -1483,17 +1526,16 @@ const PurchaseOrderManagement: React.FC = () => {
             uomId: defaultItem?.purchaseUomId || defaultItem?.baseUomId,
             uomCode: purUom?.code || 'GRS',
             uomName: purUom?.name || 'Gross',
-            previousRate: prevRate,
+            previousRate: knownPkrRate(defaultItem?.id),
             quantity: 1,
-            unitPrice: Number(record.subtotal || record.totalAmount || defaultItem?.costPrice || prevRate),
+            unitPrice: Number(record.subtotal || record.totalAmount || 0),
             gstPercent: getDefaultPurchaseTaxRate(),
-            lineTotal: Number(record.subtotal || record.totalAmount || defaultItem?.costPrice || prevRate),
+            lineTotal: Number(record.subtotal || record.totalAmount || 0),
           },
         ]);
       }
     } catch {
       const defaultItem = itemsCatalog[0];
-      const prevRate = defaultItem ? (latestRatesMap.get(defaultItem.id) ?? Number(defaultItem.costPrice ?? 360)) : 360;
       const purUom = defaultItem?.purchaseUom || defaultItem?.baseUom;
       setLines([
         {
@@ -1504,11 +1546,11 @@ const PurchaseOrderManagement: React.FC = () => {
           uomId: defaultItem?.purchaseUomId || defaultItem?.baseUomId,
           uomCode: purUom?.code || 'GRS',
           uomName: purUom?.name || 'Gross',
-          previousRate: prevRate,
+          previousRate: knownPkrRate(defaultItem?.id),
           quantity: 1,
-          unitPrice: Number(record.subtotal || record.totalAmount || prevRate),
+          unitPrice: Number(record.subtotal || record.totalAmount || 0),
           gstPercent: getDefaultPurchaseTaxRate(),
-          lineTotal: Number(record.subtotal || record.totalAmount || prevRate),
+          lineTotal: Number(record.subtotal || record.totalAmount || 0),
         },
       ]);
     }
@@ -1525,7 +1567,7 @@ const PurchaseOrderManagement: React.FC = () => {
   const handleAddLine = () => {
     const firstItem = itemsCatalog[0];
     const purUom = firstItem?.purchaseUom || firstItem?.baseUom;
-    const prevRate = firstItem ? (latestRatesMap.get(firstItem.id) ?? Number(firstItem.costPrice ?? 360)) : 0;
+    const rate = prefillRate(firstItem?.id);
     const newLine: PurchaseOrderLineForm = {
       id: String(Date.now()),
       itemId: firstItem?.id,
@@ -1535,10 +1577,10 @@ const PurchaseOrderManagement: React.FC = () => {
       uomCode: purUom?.code || 'GRS',
       uomName: purUom?.name || 'Gross',
       quantity: 1,
-      previousRate: prevRate,
-      unitPrice: prevRate,
+      previousRate: knownPkrRate(firstItem?.id),
+      unitPrice: rate,
       gstPercent: getDefaultPurchaseTaxRate(),
-      lineTotal: prevRate,
+      lineTotal: rate,
     };
     setLines([...lines, newLine]);
   };
@@ -1566,9 +1608,8 @@ const PurchaseOrderManagement: React.FC = () => {
             updated.uomName = purUom?.name || 'Gross';
             updated.uomId = matched.purchaseUomId || matched.baseUomId || matched.uomId;
 
-            const prevRate = latestRatesMap.get(matched.id) ?? Number(matched.costPrice ?? matched.purchasePrice ?? matched.standardCost ?? 360);
-            updated.previousRate = prevRate;
-            updated.unitPrice = prevRate;
+            updated.previousRate = knownPkrRate(matched.id);
+            updated.unitPrice = prefillRate(matched.id);
           }
         }
         const qty = Number(updated.quantity) || 0;
@@ -1592,9 +1633,10 @@ const PurchaseOrderManagement: React.FC = () => {
         itemCode: matched.itemCode,
         itemName: matched.itemName || matched.name,
         quantity: 1,
-        unitPrice: Number(matched.purchasePrice || matched.standardCost || 500),
+        previousRate: knownPkrRate(matched.id),
+        unitPrice: prefillRate(matched.id),
         gstPercent: getDefaultPurchaseTaxRate(),
-        lineTotal: Number(matched.purchasePrice || matched.standardCost || 500),
+        lineTotal: prefillRate(matched.id),
       };
       setLines([...lines, newLine]);
       setScanSkuInput('');
@@ -1605,9 +1647,9 @@ const PurchaseOrderManagement: React.FC = () => {
         id: String(Date.now()),
         itemName: scanSkuInput.trim(),
         quantity: 1,
-        unitPrice: 100,
+        unitPrice: 0,
         gstPercent: getDefaultPurchaseTaxRate(),
-        lineTotal: 100,
+        lineTotal: 0,
       };
       setLines([...lines, newLine]);
       setScanSkuInput('');
@@ -1623,7 +1665,6 @@ const PurchaseOrderManagement: React.FC = () => {
       id: `scanned-${Date.now()}`,
       itemCode: `SKU-SCAN-${String(lines.length + 1).padStart(3, '0')}`,
       itemName: `Scanned Steel Wire Coil (Grade A)`,
-      purchasePrice: 420,
     };
     const newLine: PurchaseOrderLineForm = {
       id: String(Date.now()),
@@ -1631,9 +1672,10 @@ const PurchaseOrderManagement: React.FC = () => {
       itemCode: sampleItem.itemCode,
       itemName: sampleItem.itemName || sampleItem.name,
       quantity: 100,
-      unitPrice: Number(sampleItem.purchasePrice || 420),
+      previousRate: knownPkrRate(sampleItem.id),
+      unitPrice: prefillRate(sampleItem.id),
       gstPercent: getDefaultPurchaseTaxRate(),
-      lineTotal: 100 * Number(sampleItem.purchasePrice || 420),
+      lineTotal: 100 * prefillRate(sampleItem.id),
     };
     setLines((prev) => [...prev, newLine]);
     message.success(`📷 Barcode Scanned via Camera: ${sampleItem.itemCode} (${sampleItem.itemName || sampleItem.name}) added!`);
@@ -1685,6 +1727,7 @@ const PurchaseOrderManagement: React.FC = () => {
       onConfirm: () => {
         setConfirmModal((prev) => ({ ...prev, open: false }));
         form.resetFields();
+        setModalOrigin('LOCAL');
         setLines([
           {
             id: '1',
@@ -1719,9 +1762,10 @@ const PurchaseOrderManagement: React.FC = () => {
           itemCode: itemsCatalog[0]?.itemCode || 'SKU-0004',
           itemName: itemsCatalog[0]?.itemName || 'Product 4 [SKU-0004]',
           quantity: 8,
-          unitPrice: 500,
+          previousRate: knownPkrRate(itemsCatalog[0]?.id),
+          unitPrice: prefillRate(itemsCatalog[0]?.id),
           gstPercent: getDefaultPurchaseTaxRate(),
-          lineTotal: 4000,
+          lineTotal: 8 * prefillRate(itemsCatalog[0]?.id),
         };
 
         setLines([lowStockSample]);
@@ -1758,7 +1802,11 @@ const PurchaseOrderManagement: React.FC = () => {
       }
 
       const originVal = String(values.purchaseOrigin || modalOrigin || 'LOCAL').toUpperCase() === 'IMPORT' ? 'IMPORT' : 'LOCAL';
-      const currency = originVal === 'IMPORT' ? (values.currencyCode || 'USD') : 'PKR';
+      const currency = originVal === 'IMPORT' ? values.currencyCode : 'PKR';
+      if (currency !== 'PKR' && lines.some((line) => !(Number(line.unitPrice) > 0))) {
+        message.warning(`Enter the rate in ${currency} for each line.`);
+        return;
+      }
       const div = formDivisions.find((d) => d.id === values.divisionId);
       if (!values.divisionId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(values.divisionId))) {
         message.warning('Division is required. Please select a valid division before saving.');
@@ -1828,6 +1876,7 @@ const PurchaseOrderManagement: React.FC = () => {
 
       const originVal = (values.purchaseOrigin || modalOrigin || 'LOCAL').toUpperCase();
       const isImport = originVal === 'IMPORT';
+      const currencyCode = isImport ? values.currencyCode : 'PKR';
       const payload: any = {
         companyId: targetCompanyId || undefined,
         divisionId: values.divisionId || undefined,
@@ -1845,10 +1894,8 @@ const PurchaseOrderManagement: React.FC = () => {
         taxPercent: 18,
         discountPercent: formDiscount,
         notes: values.notes || '',
-        currencyCode: isImport ? (values.currencyCode || 'USD') : 'PKR',
-        exchangeRate: isImport && (values.currencyCode || 'USD') !== 'PKR' && values.exchangeRate
-          ? Number(values.exchangeRate)
-          : (isImport && (values.currencyCode || 'USD') !== 'PKR' ? undefined : 1),
+        currencyCode,
+        exchangeRate: currencyCode === 'PKR' ? 1 : (Number(values.exchangeRate) || undefined),
         purchaseOrigin: originVal,
         importCargoType: isImport ? values.importCargoType : undefined,
         incoterm: isImport ? values.incoterm : undefined,
@@ -2126,6 +2173,7 @@ const PurchaseOrderManagement: React.FC = () => {
       sorter: (a, b) => (a.totalAmount || 0) - (b.totalAmount || 0),
       width: 225,
       render: (_, record) => {
+        const listCurrency = !record.currencyCode || record.currencyCode === 'PKR' ? 'Rs' : record.currencyCode;
         const rawTotal = Number(record.totalAmount || 0);
         const calcSubtotal = Number(record.subtotal || rawTotal * 0.85);
         const calcGst = Number(record.taxAmount || rawTotal - calcSubtotal);
@@ -2152,17 +2200,17 @@ const PurchaseOrderManagement: React.FC = () => {
               <span className="po-amount-label">
                 <FileTextOutlined /> Subtotal
               </span>
-              <span>Rs {formatDecimal(calcSubtotal)}</span>
+              <span>{listCurrency} {formatDecimal(calcSubtotal)}</span>
             </div>
             <div className="po-amount-row">
               <span className="po-amount-label">% GST</span>
-              <span>Rs {formatDecimal(calcGst)} IGST</span>
+              <span>{listCurrency} {formatDecimal(calcGst)} IGST</span>
             </div>
             <div className="po-amount-row total">
               <span className="po-amount-label">
                 <WalletOutlined /> Total
               </span>
-              <span>Rs {formatDecimal(rawTotal)}</span>
+              <span>{listCurrency} {formatDecimal(rawTotal)}</span>
             </div>
           </div>
         );
@@ -3097,7 +3145,10 @@ const PurchaseOrderManagement: React.FC = () => {
                     onChange={(val) => {
                       const next = val as 'LOCAL' | 'IMPORT';
                       setModalOrigin(next);
-                      form.setFieldsValue({ purchaseOrigin: next });
+                      // An import must state its currency; local is always PKR.
+                      const currency = next === 'IMPORT' ? undefined : 'PKR';
+                      form.setFieldsValue({ purchaseOrigin: next, currencyCode: currency, exchangeRate: undefined });
+                      setLines((current) => repriceLines(current, currency));
                     }}
                     options={[
                       { label: 'Local Purchase', value: 'LOCAL' },
@@ -3154,8 +3205,18 @@ const PurchaseOrderManagement: React.FC = () => {
                     </Form.Item>
                   </Col>
                   <Col xs={24} sm={12} md={4}>
-                    <Form.Item name="currencyCode" label="Currency" initialValue="USD">
+                    <Form.Item
+                      name="currencyCode"
+                      label="Currency"
+                      tooltip="Currency of the rates entered below. Known item rates are in PKR and are filled in only for PKR."
+                      rules={[{ required: true, message: 'Select the currency' }]}
+                    >
                       <Select
+                        placeholder="Select currency"
+                        onChange={(next: string) => {
+                          form.setFieldsValue({ exchangeRate: undefined });
+                          setLines((current) => repriceLines(current, next));
+                        }}
                         options={[
                           { value: 'USD', label: 'USD' },
                           { value: 'CNY', label: 'CNY' },
@@ -3172,15 +3233,15 @@ const PurchaseOrderManagement: React.FC = () => {
                       shouldUpdate={(prev, cur) => prev.currencyCode !== cur.currencyCode}
                     >
                       {({ getFieldValue }) => {
-                        const cur = getFieldValue('currencyCode') || 'USD';
+                        const cur = getFieldValue('currencyCode');
                         return (
                           <Form.Item
                             name="exchangeRate"
-                            label={`Exchange Rate (1 ${cur} = PKR)`}
+                            label={cur ? `Exchange Rate (1 ${cur} = PKR)` : 'Exchange Rate'}
                             tooltip="Used to convert this order into PKR for stock cost, item cost and accounting. Required before approval."
                             rules={cur === 'PKR' ? [] : [{ required: true, message: 'Enter the exchange rate to PKR' }]}
                           >
-                            <InputNumber min={0.000001} step={0.01} style={{ width: '100%' }} disabled={cur === 'PKR'} placeholder="e.g. 39.25" />
+                            <InputNumber min={0.000001} step={0.01} style={{ width: '100%' }} disabled={!cur || cur === 'PKR'} placeholder="e.g. 39.25" />
                           </Form.Item>
                         );
                       }}
@@ -3282,7 +3343,7 @@ const PurchaseOrderManagement: React.FC = () => {
                       <th style={{ width: '31%' }}>PRODUCT</th>
                       <th style={{ width: '7%' }}>UOM</th>
                       <th style={{ width: '12%', textAlign: 'right' }}>OLD / PREV RATE</th>
-                      <th style={{ width: '15%' }}>CURRENT RATE</th>
+                      <th style={{ width: '15%' }}>CURRENT RATE{orderCurrency ? ` (${orderCurrency})` : ''}</th>
                       <th style={{ width: '15%' }}>QTY</th>
                       <th style={{ width: '6%', textAlign: 'center' }}>GST</th>
                       <th style={{ width: '10%', textAlign: 'right' }}>LINE TOTAL</th>
@@ -3322,7 +3383,7 @@ const PurchaseOrderManagement: React.FC = () => {
                         </td>
                         <td style={{ textAlign: 'right', verticalAlign: 'middle' }}>
                           <div style={{ fontWeight: 700, color: '#94a3b8', fontSize: 13 }}>
-                            Rs {formatDecimal(line.previousRate ?? 0)}
+                            {line.previousRate ? `Rs ${formatDecimal(line.previousRate)}` : '—'}
                           </div>
                           <div style={{ fontSize: 10, color: '#64748b' }}>
                             Last / Cost ({line.uomCode || 'GRS'})
@@ -3336,7 +3397,8 @@ const PurchaseOrderManagement: React.FC = () => {
                             placeholder="Current Rate"
                             onChange={(val) => handleLineChange(line.id, 'unitPrice', val)}
                           />
-                          {line.previousRate !== undefined && line.unitPrice !== undefined && Number(line.previousRate) > 0 && (
+                          {foreignRateHint(line)}
+                          {orderCurrency === 'PKR' && line.previousRate !== undefined && line.unitPrice !== undefined && Number(line.previousRate) > 0 && (
                             <div style={{ fontSize: 11, marginTop: 2 }}>
                               {Number(line.unitPrice) > Number(line.previousRate) ? (
                                 <span style={{ color: '#f87171', fontWeight: 600 }}>
@@ -3403,22 +3465,22 @@ const PurchaseOrderManagement: React.FC = () => {
                 <div className="po-totals-summary">
                   <div className="po-total-row">
                     <span>Subtotal:</span>
-                    <span>Rs {formatDecimal(subtotal)}</span>
+                    <span>{currencyLabel} {formatDecimal(subtotal)}</span>
                   </div>
                   <div className="po-total-row">
                     <span>IGST (18%):</span>
-                    <span>Rs {formatDecimal(gstAmount)}</span>
+                    <span>{currencyLabel} {formatDecimal(gstAmount)}</span>
                   </div>
                   {discountAmount > 0 && (
                     <div className="po-total-row" style={{ color: '#ef4444' }}>
                       <span>Discount:</span>
-                      <span>- Rs {formatDecimal(discountAmount)}</span>
+                      <span>- {currencyLabel} {formatDecimal(discountAmount)}</span>
                     </div>
                   )}
                   <div className="po-total-divider"></div>
                   <div className="po-total-row grand">
                     <span>Grand Total:</span>
-                    <span>Rs {formatDecimal(grandTotal)}</span>
+                    <span>{currencyLabel} {formatDecimal(grandTotal)}</span>
                   </div>
                 </div>
               </div>

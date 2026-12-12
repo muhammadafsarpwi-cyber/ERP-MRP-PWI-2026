@@ -91,7 +91,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
     const { service, repo } = makeService({});
     repo.findOne.mockResolvedValueOnce(null);
     await service.create({
-      companyId: 'c-1', divisionId: 'd-1', poCode: 'PO-NEW', supplierId: 's-1', purchaseOrigin: 'IMPORT', importStage: 'ORDER_PLACED',
+      companyId: 'c-1', divisionId: 'd-1', poCode: 'PO-NEW', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'PKR', importStage: 'ORDER_PLACED',
     } as any);
     expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ status: 'DRAFT', importStage: null }));
   });

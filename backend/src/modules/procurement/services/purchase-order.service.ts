@@ -135,6 +135,9 @@ export class PurchaseOrderService {
     const { lines, purchaseType, divisionId, purchaseOrigin, poNumber: _poNumber, ...rest } = dto;
     const restDto = { ...rest, poCode };
     const origin = (purchaseOrigin || purchaseType || 'LOCAL').toUpperCase();
+    if (origin === 'IMPORT' && !restDto.currencyCode) {
+      throw new BadRequestException('Select the currency for an import purchase order.');
+    }
     const currencyCode = normalizeCurrency(restDto.currencyCode);
     const po = this.repo.create({
       ...restDto,
@@ -830,11 +833,15 @@ export class PurchaseOrderService {
     return { id: po.id, poCode: po.poCode, status: po.status };
   }
 
+  /** Last order rate per item in PKR. Foreign orders without an exchange rate are skipped. */
   async getLatestItemRates(): Promise<Record<string, { lastPrice: number; orderDate?: string; poCode?: string }>> {
     const lines = await this.lineRepo.query(`
-      SELECT DISTINCT ON (pol.item_id) pol.item_id, pol.unit_price, po.order_date, po.po_code
+      SELECT DISTINCT ON (pol.item_id) pol.item_id, po.order_date, po.po_code,
+        ROUND(pol.unit_price * CASE WHEN COALESCE(NULLIF(UPPER(po.currency_code), ''), 'PKR') = 'PKR' THEN 1 ELSE po.exchange_rate END, 4) AS unit_price
       FROM purchase_order_lines pol
       JOIN purchase_orders po ON po.id = pol.po_id
+      WHERE pol.unit_price > 0
+        AND (COALESCE(NULLIF(UPPER(po.currency_code), ''), 'PKR') = 'PKR' OR po.exchange_rate > 0)
       ORDER BY pol.item_id, po.order_date DESC, pol.created_at DESC
     `);
     const result: Record<string, { lastPrice: number; orderDate?: string; poCode?: string }> = {};
