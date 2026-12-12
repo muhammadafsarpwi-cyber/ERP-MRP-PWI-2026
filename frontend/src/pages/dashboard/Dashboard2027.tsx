@@ -149,6 +149,10 @@ const Dashboard2027: React.FC = () => {
     ? `${dayjs(data.range.from).format('MMM D, YYYY')} – ${dayjs(data.range.to).format('MMM D, YYYY')}`
     : '';
   const changeLabel = data ? `vs. previous ${data.range.days === 1 ? 'day' : `${data.range.days} days`}` : '';
+  // Charts remount when the applied filters change, so no hover state survives.
+  const scopeKey = [
+    applied?.divisionId, applied?.sectionId, applied?.shiftId, data?.range.from, data?.range.to,
+  ].join('|');
   const customersTitle = applied && applied.preset !== 'custom'
     ? `Top Customers ${presetLabel(applied.preset)}`
     : 'Top Customers';
@@ -160,12 +164,9 @@ const Dashboard2027: React.FC = () => {
       serialize={() => (data && applied && !loading ? { data, draft, applied, divisions, shifts } : undefined)}
     >
       <div className="d27">
-        <div>
-          <Typography.Title level={3} style={{ margin: 0 }}>2027 Dashboard</Typography.Title>
-          <Typography.Text type="secondary">
-            {applied && data ? `${applied.scopeLabel} · ${dates}` : 'Loading live figures'}
-          </Typography.Text>
-        </div>
+        <Typography.Text type="secondary">
+          {applied && data ? `${applied.scopeLabel} · ${dates}` : 'Loading live figures'}
+        </Typography.Text>
 
         <FilterStrip
           draft={draft}
@@ -218,13 +219,16 @@ const Dashboard2027: React.FC = () => {
               summary={data?.productionSummary ?? null}
               orderLoad={orderLoad}
               orderUnit={unit}
+              divisionId={applied?.divisionId}
+              scopeKey={scopeKey}
               loading={firstLoad}
             />
-            <TargetActualCard production={production} periodLabel={dates} loading={firstLoad} />
+            <TargetActualCard key={scopeKey} production={production} periodLabel={dates} loading={firstLoad} />
           </div>
 
           <div className="d27-spotlight">
             <SpotlightCard
+              key={`production|${scopeKey}`}
               tone="blue"
               chart="bars"
               title="Total Production"
@@ -238,6 +242,7 @@ const Dashboard2027: React.FC = () => {
               loading={firstLoad}
             />
             <SpotlightCard
+              key={`sales|${scopeKey}`}
               tone="charcoal"
               chart="line"
               title="Gross Sales"

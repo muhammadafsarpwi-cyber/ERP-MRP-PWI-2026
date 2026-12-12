@@ -286,6 +286,21 @@ const customersFromDispatch = (res: DashboardTopCustomersResponse, unit: string)
 export const orderLoadUnit = (kpis: ExecutiveKpis | null): string =>
   (kpis?.divisionKind === 'SPOKE' ? 'GRS' : 'units');
 
+const STORE_STAGE = /raw material|\brm\b|\bstores?\b|warehouse/i;
+
+/**
+ * Manufacturing departments of the applied division that have entries. Store
+ * stages are left out: the API reports their purchase receipts as "entries".
+ */
+export const manufacturingDepartments = (
+  summary: ProductionSummary | null,
+  divisionId?: string,
+): ProductionSummary['departments'] =>
+  (summary?.departments ?? []).filter((d) =>
+    d.entryCount > 0
+    && !STORE_STAGE.test(d.departmentName)
+    && (!divisionId || !d.divisionId || d.divisionId === divisionId));
+
 /* ── Loader ───────────────────────────────────────────────────────────── */
 export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<Dashboard2027Data> => {
   const range = resolveRange(filters);

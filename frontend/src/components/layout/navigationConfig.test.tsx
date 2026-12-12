@@ -99,6 +99,7 @@ const SEEDED_VIEW_PERMISSIONS: string[] = [
 /** Every authenticated route registered in App.tsx / Production routers. */
 const DISCOVERED_ROUTES: string[] = [
   '/dashboard',
+  '/dashboard-2027',
   '/team-chat',
   '/settings',
   '/ai-assistant',

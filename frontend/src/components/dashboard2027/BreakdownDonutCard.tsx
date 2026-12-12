@@ -4,6 +4,7 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import type { DashboardTopCustomersResponse, ProductionSummary } from '../../services/dashboardService';
 import { fmtCompact, fmtQty } from '../dashboard/dashboardShared';
 import { BentoCard, DarkTooltip } from './primitives';
+import { manufacturingDepartments } from './dashboard2027Data';
 
 type View = 'Department' | 'Status';
 interface Slice { name: string; value: number; lead: boolean }
@@ -12,6 +13,10 @@ interface BreakdownDonutCardProps {
   summary: ProductionSummary | null;
   orderLoad: DashboardTopCustomersResponse['summary'] | null;
   orderUnit: string;
+  /** Applied division: only its departments are plotted. */
+  divisionId?: string;
+  /** Identifies the applied filters, so the chart never carries over a hover from earlier data. */
+  scopeKey: string;
   loading: boolean;
 }
 
@@ -20,13 +25,14 @@ interface BreakdownDonutCardProps {
  * Departments are compared by production entries because their quantities are
  * recorded in different units and cannot be added together.
  */
-const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({ summary, orderLoad, orderUnit, loading }) => {
+const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({
+  summary, orderLoad, orderUnit, divisionId, scopeKey, loading,
+}) => {
   const { token } = theme.useToken();
   const [view, setView] = useState<View>('Department');
 
   const slices: Slice[] = view === 'Department'
-    ? (summary?.departments ?? [])
-      .filter((d) => d.entryCount > 0)
+    ? manufacturingDepartments(summary, divisionId)
       .sort((a, b) => b.entryCount - a.entryCount)
       .map((d, i) => ({ name: d.departmentName, value: d.entryCount, lead: i === 0 }))
     : [
@@ -39,6 +45,8 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({ summary, orderL
   const colorOf = (slice: Slice) => (slice.lead ? token.colorPrimary : token.colorTextTertiary);
   const share = (value: number) => `${((value / total) * 100).toFixed(1)}%`;
   const missing = view === 'Department' ? !summary : !orderLoad;
+  // Recharts keeps its hovered segment when only the data changes: remount instead.
+  const chartKey = [scopeKey, view, ...slices.map((s) => `${s.name}:${s.value}`)].join('|');
   let empty: string | false = false;
   if (missing) empty = 'This breakdown is unavailable';
   else if (total === 0) empty = view === 'Department' ? 'No production entries in this period' : 'No orders in this period';
@@ -46,7 +54,7 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({ summary, orderL
   return (
     <BentoCard
       title={view === 'Department' ? 'Department Breakdown' : 'Order Status Breakdown'}
-      subtitle={view === 'Department' ? 'Share of production entries' : 'Open and new orders in this period'}
+      subtitle={view === 'Department' ? 'Share of manufacturing entries' : 'Open and new orders in this period'}
       loading={loading}
       empty={empty}
       extra={(
@@ -72,7 +80,7 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({ summary, orderL
             </span>
             <span style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{unit}</span>
           </div>
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer key={chartKey} width="100%" height="100%">
             <PieChart>
               <Pie
                 data={slices}
@@ -90,7 +98,9 @@ const BreakdownDonutCard: React.FC<BreakdownDonutCardProps> = ({ summary, orderL
               <Tooltip
                 wrapperStyle={{ zIndex: 2 }}
                 content={({ active, payload }) => {
-                  const slice = payload?.[0]?.payload as Slice | undefined;
+                  // Show current figures only, whatever segment the chart reports.
+                  const hovered = payload?.[0]?.name;
+                  const slice = slices.find((s) => s.name === hovered);
                   if (!active || !slice) return null;
                   return (
                     <DarkTooltip
