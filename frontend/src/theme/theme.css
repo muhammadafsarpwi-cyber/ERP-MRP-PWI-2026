@@ -419,10 +419,10 @@ html[data-theme='dark'] .erp-theme-popover .ant-popover-inner {
 .erp-theme-card__name {
   font-size: 12.5px;
   font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
   color: var(--theme-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .erp-theme-card__tag {
@@ -1122,6 +1122,55 @@ html[data-glass='on'] .erp-voice-studio-bar {
   background: #059669 !important;
   border-color: #047857 !important;
   color: #ffffff !important;
+}
+
+/* ── Theme Selector menu: one row per palette ── */
+.erp-palette-menu {
+  max-height: 264px;
+  overflow-y: auto;
+}
+
+.erp-palette-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.erp-palette-menu__item:hover {
+  background: var(--palette-menu-hover);
+}
+
+.erp-palette-menu__item[aria-pressed='true'] {
+  background: var(--palette-menu-active);
+}
+
+.erp-palette-menu__item:focus-visible {
+  outline: 2px solid var(--palette-menu-focus);
+  outline-offset: -2px;
+}
+
+/* ── 3-Color Studio Palettes: shared white panels take the palette's card colour ── */
+html[data-studio][data-theme='light'] .erp-toolbar-card,
+html[data-studio][data-theme='light'] .erp-filter-panel-card,
+html[data-studio][data-theme='light'] .erp-filter-panel-body {
+  background: var(--theme-card-bg);
+  border-color: var(--theme-border);
+}
+
+html[data-studio][data-theme='light'] .erp-filter-clear-btn {
+  background: var(--theme-card-bg);
+  border-color: var(--theme-border-strong);
+  color: var(--theme-text-secondary);
 }
 
 /* ── Global Print Styles ── */

@@ -3,6 +3,7 @@ import {
   clampGlassBlur,
   clampGlassOpacity,
   DEFAULT_THEME_PREFS,
+  findPalette,
   isKnownPaletteId,
   migrateCornerStyle,
   CornerStyle,
@@ -173,7 +174,8 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
 
   setPalette: (paletteId) => {
     if (!isKnownPaletteId(paletteId)) return;
-    set({ draft: { ...get().draft, paletteId } });
+    const { draft } = get();
+    set({ draft: { ...draft, paletteId, mode: findPalette(paletteId).nativeMode ?? draft.mode } });
   },
 
   setCornerStyle: (cornerStyle) => {
@@ -227,8 +229,10 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
   setPaletteImmediate: (paletteId) => {
     if (!isKnownPaletteId(paletteId)) return;
     const { scopeKey, saved, draft } = get();
-    const nextSaved = { ...saved, paletteId, customAccent: null };
-    const nextDraft = { ...draft, paletteId, customAccent: null };
+    // A studio palette brings the mode it is designed for.
+    const mode = findPalette(paletteId).nativeMode;
+    const nextSaved = { ...saved, paletteId, customAccent: null, mode: mode ?? saved.mode };
+    const nextDraft = { ...draft, paletteId, customAccent: null, mode: mode ?? draft.mode };
     persistPrefs(scopeKey, nextSaved);
     set({ saved: nextSaved, draft: nextDraft });
   },

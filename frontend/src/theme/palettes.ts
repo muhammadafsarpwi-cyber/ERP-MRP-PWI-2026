@@ -1,7 +1,7 @@
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedThemeMode = 'light' | 'dark';
 
-export type PaletteCategory = 'all' | 'corporate' | 'tech' | 'vibrant' | 'warm' | 'minimal';
+export type PaletteCategory = 'all' | 'studio' | 'corporate' | 'tech' | 'vibrant' | 'warm' | 'minimal';
 
 /**
  * Corner style for cards / panels / inputs — a 4-step matrix rather than a
@@ -65,15 +65,41 @@ export interface PaletteRoles {
   background: string;
   /** Hover shade of `accent`; derived by lightening it when omitted. */
   accentHover?: string;
+  /** Set only by the 3-Color Studio Palettes. */
+  studio?: StudioRoles;
+}
+
+/** One 2027 Dashboard hero card: its fill, text, chart line and off-day bars. */
+export interface StudioHero {
+  background: string;
+  ink: string;
+  line: string;
+  offDay: string;
+}
+
+/** Extra colours of a 3-Color Studio Palette, replacing the shared white and slate. */
+export interface StudioRoles {
+  /** Text and border ink. */
+  ink: string;
+  /** Hovered and selected rows; a wash of `accent` when omitted. */
+  highlight?: string;
+  /** Badges, neutral tags and info states; `accent` or neutral when omitted. */
+  badge?: string;
+  heroAccent: StudioHero;
+  heroContrast: StudioHero;
 }
 
 export interface PaletteDef {
   id: string;
   name: string;
   tag: string;
-  category: 'corporate' | 'tech' | 'vibrant' | 'warm' | 'minimal';
+  category: 'studio' | 'corporate' | 'tech' | 'vibrant' | 'warm' | 'minimal';
   light: PaletteRoles;
   dark: PaletteRoles;
+  /** The three named colours, for the selector's dots. */
+  swatch?: [string, string, string];
+  /** Mode this palette is designed for; choosing the palette switches to it. */
+  nativeMode?: ResolvedThemeMode;
 }
 
 export const PALETTES: PaletteDef[] = [
@@ -85,6 +111,85 @@ export const PALETTES: PaletteDef[] = [
     category: 'vibrant',
     light: { primary: '#365314', surface: '#ffffff', accent: '#65a30d', accentHover: '#84cc16', background: '#f7f7f5' },
     dark: { primary: '#12161d', surface: '#171c24', accent: '#f97316', accentHover: '#fb8c3c', background: '#0e1117' },
+  },
+  // ── 3-Color Studio Palettes: designed for one mode, with a matching other one ──
+  {
+    id: 'studio-cream-electric',
+    name: 'Cream · Charcoal · Electric Blue',
+    tag: 'Light',
+    category: 'studio',
+    swatch: ['#F5EFE3', '#222222', '#2344FF'],
+    nativeMode: 'light',
+    light: {
+      primary: '#222222', surface: '#FCFBF7', accent: '#2344FF', background: '#F5EFE3',
+      studio: {
+        ink: '#222222',
+        heroAccent: { background: '#2344FF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFB020' },
+        heroContrast: { background: '#222222', ink: '#FCFBF7', line: '#F5EFE3', offDay: '#FFC24B' },
+      },
+    },
+    dark: {
+      primary: '#1B1B1B', surface: '#222222', accent: '#8F9FFF', background: '#151515',
+      studio: {
+        ink: '#F5EFE3',
+        heroAccent: { background: '#2344FF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFB020' },
+        heroContrast: { background: '#F5EFE3', ink: '#222222', line: '#2344FF', offDay: '#B45309' },
+      },
+    },
+  },
+  {
+    id: 'studio-ink-lava',
+    name: 'Ink · Lilac · Lava Orange',
+    tag: 'Dark',
+    category: 'studio',
+    swatch: ['#0A0910', '#C9A9FF', '#FF5B37'],
+    nativeMode: 'dark',
+    light: {
+      primary: '#14121E', surface: '#FDFCFF', accent: '#BF2F0D', background: '#F3EEFC',
+      studio: {
+        ink: '#14121E',
+        highlight: '#C9A9FF',
+        badge: '#6B3FC0',
+        heroAccent: { background: '#FF5B37', ink: '#0A0910', line: '#0A0910', offDay: '#FFFFFF' },
+        heroContrast: { background: '#14121E', ink: '#F4F0FC', line: '#C9A9FF', offDay: '#FF5B37' },
+      },
+    },
+    dark: {
+      primary: '#0F0D17', surface: '#14121E', accent: '#FF5B37', background: '#0A0910',
+      studio: {
+        ink: '#F4F0FC',
+        highlight: '#C9A9FF',
+        badge: '#C9A9FF',
+        heroAccent: { background: '#FF5B37', ink: '#0A0910', line: '#0A0910', offDay: '#FFFFFF' },
+        heroContrast: { background: '#C9A9FF', ink: '#0A0910', line: '#0A0910', offDay: '#A3260A' },
+      },
+    },
+  },
+  {
+    id: 'studio-butter-cobalt',
+    name: 'Butter · Espresso · Cobalt',
+    tag: 'Warm Light',
+    category: 'studio',
+    swatch: ['#FDE152', '#2B1A12', '#234BFF'],
+    nativeMode: 'light',
+    light: {
+      primary: '#2B1A12', surface: '#FFFEFA', accent: '#234BFF', background: '#FDFBF2',
+      studio: {
+        ink: '#2B1A12',
+        highlight: '#FDE152',
+        heroAccent: { background: '#234BFF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFC233' },
+        heroContrast: { background: '#2B1A12', ink: '#FDFBF2', line: '#FDE152', offDay: '#FDE152' },
+      },
+    },
+    dark: {
+      primary: '#20130D', surface: '#2B1A12', accent: '#93A8FF', background: '#190F0A',
+      studio: {
+        ink: '#FDFBF2',
+        highlight: '#FDE152',
+        heroAccent: { background: '#234BFF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFC233' },
+        heroContrast: { background: '#FDE152', ink: '#2B1A12', line: '#2B1A12', offDay: '#234BFF' },
+      },
+    },
   },
   // ── 1. Corporate & SaaS ─────────────────────────────────────────────
   {
@@ -497,6 +602,16 @@ export const FEATURED_PRESET_IDS: string[] = [
   'obsidian-mint', // Obsidian & Mint
   'mono-pro', // Mono Pro
 ];
+
+/** The 3-Color Studio Palettes, listed first in every selector. */
+export const STUDIO_PALETTES: PaletteDef[] = PALETTES.filter((p) => p.category === 'studio');
+
+/** Three dots for the selector: the named colours, or navigation, accent and canvas. */
+export const paletteSwatch = (palette: PaletteDef, mode: ThemeMode): [string, string, string] => {
+  if (palette.swatch) return palette.swatch;
+  const roles = resolveRoles(palette, mode);
+  return [roles.primary, roles.accent, roles.background];
+};
 
 export const findPalette = (paletteId: string): PaletteDef => {
   return PALETTES.find((p) => p.id === paletteId) ?? PALETTES[0];

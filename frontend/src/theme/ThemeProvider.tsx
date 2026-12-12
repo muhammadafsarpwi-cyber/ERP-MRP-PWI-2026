@@ -20,6 +20,7 @@ import {
   mixHex,
   rgbaFromHex,
 } from './colorUtils';
+import { buildStudioCssVars, buildStudioNavCssVars, studioAntdTokens, StudioRolesContext } from './studioTheme';
 import { OrbitalDualRingLoader } from '../components/shared/LoadingState';
 import './theme.css';
 import './theme-glass.css';
@@ -235,6 +236,7 @@ export const buildCssVars = (
       ...buildAccentCssVars('dark', roles),
       // System Settings shell tokens (dark)
       ...buildSettingsCssVars('dark', roles),
+      ...(roles.studio ? buildStudioCssVars(true, roles, roles.studio) : {}),
     };
   }
   return {
@@ -279,6 +281,7 @@ export const buildCssVars = (
     ...buildAccentCssVars('light', roles),
     // System Settings shell tokens (light)
     ...buildSettingsCssVars('light', roles),
+    ...(roles.studio ? buildStudioCssVars(false, roles, roles.studio) : {}),
   };
 };
 
@@ -397,6 +400,9 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     root.setAttribute('data-glass', draft.glass ? 'on' : 'off');
     root.setAttribute('data-corner-style', draft.cornerStyle);
     applyCssVars(buildCssVars(resolvedMode, roles, draft.paletteId, Boolean(draft.customAccent)));
+    // Marks the shared white panels in theme.css that should use the palette's cards.
+    root.toggleAttribute('data-studio', Boolean(roles.studio));
+    applyCssVars(buildStudioNavCssVars(resolvedMode === 'dark', roles, roles.studio ?? null));
     applyCssVars(
       buildAppearanceCssVars(resolvedMode, roles, {
         cornerStyle: draft.cornerStyle,
@@ -433,7 +439,8 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     const tableSelectedBg = dark
       ? mixHex(roles.surface, roles.accent, 0.32)
       : mixHex('#ffffff', roles.accent, 0.20);
-    const accentText = ensureMinContrast(roles.accent, roles.surface, 4.5);
+    const studio = roles.studio ? studioAntdTokens(dark, roles, roles.studio) : null;
+    const accentText = studio?.token.colorLink ?? ensureMinContrast(roles.accent, roles.surface, 4.5);
     return {
       algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
       token: {
@@ -456,6 +463,7 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
         fontFamily:
           "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, " +
           "'Helvetica Neue', Arial, sans-serif",
+        ...studio?.token,
       },
       components: {
         Layout: {
@@ -480,6 +488,7 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
           darkItemSelectedBg: roles.accent,
           itemSelectedColor: accentText,
           itemSelectedBg: rgbaFromHex(roles.accent, 0.12),
+          ...studio?.menu,
         },
         Tabs: {
           itemSelectedColor: accentText,
@@ -501,17 +510,21 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
           cellPaddingInline: 20,
           fontSize: 13,
           fontWeightStrong: 600,
+          ...studio?.table,
         },
         Card: {
           headerBg: 'transparent',
           colorBorderSecondary: dark ? mixHex(roles.surface, '#ffffff', 0.09) : mixHex(roles.surface, '#0f172a', 0.08),
+          ...(studio ? { colorBorderSecondary: studio.token.colorBorderSecondary } : {}),
         },
         Modal: {
           contentBg: dark ? roles.surface : '#ffffff',
           headerBg: dark ? roles.surface : '#ffffff',
           footerBg: 'transparent',
           titleColor: dark ? 'rgba(226, 232, 255, 0.95)' : 'rgba(15, 23, 42, 0.95)',
+          ...studio?.modal,
         },
+        Tag: { ...studio?.tag },
         Input: {
           colorBgContainer: dark ? lightenHex(roles.surface, 0.04) : '#ffffff',
           colorBorder: dark ? mixHex(roles.surface, '#ffffff', 0.14) : mixHex(roles.surface, '#0f172a', 0.15),
@@ -522,6 +535,7 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
           colorBgContainer: dark ? lightenHex(roles.surface, 0.04) : '#ffffff',
           colorBorder: dark ? mixHex(roles.surface, '#ffffff', 0.14) : mixHex(roles.surface, '#0f172a', 0.15),
           optionSelectedBg: dark ? rgbaFromHex(roles.accent, 0.22) : rgbaFromHex(roles.accent, 0.12),
+          ...studio?.select,
         },
         InputNumber: {
           colorBgContainer: dark ? lightenHex(roles.surface, 0.04) : '#ffffff',
@@ -537,7 +551,9 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
 
   return (
     <ConfigProvider theme={themeConfig}>
-      <AntApp>{children}</AntApp>
+      <StudioRolesContext.Provider value={roles.studio ?? null}>
+        <AntApp>{children}</AntApp>
+      </StudioRolesContext.Provider>
     </ConfigProvider>
   );
 };

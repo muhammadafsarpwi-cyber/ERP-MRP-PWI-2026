@@ -561,8 +561,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
             top: 0,
             bottom: 0,
             overflow: 'hidden',
-            background: isLight ? '#ffffff' : 'var(--theme-sider-bg, #0b1120)',
-            borderRight: isLight ? '1px solid #e2e8f0' : '1px solid var(--theme-border, rgba(255, 255, 255, 0.08))',
+            background: isLight ? 'var(--nav-bg, #ffffff)' : 'var(--theme-sider-bg, #0b1120)',
+            borderRight: isLight ? '1px solid var(--nav-border, #e2e8f0)' : '1px solid var(--theme-border, rgba(255, 255, 255, 0.08))',
             zIndex: 1001,
           }}
         >
@@ -573,7 +573,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
               flexShrink: 0,
               padding: effectivelyCollapsed ? '14px 8px' : '14px 14px',
               background: isLight ? 'var(--theme-surface-alt, #f1f5f9)' : 'var(--theme-sider-bg, var(--theme-surface, #070b14))',
-              borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid var(--theme-border, rgba(255, 255, 255, 0.08))',
+              borderBottom: isLight ? '1px solid var(--nav-border-strong, #cbd5e1)' : '1px solid var(--theme-border, rgba(255, 255, 255, 0.08))',
               display: 'flex',
               alignItems: 'center',
               justifyContent: effectivelyCollapsed ? 'center' : 'flex-start',
@@ -599,7 +599,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
               <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
                 <span
                   style={{
-                    color: isLight ? '#0f172a' : '#ffffff',
+                    color: isLight ? 'var(--nav-ink, #0f172a)' : '#ffffff',
                     fontSize: 14,
                     fontWeight: 700,
                     letterSpacing: '0.02em',
@@ -613,7 +613,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
                 </span>
                 <span
                   style={{
-                    color: isLight ? '#475569' : '#94a3b8',
+                    color: isLight ? 'var(--nav-text, #475569)' : '#94a3b8',
                     fontSize: 10,
                     fontWeight: 500,
                     whiteSpace: 'nowrap',
@@ -631,9 +631,9 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
 
           {/* QUICK SEARCH BAR IN SIDEBAR */}
           {!effectivelyCollapsed && (
-            <div style={{ padding: '10px 12px 8px 12px', flexShrink: 0, borderBottom: isLight ? '1px solid #f1f5f9' : '1px solid rgba(255, 255, 255, 0.05)' }}>
+            <div style={{ padding: '10px 12px 8px 12px', flexShrink: 0, borderBottom: isLight ? '1px solid var(--nav-fill, #f1f5f9)' : '1px solid rgba(255, 255, 255, 0.05)' }}>
               <Input
-                prefix={<SearchOutlined style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: 14 }} />}
+                prefix={<SearchOutlined style={{ color: isLight ? 'var(--nav-muted, #64748b)' : '#94a3b8', fontSize: 14 }} />}
                 placeholder="Quick Search..."
                 value={sidebarSearch}
                 onChange={(e) => setSidebarSearch(e.target.value)}
@@ -642,9 +642,9 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
                 style={{
                   height: 36,
                   borderRadius: 10,
-                  background: isLight ? '#f1f5f9' : 'rgba(255, 255, 255, 0.06)',
-                  border: isLight ? '1px solid #cbd5e1' : '1px solid rgba(255, 255, 255, 0.12)',
-                  color: isLight ? '#0f172a' : '#f8fafc',
+                  background: isLight ? 'var(--nav-fill, #f1f5f9)' : 'rgba(255, 255, 255, 0.06)',
+                  border: isLight ? '1px solid var(--nav-border-strong, #cbd5e1)' : '1px solid rgba(255, 255, 255, 0.12)',
+                  color: isLight ? 'var(--nav-ink, #0f172a)' : '#f8fafc',
                   fontSize: 13,
                   padding: '4px 12px',
                 }}
@@ -679,8 +679,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
             style={{
               flexShrink: 0,
               marginTop: 'auto',
-              borderTop: isLight ? '1px solid #e2e8f0' : '1px solid rgba(255, 255, 255, 0.08)',
-              background: isLight ? '#f8fafc' : 'rgba(0, 0, 0, 0.2)',
+              borderTop: isLight ? '1px solid var(--nav-border, #e2e8f0)' : '1px solid rgba(255, 255, 255, 0.08)',
+              background: isLight ? 'var(--nav-fill-soft, #f8fafc)' : 'rgba(0, 0, 0, 0.2)',
               padding: effectivelyCollapsed ? '10px 4px' : '10px 14px',
               display: 'flex',
               flexDirection: 'column',
@@ -700,11 +700,11 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
                 padding: '6px 8px',
                 borderRadius: 'var(--ui-radius-sm)',
                 background: location.pathname.startsWith('/settings')
-                  ? (isLight ? '#e0f2fe' : 'rgba(56, 189, 248, 0.16)')
+                  ? (isLight ? 'var(--nav-active-bg, #e0f2fe)' : 'rgba(56, 189, 248, 0.16)')
                   : 'transparent',
                 color: location.pathname.startsWith('/settings')
-                  ? (isLight ? '#0284c7' : '#38bdf8')
-                  : (isLight ? '#475569' : '#94a3b8'),
+                  ? (isLight ? 'var(--nav-active-text, #0284c7)' : '#38bdf8')
+                  : (isLight ? 'var(--nav-text, #475569)' : '#94a3b8'),
                 fontSize: 13,
                 fontWeight: location.pathname.startsWith('/settings') ? 600 : 500,
                 justifyContent: effectivelyCollapsed ? 'center' : 'flex-start',
@@ -712,7 +712,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
               }}
               onMouseEnter={(e) => {
                 if (!location.pathname.startsWith('/settings')) {
-                  e.currentTarget.style.background = isLight ? '#e2e8f0' : 'rgba(255,255,255,0.06)';
+                  e.currentTarget.style.background = isLight ? 'var(--nav-fill-hover, #e2e8f0)' : 'rgba(255,255,255,0.06)';
                 }
               }}
               onMouseLeave={(e) => {
@@ -737,13 +737,13 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
                 cursor: 'pointer',
                 padding: '6px 8px',
                 borderRadius: 'var(--ui-radius-sm)',
-                color: isLight ? '#0f172a' : '#ffffff',
+                color: isLight ? 'var(--nav-ink, #0f172a)' : '#ffffff',
                 fontSize: 13,
                 fontWeight: 600,
                 justifyContent: effectivelyCollapsed ? 'center' : 'flex-start',
                 transition: 'background 0.2s',
               }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = isLight ? '#e2e8f0' : 'rgba(255,255,255,0.06)')}
+              onMouseEnter={(e) => (e.currentTarget.style.background = isLight ? 'var(--nav-fill-hover, #e2e8f0)' : 'rgba(255,255,255,0.06)')}
               onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
             >
               <Avatar size={24} icon={<UserOutlined />} style={{ backgroundColor: '#0284c7' }} />
@@ -829,7 +829,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
           <div
             style={{
               padding: '12px 14px',
-              borderTop: isLight ? '1px solid #e2e8f0' : '1px solid rgba(255, 255, 255, 0.08)',
+              borderTop: isLight ? '1px solid var(--nav-border, #e2e8f0)' : '1px solid rgba(255, 255, 255, 0.08)',
               marginTop: 'auto',
             }}
           >
@@ -847,11 +847,11 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
                 padding: '8px 10px',
                 borderRadius: 'var(--ui-radius-sm)',
                 background: location.pathname.startsWith('/settings')
-                  ? (isLight ? '#e0f2fe' : 'rgba(56, 189, 248, 0.16)')
+                  ? (isLight ? 'var(--nav-active-bg, #e0f2fe)' : 'rgba(56, 189, 248, 0.16)')
                   : 'transparent',
                 color: location.pathname.startsWith('/settings')
-                  ? (isLight ? '#0284c7' : '#38bdf8')
-                  : (isLight ? '#475569' : '#94a3b8'),
+                  ? (isLight ? 'var(--nav-active-text, #0284c7)' : '#38bdf8')
+                  : (isLight ? 'var(--nav-text, #475569)' : '#94a3b8'),
                 fontSize: 13,
                 fontWeight: location.pathname.startsWith('/settings') ? 600 : 500,
               }}

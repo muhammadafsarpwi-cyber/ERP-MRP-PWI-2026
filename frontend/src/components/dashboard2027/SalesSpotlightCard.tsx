@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ConfigProvider, Segmented } from 'antd';
 import { fmtCompact, fmtQty } from '../dashboard/dashboardShared';
-import { SIGNATURE } from './primitives';
+import { useHeroTone } from './primitives';
 import SpotlightCard from './SpotlightCard';
 import { percentChange } from './dashboard2027Data';
 import type { DispatchDigest, SalesDigest } from './dashboard2027Data';
@@ -35,6 +35,7 @@ const paidText = (sales: SalesDigest): string => {
 
 /** Dark hero card: goods dispatched, or amounts invoiced and paid. */
 const SalesSpotlightCard: React.FC<SalesSpotlightCardProps> = ({ dispatch, sales, changeLabel, scopeKey, loading }) => {
+  const hero = useHeroTone('charcoal');
   const [choice, setChoice] = useState<View | null>(null);
   const view: View = choice ?? (!dispatch && sales ? 'Invoiced' : 'Dispatched');
 
@@ -43,12 +44,12 @@ const SalesSpotlightCard: React.FC<SalesSpotlightCardProps> = ({ dispatch, sales
       theme={{
         components: {
           Segmented: {
-            trackBg: SIGNATURE.badge,
-            itemColor: SIGNATURE.inkSoft,
-            itemHoverColor: SIGNATURE.ink,
-            itemHoverBg: SIGNATURE.badge,
-            itemSelectedBg: SIGNATURE.ink,
-            itemSelectedColor: SIGNATURE.charcoal,
+            trackBg: hero.badge,
+            itemColor: hero.inkSoft,
+            itemHoverColor: hero.ink,
+            itemHoverBg: hero.badge,
+            itemSelectedBg: hero.ink,
+            itemSelectedColor: hero.background,
           },
         },
       }}

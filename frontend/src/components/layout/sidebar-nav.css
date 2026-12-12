@@ -224,9 +224,9 @@
   font-weight: 700;
   line-height: 1;
   letter-spacing: 0.01em;
-  color: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.1);
+  color: var(--nav-badge-text, rgba(255, 255, 255, 0.72));
+  border: 1px solid var(--nav-badge-border, rgba(255, 255, 255, 0.22));
+  background: var(--nav-badge-bg, rgba(255, 255, 255, 0.1));
   position: relative;
   z-index: 1;
   overflow: visible; /* never hide the count inside the chip */
@@ -345,23 +345,23 @@
 
 /* ── All normal nav items: slate text ── */
 .theme-light-sider .ant-menu-light .ant-menu-item {
-  color: #475569 !important;
+  color: var(--nav-text, #475569) !important;
 }
 .theme-light-sider .ant-menu-light .ant-menu-item .erp-nav-label-text {
-  color: #475569 !important;
+  color: var(--nav-text, #475569) !important;
 }
 
 /* ── Group category headings ── */
 .theme-light-sider .ant-menu-light .ant-menu-submenu-title {
-  color: #1e293b !important;
+  color: var(--nav-ink, #1e293b) !important;
   font-weight: 650 !important;
 }
 .theme-light-sider .ant-menu-light .ant-menu-submenu-title .erp-nav-label-text {
-  color: #1e293b !important;
+  color: var(--nav-ink, #1e293b) !important;
   font-weight: 650 !important;
 }
 .theme-light-sider .ant-menu-light .ant-menu-submenu-arrow {
-  color: #94a3b8 !important;
+  color: var(--nav-muted, #94a3b8) !important;
 }
 
 /* ── Hover state: subtle fill ── */
@@ -423,16 +423,16 @@
 
 /* ── Sub-menu panel background ── */
 .theme-light-sider .ant-menu-light .ant-menu-sub.ant-menu-inline {
-  background: rgba(241, 245, 249, 0.6) !important;
+  background: var(--nav-fill-soft, rgba(241, 245, 249, 0.6)) !important;
   border-radius: 10px;
   margin: 2px 0;
 }
 
 /* ── Badge chips in light mode ── */
 .theme-light-sider .erp-nav-chip:not(.erp-nav-chip--hot) {
-  color: #64748b;
-  border-color: #cbd5e1;
-  background: #f1f5f9;
+  color: var(--nav-muted, #64748b);
+  border-color: var(--nav-border-strong, #cbd5e1);
+  background: var(--nav-fill, #f1f5f9);
 }
 .theme-light-sider .ant-menu-item-selected .erp-nav-chip--hot {
   color: var(--theme-accent-on-white);
@@ -442,15 +442,15 @@
 
 /* ── Collapse trigger bar ── */
 .theme-light-sider .ant-layout-sider-trigger {
-  background: #f1f5f9 !important;
-  color: #64748b !important;
-  border-top: 1px solid #e2e8f0 !important;
-  border-right: 1px solid #e2e8f0 !important;
+  background: var(--nav-fill, #f1f5f9) !important;
+  color: var(--nav-muted, #64748b) !important;
+  border-top: 1px solid var(--nav-border, #e2e8f0) !important;
+  border-right: 1px solid var(--nav-border, #e2e8f0) !important;
   transition: all 0.2s ease;
 }
 .theme-light-sider .ant-layout-sider-trigger:hover {
-  background: #e2e8f0 !important;
-  color: #0f172a !important;
+  background: var(--nav-fill-hover, #e2e8f0) !important;
+  color: var(--nav-ink, #0f172a) !important;
 }
 
 /* ══════════════════════════════════════════════════════════════════

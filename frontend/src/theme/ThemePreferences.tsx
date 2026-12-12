@@ -34,6 +34,7 @@ import {
   PaletteDef,
   resolveRoles,
 } from './palettes';
+import { PaletteDots } from './PaletteDots';
 import { useThemeStore } from './themeStore';
 
 const { Text, Title } = Typography;
@@ -192,6 +193,10 @@ export const ThemePreferences: React.FC<ThemePreferencesProps> = ({
             <Radio.Button value="all">
               All <span style={{ opacity: 0.7, fontSize: 11 }}>({categoryCounts.all})</span>
             </Radio.Button>
+            <Radio.Button value="studio">
+              <BgColorsOutlined style={{ marginRight: 4 }} />
+              3-Color Studio <span style={{ opacity: 0.7, fontSize: 11 }}>({categoryCounts.studio || 0})</span>
+            </Radio.Button>
             <Radio.Button value="corporate">
               <ThunderboltOutlined style={{ marginRight: 4 }} />
               Corporate <span style={{ opacity: 0.7, fontSize: 11 }}>({categoryCounts.corporate || 0})</span>
@@ -233,7 +238,7 @@ export const ThemePreferences: React.FC<ThemePreferencesProps> = ({
         <div className="erp-theme-studio__grid">
           {filteredPalettes.map((palette: PaletteDef) => {
             const isSelected = draft.paletteId === palette.id;
-            const roles = resolveRoles(palette, draft.mode);
+            const roles = resolveRoles(palette, palette.nativeMode ?? draft.mode);
 
             return (
               <div
@@ -281,6 +286,7 @@ export const ThemePreferences: React.FC<ThemePreferencesProps> = ({
                 {/* Card Labels */}
                 <div className="erp-theme-card__content">
                   <div className="erp-theme-card__title-row">
+                    <PaletteDots palette={palette} mode={draft.mode} size={12} />
                     <span className="erp-theme-card__name" title={palette.name}>
                       {palette.name}
                     </span>

@@ -18,6 +18,7 @@ import {
   GLASS_BLUR,
   GLASS_OPACITY,
   PALETTES,
+  STUDIO_PALETTES,
   findPalette,
   resolveRoles,
   resolveThemeMode,
@@ -26,6 +27,7 @@ import {
 } from './palettes';
 import { contrastGrade, contrastRatio, deriveRolesFromAccent } from './colorUtils';
 import { selectIsDirty, useThemeStore } from './themeStore';
+import { PaletteDots } from './PaletteDots';
 import { ThemePreferences } from './ThemePreferences';
 import './appearance.css';
 
@@ -73,9 +75,12 @@ export const AppearanceControls: React.FC<AppearanceControlsProps> = ({
   // stale id in FEATURED_PRESET_IDS degrades to fewer chips, not a crash.
   const featuredPalettes = useMemo(
     () =>
-      FEATURED_PRESET_IDS.map((id) => PALETTES.find((p) => p.id === id)).filter(
-        (p): p is PaletteDef => Boolean(p)
-      ),
+      [
+        ...STUDIO_PALETTES,
+        ...FEATURED_PRESET_IDS.map((id) => PALETTES.find((p) => p.id === id)).filter(
+          (p): p is PaletteDef => Boolean(p)
+        ),
+      ],
     []
   );
 
@@ -261,10 +266,10 @@ export const AppearanceControls: React.FC<AppearanceControlsProps> = ({
       >
         <div className="erp-palette-grid">
           {featuredPalettes.map((palette) => {
-            const roles = resolveRoles(palette, draft.mode);
+            const roles = resolveRoles(palette, palette.nativeMode ?? draft.mode);
             const isSelected = !isCustom && draft.paletteId === palette.id;
             return (
-              <Tooltip key={palette.id} title={`${palette.name} — ${palette.tag}`}>
+              <Tooltip key={palette.id} title={`${palette.name} (${palette.tag})`}>
                 <button
                   type="button"
                   className={`erp-palette-swatch${isSelected ? ' is-active' : ''}`}
@@ -283,7 +288,10 @@ export const AppearanceControls: React.FC<AppearanceControlsProps> = ({
                     <span className="erp-palette-chip" style={{ background: roles.background }} />
                   </span>
                   {isSelected && <CheckCircleFilled className="erp-palette-check" />}
-                  <span className="erp-palette-name">{palette.name}</span>
+                  <span className="erp-palette-label">
+                    <PaletteDots palette={palette} mode={draft.mode} size={12} />
+                    <span className="erp-palette-name">{palette.name}</span>
+                  </span>
                 </button>
               </Tooltip>
             );
@@ -303,7 +311,7 @@ export const AppearanceControls: React.FC<AppearanceControlsProps> = ({
             presets={[
               {
                 label: 'Featured accents',
-                colors: featuredPalettes.map((p) => resolveRoles(p, draft.mode).accent),
+                colors: featuredPalettes.map((p) => resolveRoles(p, p.nativeMode ?? draft.mode).accent),
               },
             ]}
             getPopupContainer={(node) => node.parentElement ?? document.body}

@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { Button, Divider, Popover, Segmented, Switch, Tooltip, theme } from 'antd';
 import {
   BgColorsOutlined,
+  CheckOutlined,
   DesktopOutlined,
   DownloadOutlined,
   MoonOutlined,
@@ -9,7 +10,8 @@ import {
   SunOutlined,
 } from '@ant-design/icons';
 import AdvancedThemeModal from '../../theme/AdvancedThemeModal';
-import { FEATURED_PRESET_IDS, findPalette, resolveRoles, ThemeMode } from '../../theme/palettes';
+import { PaletteDots } from '../../theme/PaletteDots';
+import { FEATURED_PRESET_IDS, findPalette, STUDIO_PALETTES, ThemeMode } from '../../theme/palettes';
 import { selectIsDirty, useThemeStore } from '../../theme/themeStore';
 import { usePwaInstall } from '../../context/PwaInstallContext';
 import ClassicalMusicControl from '../shared/ClassicalMusicControl';
@@ -50,7 +52,7 @@ export const ThemeSettingsButton: React.FC = () => {
   };
 
   const popoverContent = (
-    <div style={{ width: 244, display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ width: 300, maxWidth: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* 1. Theme Mode */}
       <div>
         <div
@@ -99,7 +101,7 @@ export const ThemeSettingsButton: React.FC = () => {
         />
       </div>
 
-      {/* 2. Theme Palette — one-click swatches */}
+      {/* 2. Theme Palette — one-click list with a three-dot preview */}
       <div>
         <div
           style={{
@@ -113,32 +115,43 @@ export const ThemeSettingsButton: React.FC = () => {
         >
           Theme Palette
         </div>
-        <div role="group" aria-label="Theme palette" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {FEATURED_PRESET_IDS.map((id) => {
-            const palette = findPalette(id);
-            const roles = resolveRoles(palette, savedMode);
-            const selected = !savedCustomAccent && savedPaletteId === id;
-            return (
-              <Tooltip key={id} title={palette.name}>
-                <button
-                  type="button"
-                  aria-label={palette.name}
-                  aria-pressed={selected}
-                  onClick={() => setPaletteImmediate(id)}
-                  style={{
-                    width: 24,
-                    height: 24,
-                    padding: 0,
-                    borderRadius: '50%',
-                    cursor: 'pointer',
-                    background: `linear-gradient(135deg, ${roles.accent} 50%, ${roles.background} 50%)`,
-                    border: `1px solid ${token.colorBorder}`,
-                    boxShadow: selected ? `0 0 0 2px ${token.colorBgElevated}, 0 0 0 4px ${token.colorPrimary}` : 'none',
-                  }}
-                />
-              </Tooltip>
-            );
-          })}
+        <div
+          role="group"
+          aria-label="Theme palette"
+          className="erp-palette-menu"
+          style={{
+            '--palette-menu-hover': token.controlItemBgHover,
+            '--palette-menu-active': token.controlItemBgActive,
+            '--palette-menu-focus': token.colorPrimary,
+          } as React.CSSProperties}
+        >
+          {[
+            { label: '3-Color Studio Palettes', palettes: STUDIO_PALETTES },
+            { label: 'More Palettes', palettes: FEATURED_PRESET_IDS.map(findPalette) },
+          ].map((group) => (
+            <React.Fragment key={group.label}>
+              <div style={{ padding: '6px 8px 2px', fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+                {group.label}
+              </div>
+              {group.palettes.map((palette) => {
+                const selected = !savedCustomAccent && savedPaletteId === palette.id;
+                return (
+                  <button
+                    key={palette.id}
+                    type="button"
+                    className="erp-palette-menu__item"
+                    aria-pressed={selected}
+                    onClick={() => setPaletteImmediate(palette.id)}
+                    style={{ color: token.colorText, fontWeight: selected ? 600 : 400 }}
+                  >
+                    <PaletteDots palette={palette} mode={savedMode} />
+                    <span style={{ flex: 1, minWidth: 0 }}>{palette.name}</span>
+                    {selected && <CheckOutlined style={{ color: token.colorLink }} />}
+                  </button>
+                );
+              })}
+            </React.Fragment>
+          ))}
         </div>
       </div>
 

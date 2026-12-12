@@ -1,5 +1,7 @@
 import React from 'react';
 import { Card, Empty, Skeleton, Typography, theme } from 'antd';
+import { ensureMinContrast, rgbaFromHex } from '../../theme/colorUtils';
+import { useStudioRoles } from '../../theme/studioTheme';
 
 /** Fixed ink for the dark tooltip and the spotlight cards. The hero background follows the theme. */
 export const SIGNATURE = {
@@ -11,6 +13,36 @@ export const SIGNATURE = {
   badge: 'rgba(255, 255, 255, 0.18)',
   edge: 'rgba(255, 255, 255, 0.14)',
 } as const;
+
+export interface HeroTone {
+  background: string;
+  ink: string;
+  inkSoft: string;
+  badge: string;
+  edge: string;
+  line: string;
+  offDay: string;
+}
+
+/** Hero colours: those of a 3-Color Studio Palette, or a deep accent shade and fixed charcoal. */
+export const useHeroTone = (tone: 'theme' | 'charcoal'): HeroTone => {
+  const { token } = theme.useToken();
+  const studio = useStudioRoles();
+  if (studio) {
+    const hero = tone === 'theme' ? studio.heroAccent : studio.heroContrast;
+    return {
+      ...hero,
+      inkSoft: rgbaFromHex(hero.ink, 0.88),
+      badge: rgbaFromHex(hero.ink, 0.12),
+      edge: rgbaFromHex(hero.ink, 0.14),
+    };
+  }
+  return {
+    ...SIGNATURE,
+    background: tone === 'theme' ? ensureMinContrast(token.colorPrimary, SIGNATURE.ink, 7) : SIGNATURE.charcoal,
+    line: SIGNATURE.ink,
+  };
+};
 
 interface BentoCardProps {
   title: string;

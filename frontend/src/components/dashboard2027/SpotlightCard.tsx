@@ -2,8 +2,7 @@ import React from 'react';
 import { Skeleton, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { Bar, BarChart, Cell, Line, LineChart, ResponsiveContainer, Tooltip, YAxis } from 'recharts';
-import { ensureMinContrast } from '../../theme/colorUtils';
-import { DarkTooltip, SIGNATURE } from './primitives';
+import { DarkTooltip, useHeroTone } from './primitives';
 import type { SeriesPoint } from './dashboard2027Data';
 
 interface SpotlightCardProps {
@@ -27,16 +26,16 @@ interface SpotlightCardProps {
   loading: boolean;
 }
 
-/** Hero card: a deep shade of the theme accent, or fixed charcoal. White text always has strong contrast. */
+/** Hero card in the theme accent or its contrast colour. Text always has strong contrast. */
 const SpotlightCard: React.FC<SpotlightCardProps> = ({
   tone, chart, title, extra, headline, exact, caption, change, detail, series, chartKey, formatValue, loading,
 }) => {
   const { token } = theme.useToken();
-  const background = tone === 'theme' ? ensureMinContrast(token.colorPrimary, SIGNATURE.ink, 7) : SIGNATURE.charcoal;
+  const hero = useHeroTone(tone);
   const hasOffDays = series.some((p) => p.offDay);
   const tooltip = (
     <Tooltip
-      cursor={chart === 'bars' ? { fill: SIGNATURE.badge } : { stroke: SIGNATURE.inkSoft }}
+      cursor={chart === 'bars' ? { fill: hero.badge } : { stroke: hero.inkSoft }}
       content={({ active, payload }) => {
         const point = payload?.[0]?.payload as SeriesPoint | undefined;
         if (!active || !point) return null;
@@ -45,7 +44,7 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
             title={point.label}
             rows={[
               { label: title, value: formatValue(point.value) },
-              ...(point.offDay ? [{ label: 'Off day', value: point.offDay, color: SIGNATURE.offDay }] : []),
+              ...(point.offDay ? [{ label: 'Off day', value: point.offDay, color: hero.offDay }] : []),
             ]}
           />
         );
@@ -57,9 +56,9 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
     <section
       aria-label={title}
       style={{
-        background,
-        color: SIGNATURE.ink,
-        border: `1px solid ${SIGNATURE.edge}`,
+        background: hero.background,
+        color: hero.ink,
+        border: `1px solid ${hero.edge}`,
         borderRadius: token.borderRadiusLG * 2,
         padding: 20,
         display: 'flex',
@@ -76,7 +75,7 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
             title={detail}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 10px', borderRadius: 999,
-              background: SIGNATURE.badge, fontSize: token.fontSizeSM, fontWeight: 600, whiteSpace: 'nowrap',
+              background: hero.badge, fontSize: token.fontSizeSM, fontWeight: 600, whiteSpace: 'nowrap',
             }}
           >
             {change >= 0 ? <ArrowUpOutlined /> : <ArrowDownOutlined />}
@@ -92,14 +91,14 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
         <>
           <div>
             <div title={exact} style={{ fontSize: 36, fontWeight: 700, lineHeight: 1.15 }}>{headline ?? 'Unavailable'}</div>
-            <div style={{ color: SIGNATURE.inkSoft, fontSize: token.fontSizeSM }}>{caption}</div>
-            <div style={{ color: SIGNATURE.inkSoft, fontSize: token.fontSizeSM }}>
+            <div style={{ color: hero.inkSoft, fontSize: token.fontSizeSM }}>{caption}</div>
+            <div style={{ color: hero.inkSoft, fontSize: token.fontSizeSM }}>
               {detail}
             </div>
           </div>
           {hasOffDays && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: SIGNATURE.inkSoft, fontSize: token.fontSizeSM }}>
-              <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 3, background: SIGNATURE.offDay }} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: hero.inkSoft, fontSize: token.fontSizeSM }}>
+              <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 3, background: hero.offDay }} />
               Sunday or holiday
             </div>
           )}
@@ -113,12 +112,12 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
                     {/* An off-day with no output still shows a small marker. */}
                     <Bar
                       dataKey="value"
-                      fill={SIGNATURE.ink}
+                      fill={hero.line}
                       radius={[4, 4, 0, 0]}
                       maxBarSize={14}
                       minPointSize={(_, index) => (series[index]?.offDay ? 4 : 0)}
                     >
-                      {series.map((p) => <Cell key={p.label} fill={p.offDay ? SIGNATURE.offDay : SIGNATURE.ink} />)}
+                      {series.map((p) => <Cell key={p.label} fill={p.offDay ? hero.offDay : hero.line} />)}
                     </Bar>
                   </BarChart>
                 ) : (
@@ -128,11 +127,11 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
                     <Line
                       type="monotone"
                       dataKey="value"
-                      stroke={SIGNATURE.ink}
+                      stroke={hero.line}
                       strokeWidth={2}
                       strokeLinecap="round"
                       dot={series.length === 1}
-                      activeDot={{ r: 4, fill: SIGNATURE.ink, stroke: background, strokeWidth: 2 }}
+                      activeDot={{ r: 4, fill: hero.line, stroke: hero.background, strokeWidth: 2 }}
                     />
                   </LineChart>
                 )}
