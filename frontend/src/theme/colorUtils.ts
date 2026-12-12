@@ -191,6 +191,9 @@ export const ensureMinContrast = (
   return normalized;
 };
 
+/** Fixed brand highlight for active navigation and primary actions. */
+export const CORAL_ACCENT = '#f97316';
+
 /**
  * Expand a single user-picked accent into the four ERP colour roles.
  *

@@ -10,6 +10,7 @@ import {
 } from './palettes';
 import { useThemeStore } from './themeStore';
 import {
+  CORAL_ACCENT,
   darkenHex,
   deriveRolesFromAccent,
   ensureMinContrast,
@@ -21,6 +22,7 @@ import {
 import { OrbitalDualRingLoader } from '../components/shared/LoadingState';
 import './theme.css';
 import './theme-glass.css';
+import './motion.css';
 
 // Configure canonical neon orbital dual-ring spinner for all antd Spin instances globally
 Spin.setDefaultIndicator(<OrbitalDualRingLoader size="default" />);
@@ -108,6 +110,30 @@ export const resolveTableHeaderBg = (
     return ensureMinContrast(darkenHex(blended, 0.14), '#f8fafc', 7.0);
   }
   return ensureMinContrast(seed, '#ffffff', 7.0);
+};
+
+/**
+ * Coral-orange highlight tokens for active navigation and primary actions.
+ * The fill is constant across themes; every text variant is contrast-checked
+ * against the surface it sits on, because raw coral on white is only ~2.8:1.
+ */
+const buildCoralCssVars = (
+  mode: 'light' | 'dark',
+  roles: { primary: string; surface: string }
+): Record<string, string> => {
+  const dark = mode === 'dark';
+  return {
+    '--theme-coral': CORAL_ACCENT,
+    '--theme-coral-hover': lightenHex(CORAL_ACCENT, 0.12),
+    '--theme-coral-active': darkenHex(CORAL_ACCENT, 0.08),
+    '--theme-on-coral': getContrastText(CORAL_ACCENT),
+    '--theme-coral-soft': rgbaFromHex(CORAL_ACCENT, dark ? 0.18 : 0.12),
+    '--theme-coral-ring': rgbaFromHex(CORAL_ACCENT, 0.4),
+    '--theme-coral-text': ensureMinContrast(CORAL_ACCENT, roles.surface, 5),
+    // The dark sider is painted with the palette's `primary`, not `surface`.
+    '--theme-coral-sider-text': ensureMinContrast(CORAL_ACCENT, dark ? roles.primary : '#f8fafc', dark ? 4.5 : 5),
+    '--theme-coral-on-white': ensureMinContrast(CORAL_ACCENT, '#ffffff', 4.5),
+  };
 };
 
 /** Exported for tests — the exact token map applied to `document.documentElement`. */
@@ -209,6 +235,7 @@ export const buildCssVars = (
       '--theme-chart-grid': 'rgba(226, 232, 255, 0.09)',
       '--theme-chart-axis': 'rgba(199, 204, 235, 0.5)',
       ...tableTokens,
+      ...buildCoralCssVars('dark', roles),
       // System Settings shell tokens (dark)
       ...buildSettingsCssVars('dark', roles),
     };
@@ -254,6 +281,7 @@ export const buildCssVars = (
     '--theme-chart-grid': 'rgba(15, 23, 42, 0.08)',
     '--theme-chart-axis': 'rgba(15, 23, 42, 0.5)',
     ...tableTokens,
+    ...buildCoralCssVars('light', roles),
     // System Settings shell tokens (light)
     ...buildSettingsCssVars('light', roles),
   };
@@ -410,6 +438,7 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     const tableSelectedBg = dark
       ? mixHex(roles.surface, roles.accent, 0.32)
       : mixHex('#ffffff', roles.accent, 0.20);
+    const coralText = ensureMinContrast(CORAL_ACCENT, roles.surface, 5);
     return {
       algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
       token: {
@@ -451,8 +480,17 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
           darkItemColor: 'rgba(255, 255, 255, 0.72)',
           darkItemHoverColor: '#ffffff',
           darkItemHoverBg: 'rgba(255, 255, 255, 0.1)',
-          darkItemSelectedColor: '#ffffff',
-          darkItemSelectedBg: 'rgba(255, 255, 255, 0.18)',
+          // Reaches the collapsed sidebar's flyouts, which render on <body>.
+          darkItemSelectedColor: getContrastText(CORAL_ACCENT),
+          darkItemSelectedBg: CORAL_ACCENT,
+          itemSelectedColor: coralText,
+          itemSelectedBg: rgbaFromHex(CORAL_ACCENT, 0.12),
+        },
+        Tabs: {
+          inkBarColor: CORAL_ACCENT,
+          itemSelectedColor: coralText,
+          itemHoverColor: coralText,
+          itemActiveColor: coralText,
         },
         Table: {
           headerBg: computedHeaderBg,

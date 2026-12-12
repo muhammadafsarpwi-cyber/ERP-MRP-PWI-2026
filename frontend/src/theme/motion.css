@@ -1,0 +1,125 @@
+/* ============================================================================
+   ERP MOTION & CORAL ACCENT LAYER  (motion.css)
+ ============================================================================
+   Loaded by ThemeProvider.tsx. Colours come only from the `--theme-coral*`
+   tokens that buildCoralCssVars() derives per palette and mode, so Light,
+   Dark, Crystal and System all stay legible.
+
+   Motion lives in the 180–240ms band, animates opacity first, and is switched
+   off under prefers-reduced-motion and when printing.
+   ============================================================================ */
+
+:root {
+  --erp-motion-fast: 180ms;
+  --erp-motion-base: 200ms;
+  --erp-motion-slow: 240ms;
+  --erp-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Workspace panes slide with `top`, NOT `transform`: a transformed ancestor
+   becomes the containing block for `position: fixed` descendants, and several
+   pages pin action bars inside the pane — those would jump mid-transition. */
+@keyframes erp-pane-enter {
+  from { opacity: 0; top: 8px; }
+  to   { opacity: 1; top: 0; }
+}
+
+/* For leaf elements with no fixed descendants. */
+@keyframes erp-fade-slide {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+@keyframes erp-fade {
+  from { opacity: 0; }
+}
+
+/* ── In-page tabs & filter panels ─────────────────────────────────────── */
+.erp-app-content .ant-tabs-tabpane-active {
+  animation: erp-fade var(--erp-motion-base) var(--erp-motion-ease);
+}
+
+.erp-filter-chips,
+.erp-pir__filter-panel,
+.customer-filter-section {
+  animation: erp-fade-slide var(--erp-motion-base) var(--erp-motion-ease);
+}
+
+/* ── KPI card hover lift ──────────────────────────────────────────────────
+   `:where()` keeps this at zero specificity: any page that already styles its
+   own KPI hover keeps it, and the rest pick up the shared lift. */
+:where(
+  .erp-kpi-card, .erp-costing-kpi-card, .pwi-kpi-card, .action-kpi-card,
+  .inv-kpi-card, .prod-kpi-card, .rb-kpi-card, .delivery-kpi-card,
+  .c360-kpi-card, .c360-sub-kpi-card, .erp-pr-kpi-card, .reports-kpi-card,
+  .reports-exec-kpi-card, .matrix-kpi-card, .entry-totals-kpi-card,
+  .item-crystal-kpi-card, .entry-crystal-kpi-card
+) {
+  transition:
+    transform var(--erp-motion-base) var(--erp-motion-ease),
+    box-shadow var(--erp-motion-base) var(--erp-motion-ease),
+    border-color var(--erp-motion-base) var(--erp-motion-ease);
+}
+
+:where(
+  .erp-kpi-card, .erp-costing-kpi-card, .pwi-kpi-card, .action-kpi-card,
+  .inv-kpi-card, .prod-kpi-card, .rb-kpi-card, .delivery-kpi-card,
+  .c360-kpi-card, .c360-sub-kpi-card, .erp-pr-kpi-card, .reports-kpi-card,
+  .reports-exec-kpi-card, .matrix-kpi-card, .entry-totals-kpi-card,
+  .item-crystal-kpi-card, .entry-crystal-kpi-card
+):where(:hover) {
+  transform: translateY(-3px);
+  box-shadow: var(--ui-shadow-md);
+}
+
+/* ── Primary action buttons ───────────────────────────────────────────────
+   Matches antd's own specificity (0,3,0) so page styles that outrank antd
+   still win. Buttons with an inline background (green Approve, red Reject…)
+   are skipped: they rely on the palette's label colour for contrast. */
+.ant-btn.ant-btn-primary.ant-btn-variant-solid:where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled)) {
+  background: var(--theme-coral);
+  border-color: var(--theme-coral);
+  color: var(--theme-on-coral);
+  box-shadow: 0 2px 8px var(--theme-coral-soft);
+}
+
+.ant-btn.ant-btn-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost)):hover {
+  background: var(--theme-coral-hover);
+  border-color: var(--theme-coral-hover);
+  color: var(--theme-on-coral);
+  box-shadow: 0 4px 14px var(--theme-coral-ring);
+}
+
+.ant-btn.ant-btn-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost)):active {
+  background: var(--theme-coral-active);
+  border-color: var(--theme-coral-active);
+  color: var(--theme-on-coral);
+}
+
+/* ── Opt-outs ─────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .erp-app-content .ant-tabs-tabpane-active,
+  .erp-filter-chips,
+  .erp-pir__filter-panel,
+  .customer-filter-section {
+    animation: none;
+  }
+
+  :where(
+    .erp-kpi-card, .erp-costing-kpi-card, .pwi-kpi-card, .action-kpi-card,
+    .inv-kpi-card, .prod-kpi-card, .rb-kpi-card, .delivery-kpi-card,
+    .c360-kpi-card, .c360-sub-kpi-card, .erp-pr-kpi-card, .reports-kpi-card,
+    .reports-exec-kpi-card, .matrix-kpi-card, .entry-totals-kpi-card,
+    .item-crystal-kpi-card, .entry-crystal-kpi-card
+  ):where(:hover) {
+    transform: none;
+  }
+}
+
+@media print {
+  .erp-app-content .ant-tabs-tabpane-active,
+  .erp-filter-chips,
+  .erp-pir__filter-panel,
+  .customer-filter-section {
+    animation: none;
+  }
+}

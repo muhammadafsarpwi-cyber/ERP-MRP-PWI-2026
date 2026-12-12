@@ -255,13 +255,13 @@
   border-radius: 6px;
   background: var(--theme-surface);
   cursor: pointer;
-  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 200ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease;
 }
 
 .erp-kpi-card:hover {
   border-color: var(--theme-border-strong);
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+  transform: translateY(-3px);
+  box-shadow: var(--ui-shadow-md);
 }
 
 .erp-kpi-card:focus-visible {
@@ -1793,5 +1793,83 @@
 @media (max-width: 900px) {
   .erp-so-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ── Dashboard motion ──────────────────────────────────────────────────────
+   Class gates come from DashboardMotion.tsx. Keyframes declare only `from`, so
+   every animation lands on the element's own live value. */
+.erp-dashboard .erp-kpi-motion [role='listitem'] {
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease !important;
+}
+
+/* !important: KpiStrip sets its hover transform inline. */
+.erp-dashboard .erp-kpi-motion [role='listitem']:hover {
+  transform: translateY(-4px) !important;
+}
+
+.erp-kpi-motion--enter [role='listitem'] {
+  animation: erp-fade-slide 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.erp-kpi-motion--enter [role='listitem']:nth-child(2) { animation-delay: 30ms; }
+.erp-kpi-motion--enter [role='listitem']:nth-child(3) { animation-delay: 60ms; }
+.erp-kpi-motion--enter [role='listitem']:nth-child(4) { animation-delay: 90ms; }
+.erp-kpi-motion--enter [role='listitem']:nth-child(5) { animation-delay: 120ms; }
+
+/* 223 = circumference of the KPI gauge (r 35.5), i.e. an empty ring. */
+@keyframes erp-gauge-sweep { from { stroke-dashoffset: 223; } }
+@keyframes erp-ring-sweep  { from { stroke-dasharray: 0 100; } }
+@keyframes erp-bar-grow    { from { transform: scaleY(0); } }
+
+.erp-kpi-motion--enter circle[stroke-dasharray] {
+  animation: erp-gauge-sweep 700ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.erp-dashboard--charts-enter .erp-achievement__ring-fill {
+  animation: erp-ring-sweep 600ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* SVG trend charts: bars grow from the axis, then lines and markers fade in. */
+.erp-dashboard--charts-enter svg[aria-label^='Production Trend'] path[fill-opacity] {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: erp-bar-grow 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.erp-dashboard--charts-enter svg[aria-label^='Production Trend'] path[fill='none'],
+.erp-dashboard--charts-enter svg[aria-label^='Production Trend'] circle {
+  animation: erp-fade 240ms ease-out 200ms backwards;
+}
+
+/* Department comparison bars are plain divs identified by their tooltips. */
+.erp-dashboard--charts-enter .erp-dashboard-intel-row div[title^='Target:'],
+.erp-dashboard--charts-enter .erp-dashboard-intel-row div[title^='Actual:'],
+.erp-dashboard--charts-enter .erp-dashboard-intel-row div[title^='Part Rejection:'],
+.erp-dashboard--charts-enter .erp-dashboard-intel-row div[title^='Cutting Scrap:'] {
+  transform-origin: 50% 100%;
+  animation: erp-bar-grow 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .erp-kpi-motion--enter *,
+  .erp-dashboard--charts-enter svg *,
+  .erp-dashboard--charts-enter .erp-dashboard-intel-row div[title] {
+    animation: none !important;
+  }
+  .erp-dashboard .erp-kpi-motion [role='listitem'],
+  .erp-dashboard .erp-kpi-motion [role='listitem']:hover {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+@media print {
+  .erp-kpi-motion--enter *,
+  .erp-dashboard--charts-enter svg *,
+  .erp-dashboard--charts-enter .erp-dashboard-intel-row div[title] {
+    animation: none !important;
   }
 }

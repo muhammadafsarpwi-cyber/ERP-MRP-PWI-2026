@@ -12,6 +12,16 @@
   position: relative;
   width: 100%;
   min-height: 100%;
+  /* Replays whenever the pane leaves display:none. Keyframes: theme/motion.css */
+  animation: erp-pane-enter 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .erp-tab-pane--active { animation: none; }
+}
+
+@media print {
+  .erp-tab-pane--active { animation: none; }
 }
 
 /* Inactive keep-alive tab:

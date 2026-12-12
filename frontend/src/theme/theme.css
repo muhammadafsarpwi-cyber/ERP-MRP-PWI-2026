@@ -9,6 +9,15 @@
   --theme-accent-active: #4338ca;
   --theme-accent-soft: #e9eafd;
   --theme-on-accent: #ffffff;
+  --theme-coral: #f97316;
+  --theme-coral-hover: #fa842f;
+  --theme-coral-active: #e56a14;
+  --theme-on-coral: #0f172a;
+  --theme-coral-soft: rgba(249, 115, 22, 0.12);
+  --theme-coral-ring: rgba(249, 115, 22, 0.4);
+  --theme-coral-text: #b64d04;
+  --theme-coral-sider-text: #b64d04;
+  --theme-coral-on-white: #b64d04;
   --theme-background: #f3f5fa;
   --theme-text: rgba(15, 23, 42, 0.88);
   --theme-heading: #0f172a;

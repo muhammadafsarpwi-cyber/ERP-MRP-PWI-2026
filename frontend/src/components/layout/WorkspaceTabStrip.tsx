@@ -232,7 +232,7 @@ export const WorkspaceTabStrip: React.FC = () => {
           label: (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
               <span style={{ fontWeight: isActive ? 600 : 400 }}>{displayTitle}</span>
-              {isActive && <CheckOutlined style={{ color: '#4f46e5', fontSize: 12 }} />}
+              {isActive && <CheckOutlined style={{ color: 'var(--theme-coral-text)', fontSize: 12 }} />}
             </div>
           ),
           onClick: () => {

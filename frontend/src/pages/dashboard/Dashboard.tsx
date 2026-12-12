@@ -10,7 +10,6 @@ import DashboardHeader, { SystemStatus } from '../../components/dashboard/Dashbo
 import DepartmentPerformance from '../../components/dashboard/DepartmentPerformance';
 import InventoryHealth from '../../components/dashboard/InventoryHealth';
 import ItemOverview from '../../components/dashboard/ItemOverview';
-import KpiStrip from '../../components/dashboard/KpiStrip';
 import MachinePerformance from '../../components/dashboard/MachinePerformance';
 import PurchaseOrdersCard from '../../components/dashboard/PurchaseOrdersCard';
 import SalesOrdersCard from '../../components/dashboard/SalesOrdersCard';
@@ -27,6 +26,7 @@ import {
   dateRangePresetToFilters, DateRangePreset, DEFAULT_DATE_RANGE_PRESET,
 } from '../../components/dashboard/dashboardShared';
 import './dashboard.css';
+import { AnimatedKpiStrip, DashboardMotion } from './DashboardMotion';
 import { filterItemOverview } from './itemSearch';
 import dashboardService, {
   ActivityItem, AlertItem, DashboardFilters as DashboardFiltersType, DashboardScheduleItem,
@@ -529,7 +529,7 @@ const Dashboard: React.FC = () => {
       load={loadInitial}
       serialize={() => ({ summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary, appliedFilters, dateRangePreset, lastEntryDate, customRange })}
     >
-      <div className="erp-dashboard">
+      <DashboardMotion loading={loading}>
         <DashboardHeader
           status={status}
           refreshing={loading || secondaryLoading}
@@ -561,7 +561,7 @@ const Dashboard: React.FC = () => {
       />
 
       {/* ━━━ KPI SUMMARY ROW ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <KpiStrip
+      <AnimatedKpiStrip
         kpis={execKpis}
         summary={summary}
         loading={loading}
@@ -1049,7 +1049,7 @@ const Dashboard: React.FC = () => {
         onClose={() => setTouchscreenOpen(false)}
         onSuccess={() => void loadAll()}
       />
-    </div>
+    </DashboardMotion>
   </TabKeepAlive>
   );
 };
