@@ -477,7 +477,8 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
           itemMarginInline: 10,
           itemBorderRadius: CORNER_RADIUS_SCALE[draft.cornerStyle].antd,
           activeBarBorderWidth: 0,
-          popupBg: darkenHex(roles.primary, 0.2),
+          // Light menus use dark text, so their fly-outs need the light surface.
+          popupBg: dark ? darkenHex(roles.primary, 0.2) : roles.surface,
           darkItemBg: 'transparent',
           darkPopupBg: darkenHex(roles.primary, 0.2),
           darkItemColor: 'rgba(255, 255, 255, 0.72)',

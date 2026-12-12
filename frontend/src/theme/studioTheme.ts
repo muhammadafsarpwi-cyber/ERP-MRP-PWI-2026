@@ -138,7 +138,7 @@ export const studioAntdTokens = (dark: boolean, roles: PaletteRoles, studio: Stu
       rowSelectedHoverBg: tints.selectedHover,
     },
     modal: { contentBg: roles.surface, headerBg: roles.surface, titleColor: studio.ink },
-    menu: { itemSelectedColor: accentText, itemSelectedBg: tints.selected, popupBg: roles.surface },
+    menu: { itemSelectedColor: accentText, itemSelectedBg: tints.selected },
     select: { optionSelectedBg: tints.selected },
     tag: studio.badge
       ? { defaultBg: rgbaFromHex(studio.badge, 0.14), defaultColor: studio.badge }
