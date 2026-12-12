@@ -191,8 +191,13 @@ export const ensureMinContrast = (
   return normalized;
 };
 
-/** Fixed brand highlight for active navigation and primary actions. */
-export const CORAL_ACCENT = '#f97316';
+/**
+ * Label colour for text sitting on an accent fill (buttons, active nav pill).
+ * White is kept wherever it is reasonably legible; bright accents such as lime
+ * or coral, where white drops to ~3:1, get dark ink instead.
+ */
+export const accentInk = (accent: string): '#0f172a' | '#ffffff' =>
+  contrastRatio(accent, '#ffffff') >= 3.5 ? '#ffffff' : '#0f172a';
 
 /**
  * Expand a single user-picked accent into the four ERP colour roles.

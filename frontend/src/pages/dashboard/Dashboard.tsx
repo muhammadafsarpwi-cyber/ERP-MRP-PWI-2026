@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Descriptions, Divider, Modal, Space, Tag, Typography } from 'antd';
+import { Alert, App, Button, Descriptions, Divider, Modal, Space, Tag, Typography } from 'antd';
 import { ApartmentOutlined, ArrowRightOutlined, CheckCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import AchievementCard from '../../components/dashboard/AchievementCard';
@@ -92,6 +92,7 @@ interface MainDashboardTabCache {
 
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
+  const { message } = App.useApp();
   const cachedTab = useMemo(() => {
     if (!hasBootedDashboard) {
       hasBootedDashboard = true;
@@ -102,6 +103,9 @@ const Dashboard: React.FC = () => {
   }, []);
 
   // ── Global Filters ──
+  // `appliedFilters` + `dateRangePreset` + `customRange` drive every query, card
+  // and pill. The `draft*` twins hold the filter bar's unsaved selections and
+  // reach the applied set only through Apply Filters.
   // Requirement 4 — the dashboard always opens on "This Month" by default
   // on login/refresh/open, and Requirement 1 — the DIV-SPD Spoke Division
   // is the default active division instead of "All Divisions".
@@ -125,9 +129,14 @@ const Dashboard: React.FC = () => {
       ?? { ...dateRangePresetToFilters(cachedTab?.dateRangePreset ?? DEFAULT_DATE_RANGE_PRESET, cachedTab?.lastEntryDate, cachedTab?.customRange) },
   );
 
-  // Mirror of the applied filters for use inside async loaders/callbacks.
+  const [draftPreset, setDraftPreset] = useState<DateRangePreset>(dateRangePreset);
+  const [draftCustomRange, setDraftCustomRange] = useState<[string, string] | undefined>(customRange);
+
+  // Mirrors of the applied state for use inside async loaders/callbacks.
   const appliedFiltersRef = useRef(appliedFilters);
   appliedFiltersRef.current = appliedFilters;
+  const appliedRangeRef = useRef({ dateRangePreset, customRange });
+  appliedRangeRef.current = { dateRangePreset, customRange };
 
   /**
    * The very first fetch must wait until the division options have resolved,
@@ -205,25 +214,27 @@ const Dashboard: React.FC = () => {
   }, []);
 
   // ── Cascading filter options: Division → Sections → Departments ──
+  // Options only. Dependent selections are cleared by the change handlers.
   useEffect(() => {
+    let stale = false;
     setSections([]);
-    setDepartments([]);
-    setDraftFilters(prev => ({ ...prev, sectionId: undefined, departmentId: undefined }));
     if (draftFilters.divisionId) {
       dashboardService.getFilterSections(draftFilters.divisionId).then(res => {
-        if (res.success) setSections(res.data);
+        if (!stale && res.success) setSections(res.data);
       });
     }
+    return () => { stale = true; };
   }, [draftFilters.divisionId]);
 
   useEffect(() => {
+    let stale = false;
     setDepartments([]);
-    setDraftFilters(prev => ({ ...prev, departmentId: undefined }));
     if (draftFilters.divisionId || draftFilters.sectionId) {
       dashboardService.getFilterDepartments(draftFilters.divisionId, draftFilters.sectionId).then(res => {
-        if (res.success) setDepartments(res.data);
+        if (!stale && res.success) setDepartments(res.data);
       });
     }
+    return () => { stale = true; };
   }, [draftFilters.divisionId, draftFilters.sectionId]);
 
   // ── Data Loading ──
@@ -252,7 +263,7 @@ const Dashboard: React.FC = () => {
         summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory,
         alerts, activity, poSummary, soSummary,
         appliedFilters: effectiveFilters,
-        dateRangePreset,
+        ...appliedRangeRef.current,
         ...slice,
       });
     };
@@ -291,7 +302,6 @@ const Dashboard: React.FC = () => {
         prodSummary: prodRes.status === 'fulfilled' && prodRes.value.success ? prodRes.value.data : prodSummary,
         trend: trendRes.status === 'fulfilled' && trendRes.value.success ? trendRes.value.data : trend,
         lastEntryDate: sumRes.status === 'fulfilled' && sumRes.value.success ? (sumRes.value.data.productionEntries?.lastEntryDate ?? lastEntryDate) : lastEntryDate,
-        customRange,
       });
 
       // ── Wave 2 — SECONDARY: heavy lower sections, non-blocking ──
@@ -350,7 +360,7 @@ const Dashboard: React.FC = () => {
       setLoading(false);
       setSecondaryLoading(false);
     }
-  }, [appliedFilters, dateRangePreset, summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary]);
+  }, [appliedFilters, lastEntryDate, summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary]);
 
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
@@ -358,22 +368,23 @@ const Dashboard: React.FC = () => {
   /**
    * Initial loader (also used by the global Refresh event and by TabKeepAlive
    * when the tab has no cached payload). It waits for the division options so
-   * the default "DIV-SPD Spoke Division" is applied to the very first query,
-   * then always loads with the currently applied filters — which include the
-   * active date-range preset (default "Yesterday").
+   * the default "DIV-SPD Spoke Division" is applied to the very first query.
+   * Later refreshes reuse the applied filters as they are, so a cleared
+   * division stays cleared and unapplied selections stay pending.
    */
+  const defaultsAppliedRef = useRef(Boolean(cachedTab));
   const loadInitial = useCallback(async () => {
     await divisionsLoadedRef.current;
-    const next: DashboardFiltersType = {
-      ...appliedFiltersRef.current,
-      // Requirement 1 — default division, while still allowing the user to
-      // clear/change it from the Division dropdown afterwards.
-      divisionId: appliedFiltersRef.current.divisionId ?? defaultDivisionIdRef.current,
-    };
-    setDraftFilters(next);
-    setAppliedFilters(next);
+    if (!defaultsAppliedRef.current) {
+      defaultsAppliedRef.current = true;
+      const divisionId = appliedFiltersRef.current.divisionId ?? defaultDivisionIdRef.current;
+      const next: DashboardFiltersType = { ...appliedFiltersRef.current, divisionId };
+      appliedFiltersRef.current = next;
+      setAppliedFilters(next);
+      setDraftFilters(prev => ({ ...prev, divisionId: prev.divisionId ?? divisionId }));
+    }
     await Promise.allSettled([
-      loadAllRef.current(next),
+      loadAllRef.current(appliedFiltersRef.current),
     ]);
   }, []);
 
@@ -403,89 +414,68 @@ const Dashboard: React.FC = () => {
     });
   }, []);
 
-  const handleApplyFilters = useCallback(async () => {
-    let resolvedLastDate = lastEntryDate;
-    if (dateRangePreset === 'lastEntry' && !resolvedLastDate) {
-      try {
-        const res = await dashboardService.getLastEntryDate(draftFilters);
-        if (res.success && res.data.lastEntryDate) {
-          resolvedLastDate = res.data.lastEntryDate;
-          setLastEntryDate(resolvedLastDate);
-        }
-      } catch {
-        // ignore
-      }
+  /** The only path from any filter selection to the API: applied state, then load. */
+  const commitFilters = useCallback((
+    next: DashboardFiltersType,
+    range?: { preset: DateRangePreset; customRange?: [string, string] },
+  ) => {
+    defaultsAppliedRef.current = true; // an explicit choice outranks the default division
+    if (range) {
+      appliedRangeRef.current = { dateRangePreset: range.preset, customRange: range.customRange };
+      setDateRangePreset(range.preset);
+      setCustomRange(range.customRange);
     }
+    // Start the load before updating the ref: loadAll compares the two divisions
+    // to drop the previous division's items and stock straight away.
+    void loadAllRef.current(next);
+    appliedFiltersRef.current = next;
+    setAppliedFilters(next);
+  }, []);
+
+  const handleApplyFilters = useCallback(() => {
     const next: DashboardFiltersType = {
       ...draftFilters,
-      ...dateRangePresetToFilters(dateRangePreset, resolvedLastDate, customRange),
+      ...dateRangePresetToFilters(draftPreset, lastEntryDate, draftCustomRange),
     };
     setDraftFilters(next);
-    setAppliedFilters(next);
-    void loadAllRef.current(next);
-  }, [draftFilters, dateRangePreset, lastEntryDate, customRange]);
+    commitFilters(next, { preset: draftPreset, customRange: draftCustomRange });
+  }, [draftFilters, draftPreset, draftCustomRange, lastEntryDate, commitFilters]);
 
+  /** Clears every filter, pending or applied, and returns to the default range. */
   const handleResetFilters = useCallback(() => {
-    const next: DashboardFiltersType = {
-      ...dateRangePresetToFilters(dateRangePreset, lastEntryDate, customRange),
-    };
+    const next: DashboardFiltersType = { ...dateRangePresetToFilters(DEFAULT_DATE_RANGE_PRESET) };
     setDraftFilters(next);
-    setAppliedFilters(next);
-    void loadAllRef.current(next);
-  }, [dateRangePreset, lastEntryDate, customRange]);
+    setDraftPreset(DEFAULT_DATE_RANGE_PRESET);
+    setDraftCustomRange(undefined);
+    commitFilters(next, { preset: DEFAULT_DATE_RANGE_PRESET });
+  }, [commitFilters]);
 
-  // Switching the preset re-queries the dashboard immediately.
-  const handleDateRangeChange = useCallback(async (preset: DateRangePreset, range?: [string, string]) => {
-    setDateRangePreset(preset);
+  // Draft only. Choosing "Custom" starts from the range currently on screen.
+  const handleDateRangeChange = useCallback((preset: DateRangePreset, range?: [string, string]) => {
+    setDraftPreset(preset);
     if (range) {
-      setCustomRange(range);
+      setDraftCustomRange(range);
+    } else if (preset === 'custom') {
+      const { dateFrom, dateTo } = appliedFiltersRef.current;
+      setDraftCustomRange(prev => prev ?? (dateFrom && dateTo ? [dateFrom, dateTo] : undefined));
     }
-    let resolvedLastDate = lastEntryDate;
-    if (preset === 'lastEntry') {
-      try {
-        const res = await dashboardService.getLastEntryDate(appliedFiltersRef.current);
-        if (res.success && res.data.lastEntryDate) {
-          resolvedLastDate = res.data.lastEntryDate;
-          setLastEntryDate(resolvedLastDate);
-        }
-      } catch {
-        // ignore
-      }
-    }
-    const dateFilters = dateRangePresetToFilters(preset, resolvedLastDate, range ?? customRange);
-    const next: DashboardFiltersType = { ...appliedFiltersRef.current, ...dateFilters };
-    setDraftFilters(prev => ({ ...prev, ...dateFilters }));
-    setAppliedFilters(next);
-    void loadAllRef.current(next);
-  }, [lastEntryDate, customRange]);
+  }, []);
 
+  // Closing an active pill removes that applied filter (and what depends on it)
+  // without pulling in other selections that are still pending.
   const handleRemoveFilter = useCallback((key: string) => {
-    setDraftFilters(prev => {
-      const next = { ...prev, [key]: undefined };
-      setAppliedFilters(next);
-      void loadAllRef.current(next);
-      return next;
-    });
-  }, []);
+    const cleared: Partial<DashboardFiltersType> = { [key]: undefined };
+    if (key === 'divisionId') cleared.sectionId = undefined;
+    if (key === 'divisionId' || key === 'sectionId') cleared.departmentId = undefined;
+    setDraftFilters(prev => ({ ...prev, ...cleared }));
+    commitFilters({ ...appliedFiltersRef.current, ...cleared });
+  }, [commitFilters]);
 
-  const handleApplyDivision = useCallback((divisionId?: string) => {
-    const next: DashboardFiltersType = {
-      ...appliedFiltersRef.current,
-      divisionId: divisionId ?? undefined,
-      sectionId: undefined,
-      departmentId: undefined,
-    };
-    setDraftFilters(next);
-    setAppliedFilters(next);
-    void loadAllRef.current(next);
-  }, []);
-
-  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
-
+  // Calendar / chart day clicks stage a single-day range like any other filter.
   const handleSelectSingleDate = useCallback((dateStr: string) => {
-    setSelectedCalendarDate(dateStr);
     handleDateRangeChange('custom', [dateStr, dateStr]);
-  }, [handleDateRangeChange]);
+    message.info({ key: 'dashboard-date-draft', content: 'Date selected. Click Apply Filters to update the dashboard.' });
+  }, [handleDateRangeChange, message]);
 
   // ── Item Detail ──
   const openItemDetail = async (item: ItemOverviewType) => {
@@ -511,10 +501,13 @@ const Dashboard: React.FC = () => {
   const MAX_DASHBOARD_ITEMS = 25;
   const visibleItems = filteredItems.slice(0, MAX_DASHBOARD_ITEMS);
 
-  const effectiveCalendarDate = selectedCalendarDate
-    || ((appliedFilters.dateFrom && appliedFilters.dateFrom === appliedFilters.dateTo) ? appliedFilters.dateFrom : null)
+  const effectiveCalendarDate = ((appliedFilters.dateFrom && appliedFilters.dateFrom === appliedFilters.dateTo) ? appliedFilters.dateFrom : null)
     || (trend.length > 0 ? trend[trend.length - 1].date : null)
     || lastEntryDate;
+  // The calendar shows the pending pick; the charts keep showing applied data.
+  const calendarDate = draftPreset === 'custom' && draftCustomRange && draftCustomRange[0] === draftCustomRange[1]
+    ? draftCustomRange[0]
+    : effectiveCalendarDate;
 
   const hasPartialData =
     summary !== null || prodSummary !== null || trend.length > 0 || machinePerf.length > 0
@@ -548,13 +541,13 @@ const Dashboard: React.FC = () => {
         appliedFilters={appliedFilters}
         optionsLoading={false}
         loading={loading}
-        dateRangePreset={dateRangePreset}
+        dateRangePreset={draftPreset}
         lastEntryDate={lastEntryDate}
-        customRange={customRange}
+        customRange={draftCustomRange}
+        appliedDateRangePreset={dateRangePreset}
+        appliedCustomRange={customRange}
         onChange={handleFilterChange}
         onDateRangeChange={handleDateRangeChange}
-        onCustomRangeChange={setCustomRange}
-        onApplyDivision={handleApplyDivision}
         onApply={handleApplyFilters}
         onReset={handleResetFilters}
         onRemove={handleRemoveFilter}
@@ -596,7 +589,7 @@ const Dashboard: React.FC = () => {
         />
         <AchievementCard data={prodSummary} loading={loading} />
         <MiniCalendarWidget
-          selectedDate={effectiveCalendarDate}
+          selectedDate={calendarDate}
           activeDates={calendarActivityDates}
           onSelectDate={handleSelectSingleDate}
           loading={secondaryLoading}

@@ -425,7 +425,7 @@ const buildRoleChecks = (
 };
 
 /**
- * The full 39-palette Theme Studio, opened from "More theme options".
+ * The full Theme Studio, opened from "More theme options".
  * Wraps the existing ThemePreferences component in a Modal so palette
  * browsing reuses the same draft store this panel writes to — applying a
  * theme there and closing this panel stays consistent.

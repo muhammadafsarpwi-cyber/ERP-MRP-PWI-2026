@@ -71,11 +71,11 @@
 /* Active Tab */
 .erp-workspace-tab--active {
   background: var(--theme-surface, #ffffff) !important;
-  color: var(--theme-coral-text) !important;
+  color: var(--theme-accent-text) !important;
   font-weight: 650 !important;
-  border: 1.5px solid var(--theme-coral) !important;
+  border: 1.5px solid var(--theme-accent) !important;
   border-radius: 8px 8px 0 0 !important;
-  box-shadow: inset 0 2px 0 var(--theme-coral), 0 0 12px var(--theme-coral-soft) !important;
+  box-shadow: inset 0 2px 0 var(--theme-accent), 0 0 12px var(--theme-accent-soft) !important;
   position: relative;
 }
 

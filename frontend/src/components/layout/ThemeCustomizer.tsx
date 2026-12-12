@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Button, Divider, Popover, Segmented, Switch, Tooltip } from 'antd';
+import { Button, Divider, Popover, Segmented, Switch, Tooltip, theme } from 'antd';
 import {
   BgColorsOutlined,
   DesktopOutlined,
@@ -9,7 +9,7 @@ import {
   SunOutlined,
 } from '@ant-design/icons';
 import AdvancedThemeModal from '../../theme/AdvancedThemeModal';
-import { ThemeMode } from '../../theme/palettes';
+import { FEATURED_PRESET_IDS, findPalette, resolveRoles, ThemeMode } from '../../theme/palettes';
 import { selectIsDirty, useThemeStore } from '../../theme/themeStore';
 import { usePwaInstall } from '../../context/PwaInstallContext';
 import ClassicalMusicControl from '../shared/ClassicalMusicControl';
@@ -20,10 +20,14 @@ import ClassicalMusicControl from '../shared/ClassicalMusicControl';
  * and Advanced Theme Customizer into one compact popover.
  */
 export const ThemeSettingsButton: React.FC = () => {
+  const { token } = theme.useToken();
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
 
   const savedMode = useThemeStore((state) => state.saved.mode);
+  const savedPaletteId = useThemeStore((state) => state.saved.paletteId);
+  const savedCustomAccent = useThemeStore((state) => state.saved.customAccent);
+  const setPaletteImmediate = useThemeStore((state) => state.setPaletteImmediate);
   const savedGlass = useThemeStore((state) => state.saved.glass);
   const revertDraft = useThemeStore((state) => state.revertDraft);
   const setModeImmediate = useThemeStore((state) => state.setModeImmediate);
@@ -95,7 +99,50 @@ export const ThemeSettingsButton: React.FC = () => {
         />
       </div>
 
-      {/* 2. Crystal Glass Effect */}
+      {/* 2. Theme Palette — one-click swatches */}
+      <div>
+        <div
+          style={{
+            fontSize: 11,
+            fontWeight: 700,
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            color: token.colorTextSecondary,
+            marginBottom: 6,
+          }}
+        >
+          Theme Palette
+        </div>
+        <div role="group" aria-label="Theme palette" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {FEATURED_PRESET_IDS.map((id) => {
+            const palette = findPalette(id);
+            const roles = resolveRoles(palette, savedMode);
+            const selected = !savedCustomAccent && savedPaletteId === id;
+            return (
+              <Tooltip key={id} title={palette.name}>
+                <button
+                  type="button"
+                  aria-label={palette.name}
+                  aria-pressed={selected}
+                  onClick={() => setPaletteImmediate(id)}
+                  style={{
+                    width: 24,
+                    height: 24,
+                    padding: 0,
+                    borderRadius: '50%',
+                    cursor: 'pointer',
+                    background: `linear-gradient(135deg, ${roles.accent} 50%, ${roles.background} 50%)`,
+                    border: `1px solid ${token.colorBorder}`,
+                    boxShadow: selected ? `0 0 0 2px ${token.colorBgElevated}, 0 0 0 4px ${token.colorPrimary}` : 'none',
+                  }}
+                />
+              </Tooltip>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 3. Crystal Glass Effect */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--theme-text)' }}>
           Crystal Glass Effect
@@ -108,7 +155,7 @@ export const ThemeSettingsButton: React.FC = () => {
         />
       </div>
 
-      {/* 3. Background Audio / Music */}
+      {/* 4. Background Audio / Music */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--theme-text)' }}>
           Background Audio
@@ -116,7 +163,7 @@ export const ThemeSettingsButton: React.FC = () => {
         <ClassicalMusicControl compact />
       </div>
 
-      {/* 4. Install App (only if installable and not already installed) */}
+      {/* 5. Install App (only if installable and not already installed) */}
       {!isInstalled && isInstallable && (
         <Button
           block
@@ -130,7 +177,7 @@ export const ThemeSettingsButton: React.FC = () => {
 
       <Divider style={{ margin: '2px 0' }} />
 
-      {/* 5. Advanced Theme Customizer */}
+      {/* 6. Advanced Theme Customizer */}
       <Button
         block
         type="primary"

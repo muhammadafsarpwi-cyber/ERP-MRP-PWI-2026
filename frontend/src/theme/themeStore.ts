@@ -140,6 +140,8 @@ interface ThemeStoreState {
   toggleGlassImmediate: () => void;
   cycleModeImmediate: () => void;
   setModeImmediate: (mode: ThemeMode) => void;
+  /** One-click palette switch: persists at once and clears any custom accent. */
+  setPaletteImmediate: (paletteId: string) => void;
   applyDraft: () => void;
   revertDraft: () => void;
   /** Loads the defaults into the draft WITHOUT persisting (Apply still required). */
@@ -218,6 +220,15 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const { scopeKey, saved, draft } = get();
     const nextSaved = { ...saved, mode };
     const nextDraft = { ...draft, mode };
+    persistPrefs(scopeKey, nextSaved);
+    set({ saved: nextSaved, draft: nextDraft });
+  },
+
+  setPaletteImmediate: (paletteId) => {
+    if (!isKnownPaletteId(paletteId)) return;
+    const { scopeKey, saved, draft } = get();
+    const nextSaved = { ...saved, paletteId, customAccent: null };
+    const nextDraft = { ...draft, paletteId, customAccent: null };
     persistPrefs(scopeKey, nextSaved);
     set({ saved: nextSaved, draft: nextDraft });
   },

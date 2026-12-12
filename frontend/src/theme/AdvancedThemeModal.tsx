@@ -24,7 +24,7 @@ export interface AdvancedThemeModalProps {
  *   - cancelling (button, ESC, mask) reverts an unsaved draft, so an aborted
  *     session never leaves a half-applied theme behind.
  *
- * The full 39-palette Theme Studio stays one click away via the panel's
+ * The full Theme Studio stays one click away via the panel's
  * "More theme options" link.
  */
 export const AdvancedThemeModal: React.FC<AdvancedThemeModalProps> = ({

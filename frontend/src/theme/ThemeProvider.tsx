@@ -6,15 +6,16 @@ import {
   resolveRoles,
   resolveThemeMode,
   CORNER_RADIUS_SCALE,
+  DEFAULT_PALETTE_ID,
+  PaletteRoles,
   ThemePrefs,
 } from './palettes';
 import { useThemeStore } from './themeStore';
 import {
-  CORAL_ACCENT,
+  accentInk,
   darkenHex,
   deriveRolesFromAccent,
   ensureMinContrast,
-  getContrastText,
   lightenHex,
   mixHex,
   rgbaFromHex,
@@ -55,7 +56,7 @@ const buildSettingsCssVars = (
       '--settings-accent': accent,
       '--settings-accent-soft': rgbaFromHex(accent, 0.16),
       '--settings-accent-border': rgbaFromHex(accent, 0.40),
-      '--settings-on-accent': getContrastText(accent),
+      '--settings-on-accent': accentInk(accent),
       '--settings-surface': surface,
       '--settings-surface-elevated': lightenHex(surface, 0.08),
       '--settings-border': mixHex(surface, '#ffffff', 0.11),
@@ -68,7 +69,7 @@ const buildSettingsCssVars = (
     '--settings-accent': accent,
     '--settings-accent-soft': rgbaFromHex(accent, 0.14),
     '--settings-accent-border': rgbaFromHex(accent, 0.35),
-    '--settings-on-accent': getContrastText(accent),
+    '--settings-on-accent': accentInk(accent),
     '--settings-surface': '#ffffff',
     '--settings-surface-elevated': '#ffffff',
     '--settings-border': mixHex(surface, '#0f172a', 0.10),
@@ -113,34 +114,32 @@ export const resolveTableHeaderBg = (
 };
 
 /**
- * Coral-orange highlight tokens for active navigation and primary actions.
- * The fill is constant across themes; every text variant is contrast-checked
- * against the surface it sits on, because raw coral on white is only ~2.8:1.
+ * Accent variants for active navigation and primary actions, derived from the
+ * selected palette. Text variants are contrast-checked against the surface they
+ * sit on; palettes whose accent already passes get it back unchanged.
  */
-const buildCoralCssVars = (
+const buildAccentCssVars = (
   mode: 'light' | 'dark',
-  roles: { primary: string; surface: string }
+  roles: { primary: string; surface: string; accent: string; accentHover?: string }
 ): Record<string, string> => {
   const dark = mode === 'dark';
+  const { accent } = roles;
   return {
-    '--theme-coral': CORAL_ACCENT,
-    '--theme-coral-hover': lightenHex(CORAL_ACCENT, 0.12),
-    '--theme-coral-active': darkenHex(CORAL_ACCENT, 0.08),
-    '--theme-on-coral': getContrastText(CORAL_ACCENT),
-    '--theme-coral-soft': rgbaFromHex(CORAL_ACCENT, dark ? 0.18 : 0.12),
-    '--theme-coral-ring': rgbaFromHex(CORAL_ACCENT, 0.4),
-    '--theme-coral-text': ensureMinContrast(CORAL_ACCENT, roles.surface, 5),
+    '--theme-accent-hover': roles.accentHover ?? lightenHex(accent, dark ? 0.14 : 0.1),
+    '--theme-on-accent': accentInk(accent),
+    '--theme-accent-ring': rgbaFromHex(accent, 0.4),
+    '--theme-accent-text': ensureMinContrast(accent, roles.surface, 4.5),
     // The dark sider is painted with the palette's `primary`, not `surface`.
-    '--theme-coral-sider-text': ensureMinContrast(CORAL_ACCENT, dark ? roles.primary : '#f8fafc', dark ? 4.5 : 5),
-    '--theme-coral-on-white': ensureMinContrast(CORAL_ACCENT, '#ffffff', 4.5),
+    '--theme-accent-sider-text': ensureMinContrast(accent, dark ? roles.primary : '#ffffff', 4.5),
+    '--theme-accent-on-white': ensureMinContrast(accent, '#ffffff', 4.5),
   };
 };
 
 /** Exported for tests — the exact token map applied to `document.documentElement`. */
 export const buildCssVars = (
   mode: 'light' | 'dark',
-  roles: { primary: string; surface: string; accent: string; background: string },
-  paletteId = 'indigo',
+  roles: PaletteRoles,
+  paletteId = DEFAULT_PALETTE_ID,
   hasCustomAccent = false
 ): Record<string, string> => {
   const dark = mode === 'dark';
@@ -204,10 +203,8 @@ export const buildCssVars = (
       '--theme-surface': surface,
       '--theme-surface-alt': lightenHex(surface, 0.05),
       '--theme-accent': accent,
-      '--theme-accent-hover': lightenHex(accent, 0.14),
       '--theme-accent-active': darkenHex(accent, 0.12),
       '--theme-accent-soft': rgbaFromHex(accent, 0.16),
-      '--theme-on-accent': getContrastText(accent),
       '--theme-background': background,
       '--theme-text': 'rgba(226, 232, 255, 0.92)',
       '--theme-heading': '#f8fafc',
@@ -235,7 +232,7 @@ export const buildCssVars = (
       '--theme-chart-grid': 'rgba(226, 232, 255, 0.09)',
       '--theme-chart-axis': 'rgba(199, 204, 235, 0.5)',
       ...tableTokens,
-      ...buildCoralCssVars('dark', roles),
+      ...buildAccentCssVars('dark', roles),
       // System Settings shell tokens (dark)
       ...buildSettingsCssVars('dark', roles),
     };
@@ -245,15 +242,13 @@ export const buildCssVars = (
     '--theme-primary-deep': darkenHex(primary, 0.22),
     '--theme-sider-bg': '#ffffff',
     '--theme-sider-trigger-bg': '#ffffff',
-    '--theme-link': accent,
+    '--theme-link': ensureMinContrast(accent, surface, 4.5),
     '--theme-on-primary': '#ffffff',
     '--theme-surface': surface,
     '--theme-surface-alt': mixHex(surface, primary, 0.03),
     '--theme-accent': accent,
-    '--theme-accent-hover': lightenHex(accent, 0.1),
     '--theme-accent-active': darkenHex(accent, 0.1),
     '--theme-accent-soft': rgbaFromHex(accent, 0.12),
-    '--theme-on-accent': getContrastText(accent),
     '--theme-background': background,
     '--theme-text': 'rgba(15, 23, 42, 0.92)',
     '--theme-heading': '#0f172a',
@@ -281,7 +276,7 @@ export const buildCssVars = (
     '--theme-chart-grid': 'rgba(15, 23, 42, 0.08)',
     '--theme-chart-axis': 'rgba(15, 23, 42, 0.5)',
     ...tableTokens,
-    ...buildCoralCssVars('light', roles),
+    ...buildAccentCssVars('light', roles),
     // System Settings shell tokens (light)
     ...buildSettingsCssVars('light', roles),
   };
@@ -385,7 +380,7 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
   // A custom hex (from the Theme Color picker) overrides the palette wholesale:
   // the four roles are derived from that one colour, WCAG-guarded, so the whole
   // ERP re-tints around the pick instead of only swapping the accent chip.
-  const roles = React.useMemo(() => {
+  const roles = React.useMemo<PaletteRoles>(() => {
     const palette = findPalette(draft.paletteId);
     return draft.customAccent
       ? deriveRolesFromAccent(draft.customAccent, resolvedMode)
@@ -438,13 +433,13 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     const tableSelectedBg = dark
       ? mixHex(roles.surface, roles.accent, 0.32)
       : mixHex('#ffffff', roles.accent, 0.20);
-    const coralText = ensureMinContrast(CORAL_ACCENT, roles.surface, 5);
+    const accentText = ensureMinContrast(roles.accent, roles.surface, 4.5);
     return {
       algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
       token: {
         colorPrimary: roles.accent,
         colorInfo: roles.accent,
-        colorLink: roles.accent,
+        colorLink: accentText,
         colorBgContainer: roles.surface,
         colorBgElevated: roles.surface,
         colorTextLightSolid: dark ? DARK_ON_ACCENT : '#ffffff',
@@ -481,16 +476,15 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
           darkItemHoverColor: '#ffffff',
           darkItemHoverBg: 'rgba(255, 255, 255, 0.1)',
           // Reaches the collapsed sidebar's flyouts, which render on <body>.
-          darkItemSelectedColor: getContrastText(CORAL_ACCENT),
-          darkItemSelectedBg: CORAL_ACCENT,
-          itemSelectedColor: coralText,
-          itemSelectedBg: rgbaFromHex(CORAL_ACCENT, 0.12),
+          darkItemSelectedColor: accentInk(roles.accent),
+          darkItemSelectedBg: roles.accent,
+          itemSelectedColor: accentText,
+          itemSelectedBg: rgbaFromHex(roles.accent, 0.12),
         },
         Tabs: {
-          inkBarColor: CORAL_ACCENT,
-          itemSelectedColor: coralText,
-          itemHoverColor: coralText,
-          itemActiveColor: coralText,
+          itemSelectedColor: accentText,
+          itemHoverColor: accentText,
+          itemActiveColor: accentText,
         },
         Table: {
           headerBg: computedHeaderBg,

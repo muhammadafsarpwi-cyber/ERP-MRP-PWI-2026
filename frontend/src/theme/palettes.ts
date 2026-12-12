@@ -63,6 +63,8 @@ export interface PaletteRoles {
   surface: string;
   accent: string;
   background: string;
+  /** Hover shade of `accent`; derived by lightening it when omitted. */
+  accentHover?: string;
 }
 
 export interface PaletteDef {
@@ -75,6 +77,15 @@ export interface PaletteDef {
 }
 
 export const PALETTES: PaletteDef[] = [
+  // ── Default: warm off-white + lime (light), charcoal + coral (dark) ──
+  {
+    id: 'lime-coral',
+    name: 'Lime & Coral',
+    tag: 'Default',
+    category: 'vibrant',
+    light: { primary: '#365314', surface: '#ffffff', accent: '#65a30d', accentHover: '#84cc16', background: '#f7f7f5' },
+    dark: { primary: '#12161d', surface: '#171c24', accent: '#f97316', accentHover: '#fb8c3c', background: '#0e1117' },
+  },
   // ── 1. Corporate & SaaS ─────────────────────────────────────────────
   {
     id: 'indigo',
@@ -401,7 +412,7 @@ export const PALETTES: PaletteDef[] = [
   },
 ];
 
-export const DEFAULT_PALETTE_ID = 'indigo';
+export const DEFAULT_PALETTE_ID = 'lime-coral';
 
 /** Backdrop blur range for the Glassmorphism panel (px). */
 export const GLASS_BLUR = { min: 0, max: 24, step: 1, default: 16 } as const;
@@ -472,15 +483,16 @@ export const DEFAULT_THEME_PREFS: ThemePrefs = {
  * Curated subset shown as one-tap swatches in the Theme Customizer's
  * "Theme Color" section. These ids must exist in PALETTES — `FEATURED_PRESETS`
  * is filtered at render time so a typo degrades to fewer chips rather than
- * a crash. The full 39-palette library stays one click away via
+ * a crash. The full palette library stays one click away via
  * "More theme options" (Theme Studio modal).
  */
 export const FEATURED_PRESET_IDS: string[] = [
+  'lime-coral', // Lime & Coral (default)
   'navy', // Navy Corporate
   'emerald-sovereign', // Emerald Sovereign
   'soft-pastel', // Soft Pastel
   'blue', // Classic Blue
-  'indigo', // Indigo Night (default)
+  'indigo', // Indigo Night
   'mineral-teal', // Mineral Teal
   'obsidian-mint', // Obsidian & Mint
   'mono-pro', // Mono Pro

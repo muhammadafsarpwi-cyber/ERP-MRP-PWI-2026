@@ -7,6 +7,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import type { MenuProps } from 'antd';
 import { useUserStore } from '../../store/userStore';
 import ThemeSettingsButton from './ThemeCustomizer';
+import UiSoundToggle from './UiSoundToggle';
 import HeaderSearch from './HeaderSearch';
 import NotificationBell from './NotificationBell';
 import TeamChatHeaderIcon from './TeamChatHeaderIcon';
@@ -962,6 +963,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
               <NotificationBell />
               {(!isLoaded || can('email.settings.manage') || can('email.log.view') || can('notifications.view')) && <EmailCommunicationIcon />}
               {(!isLoaded || can('whatsapp.settings.manage') || can('whatsapp.log.view') || can('notifications.view')) && <WhatsAppCommunicationIcon />}
+              <UiSoundToggle />
               <ThemeSettingsButton />
               <ProfileMenu />
             </div>

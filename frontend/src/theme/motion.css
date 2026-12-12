@@ -1,9 +1,9 @@
 /* ============================================================================
-   ERP MOTION & CORAL ACCENT LAYER  (motion.css)
+   ERP MOTION & ACCENT LAYER  (motion.css)
  ============================================================================
-   Loaded by ThemeProvider.tsx. Colours come only from the `--theme-coral*`
-   tokens that buildCoralCssVars() derives per palette and mode, so Light,
-   Dark, Crystal and System all stay legible.
+   Loaded by ThemeProvider.tsx. Colours come only from the `--theme-accent*`
+   tokens derived from the active palette and mode, so Light, Dark, Crystal
+   and System all follow the user's selected theme.
 
    Motion lives in the 180–240ms band, animates opacity first, and is switched
    off under prefers-reduced-motion and when printing.
@@ -76,23 +76,23 @@
    still win. Buttons with an inline background (green Approve, red Reject…)
    are skipped: they rely on the palette's label colour for contrast. */
 .ant-btn.ant-btn-primary.ant-btn-variant-solid:where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled)) {
-  background: var(--theme-coral);
-  border-color: var(--theme-coral);
-  color: var(--theme-on-coral);
-  box-shadow: 0 2px 8px var(--theme-coral-soft);
+  background: var(--theme-accent);
+  border-color: var(--theme-accent);
+  color: var(--theme-on-accent);
+  box-shadow: 0 2px 8px var(--theme-accent-soft);
 }
 
 .ant-btn.ant-btn-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost)):hover {
-  background: var(--theme-coral-hover);
-  border-color: var(--theme-coral-hover);
-  color: var(--theme-on-coral);
-  box-shadow: 0 4px 14px var(--theme-coral-ring);
+  background: var(--theme-accent-hover);
+  border-color: var(--theme-accent-hover);
+  color: var(--theme-on-accent);
+  box-shadow: 0 4px 14px var(--theme-accent-ring);
 }
 
 .ant-btn.ant-btn-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost)):active {
-  background: var(--theme-coral-active);
-  border-color: var(--theme-coral-active);
-  color: var(--theme-on-coral);
+  background: var(--theme-accent-active);
+  border-color: var(--theme-accent-active);
+  color: var(--theme-on-accent);
 }
 
 /* ── Opt-outs ─────────────────────────────────────────────────────────── */

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Button, Tag, Grid, DatePicker, Badge } from 'antd';
+import React, { useRef, useState } from 'react';
+import { Button, Tag, Grid, DatePicker, Badge, Typography, theme } from 'antd';
 import {
   CalendarOutlined, SearchOutlined, FilterOutlined, ClearOutlined,
   ShopOutlined, ApartmentOutlined, BuildOutlined, ClockCircleOutlined, ToolOutlined,
@@ -27,18 +27,21 @@ interface DashboardFiltersProps {
   appliedFilters: SystemFilters;
   optionsLoading: boolean;
   loading?: boolean;
-  /** Active date-range preset (defaults to "This Month" on the main dashboard). */
+  /** Draft date-range preset shown in the selector; not live until applied. */
   dateRangePreset: DateRangePreset;
   /** Most recent recorded entry date (e.g. "2026-10-17") if known */
   lastEntryDate?: string | null;
-  /** Active custom date range [dateFrom, dateTo] */
+  /** Draft custom date range [dateFrom, dateTo] */
   customRange?: [string, string];
+  /** Date range currently driving the dashboard, used to detect unapplied changes. */
+  appliedDateRangePreset?: DateRangePreset;
+  appliedCustomRange?: [string, string];
+  /** Updates the draft only. Nothing is fetched until `onApply`. */
   onChange: (key: string, value?: string) => void;
-  /** Fires immediately — the dashboard re-queries for the new range. */
+  /** Updates the draft only. Nothing is fetched until `onApply`. */
   onDateRangeChange: (preset: DateRangePreset, customRange?: [string, string]) => void;
-  onCustomRangeChange?: (range: [string, string]) => void;
-  onApplyDivision?: (divisionId?: string) => void;
   onApply: () => void;
+  /** Resets draft and applied filters, date range included. */
   onReset: () => void;
   onRemove: (key: string) => void;
 }
@@ -50,6 +53,7 @@ const buildChips = (
   departments: FilterOption[],
   shifts: FilterOption[],
   machines: MachinePerformanceItem[],
+  seenNames: Map<string, string>,
 ): Array<{ key: string; label: string; value: string }> => {
   const chips: Array<{ key: string; label: string; value: string }> = [];
   if (filters.divisionId) {
@@ -58,11 +62,11 @@ const buildChips = (
   }
   if (filters.sectionId) {
     const s = sections.find((x) => x.id === filters.sectionId);
-    chips.push({ key: 'sectionId', label: 'Section', value: s?.name ?? filters.sectionId });
+    chips.push({ key: 'sectionId', label: 'Section', value: s?.name ?? seenNames.get(filters.sectionId) ?? filters.sectionId });
   }
   if (filters.departmentId) {
     const dp = departments.find((x) => x.id === filters.departmentId);
-    chips.push({ key: 'departmentId', label: 'Dept', value: dp?.name ?? filters.departmentId });
+    chips.push({ key: 'departmentId', label: 'Dept', value: dp?.name ?? seenNames.get(filters.departmentId) ?? filters.departmentId });
   }
   if (filters.shiftId) {
     const s = shifts.find((x) => x.id === filters.shiftId);
@@ -88,30 +92,44 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
   dateRangePreset,
   lastEntryDate,
   customRange,
+  appliedDateRangePreset,
+  appliedCustomRange,
   onChange,
   onDateRangeChange,
-  onCustomRangeChange,
-  onApplyDivision,
   onApply,
   onReset,
   onRemove,
 }) => {
+  const { token } = theme.useToken();
   const screens = useBreakpoint();
   const [isOpen, setIsOpen] = useState(false);
-  const chips = buildChips(appliedFilters, divisions, sections, departments, shifts, machines);
+  // The section/department options follow the DRAFT division, so an applied pill
+  // can outlive its option. Remember names already seen to avoid showing raw ids.
+  const seenNames = useRef(new Map<string, string>()).current;
+  [...sections, ...departments].forEach((o) => seenNames.set(o.id, o.name));
+  const chips = buildChips(appliedFilters, divisions, sections, departments, shifts, machines, seenNames);
+
+  const hasDateDraft =
+    appliedDateRangePreset !== undefined &&
+    (dateRangePreset !== appliedDateRangePreset ||
+      (dateRangePreset === 'custom' &&
+        (customRange?.[0] !== appliedCustomRange?.[0] || customRange?.[1] !== appliedCustomRange?.[1])));
 
   const hasDraftChanges =
     filters.divisionId !== appliedFilters.divisionId ||
     filters.sectionId !== appliedFilters.sectionId ||
     filters.departmentId !== appliedFilters.departmentId ||
     filters.shiftId !== appliedFilters.shiftId ||
-    filters.machineId !== appliedFilters.machineId;
+    filters.machineId !== appliedFilters.machineId ||
+    hasDateDraft;
 
   const hasAnyFilter = !!(
     filters.divisionId || filters.sectionId || filters.departmentId ||
     filters.shiftId || filters.machineId ||
     appliedFilters.divisionId || appliedFilters.sectionId || appliedFilters.departmentId ||
-    appliedFilters.shiftId || appliedFilters.machineId
+    appliedFilters.shiftId || appliedFilters.machineId ||
+    dateRangePreset !== DEFAULT_DATE_RANGE_PRESET ||
+    (appliedDateRangePreset ?? DEFAULT_DATE_RANGE_PRESET) !== DEFAULT_DATE_RANGE_PRESET
   );
 
   const activeCount = chips.length;
@@ -161,8 +179,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               <Badge
                 count={activeCount}
                 style={{
-                  backgroundColor: isOpen ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                  color: isOpen ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
+                  backgroundColor: isOpen ? token.colorBgContainer : 'var(--theme-accent)',
+                  color: isOpen ? token.colorText : 'var(--theme-on-accent)',
                   fontWeight: 700,
                 }}
               />
@@ -183,9 +201,9 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                     borderRadius: 12,
                     padding: '2px 8px',
                     fontSize: 12,
-                    background: 'var(--theme-accent-soft, #eff6ff)',
-                    borderColor: 'var(--theme-accent, #bfdbfe)',
-                    color: 'var(--theme-accent-dark, #1d4ed8)',
+                    background: token.colorPrimaryBg,
+                    borderColor: token.colorPrimaryBorder,
+                    color: token.colorText,
                   }}
                 >
                   <strong>{chip.label}:</strong> {chip.value}
@@ -195,7 +213,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                 type="link"
                 size="small"
                 onClick={onReset}
-                style={{ fontSize: 12, padding: '0 4px', color: 'var(--theme-danger, #ef4444)' }}
+                style={{ fontSize: 12, padding: '0 4px', color: token.colorError }}
               >
                 Clear all
               </Button>
@@ -249,7 +267,6 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                     dates[0].format('YYYY-MM-DD'),
                     dates[1].format('YYYY-MM-DD'),
                   ];
-                  onCustomRangeChange?.(range);
                   onDateRangeChange('custom', range);
                 }
               }}
@@ -266,7 +283,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               onClick={onApply}
               style={{ fontWeight: 600, borderRadius: 8 }}
             >
-              Apply Pending Filters
+              Apply Filters
             </Button>
           )}
         </div>
@@ -302,10 +319,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                 subtext: 'Production Division',
               }))}
               activeId={filters.divisionId}
-              onSelect={(v) => {
-                onChange('divisionId', v);
-                onApplyDivision?.(v);
-              }}
+              onSelect={(v) => onChange('divisionId', v)}
               loading={optionsLoading}
               badgeBg="#fef9c3"
               badgeColor="#854d0e"
@@ -421,6 +435,12 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               Clear Filters
             </Button>
 
+            {hasDraftChanges && (
+              <Typography.Text type="secondary" style={{ marginLeft: 'auto', fontSize: token.fontSizeSM }}>
+                Changes not applied yet
+              </Typography.Text>
+            )}
+
             <Button
               type="primary"
               icon={<SearchOutlined />}
@@ -435,7 +455,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                 minWidth: 120,
               }}
             >
-              {hasDraftChanges ? 'Apply Filters *' : 'Apply Filters'}
+              Apply Filters
             </Button>
           </div>
         </>
