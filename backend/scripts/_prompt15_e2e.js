@@ -7,7 +7,7 @@ const DB_CONFIG = {
   host: 'aws-1-ap-northeast-1.pooler.supabase.com',
   port: 5432,
   user: 'postgres.gnvobiwlzezostzjpqvu',
-  password: 'pwiAfsar74()',
+  password: require('./db-password'),
   database: 'postgres',
   ssl: { rejectUnauthorized: false },
 };

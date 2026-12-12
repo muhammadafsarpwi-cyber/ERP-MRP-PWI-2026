@@ -11,7 +11,7 @@ const bcrypt = require('bcrypt');
     if (m) env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
   }
   
-  const client = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } });
+  const client = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } });
   await client.connect();
   
   const testId = '11111111-2222-4333-8444-555555555555';

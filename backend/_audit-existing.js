@@ -9,7 +9,7 @@ const CONFIG = {
   port: 5432,
   database: 'postgres',
   user: 'postgres.gnvobiwlzezostzjpqvu',
-  password: 'pwiAfsar74()',
+  password: require('./scripts/db-password'),
   ssl: { rejectUnauthorized: false },
 };
 

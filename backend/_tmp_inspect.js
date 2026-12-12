@@ -1,5 +1,5 @@
 const { Client } = require('pg');
-const C = { host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } };
+const C = { host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } };
 async function q(c, sql) { try { const r = await c.query(sql); return r.rows; } catch (e) { return [{ ERROR: e.message }]; } }
 async function main() {
   const c = new Client(C); await c.connect();

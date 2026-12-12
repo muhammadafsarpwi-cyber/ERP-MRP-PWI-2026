@@ -1,6 +1,6 @@
 const { Client } = require('pg');
 (async () => {
-  const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } });
+  const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } });
   await c.connect();
   const e = await c.query("DELETE FROM production_entries WHERE operator_name='E2E Operator' AND machine_target_id IS NOT NULL RETURNING id");
   console.log('entries deleted:', e.rowCount);

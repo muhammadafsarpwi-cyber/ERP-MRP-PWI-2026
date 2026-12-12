@@ -1,7 +1,7 @@
 const { Client } = require('pg');
 const fs = require('fs');
 const path = 'D:/ERP-MRP-PWI-2026/supabase/migrations/20260908000000_erp_00047_operation_master_routing_extend.sql';
-const C = { host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } };
+const C = { host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } };
 const prep = (raw) => raw
   .split('\n')
   .filter(l => !l.trim().startsWith('--'))

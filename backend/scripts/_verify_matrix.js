@@ -28,7 +28,7 @@ const path = require('path');
   console.log(`API HTTP: ${resp.status}`);
 
   // ─── DB DIRECT ───────────────────────────────────────────────────
-  const client = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } });
+  const client = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } });
   await client.connect();
 
   const dbPerms = await client.query(`SELECT id, permission_code, module, resource, action FROM permissions WHERE status = 'ACTIVE' ORDER BY module, resource, action`);

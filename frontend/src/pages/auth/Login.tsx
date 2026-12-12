@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Form, Input, Checkbox } from 'antd';
+import { Alert, Button, Form, Input, Checkbox } from 'antd';
 import {
   LockOutlined,
   UserOutlined,
@@ -51,6 +51,7 @@ const Login: React.FC = () => {
   const [enrollments, setEnrollments] = useState<DeviceEnrollment[]>(getDeviceEnrollments);
   const [passkeyBusy, setPasskeyBusy] = useState<string | null>(null);
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
   const [capsLockActive, setCapsLockActive] = useState(false);
   const [systemTime, setSystemTime] = useState('');
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
@@ -139,6 +140,14 @@ const Login: React.FC = () => {
     }
   };
 
+  /** Shows the cooldown banner when the server has paused logins; true when it did. */
+  const showCooldown = (err: any): boolean => {
+    const seconds = Number(err.response?.data?.retryAfterSeconds);
+    if (err.response?.status !== 429 || !(seconds > 0)) return false;
+    setCooldownUntil(Date.now() + seconds * 1000);
+    return true;
+  };
+
   /** Shared by password and fingerprint login, so both open the same session. */
   const completeSignIn = (session: PasskeySession) => {
     // Never let a previous user's tokens outlive a switch on a shared phone.
@@ -177,6 +186,7 @@ const Login: React.FC = () => {
     try {
       completeSignIn(await signInWithPasskey(enrollment));
     } catch (err: any) {
+      if (showCooldown(err)) return;
       let showInForm = !enrollment;
       if (enrollment && isPasskeyNotRegistered(err)) {
         removeDeviceEnrollment(enrollment.credentialId);
@@ -215,6 +225,7 @@ const Login: React.FC = () => {
 
       completeSignIn(response);
     } catch (err: any) {
+      if (showCooldown(err)) return;
       const status = err.response?.status;
       if (status === 401) {
         setError('Authentication failed. Invalid operator credentials or security key.');
@@ -235,6 +246,8 @@ const Login: React.FC = () => {
     return null;
   }
 
+  // The one-second clock above re-renders this screen, which drives the countdown.
+  const cooldownSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
   const showQuickShift = passkeySupport.supported && enrollments.length > 0;
   const logoSrc = `${process.env.PUBLIC_URL || ''}/logo.png?v=9`;
 
@@ -272,6 +285,18 @@ const Login: React.FC = () => {
             {systemTime || 'PKT'}
           </span>
         </div>
+
+        {cooldownSeconds > 0 && (
+          <Alert
+            role="alert"
+            type="error"
+            showIcon
+            message="Too many failed login attempts"
+            description={`Please wait ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')} before trying again.`}
+            style={{ marginBottom: 20 }}
+            data-testid="login-cooldown"
+          />
+        )}
 
         {showQuickShift && (
           <QuickShiftLogin

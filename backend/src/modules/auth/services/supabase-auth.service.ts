@@ -109,13 +109,12 @@ export class SupabaseAuthService {
     }
   }
 
-  /** Auth user id of a locally issued access token, or null for any other token. */
-  private localSessionUserId(token: string): string | null {
+  private isLocalSession(token: string): boolean {
     try {
       const payload = jwt.verify(token, this.localJwtSecret, { algorithms: ['HS256'] }) as any;
-      return payload.iss === 'pwi-local-auth' && payload.type !== 'refresh' && payload.sub ? payload.sub : null;
+      return payload.iss === 'pwi-local-auth';
     } catch {
-      return null;
+      return false;
     }
   }
 
@@ -553,18 +552,25 @@ export class SupabaseAuthService {
     currentPassword: string,
     newPassword: string,
   ): Promise<void> {
+    if (!currentPassword) {
+      throw new BadRequestException('Current password is required');
+    }
+    // Supabase accepts a new password from any valid session, so the current
+    // one is checked here for every session type. 400, not 401: the session
+    // itself is fine, and a 401 would sign the user out.
+    const { sub: authUserId } = await this.verifyToken(accessToken);
+    const [authUser] = await this.dataSource.query(
+      `SELECT encrypted_password FROM auth.users WHERE id = $1`,
+      [authUserId],
+    );
+    if (!authUser?.encrypted_password || !(await bcrypt.compare(currentPassword, authUser.encrypted_password))) {
+      throw new BadRequestException('Current password is incorrect');
+    }
+
     // Supabase does not know locally issued sessions (fingerprint or fallback
     // login), so those change the password directly in auth.users.
-    const localUserId = this.localSessionUserId(accessToken);
-    if (localUserId) {
-      const [authUser] = await this.dataSource.query(
-        `SELECT encrypted_password FROM auth.users WHERE id = $1`,
-        [localUserId],
-      );
-      if (!authUser?.encrypted_password || !(await bcrypt.compare(currentPassword, authUser.encrypted_password))) {
-        throw new BadRequestException('Current password is incorrect');
-      }
-      await this.adminResetUserPassword(localUserId, newPassword);
+    if (this.isLocalSession(accessToken)) {
+      await this.adminResetUserPassword(authUserId, newPassword);
       return;
     }
 

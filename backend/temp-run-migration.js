@@ -3,7 +3,7 @@ const fs = require('fs');
 (async () => {
   const c = new Client({
     host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 6543, database: 'postgres',
-    user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', ssl: { rejectUnauthorized: false },
+    user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./scripts/db-password'), ssl: { rejectUnauthorized: false },
   });
   await c.connect();
   const sql = fs.readFileSync('D:\\ERP-MRP-PWI-2026\\supabase\\migrations\\20260821150000_erp_00010_production_routing.sql', 'utf8');

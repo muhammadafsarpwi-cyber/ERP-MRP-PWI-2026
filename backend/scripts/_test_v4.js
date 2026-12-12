@@ -57,7 +57,7 @@ const { Client } = require('pg');
     }
     
     // Cleanup
-    const client = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } });
+    const client = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } });
     await client.connect();
     await client.query('DELETE FROM erp_users WHERE id = $1', [cd.data.id]);
     await client.query('DELETE FROM auth.identities WHERE user_id = $1', [cd.data.authUserId]);

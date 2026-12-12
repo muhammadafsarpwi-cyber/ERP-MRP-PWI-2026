@@ -10,7 +10,7 @@ const DB = {
   port: 6543,
   database: 'postgres',
   user: 'postgres.gnvobiwlzezostzjpqvu',
-  password: 'pwiAfsar74()',
+  password: require('../scripts/db-password'),
   ssl: { rejectUnauthorized: false },
 };
 

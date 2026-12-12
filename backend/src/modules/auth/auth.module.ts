@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { SupabaseAuthService } from './services/supabase-auth.service';
 import { AuthService } from './services/auth.service';
 import { WebAuthnService } from './services/webauthn.service';
+import { LoginAttemptService } from './services/login-attempt.service';
 import { UserPasskey } from './entities/user-passkey.entity';
 import { AuthController } from './controllers/auth.controller';
 import { SupabaseJwtGuard } from './guards/supabase-jwt.guard';
@@ -26,6 +27,7 @@ import { PermissionModule } from '../permission/permission.module';
     SupabaseAuthService,
     AuthService,
     WebAuthnService,
+    LoginAttemptService,
     {
       provide: APP_GUARD,
       useClass: SupabaseJwtGuard,

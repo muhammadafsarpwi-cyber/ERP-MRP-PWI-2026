@@ -3,7 +3,7 @@ const db = new Client({
   host: 'aws-1-ap-northeast-1.pooler.supabase.com',
   port: 6543,
   user: 'postgres.gnvobiwlzezostzjpqvu',
-  password: 'pwiAfsar74()',
+  password: require('./scripts/db-password'),
   database: 'postgres',
   ssl: { rejectUnauthorized: false },
 });

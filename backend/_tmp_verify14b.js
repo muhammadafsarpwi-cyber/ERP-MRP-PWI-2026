@@ -1,6 +1,6 @@
 ﻿const { Client } = require('pg');
 async function main() {
-  const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } });
+  const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } });
   await c.connect();
   const tot = await c.query("SELECT count(*)::int n FROM machines WHERE is_active");
   console.log('active total:', tot.rows[0].n, '(expect 74 = 22 preserved + 52 canonical)');

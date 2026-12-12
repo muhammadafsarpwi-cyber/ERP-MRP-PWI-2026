@@ -10,7 +10,7 @@ const FILES = [
   '20260822030000_erp_00014_machine_master.sql',
   '20260822040000_erp_00014b_machine_master_alignment.sql',
 ];
-const C = { host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } };
+const C = { host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } };
 
 function prep(sql) {
   return sql.split('\n')

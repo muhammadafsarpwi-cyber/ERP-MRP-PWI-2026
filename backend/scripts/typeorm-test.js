@@ -5,7 +5,7 @@ const ds = new DataSource({
   host: 'aws-1-ap-northeast-1.pooler.supabase.com',
   port: 5432,
   username: 'postgres.gnvobiwlzezostzjpqvu',
-  password: 'pwiAfsar74()',
+  password: require('./db-password'),
   database: 'postgres',
   schema: 'public',
   ssl: { rejectUnauthorized: false, servername: 'db.gnvobiwlzezostzjpqvu.supabase.co' },

@@ -57,7 +57,7 @@ async function api(method, p, body) {
 
 async function db() {
   return new Promise((resolve, reject) => {
-    const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } });
+    const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('../scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } });
     c.connect().then(() => c.query('SET statement_timeout = 15000').then(() => resolve(c), reject)).catch(reject);
   });
 }

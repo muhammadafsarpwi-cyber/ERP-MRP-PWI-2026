@@ -1,5 +1,5 @@
 const { Client } = require('pg');
-const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } });
+const c = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('./scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } });
 (async () => {
   await c.connect();
   const r = await c.query("UPDATE public.machines SET is_active=true, status='ACTIVE', updated_at=NOW() WHERE machine_id='MCH001' RETURNING machine_id, is_active, status");

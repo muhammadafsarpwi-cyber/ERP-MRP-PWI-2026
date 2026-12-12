@@ -3,6 +3,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagg
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import { AuthService } from '../services/auth.service';
 import { WebAuthnService } from '../services/webauthn.service';
+import { LoginAttemptService } from '../services/login-attempt.service';
 import { SupabaseJwtGuard } from '../guards/supabase-jwt.guard';
 import { Public } from '../decorators/public.decorator';
 import { AuthRateLimitGuard, AuthRateLimitProfileName } from '../guards/auth-rate-limit.guard';
@@ -15,6 +16,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly webAuthnService: WebAuthnService,
+    private readonly loginAttempts: LoginAttemptService,
   ) {}
 
   @Post('login')
@@ -23,9 +25,9 @@ export class AuthController {
   @ApiOperation({ summary: 'Login with email and password' })
   @ApiResponse({ status: 200, description: 'Login successful, returns JWT token and user' })
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
-  async login(@Body() loginDto: LoginDto) {
-    const result = await this.authService.login(loginDto);
-    return result;
+  @ApiResponse({ status: 429, description: 'Too many failed attempts; 5-minute cooldown' })
+  async login(@Request() req: any, @Body() loginDto: LoginDto) {
+    return this.loginAttempts.run(req, 'password', loginDto.email, () => this.authService.login(loginDto));
   }
 
   @Post('refresh')
@@ -178,7 +180,10 @@ export class AuthController {
   @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Complete a fingerprint / passkey login; same response as POST /auth/login' })
+  @ApiResponse({ status: 429, description: 'Too many failed attempts; 5-minute cooldown' })
   async passkeyLoginVerify(@Request() req: any, @Body() dto: PasskeyLoginVerifyDto) {
-    return this.webAuthnService.verifyLogin(req, dto);
+    return this.loginAttempts.run(req, 'fingerprint', dto.credential?.id, () =>
+      this.webAuthnService.verifyLogin(req, dto),
+    );
   }
 }

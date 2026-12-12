@@ -87,7 +87,7 @@ const CLICK_AT = `(el) => { const r = el.getBoundingClientRect(); [{type:'moused
 
   /* pg fixtures */
   const { Client } = require('pg');
-  const c = await new Promise((res, rej) => { const x = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: 'pwiAfsar74()', database: 'postgres', ssl: { rejectUnauthorized: false } }); x.connect().then(() => res(x)).catch(rej); });
+  const c = await new Promise((res, rej) => { const x = new Client({ host: 'aws-1-ap-northeast-1.pooler.supabase.com', port: 5432, user: 'postgres.gnvobiwlzezostzjpqvu', password: require('../scripts/db-password'), database: 'postgres', ssl: { rejectUnauthorized: false } }); x.connect().then(() => res(x)).catch(rej); });
   const ITEM = (await c.query(`SELECT i.id, i.item_code FROM items i JOIN uoms u ON u.id=i.base_uom_id WHERE i.company_id=$1 AND i.status='ACTIVE' AND u.code IN ('KG','PCS','METER') ORDER BY i.created_at LIMIT 1`, [lj.user.companyId])).rows[0];
   if (!ITEM) throw new Error('no suitable item');
   await c.query(`DELETE FROM production_entries WHERE machine_id=$1 AND shift_id=$2 AND entry_date::date=$3::date AND company_id=$4`, [MACHINE_ID, SHIFT_ID, DATE_A, lj.user.companyId]);
