@@ -27,13 +27,17 @@ interface RequisitionItem {
   costPrice?: number;
 }
 
+/** `catalogRate` is the item master rate, which is always held in PKR. */
+export type RequisitionLine = ERPLine & { catalogRate?: number };
+
 interface Props {
   companyId: string;
   divisionId?: string;
   warehouseId?: string;
-  currency: string;
-  lines: ERPLine[];
-  setLines: Dispatch<SetStateAction<ERPLine[]>>;
+  /** Undefined until a currency is chosen for an import requisition. */
+  currency?: string;
+  lines: RequisitionLine[];
+  setLines: Dispatch<SetStateAction<RequisitionLine[]>>;
 }
 
 interface Availability {
@@ -51,16 +55,29 @@ const ITEM_TYPES = [
 const PAGE_SIZE = 500;
 let lineSequence = 0;
 
-function newLine(): ERPLine {
+function newLine(): RequisitionLine {
   return { id: `pr-line-${++lineSequence}`, quantity: 1, rate: 0, discountPercent: 0, taxPercent: 18, lineTotal: 0 };
 }
 
-function withTotal(line: ERPLine): ERPLine {
+function withTotal(line: RequisitionLine): RequisitionLine {
   const subtotal = line.quantity * line.rate * (1 - (line.discountPercent ?? 0) / 100);
   return { ...line, lineTotal: Math.round(subtotal * (1 + (line.taxPercent ?? 18) / 100) * 100) / 100 };
 }
 
-function withItem(line: ERPLine, item: RequisitionItem): ERPLine {
+/**
+ * Item master rates are PKR, so they only fill a PKR requisition. Changing the
+ * currency removes pre-filled PKR rates (or restores them) and keeps typed ones.
+ */
+export function repriceForCurrency(lines: RequisitionLine[], currency?: string): RequisitionLine[] {
+  return lines.map((line) => {
+    if (!line.catalogRate) return line;
+    if (currency === 'PKR') return line.rate ? line : withTotal({ ...line, rate: line.catalogRate });
+    return line.rate === line.catalogRate ? withTotal({ ...line, rate: 0 }) : line;
+  });
+}
+
+function withItem(line: RequisitionLine, item: RequisitionItem, currency?: string): RequisitionLine {
+  const catalogRate = Number(item.sellingPrice ?? item.costPrice ?? 0);
   const uom = item.purchaseUom ?? item.baseUom;
   const packagingSize = Number(item.packagingSize) || undefined;
   return withTotal({
@@ -75,7 +92,8 @@ function withItem(line: ERPLine, item: RequisitionItem): ERPLine {
     packagingSize,
     packageQuantity: packagingSize ? 1 : undefined,
     quantity: packagingSize || 1,
-    rate: Number(item.sellingPrice ?? item.costPrice ?? 0),
+    catalogRate,
+    rate: currency === 'PKR' ? catalogRate : 0,
   });
 }
 
@@ -152,7 +170,7 @@ export default function PurchaseRequisitionItems({
       search: [item.itemCode, item.name, item.sku, item.barcode].filter(Boolean).join(' ').toLowerCase(),
     })), [items, itemType]);
 
-  const updateLine = (id: string, patch: Partial<ERPLine>) => {
+  const updateLine = (id: string, patch: Partial<RequisitionLine>) => {
     setLines((current) => current.map((line) => line.id === id ? withTotal({ ...line, ...patch }) : line));
   };
 
@@ -183,7 +201,7 @@ export default function PurchaseRequisitionItems({
       message.warning(`No active item matches "${code}" in this requisition's scope.`);
       return;
     }
-    const scanned = withItem(newLine(), item);
+    const scanned = withItem(newLine(), item, currency);
     setLines((current) => {
       const existing = current.find((line) => line.itemId === scanned.itemId && line.uomId === scanned.uomId);
       if (!existing) return [...current, scanned];
@@ -198,7 +216,7 @@ export default function PurchaseRequisitionItems({
   };
 
   const numberInput = (
-    line: ERPLine, field: 'quantity' | 'rate' | 'discountPercent' | 'taxPercent',
+    line: RequisitionLine, field: 'quantity' | 'rate' | 'discountPercent' | 'taxPercent',
     label: string, defaultValue = 0, max?: number,
   ) => (
     <InputNumber
@@ -218,7 +236,19 @@ export default function PurchaseRequisitionItems({
     />
   );
 
-  const columns: ColumnsType<ERPLine> = [
+  const rateHint = (line: RequisitionLine) => {
+    if (!line.itemId || currency === 'PKR') return null;
+    if (!currency) return <Typography.Text type="warning">Select the currency first</Typography.Text>;
+    if (!line.rate) return <Typography.Text type="secondary">Enter rate in {currency}</Typography.Text>;
+    const item = byId.get(line.itemId);
+    const matchesPkr = [item?.costPrice, item?.sellingPrice]
+      .some((price) => Number(price) > 0 && Math.abs(line.rate - Number(price)) <= Number(price) * 0.01);
+    return matchesPkr
+      ? <Typography.Text type="warning">Same as the PKR item rate. Check it is in {currency}.</Typography.Text>
+      : null;
+  };
+
+  const columns: ColumnsType<RequisitionLine> = [
     {
       title: 'Item', key: 'item', width: 360,
       render: (_, line) => {
@@ -237,7 +267,7 @@ export default function PurchaseRequisitionItems({
               options={options}
               onChange={({ value }) => {
                 const item = byId.get(value);
-                if (item) setLines((current) => current.map((row) => row.id === line.id ? withItem(row, item) : row));
+                if (item) setLines((current) => current.map((row) => row.id === line.id ? withItem(row, item, currency) : row));
               }}
               style={{ width: '100%' }}
               loading={catalogState === 'loading'}
@@ -258,11 +288,14 @@ export default function PurchaseRequisitionItems({
     },
     { title: 'Quantity', key: 'quantity', width: 115, render: (_, line) => numberInput(line, 'quantity', 'Quantity') },
     { title: 'UOM', dataIndex: 'uomCode', width: 70 },
-    { title: 'Rate', key: 'rate', width: 115, render: (_, line) => numberInput(line, 'rate', 'Rate') },
+    {
+      title: currency ? `Rate (${currency})` : 'Rate', key: 'rate', width: 140,
+      render: (_, line) => <>{numberInput(line, 'rate', 'Rate')}{rateHint(line)}</>,
+    },
     { title: 'Discount %', key: 'discount', width: 105, render: (_, line) => numberInput(line, 'discountPercent', 'Discount percent', 0, 100) },
     { title: 'Tax %', key: 'tax', width: 95, render: (_, line) => numberInput(line, 'taxPercent', 'Tax percent', 18) },
     {
-      title: `Amount (${currency})`, key: 'total', width: 130, align: 'right',
+      title: currency ? `Amount (${currency})` : 'Amount', key: 'total', width: 130, align: 'right',
       render: (_, line) => formatSmartCurrency(line.lineTotal),
     },
     {
@@ -300,7 +333,7 @@ export default function PurchaseRequisitionItems({
           const line = newLine();
           setLines((current) => [...current, line]);
         }}>Add Line</Button>
-        <Typography.Text strong>Grand Total {currency} {formatSmartCurrency(lines.reduce((sum, line) => sum + line.lineTotal, 0))}</Typography.Text>
+        <Typography.Text strong>Grand Total {currency ? `${currency} ` : ''}{formatSmartCurrency(lines.reduce((sum, line) => sum + line.lineTotal, 0))}</Typography.Text>
       </div>
       <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onScan={(code) => {
         setScannerOpen(false);

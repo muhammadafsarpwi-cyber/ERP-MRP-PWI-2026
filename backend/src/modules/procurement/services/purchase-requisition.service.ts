@@ -45,6 +45,9 @@ export class PurchaseRequisitionService {
 
     const { divisionId, warehouseId, purchaseType, purchaseOrigin, lines } = dto;
     const origin = (purchaseOrigin || purchaseType || 'LOCAL').toUpperCase();
+    if (origin === 'IMPORT' && !dto.currencyCode) {
+      throw new BadRequestException('Select the currency for an import requisition.');
+    }
     const requisition = this.repo.create({
       companyId: dto.companyId,
       requisitionCode: dto.requisitionCode,
@@ -60,7 +63,7 @@ export class PurchaseRequisitionService {
       incoterm: origin === 'IMPORT' ? (dto.incoterm || null) : null,
       portOfLoading: origin === 'IMPORT' ? (dto.portOfLoading || null) : null,
       portOfDischarge: origin === 'IMPORT' ? (dto.portOfDischarge || null) : null,
-      currencyCode: dto.currencyCode || (origin === 'IMPORT' ? 'USD' : 'PKR'),
+      currencyCode: dto.currencyCode || 'PKR',
       expectedEtd: origin === 'IMPORT' ? (dto.expectedEtd || null) : null,
       expectedEta: origin === 'IMPORT' ? (dto.expectedEta || null) : null,
       importRemarks: origin === 'IMPORT' ? (dto.importRemarks || null) : null,

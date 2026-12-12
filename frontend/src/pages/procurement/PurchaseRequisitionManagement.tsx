@@ -24,10 +24,10 @@ import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } fr
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
-import { ERPLine, DraggableResizableModal } from '../../components/shared';
+import { DraggableResizableModal } from '../../components/shared';
 import PageHeader from '../../components/shared/PageHeader';
 import { printHtmlContent } from '../../utils/printTemplates';
-import PurchaseRequisitionItems from './PurchaseRequisitionItems';
+import PurchaseRequisitionItems, { repriceForCurrency, type RequisitionLine } from './PurchaseRequisitionItems';
 import { plannerImportNote } from './plannerImportDraft';
 import type { PlannerImportDraft, PlannerProcurementRouteState } from './plannerImportDraft';
 
@@ -194,7 +194,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
   const [originFilter, setOriginFilter] = useState<'ALL' | 'LOCAL' | 'IMPORT'>('ALL');
   const [pageSize] = useState(20);
-  const [lineItems, setLineItems] = useState<ERPLine[]>([]);
+  const [lineItems, setLineItems] = useState<RequisitionLine[]>([]);
   const [companyId, setCompanyId] = useState('');
 
   // Automated Replenishment & System PR State
@@ -501,7 +501,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       requisitionCode: autoCode,
       requestType: 'STANDARD',
       purchaseType: draft?.planner ? 'IMPORT' : 'LOCAL',
-      currencyCode: draft?.planner ? 'USD' : 'PKR',
+      currencyCode: draft?.planner ? undefined : 'PKR',
       portOfDischarge: 'Karachi Port (KICT / PICT / QICT)',
       requestedDeliveryDate: draft?.requiredDate ? dayjs(draft.requiredDate) : dayjs().add(7, 'day'),
       ...(draft && {
@@ -624,6 +624,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
 
       const targetWarehouseId = isUuid(values.warehouseId) ? values.warehouseId : undefined;
 
+      const currencyCode = values.purchaseType === 'IMPORT' ? values.currencyCode : 'PKR';
+
       const payload: any = {
         companyId: targetCompanyId,
         requisitionCode: values.requisitionCode,
@@ -642,7 +644,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         incoterm: values.purchaseType === 'IMPORT' ? values.incoterm : undefined,
         portOfLoading: values.purchaseType === 'IMPORT' ? values.portOfLoading : undefined,
         portOfDischarge: values.purchaseType === 'IMPORT' ? values.portOfDischarge : undefined,
-        currencyCode: values.purchaseType === 'IMPORT' ? (values.currencyCode || 'USD') : 'PKR',
+        currencyCode,
         expectedEtd: values.purchaseType === 'IMPORT' && values.expectedEtd ? dayjs(values.expectedEtd).format('YYYY-MM-DD') : undefined,
         expectedEta: values.purchaseType === 'IMPORT' && values.expectedEta ? dayjs(values.expectedEta).format('YYYY-MM-DD') : undefined,
         importRemarks: values.purchaseType === 'IMPORT' ? values.importRemarks : undefined,
@@ -658,7 +660,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
         })),
       };
 
-      const currencyCode = values.purchaseType === 'IMPORT' ? (values.currencyCode || 'USD') : 'PKR';
       const summaryLines = validLines.map((l, idx) => {
         const qty = Number(l.quantity || 0);
         const rate = Number(l.rate || 0);
@@ -1652,6 +1653,12 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 >
                   <Segmented
                     block
+                    onChange={(origin) => {
+                      // An import must state its currency; local is always PKR.
+                      const next = origin === 'IMPORT' ? undefined : 'PKR';
+                      form.setFieldsValue({ currencyCode: next });
+                      setLineItems((current) => repriceForCurrency(current, next));
+                    }}
                     options={[
                       { label: 'Local', value: 'LOCAL' },
                       { label: 'Import', value: 'IMPORT' },
@@ -1765,8 +1772,15 @@ const PurchaseRequisitionManagement: React.FC = () => {
                     </Form.Item>
                   </Col>
                   <Col xs={24} sm={12} md={4}>
-                    <Form.Item name="currencyCode" label="Currency" initialValue="USD">
+                    <Form.Item
+                      name="currencyCode"
+                      label="Currency"
+                      tooltip="Currency of the rates entered below. Item master rates are in PKR and are filled in only for PKR."
+                      rules={[{ required: true, message: 'Select the currency' }]}
+                    >
                       <Select
+                        placeholder="Select currency"
+                        onChange={(next: string) => setLineItems((current) => repriceForCurrency(current, next))}
                         options={[
                           { value: 'USD', label: 'USD' },
                           { value: 'CNY', label: 'CNY' },
@@ -1818,7 +1832,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               companyId={requisitionDraft?.companyId || companyId}
               divisionId={watchedDivisionId}
               warehouseId={watchedWarehouseId}
-              currency={watchedOrigin === 'IMPORT' ? watchedCurrencyCode || 'USD' : 'PKR'}
+              currency={watchedOrigin === 'IMPORT' ? watchedCurrencyCode : 'PKR'}
               lines={lineItems}
               setLines={setLineItems}
             />
