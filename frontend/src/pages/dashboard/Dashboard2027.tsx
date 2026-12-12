@@ -16,6 +16,7 @@ import TopCustomersCard from '../../components/dashboard2027/TopCustomersCard';
 import BreakdownDonutCard from '../../components/dashboard2027/BreakdownDonutCard';
 import TargetActualCard from '../../components/dashboard2027/TargetActualCard';
 import SpotlightCard from '../../components/dashboard2027/SpotlightCard';
+import SalesSpotlightCard from '../../components/dashboard2027/SalesSpotlightCard';
 import OperationsStrip from '../../components/dashboard2027/OperationsStrip';
 import '../../components/dashboard2027/dashboard2027.css';
 
@@ -212,7 +213,7 @@ const Dashboard2027: React.FC = () => {
               highlight={dispatch ? {
                 label: 'Total Dispatched',
                 value: dispatch.total,
-                detail: `${fmtQty(dispatch.deliveryCount)} posted ${dispatch.deliveryCount === 1 ? 'delivery' : 'deliveries'}`,
+                detail: `${fmtQty(dispatch.deliveryCount)} posted ${dispatch.deliveryCount === 1 ? 'delivery' : 'deliveries'}${dispatch.unposted ? ` · ${dispatch.unposted.total} awaiting stock posting` : ''}`,
               } : undefined}
               facts={[
                 { label: 'Order Load', value: `${fmtQty(orderLoad?.totalOrderLoadGross ?? 0)} ${unit}` },
@@ -225,6 +226,7 @@ const Dashboard2027: React.FC = () => {
               dispatched={data?.dispatchedCustomers ?? null}
               invoiced={sales?.customers ?? null}
               dispatchUnit={dispatch?.unit ?? unit}
+              unposted={dispatch?.unposted?.total}
               loading={firstLoad}
             />
             <BreakdownDonutCard
@@ -246,31 +248,24 @@ const Dashboard2027: React.FC = () => {
 
           <div className="d27-spotlight">
             <SpotlightCard
-              key={`production|${scopeKey}`}
-              tone="blue"
+              tone="theme"
               chart="bars"
               title="Total Production"
               headline={production && `${fmtCompact(production.actual)} ${production.unit}`}
               exact={production ? `${fmtQty(production.actual)} ${production.unit}` : undefined}
               caption={production?.otherUnits.length ? `Plus ${production.otherUnits.join(' and ')}` : 'Output across all departments'}
               change={production && percentChange(production.actual, production.previousActual)}
-              changeLabel={changeLabel}
-              series={(production?.series ?? []).map((p) => ({ label: p.label, value: p.actual }))}
+              detail={production?.previousActual ? changeLabel : 'No earlier period to compare'}
+              series={(production?.series ?? []).map((p) => ({ label: p.label, value: p.actual, offDay: p.offDay }))}
+              chartKey={scopeKey}
               formatValue={(v) => `${fmtQty(Math.round(v))} ${production?.unit ?? ''}`}
               loading={firstLoad}
             />
-            <SpotlightCard
-              key={`sales|${scopeKey}`}
-              tone="charcoal"
-              chart="line"
-              title="Gross Sales"
-              headline={sales && `PKR ${fmtCompact(sales.gross)}`}
-              exact={sales ? `PKR ${fmtQty(Math.round(sales.gross))}` : undefined}
-              caption={sales ? `${fmtQty(sales.invoiceCount)} ${sales.invoiceCount === 1 ? 'invoice' : 'invoices'}` : 'Sales invoices could not be loaded'}
-              change={sales && percentChange(sales.gross, sales.previousGross)}
+            <SalesSpotlightCard
+              dispatch={dispatch}
+              sales={sales}
               changeLabel={changeLabel}
-              series={sales?.series ?? []}
-              formatValue={(v) => `PKR ${fmtQty(Math.round(v))}`}
+              scopeKey={scopeKey}
               loading={firstLoad}
             />
           </div>

@@ -1,11 +1,12 @@
 import React from 'react';
 import { Card, Empty, Skeleton, Typography, theme } from 'antd';
 
-/** Signature ink: the dark tooltip and the two spotlight cards look the same in every theme. */
+/** Fixed ink for the dark tooltip and the spotlight cards. The hero background follows the theme. */
 export const SIGNATURE = {
-  blue: '#2347f5',
   charcoal: '#15171c',
   ink: '#ffffff',
+  /** Sundays and holidays on the hero chart. */
+  offDay: '#fbbf24',
   inkSoft: 'rgba(255, 255, 255, 0.78)',
   badge: 'rgba(255, 255, 255, 0.18)',
   edge: 'rgba(255, 255, 255, 0.14)',

@@ -11,18 +11,20 @@ const countText = (row: CustomerRow): string => {
   return `${fmtQty(row.count)} ${row.count === 1 ? 'delivery' : 'deliveries'}`;
 };
 
-type View = 'By Dispatched' | 'By Invoiced';
+type View = 'By Dispatched' | 'By Invoiced (PKR)';
 
 interface TopCustomersCardProps {
   title: string;
   dispatched: CustomerRow[] | null;
   invoiced: CustomerRow[] | null;
   dispatchUnit: string;
+  /** Quantity on dispatched notes whose stock-out is not posted yet. */
+  unposted?: string;
   loading: boolean;
 }
 
 const TopCustomersCard: React.FC<TopCustomersCardProps> = ({
-  title, dispatched, invoiced, dispatchUnit, loading,
+  title, dispatched, invoiced, dispatchUnit, unposted, loading,
 }) => {
   const { token } = theme.useToken();
   const [view, setView] = useState<View>('By Dispatched');
@@ -37,17 +39,22 @@ const TopCustomersCard: React.FC<TopCustomersCardProps> = ({
   if (!rows) empty = byDispatch ? 'Delivery notes are unavailable' : 'Invoices are unavailable';
   else if (rows.length === 0) empty = byDispatch ? 'No goods dispatched in this period' : 'No invoices in this period';
 
+  const pendingNote = byDispatch && unposted ? `${unposted} awaiting stock posting` : '';
+  if (empty && rows && pendingNote) empty = `${empty}. ${pendingNote}.`;
+
   return (
     <BentoCard
       title={title}
-      subtitle={byDispatch ? `Posted delivery notes, ranked by ${dispatchUnit}` : 'Ranked by invoiced PKR'}
+      subtitle={byDispatch
+        ? `Posted delivery notes, ranked by ${dispatchUnit}${pendingNote ? ` · ${pendingNote}` : ''}`
+        : 'Ranked by invoiced PKR'}
       loading={loading}
       empty={empty}
       extra={(
         <Segmented<View>
           size="small"
           aria-label="Rank customers by"
-          options={['By Dispatched', 'By Invoiced']}
+          options={['By Dispatched', 'By Invoiced (PKR)']}
           value={view}
           onChange={setView}
         />

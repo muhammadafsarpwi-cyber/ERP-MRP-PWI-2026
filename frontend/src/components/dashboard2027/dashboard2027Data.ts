@@ -17,8 +17,13 @@ export interface Dashboard2027Filters {
 }
 
 export interface PeriodRange { from: string; to: string; days: number }
-export interface SeriesPoint { label: string; value: number }
-export interface TargetActualPoint { label: string; target: number; actual: number }
+export interface SeriesPoint {
+  label: string;
+  value: number;
+  /** "Sunday" or the holiday name, on daily points only. */
+  offDay?: string;
+}
+export interface TargetActualPoint { label: string; target: number; actual: number; offDay?: string }
 
 export interface ProductionDigest {
   unit: string;
@@ -50,7 +55,14 @@ export interface DispatchDigest {
   unit: string;
   /** Full total, e.g. "1,250 GRS / 125 CTN" or "48,000 M". */
   total: string;
+  /** Total in `unit` alone. */
+  quantity: number;
+  /** Value of the dispatched lines at their order prices, in PKR. */
+  estimatedValue: number;
+  unpricedLines: number;
   deliveryCount: number;
+  /** Notes marked dispatched whose stock-out is not posted: never in the totals. */
+  unposted: { total: string; deliveryCount: number } | null;
   series: DispatchPoint[];
   byCustomer: DispatchPoint[];
   customers: CustomerRow[];
@@ -59,6 +71,7 @@ export interface DispatchDigest {
 export interface SalesDigest {
   gross: number;
   previousGross: number;
+  paid: number;
   invoiceCount: number;
   series: SeriesPoint[];
   customers: CustomerRow[];
@@ -99,6 +112,19 @@ const previousRange = ({ from, days }: PeriodRange): PeriodRange => ({
 
 interface Bucket { label: string; from: string; to: string }
 
+interface HolidayRecord { holidayName?: string | null; holidayDate?: string | null; isRecurring?: boolean; status?: string | null }
+
+/** Off-day name of a daily bucket. Weeks and months always contain Sundays, so they are not marked. */
+const offDayOf = ({ from }: Bucket, holidays: HolidayRecord[]): string | undefined => {
+  const holiday = holidays.find((h) => {
+    const date = String(h.holidayDate ?? '').slice(0, 10);
+    if (!date || String(h.status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE') return false;
+    return date === from || (Boolean(h.isRecurring) && date.slice(5) === from.slice(5));
+  });
+  if (holiday) return `Holiday${holiday.holidayName ? ` (${holiday.holidayName})` : ''}`;
+  return dayjs(from).day() === 0 ? 'Sunday' : undefined;
+};
+
 /** Days up to a month, weeks up to four months, calendar months beyond that. */
 const buildBuckets = ({ from, to, days }: PeriodRange): Bucket[] => {
   const buckets: Bucket[] = [];
@@ -134,6 +160,7 @@ const buildProduction = (
   trend: ProductionTrendDay[],
   previousTrend: ProductionTrendDay[] | null,
   range: PeriodRange,
+  holidays: HolidayRecord[],
 ): ProductionDigest => {
   // The trend API widens a single-day request to its whole month.
   const days = trend.filter((d) => within(d.date, range));
@@ -162,7 +189,11 @@ const buildProduction = (
     otherUnits: ranked.slice(1).map(
       (u) => `${fmtQty(Math.round(days.reduce((s, d) => s + (d.byUom?.[u]?.actual ?? 0), 0)))} ${u}`,
     ),
-    series: buildBuckets(range).map((b) => ({ label: b.label, ...sum(days.filter((d) => within(d.date, b))) })),
+    series: buildBuckets(range).map((b) => ({
+      label: b.label,
+      ...sum(days.filter((d) => within(d.date, b))),
+      offDay: range.days <= 31 ? offDayOf(b, holidays) : undefined,
+    })),
   };
 };
 
@@ -239,11 +270,14 @@ const fetchInvoicesSince = (since: string, divisionId?: string): Promise<Invoice
     path: '/sales/invoices', pageSize: 500, dateField: 'invoiceDate', numberField: 'invoiceNo', dateOf: invoiceDate,
   }, since, divisionId);
 
-/** 300 is the server's page limit for delivery notes. */
-const fetchDeliveriesSince = (since: string, divisionId?: string): Promise<DeliveryRecord[]> =>
+/**
+ * 300 is the server's page limit for delivery notes: asking for more would make
+ * a full page look like the last one. Not filtered by division, see `forDivision`.
+ */
+const fetchDeliveriesSince = (since: string): Promise<DeliveryRecord[]> =>
   fetchSince<DeliveryRecord>({
     path: '/sales/deliveries', pageSize: 300, dateField: 'deliveryDate', numberField: 'deliveryNumber', dateOf: deliveryDate,
-  }, since, divisionId);
+  }, since);
 
 const PIECES_PER_GROSS = 144;
 const GRS_FACTORS: Record<string, number> = {
@@ -300,6 +334,7 @@ const buildSales = (invoices: InvoiceRecord[], range: PeriodRange): SalesDigest 
   return {
     gross: total(current),
     previousGross: total(active.filter((inv) => within(invoiceDate(inv), previous))),
+    paid: current.reduce((s, inv) => s + (Number(inv.paidAmount) || 0), 0),
     invoiceCount: current.length,
     series: buildBuckets(range).map((b) => ({
       label: b.label,
@@ -342,18 +377,35 @@ export const orderLoadUnit = (kpis: ExecutiveKpis | null): string => {
 interface DeliveryRecord {
   id: string;
   customerId?: string | null;
-  customer?: { companyName?: string | null } | null;
+  customer?: { companyName?: string | null; name?: string | null } | null;
+  customerName?: string | null;
+  divisionId?: string | null;
+  salesOrder?: { orderNumber?: string | null } | null;
   deliveryDate?: string | null;
   createdAt?: string | null;
   status?: string | null;
   /** Server check: the note is marked dispatched but its stock-out is not posted. */
   stockPostingPending?: boolean;
-  lines?: Array<{
-    quantity?: number | string | null;
-    uomCode?: string | null;
+  lines?: DeliveryLine[];
+  /** Kept by the server on unposted notes, whose `lines` it empties. */
+  itemsSummary?: Array<{
+    dispatchedQuantity?: number | null;
+    uom?: string | null;
     packagingUnit?: string | null;
-    packagingSize?: number | string | null;
+    packagingSize?: number | null;
+    socNumber?: string | null;
   }>;
+}
+
+interface DeliveryLine {
+  quantity?: number | string | null;
+  uomCode?: string | null;
+  packagingUnit?: string | null;
+  packagingSize?: number | string | null;
+  socNumber?: string | null;
+  unitPrice?: number | string | null;
+  taxAmount?: number | string | null;
+  lineTotal?: number | string | null;
 }
 
 const DISPATCHED_STATUSES = new Set(['CONFIRMED', 'SHIPPED', 'DISPATCHED', 'DELIVERED']);
@@ -361,6 +413,48 @@ const DEFAULT_GRS_PER_CARTON = 10;
 const CHART_CUSTOMER_COUNT = 10;
 
 const deliveryDate = (d: DeliveryRecord): string => String(d.deliveryDate || d.createdAt || '').slice(0, 10);
+
+const customerName = (d: DeliveryRecord): string =>
+  (d.customer?.companyName || d.customerName || d.customer?.name || '').trim() || 'Customer';
+
+/** Same figure an invoice raised from the delivery note would carry for the line. */
+const lineValue = (line: DeliveryLine): number =>
+  Number(line.lineTotal)
+  || (Number(line.quantity) || 0) * (Number(line.unitPrice) || 0) + (Number(line.taxAmount) || 0);
+
+/**
+ * Delivery notes reduced to the lines of one division. The API can only filter
+ * by a note's main order, which misses notes without one and lines that belong
+ * to another order, so lines are matched here as the order-load API does it: by
+ * their own order, then the note's. Lines with no order are told by their unit.
+ */
+const forDivision = (
+  records: DeliveryRecord[],
+  divisionId: string | undefined,
+  kind: ExecutiveKpis['divisionKind'] | undefined,
+): DeliveryRecord[] => {
+  const divisionBySoc = new Map<string, string>();
+  records.forEach((d) => {
+    if (d.salesOrder?.orderNumber && d.divisionId) {
+      divisionBySoc.set(d.salesOrder.orderNumber.trim().toUpperCase(), d.divisionId);
+    }
+  });
+  const belongs = (d: DeliveryRecord, line: DeliveryLine): boolean => {
+    if (!divisionId) return true;
+    const owner = divisionBySoc.get(String(line.socNumber ?? '').trim().toUpperCase()) ?? d.divisionId;
+    if (owner) return owner === divisionId;
+    const code = String(line.uomCode || 'GRS').trim().toUpperCase();
+    return (kind === 'CABLE' && code === 'M') || (kind === 'SPOKE' && Boolean(GRS_FACTORS[code]));
+  };
+  return records
+    .map((d) => {
+      const lines: DeliveryLine[] = d.stockPostingPending
+        ? (d.itemsSummary ?? []).map((i) => ({ ...i, quantity: i.dispatchedQuantity, uomCode: i.uom }))
+        : d.lines ?? [];
+      return { ...d, lines: lines.filter((line) => belongs(d, line)) };
+    })
+    .filter((d) => d.lines.length > 0);
+};
 
 interface DispatchTotals { quantities: Map<string, number>; cartons: number; deliveries: number }
 
@@ -392,13 +486,20 @@ const formatDispatch = ({ quantities, cartons }: DispatchTotals): string =>
  * Dispatched totals from posted delivery notes only. Invoices and payments play
  * no part, so goods that left the factory count from the day they left.
  */
-const buildDispatch = (records: DeliveryRecord[], range: PeriodRange, kind?: ExecutiveKpis['divisionKind']): DispatchDigest => {
-  const posted = records.filter((d) =>
+const buildDispatch = (
+  records: DeliveryRecord[],
+  range: PeriodRange,
+  divisionId?: string,
+  kind?: ExecutiveKpis['divisionKind'],
+): DispatchDigest => {
+  const dispatched = forDivision(records, divisionId, kind).filter((d) =>
     DISPATCHED_STATUSES.has(String(d.status ?? '').trim().toUpperCase())
-    && !d.stockPostingPending
     && within(deliveryDate(d), range)
     // Internal stock transfers, left out by the existing dashboard as well.
-    && !String(d.customer?.companyName ?? '').toUpperCase().includes('SAFETY STOCK'));
+    && !customerName(d).toUpperCase().includes('SAFETY STOCK'));
+  const posted = dispatched.filter((d) => !d.stockPostingPending);
+  const unposted = dispatched.filter((d) => d.stockPostingPending);
+  const values = posted.flatMap((d) => d.lines ?? []).filter((l) => Number(l.quantity) > 0).map(lineValue);
 
   const total = sumDeliveries(posted);
   // One unit per chart: the division's own, else the first one recorded.
@@ -418,7 +519,7 @@ const buildDispatch = (records: DeliveryRecord[], range: PeriodRange, kind?: Exe
 
   const groups = new Map<string, { name: string; deliveries: DeliveryRecord[] }>();
   posted.forEach((d) => {
-    const name = d.customer?.companyName?.trim() || 'Customer';
+    const name = customerName(d);
     const key = d.customerId || name;
     const group = groups.get(key) ?? { name, deliveries: [] };
     group.deliveries.push(d);
@@ -431,7 +532,13 @@ const buildDispatch = (records: DeliveryRecord[], range: PeriodRange, kind?: Exe
   return {
     unit,
     total: formatDispatch(total) || `0 ${unit}`,
+    quantity: total.quantities.get(unit) ?? 0,
+    estimatedValue: values.reduce((s, v) => s + v, 0),
+    unpricedLines: values.filter((v) => v <= 0).length,
     deliveryCount: posted.length,
+    unposted: unposted.length
+      ? { total: formatDispatch(sumDeliveries(unposted)), deliveryCount: unposted.length }
+      : null,
     series: buildBuckets(range).map((b) => toPoint(b.label, posted.filter((d) => within(deliveryDate(d), b)))),
     byCustomer: ranked.filter((c) => c.value > 0).slice(0, CHART_CUSTOMER_COUNT)
       .map(({ label, value, text, deliveries }) => ({ label, value, text, deliveries })),
@@ -485,7 +592,7 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
       return res.data;
     });
 
-  const [trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest, deliveries] = await Promise.all([
+  const [trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest, deliveries, holidays] = await Promise.all([
     take('Production trend', unwrap(dashboardService.getProductionTrend(range.days, production))),
     take('', unwrap(dashboardService.getProductionTrend(range.days, {
       ...production, dateFrom: previous.from, dateTo: previous.to,
@@ -494,14 +601,17 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
     take('Operations', unwrap(dashboardService.getExecutiveKpis(sales))),
     take('Order fulfillment', unwrap(dashboardService.getSalesTopCustomers(sales))),
     take('Invoices', fetchInvoicesSince(previous.from, divisionId).then((rows) => buildSales(rows, range))),
-    take('Delivery notes', fetchDeliveriesSince(range.from, divisionId)),
+    take('Delivery notes', fetchDeliveriesSince(range.from)),
+    // Optional: without HR access only Sundays are marked.
+    take('', apiService.get<{ data?: HolidayRecord[] }>('/hr/holidays', undefined, { silent: true })
+      .then((res) => (Array.isArray(res?.data) ? res.data : []))),
   ]);
 
-  const dispatch = deliveries ? buildDispatch(deliveries, range, kpis?.divisionKind) : null;
+  const dispatch = deliveries ? buildDispatch(deliveries, range, divisionId, kpis?.divisionKind) : null;
 
   return {
     range,
-    production: trend ? buildProduction(trend, previousTrend, range) : null,
+    production: trend ? buildProduction(trend, previousTrend, range, holidays ?? []) : null,
     productionSummary,
     kpis,
     orderLoad: topCustomers?.summary ?? null,
