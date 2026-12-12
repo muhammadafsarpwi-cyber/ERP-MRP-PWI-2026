@@ -1,7 +1,10 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { SupabaseAuthService } from './services/supabase-auth.service';
 import { AuthService } from './services/auth.service';
+import { WebAuthnService } from './services/webauthn.service';
+import { UserPasskey } from './entities/user-passkey.entity';
 import { AuthController } from './controllers/auth.controller';
 import { SupabaseJwtGuard } from './guards/supabase-jwt.guard';
 import { PermissionGuard } from './guards/permission.guard';
@@ -14,6 +17,7 @@ import { PermissionModule } from '../permission/permission.module';
 
 @Module({
   imports: [
+    TypeOrmModule.forFeature([UserPasskey]),
     forwardRef(() => UserModule),
     forwardRef(() => PermissionModule),
   ],
@@ -21,6 +25,7 @@ import { PermissionModule } from '../permission/permission.module';
   providers: [
     SupabaseAuthService,
     AuthService,
+    WebAuthnService,
     {
       provide: APP_GUARD,
       useClass: SupabaseJwtGuard,

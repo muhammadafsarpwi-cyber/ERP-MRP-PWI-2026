@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -106,6 +106,16 @@ export class SupabaseAuthService {
       throw error instanceof UnauthorizedException
         ? error
         : new UnauthorizedException('Invalid or expired token');
+    }
+  }
+
+  /** Auth user id of a locally issued access token, or null for any other token. */
+  private localSessionUserId(token: string): string | null {
+    try {
+      const payload = jwt.verify(token, this.localJwtSecret, { algorithms: ['HS256'] }) as any;
+      return payload.iss === 'pwi-local-auth' && payload.type !== 'refresh' && payload.sub ? payload.sub : null;
+    } catch {
+      return null;
     }
   }
 
@@ -422,13 +432,28 @@ export class SupabaseAuthService {
   }
 
   /**
+   * Issue a session for a user whose identity was already proven by a verified
+   * passkey. Supabase cannot issue one without the password, so this uses the
+   * same locally signed tokens as the password fallback login.
+   */
+  async createSessionForVerifiedUser(
+    authUserId: string,
+  ): Promise<{ accessToken: string; refreshToken: string; user: any }> {
+    const session = await this.refreshLocalSession(authUserId);
+    void this.dataSource
+      .query(`UPDATE auth.users SET last_sign_in_at = NOW(), updated_at = NOW() WHERE id = $1`, [authUserId])
+      .catch((err) => this.logger.warn(`Failed to update last_sign_in_at: ${err.message}`));
+    return session;
+  }
+
+  /**
    * Issue a new local access+refresh token pair for a known auth user ID.
    */
   private async refreshLocalSession(
     authUserId: string,
   ): Promise<{ accessToken: string; refreshToken: string; user: any }> {
     const rows = await this.dataSource.query(
-      `SELECT id, email, role, raw_user_meta_data FROM auth.users WHERE id = $1 LIMIT 1`,
+      `SELECT id, email, role, raw_user_meta_data, banned_until FROM auth.users WHERE id = $1 LIMIT 1`,
       [authUserId],
     );
 
@@ -437,6 +462,9 @@ export class SupabaseAuthService {
     }
 
     const authUser = rows[0];
+    if (authUser.banned_until && new Date(authUser.banned_until) > new Date()) {
+      throw new UnauthorizedException('Account is banned');
+    }
     const now = Math.floor(Date.now() / 1000);
 
     const accessToken = jwt.sign(
@@ -525,6 +553,21 @@ export class SupabaseAuthService {
     currentPassword: string,
     newPassword: string,
   ): Promise<void> {
+    // Supabase does not know locally issued sessions (fingerprint or fallback
+    // login), so those change the password directly in auth.users.
+    const localUserId = this.localSessionUserId(accessToken);
+    if (localUserId) {
+      const [authUser] = await this.dataSource.query(
+        `SELECT encrypted_password FROM auth.users WHERE id = $1`,
+        [localUserId],
+      );
+      if (!authUser?.encrypted_password || !(await bcrypt.compare(currentPassword, authUser.encrypted_password))) {
+        throw new BadRequestException('Current password is incorrect');
+      }
+      await this.adminResetUserPassword(localUserId, newPassword);
+      return;
+    }
+
     const supabaseUrl = this.configService.get<string>('SUPABASE_URL');
     const supabaseAnonKey = this.configService.get<string>('SUPABASE_ANON_KEY');
 

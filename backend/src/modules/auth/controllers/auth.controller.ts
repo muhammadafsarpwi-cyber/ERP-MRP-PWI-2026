@@ -1,15 +1,21 @@
-import { Controller, Get, Post, Patch, Delete, Body, UseGuards, Request, HttpCode, HttpStatus, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, ParseUUIDPipe, UseGuards, Request, HttpCode, HttpStatus, BadRequestException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import { AuthService } from '../services/auth.service';
+import { WebAuthnService } from '../services/webauthn.service';
 import { SupabaseJwtGuard } from '../guards/supabase-jwt.guard';
 import { Public } from '../decorators/public.decorator';
 import { AuthRateLimitGuard, AuthRateLimitProfileName } from '../guards/auth-rate-limit.guard';
 import { LoginDto, ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, UpdateOwnProfileDto, AvatarUploadDto } from '../dto/auth.dto';
+import { PasskeyLoginOptionsDto, PasskeyLoginVerifyDto, PasskeyRegisterVerifyDto } from '../dto/passkey.dto';
 
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly webAuthnService: WebAuthnService,
+  ) {}
 
   @Post('login')
   @Public()
@@ -114,5 +120,65 @@ export class AuthController {
     const authHeader = req.headers.authorization;
     const accessToken = authHeader?.replace('Bearer ', '');
     return this.authService.changePassword(req.user.id, dto, accessToken);
+  }
+
+  @Post('passkeys/register/options')
+  @UseGuards(SupabaseJwtGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Start registering this device for fingerprint login' })
+  async passkeyRegisterOptions(
+    @Request() req: any,
+  ): Promise<{ success: boolean; data: PublicKeyCredentialCreationOptionsJSON }> {
+    return { success: true, data: await this.webAuthnService.registrationOptions(req) };
+  }
+
+  @Post('passkeys/register/verify')
+  @UseGuards(SupabaseJwtGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify and save this device for fingerprint login' })
+  async passkeyRegisterVerify(@Request() req: any, @Body() dto: PasskeyRegisterVerifyDto) {
+    const data = await this.webAuthnService.verifyRegistration(req, dto);
+    return { success: true, data, message: 'Fingerprint login is ready on this device' };
+  }
+
+  @Get('passkeys')
+  @UseGuards(SupabaseJwtGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List registered biometric devices of the current user' })
+  async listPasskeys(@Request() req: any) {
+    return { success: true, data: await this.webAuthnService.list(req) };
+  }
+
+  @Delete('passkeys/:id')
+  @UseGuards(SupabaseJwtGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Remove a registered biometric device of the current user' })
+  async revokePasskey(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    await this.webAuthnService.revoke(req, id);
+    return { success: true, message: 'Device removed from fingerprint login' };
+  }
+
+  @Post('passkeys/login/options')
+  @Public()
+  @UseGuards(AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Start a fingerprint / passkey login' })
+  async passkeyLoginOptions(
+    @Request() req: any,
+    @Body() dto: PasskeyLoginOptionsDto,
+  ): Promise<{ success: boolean; data: PublicKeyCredentialRequestOptionsJSON }> {
+    return { success: true, data: await this.webAuthnService.loginOptions(req, dto) };
+  }
+
+  @Post('passkeys/login/verify')
+  @Public()
+  @UseGuards(AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Complete a fingerprint / passkey login; same response as POST /auth/login' })
+  async passkeyLoginVerify(@Request() req: any, @Body() dto: PasskeyLoginVerifyDto) {
+    return this.webAuthnService.verifyLogin(req, dto);
   }
 }

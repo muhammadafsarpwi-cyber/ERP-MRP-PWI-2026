@@ -18,6 +18,17 @@ import PasswordField from '../../components/auth/PasswordField';
 import { useCompanyWelcomeConfig } from '../../store/companyWelcomeStore';
 import { useUserStore } from '../../store/userStore';
 import { getFirstPermittedRoute } from '../../components/layout/navigationConfig';
+import {
+  DeviceEnrollment,
+  PasskeySession,
+  describePasskeyError,
+  getDeviceEnrollments,
+  getPasskeySupport,
+  isPasskeyNotRegistered,
+  removeDeviceEnrollment,
+  signInWithPasskey,
+} from '../../services/authPasskeyService';
+import { PasskeyLoginButton, QuickShiftLogin } from './BiometricLogin';
 import './auth.css';
 import './antigravityLogin.css';
 
@@ -30,10 +41,16 @@ interface LoginFormValues {
 const REMEMBERED_EMAIL_KEY = 'pwi_remembered_email';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
+/** `passkeyBusy` value for the universal button (cards use their credential id). */
+const ANY_PASSKEY = 'any';
 
 const Login: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [passkeySupport] = useState(getPasskeySupport);
+  const [enrollments, setEnrollments] = useState<DeviceEnrollment[]>(getDeviceEnrollments);
+  const [passkeyBusy, setPasskeyBusy] = useState<string | null>(null);
+  const [quickError, setQuickError] = useState<string | null>(null);
   const [capsLockActive, setCapsLockActive] = useState(false);
   const [systemTime, setSystemTime] = useState('');
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
@@ -122,18 +139,66 @@ const Login: React.FC = () => {
     }
   };
 
+  /** Shared by password and fingerprint login, so both open the same session. */
+  const completeSignIn = (session: PasskeySession) => {
+    // Never let a previous user's tokens outlive a switch on a shared phone.
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.setItem('token', session.token);
+    if (session.refreshToken) {
+      localStorage.setItem('refresh_token', session.refreshToken);
+    }
+    apiService.markSessionActive();
+
+    const activeUser = session.user;
+    if (activeUser) {
+      localStorage.setItem('erp_user', JSON.stringify(activeUser));
+      localStorage.setItem('erp_permissions_ts', Date.now().toString());
+      useUserStore.getState().setUser(activeUser);
+    }
+
+    void prefetchAllLookups(true);
+
+    const userPerms: string[] = Array.isArray(activeUser?.permissions) ? activeUser.permissions : [];
+    const fallbackRoute = getFirstPermittedRoute((code) => userPerms.includes(code));
+    const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+    const destination =
+      from && from.startsWith('/') && from !== '/login' && !from.startsWith('/forgot')
+        ? from
+        : fallbackRoute;
+    navigate(destination, { replace: true });
+  };
+
+  const onPasskeySignIn = async (enrollment?: DeviceEnrollment) => {
+    if (loading || passkeyBusy) return;
+    setPasskeyBusy(enrollment?.credentialId ?? ANY_PASSKEY);
+    setError(null);
+    setQuickError(null);
+    try {
+      completeSignIn(await signInWithPasskey(enrollment));
+    } catch (err: any) {
+      let showInForm = !enrollment;
+      if (enrollment && isPasskeyNotRegistered(err)) {
+        removeDeviceEnrollment(enrollment.credentialId);
+        const remaining = getDeviceEnrollments();
+        setEnrollments(remaining);
+        showInForm = remaining.length === 0; // the card section is gone
+      }
+      (showInForm ? setError : setQuickError)(describePasskeyError(err));
+    } finally {
+      setPasskeyBusy(null);
+    }
+  };
+
   const onFinish = async (values: LoginFormValues) => {
     setLoading(true);
     setError(null);
+    setQuickError(null);
 
     const emailInput = (values.email || '').trim();
 
     try {
-      const response = await apiService.post<{
-        token: string;
-        refreshToken: string;
-        user: any;
-      }>('/auth/login', {
+      const response = await apiService.post<PasskeySession>('/auth/login', {
         email: emailInput,
         password: values.password,
       });
@@ -148,29 +213,7 @@ const Login: React.FC = () => {
         /* ignore */
       }
 
-      localStorage.setItem('token', response.token);
-      if (response.refreshToken) {
-        localStorage.setItem('refresh_token', response.refreshToken);
-      }
-      apiService.markSessionActive();
-
-      const activeUser = response.user;
-      if (activeUser) {
-        localStorage.setItem('erp_user', JSON.stringify(activeUser));
-        localStorage.setItem('erp_permissions_ts', Date.now().toString());
-        useUserStore.getState().setUser(activeUser);
-      }
-
-      void prefetchAllLookups(true);
-
-      const userPerms: string[] = Array.isArray(activeUser?.permissions) ? activeUser.permissions : [];
-      const fallbackRoute = getFirstPermittedRoute((code) => userPerms.includes(code));
-      const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
-      const destination =
-        from && from.startsWith('/') && from !== '/login' && !from.startsWith('/forgot')
-          ? from
-          : fallbackRoute;
-      navigate(destination, { replace: true });
+      completeSignIn(response);
     } catch (err: any) {
       const status = err.response?.status;
       if (status === 401) {
@@ -192,6 +235,7 @@ const Login: React.FC = () => {
     return null;
   }
 
+  const showQuickShift = passkeySupport.supported && enrollments.length > 0;
   const logoSrc = `${process.env.PUBLIC_URL || ''}/logo.png?v=9`;
 
   return (
@@ -228,6 +272,16 @@ const Login: React.FC = () => {
             {systemTime || 'PKT'}
           </span>
         </div>
+
+        {showQuickShift && (
+          <QuickShiftLogin
+            enrollments={enrollments}
+            busyId={passkeyBusy}
+            disabled={loading || passkeyBusy !== null}
+            error={quickError}
+            onSelect={onPasskeySignIn}
+          />
+        )}
 
         {/* Official PWI Emblem + Organization Pill */}
         <div className="erp-auth-panel-brand erp-ag-brand-header">
@@ -276,7 +330,7 @@ const Login: React.FC = () => {
           layout="vertical"
           initialValues={{ email: initialEmail, remember: Boolean(initialEmail) }}
           requiredMark={false}
-          disabled={loading}
+          disabled={loading || passkeyBusy !== null}
           onKeyDown={handleKeyDown}
         >
           <Form.Item
@@ -303,7 +357,7 @@ const Login: React.FC = () => {
               placeholder="operator@pwi.com.pk or username"
               size="large"
               autoComplete="username"
-              autoFocus
+              autoFocus={!showQuickShift} // keep the phone keyboard off the quick cards
               className="erp-ag-input"
             />
           </Form.Item>
@@ -339,6 +393,13 @@ const Login: React.FC = () => {
             <span>{loading ? 'Authenticating...' : 'Secure Login'}</span>
             {!loading && <ArrowRightOutlined className="erp-ag-submit-arrow" />}
           </Button>
+
+          <PasskeyLoginButton
+            support={passkeySupport}
+            loading={passkeyBusy === ANY_PASSKEY}
+            disabled={loading || passkeyBusy !== null}
+            onClick={() => onPasskeySignIn()}
+          />
 
           <div className="erp-ag-secondary-nav">
             <Link className="erp-ag-welcome-link" to="/">

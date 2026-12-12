@@ -12,6 +12,7 @@ import apiService from '../../services/api';
 import { PageHeader } from '../../components/shared';
 import { useUserStore } from '../../store/userStore';
 import UserAvatar, { getInitials } from '../../components/layout/UserAvatar';
+import BiometricDevicesCard from './BiometricDevicesCard';
 import './profile.css';
 
 const { Title, Text } = Typography;
@@ -423,6 +424,8 @@ const ProfilePage: React.FC = () => {
               </Form>
             </Spin>
           </Card>
+
+          <BiometricDevicesCard userId={user?.id} />
         </Col>
       </Row>
     </div>

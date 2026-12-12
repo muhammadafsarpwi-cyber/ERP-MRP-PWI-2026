@@ -60,7 +60,15 @@ export class AuthService {
       loginDto.email,
       loginDto.password,
     );
+    return this.buildLoginResponse(result);
+  }
 
+  /** The sign-in response shared by password and fingerprint login. */
+  async buildLoginResponse(result: {
+    accessToken: string;
+    refreshToken: string;
+    user: any;
+  }): Promise<{ token: string; refreshToken: string; user: any }> {
     const erpUser = await this.userService.findByAuthUserId(result.user.id);
 
     if (!erpUser) {
