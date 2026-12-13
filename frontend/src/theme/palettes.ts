@@ -87,6 +87,11 @@ export interface StudioRoles {
   badge?: string;
   heroAccent: StudioHero;
   heroContrast: StudioHero;
+  /**
+   * Chart colours in fixed order: actual, target, then further categories.
+   * Dark and bright tones alternate so neighbouring segments stay distinct.
+   */
+  chart: [string, string, string, string, string];
 }
 
 export interface PaletteDef {
@@ -126,6 +131,7 @@ export const PALETTES: PaletteDef[] = [
         ink: '#222222',
         heroAccent: { background: '#2344FF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFB020' },
         heroContrast: { background: '#222222', ink: '#FCFBF7', line: '#F5EFE3', offDay: '#FFC24B' },
+        chart: ['#2344FF', '#FFB020', '#222222', '#8FA0FF', '#A8926B'],
       },
     },
     dark: {
@@ -134,6 +140,7 @@ export const PALETTES: PaletteDef[] = [
         ink: '#F5EFE3',
         heroAccent: { background: '#2344FF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFB020' },
         heroContrast: { background: '#F5EFE3', ink: '#222222', line: '#2344FF', offDay: '#B45309' },
+        chart: ['#8F9FFF', '#FFB020', '#F5EFE3', '#4F63E6', '#A89F8C'],
       },
     },
   },
@@ -152,6 +159,7 @@ export const PALETTES: PaletteDef[] = [
         badge: '#6B3FC0',
         heroAccent: { background: '#FF5B37', ink: '#0A0910', line: '#0A0910', offDay: '#FFFFFF' },
         heroContrast: { background: '#14121E', ink: '#F4F0FC', line: '#C9A9FF', offDay: '#FF5B37' },
+        chart: ['#BF2F0D', '#9B6BF0', '#14121E', '#FF8F73', '#6B3FC0'],
       },
     },
     dark: {
@@ -162,6 +170,7 @@ export const PALETTES: PaletteDef[] = [
         badge: '#C9A9FF',
         heroAccent: { background: '#FF5B37', ink: '#0A0910', line: '#0A0910', offDay: '#FFFFFF' },
         heroContrast: { background: '#C9A9FF', ink: '#0A0910', line: '#0A0910', offDay: '#A3260A' },
+        chart: ['#FF5B37', '#C9A9FF', '#8B5CF6', '#F4F0FC', '#FFA38A'],
       },
     },
   },
@@ -179,6 +188,7 @@ export const PALETTES: PaletteDef[] = [
         highlight: '#FDE152',
         heroAccent: { background: '#234BFF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFC233' },
         heroContrast: { background: '#2B1A12', ink: '#FDFBF2', line: '#FDE152', offDay: '#FDE152' },
+        chart: ['#234BFF', '#F2C200', '#2B1A12', '#8FA5FF', '#B08968'],
       },
     },
     dark: {
@@ -188,6 +198,37 @@ export const PALETTES: PaletteDef[] = [
         highlight: '#FDE152',
         heroAccent: { background: '#234BFF', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#FFC233' },
         heroContrast: { background: '#FDE152', ink: '#2B1A12', line: '#2B1A12', offDay: '#234BFF' },
+        chart: ['#93A8FF', '#FDE152', '#5B74F0', '#FDFBF2', '#B08968'],
+      },
+    },
+  },
+  {
+    id: 'studio-forest-coral',
+    name: 'Forest · Charcoal · Coral',
+    tag: 'Warm Light',
+    category: 'studio',
+    swatch: ['#064E3B', '#18181B', '#F97316'],
+    nativeMode: 'light',
+    light: {
+      primary: '#18181B', surface: '#FFFDF9', accent: '#064E3B', background: '#FAF6EF',
+      studio: {
+        ink: '#18181B',
+        highlight: '#FBD9A5',
+        badge: '#9A3412',
+        heroAccent: { background: '#064E3B', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#F59E0B' },
+        heroContrast: { background: '#18181B', ink: '#FAF6EF', line: '#F97316', offDay: '#F59E0B' },
+        chart: ['#064E3B', '#F97316', '#18181B', '#F59E0B', '#6B9E8C'],
+      },
+    },
+    dark: {
+      primary: '#0F1311', surface: '#18181B', accent: '#34D399', background: '#0E0E10',
+      studio: {
+        ink: '#FAF6EF',
+        highlight: '#F59E0B',
+        badge: '#FDBA74',
+        heroAccent: { background: '#064E3B', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#F59E0B' },
+        heroContrast: { background: '#F97316', ink: '#0F0F11', line: '#0F0F11', offDay: '#064E3B' },
+        chart: ['#34D399', '#F97316', '#E7E5E4', '#F59E0B', '#4B8B78'],
       },
     },
   },

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Card, Empty, Skeleton, Typography, theme } from 'antd';
-import { ensureMinContrast, rgbaFromHex } from '../../theme/colorUtils';
+import { ensureMinContrast, hexToHsl, relativeLuminance, rgbaFromHex } from '../../theme/colorUtils';
 import { useStudioRoles } from '../../theme/studioTheme';
 
 /** Fixed ink for the dark tooltip and the spotlight cards. The hero background follows the theme. */
@@ -42,6 +42,49 @@ export const useHeroTone = (tone: 'theme' | 'charcoal'): HeroTone => {
     background: tone === 'theme' ? ensureMinContrast(token.colorPrimary, SIGNATURE.ink, 7) : SIGNATURE.charcoal,
     line: SIGNATURE.ink,
   };
+};
+
+const FOREST = '#064E3B';
+
+/**
+ * Tones that follow the accent, by accent family and mode. Each set was checked
+ * for neighbours that stay distinct with and without colour-blind vision.
+ */
+const FOLLOWERS = {
+  cool: {
+    light: ['#F97316', '#3F3F46', '#F59E0B', FOREST],
+    dark: ['#F97316', '#E7E5E4', '#F59E0B', '#34D399'],
+  },
+  green: {
+    light: ['#F97316', '#3F3F46', '#F59E0B', '#7C3AED'],
+    dark: ['#E7E5E4', '#F97316', '#A78BFA', '#FDE68A'],
+  },
+  warm: {
+    light: [FOREST, '#A78BFA', '#3F3F46', '#22B8CF'],
+    dark: ['#E7E5E4', '#34D399', '#A78BFA', '#22D3EE'],
+  },
+  neutral: {
+    light: ['#F97316', FOREST, '#F59E0B', '#7C3AED'],
+    dark: ['#F97316', '#34D399', '#F59E0B', '#A78BFA'],
+  },
+} as const;
+
+/**
+ * Five chart colours in fixed order: actual, target, then further categories.
+ * Studio palettes bring their own; the others start with their accent. Light
+ * green themes start with forest green, because brighter greens are hard to
+ * tell from coral with red-weak colour vision.
+ */
+export const useChartTones = (): readonly string[] => {
+  const { token } = theme.useToken();
+  const studio = useStudioRoles();
+  if (studio) return studio.chart;
+  const mode = relativeLuminance(token.colorBgContainer) < 0.2 ? 'dark' : 'light';
+  const { h, s } = hexToHsl(token.colorPrimary);
+  if (s < 20) return [token.colorPrimary, ...FOLLOWERS.neutral[mode]];
+  if (h < 70 || h > 335) return [token.colorPrimary, ...FOLLOWERS.warm[mode]];
+  if (h <= 180) return [mode === 'light' ? FOREST : token.colorPrimary, ...FOLLOWERS.green[mode]];
+  return [token.colorPrimary, ...FOLLOWERS.cool[mode]];
 };
 
 interface BentoCardProps {

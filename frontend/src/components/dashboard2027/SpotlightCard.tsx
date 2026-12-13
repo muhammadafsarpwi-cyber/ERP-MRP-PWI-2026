@@ -54,6 +54,7 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
 
   return (
     <section
+      className="d27-hero"
       aria-label={title}
       style={{
         background: hero.background,

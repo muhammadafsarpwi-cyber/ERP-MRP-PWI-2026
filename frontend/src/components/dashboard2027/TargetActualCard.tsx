@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Segmented, theme } from 'antd';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { fmtCompact, fmtQty } from '../dashboard/dashboardShared';
-import { BentoCard, DarkTooltip } from './primitives';
+import { BentoCard, DarkTooltip, useChartTones } from './primitives';
 import type { DispatchDigest, DispatchPoint, ProductionDigest, TargetActualPoint } from './dashboard2027Data';
 
 type Source = 'Production' | 'Dispatches';
+type Shape = 'Area Curve' | 'Bar';
 type Grouping = 'By Date' | 'By Customer';
 
 const NAME_LENGTH = 14;
@@ -21,19 +22,24 @@ interface TargetActualCardProps {
   loading: boolean;
 }
 
-/** Wide column chart: production target vs. actual, or dispatched quantities. */
+/** Wide area or column chart: production target vs. actual, or dispatched quantities. */
 const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatch, periodLabel, scopeKey, loading }) => {
   const { token } = theme.useToken();
+  const [actualTone, targetTone] = useChartTones();
+  const gradientId = useId().replace(/:/g, '');
+  const [shape, setShape] = useState<Shape>('Area Curve');
   const [source, setSource] = useState<Source>('Production');
   const [grouping, setGrouping] = useState<Grouping>('By Date');
   const isProduction = source === 'Production';
   const byCustomer = !isProduction && grouping === 'By Customer';
 
   const targetActual = [
-    { key: 'target', label: 'Target', color: token.colorTextTertiary },
-    { key: 'actual', label: 'Actual', color: token.colorPrimary },
+    { key: 'target', label: 'Target', color: targetTone },
+    { key: 'actual', label: 'Actual', color: actualTone },
   ] as const;
-  const bars = isProduction ? targetActual : [{ key: 'value', label: 'Dispatched', color: token.colorPrimary }];
+  const plotted = isProduction ? targetActual : [{ key: 'value', label: 'Dispatched', color: actualTone }];
+  // Customers are separate categories, so a curve between them would mean nothing.
+  const asArea = shape === 'Area Curve' && !byCustomer;
   const tick = { fontSize: token.fontSizeSM, fill: token.colorTextSecondary };
 
   const dispatchPoints = (byCustomer ? dispatch?.byCustomer : dispatch?.series) ?? [];
@@ -52,7 +58,7 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
   const tooltipRows = (point: TargetActualPoint | DispatchPoint) => {
     if ('text' in point) {
       return [
-        { label: 'Dispatched', value: point.text, color: token.colorPrimary },
+        { label: 'Dispatched', value: point.text, color: actualTone },
         { label: 'Deliveries', value: fmtQty(point.deliveries) },
       ];
     }
@@ -68,9 +74,31 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
     ];
   };
 
+  const frame = (
+    <>
+      <CartesianGrid vertical={false} stroke={token.colorBorderSecondary} />
+      <XAxis
+        dataKey="label"
+        tick={tick}
+        tickLine={false}
+        axisLine={{ stroke: token.colorBorder }}
+        minTickGap={byCustomer ? 4 : 16}
+        tickFormatter={byCustomer ? shorten : undefined}
+      />
+      <YAxis tick={tick} tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => fmtCompact(v)} />
+      <Tooltip
+        cursor={asArea ? { stroke: token.colorTextTertiary } : { fill: token.colorFillTertiary }}
+        content={({ active, payload }) => {
+          const point = payload?.[0]?.payload as TargetActualPoint | DispatchPoint | undefined;
+          if (!active || !point) return null;
+          return <DarkTooltip title={point.label} rows={tooltipRows(point)} />;
+        }}
+      />
+    </>
+  );
+
   return (
     <BentoCard
-      className="d27-wide"
       title={isProduction ? 'Target vs. Actual' : 'Total Dispatched'}
       subtitle={isProduction
         ? `Production in ${production?.unit ?? 'units'} · ${periodLabel}`
@@ -94,6 +122,15 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
               onChange={setGrouping}
             />
           )}
+          {!byCustomer && (
+            <Segmented<Shape>
+              size="small"
+              aria-label="Chart type"
+              options={['Area Curve', 'Bar']}
+              value={shape}
+              onChange={setShape}
+            />
+          )}
           <Segmented<Source>
             size="small"
             aria-label="Chart data"
@@ -104,30 +141,43 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
         </div>
       )}
     >
-      <ResponsiveContainer key={`${scopeKey}|${source}|${grouping}`} width="100%" height={280}>
-        <BarChart data={points} barGap={2} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke={token.colorBorderSecondary} />
-          <XAxis
-            dataKey="label"
-            tick={tick}
-            tickLine={false}
-            axisLine={{ stroke: token.colorBorder }}
-            minTickGap={byCustomer ? 4 : 16}
-            tickFormatter={byCustomer ? shorten : undefined}
-          />
-          <YAxis tick={tick} tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => fmtCompact(v)} />
-          <Tooltip
-            cursor={{ fill: token.colorFillTertiary }}
-            content={({ active, payload }) => {
-              const point = payload?.[0]?.payload as TargetActualPoint | DispatchPoint | undefined;
-              if (!active || !point) return null;
-              return <DarkTooltip title={point.label} rows={tooltipRows(point)} />;
-            }}
-          />
-          {bars.map((s) => (
-            <Bar key={s.key} dataKey={s.key} name={s.label} fill={s.color} radius={[6, 6, 0, 0]} maxBarSize={24} />
-          ))}
-        </BarChart>
+      <ResponsiveContainer key={`${scopeKey}|${source}|${grouping}|${asArea}`} width="100%" height={280}>
+        {asArea ? (
+          <AreaChart data={points} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
+            <defs>
+              {plotted.map((s) => (
+                <linearGradient key={s.key} id={`${gradientId}-${s.key}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={s.color} stopOpacity={s.key === 'target' ? 0.28 : 0.5} />
+                  <stop offset="100%" stopColor={s.color} stopOpacity={0.03} />
+                </linearGradient>
+              ))}
+            </defs>
+            {frame}
+            {plotted.map((s) => (
+              <Area
+                key={s.key}
+                type="monotone"
+                dataKey={s.key}
+                name={s.label}
+                stroke={s.color}
+                strokeWidth={2}
+                fill={`url(#${gradientId}-${s.key})`}
+                dot={points.length === 1 ? { r: 4, fill: s.color } : false}
+                activeDot={{ r: 5, fill: s.color, stroke: token.colorBgContainer, strokeWidth: 2 }}
+                animationDuration={400}
+              />
+            ))}
+          </AreaChart>
+        ) : (
+          <BarChart data={points} barGap={2} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
+            {frame}
+            {plotted.map((s) => (
+              <Bar
+                key={s.key} dataKey={s.key} name={s.label} fill={s.color} radius={[6, 6, 0, 0]} maxBarSize={24} animationDuration={400}
+              />
+            ))}
+          </BarChart>
+        )}
       </ResponsiveContainer>
     </BentoCard>
   );

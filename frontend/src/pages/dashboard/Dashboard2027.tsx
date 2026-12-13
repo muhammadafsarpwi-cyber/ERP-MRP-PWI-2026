@@ -18,6 +18,7 @@ import TargetActualCard from '../../components/dashboard2027/TargetActualCard';
 import SpotlightCard from '../../components/dashboard2027/SpotlightCard';
 import SalesSpotlightCard from '../../components/dashboard2027/SalesSpotlightCard';
 import OperationsStrip from '../../components/dashboard2027/OperationsStrip';
+import QuickJumpDock, { JumpTarget } from '../../components/dashboard2027/QuickJumpDock';
 import '../../components/dashboard2027/dashboard2027.css';
 
 const TAB_ID = '/dashboard-2027';
@@ -88,8 +89,10 @@ const Dashboard2027: React.FC = () => {
   const [data, setData] = useState<Dashboard2027Data | null>(snapshot?.data ?? null);
   const [loading, setLoading] = useState(!snapshot);
   const requestRef = useRef(0);
+  // Counts applied filter changes; each one replays the card entrance.
+  const [entrance, setEntrance] = useState(0);
 
-  const load = useCallback(async (filters: AppliedFilters) => {
+  const load = useCallback(async (filters: AppliedFilters, replayEntrance = false) => {
     requestRef.current += 1;
     const request = requestRef.current;
     setLoading(true);
@@ -99,6 +102,7 @@ const Dashboard2027: React.FC = () => {
     setApplied(filters);
     setData(next);
     setLoading(false);
+    if (replayEntrance) setEntrance((n) => n + 1);
   }, []);
 
   /** First load and header Refresh: reuses the applied filters, never the draft. */
@@ -137,7 +141,7 @@ const Dashboard2027: React.FC = () => {
   const handleApply = () => {
     const next: AppliedFilters = { ...draft, scopeLabel: describeScope(draft, divisions, sections, shifts) };
     appliedRef.current = next;
-    void load(next);
+    void load(next, true);
   };
 
   const firstLoad = loading && !data;
@@ -170,7 +174,7 @@ const Dashboard2027: React.FC = () => {
       load={loadInitial}
       serialize={() => (data && applied && !loading ? { data, draft, applied, divisions, shifts } : undefined)}
     >
-      <div className="d27">
+      <div className={`d27 d27-enter-${entrance % 2 ? 'b' : 'a'}`}>
         <Typography.Text type="secondary">
           {applied && data ? `${applied.scopeLabel} · ${dates}` : 'Loading live figures'}
         </Typography.Text>
@@ -197,18 +201,20 @@ const Dashboard2027: React.FC = () => {
 
         <div className={`d27-bento${loading && data ? ' d27-bento--refreshing' : ''}`} aria-busy={loading}>
           <div className="d27-main">
-            <TickBarKpiCard
-              title="Production Efficiency"
-              subtitle="Running hours out of total machine hours"
-              percent={efficiency}
-              emptyText={totals ? 'No machine hours recorded in this period' : 'Production summary is unavailable'}
-              loading={firstLoad}
-              facts={[
-                { label: 'Running', value: `${fmtQty(totals?.totalRunningHours ?? 0)} h` },
-                { label: 'Downtime', value: `${fmtQty(totals?.totalDowntimeHours ?? 0)} h` },
-                { label: 'Target Achieved', value: achievement === null ? 'No target' : `${achievement.toFixed(1)}%` },
-              ]}
-            />
+            <JumpTarget id="overview">
+              <TickBarKpiCard
+                title="Production Efficiency"
+                subtitle="Running hours out of total machine hours"
+                percent={efficiency}
+                emptyText={totals ? 'No machine hours recorded in this period' : 'Production summary is unavailable'}
+                loading={firstLoad}
+                facts={[
+                  { label: 'Running', value: `${fmtQty(totals?.totalRunningHours ?? 0)} h` },
+                  { label: 'Downtime', value: `${fmtQty(totals?.totalDowntimeHours ?? 0)} h` },
+                  { label: 'Target Achieved', value: achievement === null ? 'No target' : `${achievement.toFixed(1)}%` },
+                ]}
+              />
+            </JumpTarget>
             <TickBarKpiCard
               title="Order Fulfillment"
               subtitle="Dispatched out of open and new orders"
@@ -226,31 +232,37 @@ const Dashboard2027: React.FC = () => {
                 { label: 'Orders', value: fmtQty(orderLoad?.committedOrdersCount ?? 0) },
               ]}
             />
-            <TopCustomersCard
-              title={customersTitle}
-              dispatched={data?.dispatchedCustomers ?? null}
-              invoiced={sales?.customers ?? null}
-              dispatchUnit={dispatch?.unit ?? unit}
-              unposted={dispatch?.unposted?.total}
-              loading={firstLoad}
-            />
-            <BreakdownDonutCard
-              summary={data?.productionSummary ?? null}
-              orderLoad={orderLoad}
-              orderUnit={unit}
-              filters={applied}
-              range={data?.range ?? null}
-              periodLabel={dates}
-              scopeKey={scopeKey}
-              loading={firstLoad}
-            />
-            <TargetActualCard
-              production={production}
-              dispatch={dispatch}
-              periodLabel={dates}
-              scopeKey={scopeKey}
-              loading={firstLoad}
-            />
+            <JumpTarget id="customers">
+              <TopCustomersCard
+                title={customersTitle}
+                dispatched={data?.dispatchedCustomers ?? null}
+                invoiced={sales?.customers ?? null}
+                dispatchUnit={dispatch?.unit ?? unit}
+                unposted={dispatch?.unposted?.total}
+                loading={firstLoad}
+              />
+            </JumpTarget>
+            <JumpTarget id="breakdown">
+              <BreakdownDonutCard
+                summary={data?.productionSummary ?? null}
+                orderLoad={orderLoad}
+                orderUnit={unit}
+                filters={applied}
+                range={data?.range ?? null}
+                periodLabel={dates}
+                scopeKey={scopeKey}
+                loading={firstLoad}
+              />
+            </JumpTarget>
+            <JumpTarget id="trends" className="d27-wide">
+              <TargetActualCard
+                production={production}
+                dispatch={dispatch}
+                periodLabel={dates}
+                scopeKey={scopeKey}
+                loading={firstLoad}
+              />
+            </JumpTarget>
           </div>
 
           <div className="d27-spotlight">
@@ -278,10 +290,11 @@ const Dashboard2027: React.FC = () => {
           </div>
         </div>
 
-        {data?.kpis && <OperationsStrip kpis={data.kpis} />}
+        {data?.kpis && <JumpTarget id="operations"><OperationsStrip kpis={data.kpis} /></JumpTarget>}
         <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
           Production totals add the output of every department, so the same material is counted at each stage it passes through.
         </span>
+        <QuickJumpDock hidden={data?.kpis ? [] : ['operations']} />
       </div>
     </TabKeepAlive>
   );
