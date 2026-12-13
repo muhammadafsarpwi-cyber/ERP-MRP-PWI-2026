@@ -1,7 +1,8 @@
 import React from 'react';
 import { Skeleton, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
-import { Bar, BarChart, Cell, Line, LineChart, ResponsiveContainer, Tooltip, YAxis } from 'recharts';
+import { Bar, BarChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { OFF_DAY_MARGIN, offDayBands } from './offDayBands';
 import { DarkTooltip, useHeroTone } from './primitives';
 import type { SeriesPoint } from './dashboard2027Data';
 
@@ -97,29 +98,18 @@ const SpotlightCard: React.FC<SpotlightCardProps> = ({
               {detail}
             </div>
           </div>
-          {hasOffDays && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: hero.inkSoft, fontSize: token.fontSizeSM }}>
-              <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 3, background: hero.offDay }} />
-              Sunday or holiday
-            </div>
-          )}
-          <div style={{ flex: 1, minHeight: 96, position: 'relative' }}>
+          <div style={{ flex: 1, minHeight: 120, position: 'relative' }}>
             {headline !== null && series.length > 0 && (
               <div style={{ position: 'absolute', inset: 0 }}>
               <ResponsiveContainer key={chartKey} width="100%" height="100%">
                 {chart === 'bars' ? (
-                  <BarChart data={series} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
+                  <BarChart data={series} margin={{ top: hasOffDays ? OFF_DAY_MARGIN : 4, right: 0, bottom: 0, left: 0 }}>
+                    <XAxis dataKey="label" hide />
+                    <YAxis hide domain={[0, 'dataMax']} />
+                    {/* Gold, or a hue that stands out where the card itself is orange. */}
+                    {offDayBands(series, { ink: hero.ink, gold: hero.offDay, tint: 0.25 })}
                     {tooltip}
-                    {/* An off-day with no output still shows a small marker. */}
-                    <Bar
-                      dataKey="value"
-                      fill={hero.line}
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={14}
-                      minPointSize={(_, index) => (series[index]?.offDay ? 4 : 0)}
-                    >
-                      {series.map((p) => <Cell key={p.label} fill={p.offDay ? hero.offDay : hero.line} />)}
-                    </Bar>
+                    <Bar dataKey="value" fill={hero.line} radius={[4, 4, 0, 0]} maxBarSize={14} />
                   </BarChart>
                 ) : (
                   <LineChart data={series} margin={{ top: 6, right: 6, bottom: 6, left: 6 }}>

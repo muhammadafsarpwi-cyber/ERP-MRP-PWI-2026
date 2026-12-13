@@ -30,6 +30,13 @@
   gap: 16px;
 }
 
+.d27-exec {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  transition: opacity 200ms ease;
+}
+
 .d27-ops {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -70,17 +77,21 @@ button.d27-stage:focus-visible { outline: 2px solid var(--d27-stage-focus); outl
 @media (max-width: 1200px) {
   .d27-bento { grid-template-columns: minmax(0, 1fr); }
   .d27-spotlight { grid-template-rows: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .d27-exec { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .d27-exec > :last-child { grid-column: 1 / -1; }
 }
 
 @media (max-width: 768px) {
   .d27-main,
+  .d27-exec,
   .d27-spotlight { grid-template-columns: minmax(0, 1fr); }
   .d27-ops { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .d27-breakdown { grid-template-columns: minmax(0, 1fr); justify-items: center; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .d27-bento { transition: none; }
+  .d27-bento,
+  .d27-exec { transition: none; }
 }
 
 /* ── Card entrance: fade and rise, 50ms apart ─────────────────────────────
@@ -91,12 +102,14 @@ button.d27-stage:focus-visible { outline: 2px solid var(--d27-stage-focus); outl
 
 .d27-enter-a .d27-main > *,
 .d27-enter-a .d27-spotlight > *,
+.d27-enter-a .d27-exec > *,
 .d27-enter-a .d27-ops > * {
   animation: d27-rise-a 280ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--d27-order, 0) * 50ms) backwards;
 }
 
 .d27-enter-b .d27-main > *,
 .d27-enter-b .d27-spotlight > *,
+.d27-enter-b .d27-exec > *,
 .d27-enter-b .d27-ops > * {
   animation: d27-rise-b 280ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--d27-order, 0) * 50ms) backwards;
 }
@@ -107,10 +120,13 @@ button.d27-stage:focus-visible { outline: 2px solid var(--d27-stage-focus); outl
 .d27-main > :nth-child(4) { --d27-order: 4; }
 .d27-spotlight > :nth-child(2) { --d27-order: 5; }
 .d27-main > :nth-child(5) { --d27-order: 6; }
-.d27-ops > :nth-child(1) { --d27-order: 7; }
-.d27-ops > :nth-child(2) { --d27-order: 8; }
-.d27-ops > :nth-child(3) { --d27-order: 9; }
-.d27-ops > :nth-child(4) { --d27-order: 10; }
+.d27-exec > :nth-child(1) { --d27-order: 7; }
+.d27-exec > :nth-child(2) { --d27-order: 8; }
+.d27-exec > :nth-child(3) { --d27-order: 9; }
+.d27-ops > :nth-child(1) { --d27-order: 10; }
+.d27-ops > :nth-child(2) { --d27-order: 11; }
+.d27-ops > :nth-child(3) { --d27-order: 12; }
+.d27-ops > :nth-child(4) { --d27-order: 13; }
 
 /* ── Quick-jump dock ─────────────────────────────────────────────────────── */
 .d27-jump { position: relative; min-width: 0; }
@@ -234,6 +250,7 @@ body:has(.rm-persistent-dock) .d27-dock { bottom: calc(76px + env(safe-area-inse
 @media (prefers-reduced-motion: reduce) {
   .d27 .d27-main > *,
   .d27 .d27-spotlight > *,
+  .d27 .d27-exec > *,
   .d27 .d27-ops > * { animation: none; }
   .d27-jump[data-jumped]::after { animation: none; box-shadow: 0 0 0 2px var(--d27-jump-ring); }
 }
@@ -242,5 +259,61 @@ body:has(.rm-persistent-dock) .d27-dock { bottom: calc(76px + env(safe-area-inse
   .d27-dock { display: none; }
   .d27 .d27-main > *,
   .d27 .d27-spotlight > *,
+  .d27 .d27-exec > *,
   .d27 .d27-ops > * { animation: none; }
+}
+
+/* ── Customer ranking ticker ──────────────────────────────────────────────── */
+.d27-ticker {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.d27-ticker__track {
+  display: flex;
+  width: max-content;
+  /* The track holds two identical halves, so half its width is one full loop. */
+  animation: d27-ticker linear infinite;
+}
+
+@keyframes d27-ticker { to { transform: translateX(-50%); } }
+
+.d27-ticker__track ol { display: flex; flex: none; margin: 0; padding: 0; list-style: none; }
+
+.d27-ticker__entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 14px;
+  line-height: 28px;
+  white-space: nowrap;
+}
+
+.d27-ticker__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Without motion the ranking is a plain list that scrolls by hand. */
+@media (prefers-reduced-motion: reduce) {
+  .d27-ticker { overflow-x: auto; -webkit-mask-image: none; mask-image: none; }
+  .d27-ticker__track { animation: none; }
+  .d27-ticker__track ol[aria-hidden='true'],
+  .d27-ticker__toggle.ant-btn { display: none; }
+}
+
+@media print {
+  .d27-ticker__track { width: auto; animation: none; }
+  .d27-ticker__track ol { flex-wrap: wrap; flex-shrink: 1; }
+  .d27-ticker__track ol[aria-hidden='true'],
+  .d27-ticker__toggle.ant-btn { display: none; }
 }

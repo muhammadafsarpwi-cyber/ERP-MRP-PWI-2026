@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Segmented, theme } from 'antd';
 import { fmtQty } from '../dashboard/dashboardShared';
 import { BentoCard } from './primitives';
+import { formatShare } from './dashboard2027Data';
 import type { CustomerRow, PaymentState } from './dashboard2027Data';
 
 const PAYMENT_LABEL: Record<PaymentState, string> = { paid: 'Paid', partial: 'Part paid', unpaid: 'Unpaid' };
@@ -65,43 +66,53 @@ const TopCustomersCard: React.FC<TopCustomersCardProps> = ({
           <li
             key={row.id}
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 12,
               padding: '10px 0',
               borderTop: index === 0 ? undefined : `1px solid ${token.colorBorderSecondary}`,
             }}
           >
-            <span style={{ width: 16, color: token.colorTextSecondary, fontWeight: 600 }}>{index + 1}</span>
-            <span
-              aria-hidden="true"
-              style={{
-                width: 10,
-                height: 10,
-                borderRadius: '50%',
-                flexShrink: 0,
-                background: row.payment ? dotColor[row.payment] : token.colorPrimary,
-              }}
-            />
-            <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ width: 16, color: token.colorTextSecondary, fontWeight: 600 }}>{index + 1}</span>
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: '50%',
+                  flexShrink: 0,
+                  background: row.payment ? dotColor[row.payment] : token.colorPrimary,
+                }}
+              />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div
+                  title={row.name}
+                  style={{ color: token.colorText, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
+                  {row.name}
+                </div>
+                <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
+                  {countText(row)}{row.payment ? ` · ${PAYMENT_LABEL[row.payment]}` : ''}
+                </div>
+              </div>
+              <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                <div style={{ color: token.colorText, fontWeight: 600 }}>
+                  {row.primary}
+                  {row.share !== null && (
+                    <span style={{ color: token.colorTextSecondary }}>{` · ${formatShare(row.share)}`}</span>
+                  )}
+                </div>
+                {row.secondary && (
+                  <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{row.secondary}</div>
+                )}
+              </div>
+            </div>
+            {row.share !== null && (
               <div
-                title={row.name}
-                style={{ color: token.colorText, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                aria-hidden="true"
+                style={{ height: 4, marginTop: 8, marginLeft: 28, borderRadius: 2, background: token.colorFillSecondary }}
               >
-                {row.name}
+                <div style={{ width: `${Math.min(100, row.share * 100)}%`, height: '100%', borderRadius: 2, background: token.colorPrimary }} />
               </div>
-              <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
-                {countText(row)}{row.payment ? ` · ${PAYMENT_LABEL[row.payment]}` : ''}
-              </div>
-            </div>
-            <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-              <div style={{ color: token.colorText, fontWeight: 600 }}>
-                {row.primary}
-              </div>
-              {row.secondary && (
-                <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{row.secondary}</div>
-              )}
-            </div>
+            )}
           </li>
         ))}
       </ol>

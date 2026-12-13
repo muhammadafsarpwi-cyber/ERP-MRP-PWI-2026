@@ -17,6 +17,8 @@ import BreakdownDonutCard from '../../components/dashboard2027/BreakdownDonutCar
 import TargetActualCard from '../../components/dashboard2027/TargetActualCard';
 import SpotlightCard from '../../components/dashboard2027/SpotlightCard';
 import SalesSpotlightCard from '../../components/dashboard2027/SalesSpotlightCard';
+import { CustomerBreakdownCard, MaintenanceCard, StageOutputCard } from '../../components/dashboard2027/ExecutiveCharts';
+import CustomerTicker from '../../components/dashboard2027/CustomerTicker';
 import OperationsStrip from '../../components/dashboard2027/OperationsStrip';
 import QuickJumpDock, { JumpTarget } from '../../components/dashboard2027/QuickJumpDock';
 import '../../components/dashboard2027/dashboard2027.css';
@@ -290,10 +292,30 @@ const Dashboard2027: React.FC = () => {
           </div>
         </div>
 
+        <div className={`d27-exec${loading && data ? ' d27-bento--refreshing' : ''}`}>
+          <StageOutputCard
+            summary={data?.productionSummary ?? null}
+            divisionId={applied?.divisionId}
+            kind={data?.kpis?.divisionKind}
+            scopeKey={scopeKey}
+            loading={firstLoad}
+          />
+          <CustomerBreakdownCard ranking={data?.ranking ?? null} unit={dispatch?.unit ?? unit} loading={firstLoad} />
+          <MaintenanceCard
+            jobCards={data?.jobCards ?? null}
+            machines={data?.machines ?? null}
+            shiftApplied={Boolean(applied?.shiftId)}
+            loading={firstLoad}
+          />
+        </div>
+
         {data?.kpis && <JumpTarget id="operations"><OperationsStrip kpis={data.kpis} /></JumpTarget>}
         <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
           Production totals add the output of every department, so the same material is counted at each stage it passes through.
         </span>
+        {data?.ranking && applied && (
+          <CustomerTicker ranking={data.ranking} scopeLabel={`${applied.scopeLabel}, ${dates}`} scopeKey={scopeKey} />
+        )}
         <QuickJumpDock hidden={data?.kpis ? [] : ['operations']} />
       </div>
     </TabKeepAlive>

@@ -2,6 +2,7 @@ import React, { useId, useState } from 'react';
 import { Segmented, theme } from 'antd';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { fmtCompact, fmtQty } from '../dashboard/dashboardShared';
+import { OFF_DAY_MARGIN, offDayBands } from './offDayBands';
 import { BentoCard, DarkTooltip, useChartTones } from './primitives';
 import type { DispatchDigest, DispatchPoint, ProductionDigest, TargetActualPoint } from './dashboard2027Data';
 
@@ -55,11 +56,13 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
     empty = 'No goods dispatched in this period';
   }
 
+  const offDayRow = (point: { offDay?: string }) => (point.offDay ? [{ label: 'Off day', value: point.offDay }] : []);
   const tooltipRows = (point: TargetActualPoint | DispatchPoint) => {
     if ('text' in point) {
       return [
         { label: 'Dispatched', value: point.text, color: actualTone },
         { label: 'Deliveries', value: fmtQty(point.deliveries) },
+        ...offDayRow(point),
       ];
     }
     return [
@@ -71,14 +74,19 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
       ...(point.target > 0
         ? [{ label: 'Achieved', value: `${((point.actual / point.target) * 100).toFixed(1)}%` }]
         : []),
+      ...offDayRow(point),
     ];
   };
 
+  const hasOffDays = points.some((p) => p.offDay);
+  const margin = { top: hasOffDays ? OFF_DAY_MARGIN : 8, right: 4, bottom: 0, left: 0 };
   const frame = (
     <>
       <CartesianGrid vertical={false} stroke={token.colorBorderSecondary} />
       <XAxis
         dataKey="label"
+        // Gives every day its own column, which the off-day bands fill on both chart types.
+        scale={hasOffDays ? 'band' : 'auto'}
         tick={tick}
         tickLine={false}
         axisLine={{ stroke: token.colorBorder }}
@@ -86,6 +94,7 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
         tickFormatter={byCustomer ? shorten : undefined}
       />
       <YAxis tick={tick} tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => fmtCompact(v)} />
+      {offDayBands(points, { ink: token.colorText })}
       <Tooltip
         cursor={asArea ? { stroke: token.colorTextTertiary } : { fill: token.colorFillTertiary }}
         content={({ active, payload }) => {
@@ -143,7 +152,7 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
     >
       <ResponsiveContainer key={`${scopeKey}|${source}|${grouping}|${asArea}`} width="100%" height={280}>
         {asArea ? (
-          <AreaChart data={points} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
+          <AreaChart data={points} margin={margin}>
             <defs>
               {plotted.map((s) => (
                 <linearGradient key={s.key} id={`${gradientId}-${s.key}`} x1="0" y1="0" x2="0" y2="1">
@@ -169,7 +178,7 @@ const TargetActualCard: React.FC<TargetActualCardProps> = ({ production, dispatc
             ))}
           </AreaChart>
         ) : (
-          <BarChart data={points} barGap={2} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
+          <BarChart data={points} barGap={2} margin={margin}>
             {frame}
             {plotted.map((s) => (
               <Bar

@@ -2,7 +2,8 @@ import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import dashboardService from '../../services/dashboardService';
 import type {
-  DashboardFilters, DashboardTopCustomersResponse, ExecutiveKpis, ProductionSummary, ProductionTrendDay,
+  DashboardFilters, DashboardTopCustomersResponse, ExecutiveKpis, MachinePerformanceItem, ProductionSummary,
+  ProductionTrendDay,
 } from '../../services/dashboardService';
 import { dateRangePresetToFilters, fmtQty } from '../dashboard/dashboardShared';
 import type { DateRangePreset } from '../dashboard/dashboardShared';
@@ -46,9 +47,19 @@ export interface CustomerRow {
   primary: string;
   secondary: string;
   payment: PaymentState | null;
+  /** Part of the period total, 0 to 1; null when it cannot be compared. */
+  share: number | null;
 }
 
-export interface DispatchPoint { label: string; value: number; text: string; deliveries: number }
+/** One customer of the full ranking, in the chart unit of the division. */
+export interface CustomerShare { id: string; name: string; value: number; text: string; share: number | null }
+
+export interface MachineDowntime { id: string; code: string; stage: string; hours: number; jobCards: number }
+
+/** Job cards reported in the period, by where they stand now. Cancelled ones are left out. */
+export interface JobCardDigest { open: number; inProgress: number; closed: number }
+
+export interface DispatchPoint { label: string; value: number; text: string; deliveries: number; offDay?: string }
 
 export interface DispatchDigest {
   /** Unit of the charted values and of the customer ranking. */
@@ -68,6 +79,8 @@ export interface DispatchDigest {
   series: DispatchPoint[];
   byCustomer: DispatchPoint[];
   customers: CustomerRow[];
+  /** Every customer supplied in the period, largest first. */
+  ranking: CustomerShare[];
 }
 
 export interface SalesDigest {
@@ -89,6 +102,10 @@ export interface Dashboard2027Data {
   dispatch: DispatchDigest | null;
   /** By dispatched quantity; falls back to the order-load API without delivery access. */
   dispatchedCustomers: CustomerRow[] | null;
+  ranking: CustomerShare[] | null;
+  /** The five machines with the most downtime. */
+  machines: MachineDowntime[] | null;
+  jobCards: JobCardDigest | null;
   /** Sources that could not be loaded, for the warning banner. */
   failed: string[];
 }
@@ -153,6 +170,8 @@ const within = (date: string, range: { from: string; to: string }): boolean =>
 /** Signed % change, or null when there is no earlier figure to compare with. */
 export const percentChange = (current: number, previous: number | null): number | null =>
   previous && previous > 0 ? ((current - previous) / previous) * 100 : null;
+
+export const formatShare = (share: number): string => `${(share * 100).toFixed(1)}%`;
 
 /* ── Production ───────────────────────────────────────────────────────── */
 type TrendUnit = 'PCS' | 'M' | 'KG';
@@ -345,8 +364,9 @@ const buildSales = (invoices: InvoiceRecord[], range: PeriodRange): SalesDigest 
     return paid >= amount - 1 ? 'paid' : 'partial';
   };
 
+  const gross = total(current);
   return {
-    gross: total(current),
+    gross,
     previousGross: total(active.filter((inv) => within(invoiceDate(inv), previous))),
     paid: current.reduce((s, inv) => s + (Number(inv.paidAmount) || 0), 0),
     invoiceCount: current.length,
@@ -365,6 +385,7 @@ const buildSales = (invoices: InvoiceRecord[], range: PeriodRange): SalesDigest 
         primary: `PKR ${fmtQty(Math.round(row.amount))}`,
         secondary: formatQuantities(row.quantities),
         payment: paymentState(row.amount, row.paid),
+        share: gross > 0 ? row.amount / gross : null,
       })),
   };
 };
@@ -379,7 +400,13 @@ const customersFromDispatch = (res: DashboardTopCustomersResponse, unit: string)
     primary: `${fmtQty(c.salesGross)} ${unit}`,
     secondary: '',
     payment: null,
+    share: res.summary.totalSoldGross > 0 ? c.salesGross / res.summary.totalSoldGross : null,
   }));
+
+const rankingFromDispatch = (res: DashboardTopCustomersResponse, unit: string): CustomerShare[] =>
+  customersFromDispatch(res, unit).map((c, i) => ({
+    id: c.id, name: c.name, value: res.topCustomers[i].salesGross, text: c.primary, share: c.share,
+  })).filter((c) => c.value > 0);
 
 /** The order-load API only converts piece units: meters stay meters, mixed scopes have no unit. */
 export const orderLoadUnit = (kpis: ExecutiveKpis | null): string => {
@@ -516,6 +543,7 @@ const formatDispatch = (totals: DispatchTotals): string =>
 const buildDispatch = (
   records: DeliveryRecord[],
   range: PeriodRange,
+  holidays: HolidayRecord[],
   /** Items whose master has no package size. */
   unpackaged: Set<string>,
   divisionId?: string,
@@ -558,18 +586,24 @@ const buildDispatch = (
     .map(([id, group]) => ({ id, ...toPoint(group.name, group.deliveries) }))
     .sort((a, b) => b.value - a.value || b.deliveries - a.deliveries);
 
+  const quantity = total.quantities.get(unit) ?? 0;
+  const shareOf = (value: number): number | null => (value > 0 && quantity > 0 ? value / quantity : null);
+
   return {
     unit,
     total: formatDispatch(total) || `0 ${unit}`,
     packages: recorded.length > 1 ? formatDispatch(total) : formatPackages(total, unit),
-    quantity: total.quantities.get(unit) ?? 0,
+    quantity,
     estimatedValue: values.reduce((s, v) => s + v, 0),
     unpricedLines: values.filter((v) => v <= 0).length,
     deliveryCount: posted.length,
     unposted: unposted.length
       ? { total: formatDispatch(sumDeliveries(unposted)), deliveryCount: unposted.length }
       : null,
-    series: buildBuckets(range).map((b) => toPoint(b.label, posted.filter((d) => within(deliveryDate(d), b)))),
+    series: buildBuckets(range).map((b) => ({
+      ...toPoint(b.label, posted.filter((d) => within(deliveryDate(d), b))),
+      offDay: range.days <= 31 ? offDayOf(b, holidays) : undefined,
+    })),
     byCustomer: ranked.filter((c) => c.value > 0).slice(0, CHART_CUSTOMER_COUNT)
       .map(({ label, value, text, deliveries }) => ({ label, value, text, deliveries })),
     customers: ranked.slice(0, TOP_CUSTOMER_COUNT).map((c) => ({
@@ -580,6 +614,15 @@ const buildDispatch = (
       primary: c.text,
       secondary: '',
       payment: null,
+      share: shareOf(c.value),
+    })),
+    ranking: ranked.filter((c) => c.text !== `0 ${unit}`).map((c) => ({
+      id: c.id,
+      name: c.label,
+      value: c.value,
+      // Across all divisions a customer may have goods in another unit only.
+      text: c.value > 0 ? `${fmtQty(c.value)} ${unit}` : c.text,
+      share: shareOf(c.value),
     })),
   };
 };
@@ -611,6 +654,94 @@ export const manufacturingDepartments = (
     && !STORE_STAGE.test(d.departmentName)
     && (!divisionId || !d.divisionId || d.divisionId === divisionId))
     .sort((a, b) => stageRank(a.departmentName) - stageRank(b.departmentName));
+
+/* ── Stage output ─────────────────────────────────────────────────────── */
+export interface StageOutput {
+  id: string;
+  /** Position in the process and name, matching the Department Breakdown. */
+  label: string;
+  unit: string;
+  target: number;
+  actual: number;
+  /** Output in pieces, for stages shown in GRS. */
+  pieces: number | null;
+}
+
+/**
+ * Target and actual of each stage in process order. Stages recorded in another
+ * unit, such as Flattening in KG, cannot share the axis: they go to `others`.
+ */
+export const buildStageOutput = (
+  summary: ProductionSummary | null,
+  divisionId?: string,
+  kind?: ExecutiveKpis['divisionKind'],
+): { unit: string; stages: StageOutput[]; others: StageOutput[] } => {
+  const all = manufacturingDepartments(summary, divisionId).map((d, index): StageOutput => {
+    const recorded = d.recordedUom ?? (kind === 'CABLE' ? 'M' : 'PCS');
+    const factor = recorded === 'PCS' ? 1 / PIECES_PER_GROSS : 1;
+    const actual = Number(d.actualQuantity) || 0;
+    return {
+      id: d.departmentId,
+      label: `${index + 1}. ${d.departmentName}`,
+      unit: recorded === 'PCS' ? 'GRS' : recorded,
+      target: (Number(d.targetQuantity) || 0) * factor,
+      actual: actual * factor,
+      pieces: recorded === 'PCS' ? actual : null,
+    };
+  });
+  const preferred = kind === 'CABLE' ? 'M' : 'GRS';
+  const unit = all.some((s) => s.unit === preferred) ? preferred : all[0]?.unit ?? preferred;
+  return { unit, stages: all.filter((s) => s.unit === unit), others: all.filter((s) => s.unit !== unit) };
+};
+
+/* ── Maintenance ──────────────────────────────────────────────────────── */
+interface JobCardRecord { id: string; currentStatus?: string | null; machineId?: string | null; machine?: { id?: string } | null }
+
+/** Same finished states as the maintenance KPIs. */
+const DONE_JOB_CARDS = new Set(['COMPLETED', 'PENDING_VERIFICATION', 'VERIFIED', 'APPROVED', 'CLOSED']);
+const JOB_CARD_PAGE = 200;
+const TOP_MACHINE_COUNT = 5;
+
+const fetchJobCards = async (range: PeriodRange, divisionId?: string, sectionId?: string): Promise<JobCardRecord[]> => {
+  const cards: JobCardRecord[] = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const res = await apiService.get<{ data?: JobCardRecord[] }>('/master-data/maintenance/job-cards', {
+      page: String(page),
+      limit: String(JOB_CARD_PAGE),
+      dateFrom: range.from,
+      dateTo: range.to,
+      ...(divisionId ? { divisionId } : {}),
+      ...(sectionId ? { sectionId } : {}),
+    }, { silent: true });
+    const rows = Array.isArray(res?.data) ? res.data : [];
+    cards.push(...rows);
+    if (rows.length < JOB_CARD_PAGE) return cards;
+  }
+  throw new Error('Too many job cards in the selected period');
+};
+
+const statusOf = (card: JobCardRecord): string => String(card.currentStatus ?? '').toUpperCase();
+
+const buildJobCards = (cards: JobCardRecord[]): JobCardDigest => {
+  const active = cards.filter((c) => statusOf(c) !== 'CANCELLED');
+  const open = active.filter((c) => ['OPEN', 'ASSIGNED'].includes(statusOf(c))).length;
+  const closed = active.filter((c) => DONE_JOB_CARDS.has(statusOf(c))).length;
+  // On hold, waiting for parts and sent back for rework are all still being worked on.
+  return { open, closed, inProgress: active.length - open - closed };
+};
+
+const buildMachines = (machines: MachinePerformanceItem[], cards: JobCardRecord[]): MachineDowntime[] =>
+  machines
+    .filter((m) => m.downtimeHours > 0)
+    .sort((a, b) => b.downtimeHours - a.downtimeHours)
+    .slice(0, TOP_MACHINE_COUNT)
+    .map((m) => ({
+      id: m.id,
+      code: m.machineCode || m.machineName,
+      stage: m.departmentName ?? '',
+      hours: Math.round(m.downtimeHours * 10) / 10,
+      jobCards: cards.filter((c) => statusOf(c) !== 'CANCELLED' && (c.machineId ?? c.machine?.id) === m.id).length,
+    }));
 
 /* ── Stage downtime (loaded when a stage is opened) ───────────────────── */
 export interface DowntimeReasonRow { reason: string; hours: number; entryCount: number }
@@ -671,7 +802,9 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
       return res.data;
     });
 
-  const [trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest, deliveries, holidays, items] = await Promise.all([
+  const [
+    trend, previousTrend, productionSummary, kpis, topCustomers, salesDigest, deliveries, holidays, items, machines, jobCards,
+  ] = await Promise.all([
     take('Production trend', unwrap(dashboardService.getProductionTrend(range.days, production))),
     take('', unwrap(dashboardService.getProductionTrend(range.days, {
       ...production, dateFrom: previous.from, dateTo: previous.to,
@@ -688,10 +821,13 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
     take('', apiService.get<{ data?: Array<{ id: string; packagingSize?: number | string | null }> }>('/items', {
       view: 'directory', itemTypes: 'FINISHED_GOOD', limit: '5000', ...(divisionId ? { divisionId } : {}),
     }, { silent: true }).then((res) => (Array.isArray(res?.data) ? res.data : []))),
+    take('Machine downtime', unwrap(dashboardService.getMachinePerformance({ ...sales, sectionId }))),
+    // Optional: the card itself says when job cards cannot be shown.
+    take('', fetchJobCards(range, divisionId, sectionId)),
   ]);
 
   const unpackaged = new Set((items ?? []).filter((i) => !(Number(i.packagingSize) > 0)).map((i) => i.id));
-  const dispatch = deliveries ? buildDispatch(deliveries, range, unpackaged, divisionId, kpis?.divisionKind) : null;
+  const dispatch = deliveries ? buildDispatch(deliveries, range, holidays ?? [], unpackaged, divisionId, kpis?.divisionKind) : null;
 
   return {
     range,
@@ -705,6 +841,9 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
     dispatch,
     dispatchedCustomers: dispatch?.customers
       ?? (topCustomers ? customersFromDispatch(topCustomers, orderLoadUnit(kpis)) : null),
+    ranking: dispatch?.ranking ?? (topCustomers ? rankingFromDispatch(topCustomers, orderLoadUnit(kpis)) : null),
+    machines: machines ? buildMachines(machines, jobCards ?? []) : null,
+    jobCards: jobCards ? buildJobCards(jobCards) : null,
     failed,
   };
 };
