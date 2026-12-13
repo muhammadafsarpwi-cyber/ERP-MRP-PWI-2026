@@ -18,6 +18,7 @@ import TargetActualCard from '../../components/dashboard2027/TargetActualCard';
 import SpotlightCard from '../../components/dashboard2027/SpotlightCard';
 import SalesSpotlightCard from '../../components/dashboard2027/SalesSpotlightCard';
 import { CustomerBreakdownCard, MaintenanceCard, StageOutputCard } from '../../components/dashboard2027/ExecutiveCharts';
+import BottomBar from '../../components/dashboard2027/BottomBar';
 import CustomerTicker from '../../components/dashboard2027/CustomerTicker';
 import OperationsStrip from '../../components/dashboard2027/OperationsStrip';
 import QuickJumpDock, { JumpTarget } from '../../components/dashboard2027/QuickJumpDock';
@@ -313,10 +314,12 @@ const Dashboard2027: React.FC = () => {
         <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
           Production totals add the output of every department, so the same material is counted at each stage it passes through.
         </span>
-        {data?.ranking && applied && (
-          <CustomerTicker ranking={data.ranking} scopeLabel={`${applied.scopeLabel}, ${dates}`} scopeKey={scopeKey} />
-        )}
-        <QuickJumpDock hidden={data?.kpis ? [] : ['operations']} />
+        <BottomBar>
+          <QuickJumpDock hidden={data?.kpis ? [] : ['operations']} />
+          {data?.ranking && applied && (
+            <CustomerTicker ranking={data.ranking} scopeLabel={`${applied.scopeLabel}, ${dates}`} scopeKey={scopeKey} />
+          )}
+        </BottomBar>
       </div>
     </TabKeepAlive>
   );

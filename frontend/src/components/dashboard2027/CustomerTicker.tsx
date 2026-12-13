@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Card, theme } from 'antd';
+import { Button, theme } from 'antd';
 import { CaretRightOutlined, PauseOutlined } from '@ant-design/icons';
 import { accentInk } from '../../theme/colorUtils';
 import { formatShare } from './dashboard2027Data';
@@ -76,12 +76,15 @@ const CustomerTicker: React.FC<CustomerTickerProps> = ({ ranking, scopeLabel, sc
   ));
 
   return (
-    <Card
-      size="small"
+    <div
       role="region"
+      className="d27-ticker-bar"
       aria-label={`Customer ranking, ${scopeLabel}`}
-      style={{ borderRadius: token.borderRadiusLG * 2 }}
-      styles={{ body: { padding: '6px 8px', display: 'flex', alignItems: 'center', gap: 8 } }}
+      style={{
+        background: token.colorBgElevated,
+        borderTop: `1px solid ${token.colorBorderSecondary}`,
+        boxShadow: token.boxShadowSecondary,
+      }}
     >
       <Button
         type="text"
@@ -103,7 +106,7 @@ const CustomerTicker: React.FC<CustomerTickerProps> = ({ ranking, scopeLabel, sc
           {Array.from({ length: copies * 2 - 1 }, (_, i) => <ol key={i} aria-hidden="true">{entries}</ol>)}
         </div>
       </div>
-    </Card>
+    </div>
   );
 };
 

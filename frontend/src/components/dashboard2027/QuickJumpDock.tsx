@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import { theme } from 'antd';
 import { AppstoreOutlined, LineChartOutlined, PieChartOutlined, TeamOutlined, ToolOutlined } from '@ant-design/icons';
 
@@ -50,34 +50,12 @@ const jumpTo = (id: SectionId): void => {
 /** Floating pill that jumps between the sections of the page. */
 const QuickJumpDock: React.FC<{ hidden?: SectionId[] }> = ({ hidden = [] }) => {
   const { token } = theme.useToken();
-  const ref = useRef<HTMLElement>(null);
-  const [centre, setCentre] = useState<number | null>(null);
-
-  // Centred on the page content rather than the window, because of the sidebar.
-  useEffect(() => {
-    const page = ref.current?.parentElement;
-    if (!page) return undefined;
-    const measure = () => {
-      const { left, width } = page.getBoundingClientRect();
-      if (width > 0) setCentre(left + width / 2);
-    };
-    measure();
-    window.addEventListener('resize', measure);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    observer?.observe(page);
-    return () => {
-      window.removeEventListener('resize', measure);
-      observer?.disconnect();
-    };
-  }, []);
 
   return (
     <nav
-      ref={ref}
       aria-label="Dashboard sections"
       className="d27-dock"
       style={{
-        left: centre ?? '50%',
         background: token.colorBgElevated,
         border: `1px solid ${token.colorBorderSecondary}`,
         boxShadow: token.boxShadowSecondary,

@@ -3,8 +3,8 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  /* Room to scroll the last card clear of the dock. */
-  padding-bottom: 76px;
+  /* Room to scroll the last card clear of the dock and the ticker. */
+  padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
 }
 
 .d27-bento {
@@ -145,21 +145,50 @@ button.d27-stage:focus-visible { outline: 2px solid var(--d27-stage-focus); outl
   100% { box-shadow: 0 0 0 2px transparent; }
 }
 
-.d27-dock {
+/* Controls reached by keyboard are not left behind the bar. */
+.d27 :focus-visible { scroll-margin-bottom: 120px; }
+
+.d27-bottom {
   position: fixed;
-  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  bottom: 0;
   /* Below the app header, modals and drawers. */
   z-index: 90;
   display: flex;
-  gap: 2px;
-  max-width: calc(100vw - 24px);
-  padding: 4px;
-  border-radius: 999px;
-  transform: translateX(-50%);
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  /* Only the dock and the ticker take clicks, not the space around them. */
+  pointer-events: none;
 }
 
-/* Keeps clear of the minimized receipt that docks at the bottom right. */
-body:has(.rm-persistent-dock) .d27-dock { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+.d27-bottom > * { pointer-events: auto; }
+
+.d27-ticker-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 8px calc(5px + env(safe-area-inset-bottom, 0px));
+}
+
+.d27-dock {
+  display: flex;
+  gap: 2px;
+  max-width: calc(100% - 24px);
+  padding: 4px;
+  border-radius: 999px;
+}
+
+/* Without a ticker the dock floats just above the edge. */
+.d27-dock:last-child { margin-bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+
+/* Minimized receipts, dialogs and production entries also dock at the bottom.
+   On this page they move above the ticker, and the section dock above them. */
+body:has(.d27-ticker-bar) :is(.rm-persistent-dock, [title='Click to restore Production Entry Form'], section[aria-label='Minimized dialogs']) {
+  bottom: calc(48px + env(safe-area-inset-bottom, 0px)) !important;
+}
+body:has(:is(.rm-persistent-dock, [title='Click to restore Production Entry Form'], section[aria-label='Minimized dialogs'])) .d27-dock { margin-bottom: 62px; }
 
 .d27-dock button {
   display: inline-flex;
@@ -257,6 +286,8 @@ body:has(.rm-persistent-dock) .d27-dock { bottom: calc(76px + env(safe-area-inse
 
 @media print {
   .d27-dock { display: none; }
+  .d27-bottom { position: static; }
+  .d27 { padding-bottom: 0; }
   .d27 .d27-main > *,
   .d27 .d27-spotlight > *,
   .d27 .d27-exec > *,
