@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getCompanyName } from '../../utils/companyProfile';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert, Descriptions, Table, Button, Form, Input, Select, App, Modal,
   Row, Col, Tooltip, Tag, Badge, Popover, Progress, Spin, theme,
@@ -12,7 +12,7 @@ import {
   CalendarOutlined, NumberOutlined, ShopOutlined, FileTextOutlined,
   BranchesOutlined, SafetyCertificateOutlined, ApartmentOutlined, WarningFilled,
   CloseOutlined, ClearOutlined, DeleteOutlined, CheckCircleOutlined,
-  LoadingOutlined, RollbackOutlined, WhatsAppOutlined,
+  LoadingOutlined, WarningOutlined, RollbackOutlined, WhatsAppOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
@@ -240,13 +240,19 @@ const SALES_ORDERS_MODAL_CACHE_KEY = '/sales/deliveries:sales-orders:v2';
 const DELIVERY_STAGES = ['ALL', 'DRAFT', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
 type DeliveryStage = typeof DELIVERY_STAGES[number];
 const deliveryStatus = (status?: string) => (status || '').trim().toUpperCase();
-const legacyConfirmableDeliveryStatuses = new Set(['SHIPPED', 'DISPATCHED', 'DELIVERED']);
+// DELIVERED is final: it never offers a workflow action again.
+const legacyConfirmableDeliveryStatuses = new Set(['SHIPPED', 'DISPATCHED']);
 const needsDeliveryConfirmation = (delivery: SalesDelivery) => {
   const status = deliveryStatus(delivery.status);
   if (status === 'DRAFT') return delivery.stockPostingVerified !== true;
   return legacyConfirmableDeliveryStatuses.has(status) &&
     (delivery.stockPostingVerified === false || (delivery.stockPostingVerified === undefined && delivery.stockPostingPending === true));
 };
+/** Stock-out is missing or does not match the lines of a delivery that should already have posted it. */
+const needsStockReconcile = (delivery: SalesDelivery) =>
+  ['CONFIRMED', 'SHIPPED', 'DISPATCHED'].includes(deliveryStatus(delivery.status)) && delivery.stockPostingVerified === false;
+const isDeliveryInvoiced = (delivery: SalesDelivery) =>
+  Boolean(delivery.isInvoiced || delivery.invoicedInvoiceNo || delivery.invoicedInvoice?.invoiceNo);
 const deliveryAuditTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Karachi',
   day: '2-digit',
@@ -1031,6 +1037,7 @@ const SalesDeliveryManagement: React.FC = () => {
       : stage === 'DISPATCHED' ? stageColors.SHIPPED : stageColors.ALL;
   };
   const location = useLocation();
+  const navigate = useNavigate();
   const {
     can,
     isAdmin,
@@ -1087,6 +1094,7 @@ const SalesDeliveryManagement: React.FC = () => {
   const canExport = can('sales.deliveries.export');
   const canPrint = can('sales.deliveries.print');
   const canCreateInvoice = can('sales.invoices.create');
+  const canViewInvoice = can('sales.invoices.view');
   const routeTabId = location.pathname || '/sales/deliveries';
 
   useEffect(() => {
@@ -3143,7 +3151,7 @@ const SalesDeliveryManagement: React.FC = () => {
             `Delivery Note: ${dnNo}`,
             `Customer Destination: ${custName}`,
             `Destination Address: ${record.shipToAddress || 'Customer Warehouse'}`,
-            `Status will become DELIVERED.`,
+            `Status will become DELIVERED. This is the final stage: the delivery becomes read-only.`,
           ],
           confirmBtnText: 'Confirm Delivery Arrival',
           confirmBtnColor: stageColors.DELIVERED.borderColor,
@@ -3565,6 +3573,72 @@ const SalesDeliveryManagement: React.FC = () => {
 
   const handleConvertToInvoice = async (record: SalesDelivery) => {
     requestActionConfirmation(record, 'invoice');
+  };
+
+  const openLinkedInvoice = (record: SalesDelivery) => {
+    const invoiceId = record.invoicedInvoice?.id;
+    navigate('/sales/invoices', invoiceId ? { state: { openInvoiceId: invoiceId } } : undefined);
+  };
+
+  /** Next workflow steps for the current stage: DRAFT -> CONFIRMED -> (SHIPPED) -> DELIVERED. */
+  const renderNextStepActions = (record: SalesDelivery, size: 'small' | 'middle' = 'small'): React.ReactNode[] => {
+    const stage = deliveryStatus(record.status);
+    const steps: React.ReactNode[] = [];
+    if (canConfirm && needsDeliveryConfirmation(record)) {
+      steps.push(
+        <Tooltip key="confirm" title="Deducts finished-goods stock and sets the status to CONFIRMED">
+          <Button size={size} icon={<CheckOutlined />} style={stageColors.CONFIRMED}
+            onClick={() => requestActionConfirmation(record, 'confirm')}>
+            Post Stock & Confirm
+          </Button>
+        </Tooltip>,
+      );
+    }
+    if (needsStockReconcile(record)) {
+      steps.push(
+        <Tooltip
+          key="reconcile"
+          title="The stock-out for this delivery is missing or does not match its lines. Ask an Administrator to reconcile the stock ledger before shipping or delivering."
+        >
+          <Tag
+            icon={<WarningOutlined />}
+            tabIndex={0}
+            style={{
+              margin: 0,
+              background: token.colorWarningBg,
+              color: token.colorWarningText,
+              borderColor: token.colorWarningBorder,
+              fontWeight: token.fontWeightStrong,
+            }}
+          >
+            Reconcile Stock
+          </Tag>
+        </Tooltip>,
+      );
+    }
+    if (canConfirm && record.stockPostingVerified) {
+      if (stage === 'CONFIRMED') {
+        steps.push(
+          <Tooltip key="ship" title="Optional: goods are with the carrier and in transit">
+            <Button size={size} icon={<CarOutlined />} style={stageColors.SHIPPED}
+              onClick={() => requestActionConfirmation(record, 'ship')}>
+              Mark Shipped
+            </Button>
+          </Tooltip>,
+        );
+      }
+      if (['CONFIRMED', 'SHIPPED', 'DISPATCHED'].includes(stage)) {
+        steps.push(
+          <Tooltip key="deliver" title="Final step: the customer has received the goods (DELIVERED)">
+            <Button size={size} icon={<InboxOutlined />} style={stageColors.DELIVERED}
+              onClick={() => requestActionConfirmation(record, 'deliver')}>
+              Confirm Delivery Arrival
+            </Button>
+          </Tooltip>,
+        );
+      }
+    }
+    return steps;
   };
 
   // Pixel-Perfect Multi-line Columns mirroring Invoices Design
@@ -4093,7 +4167,15 @@ const SalesDeliveryManagement: React.FC = () => {
       align: 'center',
       render: (_, record) => {
         const s = deliveryStatus(record.status);
+        const isDispatched = DISPATCHED_DN_STATUSES.has(s);
+        const isFinal = s === 'DELIVERED';
+        // After dispatch, editing and reversal are Administrator overrides; DELIVERED is read-only.
+        const canEditRow = canUpdate && (s === 'DRAFT' || (isAdmin && isDispatched && !isFinal));
+        const canCancelRow =
+          (canUpdate || canDelete) && s !== 'CANCELLED' && !isFinal && (!isDispatched || isAdmin || isSuperAdmin);
+        const nextSteps = renderNextStepActions(record);
         return (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: token.marginXXS }}>
           <div className="inv-actions-wrapper">
             <Tooltip title="View Details">
               <button
@@ -4176,67 +4258,36 @@ const SalesDeliveryManagement: React.FC = () => {
                 <WhatsAppOutlined />
               </button>
             </Tooltip>
-            {canUpdate && (
-              <Tooltip title={s !== 'DRAFT' && isAdmin ? 'Admin Override Edit' : 'Edit Delivery'}>
+            {canEditRow && (
+              <Tooltip title={s === 'DRAFT' ? 'Edit Delivery' : 'Admin Override Edit'}>
                 <button
                   className="inv-action-btn inv-btn-edit"
+                  aria-label="Edit Delivery"
                   onClick={() => requestActionConfirmation(record, 'edit')}
-                  disabled={s !== 'DRAFT' && !(isAdmin && s !== 'CANCELLED')}
                 >
                   <EditOutlined />
                 </button>
               </Tooltip>
             )}
-            {canConfirm && s === 'CONFIRMED' && record.stockPostingVerified && (
-              <Tooltip title="Mark Shipped">
-                <Button size="small" aria-label="Mark Shipped" icon={<CarOutlined />} style={stageColors.SHIPPED}
-                  onClick={() => requestActionConfirmation(record, 'ship')} />
-              </Tooltip>
-            )}
-            {canConfirm && (s === 'SHIPPED' || s === 'DISPATCHED') && record.stockPostingVerified && (
-              <Tooltip title="Mark Delivered">
-                <Button size="small" aria-label="Mark Delivered" icon={<InboxOutlined />} style={stageColors.DELIVERED}
-                  onClick={() => requestActionConfirmation(record, 'deliver')} />
-              </Tooltip>
-            )}
-            {canConfirm && needsDeliveryConfirmation(record) && (
-              <Tooltip title="Post Stock & Confirm">
-                <Button size="small" icon={<CheckOutlined />} style={stageColors.CONFIRMED}
-                  onClick={() => requestActionConfirmation(record, 'confirm')}>
-                  Confirm
-                </Button>
-              </Tooltip>
-            )}
-            {DISPATCHED_DN_STATUSES.has(s) && (
-              (record.isInvoiced || record.invoicedInvoiceNo || record.invoicedInvoice?.invoiceNo) ? (
-                <Tooltip title={`Already Invoiced (${record.invoicedInvoiceNo || record.invoicedInvoice?.invoiceNo})`}>
-                  <button
-                    className="inv-action-btn"
-                    style={{
-                      backgroundColor: token.colorSuccessBg,
-                      color: token.colorSuccess,
-                      border: `1px solid ${token.colorSuccessBorder}`,
-                      cursor: 'not-allowed',
-                    }}
-                    disabled
-                  >
-                    <CheckCircleOutlined />
-                  </button>
-                </Tooltip>
+            {isDispatched && (
+              isDeliveryInvoiced(record) ? (
+                canViewInvoice && (
+                  <Tooltip title={`View Invoice ${record.invoicedInvoiceNo || record.invoicedInvoice?.invoiceNo || ''}`.trim()}>
+                    <Button size="small" aria-label="View Invoice" icon={<FileTextOutlined />}
+                      style={{ background: token.colorSuccessBg, color: token.colorSuccessText, borderColor: token.colorSuccessBorder }}
+                      onClick={() => openLinkedInvoice(record)} />
+                  </Tooltip>
+                )
               ) : canCreateInvoice ? (
-                <Tooltip title="Generate Sales Invoice">
-                  <button
-                    className="inv-action-btn"
-                    style={{ backgroundColor: '#ea580c', color: '#fff' }}
-                    onClick={() => requestActionConfirmation(record, 'invoice')}
-                  >
-                    <FileTextOutlined />
-                  </button>
+                <Tooltip title="Create Invoice">
+                  <Button size="small" aria-label="Create Invoice" icon={<FileTextOutlined />}
+                    style={{ background: token.colorWarningBg, color: token.colorWarningText, borderColor: token.colorWarningBorder }}
+                    onClick={() => requestActionConfirmation(record, 'invoice')} />
                 </Tooltip>
               ) : null
             )}
-            {s !== 'CANCELLED' && (canUpdate || canDelete) && (!DISPATCHED_DN_STATUSES.has(s) || isAdmin || isSuperAdmin) && (
-              <Tooltip title={DISPATCHED_DN_STATUSES.has(s) ? 'Forced Reversal (Administrator)' : 'Cancel Delivery'}>
+            {canCancelRow && (
+              <Tooltip title={isDispatched ? 'Forced Reversal (Administrator)' : 'Cancel Delivery'}>
                 <Button size="small" aria-label="Cancel Delivery" icon={<StopOutlined />} style={stageColors.CANCELLED}
                   onClick={() => requestActionConfirmation(record, 'cancel')} />
               </Tooltip>
@@ -4260,6 +4311,12 @@ const SalesDeliveryManagement: React.FC = () => {
                 </button>
               </Tooltip>
             )}
+          </div>
+          {nextSteps.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: token.marginXXS }}>
+              {nextSteps}
+            </div>
+          )}
           </div>
         );
       },
@@ -5067,6 +5124,40 @@ const SalesDeliveryManagement: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Workflow legend: which stage deducts stock and which one ends the flow */}
+        <div
+          role="note"
+          aria-label="Delivery workflow"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: token.marginXS,
+            padding: `${token.paddingXXS}px ${token.paddingSM}px`,
+            marginBottom: token.marginXS,
+            background: token.colorFillQuaternary,
+            border: `1px solid ${token.colorBorderSecondary}`,
+            borderRadius: token.borderRadius,
+            fontSize: token.fontSizeSM,
+            color: token.colorTextSecondary,
+          }}
+        >
+          <span style={{ fontWeight: token.fontWeightStrong }}>Workflow:</span>
+          {([
+            ['DRAFT', '1. Draft', 'No Stock Cut'],
+            ['CONFIRMED', '2. Confirmed', 'Stock Deducted & Invoice Ready'],
+            ['SHIPPED', '3. Shipped', 'Optional'],
+            ['DELIVERED', '4. Delivered', 'Final'],
+          ] as const).map(([stage, label, hint], index) => (
+            <React.Fragment key={stage}>
+              {index > 0 && <span aria-hidden="true" style={{ color: token.colorTextQuaternary }}>→</span>}
+              <span>
+                <span style={{ color: stageColors[stage].color, fontWeight: token.fontWeightStrong }}>{label}</span> ({hint})
+              </span>
+            </React.Fragment>
+          ))}
+        </div>
 
         {/* Custom ERP Table */}
         <Table
@@ -6014,30 +6105,27 @@ const SalesDeliveryManagement: React.FC = () => {
               Print Outward Gate Pass
             </Button>
           ),
-          detailItem && canConfirm && needsDeliveryConfirmation(detailItem) && (
-            <Button
-              key="confirm"
-              type="primary"
-              icon={<CheckOutlined />}
-              style={stageColors.CONFIRMED}
-              onClick={() => {
-                requestActionConfirmation(detailItem, 'confirm');
-              }}
-            >
-              Post Stock & Confirm
-            </Button>
-          ),
-          detailItem && canCreateInvoice && DISPATCHED_DN_STATUSES.has((detailItem.status || '').toUpperCase()) && (
+          ...(detailItem ? renderNextStepActions(detailItem, 'middle') : []),
+          detailItem && canCreateInvoice && !isDeliveryInvoiced(detailItem) && DISPATCHED_DN_STATUSES.has(deliveryStatus(detailItem.status)) && (
             <Button
               key="invoice"
               type="primary"
               icon={<FileTextOutlined />}
-              style={{ backgroundColor: '#ea580c', borderColor: '#ea580c' }}
+              onClick={() => requestActionConfirmation(detailItem, 'invoice')}
+            >
+              Create Invoice
+            </Button>
+          ),
+          detailItem && canViewInvoice && isDeliveryInvoiced(detailItem) && (
+            <Button
+              key="view-invoice"
+              icon={<FileTextOutlined />}
               onClick={() => {
-                requestActionConfirmation(detailItem, 'invoice');
+                setDetailVisible(false);
+                openLinkedInvoice(detailItem);
               }}
             >
-              Generate Sales Invoice
+              View Invoice
             </Button>
           ),
           <Button key="close" onClick={() => setDetailVisible(false)}>

@@ -154,8 +154,10 @@ export async function inspectDeliveryStock(
     actual.set(row.delivery_id, quantities);
   }
   for (const [id, document] of byId) {
-    const posted = actual.get(id);
-    if (!posted) continue;
+    const movements = actual.get(id);
+    if (!movements) continue;
+    // A fully reversed item nets to zero: it is not stock-out, so it must not count as a mismatch.
+    const posted = new Map([...movements].filter(([, quantity]) => quantity !== 0));
     const expected = new Map<string, number>();
     for (const line of document.lines) {
       const key = stockKey(line.itemId, line.warehouseId, line.uomId);

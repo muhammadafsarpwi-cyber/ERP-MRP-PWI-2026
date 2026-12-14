@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getCompanyAddressLine, getCompanyLogoUrl, getCompanyName, getCompanyProfile, getCompanyTaxLine } from '../../utils/companyProfile';
 import {
   Alert, Table, Button, Form, Input, Select, App,
@@ -18,7 +18,7 @@ import {
   ApartmentOutlined, SafetyCertificateOutlined, ExclamationCircleFilled, BellOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
 import { AdminOverrideNotice } from '../../components/shared/AdminOverrideNotice';
 import { formatDecimal } from '../../utils/numberFormat';
@@ -149,6 +149,8 @@ const SalesInvoiceManagement: React.FC = () => {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const navigate = useNavigate();
+  const location = useLocation();
+  const consumedOpenInvoiceKey = useRef<string | null>(null);
   const { can, canAny, isAdmin } = usePermission();
   const canCreate = can('sales.invoices.create');
   const canUpdate = can('sales.invoices.update');
@@ -836,6 +838,21 @@ const SalesInvoiceManagement: React.FC = () => {
       setDetailVisible(true);
     }
   };
+
+  // Opened from a Delivery Note ("View Invoice"): show that invoice's details once.
+  useEffect(() => {
+    const invoiceId = (location.state as { openInvoiceId?: string } | null)?.openInvoiceId;
+    if (!invoiceId || consumedOpenInvoiceKey.current === location.key) return;
+    consumedOpenInvoiceKey.current = location.key;
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    apiService
+      .get<any>(`/sales/invoices/${invoiceId}`)
+      .then((response) => {
+        setDetailItem(response?.data || response);
+        setDetailVisible(true);
+      })
+      .catch(() => message.error('Failed to open the linked invoice'));
+  }, [location, navigate, message]);
 
   const handlePrintFormalInvoice = async (record?: any) => {
     const target = record || detailItem;
