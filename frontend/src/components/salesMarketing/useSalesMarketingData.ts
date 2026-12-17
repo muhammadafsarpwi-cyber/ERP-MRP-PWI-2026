@@ -170,5 +170,8 @@ export function useSalesMarketingData() {
     [loadLookups],
   );
 
-  return { summary, loading, error, customers, apply, scopeFor, holidays: holidayList };
+  /** Division id of Spoke / Control Cable for this company (after lookups load). */
+  const divisionIdFor = useCallback((code: 'SPI' | 'CCD') => divisionIds.current[code], []);
+
+  return { summary, loading, error, customers, apply, scopeFor, holidays: holidayList, divisionIdFor };
 }

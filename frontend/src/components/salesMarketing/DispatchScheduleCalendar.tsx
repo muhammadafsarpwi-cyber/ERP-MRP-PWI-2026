@@ -1,13 +1,25 @@
 /* ─────────────────────────────────────────────────────────────────────────────
  * Monthly Dispatch & Delivery Schedule Calendar.
- * Past dates: posted Delivery Notes per day. Open dates: open sales orders by
- * their expected delivery date. Sundays and factory holidays carry a gold mark.
- * Reads only GET /sales/deliveries and GET /sales/orders.
+ * - Posted Delivery Notes per day (emerald)
+ * - Open sales orders on their expected delivery date (indigo, crimson when overdue)
+ * - Saved customer delivery plan drops (indigo, solid)
+ * - Sundays and factory holidays (gold)
+ * Reads GET /sales/deliveries, GET /sales/orders and /sales/delivery-plans.
  * ──────────────────────────────────────────────────────────────────────────── */
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { Button, DatePicker, Empty, Modal, Spin, Table, Tag, theme } from 'antd';
-import { CalendarOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { App as AntApp, Button, DatePicker, Empty, Modal, Popconfirm, Space, Spin, Table, Tag, Tooltip, theme } from 'antd';
+import type { GlobalToken } from 'antd';
+import {
+  CalendarOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  LeftOutlined,
+  PlusOutlined,
+  RightOutlined,
+  WhatsAppOutlined,
+} from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import {
   addQty,
@@ -24,7 +36,20 @@ import {
   type HolidayLike,
   type QtyByDivision,
 } from './salesMarketingData';
-import { fetchPaged } from './useSalesMarketingData';
+import { fetchPaged, type CustomerOption } from './useSalesMarketingData';
+import DeliveryPlanModal from './DeliveryPlanModal';
+import {
+  buildDeliveryPlanWhatsApp,
+  copyText,
+  deliveryPlanApi,
+  dropTotals,
+  ordinal,
+  packWordOf,
+  whatsAppUrl,
+  type DeliveryPlan,
+  type PlanDivision,
+  type PlanDrop,
+} from './deliveryPlans';
 
 /** Order statuses still waiting to be (fully) dispatched. */
 const OPEN_ORDER_STATUSES = 'Draft,Pending,New,Confirmed,Approved,Processing,In Production,Partially Shipped';
@@ -39,13 +64,21 @@ interface ScheduledOrder {
   value: number;
 }
 
+interface PlannedDrop {
+  plan: DeliveryPlan;
+  drop: PlanDrop;
+  index: number;
+}
+
 interface DayCell {
   date: string;
   inMonth: boolean;
   deliveries: DeliveryRec[];
   scheduled: ScheduledOrder[];
+  planned: PlannedDrop[];
   dispatchedQty: QtyByDivision;
   scheduledQty: QtyByDivision;
+  plannedQty: QtyByDivision;
   off: { kind: 'SUN' | 'HOLIDAY' | null; name?: string };
 }
 
@@ -71,24 +104,95 @@ const toScheduled = (r: any): ScheduledOrder | null => {
   };
 };
 
+// ===================== HIGH-CONTRAST BADGES =====================
+
+type Tone = 'dispatched' | 'scheduled' | 'planned' | 'overdue' | 'off';
+
+/**
+ * Tinted badge with deep ink from the same hue. Ant Design regenerates these
+ * palettes for dark themes (1 = surface tint, 9 = ink), so the pair keeps
+ * strong contrast in light, dark and custom palettes alike.
+ */
+const toneColors = (token: GlobalToken, tone: Tone) => {
+  switch (tone) {
+    case 'dispatched':
+      return { bg: token.green1, ink: token.green9, edge: token.green7 };
+    case 'overdue':
+      return { bg: token.red1, ink: token.red9, edge: token.red7 };
+    case 'off':
+      return { bg: token.gold2, ink: token.gold9, edge: token.gold7 };
+    case 'planned':
+      return { bg: token.geekblue2, ink: token.geekblue9, edge: token.geekblue7 };
+    case 'scheduled':
+    default:
+      return { bg: token.geekblue1, ink: token.geekblue9, edge: token.geekblue6 };
+  }
+};
+
+const CalBadge: React.FC<{ tone: Tone; dashed?: boolean; title?: string; children: React.ReactNode }> = ({ tone, dashed, title, children }) => {
+  const { token } = theme.useToken();
+  const c = toneColors(token, tone);
+  return (
+    <div
+      title={title}
+      style={{
+        fontSize: 11,
+        lineHeight: 1.35,
+        fontWeight: 600,
+        color: c.ink,
+        background: c.bg,
+        border: `1px ${dashed ? 'dashed' : 'solid'} ${c.edge}`,
+        borderLeft: `3px solid ${c.edge}`,
+        borderRadius: token.borderRadiusSM,
+        padding: '2px 5px',
+        fontVariantNumeric: 'tabular-nums',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+      }}
+    >
+      {children}
+    </div>
+  );
+};
+
+const LegendSwatch: React.FC<{ tone: Tone; label: string }> = ({ tone, label }) => {
+  const { token } = theme.useToken();
+  const c = toneColors(token, tone);
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <span style={{ width: 12, height: 12, borderRadius: 3, background: c.bg, border: `1px solid ${c.edge}`, borderLeft: `3px solid ${c.edge}` }} />
+      {label}
+    </span>
+  );
+};
+
+// ===================== COMPONENT =====================
+
 interface Props {
   filters: DashboardFilters;
   initialMonth: string;
   holidays: HolidayLike[];
+  customers: CustomerOption[];
   scopeFor: (filters: DashboardFilters) => Promise<Record<string, string>>;
+  divisionIdFor: (code: PlanDivision) => string | undefined;
 }
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holidays, scopeFor }) => {
+const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holidays, customers, scopeFor, divisionIdFor }) => {
   const { token } = theme.useToken();
+  const { message } = AntApp.useApp();
   const [month, setMonth] = useState<Dayjs>(dayjs(initialMonth).startOf('month'));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deliveries, setDeliveries] = useState<DeliveryRec[]>([]);
   const [scheduled, setScheduled] = useState<ScheduledOrder[]>([]);
-  const [openDay, setOpenDay] = useState<DayCell | null>(null);
+  const [plans, setPlans] = useState<DeliveryPlan[]>([]);
+  const [openDate, setOpenDate] = useState<string | null>(null);
+  const [planner, setPlanner] = useState<{ open: boolean; plan: DeliveryPlan | null; date: string }>({ open: false, plan: null, date: '' });
+  const [reloadKey, setReloadKey] = useState(0);
   const today = dayjs().format('YYYY-MM-DD');
+  const division = filters.division;
 
   useEffect(() => {
     setMonth(dayjs(initialMonth).startOf('month'));
@@ -103,17 +207,16 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
     (async () => {
       try {
         const scope = await scopeFor(filters);
-        const [dRows, oRows] = await Promise.all([
+        const [dRows, oRows, planRows] = await Promise.all([
           fetchPaged('/sales/deliveries', { ...scope, sortField: 'deliveryDate', sortOrder: 'DESC' }, 300, 'deliveryDate', start),
           fetchPaged('/sales/orders', { ...scope, status: OPEN_ORDER_STATUSES }, 500, '', start),
+          // Plans are optional: an older server without the endpoint just shows none.
+          deliveryPlanApi.list({ from: start, to: end, ...scope }).catch(() => [] as DeliveryPlan[]),
         ]);
         if (cancelled) return;
         setDeliveries(normaliseDeliveries(dRows).filter((d) => d.date >= start && d.date <= end));
-        setScheduled(
-          oRows
-            .map(toScheduled)
-            .filter((o): o is ScheduledOrder => Boolean(o) && o!.date >= start && o!.date <= end),
-        );
+        setScheduled(oRows.map(toScheduled).filter((o): o is ScheduledOrder => Boolean(o) && o!.date >= start && o!.date <= end));
+        setPlans(planRows);
       } catch (err: any) {
         if (!cancelled) setError(err?.message || 'Could not load the schedule.');
       } finally {
@@ -123,7 +226,17 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
     return () => {
       cancelled = true;
     };
-  }, [month, filters, scopeFor]);
+  }, [month, filters, scopeFor, reloadKey]);
+
+  const plannedDrops = useMemo<PlannedDrop[]>(
+    () =>
+      plans.flatMap((plan) =>
+        [...plan.drops]
+          .sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate))
+          .map((drop, index) => ({ plan, drop, index })),
+      ),
+    [plans],
+  );
 
   const cells = useMemo<DayCell[]>(() => {
     const first = month.startOf('month');
@@ -135,6 +248,7 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
       const date = d.format('YYYY-MM-DD');
       const dayDeliveries = deliveries.filter((x) => x.date === date);
       const dayScheduled = scheduled.filter((x) => x.date === date);
+      const dayPlanned = plannedDrops.filter((x) => x.drop.deliveryDate === date);
       const dispatchedQty = emptyQty();
       dayDeliveries.forEach((x) => addQty(dispatchedQty, x.division, x.qty));
       const scheduledQty = emptyQty();
@@ -142,25 +256,73 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
         scheduledQty.SPI += x.openQty.SPI;
         scheduledQty.CCD += x.openQty.CCD;
       });
+      const plannedQty = emptyQty();
+      dayPlanned.forEach((x) => addQty(plannedQty, x.plan.divisionCode, dropTotals(x.drop).qty));
       return {
         date,
         inMonth: d.month() === month.month(),
         deliveries: dayDeliveries,
         scheduled: dayScheduled,
+        planned: dayPlanned,
         dispatchedQty,
         scheduledQty,
+        plannedQty,
         off: offDayOf(date, holidays),
       };
     });
-  }, [month, deliveries, scheduled, holidays]);
+  }, [month, deliveries, scheduled, plannedDrops, holidays]);
+
+  const openDay = useMemo(() => cells.find((c) => c.date === openDate) || null, [cells, openDate]);
 
   const monthTotals = useMemo(() => {
     const q = emptyQty();
     deliveries.forEach((d) => addQty(q, d.division, d.qty));
-    return { count: deliveries.length, qty: q, scheduled: scheduled.length };
-  }, [deliveries, scheduled]);
+    return { count: deliveries.length, qty: q, scheduled: scheduled.length, planned: plannedDrops.length };
+  }, [deliveries, scheduled, plannedDrops]);
 
-  const division = filters.division;
+  const defaultPlanDivision: PlanDivision = division === 'CCD' ? 'CCD' : 'SPI';
+  const openPlanner = useCallback((date: string, plan: DeliveryPlan | null = null) => setPlanner({ open: true, plan, date }), []);
+
+  const shareText = async (plan: DeliveryPlan, mode: 'copy' | 'whatsapp') => {
+    const text = buildDeliveryPlanWhatsApp(plan);
+    if (mode === 'whatsapp') {
+      window.open(whatsAppUrl(text), '_blank', 'noopener');
+      return;
+    }
+    if (await copyText(text)) message.success('Schedule copied');
+    else message.error('Could not copy the schedule');
+  };
+
+  const deletePlan = async (plan: DeliveryPlan) => {
+    try {
+      await deliveryPlanApi.remove(plan.id);
+      message.success('Delivery plan deleted');
+      setReloadKey((k) => k + 1);
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Could not delete the delivery plan.');
+    }
+  };
+
+  const planActions = (plan: DeliveryPlan) => (
+    <Space size={4} wrap>
+      <Tooltip title="Send the schedule on WhatsApp">
+        <Button size="small" icon={<WhatsAppOutlined />} onClick={() => shareText(plan, 'whatsapp')}>
+          WhatsApp
+        </Button>
+      </Tooltip>
+      <Button size="small" icon={<CopyOutlined />} onClick={() => shareText(plan, 'copy')}>
+        Copy Schedule
+      </Button>
+      <Button size="small" icon={<EditOutlined />} onClick={() => openPlanner(plan.drops[0]?.deliveryDate || plan.planMonth, plan)}>
+        Edit
+      </Button>
+      <Popconfirm title="Delete this delivery plan?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => deletePlan(plan)}>
+        <Button size="small" danger icon={<DeleteOutlined />} />
+      </Popconfirm>
+    </Space>
+  );
+
+  const offTone = toneColors(token, 'off');
 
   return (
     <div
@@ -182,10 +344,10 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
           </div>
           <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
             {month.format('MMMM YYYY')} · {formatInt(monthTotals.count)} delivery notes · {formatTickerQty(monthTotals.qty, division)} dispatched ·{' '}
-            {formatInt(monthTotals.scheduled)} orders scheduled
+            {formatInt(monthTotals.scheduled)} orders scheduled · {formatInt(monthTotals.planned)} planned drops
           </div>
         </div>
-        <div className="smd-cal-nav" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div className="smd-cal-nav" style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <Button size="small" icon={<LeftOutlined />} aria-label="Previous month" onClick={() => setMonth((m) => m.subtract(1, 'month'))} />
           <DatePicker
             size="small"
@@ -200,26 +362,23 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
           <Button size="small" onClick={() => setMonth(dayjs().startOf('month'))}>
             This Month
           </Button>
+          <Button
+            size="small"
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => openPlanner(month.isSame(dayjs(), 'month') ? today : month.format('YYYY-MM-DD'))}
+          >
+            Add Delivery Plan
+          </Button>
         </div>
       </div>
 
       <div style={{ display: 'flex', gap: token.margin, fontSize: 11, color: token.colorTextSecondary, marginBottom: 8, flexWrap: 'wrap' }}>
-        <span>
-          <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: token.green6, marginRight: 4 }} />
-          Dispatched (posted DNs)
-        </span>
-        <span>
-          <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: token.colorPrimary, marginRight: 4 }} />
-          Scheduled delivery
-        </span>
-        <span>
-          <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: token.colorError, marginRight: 4 }} />
-          Overdue schedule
-        </span>
-        <span>
-          <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: token.gold6, marginRight: 4 }} />
-          Sunday / Holiday
-        </span>
+        <LegendSwatch tone="dispatched" label="Dispatched (posted DNs)" />
+        <LegendSwatch tone="planned" label="Planned delivery drop" />
+        <LegendSwatch tone="scheduled" label="Scheduled sales order" />
+        <LegendSwatch tone="overdue" label="Overdue schedule" />
+        <LegendSwatch tone="off" label="Sunday / Holiday" />
       </div>
 
       {error ? (
@@ -235,84 +394,83 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
                   fontWeight: 700,
                   textTransform: 'uppercase',
                   letterSpacing: 0.5,
-                  color: w === 'Sun' ? token.gold7 : token.colorTextTertiary,
-                  padding: '0 6px',
+                  padding: '3px 6px',
+                  borderRadius: token.borderRadiusSM,
+                  color: w === 'Sun' ? offTone.ink : token.colorTextTertiary,
+                  background: w === 'Sun' ? offTone.bg : 'transparent',
+                  border: w === 'Sun' ? `1px solid ${offTone.edge}` : '1px solid transparent',
                 }}
               >
                 {w}
               </div>
             ))}
-            {cells.map((c) => {
-              const hasData = c.deliveries.length > 0 || c.scheduled.length > 0;
+            {cells.map((c, idx) => {
+              const hasData = c.deliveries.length > 0 || c.scheduled.length > 0 || c.planned.length > 0;
               const isToday = c.date === today;
               const overdue = c.date < today;
+              const sundayColumn = idx % 7 === 6;
+              const clickable = c.inMonth || hasData;
               return (
                 <div
                   key={c.date}
                   className="smd-cal-cell"
-                  role={hasData ? 'button' : undefined}
-                  tabIndex={hasData ? 0 : undefined}
-                  onClick={() => hasData && setOpenDay(c)}
-                  onKeyDown={(e) => hasData && (e.key === 'Enter' || e.key === ' ') && setOpenDay(c)}
+                  role={clickable ? 'button' : undefined}
+                  tabIndex={clickable ? 0 : undefined}
+                  aria-label={`${dayjs(c.date).format('DD MMM YYYY')}${hasData ? ', has schedule' : ''}`}
+                  onClick={() => clickable && (hasData ? setOpenDate(c.date) : openPlanner(c.date))}
+                  onKeyDown={(e) => clickable && (e.key === 'Enter' || e.key === ' ') && (hasData ? setOpenDate(c.date) : openPlanner(c.date))}
                   style={{
-                    minHeight: 92,
+                    minHeight: 100,
                     padding: 6,
                     borderRadius: token.borderRadius,
-                    border: `1px solid ${isToday ? token.colorPrimary : token.colorBorderSecondary}`,
-                    background: c.off.kind ? token.gold1 : c.inMonth ? token.colorBgContainer : token.colorFillQuaternary,
-                    opacity: c.inMonth ? 1 : 0.5,
-                    cursor: hasData ? 'pointer' : 'default',
+                    border: `${isToday ? 2 : 1}px solid ${isToday ? token.colorPrimary : c.off.kind ? offTone.edge : token.colorBorderSecondary}`,
+                    background: c.off.kind || sundayColumn ? offTone.bg : c.inMonth ? token.colorBgContainer : token.colorFillQuaternary,
+                    opacity: c.inMonth ? 1 : 0.55,
+                    cursor: clickable ? 'pointer' : 'default',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 4,
-                    position: 'relative',
                     overflow: 'hidden',
                   }}
                 >
-                  {c.off.kind && (
-                    <span style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, background: token.gold6 }} />
-                  )}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontWeight: isToday ? 800 : 600, color: isToday ? token.colorPrimary : token.colorText, fontVariantNumeric: 'tabular-nums' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                    <span style={{ fontWeight: isToday ? 800 : 700, color: isToday ? token.colorPrimary : token.colorText, fontVariantNumeric: 'tabular-nums' }}>
                       {dayjs(c.date).date()}
                     </span>
                     {c.off.kind && (
-                      <span title={c.off.name} style={{ fontSize: 9, fontWeight: 700, color: token.gold7, letterSpacing: 0.4 }}>
+                      <span
+                        title={c.off.name}
+                        style={{
+                          fontSize: 9,
+                          fontWeight: 800,
+                          letterSpacing: 0.4,
+                          color: offTone.ink,
+                          border: `1px solid ${offTone.edge}`,
+                          borderRadius: 8,
+                          padding: '0 5px',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
                         {c.off.kind === 'SUN' ? 'SUN' : 'HOLIDAY'}
                       </span>
                     )}
                   </div>
                   {c.deliveries.length > 0 && (
-                    <div
-                      style={{
-                        fontSize: 11,
-                        lineHeight: 1.35,
-                        color: token.colorSuccessText,
-                        background: token.colorSuccessBg,
-                        borderRadius: token.borderRadiusSM,
-                        padding: '2px 5px',
-                      }}
-                    >
-                      <strong>{c.deliveries.length} {c.deliveries.length === 1 ? 'DN' : 'DNs'}</strong> · {formatTickerQty(c.dispatchedQty, division)}
-                    </div>
+                    <CalBadge tone="dispatched">
+                      {c.deliveries.length} {c.deliveries.length === 1 ? 'DN' : 'DNs'} · {formatTickerQty(c.dispatchedQty, division)}
+                    </CalBadge>
+                  )}
+                  {c.planned.length > 0 && (
+                    <CalBadge tone="planned" title={c.planned.map((p) => p.plan.customerName).join(', ')}>
+                      Plan: {c.planned.length} · {formatTickerQty(c.plannedQty, division)}
+                    </CalBadge>
                   )}
                   {c.scheduled.length > 0 && (
-                    <div
-                      style={{
-                        fontSize: 11,
-                        lineHeight: 1.35,
-                        color: overdue ? token.colorErrorText : token.colorPrimaryText,
-                        background: overdue ? token.colorErrorBg : token.colorPrimaryBg,
-                        border: `1px dashed ${overdue ? token.colorErrorBorder : token.colorPrimaryBorder}`,
-                        borderRadius: token.borderRadiusSM,
-                        padding: '2px 5px',
-                      }}
-                    >
-                      <strong>
-                        {overdue ? 'Overdue' : 'Scheduled'}: {c.scheduled.length}
-                      </strong>{' '}
-                      · {formatTickerQty(c.scheduledQty, division)}
-                    </div>
+                    <CalBadge tone={overdue ? 'overdue' : 'scheduled'} dashed={!overdue}>
+                      {overdue ? 'Overdue' : 'Scheduled'}: {c.scheduled.length} · {formatTickerQty(c.scheduledQty, division)}
+                    </CalBadge>
                   )}
                 </div>
               );
@@ -323,13 +481,95 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
 
       <Modal
         open={Boolean(openDay)}
-        onCancel={() => setOpenDay(null)}
-        footer={null}
-        width={760}
+        onCancel={() => setOpenDate(null)}
+        footer={
+          openDay ? (
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                const date = openDay.date;
+                setOpenDate(null);
+                openPlanner(date);
+              }}
+            >
+              Add Delivery Plan for this Date
+            </Button>
+          ) : null
+        }
+        width={820}
         title={openDay ? `${dayjs(openDay.date).format('dddd, DD MMM YYYY')}${openDay.off.kind ? ` · ${openDay.off.name}` : ''}` : ''}
       >
         {openDay && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: token.margin }}>
+            {openDay.planned.length > 0 && (
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Planned Deliveries ({openDay.planned.length})</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {openDay.planned.map(({ plan, drop, index }) => {
+                    const t = dropTotals(drop);
+                    const unit = plan.divisionCode === 'CCD' ? 'M' : 'GRS';
+                    const packWord = packWordOf(plan.divisionCode);
+                    const tone = toneColors(token, 'planned');
+                    return (
+                      <div
+                        key={`${plan.id}-${drop.deliveryDate}-${index}`}
+                        style={{
+                          border: `1px solid ${token.colorBorderSecondary}`,
+                          borderLeft: `4px solid ${tone.edge}`,
+                          borderRadius: token.borderRadius,
+                          padding: token.paddingSM,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <div>
+                            <div style={{ fontWeight: 700 }}>{plan.customerName}</div>
+                            <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+                              {ordinal(index + 1)} Delivery of {plan.drops.length} · {plan.title}
+                              {plan.salesOrderNumber ? ` · ${plan.salesOrderNumber}` : ''}
+                            </div>
+                          </div>
+                          {planActions(plan)}
+                        </div>
+                        <Table
+                          style={{ marginTop: 8 }}
+                          size="small"
+                          rowKey={(r) => `${r.lineNo ?? ''}-${r.itemName}`}
+                          pagination={false}
+                          dataSource={drop.items as any[]}
+                          columns={[
+                            { title: 'Item', dataIndex: 'itemName' },
+                            { title: `Quantity (${unit})`, align: 'right', render: (_: unknown, r: any) => formatInt(r.quantity) },
+                            { title: packWord, align: 'right', render: (_: unknown, r: any) => (r.packCount ?? '—') },
+                            {
+                              title: 'Weight (KG)',
+                              align: 'right',
+                              render: (_: unknown, r: any) => (r.weightKg !== null && r.weightKg !== undefined ? formatInt(r.weightKg) : '—'),
+                            },
+                          ]}
+                          summary={() => (
+                            <Table.Summary.Row>
+                              <Table.Summary.Cell index={0}>
+                                <strong>Total</strong>
+                              </Table.Summary.Cell>
+                              <Table.Summary.Cell index={1} align="right">
+                                <strong>{formatInt(t.qty)}</strong>
+                              </Table.Summary.Cell>
+                              <Table.Summary.Cell index={2} align="right">
+                                <strong>{t.packs.toLocaleString('en-US', { maximumFractionDigits: 2 })}</strong>
+                              </Table.Summary.Cell>
+                              <Table.Summary.Cell index={3} align="right">
+                                <strong>{t.weight.toLocaleString('en-US', { maximumFractionDigits: 2 })}</strong>
+                              </Table.Summary.Cell>
+                            </Table.Summary.Row>
+                          )}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             {openDay.deliveries.length > 0 && (
               <div>
                 <div style={{ fontWeight: 700, marginBottom: 6 }}>
@@ -372,11 +612,7 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
                     { title: 'Sales Order', dataIndex: 'number' },
                     { title: 'Customer', dataIndex: 'customerName' },
                     { title: 'Status', dataIndex: 'status', render: (s: string) => <Tag>{s}</Tag> },
-                    {
-                      title: 'Open Quantity',
-                      align: 'right',
-                      render: (_: unknown, r: ScheduledOrder) => formatTickerQty(r.openQty, division),
-                    },
+                    { title: 'Open Quantity', align: 'right', render: (_: unknown, r: ScheduledOrder) => formatTickerQty(r.openQty, division) },
                     { title: 'Order Value', align: 'right', render: (_: unknown, r: ScheduledOrder) => formatPkr(r.value) },
                   ]}
                 />
@@ -385,6 +621,20 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
           </div>
         )}
       </Modal>
+
+      <DeliveryPlanModal
+        open={planner.open}
+        plan={planner.plan}
+        defaultDate={planner.date || today}
+        defaultDivision={defaultPlanDivision}
+        customers={customers}
+        divisionIdFor={divisionIdFor}
+        onClose={() => setPlanner((p) => ({ ...p, open: false }))}
+        onSaved={() => {
+          setPlanner((p) => ({ ...p, open: false }));
+          setReloadKey((k) => k + 1);
+        }}
+      />
     </div>
   );
 };

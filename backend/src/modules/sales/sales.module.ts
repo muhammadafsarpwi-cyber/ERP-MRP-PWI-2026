@@ -47,6 +47,8 @@ import { SalesAnalyticsService } from './services/sales-analytics.service';
 import { SalesAnalyticsController } from './controllers/sales-analytics.controller';
 import { FinishedGoodsInventoryService } from './services/finished-goods-inventory.service';
 import { FinishedGoodsInventoryController } from './controllers/finished-goods-inventory.controller';
+import { SalesDeliveryPlanService } from './services/sales-delivery-plan.service';
+import { SalesDeliveryPlanController } from './controllers/sales-delivery-plan.controller';
 
 @Module({
   imports: [
@@ -85,6 +87,7 @@ import { FinishedGoodsInventoryController } from './controllers/finished-goods-i
     SalesQuotationController,
     SalesOrderController,
     SalesDeliveryController,
+    SalesDeliveryPlanController,
     SalesInvoiceController,
     SalesReturnController,
     SalesReceiptController,
@@ -95,6 +98,7 @@ import { FinishedGoodsInventoryController } from './controllers/finished-goods-i
     SalesQuotationService,
     SalesOrderService,
     SalesDeliveryService,
+    SalesDeliveryPlanService,
     SalesInvoiceService,
     SalesInvoiceBarcodeSubscriber,
     SalesReturnService,

@@ -140,7 +140,7 @@ export const ExecutiveLoadingState: React.FC<ExecutiveLoadingStateProps> = ({ ti
 const SalesMarketingDashboard: React.FC = () => {
   const { token } = theme.useToken();
   const { message } = AntApp.useApp();
-  const { summary, loading, error, customers, apply, scopeFor, holidays } = useSalesMarketingData();
+  const { summary, loading, error, customers, apply, scopeFor, holidays, divisionIdFor } = useSalesMarketingData();
   const [draftFilters, setDraftFilters] = useState<DashboardFilters>(DEFAULT_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState<DashboardFilters>(DEFAULT_FILTERS);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
@@ -246,7 +246,9 @@ const SalesMarketingDashboard: React.FC = () => {
               filters={appliedFilters}
               initialMonth={summary.period.end}
               holidays={holidays}
+              customers={customers}
               scopeFor={scopeFor}
+              divisionIdFor={divisionIdFor}
             />
           </div>
         ) : (
