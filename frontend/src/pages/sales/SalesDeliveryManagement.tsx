@@ -484,6 +484,82 @@ const calcCleanPackageCount = (
   return roundDelivery2(q);
 };
 
+/**
+ * WhatsApp packaging breakdown for a Delivery Challan, computed per line from
+ * each item's own pack size (e.g. 12 Coils × 250 M = 3,000 M) — the same
+ * breakdown the invoice description carries — never from an aggregate guess.
+ */
+const buildDeliveryWhatsAppPackaging = (
+  record: SalesDelivery,
+  divisionsList: Array<{ id: string; divisionCode: string; name: string }>,
+  fallbackUom: string,
+): { itemLines: string; packagingLabel: string; totalPackages: string } => {
+  const divId = record.divisionId || record.salesOrder?.divisionId || record.salesOrder?.division?.id;
+  const matchedDiv = divId ? divisionsList.find((d) => d.id === divId) : undefined;
+  const divHint = `${record.divisionCode || record.salesOrder?.division?.divisionCode || matchedDiv?.divisionCode || ''} ${
+    record.divisionName || record.salesOrder?.division?.name || matchedDiv?.name || ''
+  }`;
+  const isCcd = /DIV-002|CCD|CONTROL\s*CABLE|CABLE/i.test(divHint);
+  const isSpoke = /SPOKE|SPD|SPI|DIV-001/i.test(divHint);
+
+  const srcLines: any[] = Array.isArray(record.lines) ? record.lines : [];
+  const findSrcLine = (itemId?: string) => (itemId ? srcLines.find((l) => (l?.itemId || l?.item?.id) === itemId) : undefined);
+
+  type PkgRow = { label: string; qty: number; uom: string; pkgCount: number; pkgSize: number; pkgUnit: string };
+  const rows: PkgRow[] =
+    Array.isArray(record.itemsSummary) && record.itemsSummary.length > 0
+      ? record.itemsSummary.map((it) => {
+          const src = findSrcLine(it.itemId);
+          const uom = normalizeSalesUomCode(it.uom || src?.uom?.code || src?.uomCode) || fallbackUom;
+          const qty = Number(it.dispatchedQuantity || 0);
+          const rawSize = it.packagingSize || src?.packagingSize || src?.item?.packagingSize;
+          // Meter cable: trust the item's pack size, never back-solve it from a cached carton total.
+          const pkgSize = inferCleanPackagingSize(rawSize, uom, it.itemName, qty, uom === 'M' ? undefined : it.dispatchedCartons);
+          return {
+            label: `${it.itemCode || ''} ${it.itemName || 'Item'}`.trim(),
+            qty,
+            uom,
+            pkgSize,
+            pkgCount: calcCleanPackageCount(qty, pkgSize, uom, it.dispatchedCartons),
+            pkgUnit: formatPkgUnitLabel(it.packagingUnit || src?.packagingUnit || src?.item?.packagingUnit || (isCcd ? 'Coils' : ''), uom),
+          };
+        })
+      : srcLines.map((ln) => {
+          const uom = normalizeSalesUomCode(ln.uom?.code || ln.uomCode) || fallbackUom;
+          const qty = Number(ln.quantity || 0);
+          const name = ln.item?.name || ln.description || 'Item';
+          const pkgSize = inferCleanPackagingSize(ln.packagingSize || ln.item?.packagingSize, uom, name, qty, uom === 'M' ? undefined : ln.packageQuantity);
+          return {
+            label: `${ln.item?.itemCode || ln.itemCode || ''} ${name}`.trim(),
+            qty,
+            uom,
+            pkgSize,
+            pkgCount: calcCleanPackageCount(qty, pkgSize, uom, ln.packageQuantity),
+            pkgUnit: formatPkgUnitLabel(ln.packagingUnit || ln.item?.packagingUnit || (isCcd ? 'Coils' : ''), uom),
+          };
+        });
+
+  const itemLines =
+    rows.length > 0
+      ? rows
+          .slice(0, 8)
+          .map((r, idx) => {
+            const breakdown = r.pkgCount > 0 && r.pkgSize > 1 ? ` (${formatQtyClean(r.pkgCount)} ${r.pkgUnit} × ${formatQtyClean(r.pkgSize)} ${r.uom})` : '';
+            return `${idx + 1}. *${r.label}*${breakdown}: ${formatQtyClean(r.qty)} ${r.uom}`;
+          })
+          .join('\n')
+      : 'See Delivery Challan details.';
+
+  const totalCount = roundDelivery2(rows.reduce((s, r) => s + r.pkgCount, 0));
+  const packagingLabel = isCcd ? 'Total Coils' : isSpoke ? 'Total Cartons' : 'Total Packages';
+  const unitWord = isCcd ? 'Coils' : isSpoke ? 'Cartons' : rows[0]?.pkgUnit || 'Packages';
+  return {
+    itemLines,
+    packagingLabel,
+    totalPackages: totalCount > 0 ? `${formatQtyClean(totalCount)} ${unitWord}` : '—',
+  };
+};
+
 const extractSocTokenFromText = (raw?: string | null): string | undefined => {
   if (!raw) return undefined;
   const bracketMatch = String(raw).match(/\[SOC:\s*([^\]]+)\]/i);
@@ -4217,23 +4293,7 @@ const SalesDeliveryManagement: React.FC = () => {
                     (cust as any)?.companyName ||
                     'Customer';
                   const q = computeDeliveryQuantities(record, divisions);
-                  const itemLines = Array.isArray(record.itemsSummary) && record.itemsSummary.length > 0
-                    ? record.itemsSummary
-                        .slice(0, 8)
-                        .map(
-                          (it, idx) =>
-                            `${idx + 1}. *${it.itemCode || ''} ${it.itemName || 'Item'}*: ${formatQtyClean(Number(it.dispatchedQuantity || 0))} ${normalizeSalesUomCode(it.uom) || q.uom}`,
-                        )
-                        .join('\n')
-                    : Array.isArray(record.lines) && record.lines.length > 0
-                      ? record.lines
-                          .slice(0, 8)
-                          .map(
-                            (ln: any, idx: number) =>
-                              `${idx + 1}. *${ln.description || ln.item?.name || 'Item'}*: ${formatQtyClean(Number(ln.quantity || 0))} ${normalizeSalesUomCode(ln.uom?.code || ln.uomCode) || q.uom}`,
-                          )
-                          .join('\n')
-                      : 'See Delivery Challan details.';
+                  const pkg = buildDeliveryWhatsAppPackaging(record, divisions, q.uom);
                   openWhatsAppWithTemplate(
                     '[DN-GP]',
                     {
@@ -4248,8 +4308,9 @@ const SalesDeliveryManagement: React.FC = () => {
                       carrier: record.carrier || '—',
                       vehicle_no: record.trackingNumber || '—',
                       total_qty: `${formatQtyClean(q.dispQty)} ${q.uom}`,
-                      total_cartons: q.dispCtn > 0 ? `${formatQtyClean(q.dispCtn)} ${q.pkgUnit}` : '—',
-                      items: itemLines,
+                      packaging_label: pkg.packagingLabel,
+                      total_cartons: pkg.totalPackages,
+                      items: pkg.itemLines,
                     },
                     (cust as any)?.phone,
                   );

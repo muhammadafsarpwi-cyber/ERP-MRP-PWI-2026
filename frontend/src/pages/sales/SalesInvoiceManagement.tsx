@@ -1118,7 +1118,17 @@ const SalesInvoiceManagement: React.FC = () => {
           ...(record as any).items.slice(0, 6).map((it: any, idx: number) => {
             const name = it.description || it.item?.name || it.itemName || `Item ${idx + 1}`;
             const qty = formatDecimal(Number(it.quantity || 0));
-            const uom = it.uom?.code || it.uomCode || '';
+            // Same unit the challan prints; fall back to the "(12 Coils × 250 M)" breakdown in the description.
+            const descUom = String(name).match(/×\s*[\d.,]+\s*([A-Za-z]+)\s*\)/)?.[1] || '';
+            const uom =
+              it.uom?.code ||
+              it.uomCode ||
+              (typeof it.uom === 'string' ? it.uom : '') ||
+              it.unit ||
+              it.item?.salesUom?.code ||
+              it.item?.baseUom?.code ||
+              descUom ||
+              '';
             return `• ${name}: ${qty}${uom ? ` ${uom}` : ''}`;
           }),
         ].join('\n')
