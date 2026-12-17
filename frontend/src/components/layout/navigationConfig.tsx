@@ -274,6 +274,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     color: 'purple',
     children: [
       { key: '/sales/analytics', label: 'Sales Intelligence', icon: DashboardOutlined, color: 'purple', permissions: ['sales.analytics.view'] },
+      { key: '/sales/marketing-dashboard', label: 'Sales & Marketing Dashboard', icon: RiseOutlined, color: 'purple', permissions: ['sales.analytics.view'] },
       { key: '/sales/finished-goods', label: 'Finished Goods Inventory', icon: DatabaseOutlined, color: 'purple', permissions: ['sales.finished_goods.view'] },
       { key: '/sales/quotations', label: 'Quotations', icon: AppstoreOutlined, color: 'purple', permissions: ['sales.quotations.view'] },
       { key: '/sales/orders', label: 'Sales Orders', icon: ShoppingCartOutlined, color: 'purple', permissions: ['sales.orders.view'] },

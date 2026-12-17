@@ -56,6 +56,7 @@ import {
   SalesAnalyticsDashboard,
   FinishedGoodsInventory,
 } from './pages/sales';
+import SalesMarketingDashboard from './pages/sales/SalesMarketingDashboard';
 import {
   Inventory,
   InventoryPolicyManagement,
@@ -219,6 +220,7 @@ const App: React.FC = () => {
                   <Route path="/customers/analytics" element={<CustomerAnalytics />} />
                   <Route path="/sales/analytics" element={<SalesAnalyticsDashboard />} />
                   <Route path="/sales/dashboard" element={<Navigate to="/sales/analytics" replace />} />
+                  <Route path="/sales/marketing-dashboard" element={<SalesMarketingDashboard />} />
                   <Route path="/sales/finished-goods" element={<FinishedGoodsInventory />} />
                   <Route path="/sales/quotations" element={<SalesQuotationManagement />} />
                   <Route path="/sales/orders" element={<SalesOrderManagement />} />
