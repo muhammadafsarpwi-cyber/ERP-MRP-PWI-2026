@@ -498,6 +498,11 @@ export interface ReportLine {
    *  what every surface prints AND what achievement is divided by, so Σ
    *  target, Σ actual and Achievement % always reconcile. */
   target: number;
+  /** The configured / entered target before the Packing bench-rate
+   *  override (`PACKING_HOURLY_TARGET_PCS × hours`) replaced `target`.
+   *  Set only on lines that override touched; the Director WhatsApp summary
+   *  reads it so it never reports a synthesised target. */
+  configuredTarget?: number;
   actual: number;
   perUnitWeight: string;
   actualKg: number | null;
@@ -1222,6 +1227,7 @@ export function buildDailyProductionReport(
           const totalActual = groupLines.reduce((sum, l) => sum + l.actual, 0);
           groupLines.forEach((l) => {
             const share = totalActual > 0 ? l.actual / totalActual : 1 / groupLines.length;
+            if (l.configuredTarget === undefined) l.configuredTarget = l.target;
             l.target = Math.round(shiftPackingTarget * share);
             l.standardTarget = shiftPackingTarget;
             l.targetPerHour = PACKING_HOURLY_TARGET_PCS;
@@ -2708,6 +2714,51 @@ function applyTemplateTokens(template: string, replacements: Record<string, stri
 }
 
 /**
+ * Process-sequence rank of a stage for the Director summary only:
+ *   Control Cable — Flattening → Spiral → PVC → Packing → Cutting & Packing
+ *   Spoke         — Straightener → Swagging → Spoke → Spoke Plating → Spoke Packing
+ * Checked most-specific first so "Spoke Plating" / "Spoke Packing" do not
+ * fall into "Spoke", and "Cutting & Packing" lands after plain Packing.
+ * Unknown stages sort after the sequence (stable by original order).
+ */
+function directorStageRank(name: string): number {
+  const n = String(name ?? '').toLowerCase();
+  if (n.includes('cutting')) return 5;
+  if (n.includes('flatten') || n.includes('straighten')) return 0;
+  if (n.includes('spiral') || n.includes('swag')) return 1;
+  if (n.includes('pvc')) return 2;
+  if (n.includes('plating')) return 3;
+  if (n.includes('pack')) return 4;
+  if (n.includes('spoke')) return 2;
+  return 6;
+}
+
+/** Drops an Item / WIP code (e.g. `CCD-FGR-011`, `WIP-PVC-006`) from a label. */
+function stripItemCode(label: string, code: string): string {
+  let out = String(label ?? '').trim();
+  const c = String(code ?? '').trim();
+  if (c && out !== c) {
+    out = out.split(`(${c})`).join('').trim();
+    if (out.startsWith(c)) out = out.slice(c.length).replace(/^[\s\-–:|]+/, '').trim();
+    if (out.endsWith(c)) out = out.slice(0, -c.length).replace(/[\s\-–:|]+$/, '').trim();
+  }
+  // A leading code-shaped token such as `FLAT-STRIP-002 - ` (only when a name follows).
+  out = out.replace(/^[A-Z]{2,}(?:-[A-Z0-9.]+)+\s*[-–:|]\s*(?=\S)/, '').trim();
+  return out;
+}
+
+/** Fixed two decimals with thousand separators: 2.37, 0.05, 1,234.00. */
+function fixed2(value: number): string {
+  return (Number.isFinite(value) ? value : 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+/** Token value meaning "drop the whole template line this token sits on". */
+const OMIT_LINE = '\u0000OMIT_LINE\u0000';
+
+/**
  * Builds the concise Executive Department Summary WhatsApp message for Directors
  * from the filtered DailyProductionReport model using Settings -> WhatsApp Messages templates.
  */
@@ -2720,52 +2771,84 @@ export function buildDirectorSummaryWhatsApp(
   const deptTemplate = customTemplates?.deptTemplate?.trim() || stored.deptTemplate;
 
   const kpis = executiveKpis(model);
-  const deptBlocks: string[] = [];
+  const ordered = model.sections
+    .map((section, idx) => ({ section, kpi: kpis[idx], idx }))
+    .filter((s) => !!s.kpi)
+    .sort((a, b) => directorStageRank(a.section.name) - directorStageRank(b.section.name) || a.idx - b.idx);
 
-  model.sections.forEach((section, idx) => {
-    const kpi = kpis[idx];
-    if (!kpi) return;
+  const deptBlocks: string[] = [];
+  ordered.forEach(({ section, kpi }, position) => {
     const deptUom = resolveSectionPrimaryUom(section);
     const itemUomMap = buildSectionItemUomMap(section, deptUom);
     const totals = section.totals;
     const isCount =
       deptUom === 'PCS' || deptUom === 'PC' || deptUom === 'PIECES' || deptUom === 'GRS' || deptUom === 'CTN';
-    const rejQtyText = isCount ? kpi.partRejectPcs : formatNumber(totals.rejection, 2);
-    const rejKgText = formatNumber(totals.rejectionKg, 2);
+    const isKg = deptUom === 'KG' || deptUom === 'KGS';
 
+    /* Target = only what was configured / entered. The Packing bench-rate
+     * override (22,500 /h × shift hours) is a report-side estimate, never a
+     * configured target, so the Director message reads the pre-override value. */
+    const target = section.lines.reduce((sum, l) => sum + (l.configuredTarget ?? l.target ?? 0), 0);
+    const achievement = target > 0 ? (totals.actual / target) * 100 : null;
     const achText =
-      totals.achievement != null
-        ? `${totals.achievement >= ACHIEVEMENT_THRESHOLD ? '▲' : '▼'} ${totals.achievement.toFixed(1)}%`
-        : '—';
+      achievement != null
+        ? `${achievement >= ACHIEVEMENT_THRESHOLD ? '▲' : '▼'} ${achievement.toFixed(1)}%`
+        : '';
+
+    /* Part Rejection: two decimals; a KG stage shows the KG figure once. */
+    const rejQty = toNum(totals.rejection);
+    const rejKg = toNum(totals.rejectionKg);
+    const hasRejQty = Math.round(rejQty * 100) !== 0;
+    const hasRejKg = Math.round(rejKg * 100) !== 0;
+    let partRejection = OMIT_LINE;
+    if (isKg) {
+      const kg = hasRejKg ? rejKg : rejQty;
+      if (Math.round(kg * 100) !== 0) partRejection = `${fixed2(kg)} KG`;
+    } else if (hasRejQty || hasRejKg) {
+      const qtyText = isCount ? formatNumber(Math.round(rejQty), 0) : fixed2(rejQty);
+      partRejection = hasRejQty
+        ? `${qtyText} ${deptUom}${hasRejKg ? ` (${fixed2(rejKg)} KG)` : ''}`
+        : `${fixed2(rejKg)} KG`;
+    }
+
+    const scrapKg = toNum(totals.processScrapKg);
+    const processScrap = Math.round(scrapKg * 100) !== 0 ? `${fixed2(scrapKg)} KG` : OMIT_LINE;
 
     const itemRowLines: string[] = [];
     for (const item of kpi.items) {
+      const qty = Number(String(item.actualPcs).replace(/,/g, ''));
+      if (!(Number.isFinite(qty) && qty !== 0)) continue;
       const itemUom = itemUomMap.get(item.code) || deptUom;
-      const itemLabel =
-        item.name && item.name !== item.code
-          ? `${item.code} (${item.name})`
-          : item.code;
-      itemRowLines.push(`  ▪ ${itemLabel}: *${item.actualPcs} ${itemUom}*`);
+      const name = stripItemCode(item.name || '', item.code) || item.code;
+      itemRowLines.push(`  ▪ ${name}: ${item.actualPcs} ${itemUom}`);
     }
 
-    const block = applyTemplateTokens(deptTemplate, {
-      '{index}': String(idx + 1),
+    let tpl = deptTemplate;
+    if (!achText) tpl = tpl.replace(/\s*\(\s*\{achievement\}\s*\)/g, '');
+    const block = applyTemplateTokens(tpl, {
+      '{index}': String(position + 1),
       '{department}': kpi.name,
-      '{target}': `${kpi.target} ${deptUom}`,
+      '{target}': target > 0 ? `${formatNumber(target, 2)} ${deptUom}` : '0',
       '{actual}': `${kpi.actual} ${deptUom}`,
       '{achievement}': achText,
-      '{part_rejection}': `${rejQtyText} ${deptUom} (${rejKgText} KG)`,
-      '{process_scrap}': `${kpi.processScrapKg} (${kpi.rejectionPct})`,
+      '{part_rejection}': partRejection,
+      '{process_scrap}': processScrap,
       '{item_rows}': itemRowLines.length > 0 ? itemRowLines.join('\n') : '  ▪ —',
-    });
+    })
+      .split('\n')
+      .filter((line) => !line.includes(OMIT_LINE))
+      .join('\n');
 
     deptBlocks.push(block);
   });
 
-  return applyTemplateTokens(mainTemplate, {
-    '{company}': getCompanyName(),
-    '{division}': model.divisionName,
-    '{date}': formatDirectorSummaryDate(model.dateLabel),
-    '{department_blocks}': deptBlocks.join('\n\n'),
+  /* Through the shared renderer so {generated_by} becomes the signed-in
+   * user's name (and {operator_name} resolves) exactly like every other
+   * WhatsApp message; it falls back to "—" when no user is signed in. */
+  return renderWhatsAppTemplate(mainTemplate, {
+    company: getCompanyName(),
+    division: model.divisionName,
+    date: formatDirectorSummaryDate(model.dateLabel),
+    department_blocks: deptBlocks.join('\n\n'),
   });
 }
