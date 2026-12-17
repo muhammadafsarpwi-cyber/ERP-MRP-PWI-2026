@@ -34,6 +34,7 @@ import {
   packUnitFor,
   packUnitWord,
   diagonalExpandIcon,
+  SA_TABLE_EXPANDABLE,
   sellingUnitOf,
   divisionLabel,
   formatQtyParts,
@@ -2447,6 +2448,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       }
                     >
                       <Table
+                        expandable={SA_TABLE_EXPANDABLE}
                         size="small"
                         dataSource={topCustomers}
                         rowKey={(r: any) => `${r.customerId}_${r.__divisionId || ''}`}
@@ -2541,6 +2543,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       }
                     >
                       <Table
+                        expandable={SA_TABLE_EXPANDABLE}
                         size="small"
                         dataSource={topItems}
                         rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
@@ -2691,6 +2694,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                 </Row>
 
                 <Table
+                  expandable={SA_TABLE_EXPANDABLE}
                   dataSource={customerViewMode === 'rankings' ? customerRankings : customerAnalytics}
                   columns={customerViewMode === 'rankings' ? rankingColumns : customerColumns}
                   rowKey={(r: any) => `${r.customerId}_${r.__divisionId || ''}`}
@@ -2709,6 +2713,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                 <SectionCaption>Finished goods sales performance and stock</SectionCaption>
 
                 <Table
+                  expandable={SA_TABLE_EXPANDABLE}
                   dataSource={itemAnalytics}
                   columns={itemColumns}
                   rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
@@ -2844,6 +2849,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                                   ORDER ITEM BREAKDOWN ({record.orderNumber})
                                 </div>
                                 <Table
+                                  expandable={SA_TABLE_EXPANDABLE}
                                   dataSource={record.items}
                                   rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
                                   pagination={false}
@@ -2925,6 +2931,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       }
                     >
                       <Table
+                        expandable={SA_TABLE_EXPANDABLE}
                         dataSource={fgAvailability}
                         columns={fgPlanningColumns}
                         rowKey={(r: any) => `${r.itemId}_${r.__divisionId || ''}`}
@@ -2977,6 +2984,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                 </Row>
 
                 <Table
+                  expandable={SA_TABLE_EXPANDABLE}
                   dataSource={outstandingReport}
                   columns={outstandingColumns}
                   rowKey={(r: any) => `${r.customerId}_${r.__divisionId || ''}`}
@@ -3032,6 +3040,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
 
             <Title level={5}>Chronological Ledger Entries</Title>
             <Table
+              expandable={SA_TABLE_EXPANDABLE}
               size="small"
               loading={statementLoading}
               dataSource={statementEntries}

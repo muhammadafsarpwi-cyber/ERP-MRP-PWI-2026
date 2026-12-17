@@ -31,7 +31,7 @@ import { formatDecimal } from '../../utils/numberFormat';
 import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 import { TableColumnSelector, useColumnVisibility } from '../../components/shared/TableColumnSelector';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
-import { ExecutiveKpiCard, usePrintMode, diagonalExpandIcon } from './salesAnalyticsUi';
+import { ExecutiveKpiCard, usePrintMode, diagonalExpandIcon, SA_TABLE_EXPANDABLE } from './salesAnalyticsUi';
 import { sectionFromRecords, type ReportSection } from './salesAnalyticsExport';
 import {
   buildCustomerItemDispatchMatrix,
@@ -1047,6 +1047,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
       <Spin spinning={isLoading}>
         {viewMode === 'billing' && billingColumns ? (
           <Table<any>
+            expandable={SA_TABLE_EXPANDABLE}
             size="small"
             rowKey={(r) => `${r.customerId}_${r.itemId}`}
             dataSource={filteredBillingRows}
@@ -1084,6 +1085,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
                   }}
                 >
                   <Table<MatrixCell>
+                    expandable={SA_TABLE_EXPANDABLE}
                     size="small"
                     rowKey="key"
                     dataSource={record.items}
@@ -1122,6 +1124,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
                   }}
                 >
                   <Table<MatrixCell>
+                    expandable={SA_TABLE_EXPANDABLE}
                     size="small"
                     rowKey="key"
                     dataSource={record.customers}

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { theme } from 'antd';
-import { ArrowRightOutlined, ArrowsAltOutlined, ShrinkOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined } from '@ant-design/icons';
 import { resolvePackConfig } from './orderCommandFilters.util';
 import './SalesAnalytics.css';
 
@@ -240,6 +240,29 @@ export const packUnitWord = (packUnit: string): string => (packUnit === 'CTN' ? 
 
 // ===================== EXPANDABLE ROWS =====================
 
+/** Bold two-way diagonal arrow: outward (↖↘) to expand, inward (↘↖) to collapse. */
+const DiagonalArrowsSvg: React.FC<{ expanded: boolean }> = ({ expanded }) => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable="false">
+    {expanded ? (
+      <>
+        {/* Inward: arrows point to the centre */}
+        <path d="M3 3l7 7" />
+        <path d="M10 4.5V10H4.5" />
+        <path d="M21 21l-7-7" />
+        <path d="M14 19.5V14h5.5" />
+      </>
+    ) : (
+      <>
+        {/* Outward: arrows point to the corners */}
+        <path d="M10 10L3.5 3.5" />
+        <path d="M3.5 9V3.5H9" />
+        <path d="M14 14l6.5 6.5" />
+        <path d="M20.5 15v5.5H15" />
+      </>
+    )}
+  </svg>
+);
+
 const DiagonalExpandButton: React.FC<{ expanded: boolean; onClick: (e: React.MouseEvent<HTMLElement>) => void }> = ({
   expanded,
   onClick,
@@ -250,6 +273,7 @@ const DiagonalExpandButton: React.FC<{ expanded: boolean; onClick: (e: React.Mou
       type="button"
       className="sa-expand-btn sa-no-print"
       aria-label={expanded ? 'Collapse row' : 'Expand row'}
+      aria-expanded={expanded}
       title={expanded ? 'Collapse' : 'Expand'}
       onClick={(e) => {
         e.stopPropagation();
@@ -259,19 +283,22 @@ const DiagonalExpandButton: React.FC<{ expanded: boolean; onClick: (e: React.Mou
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
-        width: 22,
-        height: 22,
+        width: 24,
+        height: 24,
+        minWidth: 24,
         padding: 0,
         cursor: 'pointer',
-        borderRadius: token.borderRadiusSM,
+        verticalAlign: 'middle',
+        borderRadius: 999,
         border: `1px solid ${expanded ? token.colorPrimary : token.colorBorder}`,
-        background: expanded ? token.colorPrimaryBg : token.colorBgContainer,
-        color: expanded ? token.colorPrimary : token.colorTextSecondary,
-        fontSize: 12,
-        lineHeight: 1,
+        background: expanded ? token.colorPrimary : token.colorBgContainer,
+        color: expanded ? token.colorTextLightSolid : token.colorPrimary,
+        boxShadow: token.boxShadowTertiary,
+        transition: `all ${token.motionDurationMid}`,
+        lineHeight: 0,
       }}
     >
-      {expanded ? <ShrinkOutlined /> : <ArrowsAltOutlined />}
+      <DiagonalArrowsSvg expanded={expanded} />
     </button>
   );
 };
@@ -286,9 +313,18 @@ export function diagonalExpandIcon<T>(props: {
   record: T;
   onExpand: (record: T, e: React.MouseEvent<HTMLElement>) => void;
 }): React.ReactNode {
-  if (!props.expandable) return <span style={{ display: 'inline-block', width: 22 }} />;
+  if (!props.expandable) return <span style={{ display: 'inline-block', width: 24 }} />;
   return <DiagonalExpandButton expanded={props.expanded} onClick={(e) => props.onExpand(props.record, e)} />;
 }
+
+/**
+ * `expandable` for every table on the page that has no row expansion of its
+ * own: if rows ever carry `children` (tree data), they still get the diagonal
+ * arrow, never antd's + / − square.
+ */
+export const SA_TABLE_EXPANDABLE: { expandIcon: (props: any) => React.ReactNode } = {
+  expandIcon: (props) => diagonalExpandIcon(props),
+};
 
 /** Uppercase section caption used above KPI rows. */
 export const SectionCaption: React.FC<{ children: React.ReactNode; extra?: React.ReactNode }> = ({ children, extra }) => (

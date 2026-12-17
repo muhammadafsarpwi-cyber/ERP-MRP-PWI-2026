@@ -4,7 +4,7 @@ import { InboxOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { formatDecimal } from '../../utils/numberFormat';
-import { SectionCaption, formatQtyParts, packUnitWord } from './salesAnalyticsUi';
+import { SectionCaption, formatQtyParts, packUnitWord, SA_TABLE_EXPANDABLE } from './salesAnalyticsUi';
 import { filterFgrRows, fgrPackUnitOf, fgrUnitOf, summarizeFgr, type FgrRow } from './fulfillmentView.util';
 
 interface FgrAvailablePanelProps {
@@ -210,6 +210,7 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
         }
       >
         <Table<FgrRow>
+          expandable={SA_TABLE_EXPANDABLE}
           dataSource={visible}
           columns={columns}
           rowKey={(r) => `${r.__divisionId || ''}_${r.socNo || 'SAFETY'}_${r.itemId}_${r.packingStyle}`}
