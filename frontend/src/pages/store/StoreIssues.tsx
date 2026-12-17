@@ -77,6 +77,7 @@ import {
   triggerDownloadBlob,
   type StoreIssueExportRow,
 } from '../../utils/storeIssueExport';
+import { exportStoreIssuesPdf } from './storeIssuesPdf';
 import './storeResponsive.css';
 import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
 import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
@@ -173,6 +174,8 @@ const StoreIssues: React.FC = () => {
   const [filterDivisionId, setFilterDivisionId] = useState<string | undefined>(undefined);
   const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
   const [customDateRange, setCustomDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
+  // SIN list: notes whose full item list is expanded past the first 5 lines.
+  const [expandedItemRows, setExpandedItemRows] = useState<Set<string>>(() => new Set());
 
   // Dialog & Form states
   const [modalOpen, setModalOpen] = useState(false);
@@ -1107,85 +1110,63 @@ const StoreIssues: React.FC = () => {
   const postedCount = data.filter((d) => d.status === 'POSTED').length;
   const cancelledCount = data.filter((d) => d.status === 'CANCELLED').length;
 
-  const renderIssuedItemStack = (line: any) => {
+  // One compact line per issued item: [CODE] NAME — QTY UOM (ellipsis + full tooltip).
+  const renderIssuedItemLine = (line: any) => {
     const codeStr = String(line.itemCode || '').trim();
-    const rawName = String(line.itemName || codeStr || '—').trim();
-    const parenIdx = rawName.indexOf('(');
-    const mainName = parenIdx > 0 ? rawName.slice(0, parenIdx).trim() : rawName;
-    const specPart = parenIdx > 0 ? rawName.slice(parenIdx).trim() : '';
+    const nameStr = String(line.itemName || codeStr || '—').trim();
     const qtyNum = Number(line.quantity || 0);
     const qtyLabel = `${Number.isInteger(qtyNum) ? qtyNum.toLocaleString('en-US') : Number(qtyNum.toFixed(2)).toLocaleString('en-US')}${line.uomCode ? ` ${line.uomCode}` : ''}`;
+    const fullText = `${codeStr ? `[${codeStr}] ` : ''}${nameStr} — ${qtyLabel}`;
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-        {/* Line 1 (Top): Bold Orange Item Code pill + Quantity badge */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <Tooltip title={fullText} mouseEnterDelay={0.4}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', minWidth: 0, lineHeight: '20px' }}>
           {codeStr && (
             <span
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
+                flexShrink: 0,
                 color: token.colorWarningText,
                 background: token.colorWarningBg,
                 border: `1px solid ${token.colorWarningBorder}`,
                 fontWeight: 700,
-                fontSize: 12,
-                lineHeight: '18px',
-                padding: '0 7px',
-                borderRadius: 5,
-                letterSpacing: '0.02em',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: 11,
+                lineHeight: '16px',
+                padding: '0 5px',
+                borderRadius: token.borderRadiusSM,
+                fontFamily: token.fontFamilyCode,
               }}
             >
               {codeStr}
             </span>
           )}
-          <Tag
-            color="blue"
+          <span
             style={{
-              margin: 0,
+              flex: 1,
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: token.colorText,
+            }}
+          >
+            {nameStr}
+          </span>
+          <span
+            style={{
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
+              fontSize: 12,
               fontWeight: 700,
-              fontSize: 11,
-              lineHeight: '18px',
-              padding: '0 7px',
-              borderRadius: 10,
+              color: token.colorPrimary,
               fontVariantNumeric: 'tabular-nums',
             }}
           >
-            {qtyLabel}
-          </Tag>
-        </div>
-
-        {/* Line 2 (Middle): Main Item Name before '(' */}
-        <span
-          style={{
-            fontWeight: 700,
-            fontSize: 13,
-            lineHeight: 1.3,
-            color: token.colorText,
-            whiteSpace: 'normal',
-            wordBreak: 'break-word',
-          }}
-        >
-          {mainName}
-        </span>
-
-        {/* Line 3 (Bottom): Full bracketed specification starting at '(' */}
-        {specPart && (
-          <span
-            style={{
-              fontSize: 11.5,
-              fontWeight: 600,
-              lineHeight: 1.3,
-              color: token.colorTextSecondary,
-              whiteSpace: 'normal',
-              wordBreak: 'break-word',
-            }}
-          >
-            {specPart}
+            — {qtyLabel}
           </span>
-        )}
-      </div>
+        </div>
+      </Tooltip>
     );
   };
 
@@ -1248,6 +1229,30 @@ const StoreIssues: React.FC = () => {
     const blob = buildStoreIssuesXlsxBlob(rows);
     triggerDownloadBlob(blob, `Store_Issue_Notes_${stamp}.xlsx`);
     message.success(`Exported ${rows.length} Store Issue Notes to Excel (.xlsx)`);
+  };
+
+  const handleExportPdf = () => {
+    const rows = buildExportRows();
+    if (rows.length === 0) {
+      message.warning('No Store Issue Notes match the current filter to export');
+      return;
+    }
+    const filterParts: string[] = [];
+    if (activeTab && activeTab !== 'ALL') filterParts.push(`Status: ${activeTab.charAt(0)}${activeTab.slice(1).toLowerCase()}`);
+    if (filterDivisionId && divisionMap[filterDivisionId]) filterParts.push(`Division: ${divisionMap[filterDivisionId]}`);
+    if (filterStoreId && storeMap[filterStoreId]) filterParts.push(`Store: ${storeMap[filterStoreId]}`);
+    if (datePreset === 'CUSTOM' && customDateRange) {
+      filterParts.push(`Dates: ${customDateRange[0].format('DD-MMM-YYYY')} to ${customDateRange[1].format('DD-MMM-YYYY')}`);
+    } else if (datePreset && datePreset !== 'ALL') {
+      filterParts.push(`Dates: ${String(datePreset).replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}`);
+    }
+    if (searchQuery.trim()) filterParts.push(`Search: "${searchQuery.trim()}"`);
+    try {
+      exportStoreIssuesPdf(rows, { filterSummary: filterParts.length ? filterParts.join(' · ') : 'All Store Issue Notes' });
+      message.success(`Exported ${rows.length} Store Issue Notes to PDF`);
+    } catch {
+      message.error('Failed to generate the PDF export');
+    }
   };
 
   const handlePrintDirectory = () => {
@@ -1375,27 +1380,44 @@ const StoreIssues: React.FC = () => {
     {
       title: 'Issued Item(s)',
       key: 'issuedItems',
-      width: 280,
+      width: 380,
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
+      onCell: () => ({ style: { paddingTop: 4, paddingBottom: 4 } }),
       render: (_: any, r: MaterialIssue) => {
         const lines = Array.isArray(r.lines) ? r.lines : [];
         if (lines.length === 0) {
           return <Typography.Text type="secondary">—</Typography.Text>;
         }
+        const ITEM_PREVIEW = 5;
+        const expanded = expandedItemRows.has(r.id);
+        const shown = expanded ? lines : lines.slice(0, ITEM_PREVIEW);
+        const hiddenCount = lines.length - ITEM_PREVIEW;
+        const toggle = (e: React.MouseEvent) => {
+          e.stopPropagation();
+          setExpandedItemRows((prev) => {
+            const next = new Set(prev);
+            if (next.has(r.id)) next.delete(r.id);
+            else next.add(r.id);
+            return next;
+          });
+        };
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {lines.map((ln: any, idx: number) => (
-              <div
-                key={ln.id || `${r.id}-ln-${idx}`}
-                style={
-                  idx > 0
-                    ? { paddingTop: 7, borderTop: `1px dashed ${token.colorBorderSecondary}` }
-                    : undefined
-                }
-              >
-                {renderIssuedItemStack(ln)}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 1, width: 360, maxWidth: '100%' }}>
+            {shown.map((ln: any, idx: number) => (
+              <div key={ln.id || `${r.id}-ln-${idx}`} style={{ minWidth: 0 }}>
+                {renderIssuedItemLine(ln)}
               </div>
             ))}
+            {hiddenCount > 0 && (
+              <Button
+                type="link"
+                size="small"
+                onClick={toggle}
+                style={{ padding: 0, height: 20, fontSize: 12, fontWeight: 600, alignSelf: 'flex-start' }}
+              >
+                {expanded ? 'Show fewer items' : `+${hiddenCount} more item${hiddenCount === 1 ? '' : 's'}`}
+              </Button>
+            )}
           </div>
         );
       },
@@ -1662,6 +1684,9 @@ const StoreIssues: React.FC = () => {
           <Space wrap size={8}>
             <Button icon={<PrinterOutlined />} onClick={handlePrintDirectory}>
               Print View
+            </Button>
+            <Button icon={<FilePdfOutlined />} onClick={handleExportPdf}>
+              Export PDF
             </Button>
             <Dropdown
               menu={{
