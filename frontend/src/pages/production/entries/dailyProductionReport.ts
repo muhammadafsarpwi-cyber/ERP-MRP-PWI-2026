@@ -2845,7 +2845,10 @@ export function buildDirectorSummaryWhatsApp(
   /* Through the shared renderer so {generated_by} becomes the signed-in
    * user's name (and {operator_name} resolves) exactly like every other
    * WhatsApp message; it falls back to "—" when no user is signed in. */
-  return renderWhatsAppTemplate(mainTemplate, {
+  /* Header lines are plain text: drop the 📊 / 🏭 / 📅 lead emojis, also from
+   * copies saved in Settings before the default template lost them. */
+  const plainMainTemplate = mainTemplate.replace(/^[ \t]*(?:📊|🏭|📅)️?[ \t]*/gmu, '');
+  return renderWhatsAppTemplate(plainMainTemplate, {
     company: getCompanyName(),
     division: model.divisionName,
     date: formatDirectorSummaryDate(model.dateLabel),
