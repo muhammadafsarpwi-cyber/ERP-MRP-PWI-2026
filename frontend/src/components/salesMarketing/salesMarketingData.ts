@@ -165,6 +165,8 @@ export interface OrderRec {
   division: DivisionCode;
   value: number;
   qty: number;
+  /** Quantity already shipped against this order (order lines' shipped quantity). */
+  shippedQty: number;
 }
 
 export interface DeliveryRec {
@@ -213,6 +215,7 @@ export const normaliseOrders = (rows: any[]): OrderRec[] =>
         division,
         value: num(r.totalAmount),
         qty: items.reduce((s, it) => s + lineQty(it, division), 0),
+        shippedQty: items.reduce((s, it) => s + lineQty({ ...it, quantity: it?.shippedQuantity }, division), 0),
       };
     });
 
@@ -293,6 +296,23 @@ export interface CustomerRank {
   paymentStatus: PaymentStatus;
 }
 
+/** One Sales Order (SOC) with its ordered, dispatched and remaining quantity. */
+export interface OrderBalanceRec {
+  id: string;
+  number: string;
+  date: string;
+  status: string;
+  customerId: string;
+  customerName: string;
+  division: DivisionCode;
+  value: number;
+  orderedQty: number;
+  dispatchedQty: number;
+  balanceQty: number;
+  fulfilledPct: number;
+  completed: boolean;
+}
+
 export interface DashboardSummary {
   period: PeriodWindow;
   divisionKey: DivisionKey;
@@ -305,6 +325,12 @@ export interface DashboardSummary {
   dispatchedQty: QtyByDivision;
   deliveryCount: number;
   fulfillmentPct: number;
+  /** Orders placed in the period: quantity dispatched against them (capped at the ordered quantity). */
+  fulfilledQty: QtyByDivision;
+  /** Orders placed in the period: quantity still to dispatch. */
+  balanceQty: QtyByDivision;
+  pendingOrderCount: number;
+  orderBalances: OrderBalanceRec[];
   invoicedValue: number;
   paidValue: number;
   collectionPct: number;
@@ -332,6 +358,8 @@ const PIPELINE_DEF: { key: string; title: string; statuses: string[] }[] = [
   { key: 'delivered', title: 'Delivered', statuses: ['delivered', 'completed', 'complete', 'closed', 'fulfilled'] },
   { key: 'invoiced', title: 'Invoiced', statuses: ['invoiced', 'billed', 'paid'] },
 ];
+
+const CLOSED_ORDER = new Set(['delivered', 'completed', 'complete', 'closed', 'fulfilled', 'shipped']);
 
 const pct = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 : 0);
 
@@ -477,6 +505,38 @@ export function buildSummary(
     return { ...c, paymentStatus };
   });
 
+  // Sales Order (SOC) balances: ordered minus dispatched for each order placed in the period.
+  const deliveredByOrder = new Map<string, number>();
+  deliveriesAll.forEach((d) => {
+    if (d.orderId) deliveredByOrder.set(d.orderId, (deliveredByOrder.get(d.orderId) || 0) + d.qty);
+  });
+  const fulfilledQty = emptyQty();
+  const balanceQty = emptyQty();
+  const orderBalances: OrderBalanceRec[] = orders
+    .map((o) => {
+      const dispatched = Math.max(o.shippedQty, deliveredByOrder.get(o.id) || 0);
+      const balance = Math.max(0, o.qty - dispatched);
+      addQty(fulfilledQty, o.division, Math.min(o.qty, dispatched));
+      addQty(balanceQty, o.division, balance);
+      const completed = o.qty > 0 ? balance < 0.001 : CLOSED_ORDER.has(o.status.toLowerCase());
+      return {
+        id: o.id,
+        number: o.number,
+        date: o.date,
+        status: o.status,
+        customerId: o.customerId,
+        customerName: o.customerName,
+        division: o.division,
+        value: o.value,
+        orderedQty: o.qty,
+        dispatchedQty: dispatched,
+        balanceQty: balance,
+        fulfilledPct: o.qty > 0 ? Math.min(100, pct(dispatched, o.qty)) : completed ? 100 : 0,
+        completed,
+      };
+    })
+    .sort((a, b) => Number(a.completed) - Number(b.completed) || b.balanceQty - a.balanceQty || b.date.localeCompare(a.date));
+
   const seen = new Set<DivisionCode>([...orders, ...prevOrders, ...deliveries].map((r) => r.division));
   let quantityDivision: 'SPI' | 'CCD' | null = divisionKey === 'ALL' ? null : divisionKey;
   if (divisionKey === 'ALL' && seen.size === 1) {
@@ -495,6 +555,10 @@ export function buildSummary(
     dispatchedQty,
     deliveryCount: deliveries.length,
     fulfillmentPct: Math.min(100, pct(dispatchedValue, orderValue)),
+    fulfilledQty,
+    balanceQty,
+    pendingOrderCount: orderBalances.filter((b) => !b.completed).length,
+    orderBalances,
     invoicedValue,
     paidValue,
     collectionPct: Math.min(100, pct(paidValue, invoicedValue)),
@@ -537,6 +601,15 @@ export const formatDivisionQty = (qty: QtyByDivision, divisionKey: DivisionKey):
     parts.push(`${formatInt(q)} ${unitOfDivision(code)} / ${formatInt(q / pack.size)} ${pack.label}`);
   });
   return parts.length ? parts.join(' · ') : '0';
+};
+
+/** Divisions whose quantities a card shows: both for All Divisions, else the active one. */
+export const divisionsOf = (divisionKey: DivisionKey): ('SPI' | 'CCD')[] => (divisionKey === 'ALL' ? ['SPI', 'CCD'] : [divisionKey]);
+
+/** "1,250 GRS" / "8,000 M" with the pack count, e.g. "125 CTN" / "32 Coils". */
+export const qtyParts = (qty: number, code: 'SPI' | 'CCD'): { qty: string; unit: string; pack: string } => {
+  const pack = packOfDivision(code);
+  return { qty: formatInt(qty), unit: unitOfDivision(code), pack: `${formatInt(qty / pack.size)} ${pack.label}` };
 };
 
 /** Ticker quantity: GRS for Spoke, M for Control Cable. */

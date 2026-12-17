@@ -16,6 +16,7 @@ import PeriodComparisonChart from '../../components/salesMarketing/PeriodCompari
 import PipelineBoard from '../../components/salesMarketing/PipelineBoard';
 import DispatchScheduleCalendar from '../../components/salesMarketing/DispatchScheduleCalendar';
 import TopCustomersCard from '../../components/salesMarketing/TopCustomersCard';
+import OrderBalanceTable from '../../components/salesMarketing/OrderBalanceTable';
 import CustomerRankingTicker, { TICKER_RESERVED_SPACE } from '../../components/salesMarketing/CustomerRankingTicker';
 import { useSalesMarketingData } from '../../components/salesMarketing/useSalesMarketingData';
 import { DEFAULT_FILTERS, type DashboardFilters } from '../../components/salesMarketing/salesMarketingData';
@@ -198,8 +199,8 @@ const SalesMarketingDashboard: React.FC = () => {
         title="Sales & Marketing Dashboard"
         subtitle={
           loadedAt
-            ? `Orders, verified dispatches and collections · updated ${formatPkt(loadedAt)}`
-            : 'Orders, verified dispatches and collections'
+            ? `Ordered, dispatched and remaining quantities · updated ${formatPkt(loadedAt)}`
+            : 'Ordered, dispatched and remaining quantities'
         }
       />
 
@@ -241,6 +242,7 @@ const SalesMarketingDashboard: React.FC = () => {
                 <TopCustomersCard summary={summary} />
               </Col>
             </Row>
+            <OrderBalanceTable summary={summary} />
             <PipelineBoard summary={summary} />
             <DispatchScheduleCalendar
               filters={appliedFilters}

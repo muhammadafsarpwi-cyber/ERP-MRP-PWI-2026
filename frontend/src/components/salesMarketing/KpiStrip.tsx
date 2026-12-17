@@ -1,14 +1,16 @@
 import React from 'react';
-import { Col, Row, Tooltip, theme } from 'antd';
+import { Col, Progress, Row, Tooltip, theme } from 'antd';
 import { Area, AreaChart, ResponsiveContainer } from 'recharts';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import {
-  formatDivisionQty,
+  divisionsOf,
   formatInt,
   formatPct,
   formatPkr,
+  qtyParts,
   type DashboardSummary,
   type DayPoint,
+  type QtyByDivision,
 } from './salesMarketingData';
 
 // ===================== SHARED CARD SHELL =====================
@@ -39,7 +41,7 @@ const KpiShell: React.FC<{ tone: CardTone; title: string; children: React.ReactN
       style={{
         ...tones[tone],
         height: '100%',
-        minHeight: 178,
+        minHeight: 196,
         borderRadius: token.borderRadiusLG,
         padding: token.paddingMD,
         boxShadow: tone === 'crisp' ? token.boxShadowTertiary : token.boxShadowSecondary,
@@ -66,10 +68,38 @@ const BigNumber: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   );
 };
 
+/**
+ * Physical quantity headline: one line per division, e.g. "1,720 GRS / 172 CTN"
+ * and "692,980 M / 2,772 Coils". GRS and M are never added together.
+ */
+const QtyHeadline: React.FC<{ qty: QtyByDivision; divisionKey: DashboardSummary['divisionKey']; accent?: string }> = ({
+  qty,
+  divisionKey,
+  accent,
+}) => {
+  const { token } = theme.useToken();
+  const codes = divisionsOf(divisionKey);
+  const big = codes.length > 1 ? token.fontSizeHeading4 : token.fontSizeHeading3;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {codes.map((code) => {
+        const p = qtyParts(qty[code], code);
+        return (
+          <div key={code} style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums' }}>
+            <span style={{ fontSize: big, fontWeight: 700, lineHeight: 1.15, color: accent }}>{p.qty}</span>
+            <span style={{ fontSize: token.fontSize, fontWeight: 700, color: accent }}>{p.unit}</span>
+            <span style={{ fontSize: token.fontSizeSM, fontWeight: 600, opacity: 0.8 }}>/ {p.pack}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 // ===================== SPARKLINE =====================
 
 const Sparkline: React.FC<{ data: DayPoint[]; color: string }> = ({ data, color }) => (
-  <div style={{ height: 44, marginTop: 'auto' }}>
+  <div style={{ height: 40, marginTop: 'auto' }}>
     <ResponsiveContainer width="100%" height="100%">
       <AreaChart data={data} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
         <defs>
@@ -135,12 +165,16 @@ const TickBarStrip: React.FC<{ days: DayPoint[]; field: 'fulfillmentPct' | 'coll
 const KpiStrip: React.FC<{ summary: DashboardSummary }> = ({ summary }) => {
   const { token } = theme.useToken();
   const growth = summary.orderGrowthPct;
+  const codes = divisionsOf(summary.divisionKey);
+  const hasBalance = codes.some((c) => Math.round(summary.balanceQty[c]) > 0);
   return (
     <Row gutter={[16, 16]}>
       <Col xs={24} sm={12} xl={6}>
         <KpiShell tone="hero" title="Total Order Demand">
-          <BigNumber>{formatPkr(summary.orderValue)}</BigNumber>
-          <div style={{ fontSize: token.fontSize, fontWeight: 600 }}>{formatDivisionQty(summary.orderQty, summary.divisionKey)}</div>
+          <QtyHeadline qty={summary.orderQty} divisionKey={summary.divisionKey} />
+          <div style={{ fontSize: token.fontSizeSM, fontWeight: 600, opacity: 0.9, fontVariantNumeric: 'tabular-nums' }}>
+            {formatPkr(summary.orderValue)}
+          </div>
           <div style={{ marginTop: 'auto', fontSize: token.fontSizeSM, opacity: 0.9 }}>
             {formatInt(summary.orderCount)} orders ·{' '}
             {growth === null ? (
@@ -155,23 +189,56 @@ const KpiStrip: React.FC<{ summary: DashboardSummary }> = ({ summary }) => {
       </Col>
       <Col xs={24} sm={12} xl={6}>
         <KpiShell tone="spotlight" title="Verified Dispatched">
-          <BigNumber>{formatPkr(summary.dispatchedValue)}</BigNumber>
-          <div style={{ fontSize: token.fontSize, fontWeight: 600, opacity: 0.9 }}>
-            {formatDivisionQty(summary.dispatchedQty, summary.divisionKey)}
+          <QtyHeadline qty={summary.dispatchedQty} divisionKey={summary.divisionKey} />
+          <div style={{ fontSize: token.fontSizeSM, fontWeight: 600, opacity: 0.85, fontVariantNumeric: 'tabular-nums' }}>
+            {formatPkr(summary.dispatchedValue)}
           </div>
           <div style={{ fontSize: token.fontSizeSM, opacity: 0.7 }}>{formatInt(summary.deliveryCount)} posted delivery notes</div>
           <Sparkline data={summary.days} color={token.colorPrimaryBorder} />
         </KpiShell>
       </Col>
       <Col xs={24} sm={12} xl={6}>
-        <KpiShell tone="crisp" title="Order Fulfillment Rate %">
-          <BigNumber>
-            <span style={{ color: token.colorPrimary }}>{formatPct(summary.fulfillmentPct)}</span>
-          </BigNumber>
+        <KpiShell tone="crisp" title="Remaining Order Balance">
+          <QtyHeadline
+            qty={summary.balanceQty}
+            divisionKey={summary.divisionKey}
+            accent={hasBalance ? token.colorWarningText : token.colorSuccessText}
+          />
           <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
-            {formatPkr(summary.dispatchedValue, true)} dispatched of {formatPkr(summary.orderValue, true)} ordered
+            Ordered − dispatched · {formatInt(summary.pendingOrderCount)} of {formatInt(summary.orderCount)} orders pending
           </div>
-          <TickBarStrip days={summary.days} field="fulfillmentPct" color={token.colorPrimary} />
+          <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {codes.map((code) => {
+              const ordered = summary.orderQty[code];
+              const pct = ordered > 0 ? Math.min(100, (summary.fulfilledQty[code] / ordered) * 100) : null;
+              return (
+                <div key={code}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11,
+                      color: token.colorTextSecondary,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    <span style={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.3 }}>
+                      {code === 'SPI' ? 'Spoke' : 'Control Cable'} fulfilled
+                    </span>
+                    <strong style={{ color: token.colorText }}>{formatPct(pct)}</strong>
+                  </div>
+                  <Progress
+                    percent={pct === null ? 0 : Number(pct.toFixed(1))}
+                    showInfo={false}
+                    size="small"
+                    strokeColor={token.colorSuccess}
+                    trailColor={token.colorWarningBg}
+                    style={{ margin: 0 }}
+                  />
+                </div>
+              );
+            })}
+          </div>
         </KpiShell>
       </Col>
       <Col xs={24} sm={12} xl={6}>

@@ -12,7 +12,9 @@ import { triggerDownloadBlob } from '../../utils/storeIssueExport';
 import {
   DIVISION_OPTIONS,
   formatDivisionQty,
+  formatInt,
   formatPct,
+  unitOfDivision,
   formatTickerQty,
   type DashboardSummary,
 } from './salesMarketingData';
@@ -77,6 +79,13 @@ const buildSections = ({ summary }: ExportContext): Section[] => [
       ['Total Order Demand (PKR)', money(summary.orderValue), `${formatDivisionQty(summary.orderQty, summary.divisionKey)} · ${summary.orderCount} orders`],
       ['Previous Period Demand (PKR)', money(summary.previousOrderValue), summary.orderGrowthPct === null ? '—' : `${formatPct(summary.orderGrowthPct)} change`],
       ['Verified Dispatched (PKR)', money(summary.dispatchedValue), `${formatDivisionQty(summary.dispatchedQty, summary.divisionKey)} · ${summary.deliveryCount} posted deliveries`],
+      ['Order Quantity', formatDivisionQty(summary.orderQty, summary.divisionKey), 'Orders placed in the period'],
+      ['Verified Dispatched Quantity', formatDivisionQty(summary.dispatchedQty, summary.divisionKey), 'Posted delivery notes in the period'],
+      [
+        'Remaining Order Balance',
+        formatDivisionQty(summary.balanceQty, summary.divisionKey),
+        `${summary.pendingOrderCount} of ${summary.orderCount} orders with balance pending`,
+      ],
       ['Order Fulfillment Rate', formatPct(summary.fulfillmentPct), 'Dispatched PKR / Ordered PKR'],
       ['Invoiced (PKR)', money(summary.invoicedValue), ''],
       ['Paid (PKR)', money(summary.paidValue), ''],
@@ -85,6 +94,22 @@ const buildSections = ({ summary }: ExportContext): Section[] => [
       ['Division Share: Spoke', formatPct(summary.divisionShare.SPI), 'Share of order demand'],
       ['Division Share: Control Cable', formatPct(summary.divisionShare.CCD), 'Share of order demand'],
     ],
+  },
+  {
+    title: 'Customer & Sales Order (SOC) Balance Status',
+    head: ['Sales Order (SOC)', 'Order Date', 'Customer', 'Ordered Qty', 'Dispatched Qty', 'Remaining Balance Qty', 'Status'],
+    rows: summary.orderBalances.map((o) => {
+      const unit = o.division === 'OTHER' ? '' : ` ${unitOfDivision(o.division)}`;
+      return [
+        o.number || '—',
+        o.date,
+        o.customerName,
+        `${formatInt(o.orderedQty)}${unit}`,
+        `${formatInt(o.dispatchedQty)}${unit}`,
+        `${formatInt(o.balanceQty)}${unit}`,
+        o.completed ? 'Completed' : 'Balance Pending',
+      ];
+    }),
   },
   {
     title: 'Order Pipeline',
@@ -127,7 +152,7 @@ export function exportDashboardExcel(ctx: ExportContext): void {
   const now = new Date();
   const rows: string[] = [];
   let r = 0;
-  const widths = [28, 30, 18, 30, 18, 16];
+  const widths = [28, 30, 30, 30, 18, 22, 16];
   const push = (cells: Cell[], style = 0) => {
     r += 1;
     const xmlCells = cells
