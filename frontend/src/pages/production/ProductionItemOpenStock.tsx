@@ -559,11 +559,12 @@ export const ProductionItemOpenStock: React.FC = () => {
   }, [message]);
 
   // 2. Load Items for Selected Warehouse
-  const loadItems = useCallback(async (warehouseId?: string) => {
+  const loadItems = useCallback(async (warehouseId?: string, onlyInWarehouse = false) => {
     setLoadingItems(true);
     try {
       const params: any = {};
       if (warehouseId) params.warehouseId = warehouseId;
+      if (warehouseId && onlyInWarehouse) params.onlyInWarehouse = 'true';
       const res = await apiService.get<{ success: boolean; data: ProductionItem[] }>('/production/open-stock/items', params);
       if (res && res.data) {
         setItems(res.data);
@@ -748,11 +749,28 @@ export const ProductionItemOpenStock: React.FC = () => {
     return selectedWarehouseId;
   }, [activeTab, adjWarehouseId, selectedWarehouseId]);
 
+  // Floor verification (Tab 2) only lists items that belong to the selected warehouse.
+  const restrictItemsToWarehouse = activeTab === 'adjustment';
+
   useEffect(() => {
     if (currentActiveWarehouseId) {
-      loadItems(currentActiveWarehouseId);
+      loadItems(currentActiveWarehouseId, restrictItemsToWarehouse);
     }
-  }, [currentActiveWarehouseId, loadItems]);
+  }, [currentActiveWarehouseId, restrictItemsToWarehouse, loadItems]);
+
+  // Live book stock for one (item, warehouse) pair, straight from inventory balances.
+  const fetchLiveBalance = useCallback(async (itemId: string, warehouseId: string): Promise<number | null> => {
+    try {
+      const res = await apiService.get<{ success: boolean; data: { onHand: number } }>(
+        '/production/open-stock/balance',
+        { itemId, warehouseId },
+      );
+      return res?.data ? Number(res.data.onHand) || 0 : null;
+    } catch (err) {
+      console.warn('Failed to fetch live balance:', err);
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
     if (activeTab === 'analytics') {
@@ -1461,14 +1479,13 @@ export const ProductionItemOpenStock: React.FC = () => {
     try {
       const res = await apiService.get<{ success: boolean; data: ProductionItem[] }>('/production/open-stock/items', {
         warehouseId: targetWhId,
+        onlyInWarehouse: 'true',
       });
-      const freshItems = res?.data || [];
-      if (freshItems.length > 0) {
-        setItems(freshItems);
-      }
-      const sourceItems = freshItems.length > 0 ? freshItems : items;
+      const sourceItems = res?.data || [];
+      setItems(sourceItems);
       if (sourceItems.length === 0) {
-        message.warning('No production items found for this department/warehouse.');
+        setAdjLines([]);
+        message.warning('No items have stock history in this department/warehouse yet.');
         return;
       }
       const lines: StockAdjustmentLine[] = sourceItems.map((it) => {
@@ -1613,6 +1630,35 @@ export const ProductionItemOpenStock: React.FC = () => {
         return updated;
       })
     );
+
+    // Re-read the live book stock for the chosen item in the selected warehouse.
+    const targetWhId = adjWarehouseId || selectedWarehouseId;
+    if (field === 'itemId' && value && targetWhId) {
+      fetchLiveBalance(value, targetWhId).then((liveQty) => {
+        if (liveQty === null) return;
+        setAdjLines((prev) =>
+          prev.map((line) => {
+            if (line.key !== key || line.itemId !== value || line.systemQuantity === liveQty) return line;
+            const meta = getItemWeightMeta(itemsMap.get(line.itemId));
+            const wt = line.weightPerPiece > 0 ? line.weightPerPiece : meta.rate;
+            const mode = line.weightMode || meta.mode;
+            const wasAtOldSys = line.physicalQuantity === line.systemQuantity;
+            const physQty = wasAtOldSys ? liveQty : line.physicalQuantity;
+            const { totalWeightKg: sysWt } = computeWeightAndMeters(liveQty, wt, line.uomCode, mode);
+            const { totalWeightKg: physWt, calculatedMeters, calculatedPieces } = computeWeightAndMeters(physQty, wt, line.uomCode, mode);
+            return {
+              ...line,
+              systemQuantity: liveQty,
+              systemWeightKg: sysWt,
+              physicalQuantity: physQty,
+              physicalWeightKg: physWt,
+              calculatedMeters,
+              calculatedPieces,
+            };
+          }),
+        );
+      });
+    }
   };
 
   const handleDeleteAdjLine = (key: string) => {
@@ -2786,7 +2832,7 @@ export const ProductionItemOpenStock: React.FC = () => {
               icon={<SyncOutlined />}
               onClick={() => {
                 loadWarehouses();
-                if (selectedWarehouseId) loadItems(selectedWarehouseId);
+                if (currentActiveWarehouseId) loadItems(currentActiveWarehouseId, restrictItemsToWarehouse);
                 if (activeTab === 'analytics') loadStats(selectedWarehouseId);
                 if (activeTab === 'history') loadHistory(selectedWarehouseId);
                 if (activeTab === 'matrix') loadMatrix(matrixDivision, matrixSearch);

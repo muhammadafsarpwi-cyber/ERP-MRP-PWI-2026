@@ -69,6 +69,7 @@ export class ProductionOpenStockController {
     @Query('itemType') itemType?: string,
     @Query('search') search?: string,
     @Query('warehouseId') warehouseId?: string,
+    @Query('onlyInWarehouse') onlyInWarehouse?: string,
   ) {
     const companyId = this.getCompanyId(req);
     const data = await this.openStockService.getProductionItems(companyId, {
@@ -78,8 +79,26 @@ export class ProductionOpenStockController {
       search,
       warehouseId,
       allowedDivisionIds: this.divisions(req),
+      onlyInWarehouse: onlyInWarehouse === 'true' || onlyInWarehouse === '1',
     });
     return { success: true, data, total: data.length };
+  }
+
+  @Get('balance')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('manufacturing.open_stock.view')
+  @ApiOperation({ summary: 'Live book stock for one item in one warehouse' })
+  @ApiQuery({ name: 'itemId', required: true })
+  @ApiQuery({ name: 'warehouseId', required: true })
+  async getLiveBalance(
+    @Req() req: any,
+    @Query('itemId', new ParseUUIDPipe()) itemId: string,
+    @Query('warehouseId', new ParseUUIDPipe()) warehouseId: string,
+  ) {
+    const companyId = this.getCompanyId(req);
+    const data = await this.openStockService.getLiveItemBalance(companyId, itemId, warehouseId);
+    return { success: true, data };
   }
 
   @Get('warehouses')

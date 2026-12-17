@@ -199,6 +199,8 @@ export class ProductionOpenStockService {
       search?: string;
       warehouseId?: string;
       allowedDivisionIds?: string[];
+      /** Only return items that have balance or ledger history in `warehouseId`. */
+      onlyInWarehouse?: boolean;
     },
   ) {
     const qb = this.itemRepo
@@ -234,25 +236,28 @@ export class ProductionOpenStockService {
       );
     }
 
+    // Floor verification: never mix items from other stores into this warehouse.
+    if (filter.onlyInWarehouse && filter.warehouseId) {
+      qb.andWhere(
+        `item.id IN (
+          SELECT ib.item_id FROM inventory_balances ib
+           WHERE ib.company_id = :companyId AND ib.warehouse_id = :whId
+          UNION
+          SELECT sl.item_id FROM stock_ledger sl
+           WHERE sl.company_id = :companyId AND sl.warehouse_id = :whId
+        )`,
+        { whId: filter.warehouseId },
+      );
+    }
+
     qb.orderBy('item.itemCode', 'ASC');
     const items = await qb.getMany();
 
-    // If warehouseId is provided, pull real balances for these items
-    let balanceMap = new Map<string, number>();
-    if (filter.warehouseId && items.length > 0) {
-      const itemIds = items.map((i) => i.id);
-      const balances = await this.balanceRepo.find({
-        where: {
-          companyId,
-          warehouseId: filter.warehouseId,
-          itemId: In(itemIds),
-          status: 'ACTIVE',
-        },
-      });
-      balances.forEach((b) => {
-        balanceMap.set(b.itemId, Number(b.onHand) || 0);
-      });
-    }
+    // If warehouseId is provided, pull live balances (summed across batch/location rows)
+    const balanceMap =
+      filter.warehouseId && items.length > 0
+        ? await this.getLiveBalanceMap(companyId, filter.warehouseId, items.map((i) => i.id))
+        : new Map<string, number>();
 
     return items.map((item) => {
       let weightPerPiece: number | null = null;
@@ -311,6 +316,33 @@ export class ProductionOpenStockService {
         currentBalance: balanceMap.get(item.id) ?? 0,
       };
     });
+  }
+
+  /**
+   * Live on-hand per item in one warehouse, summed across every ACTIVE
+   * inventory_balances row (batch / location splits included).
+   */
+  private async getLiveBalanceMap(companyId: string, warehouseId: string, itemIds: string[]) {
+    const map = new Map<string, number>();
+    if (itemIds.length === 0) return map;
+    const rows: Array<{ itemId: string; onHand: string | null }> = await this.balanceRepo
+      .createQueryBuilder('b')
+      .select('b.itemId', 'itemId')
+      .addSelect('COALESCE(SUM(b.onHand), 0)', 'onHand')
+      .where('b.companyId = :companyId', { companyId })
+      .andWhere('b.warehouseId = :warehouseId', { warehouseId })
+      .andWhere('b.itemId IN (:...itemIds)', { itemIds })
+      .andWhere('b.status = :status', { status: 'ACTIVE' })
+      .groupBy('b.itemId')
+      .getRawMany();
+    rows.forEach((r) => map.set(r.itemId, Number(r.onHand) || 0));
+    return map;
+  }
+
+  /** Live book stock for a single (item, warehouse) pair. */
+  async getLiveItemBalance(companyId: string, itemId: string, warehouseId: string) {
+    const map = await this.getLiveBalanceMap(companyId, warehouseId, [itemId]);
+    return { itemId, warehouseId, onHand: map.get(itemId) ?? 0, asOf: new Date().toISOString() };
   }
 
   /**
