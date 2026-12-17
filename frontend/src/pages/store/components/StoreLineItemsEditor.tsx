@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, Input, theme } from 'antd';
 import { PlusOutlined, DeleteOutlined, InfoCircleOutlined, AppstoreOutlined, WarningOutlined, CheckCircleOutlined, HistoryOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -113,6 +113,16 @@ export interface StoreLineItemsEditorProps {
   issueDate?: string;
   excludeIssueId?: string;
   onInspectLifecycle?: (item: { itemId: string; itemCode?: string; itemName?: string }) => void;
+  /**
+   * Store Issue Note quick entry: new lines start with blank Issue Qty / Old Returned (Scrap),
+   * and Enter moves Item -> Issue Qty -> Old Returned (Scrap) -> Part Use / Purpose -> next line.
+   */
+  quickEntry?: boolean;
+  /**
+   * Quantity per item that this document already issued and that the store stock figure
+   * already excludes (editing a posted note). Added back to the available stock pool.
+   */
+  priorIssuedQtyByItem?: Record<string, number>;
 }
 
 export const formatPartHistorySummary = (h?: PartMachineHistoryInfo): string => {
@@ -159,8 +169,14 @@ export const formatPartHistorySummary = (h?: PartMachineHistoryInfo): string => 
 let lineIdCounter = 0;
 const nextKey = () => `sl-${++lineIdCounter}-${Date.now()}`;
 
-const emptyLine = (mode: 'request' | 'issue' | 'return' | 'receipt'): StoreLineItem => {
+const emptyLine = (mode: 'request' | 'issue' | 'return' | 'receipt', quickEntry = false): StoreLineItem => {
   const line: StoreLineItem = { key: nextKey() };
+  if (mode === 'issue' && quickEntry) {
+    // Blank quantities so operators can type straight away (placeholder shows 0).
+    line.quantity = undefined;
+    line.oldItemReturnedQty = undefined;
+    return line;
+  }
   if (mode === 'request') {
     line.requestedQuantity = 1;
     line.availableStock = 0;
@@ -199,8 +215,28 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   issueDate,
   excludeIssueId,
   onInspectLifecycle,
+  quickEntry = false,
+  priorIssuedQtyByItem,
 }) => {
   const { token } = theme.useToken();
+  const enterNav = mode === 'issue' && quickEntry;
+
+  // Focus targets for the Enter-key flow, keyed by `${lineKey}:${field}`.
+  type NavField = 'item' | 'qty' | 'scrap' | 'remarks';
+  const fieldRefs = useRef<Record<string, { focus: () => void } | null>>({});
+  const pendingFocusRef = useRef<string | null>(null);
+  const remarksOpenRef = useRef<Record<string, boolean>>({});
+  const bindRef = (lineKey: string, field: NavField) => (el: { focus: () => void } | null) => {
+    fieldRefs.current[`${lineKey}:${field}`] = el;
+  };
+  const focusField = (lineKey: string, field: NavField) => {
+    const el = fieldRefs.current[`${lineKey}:${field}`];
+    if (el) {
+      el.focus();
+      return true;
+    }
+    return false;
+  };
   const [itemOptions, setItemOptions] = useState<ItemOption[]>([]);
   const [uomOptions, setUomOptions] = useState<UomOption[]>([]);
   const [loadingItems, setLoadingItems] = useState(false);
@@ -438,7 +474,47 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     ];
   };
 
-  const addLine = () => onChange([...value, emptyLine(mode)]);
+  const addLine = () => onChange([...value, emptyLine(mode, quickEntry)]);
+
+  // Focus a field on a line that has just been added (its ref exists only after render).
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const el = fieldRefs.current[pending];
+    if (el) {
+      pendingFocusRef.current = null;
+      el.focus();
+    }
+  }, [value]);
+
+  const NAV_ORDER: NavField[] = ['item', 'qty', 'scrap', 'remarks'];
+  const focusNext = (lineKey: string, from: NavField) => {
+    for (let i = NAV_ORDER.indexOf(from) + 1; i < NAV_ORDER.length; i++) {
+      if (focusField(lineKey, NAV_ORDER[i])) return;
+    }
+    const idx = value.findIndex((l) => l.key === lineKey);
+    const nextLine = idx >= 0 ? value[idx + 1] : undefined;
+    if (nextLine) {
+      focusField(nextLine.key, 'item');
+      return;
+    }
+    if (disabled || (!divisionId && !storeId)) return;
+    const fresh = emptyLine(mode, quickEntry);
+    pendingFocusRef.current = `${fresh.key}:item`;
+    onChange([...value, fresh]);
+  };
+  const handleEnter = (lineKey: string, from: NavField) => (e: React.KeyboardEvent) => {
+    if (!enterNav || e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    if (from === 'item') {
+      // Open dropdown: let the Select pick the option; selecting focuses Issue Qty.
+      const line = value.find((l) => l.key === lineKey);
+      if (line?.itemId) setTimeout(() => focusField(lineKey, 'qty'), 0);
+      return;
+    }
+    if (from === 'remarks' && remarksOpenRef.current[lineKey]) return; // Enter picks the reason
+    focusNext(lineKey, from);
+  };
 
   const updateLine = (key: string, patch: Partial<StoreLineItem>) => {
     onChange(
@@ -470,6 +546,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       maximumStock: item.maximumStock,
       reorderLevel: item.reorderLevel,
     });
+    if (enterNav) setTimeout(() => focusField(key, 'qty'), 0);
   };
 
   const removeLine = (key: string) => onChange(value.filter((l) => l.key !== key));
@@ -562,10 +639,33 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     );
   };
 
+  // Live stock per line: when the same item appears on several lines, each later line sees the
+  // store stock minus the Issue Qty entered on the earlier lines.
+  const lineStock = useMemo(() => {
+    const avail: Record<string, number> = {};
+    const usedBefore: Record<string, number> = {};
+    if (mode !== 'issue') return { avail, usedBefore };
+    const pool: Record<string, number> = {};
+    const used: Record<string, number> = {};
+    value.forEach((l) => {
+      if (!l.itemId) return;
+      if (pool[l.itemId] === undefined) {
+        pool[l.itemId] = Number(l.availableStock ?? 0) + Number(priorIssuedQtyByItem?.[l.itemId] || 0);
+      }
+      const prior = used[l.itemId] || 0;
+      avail[l.key] = pool[l.itemId] - prior;
+      usedBefore[l.key] = prior;
+      used[l.itemId] = prior + Number(l.quantity || 0);
+    });
+    return { avail, usedBefore };
+  }, [mode, value, priorIssuedQtyByItem]);
+  const availFor = (l: StoreLineItem) => lineStock.avail[l.key] ?? Number(l.availableStock ?? 0);
+  const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString();
+
   // Check if any line has an stock deficit
   const hasStockDeficit = value.some((l) => {
     if (!l.itemId || mode !== 'issue') return false;
-    const avail = Number(l.availableStock ?? 0);
+    const avail = availFor(l);
     const qty = Number(l.quantity || 0);
     return avail <= 0 || qty > avail;
   });
@@ -591,6 +691,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
             return label.toLowerCase().includes(input.toLowerCase());
           }}
           onChange={(v) => selectItem(record.key, v)}
+          ref={enterNav ? bindRef(record.key, 'item') : undefined}
+          onKeyDown={enterNav ? handleEnter(record.key, 'item') : undefined}
           options={optionsWithCurrent(record).map((o) => ({
             value: o.id,
             label: `${o.itemCode} — ${o.name}`,
@@ -689,13 +791,14 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       if (!record.itemId) {
         return <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>;
       }
-      const avail = Number(record.availableStock ?? 0);
+      const avail = availFor(record);
       const isOut = avail <= 0;
+      const usedBefore = lineStock.usedBefore[record.key] || 0;
       return (
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Typography.Text strong style={{ color: isOut ? token.colorError : token.colorSuccess, fontSize: 13 }}>
-              {avail.toLocaleString()} {record.uomCode || ''}
+              {fmtQty(Math.max(avail, 0))} {record.uomCode || ''}
             </Typography.Text>
             {isOut ? (
               <Tag color="error" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>Out of Stock</Tag>
@@ -703,6 +806,11 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
               <Tag color="success" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>In Stock</Tag>
             )}
           </div>
+          {usedBefore > 0 && (
+            <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 2 }}>
+              After {fmtQty(usedBefore)} {record.uomCode || ''} on earlier lines
+            </div>
+          )}
           {(record.minimumStock !== undefined || record.maximumStock !== undefined) && (
             <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 2 }}>
               {record.minimumStock !== undefined && `Min: ${record.minimumStock}`}
@@ -720,7 +828,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     key: 'qty',
     width: 120,
     render: (_: unknown, record: StoreLineItem) => {
-      const avail = Number(record.availableStock ?? 0);
+      const avail = availFor(record);
       const qty = Number(record.quantity || 0);
       const isExceeded = record.itemId && avail > 0 && qty > avail;
       const isZero = record.itemId && avail <= 0;
@@ -729,15 +837,25 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           <InputNumber
             min={0.01}
             step={1}
+            placeholder={enterNav ? '0' : undefined}
             status={isExceeded || isZero ? 'error' : undefined}
             value={mode === 'request' ? record.requestedQuantity : record.quantity}
             disabled={disabled}
-            onChange={(v) => updateLine(record.key, mode === 'request' ? { requestedQuantity: Number(v || 0) } : { quantity: Number(v || 0) })}
+            ref={enterNav ? bindRef(record.key, 'qty') : undefined}
+            onKeyDown={enterNav ? handleEnter(record.key, 'qty') : undefined}
+            onChange={(v) =>
+              updateLine(
+                record.key,
+                mode === 'request'
+                  ? { requestedQuantity: Number(v || 0) }
+                  : { quantity: enterNav && (v === null || v === undefined) ? undefined : Number(v || 0) },
+              )
+            }
             style={{ width: '100%' }}
           />
           {isExceeded && (
             <div style={{ color: token.colorError, fontSize: 10, marginTop: 2 }}>
-              Max: {avail}
+              Max: {fmtQty(avail)}
             </div>
           )}
         </div>
@@ -753,7 +871,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       if (!record.itemId) {
         return <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>;
       }
-      const avail = Number(record.availableStock ?? 0);
+      const avail = availFor(record);
       const qty = Number(record.quantity || 0);
       const rem = avail - qty;
       const min = record.minimumStock;
@@ -763,9 +881,9 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       }
       if (rem < 0) {
         return (
-          <Tooltip title={`Issue quantity (${qty}) exceeds available store stock (${avail})`}>
+          <Tooltip title={`Issue quantity (${qty}) exceeds available store stock (${fmtQty(avail)})`}>
             <Tag color="error" style={{ fontWeight: 600 }}>
-              ⚠️ Deficit: {Math.abs(rem).toLocaleString()} {record.uomCode}
+              ⚠️ Deficit: {fmtQty(Math.abs(rem))} {record.uomCode}
             </Tag>
           </Tooltip>
         );
@@ -774,14 +892,14 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         return (
           <Tooltip title={`Remaining balance (${rem}) is below configured minimum stock level (${min})`}>
             <Tag color="warning" style={{ fontWeight: 500 }}>
-              ⚠️ {rem.toLocaleString()} {record.uomCode} (Below Min)
+              ⚠️ {fmtQty(rem)} {record.uomCode} (Below Min)
             </Tag>
           </Tooltip>
         );
       }
       return (
         <Tag color="success" style={{ fontWeight: 600 }}>
-          ✅ {rem.toLocaleString()} {record.uomCode} left
+          ✅ {fmtQty(rem)} {record.uomCode} left
         </Tag>
       );
     },
@@ -814,6 +932,9 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         disabled={disabled}
         allowClear
         style={{ width: '100%' }}
+        ref={enterNav ? bindRef(record.key, 'remarks') : undefined}
+        onKeyDown={enterNav ? handleEnter(record.key, 'remarks') : undefined}
+        onOpenChange={enterNav ? (open: boolean) => { remarksOpenRef.current[record.key] = open; } : undefined}
         onChange={(v) => updateLine(record.key, { remarks: v })}
         options={[
           { value: 'NORMAL', label: 'Normal Issue' },
@@ -852,10 +973,16 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         min={0}
         step={1}
         placeholder="0"
-        value={record.oldItemReturnedQty ?? 0}
+        value={enterNav ? record.oldItemReturnedQty : record.oldItemReturnedQty ?? 0}
         disabled={disabled}
         style={{ width: '100%' }}
-        onChange={(v) => updateLine(record.key, { oldItemReturnedQty: Number(v || 0) })}
+        ref={enterNav ? bindRef(record.key, 'scrap') : undefined}
+        onKeyDown={enterNav ? handleEnter(record.key, 'scrap') : undefined}
+        onChange={(v) =>
+          updateLine(record.key, {
+            oldItemReturnedQty: enterNav && (v === null || v === undefined) ? undefined : Number(v || 0),
+          })
+        }
       />
     ),
   };
@@ -896,7 +1023,16 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   ];
 
   return (
-    <div>
+    <div
+      onKeyDown={
+        enterNav
+          ? (e) => {
+              // Never let Enter in a line field submit the surrounding form.
+              if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') e.preventDefault();
+            }
+          : undefined
+      }
+    >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
         <Space size={6} wrap>
           <AppstoreOutlined style={{ color: token.colorPrimary }} />
@@ -960,7 +1096,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
             </div>
           ) : (
             value.map((record, index) => {
-              const avail = Number(record.availableStock ?? 0);
+              const avail = availFor(record);
               const qty = Number(record.quantity || 0);
               const rem = avail - qty;
               const isOut = record.itemId && avail <= 0;
@@ -1010,6 +1146,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                         return label.toLowerCase().includes(input.toLowerCase());
                       }}
                       onChange={(v) => selectItem(record.key, v)}
+                      ref={enterNav ? bindRef(record.key, 'item') : undefined}
+                      onKeyDown={enterNav ? handleEnter(record.key, 'item') : undefined}
                       options={optionsWithCurrent(record).map((o) => ({
                         value: o.id,
                         label: `${o.itemCode} — ${o.name}`,
@@ -1071,7 +1209,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                         <span style={{ color: token.colorTextSecondary }}>Available in Store:</span>
                         <strong style={{ color: isOut ? token.colorError : token.colorSuccess }}>
-                          {avail.toLocaleString()} {record.uomCode || ''} {isOut ? '(Out of Stock)' : ''}
+                          {fmtQty(Math.max(avail, 0))} {record.uomCode || ''} {isOut ? '(Out of Stock)' : ''}
                         </strong>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1103,9 +1241,16 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       <InputNumber
                         min={0.01}
                         step={1}
+                        placeholder={enterNav ? '0' : undefined}
                         status={isExceeded || isOut ? 'error' : undefined}
                         value={record.quantity}
-                        onChange={(v) => updateLine(record.key, { quantity: Number(v || 0) })}
+                        ref={enterNav ? bindRef(record.key, 'qty') : undefined}
+                        onKeyDown={enterNav ? handleEnter(record.key, 'qty') : undefined}
+                        onChange={(v) =>
+                          updateLine(record.key, {
+                            quantity: enterNav && (v === null || v === undefined) ? undefined : Number(v || 0),
+                          })
+                        }
                         style={{ width: '100%' }}
                       />
                     </Col>
@@ -1146,6 +1291,9 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       value={record.remarks}
                       allowClear
                       style={{ width: '100%' }}
+                      ref={enterNav ? bindRef(record.key, 'remarks') : undefined}
+                      onKeyDown={enterNav ? handleEnter(record.key, 'remarks') : undefined}
+                      onOpenChange={enterNav ? (open: boolean) => { remarksOpenRef.current[record.key] = open; } : undefined}
                       onChange={(v) => updateLine(record.key, { remarks: v })}
                       options={[
                         { value: 'NORMAL', label: 'Normal Issue' },

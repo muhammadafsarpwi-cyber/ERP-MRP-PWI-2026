@@ -666,20 +666,45 @@ const StoreIssues: React.FC = () => {
           message.error(`Please select a valid UOM for line "${line.itemCode || line.itemName || 'item'}"`);
           return;
         }
-        const qty = Number(line.quantity || 0);
-        const avail = Number(line.availableStock ?? 0);
-        const priorPostedQty = editingIssueStatus === 'POSTED' && line.itemId ? Number(editingOriginalLineQtyMap[line.itemId] || 0) : 0;
-        const effectiveAvail = avail + priorPostedQty;
-        if (qty <= 0) {
-          message.error(`Quantity must be greater than zero for line "${line.itemCode || 'item'}"`);
+        if (line.quantity === undefined || line.quantity === null || Number(line.quantity) <= 0) {
+          message.error(`Enter an Issue Qty greater than zero for line "${line.itemCode || line.itemName || 'item'}"`);
           return;
         }
-        if (effectiveAvail <= 0) {
-          message.error(`Cannot issue item "${line.itemCode}": This item is currently Out of Stock (0 available in store).`);
+      }
+
+      // Combined Issue Qty per item across all lines must fit the available store stock.
+      // When editing a posted note, the stock figure already excludes what this note issued.
+      const itemTotals = new Map<string, { code: string; uom: string; qty: number; lines: number; avail: number }>();
+      for (const line of lineItems) {
+        const id = line.itemId as string;
+        const entry = itemTotals.get(id);
+        if (entry) {
+          entry.qty += Number(line.quantity || 0);
+          entry.lines += 1;
+        } else {
+          const priorPostedQty = editingIssueStatus === 'POSTED' ? Number(editingOriginalLineQtyMap[id] || 0) : 0;
+          itemTotals.set(id, {
+            code: line.itemCode || line.itemName || 'item',
+            uom: line.uomCode || '',
+            qty: Number(line.quantity || 0),
+            lines: 1,
+            avail: Number(line.availableStock ?? 0) + priorPostedQty,
+          });
+        }
+      }
+      const fmt = (n: number) => `${Number(n.toFixed(3)).toLocaleString('en-US')}`;
+      for (const t of itemTotals.values()) {
+        const unit = t.uom ? ` ${t.uom}` : '';
+        if (t.avail <= 0) {
+          message.error(`Cannot issue item "${t.code}": it is out of stock (0 available in store).`);
           return;
         }
-        if (qty > effectiveAvail) {
-          message.error(`Cannot issue item "${line.itemCode}": Requested quantity (${qty}) exceeds available stock (${effectiveAvail}) in store.`);
+        if (t.qty > t.avail + 1e-9) {
+          message.error(
+            t.lines > 1
+              ? `Cannot issue item "${t.code}": total Issue Qty across ${t.lines} lines (${fmt(t.qty)}${unit}) exceeds available store stock (${fmt(t.avail)}${unit}).`
+              : `Cannot issue item "${t.code}": Issue Qty (${fmt(t.qty)}${unit}) exceeds available store stock (${fmt(t.avail)}${unit}).`,
+          );
           return;
         }
       }
@@ -2212,6 +2237,8 @@ const StoreIssues: React.FC = () => {
                   issueDate={watchedIssueDate ? watchedIssueDate.format('YYYY-MM-DD') : undefined}
                   excludeIssueId={editingIssueId || undefined}
                   onInspectLifecycle={setLifecycleModalItem}
+                  quickEntry
+                  priorIssuedQtyByItem={editingIssueStatus === 'POSTED' ? editingOriginalLineQtyMap : undefined}
                 />
               </Form>
             </div>
