@@ -13,7 +13,7 @@ import KpiStrip from '../../components/salesMarketing/KpiStrip';
 import PeriodComparisonChart from '../../components/salesMarketing/PeriodComparisonChart';
 import PipelineBoard from '../../components/salesMarketing/PipelineBoard';
 import TopCustomersCard from '../../components/salesMarketing/TopCustomersCard';
-import CustomerRankingTicker from '../../components/salesMarketing/CustomerRankingTicker';
+import CustomerRankingTicker, { TICKER_RESERVED_SPACE } from '../../components/salesMarketing/CustomerRankingTicker';
 import { useSalesMarketingData } from '../../components/salesMarketing/useSalesMarketingData';
 import { DEFAULT_FILTERS, type DashboardFilters } from '../../components/salesMarketing/salesMarketingData';
 import {
@@ -161,7 +161,16 @@ const SalesMarketingDashboard: React.FC = () => {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: token.margin, minHeight: '100%' }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: token.margin,
+        minHeight: '100%',
+        // Room under the Kanban board for the ticker pinned to the window bottom.
+        paddingBottom: summary ? TICKER_RESERVED_SPACE : 0,
+      }}
+    >
       <PageHeader
         icon={<RiseOutlined />}
         title="Sales & Marketing Dashboard"
