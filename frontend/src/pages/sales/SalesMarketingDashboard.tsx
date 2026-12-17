@@ -6,7 +6,8 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App as AntApp, Col, Empty, Row, Skeleton, Spin, theme } from 'antd';
-import { LoadingOutlined, RiseOutlined } from '@ant-design/icons';
+import { RiseOutlined } from '@ant-design/icons';
+import { LoadingState, OrbitalDualRingLoader } from '../../components/shared/LoadingState';
 import PageHeader from '../../components/shared/PageHeader';
 import FilterBar from '../../components/salesMarketing/FilterBar';
 import KpiStrip from '../../components/salesMarketing/KpiStrip';
@@ -89,26 +90,20 @@ export const ExecutiveLoadingState: React.FC<ExecutiveLoadingStateProps> = ({ ti
         }}
       >
         <div
+          className="smd-exec-loader"
           style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: token.marginSM,
-            textAlign: 'center',
-            maxWidth: 440,
+            maxWidth: 460,
             width: '100%',
-            padding: `${token.paddingXL}px ${token.paddingLG}px`,
+            padding: token.paddingSM,
             background: token.colorBgElevated,
             border: `1px solid ${token.colorBorderSecondary}`,
             borderRadius: token.borderRadiusLG * 1.5,
             boxShadow: token.boxShadowSecondary,
           }}
         >
-          <Spin size="large" indicator={<LoadingOutlined spin style={{ fontSize: 40, color: token.colorPrimary }} />} />
-          <div style={{ fontSize: token.fontSizeHeading4, fontWeight: 700, color: token.colorText, marginTop: token.marginXS }}>
-            {title}
-          </div>
-          <div style={{ fontSize: token.fontSize, color: token.colorTextSecondary }}>{subtitle}</div>
+          {/* Same concentric-arc loader and LIVE DATABASE QUERY pill as Products & Items, at 72px. */}
+          <style>{`.smd-exec-loader .erp-loading-spinner-wrap, .smd-exec-loader .erp-loading-orbital-svg { width: 72px; height: 72px; }`}</style>
+          <LoadingState title={title} subtitle={subtitle} badgeText="LIVE DATABASE QUERY" minHeight={240} />
         </div>
       </div>
     </div>
@@ -206,7 +201,7 @@ const SalesMarketingDashboard: React.FC = () => {
       <Spin
         spinning={loading}
         size="large"
-        indicator={<LoadingOutlined spin style={{ fontSize: 40, color: token.colorPrimary }} />}
+        indicator={<OrbitalDualRingLoader size="large" />}
       >
         {summary ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: token.margin }}>
