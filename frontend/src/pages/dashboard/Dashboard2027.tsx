@@ -23,6 +23,7 @@ import CustomerTicker from '../../components/dashboard2027/CustomerTicker';
 import OperationsStrip from '../../components/dashboard2027/OperationsStrip';
 import QuickJumpDock, { JumpTarget } from '../../components/dashboard2027/QuickJumpDock';
 import '../../components/dashboard2027/dashboard2027.css';
+import { ExecutiveLoadingState } from '../sales/SalesMarketingDashboard';
 
 const TAB_ID = '/dashboard-2027';
 const DEFAULT_DIVISION_CODES = ['DIV-001-SPI', 'DIV-SPD'];
@@ -202,6 +203,13 @@ const Dashboard2027: React.FC = () => {
           />
         )}
 
+        {firstLoad ? (
+          <ExecutiveLoadingState
+            title="Loading 2027 Dashboard..."
+            subtitle="Aggregating production, sales, dispatch, and maintenance figures"
+          />
+        ) : (
+        <>
         <div className={`d27-bento${loading && data ? ' d27-bento--refreshing' : ''}`} aria-busy={loading}>
           <div className="d27-main">
             <JumpTarget id="overview">
@@ -309,6 +317,8 @@ const Dashboard2027: React.FC = () => {
             loading={firstLoad}
           />
         </div>
+        </>
+        )}
 
         {data?.kpis && <JumpTarget id="operations"><OperationsStrip kpis={data.kpis} /></JumpTarget>}
         <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>

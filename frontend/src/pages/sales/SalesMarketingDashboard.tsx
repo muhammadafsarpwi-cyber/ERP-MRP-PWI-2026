@@ -5,8 +5,8 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App as AntApp, Col, Empty, Row, Spin, theme } from 'antd';
-import { RiseOutlined } from '@ant-design/icons';
+import { Alert, App as AntApp, Col, Empty, Row, Skeleton, Spin, theme } from 'antd';
+import { LoadingOutlined, RiseOutlined } from '@ant-design/icons';
 import PageHeader from '../../components/shared/PageHeader';
 import FilterBar from '../../components/salesMarketing/FilterBar';
 import KpiStrip from '../../components/salesMarketing/KpiStrip';
@@ -23,6 +23,97 @@ import {
   printDashboard,
   type ExportContext,
 } from '../../components/salesMarketing/salesMarketingExport';
+
+// ===================== EXECUTIVE LOADING STATE =====================
+
+const SkeletonCard: React.FC<{ height: number; rows?: number; style?: React.CSSProperties }> = ({ height, rows = 2, style }) => {
+  const { token } = theme.useToken();
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        height,
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: token.borderRadiusLG,
+        padding: token.paddingLG,
+        boxShadow: token.boxShadowTertiary,
+        overflow: 'hidden',
+        ...style,
+      }}
+    >
+      <Skeleton active title={{ width: '40%' }} paragraph={{ rows, width: ['70%', '55%', '80%', '60%'].slice(0, rows) }} />
+    </div>
+  );
+};
+
+export interface ExecutiveLoadingStateProps {
+  title: string;
+  subtitle: string;
+}
+
+/**
+ * Full-viewport loading state for executive dashboards: a centered, elevated
+ * loader card over a faint skeleton preview of the KPI strip and charts.
+ */
+export const ExecutiveLoadingState: React.FC<ExecutiveLoadingStateProps> = ({ title, subtitle }) => {
+  const { token } = theme.useToken();
+  return (
+    <div role="status" aria-live="polite" aria-busy="true" style={{ position: 'relative', minHeight: '52vh' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 24, opacity: 0.55, pointerEvents: 'none' }}>
+        <Row gutter={[24, 24]}>
+          {[0, 1, 2, 3].map((i) => (
+            <Col key={i} xs={24} sm={12} xl={6}>
+              <SkeletonCard height={168} />
+            </Col>
+          ))}
+        </Row>
+        <Row gutter={[24, 24]}>
+          <Col xs={24} xl={16}>
+            <SkeletonCard height={340} rows={4} />
+          </Col>
+          <Col xs={24} xl={8}>
+            <SkeletonCard height={340} rows={4} />
+          </Col>
+        </Row>
+      </div>
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          minHeight: '52vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: token.paddingLG,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: token.marginSM,
+            textAlign: 'center',
+            maxWidth: 440,
+            width: '100%',
+            padding: `${token.paddingXL}px ${token.paddingLG}px`,
+            background: token.colorBgElevated,
+            border: `1px solid ${token.colorBorderSecondary}`,
+            borderRadius: token.borderRadiusLG * 1.5,
+            boxShadow: token.boxShadowSecondary,
+          }}
+        >
+          <Spin size="large" indicator={<LoadingOutlined spin style={{ fontSize: 40, color: token.colorPrimary }} />} />
+          <div style={{ fontSize: token.fontSizeHeading4, fontWeight: 700, color: token.colorText, marginTop: token.marginXS }}>
+            {title}
+          </div>
+          <div style={{ fontSize: token.fontSize, color: token.colorTextSecondary }}>{subtitle}</div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 const SalesMarketingDashboard: React.FC = () => {
   const { token } = theme.useToken();
@@ -97,7 +188,17 @@ const SalesMarketingDashboard: React.FC = () => {
 
       {error && <Alert type="error" showIcon message="Could not load the dashboard" description={error} />}
 
-      <Spin spinning={loading} tip="Loading dashboard...">
+      {!summary && loading ? (
+        <ExecutiveLoadingState
+          title="Loading Sales & Marketing Analytics..."
+          subtitle="Aggregating verified orders, dispatches, and collections"
+        />
+      ) : (
+      <Spin
+        spinning={loading}
+        size="large"
+        indicator={<LoadingOutlined spin style={{ fontSize: 40, color: token.colorPrimary }} />}
+      >
         {summary ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: token.margin }}>
             <KpiStrip summary={summary} />
@@ -112,9 +213,10 @@ const SalesMarketingDashboard: React.FC = () => {
             <PipelineBoard summary={summary} />
           </div>
         ) : (
-          !loading && <Empty description="Choose filters and click Apply Filters" style={{ padding: token.paddingXL }} />
+          <Empty description="Choose filters and click Apply Filters" style={{ padding: token.paddingXL }} />
         )}
       </Spin>
+      )}
 
       {summary && <CustomerRankingTicker summary={summary} />}
     </div>
