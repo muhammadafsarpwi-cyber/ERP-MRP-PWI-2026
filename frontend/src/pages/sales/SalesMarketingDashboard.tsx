@@ -7,12 +7,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App as AntApp, Col, Empty, Row, Skeleton, Spin, theme } from 'antd';
 import { RiseOutlined } from '@ant-design/icons';
-import { LoadingState, OrbitalDualRingLoader } from '../../components/shared/LoadingState';
+import { OrbitalDualRingLoader } from '../../components/shared/LoadingState';
+import IndustrialLoader from '../../components/salesMarketing/IndustrialLoader';
 import PageHeader from '../../components/shared/PageHeader';
 import FilterBar from '../../components/salesMarketing/FilterBar';
 import KpiStrip from '../../components/salesMarketing/KpiStrip';
 import PeriodComparisonChart from '../../components/salesMarketing/PeriodComparisonChart';
 import PipelineBoard from '../../components/salesMarketing/PipelineBoard';
+import DispatchScheduleCalendar from '../../components/salesMarketing/DispatchScheduleCalendar';
 import TopCustomersCard from '../../components/salesMarketing/TopCustomersCard';
 import CustomerRankingTicker, { TICKER_RESERVED_SPACE } from '../../components/salesMarketing/CustomerRankingTicker';
 import { useSalesMarketingData } from '../../components/salesMarketing/useSalesMarketingData';
@@ -90,20 +92,45 @@ export const ExecutiveLoadingState: React.FC<ExecutiveLoadingStateProps> = ({ ti
         }}
       >
         <div
-          className="smd-exec-loader"
           style={{
             maxWidth: 460,
             width: '100%',
-            padding: token.paddingSM,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: token.marginSM,
+            textAlign: 'center',
+            padding: `${token.paddingXL}px ${token.paddingLG}px`,
             background: token.colorBgElevated,
             border: `1px solid ${token.colorBorderSecondary}`,
             borderRadius: token.borderRadiusLG * 1.5,
             boxShadow: token.boxShadowSecondary,
           }}
         >
-          {/* Same concentric-arc loader and LIVE DATABASE QUERY pill as Products & Items, at 72px. */}
-          <style>{`.smd-exec-loader .erp-loading-spinner-wrap, .smd-exec-loader .erp-loading-orbital-svg { width: 72px; height: 72px; }`}</style>
-          <LoadingState title={title} subtitle={subtitle} badgeText="LIVE DATABASE QUERY" minHeight={240} />
+          <IndustrialLoader size={128} />
+          <div style={{ fontSize: token.fontSizeHeading4, fontWeight: 700, color: token.colorText, marginTop: token.marginXS }}>
+            {title}
+          </div>
+          <div style={{ fontSize: token.fontSize, color: token.colorTextSecondary, maxWidth: 380 }}>{subtitle}</div>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              marginTop: token.marginXS,
+              padding: '2px 10px',
+              borderRadius: 12,
+              fontSize: 11,
+              fontWeight: 600,
+              letterSpacing: 0.4,
+              color: token.colorPrimary,
+              background: token.colorPrimaryBg,
+              border: `1px solid ${token.colorPrimaryBorder}`,
+            }}
+          >
+            <span className="smd-core-hub" style={{ width: 6, height: 6, borderRadius: '50%', background: token.colorPrimary }} />
+            LIVE DATABASE QUERY
+          </span>
         </div>
       </div>
     </div>
@@ -113,7 +140,7 @@ export const ExecutiveLoadingState: React.FC<ExecutiveLoadingStateProps> = ({ ti
 const SalesMarketingDashboard: React.FC = () => {
   const { token } = theme.useToken();
   const { message } = AntApp.useApp();
-  const { summary, loading, error, customers, apply } = useSalesMarketingData();
+  const { summary, loading, error, customers, apply, scopeFor, holidays } = useSalesMarketingData();
   const [draftFilters, setDraftFilters] = useState<DashboardFilters>(DEFAULT_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState<DashboardFilters>(DEFAULT_FILTERS);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
@@ -215,6 +242,12 @@ const SalesMarketingDashboard: React.FC = () => {
               </Col>
             </Row>
             <PipelineBoard summary={summary} />
+            <DispatchScheduleCalendar
+              filters={appliedFilters}
+              initialMonth={summary.period.end}
+              holidays={holidays}
+              scopeFor={scopeFor}
+            />
           </div>
         ) : (
           <Empty description="Choose filters and click Apply Filters" style={{ padding: token.paddingXL }} />

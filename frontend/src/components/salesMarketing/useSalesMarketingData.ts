@@ -42,7 +42,7 @@ const MAX_PAGES = 12;
  * Page through a list endpoint (newest first) until the rows are older than
  * `oldest`, the list ends, or MAX_PAGES is reached.
  */
-async function fetchPaged(
+export async function fetchPaged(
   path: string,
   params: Record<string, string | number>,
   pageSize: number,
@@ -68,6 +68,7 @@ export function useSalesMarketingData() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
+  const [holidayList, setHolidayList] = useState<HolidayLike[]>([]);
   const divisionIds = useRef<Partial<Record<DivisionKey, string>>>({});
   const holidays = useRef<HolidayLike[]>([]);
   const lookupsReady = useRef<Promise<void> | null>(null);
@@ -95,6 +96,7 @@ export function useSalesMarketingData() {
             .sort((a, b) => a.label.localeCompare(b.label)),
         );
         holidays.current = listOf(holRes);
+        setHolidayList(holidays.current);
       })();
     }
     return lookupsReady.current;
@@ -103,6 +105,22 @@ export function useSalesMarketingData() {
   useEffect(() => {
     void loadLookups();
   }, [loadLookups]);
+
+  /** Query parameters (divisionId / customerId) for the given filters. */
+  const scopeFor = useCallback(
+    async (filters: DashboardFilters): Promise<Record<string, string>> => {
+      await loadLookups();
+      const scope: Record<string, string> = {};
+      if (filters.customerId) scope.customerId = filters.customerId;
+      if (filters.division !== 'ALL') {
+        const id = divisionIds.current[filters.division];
+        if (!id) throw new Error('The selected division was not found for your company.');
+        scope.divisionId = id;
+      }
+      return scope;
+    },
+    [loadLookups],
+  );
 
   const apply = useCallback(
     async (filters: DashboardFilters) => {
@@ -152,5 +170,5 @@ export function useSalesMarketingData() {
     [loadLookups],
   );
 
-  return { summary, loading, error, customers, apply };
+  return { summary, loading, error, customers, apply, scopeFor, holidays: holidayList };
 }

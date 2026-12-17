@@ -133,7 +133,7 @@ const customerNameOf = (row: any): string =>
 const customerIdOf = (row: any): string => String(row?.customerId || row?.customer?.id || customerNameOf(row));
 
 /** Quantity of one line in its division's selling unit (lines in other units are skipped). */
-const lineQty = (line: any, code: DivisionCode): number => {
+export const lineQty = (line: any, code: DivisionCode): number => {
   const uom = String(line?.uom?.code || line?.uom?.name || '').trim().toUpperCase();
   const unit = unitOfDivision(code);
   if (!uom) return num(line?.quantity);
@@ -147,9 +147,9 @@ export interface QtyByDivision {
   CCD: number; // M
 }
 
-const emptyQty = (): QtyByDivision => ({ SPI: 0, CCD: 0 });
+export const emptyQty = (): QtyByDivision => ({ SPI: 0, CCD: 0 });
 
-const addQty = (target: QtyByDivision, code: DivisionCode, qty: number) => {
+export const addQty = (target: QtyByDivision, code: DivisionCode, qty: number) => {
   if (code === 'SPI' || code === 'CCD') target[code] += qty;
 };
 
@@ -169,6 +169,7 @@ export interface OrderRec {
 
 export interface DeliveryRec {
   id: string;
+  number: string;
   orderId: string | null;
   date: string;
   customerId: string;
@@ -223,6 +224,7 @@ export const normaliseDeliveries = (rows: any[]): DeliveryRec[] =>
       const lines: any[] = Array.isArray(r?.lines) ? r.lines : [];
       return {
         id: String(r.id),
+        number: String(r.deliveryNumber || r.gatePassNumber || ''),
         orderId: r.salesOrderId ? String(r.salesOrderId) : null,
         date: dateOf(r.deliveryDate || r.createdAt),
         customerId: customerIdOf(r),
@@ -264,6 +266,10 @@ export interface DayPoint {
   current: number;
   previous: number;
   dispatched: number;
+  /** Daily quantities per division (GRS for Spoke, M for Control Cable). */
+  currentQty: QtyByDivision;
+  previousQty: QtyByDivision;
+  dispatchedQty: QtyByDivision;
   fulfillmentPct: number | null;
   collectionPct: number | null;
   offDay: 'SUN' | 'HOLIDAY' | null;
@@ -290,6 +296,8 @@ export interface CustomerRank {
 export interface DashboardSummary {
   period: PeriodWindow;
   divisionKey: DivisionKey;
+  /** Division whose unit the Quantity view uses; null when the data mixes GRS and M. */
+  quantityDivision: 'SPI' | 'CCD' | null;
   orderValue: number;
   orderCount: number;
   orderQty: QtyByDivision;
@@ -329,7 +337,7 @@ const pct = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 :
 
 const inRange = (date: string, start: string, end: string) => date >= start && date <= end;
 
-const offDayOf = (date: string, holidays: HolidayLike[]): { kind: 'SUN' | 'HOLIDAY' | null; name?: string } => {
+export const offDayOf = (date: string, holidays: HolidayLike[]): { kind: 'SUN' | 'HOLIDAY' | null; name?: string } => {
   const holiday = holidays.find((h) => {
     const d = dateOf(h.holidayDate);
     if (!d || String(h.status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE') return false;
@@ -390,6 +398,12 @@ export function buildSummary(
     const previous = prevOrders.filter((o) => o.date === prevDate).reduce((s, o) => s + o.value, 0);
     const dispatched = deliveries.filter((d) => d.date === date).reduce((s, d) => s + d.value, 0);
     const dayInv = invoices.filter((inv) => inv.date === date);
+    const currentQty = emptyQty();
+    orders.filter((o) => o.date === date).forEach((o) => addQty(currentQty, o.division, o.qty));
+    const previousQty = emptyQty();
+    prevOrders.filter((o) => o.date === prevDate).forEach((o) => addQty(previousQty, o.division, o.qty));
+    const dayDispatchedQty = emptyQty();
+    deliveries.filter((d) => d.date === date).forEach((d) => addQty(dayDispatchedQty, d.division, d.qty));
     cumOrder += current;
     cumDispatch += dispatched;
     cumInvoiced += dayInv.reduce((s, inv) => s + inv.total, 0);
@@ -403,6 +417,9 @@ export function buildSummary(
       current,
       previous,
       dispatched,
+      currentQty,
+      previousQty,
+      dispatchedQty: dayDispatchedQty,
       fulfillmentPct: future ? null : cumOrder > 0 ? Math.min(100, pct(cumDispatch, cumOrder)) : null,
       collectionPct: future ? null : cumInvoiced > 0 ? Math.min(100, pct(cumPaid, cumInvoiced)) : null,
       offDay: off.kind,
@@ -460,9 +477,17 @@ export function buildSummary(
     return { ...c, paymentStatus };
   });
 
+  const seen = new Set<DivisionCode>([...orders, ...prevOrders, ...deliveries].map((r) => r.division));
+  let quantityDivision: 'SPI' | 'CCD' | null = divisionKey === 'ALL' ? null : divisionKey;
+  if (divisionKey === 'ALL' && seen.size === 1) {
+    const only = Array.from(seen)[0];
+    if (only === 'SPI' || only === 'CCD') quantityDivision = only;
+  }
+
   return {
     period,
     divisionKey,
+    quantityDivision,
     orderValue,
     orderCount: orders.length,
     orderQty,
