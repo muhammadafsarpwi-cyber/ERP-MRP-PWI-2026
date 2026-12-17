@@ -1,4 +1,4 @@
-import { mergeQtyParts, type QtyPart } from './salesAnalyticsUi';
+import { mergeQtyParts, packUnitFor, type QtyPart } from './salesAnalyticsUi';
 
 /** Order Fulfillment row as the Sales Intelligence tab uses it (only the fields read here). */
 export interface FulfillmentViewRow {
@@ -74,6 +74,10 @@ export interface FgrRow {
 
 export const fgrUnitOf = (r: Pick<FgrRow, 'uom' | '__unit'>): string => r.uom || r.__unit || 'GRS';
 
+/** Package unit of an FGR row: Coils for Control Cable (M), CTN for Spoke (GRS). */
+export const fgrPackUnitOf = (r: Pick<FgrRow, 'uom' | '__unit' | '__divisionName'>): string =>
+  packUnitFor(fgrUnitOf(r), r.__divisionName);
+
 /** Zero-hide rule: only rows with ready stock above zero. */
 export const filterFgrRows = (rows: FgrRow[], search: string): FgrRow[] => {
   const q = search.trim().toLowerCase();
@@ -87,27 +91,32 @@ export const filterFgrRows = (rows: FgrRow[], search: string): FgrRow[] => {
 export interface FgrSummary {
   total: QtyPart[];
   cartons: number;
+  /** Package counts split by package unit ("345 Coils · 61 CTN"). */
+  packages: QtyPart[];
   customers: number;
-  byStyle: Array<{ style: string; total: QtyPart[]; cartons: number }>;
+  byStyle: Array<{ style: string; total: QtyPart[]; cartons: number; packages: QtyPart[] }>;
 }
 
 /** Total Ready FGR Stock and its breakdown by packing style (largest first). */
 export const summarizeFgr = (rows: FgrRow[]): FgrSummary => {
-  const styles = new Map<string, { style: string; parts: QtyPart[]; cartons: number }>();
+  const styles = new Map<string, { style: string; parts: QtyPart[]; cartons: number; packs: QtyPart[] }>();
+  const packOf = (r: FgrRow): QtyPart => ({ unit: fgrPackUnitOf(r), qty: Number(r.readyCartons) || 0 });
   rows.forEach((r) => {
     const key = r.packingStyle.trim().toLowerCase();
-    const cur = styles.get(key) || { style: r.packingStyle, parts: [], cartons: 0 };
+    const cur = styles.get(key) || { style: r.packingStyle, parts: [], cartons: 0, packs: [] };
     cur.parts.push({ unit: fgrUnitOf(r), qty: Number(r.readyQty) || 0 });
     cur.cartons += Number(r.readyCartons) || 0;
+    cur.packs.push(packOf(r));
     styles.set(key, cur);
   });
   const sizeOf = (parts: QtyPart[]) => parts.reduce((s, p) => s + p.qty, 0);
   return {
     total: mergeQtyParts(rows.map((r) => ({ unit: fgrUnitOf(r), qty: Number(r.readyQty) || 0 }))),
     cartons: rows.reduce((s, r) => s + (Number(r.readyCartons) || 0), 0),
+    packages: mergeQtyParts(rows.map(packOf)),
     customers: new Set(rows.map((r) => (r.isSafetyStock ? '__safety__' : r.customerId || r.customerName))).size,
     byStyle: Array.from(styles.values())
-      .map((s) => ({ style: s.style, total: mergeQtyParts(s.parts), cartons: s.cartons }))
+      .map((s) => ({ style: s.style, total: mergeQtyParts(s.parts), cartons: s.cartons, packages: mergeQtyParts(s.packs) }))
       .sort((a, b) => sizeOf(b.total) - sizeOf(a.total)),
   };
 };

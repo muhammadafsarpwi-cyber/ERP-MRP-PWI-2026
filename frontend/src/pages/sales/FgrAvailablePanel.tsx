@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Card, Input, Table, Tag, Tooltip, Empty } from 'antd';
+import { Card, Input, Table, Tag, Tooltip, Empty, theme } from 'antd';
 import { InboxOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { formatDecimal } from '../../utils/numberFormat';
-import { SectionCaption, formatQtyParts } from './salesAnalyticsUi';
-import { filterFgrRows, fgrUnitOf, summarizeFgr, type FgrRow } from './fulfillmentView.util';
+import { SectionCaption, formatQtyParts, packUnitWord } from './salesAnalyticsUi';
+import { filterFgrRows, fgrPackUnitOf, fgrUnitOf, summarizeFgr, type FgrRow } from './fulfillmentView.util';
 
 interface FgrAvailablePanelProps {
   rows: FgrRow[];
@@ -37,6 +37,12 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
   const setSearch = onSearchChange ?? setLocalSearch;
   const visible = useMemo(() => filterFgrRows(rows, search), [rows, search]);
   const summary = useMemo(() => summarizeFgr(visible), [visible]);
+  const { token } = theme.useToken();
+  /** Package units on screen: Coils (Control Cable), CTN (Spoke), or both in All Divisions. */
+  const packUnits = useMemo(() => {
+    const units = Array.from(new Set((visible.length > 0 ? visible : rows).map(fgrPackUnitOf)));
+    return units.length > 0 ? units : ['CTN'];
+  }, [visible, rows]);
 
   const columns: ColumnsType<FgrRow> = [
     {
@@ -105,7 +111,7 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
       ),
     },
     {
-      title: 'Ready CTN',
+      title: `Ready ${packUnits.join(' / ')}`,
       dataIndex: 'readyCartons',
       key: 'readyCartons',
       align: 'right',
@@ -113,15 +119,16 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
       sorter: (a, b) => a.readyCartons - b.readyCartons,
       render: (n: number, r) => {
         const short = Number(r.shortfallCartons) || 0;
+        const pack = fgrPackUnitOf(r);
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-            <span style={{ fontWeight: 700 }}>{n > 0 ? fmt0(n) : '—'}</span>
+            <span style={{ fontWeight: 700 }}>{n > 0 ? `${fmt0(n)} ${pack}` : '—'}</span>
             {short > 0 && (
               <Tooltip
-                title={`Daily Packing Entry shows ${fmt0(n + short)} CTN packed and not dispatched, but the warehouse balance holds ${fmt0(short)} CTN (${fmt0(Number(r.shortfallQty) || 0)} ${fgrUnitOf(r)}) less. Usually another order's delivery took these cartons.`}
+                title={`Daily Packing Entry shows ${fmt0(n + short)} ${pack} packed and not dispatched, but the warehouse balance holds ${fmt0(short)} ${pack} (${fmt0(Number(r.shortfallQty) || 0)} ${fgrUnitOf(r)}) less. Usually another order's delivery took these ${packUnitWord(pack).toLowerCase()}.`}
               >
                 <Tag color="orange" style={{ margin: 0, fontSize: 10.5, fontWeight: 700 }}>
-                  {fmt0(short)} CTN short in warehouse
+                  {fmt0(short)} {pack} short in warehouse
                 </Tag>
               </Tooltip>
             )}
@@ -159,12 +166,12 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 240 }}>
             <InboxOutlined style={{ fontSize: 26, color: '#0d9488' }} />
             <div>
-              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: 'var(--inv-text-secondary, #64748b)' }}>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: token.colorTextSecondary }}>
                 TOTAL READY FGR STOCK
               </div>
               <div style={{ fontSize: 22, fontWeight: 800, color: '#0d9488', lineHeight: 1.2 }}>{fmtParts(summary.total)}</div>
               <div style={{ fontSize: 11, color: 'var(--inv-text-muted, #94a3b8)' }}>
-                {fmt0(summary.cartons)} CTN · {visible.length} lines · {summary.customers} customers / stock groups
+                {formatQtyParts(summary.packages.length > 0 ? summary.packages : [{ unit: packUnits[0], qty: 0 }], fmt0)} · {visible.length} lines · {summary.customers} customers / stock groups
               </div>
             </div>
           </div>
@@ -176,7 +183,7 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
                 style={{ margin: 0, padding: '3px 8px', fontSize: 12 }}
               >
                 <strong>{s.style}:</strong> {fmtParts(s.total)}
-                {s.cartons > 0 ? ` (${fmt0(s.cartons)} CTN)` : ''}
+                {s.cartons > 0 ? ` (${formatQtyParts(s.packages, fmt0)})` : ''}
               </Tag>
             ))}
           </div>

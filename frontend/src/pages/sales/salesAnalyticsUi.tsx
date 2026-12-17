@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { theme } from 'antd';
-import { ArrowRightOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined, ArrowsAltOutlined, ShrinkOutlined } from '@ant-design/icons';
+import { resolvePackConfig } from './orderCommandFilters.util';
 import './SalesAnalytics.css';
 
 /**
@@ -224,6 +225,70 @@ export const sumByUnit = (rows: any[], field: string | ((r: any) => number), fal
       qty: typeof field === 'function' ? field(r) : Number(r?.[field]) || 0,
     })),
   );
+
+// ===================== PACKAGING UNITS =====================
+
+/**
+ * Package unit for a selling unit / division, via the shared sales rule
+ * (`resolvePackConfig`): Control Cable (M) packs in Coils, Spoke (GRS) in CTN.
+ */
+export const packUnitFor = (unit?: string | null, divisionHint?: string | null): string =>
+  resolvePackConfig(unit || null, divisionHint || null).packUnitLabel || 'CTN';
+
+/** Long form for labels: "Coils" stays "Coils", "CTN" becomes "Cartons". */
+export const packUnitWord = (packUnit: string): string => (packUnit === 'CTN' ? 'Cartons' : packUnit);
+
+// ===================== EXPANDABLE ROWS =====================
+
+const DiagonalExpandButton: React.FC<{ expanded: boolean; onClick: (e: React.MouseEvent<HTMLElement>) => void }> = ({
+  expanded,
+  onClick,
+}) => {
+  const { token } = theme.useToken();
+  return (
+    <button
+      type="button"
+      className="sa-expand-btn sa-no-print"
+      aria-label={expanded ? 'Collapse row' : 'Expand row'}
+      title={expanded ? 'Collapse' : 'Expand'}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick(e);
+      }}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 22,
+        height: 22,
+        padding: 0,
+        cursor: 'pointer',
+        borderRadius: token.borderRadiusSM,
+        border: `1px solid ${expanded ? token.colorPrimary : token.colorBorder}`,
+        background: expanded ? token.colorPrimaryBg : token.colorBgContainer,
+        color: expanded ? token.colorPrimary : token.colorTextSecondary,
+        fontSize: 12,
+        lineHeight: 1,
+      }}
+    >
+      {expanded ? <ShrinkOutlined /> : <ArrowsAltOutlined />}
+    </button>
+  );
+};
+
+/**
+ * Table `expandable.expandIcon`: a diagonal expand / collapse arrow (↖↘)
+ * instead of antd's plain + / − square, so expandable rows stand out.
+ */
+export function diagonalExpandIcon<T>(props: {
+  expanded: boolean;
+  expandable: boolean;
+  record: T;
+  onExpand: (record: T, e: React.MouseEvent<HTMLElement>) => void;
+}): React.ReactNode {
+  if (!props.expandable) return <span style={{ display: 'inline-block', width: 22 }} />;
+  return <DiagonalExpandButton expanded={props.expanded} onClick={(e) => props.onExpand(props.record, e)} />;
+}
 
 /** Uppercase section caption used above KPI rows. */
 export const SectionCaption: React.FC<{ children: React.ReactNode; extra?: React.ReactNode }> = ({ children, extra }) => (

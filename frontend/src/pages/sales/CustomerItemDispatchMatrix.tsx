@@ -31,7 +31,8 @@ import { formatDecimal } from '../../utils/numberFormat';
 import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 import { TableColumnSelector, useColumnVisibility } from '../../components/shared/TableColumnSelector';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
-import { ExecutiveKpiCard, usePrintMode } from './salesAnalyticsUi';
+import { ExecutiveKpiCard, usePrintMode, diagonalExpandIcon } from './salesAnalyticsUi';
+import { sectionFromRecords, type ReportSection } from './salesAnalyticsExport';
 import {
   buildCustomerItemDispatchMatrix,
   buildMatrixExportRows,
@@ -51,6 +52,8 @@ const { RangePicker } = DatePicker;
 /** Handlers the page header calls for the Dispatch Matrix tab. */
 export interface DispatchMatrixHeaderActions {
   exportExcel: () => void;
+  /** The current matrix view as export sections (Excel / PDF / Print View), plus its period. */
+  getReport: () => { sections: ReportSection[]; period: string; division: string; view: string };
   shareWhatsApp: () => void;
   refresh: () => void;
 }
@@ -306,9 +309,8 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
 
   const handleCollapseAll = () => setExpandedKeys([]);
 
-  // Export Excel-compatible CSV (UTF-8 BOM)
-  const handleExportExcel = () => {
-    const rows: Array<Record<string, string | number>> =
+  // Export rows of the current view (CSV, and the page's Excel / PDF / Print View)
+  const buildExportRecords = (): Array<Record<string, string | number>> =>
       viewMode === 'billing'
         ? filteredBillingRows.map((r) => ({
             'Customer Code': r.customerCode ?? '',
@@ -326,6 +328,28 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             'Outstanding (PKR)': Number(r.outstanding || 0),
           }))
         : buildMatrixExportRows(matrix, viewMode);
+
+  const viewTitle =
+    viewMode === 'billing' ? 'Billing View' : viewMode === 'customer_wise' ? 'Customer-Wise (Items)' : 'Item-Wise (Customers)';
+
+  const getReport = () => {
+    const records = buildExportRecords();
+    return {
+      sections: [
+        sectionFromRecords(records, {
+          title: `Dispatch Matrix · ${viewTitle}`,
+          unitKey: 'UOM',
+          noTotalKeys: ['Share %'],
+        }),
+      ],
+      period: matrix.periodLabel,
+      division: selectedDivisionLabel,
+      view: viewTitle,
+    };
+  };
+
+  const handleExportExcel = () => {
+    const rows = buildExportRecords();
     if (rows.length === 0) {
       message.warning('No matrix rows available to export for the selected filters');
       return;
@@ -369,6 +393,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
   if (actionsRef) {
     actionsRef.current = {
       exportExcel: handleExportExcel,
+      getReport,
       shareWhatsApp: handleShareWhatsApp,
       refresh: handleRefresh,
     };
@@ -1048,6 +1073,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             expandable={{
               expandedRowKeys: expandedKeys,
               onExpandedRowsChange: (keys) => setExpandedKeys(Array.from(keys)),
+              expandIcon: diagonalExpandIcon,
               rowExpandable: (record) => record.items.length > 0,
               expandedRowRender: (record) => (
                 <div
@@ -1085,6 +1111,7 @@ export const CustomerItemDispatchMatrix: React.FC<CustomerItemDispatchMatrixProp
             expandable={{
               expandedRowKeys: expandedKeys,
               onExpandedRowsChange: (keys) => setExpandedKeys(Array.from(keys)),
+              expandIcon: diagonalExpandIcon,
               rowExpandable: (record) => record.customers.length > 0,
               expandedRowRender: (record) => (
                 <div

@@ -13,7 +13,7 @@ import {
   AlertOutlined, SafetyCertificateOutlined,
   FileTextOutlined, SwapOutlined, TrophyOutlined,
   RollbackOutlined, TableOutlined, WhatsAppOutlined, DownOutlined,
-  SearchOutlined, GoldOutlined,
+  SearchOutlined, GoldOutlined, FilePdfOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -31,6 +31,9 @@ import {
   useAnalyticsSurfaceVars,
   usePrintMode,
   divisionUnit,
+  packUnitFor,
+  packUnitWord,
+  diagonalExpandIcon,
   sellingUnitOf,
   divisionLabel,
   formatQtyParts,
@@ -41,10 +44,19 @@ import {
 } from './salesAnalyticsUi';
 import usePermission from '../../hooks/usePermission';
 import FgrAvailablePanel from './FgrAvailablePanel';
-import { splitFulfillmentOrders, fgrUnitOf, filterFgrRows, type FgrRow } from './fulfillmentView.util';
+import { splitFulfillmentOrders, fgrUnitOf, fgrPackUnitOf, filterFgrRows, type FgrRow } from './fulfillmentView.util';
 import { buildFgrAvailableWhatsApp } from '../production/packing/packingWhatsApp';
 import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
+import {
+  applyFgrWhatsAppPackUnits,
+  exportSalesAnalyticsExcel,
+  exportSalesAnalyticsPdf,
+  printSalesAnalyticsReport,
+  type ReportColumn,
+  type ReportSection,
+  type SalesAnalyticsReport,
+} from './salesAnalyticsExport';
 import './SalesInvoiceManagement.css';
 
 const { Title, Text } = Typography;
@@ -1426,6 +1438,10 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     const dispatchedInPeriod = mergeQtyParts(periodActivity.map((p) => ({ unit: p.unit, qty: Number(p.data?.dispatchedQty) || 0 })));
     const packingBatches = periodActivity.reduce((s, p) => s + (Number(p.data?.packingBatches) || 0), 0);
     const packedCartons = periodActivity.reduce((s, p) => s + (Number(p.data?.packedCartons) || 0), 0);
+    // Packages split by division: Coils for Control Cable, CTN for Spoke.
+    const packedPackages = mergeQtyParts(
+      periodActivity.map((p) => ({ unit: packUnitFor(p.unit), qty: Number(p.data?.packedCartons) || 0 })),
+    );
     const deliveryNotes = periodActivity.reduce((s, p) => s + (Number(p.data?.deliveryNotes) || 0), 0);
     const fgAvailable = mergeQtyParts(fgrRows.map((r) => ({ unit: fgrUnitOf(r), qty: Number(r.readyQty) || 0 })));
     // Fulfillment rate: cumulative delivered vs ordered across every listed order.
@@ -1445,6 +1461,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       dispatchedInPeriod,
       packingBatches,
       packedCartons,
+      packedPackages,
       deliveryNotes,
       fgAvailable,
       allOrdered,
@@ -1620,7 +1637,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, textAlign: 'right', whiteSpace: 'nowrap' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 10.5, color: 'var(--inv-text-muted, #94a3b8)', fontWeight: 600 }}>
-                Packed in Cartons (FGR):
+                Packed in {packUnitWord(packUnitFor(uom, r.__divisionName))} (FGR):
               </span>
               <span style={{ fontWeight: 700, fontSize: 12.5, color: '#38bdf8' }}>
                 {formatDecimal(packedFgr, 0)} {uom}
@@ -1865,10 +1882,13 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       return;
     }
     const divisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : '';
-    const text = buildFgrAvailableWhatsApp({
+    const text = applyFgrWhatsAppPackUnits(
+      buildFgrAvailableWhatsApp({
+        rows,
+        warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
+      }),
       rows,
-      warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
-    });
+    );
     try {
       await navigator.clipboard.writeText(text);
       message.success('FGR Available report copied to the clipboard');
@@ -1876,6 +1896,216 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       // Clipboard can be blocked; WhatsApp still opens with the full text.
     }
     window.open(buildWhatsAppShareUrl(text), '_blank', 'noopener,noreferrer');
+  };
+
+  // ===================== ACTIVE TAB REPORT (Excel / PDF / Print View) =====================
+  const reportDivisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : 'Division';
+  const reportPeriodText = isLiveTab
+    ? 'Live stock'
+    : period === 'custom' && dateRange?.[0] && dateRange?.[1]
+      ? `${dateRange[0].format('DD MMM YYYY')} – ${dateRange[1].format('DD MMM YYYY')}`
+      : PERIOD_LABELS[period] || period;
+  const dateText = (d: unknown) => (d ? dayjs(d as string).format('DD MMM YYYY') : '');
+  const divCol: ReportColumn[] = isAllDivisions ? [{ title: 'Division' }] : [];
+  const divCell = (r: any) => (isAllDivisions ? [r.__divisionName || ''] : []);
+  const QTY: Pick<ReportColumn, 'format' | 'total'> = { format: 'qty', total: 'unit' };
+  const PKR: Pick<ReportColumn, 'format' | 'total'> = { format: 'money', total: 'sum' };
+  const INT: Pick<ReportColumn, 'format' | 'total'> = { format: 'int', total: 'sum' };
+
+  const buildActiveTabReport = (): SalesAnalyticsReport => {
+    const sections: ReportSection[] = [];
+    const summary: string[] = [];
+    let tabTitle = TAB_TITLES[activeTab] || 'Report';
+    let period = reportPeriodText;
+    let division = reportDivisionText;
+
+    switch (activeTab) {
+      case 'dashboard': {
+        const metrics: Array<[keyof ExecutiveMetrics, string]> = [
+          ['totalOrderDemand', '1. Total Order Demand'],
+          ['dispatchedVolume', '2. Dispatched Volume'],
+          ['netPendingOrders', '3. Net Pending Orders'],
+          ['availableFgStock', '4. Available FG Stock'],
+          ['netDeficitForProduction', '5. Net Deficit for Production'],
+        ];
+        sections.push({
+          title: 'Demand & Fulfillment Flow',
+          columns: [{ title: 'Step' }, { title: 'Unit' }, { title: 'Quantity', format: 'qty' }],
+          rows: metrics.flatMap(([key, label]) => executiveParts.map((p) => [label, p.unit, p.metrics[key]])),
+          noTotals: true,
+        });
+        sections.push({
+          title: 'Top Customers',
+          columns: [{ title: 'Customer Code' }, { title: 'Customer' }, ...divCol, { title: 'Unit' }, { title: 'Total Demand', ...QTY }, { title: 'Orders', ...INT }, { title: 'Sales / Order Value (PKR)', ...PKR }, { title: 'Outstanding (PKR)', ...PKR }],
+          rows: topCustomers.map((r: any) => [r.customerCode || '', r.customerName || '', ...divCell(r), unitOf(r), Number(r.orderedQuantity) || 0, Number(r.totalSalesOrders) || 0, Number(r.invoicedAmount > 0 ? r.invoicedAmount : r.salesOrderAmount || 0), Number(r.outstandingAmount) || 0]),
+          rowUnits: topCustomers.map((r: any) => unitOf(r)),
+        });
+        sections.push({
+          title: 'Top Finished Goods',
+          columns: [{ title: 'Item Code' }, { title: 'Finished Good' }, ...divCol, { title: 'Unit' }, { title: 'Order Demand', ...QTY }, { title: 'FG Ready (Packed)', ...QTY }, { title: 'Remaining to Pack', ...QTY }, { title: 'Sales Value (PKR)', ...PKR }],
+          rows: topItems.map((r: any) => {
+            const ord = Number(r.orderedQuantity) || 0;
+            const fg = Number(r.finishedGoodsAvailable) || 0;
+            return [r.itemCode || '', r.itemName || '', ...divCell(r), itemUnitOf(r), ord, fg, Math.max(0, ord - fg), Number(r.salesAmount > 0 ? r.salesAmount : r.netSalesValue || 0)];
+          }),
+          rowUnits: topItems.map((r: any) => itemUnitOf(r)),
+        });
+        break;
+      }
+      case 'customer_analytics': {
+        if (customerViewMode === 'rankings') {
+          const metricLabel: Record<string, string> = {
+            salesAmount: 'Sales / Invoiced Value',
+            deliveredQuantity: 'Delivered Quantity',
+            paidAmount: 'Paid Amount',
+            outstandingAmount: 'Outstanding Balance',
+            orderCount: 'Total Order Count',
+          };
+          tabTitle = 'Customer Rankings (Ranked Leaderboard)';
+          summary.push(`Ranked by: ${metricLabel[rankingMetric] || rankingMetric}`);
+          const metricFormat: ReportColumn = rankingMetric.includes('Amount')
+            ? { title: 'Ranked Value (PKR)', ...PKR }
+            : rankingMetric === 'deliveredQuantity'
+              ? { title: 'Ranked Quantity', ...QTY }
+              : { title: 'Ranked Orders', ...INT };
+          sections.push({
+            columns: [{ title: 'Rank', format: 'int' }, { title: 'Customer Code' }, { title: 'Customer' }, ...divCol, { title: 'Unit' }, metricFormat, { title: 'Orders', ...INT }, { title: 'Delivered Qty', ...QTY }, { title: 'Invoiced (PKR)', ...PKR }, { title: 'Paid (PKR)', ...PKR }, { title: 'Outstanding (PKR)', ...PKR }],
+            rows: customerRankings.map((r: any) => [Number(r.rank) || null, r.customerCode || '', r.customerName || '', ...divCell(r), unitOf(r), Number(r.metricValue) || 0, Number(r.orders) || 0, Number(r.delivered) || 0, Number(r.invoiced) || 0, Number(r.paid) || 0, Number(r.outstanding) || 0]),
+            rowUnits: customerRankings.map((r: any) => unitOf(r)),
+          });
+        } else {
+          tabTitle = 'Customer Rankings (All Customers)';
+          sections.push({
+            columns: [{ title: 'Customer Code' }, { title: 'Customer' }, ...divCol, { title: 'Unit' }, { title: 'Orders', ...INT }, { title: 'Ordered', ...QTY }, { title: 'Produced', ...QTY }, { title: 'Delivered', ...QTY }, { title: 'Returned', ...QTY }, { title: 'Net Sold', ...QTY }, { title: 'Invoiced (PKR)', ...PKR }, { title: 'Return / Credit (PKR)', ...PKR }, { title: 'Net Sales (PKR)', ...PKR }, { title: 'Paid (PKR)', ...PKR }, { title: 'Outstanding (PKR)', ...PKR }, { title: 'Last Order' }, { title: 'Last Sale' }],
+            rows: customerAnalytics.map((r: any) => {
+              const credit = Number(r.creditNoteAmount ?? r.returnAmount ?? 0);
+              const delivered = Number(r.deliveredQuantity) || 0;
+              const returned = Number(r.returnedQuantity) || 0;
+              return [r.customerCode || '', r.customerName || '', ...divCell(r), unitOf(r), Number(r.totalSalesOrders) || 0, Number(r.orderedQuantity) || 0, Number(r.producedQuantity) || 0, delivered, returned, Number(r.netSoldQuantity ?? delivered - returned), Number(r.invoicedAmount) || 0, credit, Number(r.netSales ?? (Number(r.invoicedAmount) || 0) - credit), Number(r.paidAmount) || 0, Number(r.outstandingAmount) || 0, dateText(r.lastOrderDate), dateText(r.lastSaleDate)];
+            }),
+            rowUnits: customerAnalytics.map((r: any) => unitOf(r)),
+          });
+        }
+        break;
+      }
+      case 'item_analytics': {
+        sections.push({
+          columns: [{ title: 'Item Code' }, { title: 'Item' }, ...divCol, { title: 'Unit' }, { title: 'Customers', format: 'int' }, { title: 'Ordered', ...QTY }, { title: 'Produced', ...QTY }, { title: 'FG Available', ...QTY }, { title: 'Delivered', ...QTY }, { title: 'Returned', ...QTY }, { title: 'Net Sold', ...QTY }, { title: 'Invoiced Value (PKR)', ...PKR }, { title: 'Return Value (PKR)', ...PKR }, { title: 'Net Sales Value (PKR)', ...PKR }, { title: 'Avg Price (PKR)', format: 'money' }, { title: 'Last Sale' }],
+          rows: itemAnalytics.map((r: any) => {
+            const delivered = Number(r.deliveredQuantity) || 0;
+            const returned = Number(r.returnedQuantity) || 0;
+            const invoiced = Number(r.salesAmount ?? r.invoicedValue ?? 0);
+            const retVal = Number(r.returnValue) || 0;
+            return [r.itemCode || '', r.itemName || '', ...divCell(r), itemUnitOf(r), Number(r.customerCount) || 0, Number(r.orderedQuantity) || 0, Number(r.producedQuantity) || 0, Number(r.finishedGoodsAvailable) || 0, delivered, returned, Number(r.netSoldQuantity ?? delivered - returned), invoiced, retVal, Number(r.netSalesValue ?? invoiced - retVal), Number(r.averageSellingPrice) || 0, dateText(r.lastSaleDate)];
+          }),
+          rowUnits: itemAnalytics.map((r: any) => itemUnitOf(r)),
+        });
+        break;
+      }
+      case 'dispatch_matrix': {
+        const m = matrixActionsRef.current?.getReport();
+        if (m) {
+          sections.push(...m.sections);
+          period = m.period;
+          division = m.division;
+          tabTitle = `Dispatch Matrix (${m.view})`;
+        }
+        break;
+      }
+      case 'fulfillment': {
+        const delivered = fulfillmentView === 'delivered';
+        const rows = delivered ? fulfillmentSplit.delivered : fulfillmentSplit.pending;
+        tabTitle = `Order Fulfillment (${delivered ? 'Delivered Orders' : 'Pending / Active Orders'})`;
+        summary.push(
+          `Open order demand: ${fmtParts(fulfillmentSummary.ordered)} · Pending delivery: ${fmtParts(fulfillmentSummary.remaining)} · Ready FG: ${fmtParts(fulfillmentSummary.fgAvailable)} · Fulfillment rate: ${fulfillmentSummary.fulfillmentRateText}`,
+        );
+        if (fulfillmentSearch.trim()) summary.push(`Search: "${fulfillmentSearch.trim()}"`);
+        sections.push({
+          title: delivered ? 'Delivered Orders' : 'Pending / Active Orders',
+          columns: [{ title: 'Order No' }, { title: 'Customer' }, ...divCol, { title: 'Order Date' }, { title: 'Status' }, { title: 'Unit' }, { title: 'Ordered', ...QTY }, { title: 'Produced', ...QTY }, { title: 'FG Available', ...QTY }, { title: 'Delivered', ...QTY }, { title: 'Remaining', ...QTY }, { title: 'Fulfillment %', format: 'pct' }],
+          rows: rows.map((r: any) => [r.orderNumber || '', r.customerName || '', ...divCell(r), dateText(r.orderDate), String(r.status || '').replace(/_/g, ' '), unitOf(r), Number(r.orderedQuantity) || 0, Number(r.producedQuantity) || 0, Number(r.finishedGoodsAvailable) || 0, Number(r.deliveredQuantity) || 0, Number(r.remainingDeliveryQuantity) || 0, Number(r.fulfillmentPercentage) || 0]),
+          rowUnits: rows.map((r: any) => unitOf(r)),
+        });
+        sections.push({
+          title: 'FG Planning: Safety Stock & Open Demand',
+          columns: [{ title: 'Item Code' }, { title: 'Item' }, ...divCol, { title: 'Unit' }, { title: 'Total Order Demand', ...QTY }, { title: 'Net Pending Demand', ...QTY }, { title: 'Packed (FGR)', ...QTY }, { title: 'Current FG Stock', ...QTY }, { title: 'Total Available', ...QTY }, { title: 'Balance (+ Surplus / - Deficit)', ...QTY }, { title: 'Status' }],
+          rows: fgAvailability.map((r: any) => {
+            const packedFgr = Number(r.packedInCartonsFgr ?? r.reserved ?? 0);
+            const currentFg = Number(r.available ?? Math.max(0, (r.onHand || 0) - (r.reserved || 0)));
+            const totalAvail = Number(r.totalAvailableStock ?? packedFgr + currentFg);
+            const netPending = Number(r.netPendingDemand ?? r.openSalesOrderQuantity ?? 0);
+            const shortage = Number(r.finalBalanceShortage ?? netPending - totalAvail);
+            return [r.itemCode || '', r.itemName || '', ...divCell(r), itemUnitOf(r), Number(r.totalOrderDemand || netPending), netPending, packedFgr, currentFg, totalAvail, -shortage, String(r.status || '').replace(/_/g, ' ')];
+          }),
+          rowUnits: fgAvailability.map((r: any) => itemUnitOf(r)),
+        });
+        break;
+      }
+      case 'fgr_available': {
+        const rows = filterFgrRows(fgrRows, fgrSearch);
+        if (fgrSearch.trim()) summary.push(`Filter: "${fgrSearch.trim()}"`);
+        const packs = mergeQtyParts(rows.map((r) => ({ unit: fgrPackUnitOf(r), qty: Number(r.readyCartons) || 0 })));
+        summary.push(
+          `Total ready FGR stock: ${fmtParts(rows.map((r) => ({ unit: fgrUnitOf(r), qty: Number(r.readyQty) || 0 })))} · ${packs.length > 0 ? fmtParts(packs) : '0 CTN'} · ${rows.length} lines`,
+        );
+        const packTitles = Array.from(new Set(rows.map(fgrPackUnitOf)));
+        // Package columns total per package unit (col 6), Ready Qty per selling unit (col 9).
+        const off = divCol.length;
+        sections.push({
+          columns: [{ title: 'Customer' }, ...divCol, { title: 'SOC #' }, { title: 'Item Code' }, { title: 'Item' }, { title: 'Packing Style' }, { title: 'Package Unit' }, { title: `Ready ${packTitles.length > 0 ? packTitles.join(' / ') : 'CTN'}`, ...QTY, unitColumn: 5 + off }, { title: 'Short in Warehouse', ...QTY, unitColumn: 5 + off }, { title: 'Unit' }, { title: 'Ready Qty', ...QTY, unitColumn: 8 + off }, { title: 'Weight (KG)', format: 'qty', total: 'sum' }, { title: 'Packed Since' }],
+          rows: rows.map((r) => [r.customerName || '', ...divCell(r), r.socNo || 'Not tagged', r.itemCode || '', r.itemName || '', r.packingStyle || '', fgrPackUnitOf(r), Number(r.readyCartons) || 0, Number(r.shortfallCartons) || 0, fgrUnitOf(r), Number(r.readyQty) || 0, Number(r.readyWeightKg) || 0, dateText(r.oldestPackedAt)]),
+        });
+        break;
+      }
+      case 'outstanding': {
+        tabTitle = `Statements (${outstandingOnly ? 'Outstanding Only' : 'All Customers'})`;
+        sections.push({
+          columns: [{ title: 'Customer Code' }, { title: 'Customer' }, ...divCol, { title: 'Invoices', ...INT }, { title: 'Invoiced (PKR)', ...PKR }, { title: 'Paid (PKR)', ...PKR }, { title: 'Outstanding (PKR)', ...PKR }, { title: 'Oldest Invoice' }, { title: 'Latest Invoice' }],
+          rows: outstandingReport.map((r: any) => [r.customerCode || '', r.customerName || '', ...divCell(r), Number(r.invoiceCount) || 0, Number(r.invoiceAmount) || 0, Number(r.paidAmount) || 0, Number(r.outstanding) || 0, dateText(r.oldestOutstandingDate), dateText(r.latestInvoiceDate)]),
+        });
+        break;
+      }
+      default:
+        break;
+    }
+    return { tabTitle, division, period, sections, summary };
+  };
+
+  const runReportExport = (kind: 'excel' | 'pdf' | 'print') => {
+    const report = buildActiveTabReport();
+    try {
+      const ok =
+        kind === 'excel'
+          ? exportSalesAnalyticsExcel(report)
+          : kind === 'pdf'
+            ? exportSalesAnalyticsPdf(report)
+            : printSalesAnalyticsReport(report);
+      if (!ok) message.warning('There is no data on this tab to export');
+    } catch (err) {
+      console.error('Sales Analytics export failed:', err);
+      message.error('Export failed. Please try again.');
+    }
+  };
+
+  /** Clean print of the open customer statement (no drawer or page chrome). */
+  const printCustomerStatement = () => {
+    if (!selectedCustomer) return;
+    const ok = printSalesAnalyticsReport({
+      tabTitle: `Customer Statement: ${selectedCustomer.customerName || ''}`,
+      division: selectedCustomer.__divisionName || reportDivisionText,
+      period: 'Full ledger',
+      summary: [
+        `Customer Code: ${selectedCustomer.customerCode || '—'} · Payment Terms: ${selectedCustomer.paymentTerms || 'Net 30 Days'} · Outstanding Balance: PKR ${formatDecimal(selectedCustomer.outstanding || selectedCustomer.outstandingAmount || 0, 2)}`,
+      ],
+      sections: [
+        {
+          title: 'Chronological Ledger Entries',
+          columns: [{ title: 'Date' }, { title: 'Doc Number' }, { title: 'Type' }, { title: 'Description' }, { title: 'Debit (PKR)', ...PKR }, { title: 'Credit (PKR)', ...PKR }, { title: 'Balance (PKR)', format: 'money' }, { title: 'Status' }],
+          rows: statementEntries.map((e: any) => [dateText(e.transactionDate), e.documentNumber || '', String(e.documentType || '').replace(/_/g, ' '), e.reference || e.description || '', Number(e.debit) || 0, Number(e.credit) || 0, Number(e.runningBalance) || 0, e.status || 'POSTED']),
+        },
+      ],
+    });
+    if (!ok) message.warning('There are no ledger entries to print');
   };
 
   const handleHeaderRefresh = () => {
@@ -1928,26 +2158,34 @@ export const SalesAnalyticsDashboard: React.FC = () => {
           style={{ width: 240 }}
         />
       )}
-      {exportOptions.length > 1 ? (
-        <Dropdown
-          trigger={['click']}
-          menu={{
-            items: exportOptions.map((o) => ({ key: o.key, label: o.label, icon: <FileExcelOutlined /> })),
-            onClick: ({ key }) => exportOptions.find((o) => o.key === key)?.run(),
-          }}
-        >
-          <Button icon={<FileExcelOutlined />}>
-            Export Excel <DownOutlined style={{ fontSize: 10 }} />
-          </Button>
-        </Dropdown>
-      ) : exportOptions.length === 1 ? (
-        <Button icon={<FileExcelOutlined />} onClick={exportOptions[0].run}>
-          Export Excel
+      <Dropdown
+        trigger={['click']}
+        menu={{
+          items: [
+            { key: 'xlsx', label: 'Excel workbook (.xlsx)', icon: <FileExcelOutlined /> },
+            ...(exportOptions.length > 0 ? [{ type: 'divider' as const }] : []),
+            ...exportOptions.map((o) => ({ key: `csv:${o.key}`, label: `${o.label} raw data (.csv)`, icon: <FileTextOutlined /> })),
+          ],
+          onClick: ({ key }) => {
+            if (key === 'xlsx') runReportExport('excel');
+            else exportOptions.find((o) => `csv:${o.key}` === key)?.run();
+          },
+        }}
+      >
+        <Button icon={<FileExcelOutlined />} title={`Export ${TAB_TITLES[activeTab] || 'this tab'} to Excel`}>
+          Export Excel <DownOutlined style={{ fontSize: 10 }} />
         </Button>
-      ) : null}
-      <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
-        Print
-      </Button>
+      </Dropdown>
+      <Tooltip title={`Executive PDF of ${TAB_TITLES[activeTab] || 'this tab'}`}>
+        <Button icon={<FilePdfOutlined />} onClick={() => runReportExport('pdf')}>
+          Export PDF
+        </Button>
+      </Tooltip>
+      <Tooltip title="Clean printable report of this tab (no sidebar or buttons)">
+        <Button icon={<PrinterOutlined />} onClick={() => runReportExport('print')}>
+          Print View
+        </Button>
+      </Tooltip>
       {activeTab === 'fgr_available' && (
         <Tooltip title="Copy the FGR Available report and open WhatsApp">
           <Button
@@ -2516,7 +2754,11 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                       label="Total Packed / Produced"
                       icon={<BuildOutlined />}
                       accent="#0284c7"
-                      subLabel={`Packed in selected period (${periodText}) · ${formatDecimal(fulfillmentSummary.packedCartons, 0)} CTN`}
+                      subLabel={`Packed in selected period (${periodText}) · ${
+                        fulfillmentSummary.packedPackages.length > 0
+                          ? fmtParts(fulfillmentSummary.packedPackages)
+                          : `0 ${packUnitFor(primaryUnit, activeDivision?.name)}`
+                      }`}
                     />
                     <ActionKpiCard
                       {...qtyKpi(fulfillmentSummary.fgAvailable)}
@@ -2591,6 +2833,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
                         scroll={{ x: 'max-content' }}
                         pagination={printMode ? false : { pageSize: 10 }}
                         expandable={{
+                          expandIcon: diagonalExpandIcon,
                           expandedRowRender: (record: any) => {
                             if (!record.items || record.items.length === 0) {
                               return <div style={{ padding: '8px 16px', color: '#8c8c8c' }}>No item line details available</div>;
@@ -2763,10 +3006,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
         open={statementDrawerVisible}
         onClose={() => setStatementDrawerVisible(false)}
         extra={
-          <Button
-            icon={<PrinterOutlined />}
-            onClick={() => window.print()}
-          >
+          <Button icon={<PrinterOutlined />} onClick={printCustomerStatement} disabled={statementLoading}>
             Print Statement
           </Button>
         }
