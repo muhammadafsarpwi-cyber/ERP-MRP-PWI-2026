@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Alert, App, AutoComplete, Button, Card, DatePicker, Empty, Select, Space, Spin, theme } from 'antd';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, App, AutoComplete, Button, Card, DatePicker, Select, Space, theme } from 'antd';
 import { BarChartOutlined, FileExcelOutlined, FilePdfOutlined, PrinterOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import { LoadingState } from '../../components/shared/LoadingState';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreSpotlights from '../../components/storeDashboard/StoreSpotlights';
 import StoreActivity from '../../components/storeDashboard/StoreActivity';
@@ -20,27 +21,26 @@ function thisMonth(): Filters {
 export default function StoreDashboard2027() {
   const { token } = theme.useToken();
   const { message } = App.useApp();
-  const { allowedDivisions, divisionsUnrestricted, canInDivision, isAdmin, isLoaded } = usePermission();
+  const { allowedDivisions, divisionsUnrestricted, canInDivision, isAdmin, isLoaded, isError, refreshPermissions } = usePermission();
   const [draft, setDraft] = useState<Filters>(thisMonth);
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const controller = useRef<AbortController>();
   useEffect(() => () => controller.current?.abort(), []);
-  const can = (code: string, division?: string) => isAdmin || canInDivision(code, division);
+  const can = useCallback((code: string, division?: string) => isAdmin || canInDivision(code, division),
+    [isAdmin, canInDivision]);
   const divisions = [{ label: 'All Divisions', value: '' }, ...allowedDivisions
     .filter(d => ['DIV-001-SPI', 'DIV-002-CCD'].includes(d.divisionCode) && can('store.view', d.id))
     .map(d => ({ value: d.id, label: d.divisionCode + (d.divisionCode === 'DIV-001-SPI' ? ' Spoke Division' : ' Control Cable Division') }))];
   const stores = (snapshot?.stores || []).filter(s => storeMatches(s, { ...draft, store: '' }));
-  const apply = async () => {
-    const division = divisions.find(d => d.value === draft.division);
-    if (!division || busy) return;
+  const load = useCallback(async (filters: Filters, divisionLabel: string) => {
     const request = new AbortController();
     controller.current = request;
     setBusy(true);
     setError('');
     try {
-      const next = await loadSnapshot(draft, division.label, request.signal, {
+      const next = await loadSnapshot(filters, divisionLabel, request.signal, {
         can, divisions: allowedDivisions.map(d => d.id), unrestricted: divisionsUnrestricted,
       });
       if (!request.signal.aborted) setSnapshot(next);
@@ -51,6 +51,18 @@ export default function StoreDashboard2027() {
     } finally {
       if (!request.signal.aborted) setBusy(false);
     }
+  }, [allowedDivisions, can, divisionsUnrestricted]);
+
+  useEffect(() => {
+    if (!isLoaded || controller.current) return;
+    // Defer until mount settles so Strict Mode cleanup can cancel the first scheduled load.
+    const timer = window.setTimeout(() => void load(thisMonth(), 'All Divisions'), 0);
+    return () => window.clearTimeout(timer);
+  }, [isLoaded, load]);
+
+  const apply = () => {
+    const division = divisions.find(d => d.value === draft.division);
+    if (division && !busy && isLoaded) void load(draft, division.label);
   };
   const download = (mode: 'excel' | 'pdf' | 'print') => {
     if (!snapshot) return;
@@ -97,10 +109,12 @@ export default function StoreDashboard2027() {
         </div>}
       </Card>
       {error && <Alert showIcon type="error" message={error} description={snapshot ? 'The last applied figures are still displayed.' : undefined} />}
-      <Spin spinning={busy}>
-        <div style={{ display: 'grid', gap: token.marginLG, gridTemplateColumns: 'minmax(0, 1fr)' }}>
-          <StoreSpotlights data={snapshot} />
-          {!snapshot ? <Card><Empty description="Select Apply Filters to load live stock and posted vouchers." /></Card> : <>
+      {!isLoaded && isError ? <Alert type="error" showIcon message="Unable to load store permissions."
+        action={<Button onClick={() => void refreshPermissions()}>Retry</Button>} />
+        : busy ? <LoadingState size="large" minHeight="50vh" title="Loading Store Dashboard"
+          subtitle="Retrieving warehouse stock and posted vouchers…" />
+        : snapshot && <>
+            <StoreSpotlights data={snapshot} />
             {!!snapshot.warnings.length && <Alert type="warning" showIcon message={snapshot.warnings.join(' ')} />}
             <StoreActivity data={snapshot} />
             <StoreWatchlist key={snapshot.timestamp + snapshot.scope} rows={snapshot.watch} canTrace={can('store.item.view')} />
@@ -109,8 +123,6 @@ export default function StoreDashboard2027() {
               Activity totals cover the applied period.
             </span>
           </>}
-        </div>
-      </Spin>
     </main>
   </>;
 }
