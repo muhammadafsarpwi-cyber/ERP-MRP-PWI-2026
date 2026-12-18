@@ -39,11 +39,14 @@ export const quickQueries = {
     JOIN public.warehouses w ON w.id = b.warehouse_id AND w.company_id = $1
     JOIN scope d ON d.id = w.division_id
     JOIN public.items i ON i.id = b.item_id AND i.company_id = $1
-    JOIN public.uoms u ON u.id = b.uom_id
+    JOIN public.uoms u ON u.id = COALESCE(b.uom_id, i.base_uom_id)
     CROSS JOIN filters f
-    WHERE b.company_id = $1 AND ${itemMatch}
+    WHERE b.company_id = $1
+      AND (strpos(lower(i.item_code), f.item) > 0
+        OR strpos(lower(regexp_replace(i.name, '[[:space:]]+', ' ', 'g')), f.item) > 0)
       AND strpos(lower(concat_ws(' ', w.warehouse_code, w.name)), f.place) > 0
-    GROUP BY 1,2,3,4,5,6 ORDER BY 7 DESC, 2, 4`,
+    GROUP BY 1,2,3,4,5,6, f.item
+    ORDER BY (lower(i.item_code) = f.item OR lower(i.name) = f.item) DESC, 2, 4, 5, 6`,
 
   sales_balance: `
     SELECT ${salesFields}, sum(s.quantity) AS ordered, sum(s.dispatched) AS dispatched,
@@ -99,7 +102,9 @@ export const quickQueries = {
     WHERE p.company_id = $1 AND p.deleted_at IS NULL AND p.is_active
       AND p.entry_date BETWEEN f.start_day AND f.end_day AND ${itemMatch}
       AND strpos(lower(dep.name), f.place) > 0
-    GROUP BY 1,2,3 ORDER BY 1,2,3`,
+    GROUP BY 1,2,3
+    ORDER BY 1, array_position(ARRAY['straightener','swagging','spoke','spoke plating','spoke packing',
+      'flattening','spiral','pvc','packing','cutting & packing'], lower(dep.name)), 2,3`,
 
   store_issues: `
     SELECT d.division, m.issue_date::text, m.issue_number, st.store_name, w.name AS warehouse,
