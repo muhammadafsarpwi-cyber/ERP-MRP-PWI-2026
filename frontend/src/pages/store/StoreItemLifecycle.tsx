@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Descriptions, Empty, Select, Space, Spin, Table, Tag } from 'antd';
+import { Alert, Button, Card, Descriptions, Empty, Select, Space, Table, Tag } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import { ArrowLeftOutlined, ReloadOutlined, TagsOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import PageHeader from '../../components/shared/PageHeader';
@@ -304,9 +305,7 @@ export const StoreMaterialLifecycleView: React.FC<StoreMaterialLifecycleViewProp
         {!can('store.item.view') ? (
           <Alert type="warning" showIcon message="You do not have permission to view store item history." />
         ) : loading && !lc ? (
-          <div style={{ textAlign: 'center', padding: 64 }}>
-            <Spin size="large" />
-          </div>
+          <LoadingState title="Loading item lifecycle..." />
         ) : error ? (
           <Alert type="error" showIcon message={error} description="Make sure the item exists and you have access." />
         ) : !lc ? (

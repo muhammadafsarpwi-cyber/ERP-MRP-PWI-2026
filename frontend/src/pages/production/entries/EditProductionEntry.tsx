@@ -21,6 +21,7 @@ import {
   Breadcrumb,
   theme,
 } from 'antd';
+import { LoadingState } from '../../../components/shared/LoadingState';
 import { ScrapEntryWarnings, checkProductionScrap, expectsProcessScrap, productionQtyToKg } from './ScrapEntryWarnings';
 import {
   SaveOutlined,
@@ -555,10 +556,7 @@ export const EditProductionEntry: React.FC = () => {
 
   if (loading) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '60vh', flexDirection: 'column', gap: 16 }}>
-        <Spin size="large" />
-        <Text type="secondary">Loading production entry details...</Text>
-      </div>
+      <LoadingState title="Loading production entry details..." minHeight="60vh" />
     );
   }
 

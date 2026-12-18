@@ -8,9 +8,9 @@ import {
   Space,
   Typography,
   Alert,
-  Spin,
   QRCode,
 } from 'antd';
+import { LoadingState } from '../../../components/shared/LoadingState';
 import {
   ScanOutlined,
   SearchOutlined,
@@ -119,10 +119,7 @@ export const ProductionUnitScanModal: React.FC<ProductionUnitScanModalProps> = (
       </div>
 
       {loading && (
-        <div style={{ textAlign: 'center', padding: 32 }}>
-          <Spin size="large" />
-          <div style={{ marginTop: 8 }}>Searching production unit registry...</div>
-        </div>
+        <LoadingState title="Searching production unit registry..." />
       )}
 
       {error && <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />}

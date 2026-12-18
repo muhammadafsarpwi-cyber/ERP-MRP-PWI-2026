@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Space, Button, Spin, Alert, Row, Col, Card, Grid, theme } from 'antd';
+import { Space, Button, Alert, Row, Col, Card, Grid, theme } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import {
   DashboardOutlined,
   ReloadOutlined,
@@ -351,16 +352,7 @@ const StoreDashboard: React.FC = () => {
       ) : null}
 
       {loading ? (
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            minHeight: 320,
-          }}
-        >
-          <Spin size="large" />
-        </div>
+        <LoadingState title="Loading store dashboard..." minHeight={320} />
       ) : summary ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <KpiCards kpis={summary.kpis} kpiPaths={KPI_PATHS} onNavigate={navigate} />

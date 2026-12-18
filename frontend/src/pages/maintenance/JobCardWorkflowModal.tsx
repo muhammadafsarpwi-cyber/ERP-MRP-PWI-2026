@@ -25,6 +25,7 @@ import {
   Typography,
   theme,
 } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import {
   AuditOutlined,
   BuildOutlined,
@@ -2695,12 +2696,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                   className="erp-jc-detail-pane"
                 >
                 {loadingCardDetails && !activeCard ? (
-                  <div style={{ textAlign: 'center', padding: '80px 0' }}>
-                    <Spin size="large" />
-                    <div style={{ marginTop: 14, color: 'var(--theme-text-muted)' }}>
-                      Loading comprehensive 360° job card inspection data...
-                    </div>
-                  </div>
+                  <LoadingState title="Loading job card inspection details..." minHeight={280} />
                 ) : (
                   <>
                     {/* ── 1. Modern 2027 Executive Hero Banner ── */}
@@ -3451,12 +3447,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                   >
 
               {loadingCardDetails && !activeCard ? (
-                <div style={{ textAlign: 'center', padding: '60px 0' }}>
-                  <Spin size="large" />
-                  <div style={{ marginTop: 12, color: 'var(--theme-text-muted)' }}>
-                    Loading job card & asset history...
-                  </div>
-                </div>
+                <LoadingState title="Loading job card and asset history..." minHeight={240} />
               ) : (
                 <>
                   {/* Section 1: Ticket Selection / Lock */}

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Modal, Tabs, Tag, Space, Typography, Table, Steps, Spin, Alert, Button, Row, Col, Empty
 } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import {
   ToolOutlined, ClockCircleOutlined, CheckCircleOutlined,
   PlayCircleOutlined, StopOutlined, AuditOutlined, RollbackOutlined,
@@ -215,9 +216,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
       )}
     >
       {loading && !card ? (
-        <div style={{ textAlign: 'center', padding: '50px 0' }}>
-          <Spin size="large" tip="Loading Job Card details..." />
-        </div>
+        <LoadingState title="Loading job card details..." />
       ) : error ? (
         <Alert type="error" showIcon message="Failed to load Job Card" description={error} style={{ margin: '16px 0' }} />
       ) : card ? (

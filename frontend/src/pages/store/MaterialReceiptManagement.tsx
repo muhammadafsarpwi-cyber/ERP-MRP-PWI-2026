@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Card, Table, Button, Space, Modal, Form, Input, Select, Tag, App, DatePicker, Row, Col, Drawer, Descriptions, Spin, Popconfirm,
+  Card, Table, Button, Space, Modal, Form, Input, Select, Tag, App, DatePicker, Row, Col, Drawer, Descriptions, Popconfirm,
 } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import { PlusOutlined, ArrowDownOutlined, CheckCircleOutlined, CheckOutlined, EyeOutlined, DeleteOutlined, PrinterOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -439,7 +440,7 @@ const MaterialReceiptManagement: React.FC = () => {
             </Col>
           </Row>
           {poLinesLoading ? (
-            <Spin tip="Loading PO lines..." style={{ display: 'block', padding: 24, textAlign: 'center' }} />
+            <LoadingState size="small" title="Loading PO lines..." />
           ) : (
             <StoreLineItemsEditor mode="receipt" value={lineItems} onChange={setLineItems} label="Receipt Items" />
           )}

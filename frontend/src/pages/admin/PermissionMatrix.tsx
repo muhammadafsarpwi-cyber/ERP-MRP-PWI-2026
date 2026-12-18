@@ -1,9 +1,9 @@
 import React, { memo, useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  Card, Tag, Button, Space, Input, Select, App as AntApp, Spin,
-  Tooltip, Popconfirm, Row, Col, Typography, Badge, Dropdown, Empty,
+  Card, Tag, Button, Space, Input, Select, App as AntApp, Tooltip, Popconfirm, Row, Col, Typography, Badge, Dropdown, Empty,
   message as staticMessage, theme,
 } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import type { MenuProps } from 'antd';
 import {
   SaveOutlined, SearchOutlined, ReloadOutlined, DownOutlined,
@@ -1185,10 +1185,7 @@ const PermissionMatrix: React.FC = () => {
 
   if (!matrix && loading) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: 480 }}>
-        <Spin size="large" />
-        <Text style={{ marginTop: 16, color: '#6366f1', fontWeight: 600 }}>Loading 2027 RBAC Permissions Matrix...</Text>
-      </div>
+      <LoadingState title="Loading Permissions Matrix..." subtitle="Retrieving roles and permissions from the database" minHeight={480} />
     );
   }
 

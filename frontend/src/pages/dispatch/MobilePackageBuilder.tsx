@@ -11,9 +11,9 @@ import {
   Modal,
   notification,
   Divider,
-  Spin,
   Badge,
 } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import {
   ScanOutlined,
   CameraOutlined,
@@ -435,10 +435,7 @@ export const MobilePackageBuilder: React.FC<MobilePackageBuilderProps> = ({
       }
     >
       {loading ? (
-        <div style={{ textAlign: 'center', padding: '60px 0' }}>
-          <Spin size="large" />
-          <div style={{ color: '#94a3b8', marginTop: 12 }}>Loading dispatch package...</div>
-        </div>
+        <LoadingState title="Loading dispatch package..." />
       ) : !pkg ? (
         <Alert type="warning" message="No package selected" />
       ) : (

@@ -8,7 +8,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App as AntApp, Col, Empty, Row, Skeleton, Spin, theme } from 'antd';
 import { RiseOutlined } from '@ant-design/icons';
 import { OrbitalDualRingLoader } from '../../components/shared/LoadingState';
-import IndustrialLoader from '../../components/salesMarketing/IndustrialLoader';
+import { IndustrialLoader, LiveQueryBadge } from '../../components/shared/IndustrialLoader';
 import PageHeader from '../../components/shared/PageHeader';
 import FilterBar from '../../components/salesMarketing/FilterBar';
 import KpiStrip from '../../components/salesMarketing/KpiStrip';
@@ -113,25 +113,7 @@ export const ExecutiveLoadingState: React.FC<ExecutiveLoadingStateProps> = ({ ti
             {title}
           </div>
           <div style={{ fontSize: token.fontSize, color: token.colorTextSecondary, maxWidth: 380 }}>{subtitle}</div>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              marginTop: token.marginXS,
-              padding: '2px 10px',
-              borderRadius: 12,
-              fontSize: 11,
-              fontWeight: 600,
-              letterSpacing: 0.4,
-              color: token.colorPrimary,
-              background: token.colorPrimaryBg,
-              border: `1px solid ${token.colorPrimaryBorder}`,
-            }}
-          >
-            <span className="smd-core-hub" style={{ width: 6, height: 6, borderRadius: '50%', background: token.colorPrimary }} />
-            LIVE DATABASE QUERY
-          </span>
+          <LiveQueryBadge style={{ marginTop: token.marginXS }} />
         </div>
       </div>
     </div>

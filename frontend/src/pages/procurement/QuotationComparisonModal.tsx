@@ -10,12 +10,12 @@ import {
   Empty,
   Row,
   Space,
-  Spin,
   Table,
   Tag,
   Typography,
   theme,
 } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import {
   CheckCircleOutlined,
   ClockCircleOutlined,
@@ -267,9 +267,7 @@ const QuotationComparisonModal: React.FC<QuotationComparisonModalProps> = ({
       }
     >
       {loading ? (
-        <div style={{ textAlign: 'center', padding: 48 }}>
-          <Spin size="large" />
-        </div>
+        <LoadingState title="Loading quotation comparison..." />
       ) : !data || data.quotations.length === 0 ? (
         <Empty
           description="No supplier quotations submitted for this RFQ yet."

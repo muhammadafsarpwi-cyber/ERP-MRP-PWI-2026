@@ -20,6 +20,7 @@ import {
   App,
   Modal,
 } from 'antd';
+import { LoadingState } from '../../../components/shared/LoadingState';
 import {
   AppstoreAddOutlined,
   SaveOutlined,
@@ -1479,7 +1480,7 @@ const FinishedGoodBomSetup: React.FC<FinishedGoodBomSetupProps> = ({ isSubTab = 
         {selectedProductId && (
           <div style={{ marginTop: 14 }}>
             {loadingBom ? (
-              <Spin tip="Resolving existing BOM from database..." />
+              <LoadingState size="small" title="Resolving existing BOM..." />
             ) : existingBom ? (
               <Alert
                 message={

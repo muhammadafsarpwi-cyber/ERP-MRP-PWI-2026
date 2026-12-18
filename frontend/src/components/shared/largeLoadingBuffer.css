@@ -215,11 +215,27 @@
 }
 
 /* ── Ant Design Global Spin Integration ────────────────────────────── */
-.ant-spin .erp-orbital-indicator {
+/* Default and large spins show the Multi-Ring Industrial Precision Loader;
+   small spins (inline, buttons, selects) keep the compact orbital ring. */
+.ant-spin .erp-orbital-indicator,
+.erp-orbital-indicator {
   display: inline-flex;
   vertical-align: middle;
   align-items: center;
   justify-content: center;
+}
+
+.erp-orbital-indicator .erp-orbital-indicator__compact {
+  display: none;
+}
+
+.erp-orbital-indicator--small .erp-orbital-indicator__compact,
+.ant-spin.ant-spin-sm .erp-orbital-indicator .erp-orbital-indicator__compact {
+  display: block;
+}
+
+.ant-spin.ant-spin-sm .erp-orbital-indicator .erp-orbital-indicator__industrial {
+  display: none;
 }
 
 .ant-spin.ant-spin-sm .erp-orbital-indicator {
@@ -233,14 +249,33 @@
 }
 
 .ant-spin.ant-spin-lg .erp-orbital-indicator {
-  width: 84px !important;
-  height: 84px !important;
-  filter: drop-shadow(0 0 16px rgba(56, 189, 248, 0.65)) drop-shadow(0 0 35px rgba(37, 99, 235, 0.45));
+  width: 96px !important;
+  height: 96px !important;
 }
 
-.ant-spin.ant-spin-lg .erp-orbital-indicator svg {
-  width: 84px !important;
-  height: 84px !important;
+/* Loading overlays over tabs, tables and panels: 88px (96px when large), centered. */
+.ant-spin-nested-loading > div > .ant-spin:not(.ant-spin-sm) .erp-orbital-indicator {
+  width: 88px !important;
+  height: 88px !important;
+  margin: -44px !important;
+}
+
+.ant-spin-nested-loading > div > .ant-spin.ant-spin-lg .erp-orbital-indicator {
+  width: 96px !important;
+  height: 96px !important;
+  margin: -48px !important;
+}
+
+.ant-spin-nested-loading > div > .ant-spin.ant-spin-show-text:not(.ant-spin-sm) .erp-orbital-indicator {
+  margin-top: -64px !important;
+}
+
+.ant-spin-nested-loading > div > .ant-spin.ant-spin-show-text.ant-spin-lg .erp-orbital-indicator {
+  margin-top: -68px !important;
+}
+
+.ant-spin-nested-loading > div > .ant-spin.ant-spin-show-text:not(.ant-spin-sm) .ant-spin-text {
+  padding-top: 32px !important;
 }
 
 /* Keep loader centered in the visible top viewport area of tall tables. */

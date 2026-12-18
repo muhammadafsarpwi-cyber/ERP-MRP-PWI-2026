@@ -13,7 +13,6 @@ import {
   Segmented,
   Select,
   Space,
-  Spin,
   Tag,
   Tooltip,
   Typography,
@@ -21,6 +20,7 @@ import {
   message,
   theme,
 } from 'antd';
+import { LoadingState } from '../../components/shared/LoadingState';
 import {
   ArrowLeftOutlined,
   AudioMutedOutlined,
@@ -1536,9 +1536,7 @@ const TeamChat: React.FC = () => {
             }}
           >
             {initialLoading ? (
-              <div style={{ textAlign: 'center', padding: 36 }}>
-                <Spin tip="Loading directory..." />
-              </div>
+              <LoadingState size="small" title="Loading directory..." subtitle="" />
             ) : (
               <>
                 {/* GROUPS / CHANNELS SECTION HEADER + "+ New Group" BUTTON */}
@@ -2113,7 +2111,7 @@ const TeamChat: React.FC = () => {
               >
                 {messagesLoading && messages.length === 0 ? (
                   <div style={{ margin: 'auto', textAlign: 'center' }}>
-                    <Spin tip="Loading conversation..." />
+                    <LoadingState size="small" title="Loading conversation..." />
                   </div>
                 ) : messages.length === 0 ? (
                   <div style={{ margin: 'auto', textAlign: 'center', maxWidth: 380 }}>

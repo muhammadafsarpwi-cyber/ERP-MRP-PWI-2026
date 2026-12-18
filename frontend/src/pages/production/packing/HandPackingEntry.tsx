@@ -6,6 +6,7 @@ import {
   Typography, Progress, Tag, Table, Alert, Tooltip, App, Segmented,
   Divider, Popconfirm, Spin, Badge, Modal, Switch, Checkbox, message, theme,
 } from 'antd';
+import { LoadingState } from '../../../components/shared/LoadingState';
 import {
   ArrowLeftOutlined, SearchOutlined, SaveOutlined, PlusOutlined, DeleteOutlined,
   InboxOutlined, CheckCircleFilled, SyncOutlined,
@@ -5906,7 +5907,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     if (record.bomLoading) {
       return (
         <div className="hp-comp-shell" style={{ padding: '20px 24px', textAlign: 'center' }}>
-          <Spin tip="Resolving authoritative BOM and checking live store balances..." />
+          <LoadingState size="small" title="Resolving BOM..." subtitle="Checking live store balances" minHeight={140} />
         </div>
       );
     }

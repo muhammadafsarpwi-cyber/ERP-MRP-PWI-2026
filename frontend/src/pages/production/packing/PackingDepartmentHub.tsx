@@ -5,6 +5,7 @@ import {
   Tabs, Card, Tag, Typography, Space, Button, Table, Input, Row, Col, Segmented,
   Modal, message, Popover, Checkbox, Empty, Progress, Spin,
 } from 'antd';
+import { LoadingState } from '../../../components/shared/LoadingState';
 import {
   InboxOutlined, SettingOutlined, HistoryOutlined,
   SearchOutlined, ReloadOutlined, DownOutlined,
@@ -3230,15 +3231,7 @@ export const PackingDepartmentHub: React.FC = () => {
           {fgrViewMode === 'customer-hierarchy' && (
             <div className="packing-customer-hierarchy-list" style={{ width: '100%', maxWidth: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 12 }}>
               {loadingHistory ? (
-                <div style={{ textAlign: 'center', padding: '60px 16px', background: 'var(--theme-card-bg)', border: '1px solid var(--theme-border)', borderRadius: 4 }}>
-                  <Spin size="large" />
-                  <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--theme-text)', marginTop: 16 }}>
-                    Loading Customer-Wise Packed Inventory...
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--theme-text-muted)', marginTop: 4 }}>
-                    Fetching live packing production entries and warehouse stock...
-                  </div>
-                </div>
+                <LoadingState title="Loading Customer-Wise Packed Inventory..." subtitle="Fetching live packing production entries and warehouse stock..." />
               ) : customerStockData.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '60px 16px', background: 'var(--theme-card-bg)', border: '1px dashed var(--theme-border)', borderRadius: 0 }}>
                   <Empty

@@ -1,0 +1,16 @@
+/* Multi-Ring Industrial Precision Loader — shared animation rules. */
+@keyframes erp-ind-cw { to { transform: rotate(360deg); } }
+@keyframes erp-ind-ccw { to { transform: rotate(-360deg); } }
+@keyframes erp-ind-pulse { 0%, 100% { opacity: 0.75; } 50% { opacity: 1; } }
+
+.erp-ind-ring { transform-origin: 64px 64px; transform-box: view-box; }
+.erp-ind-ring--outer { animation: erp-ind-cw 1.4s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite; }
+.erp-ind-ring--emerald { animation: erp-ind-ccw 1.9s linear infinite; }
+.erp-ind-ring--gold { animation: erp-ind-ccw 1.9s linear infinite; animation-delay: -0.95s; }
+.erp-ind-ring--core { animation: erp-ind-cw 6s linear infinite; }
+.erp-ind-hub { animation: erp-ind-pulse 1.6s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .erp-ind-ring,
+  .erp-ind-hub { animation-duration: 6s !important; }
+}

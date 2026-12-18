@@ -3,6 +3,7 @@ import {
   Alert, Badge, Button, Card, Checkbox, Col, DatePicker, Divider, Dropdown, Form, Input, InputNumber,
   Modal, Popconfirm, Popover, Progress, Row, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography, message, App as AntApp, theme,
 } from 'antd';
+import { LoadingState } from '../../../components/shared/LoadingState';
 import type { MenuProps } from 'antd';
 import {
   AppstoreOutlined, BarsOutlined, CameraOutlined, CheckCircleOutlined, CheckOutlined, ClearOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined,
@@ -5846,9 +5847,7 @@ const RawMaterialReceiving: React.FC = () => {
           </div>
 
           {poModalLoading ? (
-            <div style={{ textAlign: 'center', padding: '40px 0' }}>
-              <Spin tip="Loading Purchase Order fulfillment details..." />
-            </div>
+            <LoadingState title="Loading purchase order fulfillment details..." />
           ) : poModalData ? (
             <div>
               {/* Header Info Banner */}
