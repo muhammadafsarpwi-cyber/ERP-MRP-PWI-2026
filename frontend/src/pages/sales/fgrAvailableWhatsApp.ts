@@ -22,7 +22,12 @@ export interface FgrItemMaster {
   weightPerPiece?: number | string | null;
   weightPerMeter?: number | string | null;
   finishedWeightPerMeter?: number | string | null;
-  /** Metres per coil (Control Cable) or gross per carton (Spoke). */
+  /** Metres per coil, if the API ever sends it apart from `packagingSize`. */
+  metersPerCoil?: number | string | null;
+  /**
+   * Item Master Section 4B: "Meters per Coil / Unit" (Control Cable) or
+   * "Gross / Sales Units per Carton" (Spoke). Both inputs save to this column.
+   */
   packagingSize?: number | string | null;
   packagingUnit?: string | null;
 }
@@ -50,18 +55,25 @@ export function fgrLineWeightKg(row: FgrRow, master?: FgrItemMaster | null): num
 }
 
 /**
- * Package count of one FGR line from its own item master (metres per coil,
- * gross per carton), kept exact to 2 decimals (60,750 M ÷ 500 M = 121.5 Coils).
- * Without a pack size on the item, the count recorded at packing is used.
- * Control Cable never shows CTN.
+ * Package count of one FGR line, kept exact to 2 decimals (no rounding to whole packs).
+ * - Control Cable (M): metres ÷ the item's own metres per coil
+ *   (60,750 M ÷ 250 M = 243 Coils); the packing record only when the item has none.
+ *   Never shows CTN.
+ * - Spoke and other units: the carton count recorded at packing; gross ÷ the
+ *   item's gross per carton only when nothing was recorded.
  */
 export function fgrLinePacks(row: FgrRow, master?: FgrItemMaster | null): { count: number; unit: string } {
   const unit = fgrUnitOf(row);
-  const size = pos(master?.packagingSize);
+  const qty = Number(row.readyQty) || 0;
+  const recorded = pos(row.readyCartons);
+  const meter = isMeterUnit(unit);
+  const size = meter ? pos(master?.metersPerCoil) || pos(master?.packagingSize) : pos(master?.packagingSize);
   const cfg = resolvePackConfig(unit, row.__divisionName, size || null, master?.packagingUnit);
-  let label = cfg.packUnitLabel || (isMeterUnit(unit) ? 'Coils' : 'CTN');
-  if (isMeterUnit(unit) && /^(CTN|CARTONS?)$/i.test(label)) label = 'Coils';
-  const count = size > 0 ? (Number(row.readyQty) || 0) / size : Number(row.readyCartons) || 0;
+  let label = cfg.packUnitLabel || (meter ? 'Coils' : 'CTN');
+  if (meter && /^(CTN|CARTONS?)$/i.test(label)) label = 'Coils';
+  const count = meter
+    ? size > 0 ? qty / size : recorded
+    : recorded > 0 ? recorded : size > 0 ? qty / size : 0;
   return { count: round2(count), unit: label };
 }
 

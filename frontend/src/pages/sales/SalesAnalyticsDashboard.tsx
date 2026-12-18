@@ -1886,13 +1886,13 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       const list = Array.isArray(res?.data) ? res.data : [];
       const map = new Map(list.filter((i) => i?.id).map((i) => [String(i.id), i] as [string, FgrItemMaster]));
       if (map.size > 0) fgrItemMastersRef.current = map;
-      return map;
+      return map.size > 0 ? map : fgrItemMastersRef.current || map;
     } catch {
-      return new Map();
+      return fgrItemMastersRef.current || new Map();
     }
   }, []);
   useEffect(() => {
-    if (fgrRows.length > 0 && !fgrItemMastersRef.current) void loadFgrItemMasters();
+    if (fgrRows.length > 0) void loadFgrItemMasters();
   }, [fgrRows, loadFgrItemMasters]);
 
   // FGR Available on WhatsApp: the rows on screen (search applied), copied and opened in WhatsApp.
@@ -1905,7 +1905,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     const divisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : '';
     const text = buildFgrAvailableDispatchWhatsApp({
       rows,
-      itemMasters: fgrItemMastersRef.current || (await loadFgrItemMasters()),
+      // Fresh read: an item edited since the tab loaded (e.g. metres per coil) must count.
+      itemMasters: await loadFgrItemMasters(),
       warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
     });
     try {
