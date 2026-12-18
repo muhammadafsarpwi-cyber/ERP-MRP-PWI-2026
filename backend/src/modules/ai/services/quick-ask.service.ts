@@ -2,7 +2,8 @@ import { BadRequestException, ForbiddenException, Injectable, Logger } from '@ne
 import { languageFor, localAnswer, localPlan, localText, LookupPlan } from './quick-ask.local';
 import { AiCallerAccess } from './ai-access.service';
 import { quickQueries, quickSql, QuickTool } from './quick-ask.queries';
-import { ReadOnlyDataSourceService } from './read-only-datasource.service';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
 import { UniversalLlmService } from './universal-llm.service';
 
 const planner = `Classify one PWI lookup. Return only a JSON object:
@@ -37,11 +38,33 @@ function fragment(value: unknown): string {
   return typeof value === 'string' ? value.trim().slice(0, 120) : '';
 }
 
+// Never expose SQL, parameter values, connection details or raw driver messages.
+function lookupError(lang: ReturnType<typeof languageFor>, code: string) {
+  const t = (en: string, roman: string, ur: string) => localText(lang, en, roman, ur);
+  if (['42P01', '3F000', '42703'].includes(code)) {
+    return t('A required table or column is missing.', 'Database ka table ya column nahi mila.', 'ضروری ٹیبل یا کالم دستیاب نہیں ہے۔');
+  }
+  if (code === '42501' || code.startsWith('28')) {
+    return t('Database access was denied.', 'Database tak rasai nahi mili.', 'ڈیٹا بیس تک رسائی نہیں ملی۔');
+  }
+  if (['57014', '55P03', 'ETIMEDOUT'].includes(code)) {
+    return t('The lookup timed out. Please retry.', 'Waqt khatam ho gaya. Dobara koshish karein.', 'وقت ختم ہو گیا۔ دوبارہ کوشش کریں۔');
+  }
+  if (code.startsWith('08') || ['ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', '53300', '57P03'].includes(code)) {
+    return t('Database connection unavailable.', 'Database se rabta nahi hua.', 'ڈیٹا بیس سے رابطہ نہیں ہوا۔');
+  }
+  if (code.startsWith('22')) return t('Invalid lookup value.', 'Ghalat filter diya gaya.', 'فلٹر درست نہیں ہے۔');
+  return t('The database query failed.', 'Database query nahi chal saki.', 'ڈیٹا بیس کی درخواست ناکام ہوئی۔');
+}
+
 @Injectable()
 export class QuickAskService {
   private readonly logger = new Logger(QuickAskService.name);
 
-  constructor(private readonly llm: UniversalLlmService, private readonly reader: ReadOnlyDataSourceService) {}
+  constructor(
+    private readonly llm: UniversalLlmService,
+    @InjectDataSource() private readonly dataSource: DataSource,
+  ) {}
 
   // The provider can extract filters for less predictable phrasing. It never
   // supplies SQL or rewrites live results, and never receives database rows.
@@ -93,21 +116,26 @@ export class QuickAskService {
     const from = day(plan.from, defaultStart);
     const to = day(plan.to, today);
     if (from > to) throw new BadRequestException('Please specify a valid date range.');
-    const result = await this.reader.runSelect(quickSql(tool), {
-      params: [companyId, divisions, plan.division || null, plan.item || '',
-        plan.place || '', plan.customer || '', from, to, plan.pendingOnly === true],
-      maxRows: 40,
-    });
-    if (!result.ok) {
-      this.logger.warn(`Quick lookup failed: ${tool} (${result.code ?? 'reader unavailable'})`);
+    let result: Record<string, unknown>[];
+    try {
+      // One parameterized statement on the ERP pool. Only fixed tool SQL is
+      // allowed here, never generated SQL or a session-dependent search path.
+      result = await this.dataSource.query(quickSql(tool), [
+        companyId, divisions, plan.division || null, plan.item || '',
+        plan.place || '', plan.customer || '', from, to, plan.pendingOnly === true,
+      ]);
+    } catch (error) {
+      const raw = error?.driverError?.code ?? error?.code;
+      const code = typeof raw === 'string' && /^[A-Z0-9_]{5,32}$/.test(raw) ? raw
+        : /timeout|timed out/i.test(error?.message ?? '') ? 'ETIMEDOUT' : 'UNKNOWN';
+      this.logger.error(`Quick lookup failed: ${tool} (${code})`, error?.stack ?? String(error));
       return {
         tool: null, timestamp: timestamp(),
-        answer: localText(lang, 'Live ERP data is temporarily unavailable. Please retry shortly.',
-          'ERP data filhaal dastiyab nahi. Thori dair baad dobara koshish karein.',
-          'فی الحال ڈیٹا دستیاب نہیں ہے۔ کچھ دیر بعد دوبارہ کوشش کریں۔'),
+        answer: `${lookupError(lang, code)} (${tool}, ${code})`,
       };
     }
-    const { rows, truncated } = result;
+    const truncated = result.length > 40;
+    const rows = result.slice(0, 40);
     const period = tool === 'stock_level' || from === '0001-01-01' ? '' : (from === to ? from : from + ' – ' + to);
     const answer = [period, localAnswer(lang, plan, rows)].filter(Boolean).join('\n');
     const sales = tool === 'sales_balance' || tool === 'dispatch' ? rows : undefined;

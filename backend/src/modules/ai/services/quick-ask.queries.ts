@@ -1,4 +1,4 @@
-// Only these static statements can reach the reader. Neither user text nor
+// Only these static SELECTs can reach the application pool. Neither user text nor
 // provider output supplies SQL, identifiers, predicates or ordering.
 const scope = `
   WITH scope AS (
@@ -12,8 +12,11 @@ const scope = `
   )`;
 
 const itemMatch = `strpos(lower(concat_ws(' ', i.item_code, i.name)), f.item) > 0`;
-const salesFields = `d.division, s.customer, s.customer_code, i.item_code, i.name AS item,
+const salesFields = `d.division, c.company_name AS customer, c.customer_code, i.item_code, i.name AS item,
   u.code AS unit, i.packaging_size`;
+const pending = `CASE WHEN upper(o.status) IN ('DELIVERED','CLOSED','COMPLETED')
+                     OR upper(l.status) IN ('DELIVERED','CLOSED','COMPLETED')
+                THEN 0 ELSE greatest(l.quantity - COALESCE(l.shipped_quantity, 0), 0) END`;
 
 const issues = `
   FROM public.material_issues m
@@ -49,43 +52,50 @@ export const quickQueries = {
     ORDER BY (lower(i.item_code) = f.item OR lower(i.name) = f.item) DESC, 2, 4, 5, 6`,
 
   sales_balance: `
-    SELECT ${salesFields}, sum(s.quantity) AS ordered, sum(s.dispatched) AS dispatched,
-           sum(s.pending) AS pending
-    FROM public.quick_ask_order_quantities s
-    JOIN scope d ON d.id = s.division_id
-    JOIN public.items i ON i.id = s.item_id AND i.company_id = $1
-    JOIN public.uoms u ON u.id = COALESCE(s.uom_id, i.sales_uom_id, i.base_uom_id)
+    SELECT ${salesFields}, sum(l.quantity) AS ordered, sum(COALESCE(l.shipped_quantity, 0)) AS dispatched,
+           sum(${pending}) AS pending
+    FROM erp_sales.sales_orders o
+    JOIN scope d ON d.id = o.division_id
+    JOIN erp_sales.sales_order_items l ON l.sales_order_id = o.id
+    JOIN erp_sales.customers c ON c.id = o.customer_id AND c.company_id = $1
+    JOIN public.items i ON i.id = l.item_id AND i.company_id = $1
+    JOIN public.uoms u ON u.id = COALESCE(l.uom_id, i.sales_uom_id, i.base_uom_id)
     CROSS JOIN filters f
-    WHERE s.company_id = $1 AND s.order_date BETWEEN f.start_day AND f.end_day
-      AND strpos(lower(concat_ws(' ', s.customer_code, s.customer, s.order_number)), f.customer) > 0
-      AND ${itemMatch} AND (NOT f.pending_only OR s.pending > 0)
+    WHERE o.company_id = $1 AND o.deleted_at IS NULL AND o.order_date BETWEEN f.start_day AND f.end_day
+      AND upper(o.status) NOT IN ('DRAFT','CANCELLED','CANCELED','VOID','REJECTED')
+      AND upper(COALESCE(l.status,'')) NOT IN ('CANCELLED','CANCELED','VOID','REJECTED')
+      AND strpos(lower(concat_ws(' ', c.customer_code, c.company_name, o.order_number)), f.customer) > 0
+      AND ${itemMatch} AND (NOT f.pending_only OR (${pending}) > 0)
     GROUP BY 1,2,3,4,5,6,7 ORDER BY 10 DESC, 2, 4`,
 
   dispatch: `
-    SELECT d.division, s.customer_name AS customer, s.customer_code, s.item_code,
-           s.item_name AS item, s.uom AS unit, i.packaging_size, sum(s.dispatched_quantity) AS dispatched
-    FROM public.ai_v_sales_dispatch_lines s
-    JOIN scope d ON d.id = s.division_id
-    LEFT JOIN LATERAL (
-      SELECT packaging_size FROM public.items
-      WHERE company_id = $1 AND item_code = s.item_code AND (division_id = d.id OR division_id IS NULL)
-      ORDER BY division_id NULLS LAST LIMIT 1
-    ) i ON true
+    SELECT ${salesFields}, sum(l.quantity) AS dispatched
+    FROM erp_sales.sales_deliveries s
+    JOIN erp_sales.sales_delivery_lines l ON l.delivery_id = s.id
+    LEFT JOIN erp_sales.sales_orders o ON o.id = s.sales_order_id AND o.company_id = $1
+    LEFT JOIN public.warehouses w ON w.id = COALESCE(l.warehouse_id, s.warehouse_id) AND w.company_id = $1
+    JOIN scope d ON d.id = COALESCE(o.division_id, w.division_id)
+    JOIN erp_sales.customers c ON c.id = s.customer_id AND c.company_id = $1
+    JOIN public.items i ON i.id = l.item_id AND i.company_id = $1
+    JOIN public.uoms u ON u.id = COALESCE(l.uom_id, i.sales_uom_id, i.base_uom_id)
     CROSS JOIN filters f
-    WHERE s.company_id = $1 AND s.delivery_date BETWEEN f.start_day AND f.end_day
-      AND strpos(lower(concat_ws(' ', s.customer_code, s.customer_name, s.order_number)), f.customer) > 0
-      AND strpos(lower(concat_ws(' ', s.item_code, s.item_name)), f.item) > 0
+    WHERE s.company_id = $1 AND s.deleted_at IS NULL AND s.delivery_date BETWEEN f.start_day AND f.end_day
+      AND upper(COALESCE(s.status,'')) NOT IN ('DRAFT','CANCELLED','CANCELED','VOID','REJECTED')
+      AND strpos(lower(concat_ws(' ', c.customer_code, c.company_name, o.order_number)), f.customer) > 0
+      AND ${itemMatch}
     GROUP BY 1,2,3,4,5,6,7 ORDER BY 8 DESC, 2, 4`,
 
   overdue_invoices: `
-    SELECT d.division, a.customer_name, a.customer_code, a.invoice_no, a.due_date::text,
-           a.outstanding_balance, 'PKR' AS currency
-    FROM public.ai_v_customer_aging a JOIN scope d ON d.id = a.division_id
+    SELECT d.division, c.company_name AS customer_name, c.customer_code, a.invoice_no, a.due_date::text,
+           a.balance AS outstanding_balance, 'PKR' AS currency
+    FROM erp_sales.sales_invoices a JOIN scope d ON d.id = a.division_id
+    JOIN erp_sales.customers c ON c.id = a.customer_id AND c.company_id = $1
     CROSS JOIN filters f
-    WHERE a.company_id = $1 AND a.due_date < (now() AT TIME ZONE 'Asia/Karachi')::date
+    WHERE a.company_id = $1 AND a.deleted_at IS NULL AND a.balance > 0
+      AND a.due_date < (now() AT TIME ZONE 'Asia/Karachi')::date
       AND a.due_date BETWEEN f.start_day AND f.end_day
       AND upper(a.status) NOT IN ('DRAFT','CANCELLED','CANCELED','VOID','REJECTED','PAID')
-      AND strpos(lower(concat_ws(' ', a.customer_code, a.customer_name, a.invoice_no)), f.customer) > 0
+      AND strpos(lower(concat_ws(' ', c.customer_code, c.company_name, a.invoice_no)), f.customer) > 0
     ORDER BY a.due_date, a.invoice_no`,
 
   production: `
