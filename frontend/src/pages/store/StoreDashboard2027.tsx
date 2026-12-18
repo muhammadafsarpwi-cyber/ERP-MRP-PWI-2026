@@ -6,6 +6,7 @@ import { LoadingState } from '../../components/shared/LoadingState';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreSpotlights from '../../components/storeDashboard/StoreSpotlights';
 import StoreActivity from '../../components/storeDashboard/StoreActivity';
+import { readProcurement, type ProcurementMap } from '../../components/storeDashboard/procurement';
 import StoreWatchlist from '../../components/storeDashboard/StoreWatchlist';
 import { loadSnapshot, storeLabel, storeMatches, type Filters, type Snapshot } from '../../components/storeDashboard/snapshot';
 import { executiveReport } from '../../components/storeDashboard/executiveReport';
@@ -24,12 +25,23 @@ export default function StoreDashboard2027() {
   const { allowedDivisions, divisionsUnrestricted, canInDivision, isAdmin, isLoaded, isError, refreshPermissions } = usePermission();
   const [draft, setDraft] = useState<Filters>(thisMonth);
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [procurement, setProcurement] = useState<ProcurementMap>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const controller = useRef<AbortController>();
   useEffect(() => () => controller.current?.abort(), []);
   const can = useCallback((code: string, division?: string) => isAdmin || canInDivision(code, division),
     [isAdmin, canInDivision]);
+  useEffect(() => {
+    if (!snapshot) return;
+    const request = new AbortController();
+    setProcurement(undefined);
+    readProcurement(snapshot, request.signal, can)
+      .then(statuses => { if (!request.signal.aborted) setProcurement(statuses); })
+      .catch(() => { if (!request.signal.aborted) setProcurement(new Map()); });
+    return () => request.abort();
+  }, [snapshot, can]);
+
   const divisions = [{ label: 'All Divisions', value: '' }, ...allowedDivisions
     .filter(d => ['DIV-001-SPI', 'DIV-002-CCD'].includes(d.divisionCode) && can('store.view', d.id))
     .map(d => ({ value: d.id, label: d.divisionCode + (d.divisionCode === 'DIV-001-SPI' ? ' Spoke Division' : ' Control Cable Division') }))];
@@ -117,7 +129,7 @@ export default function StoreDashboard2027() {
             <StoreSpotlights data={snapshot} />
             {!!snapshot.warnings.length && <Alert type="warning" showIcon message={snapshot.warnings.join(' ')} />}
             <StoreActivity data={snapshot} />
-            <StoreWatchlist key={snapshot.timestamp + snapshot.scope} rows={snapshot.watch} canTrace={can('store.item.view')} />
+            <StoreWatchlist key={snapshot.timestamp + snapshot.scope} rows={snapshot.watch} procurement={procurement} canTrace={can('store.item.view')} />
             <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
               Stock is valued at current warehouse cost. Return estimates use issue cost or the matching warehouse unit cost.
               Activity totals cover the applied period.

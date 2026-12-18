@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Button, Card, Input, Progress, Space, Table, theme } from 'antd';
 import { ArrowRightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
+import type { ProcurementMap } from './procurement';
 import { isLow, money, type WatchRow } from './snapshot';
 
 export function StorePillTrack({ label, children }: { label: string; children: React.ReactNode }) {
@@ -61,10 +62,14 @@ const categories = {
 type Category = keyof typeof categories;
 const keys = Object.keys(categories) as Category[];
 
-export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; canTrace: boolean }) {
+type Filter = Category | 'all' | 'required';
+
+export default function StoreWatchlist({ rows, canTrace, procurement }: {
+  rows: WatchRow[]; canTrace: boolean; procurement?: ProcurementMap;
+}) {
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const [mode, setMode] = useState<Category | 'all'>('all');
+  const [mode, setMode] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const matches = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -75,7 +80,8 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
     out: matches.filter(categories.out.matches),
     low: matches.filter(categories.low.matches),
     holding: matches.filter(categories.holding.matches),
-  }), [matches]);
+    required: matches.filter(row => procurement?.get(row.key)?.kind === 'required'),
+  }), [matches, procurement]);
   const tones = {
     out: { background: token.colorErrorBg, color: token.colorErrorText, borderColor: token.colorErrorBorder },
     low: { background: token.colorWarningBg, color: token.colorWarningText, borderColor: token.colorWarningBorder },
@@ -97,7 +103,28 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
         trailColor={token.colorFillSecondary} style={{ margin: 0 }} />
     </div>;
   };
-  const tabs: Array<'all' | Category> = ['all', ...keys];
+  const procurementCell = (row: WatchRow) => {
+    if (!isLow(row)) return <span style={{ color: token.colorTextSecondary }}>Stock OK</span>;
+    if (!procurement) return <span style={{ color: token.colorTextSecondary }}>Checking procurement…</span>;
+    const status = procurement.get(row.key);
+    if (status?.kind === 'required') {
+      return <Button shape="round" type="primary" danger size="small" style={{ fontWeight: 700 }}
+        onClick={() => navigate('/procurement/requisitions')}>PR Required</Button>;
+    }
+    if (status?.kind === 'po' || status?.kind === 'pr') {
+      const tone = status.kind === 'po' ? tones.holding
+        : { background: token.colorInfoBg, color: token.colorInfoText, borderColor: token.colorInfoBorder };
+      return <Space direction="vertical" size={token.marginXXS}>
+        {status.labels.map(label => <span key={label} style={{ display: 'inline-block', ...tone,
+          borderStyle: 'solid', borderWidth: 1, borderRadius: 16, padding: '3px 10px',
+          fontSize: token.fontSizeSM, fontWeight: 700, overflowWrap: 'anywhere' }}>{label}</span>)}
+      </Space>;
+    }
+    return <span style={{ color: token.colorTextSecondary }}>
+      {row.available >= row.threshold ? 'No target set' : 'Procurement unavailable'}
+    </span>;
+  };
+  const tabs: Filter[] = ['all', ...keys, 'required'];
   return <Card style={{ borderColor: token.colorBorderSecondary, boxShadow: token.boxShadowTertiary,
     fontVariantNumeric: 'tabular-nums' }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center',
@@ -110,15 +137,16 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
       <StorePillTrack label="Filter stock alerts">
         {tabs.map(key => (
           <button key={key} type="button" aria-pressed={mode === key} onClick={() => setMode(key)}>
-            {key !== 'all' && <span aria-hidden style={{ display: 'inline-block', width: 8, height: 8,
+            {key !== 'all' && key !== 'required' && <span aria-hidden style={{ display: 'inline-block', width: 8, height: 8,
               borderRadius: '50%', marginInlineEnd: token.marginXS, background: tones[key].color,
               boxShadow: mode === key ? `0 0 0 1px ${token.colorTextLightSolid}` : undefined }} />}
-            {key === 'all' ? 'All Alerts' : categories[key].label} ({money(groups[key].length)})
+            {key === 'all' ? 'All Alerts' : key === 'required' ? 'PR Required' : categories[key].label}{' '}
+            ({key === 'required' && !procurement ? '…' : money(groups[key].length)})
           </button>
         ))}
       </StorePillTrack>
     </div>
-    <Table<WatchRow> dataSource={groups[mode]} rowKey="key" size="small" scroll={{ x: 1260 }}
+    <Table<WatchRow> dataSource={groups[mode]} rowKey="key" size="small" scroll={{ x: 1540 }}
       pagination={{ pageSize: 10, showSizeChanger: false }}
       columns={[
         { title: 'Item', width: 225, render: (_, row) => <div>
@@ -132,6 +160,7 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
           <strong style={{ color: stockColor(row), fontWeight: 700 }}>{money(row.available)}</strong> },
         { title: 'Reorder / Min.', align: 'right', dataIndex: 'threshold', render: money },
         { title: 'Shortfall / Health', width: 200, render: (_, row) => health(row) },
+        { title: 'Procurement Status (PR / PO)', width: 280, render: (_, row) => procurementCell(row) },
         { title: 'Reusable Returns', align: 'right', render: (_, row) => row.holding > 0 ? <>
           <strong>{money(row.holding)}</strong><div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{row.latest}</div>
         </> : '—' },
@@ -149,6 +178,8 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
           </Button> },
       ]} />
     <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+      {procurement && rows.some(r => r.available < r.threshold && (!procurement.has(r.key) || procurement.get(r.key)?.kind === 'unknown')) &&
+        <div style={{ color: token.colorWarningText }}>Procurement data is incomplete. PR Required includes only confirmed shortages without open documents.</div>}
       All Alerts counts each row once. Low stock can also include reusable returns.
       Reusable returns show quantities received during the period. Check current availability before reissuing.
     </div>
