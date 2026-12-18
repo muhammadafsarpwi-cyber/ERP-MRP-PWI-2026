@@ -15,6 +15,7 @@ import EmailCommunicationIcon from './EmailCommunicationIcon';
 import WhatsAppCommunicationIcon from './WhatsAppCommunicationIcon';
 import ProfileMenu from './ProfileMenu';
 import RawReceiptMinimizedDock from './RawReceiptMinimizedDock';
+import FloatingAiAssistant from '../shared/FloatingAiAssistant';
 import ProductionEntryDockPill from '../../pages/production/entries/ProductionEntryDockPill';
 import ProductionEntryModal from '../../pages/production/entries/ProductionEntryModal';
 import WorkspaceTabStrip from './WorkspaceTabStrip';
@@ -1075,6 +1076,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
       {/* Application-level persistent modal window & dock pill for Daily Production Entry */}
       <ProductionEntryDockPill />
       <ProductionEntryModal />
+      <FloatingAiAssistant key={`${user?.id}-${user?.defaultCompanyId}`} />
     </Layout>
   );
 };

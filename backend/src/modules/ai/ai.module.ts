@@ -19,6 +19,8 @@ import { WhisperSttService } from './services/whisper-stt.service';
 import { UniversalLlmService } from './services/universal-llm.service';
 import { AiProviderConfigService } from './services/ai-provider-config.service';
 import { AiAccessService } from './services/ai-access.service';
+import { QuickAskController } from './controllers/quick-ask.controller';
+import { QuickAskService } from './services/quick-ask.service';
 
 /**
  * AI ASSISTANT MODULE — Text-to-SQL + Voice + Multi-Provider BYOK Engine.
@@ -31,8 +33,9 @@ import { AiAccessService } from './services/ai-access.service';
     forwardRef(() => PermissionModule),
     forwardRef(() => UserModule),
   ],
-  controllers: [AiAssistantController, AiProviderConfigController, AiTranscribeController],
+  controllers: [AiAssistantController, AiProviderConfigController, AiTranscribeController, QuickAskController],
   providers: [
+    QuickAskService,
     VoiceTranscriptionService,
     ReadOnlyDataSourceService,
     SchemaCatalogService,
