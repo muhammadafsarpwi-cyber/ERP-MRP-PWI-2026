@@ -2774,6 +2774,7 @@ export class StoreService implements OnModuleInit {
         itemId: l.itemId,
         quantity: Number(l.quantity || 0),
         oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
+        oldItemReturnCondition: l.oldItemReturnCondition ?? null,
         unitCost: Number(l.unitCost || 0) > 0 ? Number(l.unitCost) : null,
         uomId: l.uomId,
         remarks: l.remarks,

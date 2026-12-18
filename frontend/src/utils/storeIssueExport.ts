@@ -7,10 +7,20 @@ export interface StoreIssueExportLine {
   quantity?: number;
   uomCode?: string;
   oldItemReturnedQty?: number;
+  /** SCRAP (damaged) or HOLDING (reusable, stocked back into the store). */
+  oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | string | null;
   unitCost?: number | null;
   totalCost?: number | null;
   remarks?: string | null;
 }
+
+/** Export label for a line's returned old part: blank when nothing was returned. */
+const returnConditionLabel = (line: StoreIssueExportLine): string =>
+  Number(line.oldItemReturnedQty || 0) > 0
+    ? line.oldItemReturnCondition === 'HOLDING'
+      ? 'Holding (Reusable)'
+      : 'Scrap'
+    : '—';
 
 export interface StoreIssueExportRow {
   issueNumber: string;
@@ -75,7 +85,7 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
     'Store Incharge',
     'Lines',
     'Items Summary',
-    'Old Returned Scrap Qty',
+    'Old Returned Qty',
     'Purpose / Part Use',
     'Remarks',
   ];
@@ -157,7 +167,8 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
     'Item Description',
     'Qty Issued',
     'UOM',
-    'Old Returned Scrap',
+    'Old Returned',
+    'Return Condition',
     'Unit Cost (PKR)',
     'Total Cost (PKR)',
     'Machine / Allocation',
@@ -191,12 +202,13 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
         numberCell(`G${rowNum}`, Number(line.quantity || 0), 4) +
         inlineCell(`H${rowNum}`, line.uomCode || '', 3) +
         numberCell(`I${rowNum}`, Number(line.oldItemReturnedQty || 0), 4) +
-        numberCell(`J${rowNum}`, Number(line.unitCost || 0), 4) +
-        numberCell(`K${rowNum}`, Number(line.totalCost || 0), 4) +
-        inlineCell(`L${rowNum}`, hdr.machineAllocation || '—', 2) +
-        inlineCell(`M${rowNum}`, hdr.operatorName || '—', 2) +
-        inlineCell(`N${rowNum}`, hdr.shiftInchargeName || '—', 2) +
-        inlineCell(`O${rowNum}`, line.remarks || '—', 2) +
+        inlineCell(`J${rowNum}`, returnConditionLabel(line), 3) +
+        numberCell(`K${rowNum}`, Number(line.unitCost || 0), 4) +
+        numberCell(`L${rowNum}`, Number(line.totalCost || 0), 4) +
+        inlineCell(`M${rowNum}`, hdr.machineAllocation || '—', 2) +
+        inlineCell(`N${rowNum}`, hdr.operatorName || '—', 2) +
+        inlineCell(`O${rowNum}`, hdr.shiftInchargeName || '—', 2) +
+        inlineCell(`P${rowNum}`, line.remarks || '—', 2) +
         '</row>'
       );
     })
@@ -219,19 +231,20 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
     <col min="6" max="6" width="38" customWidth="1"/>
     <col min="7" max="7" width="14" customWidth="1"/>
     <col min="8" max="8" width="10" customWidth="1"/>
-    <col min="9" max="9" width="16" customWidth="1"/>
-    <col min="10" max="10" width="15" customWidth="1"/>
+    <col min="9" max="9" width="14" customWidth="1"/>
+    <col min="10" max="10" width="20" customWidth="1"/>
     <col min="11" max="11" width="15" customWidth="1"/>
-    <col min="12" max="12" width="28" customWidth="1"/>
-    <col min="13" max="13" width="18" customWidth="1"/>
+    <col min="12" max="12" width="15" customWidth="1"/>
+    <col min="13" max="13" width="28" customWidth="1"/>
     <col min="14" max="14" width="18" customWidth="1"/>
-    <col min="15" max="15" width="30" customWidth="1"/>
+    <col min="15" max="15" width="18" customWidth="1"/>
+    <col min="16" max="16" width="30" customWidth="1"/>
   </cols>
   <sheetData>
     <row r="1" ht="24" customHeight="1">${lineHeaderCells}</row>
     ${lineRowsXml}
   </sheetData>
-  <autoFilter ref="A1:O${lastLineRow}"/>
+  <autoFilter ref="A1:P${lastLineRow}"/>
 </worksheet>`;
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -335,7 +348,7 @@ export function buildStoreIssuesCsv(rows: StoreIssueExportRow[]): string {
     'Store Incharge',
     'Lines',
     'Items Summary',
-    'Old Returned Scrap Qty',
+    'Old Returned Qty',
     'Purpose / Part Use',
     'Remarks',
   ];

@@ -227,6 +227,8 @@ export class ToolLifecycleService implements OnModuleInit {
       itemId: string;
       quantity: number;
       oldItemReturnedQty?: number;
+      /** SCRAP (default) or HOLDING (reusable, stocked back into the store). */
+      oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | null;
       unitCost?: number | null;
       uomId?: string | null;
       remarks?: string | null;
@@ -295,6 +297,7 @@ export class ToolLifecycleService implements OnModuleInit {
         if (!item) continue;
         const component = await this.ensureComponentForIssue(componentRepo, companyId, machine, item, line.uomId, issueNumber, userId);
         const hasOldReturn = Number(line.oldItemReturnedQty || 0) > 0;
+        const oldReturnHolding = hasOldReturn && line.oldItemReturnCondition === 'HOLDING';
         const slots = expandToolSlots(line.slotLabel, Number(line.quantity || 0));
 
         for (const slot of slots) {
@@ -320,6 +323,7 @@ export class ToolLifecycleService implements OnModuleInit {
               closingCounter: currentCounter,
               issueNumber,
               hasOldReturn,
+              oldReturnHolding,
               userId,
             });
             await changeRepo.save(previousActive);
@@ -403,7 +407,16 @@ export class ToolLifecycleService implements OnModuleInit {
   /** Close an open run because the next issue replaced it, freezing its lifetime production. */
   private closeRunForReplacement(
     run: ComponentChange,
-    opts: { machineCode: string; closingCounter: number; issueNumber: string; hasOldReturn: boolean; userId?: string; closeReason?: string },
+    opts: {
+      machineCode: string;
+      closingCounter: number;
+      issueNumber: string;
+      hasOldReturn: boolean;
+      /** The returned old part went back to store as reusable (Holding), not to scrap. */
+      oldReturnHolding?: boolean;
+      userId?: string;
+      closeReason?: string;
+    },
   ): void {
     const installCounter = numOrNull(run.productionCounterAfter) ?? 0;
     const closingCounter = Math.max(installCounter, opts.closingCounter);
@@ -414,7 +427,9 @@ export class ToolLifecycleService implements OnModuleInit {
     const closeReason =
       opts.closeReason ||
       (opts.hasOldReturn
-        ? `Replaced by new issue ${opts.issueNumber} (Old Returned Scrap)`
+        ? opts.oldReturnHolding
+          ? `Replaced by new issue ${opts.issueNumber} (Old Returned to Holding, reusable)`
+          : `Replaced by new issue ${opts.issueNumber} (Old Returned Scrap)`
         : `Replaced by new issue ${opts.issueNumber}`);
     const closedAtIso = new Date().toISOString();
 
@@ -449,7 +464,11 @@ export class ToolLifecycleService implements OnModuleInit {
     run.lifecycleStatus = ToolLifecycleStatus.CLOSED;
     run.closedAt = new Date();
     run.conditionStatus = opts.hasOldReturn ? 'USED' : run.conditionStatus || 'USED';
-    run.dispositionType = opts.hasOldReturn ? 'SCRAPPED' : run.dispositionType || 'RETURN_TO_STORE';
+    run.dispositionType = opts.hasOldReturn
+      ? opts.oldReturnHolding
+        ? 'RETURN_TO_STORE'
+        : 'SCRAPPED'
+      : run.dispositionType || 'RETURN_TO_STORE';
     run.reason = closeReason;
     run.updatedBy = opts.userId ?? null;
   }

@@ -21,6 +21,8 @@ export interface StoreVoucherLine {
   uomCode?: string;
   quantity: number;
   returnedQty?: number;
+  /** Store Issue Note: SCRAP (damaged) or HOLDING (reusable, stocked back into the store). */
+  returnCondition?: 'SCRAP' | 'HOLDING' | string | null;
   lastIssuedInfo?: string;
   remainingStock?: number;
   remainingStockUom?: string;
@@ -49,6 +51,13 @@ export interface StoreVoucherData {
   remarks?: string;
   lines: StoreVoucherLine[];
 }
+
+/** Old returned quantity, with Scrap / Holding when the voucher line records a condition. */
+const formatReturned = (l: StoreVoucherLine): string => {
+  const qty = Number(l.returnedQty || 0);
+  if (qty <= 0 || !l.returnCondition) return formatDecimal(qty);
+  return `${formatDecimal(qty)} (${l.returnCondition === 'HOLDING' ? 'Holding' : 'Scrap'})`;
+};
 
 interface StoreVoucherPrintModalProps {
   open: boolean;
@@ -94,7 +103,7 @@ export function printStoreVoucherHtml(voucher: StoreVoucherData): void {
         <td style="text-align:right;font-weight:700;">${formatDecimal(l.quantity || 0)}</td>
         ${
           isIssueVoucher || voucher.type === 'RGP'
-            ? `<td style="text-align:right;">${formatDecimal(l.returnedQty || 0)}</td>`
+            ? `<td style="text-align:right;">${escapeHtml(formatReturned(l))}</td>`
             : ''
         }
         ${
@@ -177,7 +186,7 @@ export function printStoreVoucherHtml(voucher: StoreVoucherData): void {
         <th>Item Description</th>
         <th style="width:50px;">UOM</th>
         <th style="width:68px;">Issued Qty</th>
-        ${isIssueVoucher || voucher.type === 'RGP' ? '<th style="width:80px;">Old Returned Scrap</th>' : ''}
+        ${isIssueVoucher || voucher.type === 'RGP' ? '<th style="width:100px;">Old Returned</th>' : ''}
         ${isIssueVoucher ? '<th style="width:85px;">Remaining Store Stock</th><th>Last Issued Info</th>' : ''}
         <th>Part Use / Purpose</th>
       </tr>
@@ -279,7 +288,7 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
             'Item Description',
             'UOM',
             'Issued Qty',
-            'Old Returned Scrap',
+            'Old Returned',
             'Remaining Stock',
             'Last Issued Info',
             'Part Use / Purpose',
@@ -290,7 +299,7 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
             'Item Description',
             'UOM',
             'Issued Qty',
-            'Old Returned Scrap',
+            'Old Returned',
             'Part Use / Service Life Note',
           ],
     ],
@@ -302,7 +311,7 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
             l.itemName || '—',
             l.uomCode || '—',
             formatDecimal(l.quantity || 0),
-            formatDecimal(l.returnedQty || 0),
+            formatReturned(l),
             l.remainingStock !== undefined && l.remainingStock !== null
               ? `${formatDecimal(l.remainingStock)} ${l.remainingStockUom || l.uomCode || ''}`.trim()
               : '—',
@@ -315,7 +324,7 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
             l.itemName || '—',
             l.uomCode || '—',
             formatDecimal(l.quantity || 0),
-            formatDecimal(l.returnedQty || 0),
+            formatReturned(l),
             l.remarks || voucher.purpose || '—',
           ],
     ),
@@ -534,12 +543,12 @@ export const StoreVoucherPrintModal: React.FC<StoreVoucherPrintModalProps> = ({
                   render: (v) => <strong>{formatDecimal(v || 0)}</strong>,
                 },
                 {
-                  title: 'Old Returned Scrap',
+                  title: 'Old Returned',
                   dataIndex: 'returnedQty',
                   key: 'returnedQty',
-                  width: 120,
+                  width: 140,
                   align: 'right' as const,
-                  render: (v: number) => formatDecimal(v || 0),
+                  render: (_: number, l: any) => formatReturned(l),
                 },
                 ...(isIssueVoucher
                   ? [
