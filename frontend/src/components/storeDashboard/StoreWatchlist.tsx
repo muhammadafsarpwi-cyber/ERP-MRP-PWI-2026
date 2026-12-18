@@ -4,6 +4,55 @@ import { ArrowRightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { isLow, money, type WatchRow } from './snapshot';
 
+export function StorePillTrack({ label, children }: { label: string; children: React.ReactNode }) {
+  const { token } = theme.useToken();
+  return <div role="group" aria-label={label} className="pwi-store-pill-track">
+    <style>{`
+    .pwi-store-pill-track {
+      display: inline-flex;
+      flex-shrink: 0;
+      white-space: nowrap;
+      gap: ${token.marginXXS}px;
+      padding: ${token.paddingXXS}px;
+      border: 1px solid ${token.colorBorder};
+      background: ${token.colorFillAlter};
+      border-radius: 22px;
+    }
+    .pwi-store-pill-track > button {
+      padding: 6px ${token.paddingXS}px;
+      min-height: 34px;
+      border: 1px solid ${token.colorBorder};
+      border-radius: 999px;
+      background: ${token.colorBgContainer};
+      color: ${token.colorText};
+      font: inherit;
+      font-size: ${token.fontSizeSM}px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      transition: background ${token.motionDurationFast}, border-color ${token.motionDurationFast}, box-shadow ${token.motionDurationFast};
+    }
+    .pwi-store-pill-track > button[aria-pressed="true"] {
+      background: ${token.colorPrimary};
+      border-color: ${token.colorPrimary};
+      color: ${token.colorTextLightSolid};
+      font-weight: 700;
+      box-shadow: ${token.boxShadowSecondary};
+    }
+    .pwi-store-pill-track > button[aria-pressed="false"]:hover {
+      background: ${token.colorPrimaryBg};
+      border-color: ${token.colorPrimaryHover};
+      color: ${token.colorPrimaryText};
+    }
+    .pwi-store-pill-track > button:focus-visible {
+      outline: 2px solid ${token.colorPrimary};
+      outline-offset: 2px;
+    }
+    `}</style>
+    {children}
+  </div>;
+}
+
 const categories = {
   out: { label: 'Out of Stock', matches: (r: WatchRow) => r.available <= 0 },
   low: { label: 'Low Stock', matches: (r: WatchRow) => r.available > 0 && isLow(r) },
@@ -57,22 +106,18 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
       <Input prefix={<SearchOutlined />} placeholder="Search items or warehouses" aria-label="Search items or warehouses"
         value={query} allowClear onChange={e => setQuery(e.target.value)} style={{ width: 260, maxWidth: '100%' }} />
     </div>
-    <Space wrap role="group" aria-label="Filter stock alerts" style={{ marginBottom: token.marginLG }}>
-      {tabs.map(key => {
-        const selected = key === mode;
-        const tone = key === 'all'
-          ? { background: token.colorPrimaryBg, color: token.colorPrimaryText, borderColor: token.colorPrimaryBorder }
-          : tones[key];
-        return <Button key={key} shape="round" aria-pressed={selected} onClick={() => setMode(key)}
-          style={{ fontWeight: 600, color: selected ? tone.color : token.colorText,
-            background: selected ? tone.background : token.colorBgElevated,
-            borderColor: selected ? tone.color : token.colorBorderSecondary,
-            boxShadow: selected ? token.boxShadowTertiary : 'none' }}>
-          {key !== 'all' && <span aria-hidden style={{ width: 8, height: 8, borderRadius: '50%', background: tone.color }} />}
-          {key === 'all' ? 'All Alerts' : categories[key].label} ({money(groups[key].length)})
-        </Button>;
-      })}
-    </Space>
+    <div style={{ overflowX: 'auto', marginBottom: token.marginLG }}>
+      <StorePillTrack label="Filter stock alerts">
+        {tabs.map(key => (
+          <button key={key} type="button" aria-pressed={mode === key} onClick={() => setMode(key)}>
+            {key !== 'all' && <span aria-hidden style={{ display: 'inline-block', width: 8, height: 8,
+              borderRadius: '50%', marginInlineEnd: token.marginXS, background: tones[key].color,
+              boxShadow: mode === key ? `0 0 0 1px ${token.colorTextLightSolid}` : undefined }} />}
+            {key === 'all' ? 'All Alerts' : categories[key].label} ({money(groups[key].length)})
+          </button>
+        ))}
+      </StorePillTrack>
+    </div>
     <Table<WatchRow> dataSource={groups[mode]} rowKey="key" size="small" scroll={{ x: 1260 }}
       pagination={{ pageSize: 10, showSizeChanger: false }}
       columns={[

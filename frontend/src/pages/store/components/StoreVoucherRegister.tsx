@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Card, Col, DatePicker, Input, Row, Segmented, Select, Space, Table, Tag, theme } from 'antd';
+import { Alert, App, Button, Card, Col, DatePicker, Input, Row, Select, Space, Table, Tag, theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import { EyeOutlined, FileExcelOutlined, FilePdfOutlined, InboxOutlined, PrinterOutlined, ReloadOutlined, RollbackOutlined, WhatsAppOutlined } from '@ant-design/icons';
+import { StorePillTrack } from '../../../components/storeDashboard/StoreWatchlist';
 import PageHeader from '../../../components/shared/PageHeader';
 import TableColumnSelector, { useColumnVisibility } from '../../../components/shared/TableColumnSelector';
 import { usePermission } from '../../../hooks/usePermission';
@@ -216,16 +217,18 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
           message="Some lines have no recorded price or accessible cost. Incomplete value totals are marked unavailable." />}
       <Card styles={{ body: { padding: token.paddingMD } }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: token.marginLG, overflowX: 'auto', paddingBottom: token.paddingMD }}>
-          <Space size={token.marginXXS} style={{ background: token.colorFillAlter, borderRadius: 999, padding: token.paddingXXS }}>
-            {statusOptions.map(s => <Button key={s} shape="round" type={status === s ? 'primary' : 'text'}
+          <StorePillTrack label="Voucher status">
+            {statusOptions.map(s => <button key={s} type="button"
               title={receipt && s === 'DRAFT' ? 'Draft and unposted receipts' : undefined}
-              aria-pressed={status === s} onClick={() => setStatus(s)} style={{ fontWeight: 600 }}>
+              aria-pressed={status === s} onClick={() => setStatus(s)}>
               {pretty(s)} · {formatSin(byStatus(s).length)}
-            </Button>)}
-          </Space>
+            </button>)}
+          </StorePillTrack>
           <Space style={{ marginLeft: 'auto' }}>
-            <Segmented shape="round" options={['Voucher Register', 'Item-Wise Summary']}
-              value={summary ? 'Item-Wise Summary' : 'Voucher Register'} onChange={v => setSummary(v === 'Item-Wise Summary')} />
+            <StorePillTrack label="Voucher view">
+              <button type="button" aria-pressed={!summary} onClick={() => setSummary(false)}>Voucher Register</button>
+              <button type="button" aria-pressed={summary} onClick={() => setSummary(true)}>Item-Wise Summary</button>
+            </StorePillTrack>
             <TableColumnSelector {...(summary ? aggregate : register).selectorProps} />
           </Space>
         </div>

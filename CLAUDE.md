@@ -10,6 +10,8 @@ These rules apply to every change in this repository. When a request conflicts w
 - **Labels:** use clean English for every UI label, message and export header.
 - **Expandable table rows:** use the diagonal two-way arrow pill (`↖↘`, see `diagonalExpandIcon` / `SA_TABLE_EXPANDABLE` in `frontend/src/pages/sales/salesAnalyticsUi.tsx`), never `+` / `-`.
 - **Analytics filters:** edit draft filters locally and query only when the user clicks **Apply Filters**. Never fetch on every dropdown change.
+- **Segmented filters and views** across the ERP must reuse the `StoreIssues.tsx` pill pattern with a rounded `token.colorFillAlter` track and `token.colorBorder` outline.
+  Use solid `token.colorPrimary`, bold `token.colorTextLightSolid` text and `token.boxShadowSecondary` for active pills. Give inactive pills a bordered `token.colorBgContainer` surface, pointer cursor, hover tint and visible keyboard focus.
 
 ## 2. PWI domain and unit integrity
 
