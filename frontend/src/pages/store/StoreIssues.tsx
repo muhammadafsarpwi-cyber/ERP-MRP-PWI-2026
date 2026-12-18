@@ -50,6 +50,8 @@ import {
   FileExcelOutlined,
   DownloadOutlined,
   WhatsAppOutlined,
+  LockOutlined,
+  NumberOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -151,6 +153,26 @@ interface MachineOption {
   divisionId?: string;
 }
 
+/** SIN voucher numbering: `SIN-YYYYMMDD-<BookNo>`, driven by the SIN Date and Book / Slip No. */
+const SIN_NUMBER_PATTERN = /^SIN-(\d{8})-(.+)$/;
+
+const sanitizeSinBookNo = (raw: unknown): string =>
+  String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9/-]/g, '');
+
+const buildSinNumber = (date: dayjs.Dayjs | null | undefined, bookNo: unknown): string => {
+  const book = sanitizeSinBookNo(bookNo);
+  const stamp = (date && dayjs.isDayjs(date) && date.isValid() ? date : dayjs()).format('YYYYMMDD');
+  return book ? `SIN-${stamp}-${book}` : '';
+};
+
+const extractSinBookNo = (issueNumber: unknown): string | undefined => {
+  const match = SIN_NUMBER_PATTERN.exec(String(issueNumber ?? '').trim());
+  return match ? match[2] : undefined;
+};
+
 const StoreIssues: React.FC = () => {
   const { token } = theme.useToken();
   const { message, modal } = App.useApp();
@@ -190,6 +212,10 @@ const StoreIssues: React.FC = () => {
   const [form] = Form.useForm();
   const watchedMachineSelection = Form.useWatch('machineSelection', form);
   const watchedIssueDate = Form.useWatch('issueDate', form);
+  const watchedBookNo = Form.useWatch('bookNo', form);
+  /** False for legacy SIN numbers that do not follow `SIN-YYYYMMDD-<BookNo>`: those stay untouched on edit. */
+  const [sinNumberSynced, setSinNumberSynced] = useState(true);
+  const sinFieldGap = 14;
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
   const [lifecycleModalItem, setLifecycleModalItem] = useState<{ itemId: string; itemCode?: string; itemName?: string } | null>(null);
   const [operatorSuggestions, setOperatorSuggestions] = useState<string[]>([]);
@@ -448,16 +474,28 @@ const StoreIssues: React.FC = () => {
     };
   }, [modalOpen, destDepartmentId, watchedMachineSelection]);
 
+  // Keep the locked SIN Number in step with SIN Date + Book / Slip No.
+  useEffect(() => {
+    if (!modalOpen || !sinNumberSynced) return;
+    const next = buildSinNumber(watchedIssueDate, watchedBookNo);
+    if (next !== form.getFieldValue('issueNumber')) {
+      form.setFieldsValue({ issueNumber: next });
+    }
+  }, [modalOpen, sinNumberSynced, watchedIssueDate, watchedBookNo, form]);
+
   // Open Create Dialog
   const handleCreate = () => {
     setEditingIssueId(null);
     setEditingIssueStatus(null);
     setEditingOriginalLineQtyMap({});
     form.resetFields();
-    const autoIssueNum = `SIN-${dayjs().format('YYYYMMDD')}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const autoBookNo = String(Math.floor(1000 + Math.random() * 9000));
+    const today = dayjs();
+    setSinNumberSynced(true);
     form.setFieldsValue({
-      issueNumber: autoIssueNum,
-      issueDate: dayjs(),
+      bookNo: autoBookNo,
+      issueNumber: buildSinNumber(today, autoBookNo),
+      issueDate: today,
       machineSelection: 'OTHER_GENERAL',
       issuedByName: currentUserDisplayName,
     });
@@ -525,9 +563,12 @@ const StoreIssues: React.FC = () => {
         }
       }
 
+      const existingBookNo = extractSinBookNo(d.issueNumber);
+      setSinNumberSynced(Boolean(existingBookNo));
       form.setFieldsValue({
         divisionId: d.divisionId || undefined,
         storeId: d.storeId,
+        bookNo: existingBookNo,
         issueNumber: d.issueNumber,
         issueDate: d.issueDate ? dayjs(d.issueDate) : dayjs(),
         sectionId: d.sectionId || undefined,
@@ -1983,268 +2024,282 @@ const StoreIssues: React.FC = () => {
               />
 
               <Form form={form} layout="vertical">
-                {/* SECTION 1: DIVISION & SOURCE STORE HEADER */}
+                {/* SIN HEADER — single-column vertical flow, one field beneath another */}
                 <div
                   style={{
-                    padding: '14px 16px',
+                    padding: '16px 20px',
                     borderRadius: 10,
                     border: `1px solid ${token.colorBorderSecondary}`,
                     background: token.colorFillAlter,
-                    marginBottom: 16,
+                    marginBottom: token.marginLG,
                   }}
                 >
-                  <Typography.Text strong style={{ display: 'block', marginBottom: 12, color: '#ea580c' }}>
-                    <ShopOutlined style={{ marginRight: 6 }} />
-                    1. Division & Source Store Header
+                  <Typography.Text
+                    strong
+                    style={{
+                      display: 'block',
+                      marginBottom: 14,
+                      color: token.colorTextSecondary,
+                      fontSize: token.fontSizeSM,
+                      fontWeight: 600,
+                      letterSpacing: 0.6,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    <ShopOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
+                    SIN Header
                   </Typography.Text>
-                  <Row gutter={[16, 12]}>
-                    <Col xs={24} sm={12} md={6}>
-                      <Form.Item
-                        name="divisionId"
-                        label="Division"
-                        rules={[{ required: true, message: 'Please select division' }]}
-                        style={{ marginBottom: 4 }}
-                      >
-                        <Select
-                          showSearch
-                          allowClear
-                          optionFilterProp="label"
-                          placeholder="Select Division"
-                          onChange={handleDivisionChange}
-                          options={divisions.map((d) => ({
-                            value: d.id,
-                            label: `${d.code || d.divisionCode || 'DIV'} — ${d.name || d.divisionName}`,
-                          }))}
-                        />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12} md={6}>
-                      <Form.Item
-                        name="storeId"
-                        label="Source Store"
-                        rules={[{ required: true, message: 'Select source store' }]}
-                        style={{ marginBottom: 4 }}
-                      >
-                        <Select
-                          showSearch
-                          optionFilterProp="label"
-                          placeholder={activeDivisionId ? 'Select Store' : 'Select Division first'}
-                          onChange={handleSourceStoreChange}
-                          disabled={!activeDivisionId && stores.length > 0}
-                          options={filteredStores.map((s) => ({
-                            value: s.id,
-                            label: `${s.storeCode} — ${s.storeName}`,
-                          }))}
-                        />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12} md={6}>
-                      <Form.Item
-                        name="issueNumber"
-                        label="SIN Number"
-                        rules={[{ required: true, message: 'SIN # is required' }]}
-                        style={{ marginBottom: 4 }}
-                      >
-                        <Input
-                          prefix={<FileTextOutlined style={{ color: token.colorTextTertiary }} />}
-                          placeholder="SIN-2026-0001"
-                          disabled={Boolean(editingIssueId)}
-                        />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12} md={6}>
-                      <Form.Item
-                        name="issueDate"
-                        label="SIN Date"
-                        rules={[{ required: true, message: 'Date is required' }]}
-                        style={{ marginBottom: 4 }}
-                      >
-                        <DatePicker
-                          prefix={<CalendarOutlined style={{ color: token.colorTextTertiary }} />}
-                          style={{ width: '100%' }}
-                          format="YYYY-MM-DD"
-                        />
-                      </Form.Item>
-                    </Col>
-                  </Row>
+
+                  <Form.Item
+                    name="divisionId"
+                    label="Division"
+                    rules={[{ required: true, message: 'Please select division' }]}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
+                    <Select
+                      showSearch
+                      allowClear
+                      optionFilterProp="label"
+                      placeholder="Select Division"
+                      onChange={handleDivisionChange}
+                      options={divisions.map((d) => ({
+                        value: d.id,
+                        label: `${d.code || d.divisionCode || 'DIV'} — ${d.name || d.divisionName}`,
+                      }))}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="storeId"
+                    label="Source Store"
+                    rules={[{ required: true, message: 'Select source store' }]}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
+                    <Select
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder={activeDivisionId ? 'Select Store' : 'Select Division first'}
+                      onChange={handleSourceStoreChange}
+                      disabled={!activeDivisionId && stores.length > 0}
+                      options={filteredStores.map((s) => ({
+                        value: s.id,
+                        label: `${s.storeCode} — ${s.storeName}`,
+                      }))}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="issueDate"
+                    label="SIN Date"
+                    rules={[{ required: true, message: 'Date is required' }]}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
+                    <DatePicker
+                      prefix={<CalendarOutlined style={{ color: token.colorTextTertiary }} />}
+                      style={{ width: '100%' }}
+                      format="YYYY-MM-DD"
+                      allowClear={false}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="bookNo"
+                    label="Book / Slip No."
+                    tooltip={
+                      sinNumberSynced
+                        ? 'Pre-filled with the next sequence suffix. Edit it to match the physical book or slip.'
+                        : 'This SIN uses a legacy number format, so its number is kept as is.'
+                    }
+                    normalize={(v) => sanitizeSinBookNo(v)}
+                    rules={sinNumberSynced ? [{ required: true, message: 'Book / Slip No. is required' }] : []}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
+                    <Input
+                      prefix={<NumberOutlined style={{ color: token.colorTextTertiary }} />}
+                      placeholder="e.g. 0142"
+                      maxLength={20}
+                      disabled={!sinNumberSynced}
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="issueNumber"
+                    label={
+                      <Space size={8}>
+                        <span>SIN Number</span>
+                        <Tooltip title="Locked. Generated as SIN-YYYYMMDD-<Book No.> from SIN Date and Book / Slip No.">
+                          <Tag
+                            bordered={false}
+                            icon={<LockOutlined />}
+                            style={{
+                              marginInlineEnd: 0,
+                              fontSize: token.fontSizeSM,
+                              color: token.colorTextSecondary,
+                              background: token.colorFillSecondary,
+                            }}
+                          >
+                            Read-only
+                          </Tag>
+                        </Tooltip>
+                      </Space>
+                    }
+                    rules={[{ required: true, message: 'SIN Number is generated from SIN Date and Book / Slip No.' }]}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
+                    <Input
+                      readOnly
+                      tabIndex={-1}
+                      prefix={<FileTextOutlined style={{ color: token.colorTextTertiary }} />}
+                      suffix={<LockOutlined style={{ color: token.colorTextQuaternary }} />}
+                      placeholder="SIN-YYYYMMDD-0000"
+                      style={{
+                        background: token.colorBgContainerDisabled,
+                        color: token.colorText,
+                        fontWeight: 700,
+                        fontVariantNumeric: 'tabular-nums',
+                        cursor: 'default',
+                      }}
+                    />
+                  </Form.Item>
+
+                  <Form.Item name="sectionId" label="Destination Section" style={{ marginBottom: sinFieldGap }}>
+                    <Select
+                      showSearch
+                      allowClear
+                      optionFilterProp="label"
+                      placeholder="Select Section"
+                      onChange={handleSectionChange}
+                      disabled={!activeDivisionId && filteredSections.length === 0}
+                      options={filteredSections.map((s) => ({
+                        value: s.id,
+                        label: `${s.code || s.sectionCode || 'SEC'} — ${s.name || s.sectionName}`,
+                      }))}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="departmentId"
+                    label="Issued To Department"
+                    rules={[{ required: true, message: 'Please select destination department' }]}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
+                    <Select
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder="Select Department"
+                      onChange={handleDepartmentChange}
+                      disabled={!activeDivisionId && filteredDepartments.length === 0}
+                      options={filteredDepartments.map((d) => ({
+                        value: d.id,
+                        label: `${d.code || d.departmentCode || 'DEPT'} — ${d.name || d.departmentName}`,
+                      }))}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="machineSelection"
+                    style={{ marginBottom: sinFieldGap }}
+                    label={
+                      <Space size={6}>
+                        <SettingOutlined style={{ color: token.colorPrimary }} />
+                        <span>Machine / Equipment Selection</span>
+                      </Space>
+                    }
+                    extra="Pick the factory machine receiving the items, or General / Plant Allocation for non-machine issues."
+                    rules={[{ required: true, message: 'Please select a machine or General' }]}
+                  >
+                    <Select
+                      showSearch
+                      loading={loadingMachines}
+                      placeholder="Select machine (e.g. SPK-01, FT-01) or General Allocation"
+                      optionFilterProp="label"
+                      options={[
+                        {
+                          value: 'OTHER_GENERAL',
+                          label: '⚙️ General / Plant Allocation (No Specific Machine)',
+                        },
+                        ...machines.map((m) => {
+                          const mName = (m as any).machineName || (m as any).name || '';
+                          return {
+                            value: m.id,
+                            label: mName
+                              ? `⚙️ ${m.machineCode} — ${mName} (${m.machineType || 'Machine'})`
+                              : `⚙️ ${m.machineCode} (${m.machineType || 'Machine'})`,
+                          };
+                        }),
+                      ]}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="operatorName"
+                    style={{ marginBottom: sinFieldGap }}
+                    label={
+                      <Space size={5}>
+                        <UserOutlined style={{ color: token.colorTextSecondary }} />
+                        <span>Operator Name (Receiver)</span>
+                      </Space>
+                    }
+                  >
+                    <AutoComplete
+                      allowClear
+                      placeholder="Select or type Operator Name"
+                      options={operatorSuggestions.map((name) => ({ value: name, label: name }))}
+                      filterOption={(inputValue, option) =>
+                        String(option?.value || '')
+                          .toLowerCase()
+                          .includes(inputValue.toLowerCase())
+                      }
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="shiftInchargeName"
+                    style={{ marginBottom: sinFieldGap }}
+                    label={
+                      <Space size={5}>
+                        <UserOutlined style={{ color: token.colorTextSecondary }} />
+                        <span>Shift Incharge / Dept. Head</span>
+                      </Space>
+                    }
+                  >
+                    <AutoComplete
+                      allowClear
+                      placeholder="Select or type Shift Incharge"
+                      options={shiftInchargeSuggestions.map((name) => ({ value: name, label: name }))}
+                      filterOption={(inputValue, option) =>
+                        String(option?.value || '')
+                          .toLowerCase()
+                          .includes(inputValue.toLowerCase())
+                      }
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="issuedByName"
+                    style={{ marginBottom: sinFieldGap }}
+                    label={
+                      <Space size={5}>
+                        <UserOutlined style={{ color: token.colorTextSecondary }} />
+                        <span>Issued By (Store Incharge)</span>
+                      </Space>
+                    }
+                  >
+                    <Input
+                      prefix={<UserOutlined style={{ color: token.colorTextTertiary }} />}
+                      placeholder="Issued By (Store Incharge)"
+                    />
+                  </Form.Item>
+
+                  <Form.Item name="purpose" label="Purpose / Reason for Issue" style={{ marginBottom: sinFieldGap }}>
+                    <Input placeholder="e.g. Preventive maintenance, Bearing replacement, Tool changeover" />
+                  </Form.Item>
+
+                  <Form.Item name="remarks" label="Remarks / Special Instructions" style={{ marginBottom: 0 }}>
+                    <Input.TextArea placeholder="Optional additional remarks" autoSize={{ minRows: 2, maxRows: 5 }} />
+                  </Form.Item>
                 </div>
-
-                {/* SECTION 2: DESTINATION HIERARCHY, MACHINE & RECEIVING PERSONNEL */}
-                <div
-                  style={{
-                    padding: '14px 16px',
-                    borderRadius: 10,
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    background: token.colorFillAlter,
-                    marginBottom: 16,
-                  }}
-                >
-                  <Typography.Text strong style={{ display: 'block', marginBottom: 12, color: '#ea580c' }}>
-                    <ApartmentOutlined style={{ marginRight: 6 }} />
-                    2. Destination Department, Machine & Receiving Personnel
-                  </Typography.Text>
-                  <Row gutter={[16, 12]}>
-                    <Col xs={24} sm={12}>
-                      <Form.Item name="sectionId" label="Destination Section" style={{ marginBottom: 8 }}>
-                        <Select
-                          showSearch
-                          allowClear
-                          optionFilterProp="label"
-                          placeholder="Select Section"
-                          onChange={handleSectionChange}
-                          disabled={!activeDivisionId && filteredSections.length === 0}
-                          options={filteredSections.map((s) => ({
-                            value: s.id,
-                            label: `${s.code || s.sectionCode || 'SEC'} — ${s.name || s.sectionName}`,
-                          }))}
-                        />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12}>
-                      <Form.Item
-                        name="departmentId"
-                        label="Issued To Department"
-                        rules={[{ required: true, message: 'Please select destination department' }]}
-                        style={{ marginBottom: 8 }}
-                      >
-                        <Select
-                          showSearch
-                          optionFilterProp="label"
-                          placeholder="Select Department"
-                          onChange={handleDepartmentChange}
-                          disabled={!activeDivisionId && filteredDepartments.length === 0}
-                          options={filteredDepartments.map((d) => ({
-                            value: d.id,
-                            label: `${d.code || d.departmentCode || 'DEPT'} — ${d.name || d.departmentName}`,
-                          }))}
-                        />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-
-                  {/* DYNAMIC MACHINE SELECTION */}
-                  <Row gutter={[16, 12]}>
-                    <Col xs={24}>
-                      <Form.Item
-                        name="machineSelection"
-                        style={{ marginBottom: 12 }}
-                        label={
-                          <Space size={6}>
-                            <SettingOutlined style={{ color: '#ea580c' }} />
-                            <span>Machine / Equipment Selection</span>
-                            <Typography.Text type="secondary" style={{ fontSize: '11px' }}>
-                              (Allocated to specific factory machine, or General Allocation if non-machine)
-                            </Typography.Text>
-                          </Space>
-                        }
-                        rules={[{ required: true, message: 'Please select a machine or General' }]}
-                      >
-                        <Select
-                          showSearch
-                          loading={loadingMachines}
-                          placeholder="Select machine (e.g. SPK-01, FT-01) or General Allocation"
-                          optionFilterProp="label"
-                          options={[
-                            {
-                              value: 'OTHER_GENERAL',
-                              label: '⚙️ General / Plant Allocation (No Specific Machine)',
-                            },
-                            ...machines.map((m) => {
-                              const mName = (m as any).machineName || (m as any).name || '';
-                              return {
-                                value: m.id,
-                                label: mName
-                                  ? `⚙️ ${m.machineCode} — ${mName} (${m.machineType || 'Machine'})`
-                                  : `⚙️ ${m.machineCode} (${m.machineType || 'Machine'})`,
-                              };
-                            }),
-                          ]}
-                        />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-
-                  {/* OPERATOR, SHIFT INCHARGE & ISSUED BY */}
-                  <Row gutter={[16, 12]}>
-                    <Col xs={24} sm={8}>
-                      <Form.Item
-                        name="operatorName"
-                        style={{ marginBottom: 4 }}
-                        label={
-                          <Space size={5}>
-                            <UserOutlined style={{ color: '#ea580c' }} />
-                            <span>Operator Name (Receiver)</span>
-                          </Space>
-                        }
-                      >
-                        <AutoComplete
-                          allowClear
-                          placeholder="Select or type Operator Name"
-                          options={operatorSuggestions.map((name) => ({ value: name, label: name }))}
-                          filterOption={(inputValue, option) =>
-                            String(option?.value || '')
-                              .toLowerCase()
-                              .includes(inputValue.toLowerCase())
-                          }
-                        />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={8}>
-                      <Form.Item
-                        name="shiftInchargeName"
-                        style={{ marginBottom: 4 }}
-                        label={
-                          <Space size={5}>
-                            <UserOutlined style={{ color: token.colorPrimary }} />
-                            <span>Shift Incharge / Dept. Head</span>
-                          </Space>
-                        }
-                      >
-                        <AutoComplete
-                          allowClear
-                          placeholder="Select or type Shift Incharge"
-                          options={shiftInchargeSuggestions.map((name) => ({ value: name, label: name }))}
-                          filterOption={(inputValue, option) =>
-                            String(option?.value || '')
-                              .toLowerCase()
-                              .includes(inputValue.toLowerCase())
-                          }
-                        />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={8}>
-                      <Form.Item
-                        name="issuedByName"
-                        style={{ marginBottom: 4 }}
-                        label={
-                          <Space size={5}>
-                            <UserOutlined style={{ color: token.colorSuccess }} />
-                            <span>Issued By (Store Incharge)</span>
-                          </Space>
-                        }
-                      >
-                        <Input
-                          prefix={<UserOutlined style={{ color: token.colorTextTertiary }} />}
-                          placeholder="Issued By (Store Incharge)"
-                        />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-                </div>
-
-                {/* SECTION 3: PURPOSE & REMARKS */}
-                <Row gutter={[16, 12]}>
-                  <Col xs={24} sm={12}>
-                    <Form.Item name="purpose" label="Purpose / Reason for Issue">
-                      <Input placeholder="e.g. Preventive maintenance, Bearing replacement, Tool changeover" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12}>
-                    <Form.Item name="remarks" label="Remarks / Special Instructions">
-                      <Input placeholder="Optional additional remarks" />
-                    </Form.Item>
-                  </Col>
-                </Row>
 
                 <Divider style={{ margin: '10px 0 16px' }} />
 
