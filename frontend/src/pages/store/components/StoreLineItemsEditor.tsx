@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, Input, theme } from 'antd';
+import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, AutoComplete, theme } from 'antd';
 import { PlusOutlined, DeleteOutlined, InfoCircleOutlined, AppstoreOutlined, WarningOutlined, CheckCircleOutlined, HistoryOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -189,6 +189,22 @@ const emptyLine = (mode: 'request' | 'issue' | 'return' | 'receipt', quickEntry 
   if (mode === 'return') line.conditionCode = 'GOOD';
   return line;
 };
+
+/** Standard plant positions for Machine Position / Slot; operators may still type any custom text. */
+const SLOT_POSITION_OPTIONS = [
+  'Complete Set',
+  'Die 1 (1st Punch)',
+  'Die 2 (2nd Punch)',
+  'Left Side',
+  'Right Side',
+  'Front',
+  'Rear',
+  'Slot 1',
+  'Slot 2',
+].map((value) => ({ value, label: value }));
+
+const filterSlotOption = (input: string, option?: { value?: string }) =>
+  String(option?.value ?? '').toLowerCase().includes(input.toLowerCase());
 
 const getItemTypeTagColor = (type?: string) => {
   switch (type) {
@@ -988,8 +1004,6 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   };
 
   const hasMachine = mode === 'issue' && Boolean(machineId) && machineId !== 'OTHER_GENERAL';
-  const slotPlaceholder = (qty?: number) =>
-    Number(qty || 0) > 1 ? 'e.g. Belt Slot (one run per unit)' : 'e.g. Belt Slot 1';
   const slotColumn = {
     title: (
       <Tooltip title="Machine position the part is fitted in. Each machine + item + position keeps its own Run #1, #2, #3 life history. With a quantity above 1, one run is started per unit (e.g. Belt Slot 1, Belt Slot 2), or list the positions separated by commas.">
@@ -999,13 +1013,16 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     key: 'slotLabel',
     width: 170,
     render: (_: unknown, record: StoreLineItem) => (
-      <Input
-        placeholder={slotPlaceholder(record.quantity)}
+      <AutoComplete
+        style={{ width: '100%' }}
+        placeholder="Select or type position"
         value={record.slotLabel}
         maxLength={60}
         disabled={disabled}
         allowClear
-        onChange={(e) => updateLine(record.key, { slotLabel: e.target.value })}
+        options={SLOT_POSITION_OPTIONS}
+        filterOption={filterSlotOption}
+        onChange={(v) => updateLine(record.key, { slotLabel: v ?? '' })}
       />
     ),
   };
@@ -1273,12 +1290,15 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       <Typography.Text type="secondary" style={{ fontSize: '11px', display: 'block', marginBottom: 2 }}>
                         Machine Position / Slot
                       </Typography.Text>
-                      <Input
-                        placeholder={slotPlaceholder(record.quantity)}
+                      <AutoComplete
+                        style={{ width: '100%' }}
+                        placeholder="Select or type position"
                         value={record.slotLabel}
                         maxLength={60}
                         allowClear
-                        onChange={(e) => updateLine(record.key, { slotLabel: e.target.value })}
+                        options={SLOT_POSITION_OPTIONS}
+                        filterOption={filterSlotOption}
+                        onChange={(v) => updateLine(record.key, { slotLabel: v ?? '' })}
                       />
                     </div>
                   )}

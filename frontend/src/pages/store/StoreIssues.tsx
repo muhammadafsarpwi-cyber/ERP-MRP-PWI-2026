@@ -215,7 +215,7 @@ const StoreIssues: React.FC = () => {
   const watchedBookNo = Form.useWatch('bookNo', form);
   /** False for legacy SIN numbers that do not follow `SIN-YYYYMMDD-<BookNo>`: those stay untouched on edit. */
   const [sinNumberSynced, setSinNumberSynced] = useState(true);
-  const sinFieldGap = 14;
+  const sinFieldGap = 6;
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
   const [lifecycleModalItem, setLifecycleModalItem] = useState<{ itemId: string; itemCode?: string; itemName?: string } | null>(null);
   const [operatorSuggestions, setOperatorSuggestions] = useState<string[]>([]);
@@ -1883,6 +1883,8 @@ const StoreIssues: React.FC = () => {
         title={null}
         footer={null}
         closable={false}
+        // Opt out of the global window chrome: this modal renders its own single header strip.
+        wrapClassName="erp-draggable-modal-wrap"
         open={modalOpen}
         zIndex={1050}
         onCancel={() => {
@@ -2026,19 +2028,26 @@ const StoreIssues: React.FC = () => {
               <Form form={form} layout="vertical">
                 {/* SIN HEADER — single-column vertical flow, one field beneath another */}
                 <div
+                  className="sin-header-compact"
                   style={{
-                    padding: '16px 20px',
+                    padding: '10px 16px',
                     borderRadius: 10,
                     border: `1px solid ${token.colorBorderSecondary}`,
                     background: token.colorFillAlter,
-                    marginBottom: token.marginLG,
+                    marginBottom: token.marginMD,
                   }}
                 >
+                  <style>{`
+                    .sin-header-compact .ant-form-item-label { padding-bottom: 2px !important; line-height: 1.3; }
+                    .sin-header-compact .ant-form-item-label > label { height: auto; font-size: ${token.fontSizeSM}px; }
+                    .sin-header-compact .ant-form-item-extra { min-height: 0; font-size: ${token.fontSizeSM}px; }
+                    .sin-header-compact .ant-form-item-explain { min-height: 0; }
+                  `}</style>
                   <Typography.Text
                     strong
                     style={{
                       display: 'block',
-                      marginBottom: 14,
+                      marginBottom: 6,
                       color: token.colorTextSecondary,
                       fontSize: token.fontSizeSM,
                       fontWeight: 600,
@@ -2206,7 +2215,7 @@ const StoreIssues: React.FC = () => {
                         <span>Machine / Equipment Selection</span>
                       </Space>
                     }
-                    extra="Pick the factory machine receiving the items, or General / Plant Allocation for non-machine issues."
+                    tooltip="Pick the factory machine receiving the items, or General / Plant Allocation for non-machine issues."
                     rules={[{ required: true, message: 'Please select a machine or General' }]}
                   >
                     <Select
@@ -2297,7 +2306,7 @@ const StoreIssues: React.FC = () => {
                   </Form.Item>
 
                   <Form.Item name="remarks" label="Remarks / Special Instructions" style={{ marginBottom: 0 }}>
-                    <Input.TextArea placeholder="Optional additional remarks" autoSize={{ minRows: 2, maxRows: 5 }} />
+                    <Input.TextArea placeholder="Optional additional remarks" autoSize={{ minRows: 1, maxRows: 4 }} />
                   </Form.Item>
                 </div>
 
