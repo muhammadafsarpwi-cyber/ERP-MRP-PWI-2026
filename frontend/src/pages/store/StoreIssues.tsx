@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Card,
-  Segmented,
   Table,
   Button,
   Space,
@@ -10,7 +9,6 @@ import {
   Input,
   Select,
   Tag,
-  Tabs,
   App,
   Popconfirm,
   DatePicker,
@@ -176,6 +174,28 @@ const extractSinBookNo = (issueNumber: unknown): string | undefined => {
   const match = SIN_NUMBER_PATTERN.exec(String(issueNumber ?? '').trim());
   return match ? match[2] : undefined;
 };
+
+function SinPillGroup<T extends string>({ label, options, value, onChange }: {
+  label: string;
+  options: { key: T; label: string }[];
+  value: T;
+  onChange: (key: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="sin-pill-track">
+      {options.map(option => (
+        <button
+          key={option.key}
+          type="button"
+          aria-pressed={value === option.key}
+          onClick={() => onChange(option.key)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const StoreIssues: React.FC = () => {
   const { token } = theme.useToken();
@@ -1177,27 +1197,26 @@ const StoreIssues: React.FC = () => {
   const postedCount = matching.filter((d) => d.status === 'POSTED').length;
   const cancelledCount = matching.filter((d) => d.status === 'CANCELLED').length;
 
-  // One compact line per issued item: [CODE] NAME — QTY UOM (ellipsis + full tooltip).
-  const renderReturnConditionTag = (condition?: string | null) => {
-    const holding = condition === 'HOLDING';
-    return (
-      <Tag
-        bordered
-        style={{
-          margin: 0,
-          fontSize: 11,
-          lineHeight: '16px',
-          paddingInline: 5,
-          color: holding ? token.colorSuccessText : token.colorErrorText,
-          background: holding ? token.colorSuccessBg : token.colorErrorBg,
-          borderColor: holding ? token.colorSuccessBorder : token.colorErrorBorder,
-        }}
-      >
-        {holding ? 'Holding' : 'Scrap'}
-      </Tag>
-    );
+  const badgeStyle = (status?: string): React.CSSProperties => {
+    const [color, background, borderColor] =
+      status === 'POSTED' || status === 'HOLDING'
+        ? [token.colorSuccessText, token.colorSuccessBg, token.colorSuccessBorder]
+        : status === 'CANCELLED' || status === 'SCRAP'
+          ? [token.colorErrorText, token.colorErrorBg, token.colorErrorBorder]
+          : [token.colorTextSecondary, token.colorFillAlter, token.colorBorder];
+    return {
+      color, background, borderColor, borderRadius: 999, margin: 0, paddingInline: token.paddingXS,
+      fontSize: token.fontSizeSM, lineHeight: '20px', fontWeight: 600, whiteSpace: 'nowrap',
+    };
   };
 
+  const renderReturnConditionTag = (condition?: string | null) => (
+    <Tag style={badgeStyle(condition === 'HOLDING' ? 'HOLDING' : 'SCRAP')}>
+      {condition === 'HOLDING' ? 'Holding' : 'Scrap'}
+    </Tag>
+  );
+
+  // One compact line per issued item: [CODE] NAME — QTY UOM (ellipsis + full tooltip).
   const renderIssuedItemLine = (line: any) => {
     const codeStr = String(line.itemCode || '').trim();
     const nameStr = String(line.itemName || codeStr || '—').trim();
@@ -1420,10 +1439,7 @@ const StoreIssues: React.FC = () => {
               </span>
             )}
             {isGeneral && (
-              <Tag
-                color="green"
-                style={{ fontSize: '10.5px', fontWeight: 600, width: 'fit-content', margin: 0, borderRadius: 5 }}
-              >
+              <Tag style={{ ...badgeStyle(), width: 'fit-content' }}>
                 General Store
               </Tag>
             )}
@@ -1498,7 +1514,7 @@ const StoreIssues: React.FC = () => {
               </Typography.Text>
             </Space>
             {isSpecificMachine ? (
-              <Tag color="geekblue" icon={<SettingOutlined />} style={{ fontSize: '11px', margin: 0, whiteSpace: 'nowrap' }}>
+              <Tag icon={<SettingOutlined />} style={badgeStyle()}>
                 {machineRef.replace(/^Machine:\s*/i, '')}
               </Tag>
             ) : (
@@ -1532,7 +1548,7 @@ const StoreIssues: React.FC = () => {
           </div>
           <div style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>
             <Typography.Text type="secondary" style={{ fontSize: '11px' }}>Store Incharge: </Typography.Text>
-            <Tag color="orange" style={{ fontSize: '10px', margin: 0, lineHeight: '16px', padding: '0 6px' }}>
+            <Tag style={badgeStyle()}>
               {r.issuedByName || currentUserDisplayName}
             </Tag>
           </div>
@@ -1559,10 +1575,7 @@ const StoreIssues: React.FC = () => {
       width: 105,
       className: 'pwi-sin-nowrap-cell',
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
-      render: (v: string) => {
-        const colors: Record<string, string> = { DRAFT: 'blue', POSTED: 'success', CANCELLED: 'volcano' };
-        return <Tag color={colors[v] || 'default'}>{v}</Tag>;
-      },
+      render: (status: string) => <Tag style={badgeStyle(status)}>{status}</Tag>,
     },
     {
       title: 'Actions',
@@ -1719,7 +1732,7 @@ const StoreIssues: React.FC = () => {
     { lockedKeys: ['issueNumber', 'actions'] },
   );
 
-  const tabItems = [
+  const statusOptions = [
     { key: 'ALL', label: `All Issues (${matching.length})` },
     { key: 'DRAFT', label: `Draft (${draftCount})` },
     { key: 'POSTED', label: `Posted (${postedCount})` },
@@ -1729,7 +1742,72 @@ const StoreIssues: React.FC = () => {
   const activeDivisionName = activeDivisionId ? divisionMap[activeDivisionId] : undefined;
 
   return (
-    <div>
+    <div className="pwi-sin-page">
+      <style>{`
+        .pwi-sin-page .sin-pill-track {
+          display: inline-flex;
+          flex-wrap: wrap;
+          gap: ${token.marginXXS}px;
+          padding: ${token.paddingXXS}px;
+          border: 1px solid ${token.colorBorder};
+          background: ${token.colorFillAlter};
+          border-radius: 22px;
+          max-width: 100%;
+        }
+        .pwi-sin-page .sin-pill-track > button {
+          flex: 1 1 auto;
+          max-width: 100%;
+          padding: 6px ${token.paddingSM}px;
+          min-height: 34px;
+          border: 1px solid ${token.colorBorder};
+          border-radius: 999px;
+          background: ${token.colorBgContainer};
+          color: ${token.colorText};
+          font: inherit;
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+          cursor: pointer;
+          transition: background ${token.motionDurationFast}, border-color ${token.motionDurationFast}, box-shadow ${token.motionDurationFast};
+        }
+        .pwi-sin-page .sin-pill-track > button[aria-pressed="true"] {
+          background: ${token.colorPrimary};
+          border-color: ${token.colorPrimary};
+          color: ${token.colorTextLightSolid};
+          font-weight: 700;
+          box-shadow: ${token.boxShadowSecondary};
+        }
+        .pwi-sin-page .sin-pill-track > button[aria-pressed="false"]:hover {
+          background: ${token.colorPrimaryBg};
+          border-color: ${token.colorPrimaryHover};
+          color: ${token.colorPrimaryText};
+        }
+        .pwi-sin-page .sin-pill-track > button:focus-visible {
+          outline: 2px solid ${token.colorPrimary};
+          outline-offset: 2px;
+        }
+        /* StoreFilterBar sets these colors inline. Limit the overrides to this register. */
+        .pwi-sin-page section[aria-label="Filters"] .ant-btn[aria-expanded],
+        .pwi-sin-page section[aria-label="Filters"] .ant-tag {
+          color: ${token.colorText} !important;
+          background: ${token.colorBgContainer} !important;
+          border-color: ${token.colorBorder} !important;
+          border-radius: 999px !important;
+        }
+        .pwi-sin-page section[aria-label="Filters"] .ant-btn[aria-expanded]:hover {
+          color: ${token.colorPrimaryText} !important;
+          border-color: ${token.colorPrimaryHover} !important;
+          background: ${token.colorPrimaryBg} !important;
+        }
+        .pwi-sin-page section[aria-label="Filters"] .ant-btn-primary {
+          color: ${token.colorTextLightSolid} !important;
+          background: ${token.colorPrimary} !important;
+          border-color: ${token.colorPrimary} !important;
+        }
+        .pwi-sin-page section[aria-label="Filters"] .ant-btn-primary:hover {
+          background: ${token.colorPrimaryHover} !important;
+          border-color: ${token.colorPrimaryHover} !important;
+        }
+      `}</style>
       <PageHeader
         icon={<ExportOutlined />}
         title="Store Issue Notes (SIN)"
@@ -1780,12 +1858,12 @@ const StoreIssues: React.FC = () => {
         <Row gutter={[24, 24]} style={{ marginBottom: token.marginLG }}>
           {[
             {
-              label: 'Total Issued Value (PKR)', icon: <ExportOutlined />, background: token.colorPrimary,
+              label: 'Total Issued Value (PKR)', icon: <ExportOutlined />, background: token.colorPrimaryBg,
               value: stats.lines && stats.lines === stats.unpriced ? 'Unavailable' : formatSin(stats.cost),
               detail: `${formatSin(stats.lines)} posted lines`,
             },
             {
-              label: 'SIN Vouchers', icon: <FileTextOutlined />, background: token.colorBgSpotlight,
+              label: 'SIN Vouchers', icon: <FileTextOutlined />,
               value: `${formatSin(postedCount)} Posted`,
               detail: `${formatSin(draftCount)} Draft Pending`,
             },
@@ -1800,23 +1878,25 @@ const StoreIssues: React.FC = () => {
             },
           ].map(({ label, icon, background, value, detail }) => (
             <Col xs={24} sm={12} xl={6} key={label}>
-              <Card variant={background ? 'borderless' : 'outlined'}
-                style={{ height: '100%', background: background || token.colorBgElevated, boxShadow: token.boxShadowTertiary,
-                  color: background ? token.colorTextLightSolid : token.colorText, fontVariantNumeric: 'tabular-nums' }}
-                styles={{ body: { padding: token.paddingLG } }}>
+              <article style={{
+                height: '100%', boxSizing: 'border-box', padding: token.paddingLG,
+                display: 'flex', flexDirection: 'column', alignItems: 'flex-start',
+                background: background ?? token.colorBgElevated, border: `1px solid ${token.colorBorderSecondary}`,
+                borderRadius: token.borderRadiusLG, boxShadow: token.boxShadowTertiary,
+                color: token.colorText, fontVariantNumeric: 'tabular-nums',
+              }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: token.marginXS,
-                  color: background ? token.colorTextLightSolid : token.colorTextSecondary,
+                  width: '100%', color: token.colorTextSecondary,
                   fontSize: token.fontSizeSM, fontWeight: 600, letterSpacing: 0.6, textTransform: 'uppercase' }}>
                   {label}
-                  <span style={{ color: background ? token.colorTextLightSolid : token.colorPrimary,
-                    fontSize: token.fontSizeLG }}>{icon}</span>
+                  <span style={{ color: token.colorPrimary, fontSize: token.fontSizeLG }}>{icon}</span>
                 </div>
                 <div style={{ fontSize: token.fontSizeHeading3, fontWeight: 700, lineHeight: token.lineHeightHeading3,
-                  marginBlock: token.marginSM, overflowWrap: 'anywhere' }}>{value}</div>
-                <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: token.borderRadiusLG * 2,
-                  fontSize: token.fontSizeSM, fontWeight: 600, background: background ? token.colorFill : token.colorPrimaryBg,
-                  color: background ? token.colorTextLightSolid : token.colorPrimaryText }}>{detail}</span>
-              </Card>
+                  color: token.colorText, marginBlock: token.marginSM, overflowWrap: 'anywhere' }}>{value}</div>
+                <span style={{ marginTop: 'auto', padding: '3px 10px', borderRadius: 999,
+                  fontSize: token.fontSizeSM, fontWeight: 600, background: token.colorBgContainer,
+                  border: `1px solid ${token.colorBorderSecondary}`, color: token.colorTextSecondary }}>{detail}</span>
+              </article>
             </Col>
           ))}
         </Row>
@@ -1892,16 +1972,20 @@ const StoreIssues: React.FC = () => {
         <Card styles={{ body: { padding: token.paddingLG } }} style={{ fontVariantNumeric: 'tabular-nums' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap',
             gap: token.marginLG, marginBottom: token.marginLG }}>
-            <Segmented value={view} onChange={setView} size={isMobile ? 'small' : 'middle'} options={[
-              { label: 'Voucher Register', value: 'register' },
-              { label: 'Item & Chemical Consumption', value: 'consumption' },
+            <SinPillGroup label="Store issue view" value={view} onChange={setView} options={[
+              { label: 'Voucher Register', key: 'register' },
+              { label: 'Item & Chemical Consumption', key: 'consumption' },
             ]} />
             {view === 'register' ? <TableColumnSelector {...selectorProps} /> :
               <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
                 Posted vouchers only · Totals cover all filtered pages
               </span>}
           </div>
-          {view === 'register' && <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />}
+          {view === 'register' && (
+            <div style={{ marginBottom: token.marginLG }}>
+              <SinPillGroup label="Voucher status" value={activeTab} onChange={setActiveTab} options={statusOptions} />
+            </div>
+          )}
           {view === 'consumption' ? (
             <Table<Consumption> size="small" rowKey="key" columns={consumptionColumns} dataSource={stats.items}
               loading={loading} scroll={{ x: 1200 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
@@ -1931,7 +2015,7 @@ const StoreIssues: React.FC = () => {
   
     </div>
 
-      {/* CREATE / EDIT MATERIAL ISSUE MODAL — SIGNATURE DOUBLE-BORDER ORANGE WIZARD */}
+      {/* Create or edit a store issue note */}
       <Modal
         title={null}
         footer={null}
@@ -1968,9 +2052,9 @@ const StoreIssues: React.FC = () => {
           style={{
             padding: 7,
             borderRadius: 20,
-            background: 'linear-gradient(135deg, rgba(249, 115, 22, 0.22), rgba(148, 163, 184, 0.20))',
-            border: '1px solid rgba(249, 115, 22, 0.35)',
-            boxShadow: '0 24px 60px rgba(0, 0, 0, 0.28)',
+            background: token.colorPrimaryBg,
+            border: `1px solid ${token.colorPrimaryBorder}`,
+            boxShadow: token.boxShadow,
           }}
         >
           <div
@@ -2000,13 +2084,13 @@ const StoreIssues: React.FC = () => {
                     width: 42,
                     height: 42,
                     borderRadius: 11,
-                    background: 'linear-gradient(135deg, #ea580c 0%, #f97316 100%)',
+                    background: token.colorPrimary,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     color: token.colorTextLightSolid,
                     fontSize: 20,
-                    boxShadow: '0 6px 16px rgba(234, 88, 12, 0.28)',
+                    boxShadow: token.boxShadowSecondary,
                   }}
                 >
                   {editingIssueId ? <EditOutlined /> : <ExportOutlined />}
@@ -2018,7 +2102,7 @@ const StoreIssues: React.FC = () => {
                       fontWeight: 700,
                       letterSpacing: '0.07em',
                       textTransform: 'uppercase',
-                      color: '#ea580c',
+                      color: token.colorPrimaryText,
                     }}
                   >
                     STORE DEPARTMENT · STORE ISSUE NOTE (SIN)
@@ -2035,7 +2119,7 @@ const StoreIssues: React.FC = () => {
 
               <Space size={8}>
                 {editingIssueId && (
-                  <Tag color={editingIssueStatus === 'POSTED' ? 'volcano' : 'orange'} style={{ fontWeight: 700, margin: 0 }}>
+                  <Tag style={badgeStyle(editingIssueStatus || 'DRAFT')}>
                     {editingIssueStatus === 'POSTED' ? 'EDITING POSTED SIN' : 'EDITING DRAFT'}
                   </Tag>
                 )}
@@ -2431,7 +2515,7 @@ const StoreIssues: React.FC = () => {
             >
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 Issued By: <strong style={{ color: token.colorText }}>{currentUserDisplayName}</strong> · Line Items:{' '}
-                <strong style={{ color: '#ea580c' }}>{lineItems.length}</strong>
+                <strong style={{ color: token.colorPrimaryText }}>{lineItems.length}</strong>
               </Typography.Text>
               <Space size={10}>
                 <Button
@@ -2456,8 +2540,6 @@ const StoreIssues: React.FC = () => {
                   onClick={handleSave}
                   icon={editingIssueId ? <EditOutlined /> : <CheckOutlined />}
                   style={{
-                    background: 'linear-gradient(135deg, #ea580c 0%, #f97316 100%)',
-                    borderColor: '#ea580c',
                     fontWeight: 700,
                     paddingInline: 20,
                   }}
@@ -2504,7 +2586,7 @@ const StoreIssues: React.FC = () => {
             borderRadius: 20,
             background: token.colorFillSecondary,
             border: `1px solid ${token.colorBorder}`,
-            boxShadow: '0 24px 64px rgba(0, 0, 0, 0.28)',
+            boxShadow: token.boxShadow,
           },
           body: { padding: 0 },
         }}
@@ -2534,17 +2616,7 @@ const StoreIssues: React.FC = () => {
                 <Typography.Text strong style={{ fontSize: 16 }}>
                   Store Issue Note — {viewRecord.issueNumber}
                 </Typography.Text>
-                <Tag
-                  color={
-                    viewRecord.status === 'POSTED'
-                      ? 'success'
-                      : viewRecord.status === 'CANCELLED'
-                        ? 'volcano'
-                        : 'blue'
-                  }
-                >
-                  {viewRecord.status}
-                </Tag>
+                <Tag style={badgeStyle(viewRecord.status)}>{viewRecord.status}</Tag>
               </Space>
               <Space size={8}>
                 <Button
