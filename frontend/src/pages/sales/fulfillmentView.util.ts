@@ -1,4 +1,5 @@
 import { mergeQtyParts, packUnitFor, type QtyPart } from './salesAnalyticsUi';
+import type { FgrItemMaster } from './fgrAvailableWhatsApp';
 
 /** Order Fulfillment row as the Sales Intelligence tab uses it (only the fields read here). */
 export interface FulfillmentViewRow {
@@ -65,6 +66,8 @@ export interface FgrRow {
   /** Packed per Daily Packing Entry but not in the warehouse (see the backend reconciliation). */
   shortfallQty?: number;
   shortfallCartons?: number;
+  /** Item-master coil / carton size and weight per unit, sent with the row by the FGR API. */
+  itemMaster?: FgrItemMaster | null;
   batchNos: string[];
   oldestPackedAt: string | null;
   __unit?: string;

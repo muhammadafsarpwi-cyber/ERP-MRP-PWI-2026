@@ -2310,7 +2310,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       });
     }
 
-    return computeFgrAvailable({
+    const rows = computeFgrAvailable({
       openOrders,
       batches: [...stockRows, ...entryRows].map(toBatch),
       dispatchedBySocItem,
@@ -2320,6 +2320,37 @@ export class SalesAnalyticsService implements OnModuleDestroy {
         : new Set(toDivisionList(allowedDivisionIds).map(String)),
       warehouseByItem,
       itemPriceById,
+    });
+
+    // Item-master conversions with every row (coil / carton size, weight per unit), so the
+    // Sales screen needs no separate /items read, which needs item.view and can be refused.
+    const itemIds = Array.from(new Set(rows.map((r) => r.itemId).filter(isUuidLike)));
+    const masterRows: any[] = itemIds.length
+      ? await manager.query(
+          `SELECT i.id, i.packaging_size::float AS "packagingSize", i.packaging_unit AS "packagingUnit",
+                  i.weight_per_piece::float AS "weightPerPiece", i.weight_per_meter::float AS "weightPerMeter",
+                  i.finished_weight_per_meter::float AS "finishedWeightPerMeter"
+             FROM public.items i
+            WHERE i.company_id = $1 AND i.id = ANY($2::uuid[])`,
+          [companyId, itemIds],
+        )
+      : [];
+    const masterById = new Map(masterRows.map((m) => [String(m.id), m]));
+    return rows.map((r) => {
+      const m = masterById.get(r.itemId);
+      return {
+        ...r,
+        itemMaster: m
+          ? {
+              id: r.itemId,
+              packagingSize: m.packagingSize ?? null,
+              packagingUnit: m.packagingUnit ?? null,
+              weightPerPiece: m.weightPerPiece ?? null,
+              weightPerMeter: m.weightPerMeter ?? null,
+              finishedWeightPerMeter: m.finishedWeightPerMeter ?? null,
+            }
+          : null,
+      };
     });
   }
 

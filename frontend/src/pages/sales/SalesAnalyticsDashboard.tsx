@@ -46,7 +46,7 @@ import {
 import usePermission from '../../hooks/usePermission';
 import FgrAvailablePanel from './FgrAvailablePanel';
 import { splitFulfillmentOrders, fgrUnitOf, fgrPackUnitOf, filterFgrRows, type FgrRow } from './fulfillmentView.util';
-import { applyFgrItemMasters, buildFgrAvailableDispatchWhatsApp, type FgrItemMaster } from './fgrAvailableWhatsApp';
+import { applyFgrItemMasters, buildFgrAvailableDispatchWhatsApp } from './fgrAvailableWhatsApp';
 import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
 import {
@@ -749,25 +749,6 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     }
   }, [divisionScopes, divisionId, fetchPerDivision, buildPeriodParams, message]);
 
-  // Item-master weights and coil / carton sizes for FGR Available (the FGR API carries none).
-  // Read fresh on every tab load and Refresh, so an item edited since is counted.
-  const fgrItemMastersRef = useRef<Map<string, FgrItemMaster> | null>(null);
-  const loadFgrItemMasters = useCallback(async (): Promise<Map<string, FgrItemMaster>> => {
-    try {
-      const res = await apiService.get<{ data?: FgrItemMaster[] }>(
-        '/items',
-        { view: 'directory', itemTypes: 'FINISHED_GOOD', limit: '5000' },
-        { silent: true },
-      );
-      const list = Array.isArray(res?.data) ? res.data : [];
-      const map = new Map(list.filter((i) => i?.id).map((i) => [String(i.id), i] as [string, FgrItemMaster]));
-      if (map.size > 0) fgrItemMastersRef.current = map;
-      return map.size > 0 ? map : fgrItemMastersRef.current || map;
-    } catch {
-      return fgrItemMastersRef.current || new Map();
-    }
-  }, []);
-
   // Load Tab-specific data
   const loadTabData = useCallback(async (tab: string) => {
     if (divisionScopes.length === 0) return;
@@ -785,12 +766,11 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       } else if (tab === 'item_analytics') {
         setItemAnalytics(collectDivisionRows(await fetchPerDivision('/sales/analytics/item-analytics', params)));
       } else if (tab === 'fulfillment') {
-        const [fulResults, fgResults, activityResults, fgrResults, fgrMasters] = await Promise.all([
+        const [fulResults, fgResults, activityResults, fgrResults] = await Promise.all([
           fetchPerDivision('/sales/analytics/order-fulfillment', params),
           fetchPerDivision('/sales/analytics/finished-goods-availability', params),
           fetchPerDivision('/sales/analytics/fulfillment-period-activity', params),
           fetchPerDivision('/sales/analytics/fgr-available', {}),
-          loadFgrItemMasters(),
         ]);
         setFulfillmentData(collectDivisionRows(fulResults));
         setFgAvailability(collectDivisionRows(fgResults));
@@ -799,13 +779,10 @@ export const SalesAnalyticsDashboard: React.FC = () => {
             .filter((r) => r.res?.success && r.res?.data)
             .map(({ unit, res }) => ({ unit, data: res.data })),
         );
-        setFgrRows(applyFgrItemMasters(collectDivisionRows(fgrResults), fgrMasters));
+        setFgrRows(applyFgrItemMasters(collectDivisionRows(fgrResults)));
       } else if (tab === 'fgr_available') {
-        const [fgrResults, fgrMasters] = await Promise.all([
-          fetchPerDivision('/sales/analytics/fgr-available', {}),
-          loadFgrItemMasters(),
-        ]);
-        setFgrRows(applyFgrItemMasters(collectDivisionRows(fgrResults), fgrMasters));
+        // Rows carry their item master (coil / carton size, weight per unit) from the FGR API.
+        setFgrRows(applyFgrItemMasters(collectDivisionRows(await fetchPerDivision('/sales/analytics/fgr-available', {}))));
       } else if (tab === 'outstanding') {
         // Amounts only (PKR), so All Divisions is a single company-wide call.
         const res = await apiService.get<any>('/sales/analytics/customer-outstanding', {
@@ -826,7 +803,7 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [divisionScopes, divisionId, fetchPerDivision, loadFgrItemMasters, buildPeriodParams, rankingMetric, outstandingOnly, message]);
+  }, [divisionScopes, divisionId, fetchPerDivision, buildPeriodParams, rankingMetric, outstandingOnly, message]);
 
   useEffect(() => {
     if (!divisionId || activeTab === 'dispatch_matrix') {
@@ -1908,8 +1885,6 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     const divisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : '';
     const text = buildFgrAvailableDispatchWhatsApp({
       rows,
-      // Same item masters as the table on screen (read on tab load / Refresh).
-      itemMasters: fgrItemMastersRef.current || new Map(),
       warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
     });
     try {

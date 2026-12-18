@@ -12,10 +12,9 @@ import { resolvePackConfig } from './orderCommandFilters.util';
 import { fgrUnitOf, type FgrRow } from './fulfillmentView.util';
 
 /**
- * Item-master conversions the FGR Available report needs, from
- * `GET /items?view=directory`. The FGR API itself carries no item-master
- * fields: its weight comes from packing remarks (0 for Control Cable) and its
- * package count is rounded.
+ * Item-master conversions the FGR Available report needs. The FGR API sends them
+ * with each row (`itemMaster`); its own weight comes from packing remarks
+ * (0 for Control Cable) and its package count is rounded.
  */
 export interface FgrItemMaster {
   id: string;
@@ -83,9 +82,9 @@ export function fgrLinePacks(row: FgrRow, master?: FgrItemMaster | null): { coun
  * (Control Cable: metres ÷ metres per coil; Spoke: cartons recorded at packing)
  * and weight per `fgrLineWeightKg`. Applying it twice gives the same rows.
  */
-export function applyFgrItemMasters<T extends FgrRow>(rows: T[], itemMasters: Map<string, FgrItemMaster>): T[] {
+export function applyFgrItemMasters<T extends FgrRow>(rows: T[], itemMasters?: Map<string, FgrItemMaster>): T[] {
   return rows.map((r) => {
-    const master = itemMasters.get(String(r.itemId)) || null;
+    const master = r.itemMaster || itemMasters?.get(String(r.itemId)) || null;
     const packs = fgrLinePacks(r, master);
     const short = fgrLinePacks(
       { ...r, readyQty: Number(r.shortfallQty) || 0, readyCartons: Number(r.shortfallCartons) || 0 },
@@ -118,12 +117,12 @@ const joinByUnit = (parts: Array<{ unit: string; qty: number }>, fallback: strin
  */
 export function buildFgrAvailableDispatchWhatsApp(params: {
   rows: FgrRow[];
-  itemMasters: Map<string, FgrItemMaster>;
+  itemMasters?: Map<string, FgrItemMaster>;
   warehouse?: string;
   generatedBy?: string;
 }): string {
   const rows = params.rows.filter((r) => Math.round(Number(r.readyQty) || 0) > 0);
-  const masterOf = (r: FgrRow) => params.itemMasters.get(String(r.itemId)) || null;
+  const masterOf = (r: FgrRow) => r.itemMaster || params.itemMasters?.get(String(r.itemId)) || null;
   const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
   const lineOf = (r: FgrRow) => ({
     unit: fgrUnitOf(r),
