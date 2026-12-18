@@ -1,6 +1,6 @@
 /* ─────────────────────────────────────────────────────────────────────────────
  * SalesMarketingDashboard — executive Sales & Marketing view built only on the
- * read-only Sales Orders, posted Delivery Notes and Sales Invoices lists.
+ * read-only sales lists and finished goods warehouse ledger summaries.
  * Filters are drafted locally and queried only on "Apply Filters".
  * ──────────────────────────────────────────────────────────────────────────── */
 
@@ -17,6 +17,8 @@ import PipelineBoard from '../../components/salesMarketing/PipelineBoard';
 import DispatchScheduleCalendar from '../../components/salesMarketing/DispatchScheduleCalendar';
 import TopCustomersCard from '../../components/salesMarketing/TopCustomersCard';
 import OrderBalanceTable from '../../components/salesMarketing/OrderBalanceTable';
+import TopSellingItems from '../../components/salesMarketing/TopSellingItems';
+import type { Ranking } from '../../components/salesMarketing/fgReadiness';
 import CustomerRankingTicker, { TICKER_RESERVED_SPACE } from '../../components/salesMarketing/CustomerRankingTicker';
 import { useSalesMarketingData } from '../../components/salesMarketing/useSalesMarketingData';
 import { DEFAULT_FILTERS, type DashboardFilters } from '../../components/salesMarketing/salesMarketingData';
@@ -127,6 +129,7 @@ const SalesMarketingDashboard: React.FC = () => {
   const [draftFilters, setDraftFilters] = useState<DashboardFilters>(DEFAULT_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState<DashboardFilters>(DEFAULT_FILTERS);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  const [ranking, setRanking] = useState<Ranking>('dispatched');
 
   const runQuery = useCallback(
     async (filters: DashboardFilters) => {
@@ -150,7 +153,7 @@ const SalesMarketingDashboard: React.FC = () => {
     const customerLabel = appliedFilters.customerId
       ? customers.find((c) => c.value === appliedFilters.customerId)?.label || 'Selected customer'
       : 'All Customers';
-    return { summary, customerLabel };
+    return { summary, customerLabel, ranking };
   };
 
   const runExport = (kind: 'excel' | 'pdf' | 'print') => {
@@ -170,7 +173,7 @@ const SalesMarketingDashboard: React.FC = () => {
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: token.margin,
+        gap: token.marginLG,
         minHeight: '100%',
         // Room under the Kanban board for the ticker pinned to the window bottom.
         paddingBottom: summary ? TICKER_RESERVED_SPACE : 0,
@@ -214,9 +217,9 @@ const SalesMarketingDashboard: React.FC = () => {
         indicator={<OrbitalDualRingLoader size="large" />}
       >
         {summary ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: token.margin }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginLG }}>
             <KpiStrip summary={summary} />
-            <Row gutter={[16, 16]}>
+            <Row gutter={[24, 24]}>
               <Col xs={24} xl={16}>
                 <PeriodComparisonChart summary={summary} />
               </Col>
@@ -224,6 +227,10 @@ const SalesMarketingDashboard: React.FC = () => {
                 <TopCustomersCard summary={summary} />
               </Col>
             </Row>
+            {summary.sellingItems.some(item => item.stock === null) && (
+              <Alert type="warning" showIcon message="Some finished goods balances are unavailable. Check warehouse access and stock units." />
+            )}
+            <TopSellingItems summary={summary} ranking={ranking} onRank={setRanking} />
             <OrderBalanceTable summary={summary} />
             <PipelineBoard summary={summary} />
             <DispatchScheduleCalendar

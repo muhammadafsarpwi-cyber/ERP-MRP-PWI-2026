@@ -5,6 +5,7 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import dayjs, { type Dayjs } from 'dayjs';
+import { buildReadiness, type Readiness, type SalesLine, type SellingItem, type StockSnapshot } from './fgReadiness';
 import { resolvePackConfig } from '../../pages/sales/orderCommandFilters.util';
 
 // ===================== FILTERS =====================
@@ -134,10 +135,11 @@ const customerIdOf = (row: any): string => String(row?.customerId || row?.custom
 
 /** Quantity of one line in its division's selling unit (lines in other units are skipped). */
 export const lineQty = (line: any, code: DivisionCode): number => {
-  const uom = String(line?.uom?.code || line?.uom?.name || '').trim().toUpperCase();
+  const uom = String(line?.uomCode || line?.uom?.code || line?.uom?.name || '').trim().toUpperCase();
   const unit = unitOfDivision(code);
   if (!uom) return num(line?.quantity);
-  if (unit === 'M' && ['M', 'MTR', 'MTRS', 'METER', 'METERS'].includes(uom)) return num(line?.quantity);
+  if (unit === 'M' && ['M', 'MTR', 'MTRS', 'METER', 'METERS', 'METRE', 'METRES'].includes(uom)) return num(line?.quantity);
+  if (code === 'SPI' && ['PCS', 'PC', 'PIECES'].includes(uom)) return num(line?.quantity) / 144;
   if (unit === 'GRS' && ['GRS', 'GROSS'].includes(uom)) return num(line?.quantity);
   return 0;
 };
@@ -155,7 +157,20 @@ export const addQty = (target: QtyByDivision, code: DivisionCode, qty: number) =
 
 // ===================== NORMALISED RECORDS =====================
 
+const salesLine = (line: any, division: DivisionCode): SalesLine => ({
+  id: String(line.itemId || line.item?.id || ''),
+  code: String(line.item?.itemCode || line.itemCode || '').trim(),
+  name: String(line.item?.name || line.itemName || line.description || 'Unnamed item').trim(),
+  baseUnit: String(line.item?.baseUom?.code || ''),
+  unitId: String(line.item?.baseUomId || line.item?.baseUom?.id || ''),
+  packSize: num(line.packagingSize || line.item?.packagingSize),
+  qty: lineQty(line, division),
+  shipped: lineQty({ ...line, quantity: line.shippedQuantity }, division),
+  soc: String(line.socNumber || '').trim(),
+});
+
 export interface OrderRec {
+  lines?: SalesLine[];
   id: string;
   number: string;
   date: string;
@@ -170,6 +185,7 @@ export interface OrderRec {
 }
 
 export interface DeliveryRec {
+  lines?: SalesLine[];
   id: string;
   number: string;
   orderId: string | null;
@@ -208,6 +224,7 @@ export const normaliseOrders = (rows: any[]): OrderRec[] =>
       return {
         id: String(r.id),
         number: String(r.orderNumber || ''),
+        lines: items.map(it => salesLine(it, division)),
         date: dateOf(r.orderDate || r.createdAt),
         status: String(r.status || 'Draft'),
         customerId: customerIdOf(r),
@@ -228,6 +245,7 @@ export const normaliseDeliveries = (rows: any[]): DeliveryRec[] =>
       return {
         id: String(r.id),
         number: String(r.deliveryNumber || r.gatePassNumber || ''),
+        lines: lines.map(line => salesLine(line, division)),
         orderId: r.salesOrderId ? String(r.salesOrderId) : null,
         date: dateOf(r.deliveryDate || r.createdAt),
         customerId: customerIdOf(r),
@@ -298,6 +316,7 @@ export interface CustomerRank {
 
 /** One Sales Order (SOC) with its ordered, dispatched and remaining quantity. */
 export interface OrderBalanceRec {
+  readiness: Readiness;
   id: string;
   number: string;
   date: string;
@@ -314,6 +333,7 @@ export interface OrderBalanceRec {
 }
 
 export interface DashboardSummary {
+  sellingItems: SellingItem[];
   period: PeriodWindow;
   divisionKey: DivisionKey;
   /** Division whose unit the Quantity view uses; null when the data mixes GRS and M. */
@@ -384,6 +404,7 @@ export function buildSummary(
   invoicesAll: InvoiceRec[],
   holidays: HolidayLike[],
   today: string = dayjs().format('YYYY-MM-DD'),
+  stock?: StockSnapshot,
 ): DashboardSummary {
   const orders = ordersAll.filter((o) => inRange(o.date, period.start, period.end));
   const prevOrders = ordersAll.filter((o) => inRange(o.date, period.prevStart, period.prevEnd));
@@ -506,6 +527,7 @@ export function buildSummary(
   });
 
   // Sales Order (SOC) balances: ordered minus dispatched for each order placed in the period.
+  const fg = buildReadiness(orders, deliveriesAll, period.start, period.end, stock);
   const deliveredByOrder = new Map<string, number>();
   deliveriesAll.forEach((d) => {
     if (d.orderId) deliveredByOrder.set(d.orderId, (deliveredByOrder.get(d.orderId) || 0) + d.qty);
@@ -514,7 +536,8 @@ export function buildSummary(
   const balanceQty = emptyQty();
   const orderBalances: OrderBalanceRec[] = orders
     .map((o) => {
-      const dispatched = Math.max(o.shippedQty, deliveredByOrder.get(o.id) || 0);
+      const allocation = fg.results.get(o.id);
+      const dispatched = allocation?.dispatched ?? Math.max(o.shippedQty, deliveredByOrder.get(o.id) || 0);
       const balance = Math.max(0, o.qty - dispatched);
       addQty(fulfilledQty, o.division, Math.min(o.qty, dispatched));
       addQty(balanceQty, o.division, balance);
@@ -529,6 +552,7 @@ export function buildSummary(
         division: o.division,
         value: o.value,
         orderedQty: o.qty,
+        readiness: completed ? 'No balance' : allocation?.readiness ?? 'Unavailable',
         dispatchedQty: dispatched,
         balanceQty: balance,
         fulfilledPct: o.qty > 0 ? Math.min(100, pct(dispatched, o.qty)) : completed ? 100 : 0,
@@ -559,6 +583,7 @@ export function buildSummary(
     balanceQty,
     pendingOrderCount: orderBalances.filter((b) => !b.completed).length,
     orderBalances,
+    sellingItems: fg.items,
     invoicedValue,
     paidValue,
     collectionPct: Math.min(100, pct(paidValue, invoicedValue)),
@@ -585,7 +610,7 @@ export const formatPkr = (n: number, compact = false): string => {
   return `PKR ${v.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
 };
 
-export const formatInt = (n: number): string => (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
+export const formatInt = (n: number): string => (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 export const formatPct = (n: number | null | undefined, digits = 1): string =>
   n === null || n === undefined || !Number.isFinite(n) ? '—' : `${n.toFixed(digits)}%`;

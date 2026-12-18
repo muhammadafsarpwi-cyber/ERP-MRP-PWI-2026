@@ -1,6 +1,6 @@
 /* ─────────────────────────────────────────────────────────────────────────────
  * useSalesMarketingData — loads the dashboard from READ-ONLY list endpoints
- * only: GET /sales/orders, GET /sales/deliveries, GET /sales/invoices
+ * including sales lists and the warehouse stock summary
  * (plus /divisions, /sales/orders/meta/customers and /hr/holidays lookups).
  * It never calls the /sales/analytics/* endpoints.
  * Data is fetched only when `apply(filters)` is called (Apply Filters button).
@@ -9,8 +9,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import type { StockSnapshot } from './fgReadiness';
 import {
   buildSummary,
+  divisionsOf,
   divisionCodeOf,
   normaliseDeliveries,
   normaliseInvoices,
@@ -36,11 +38,52 @@ const listOf = (res: any): any[] => {
   return [];
 };
 
-const MAX_PAGES = 12;
+async function fetchStock(division: DivisionKey, ids: Partial<Record<DivisionKey, string>>): Promise<StockSnapshot> {
+  const snapshot: StockSnapshot = { units: new Map(), balances: {} };
+  const config = { silent: true, forceRefresh: true };
+  const units = apiService.get<any>('/master-data/uom', { limit: 1000 }, { ...config }).catch(() => null);
+  await Promise.all(divisionsOf(division).map(async code => {
+    const divisionId = ids[code];
+    if (!divisionId) return;
+    try {
+      const warehouses = await apiService.get<any>('/warehouses', {
+        divisionId, warehouseType: 'FINISHED_GOODS', status: 'ACTIVE', limit: 500,
+      }, { ...config });
+      const active = listOf(warehouses).filter(w => w.divisionId === divisionId &&
+        w.warehouseType === 'FINISHED_GOODS' && w.status === 'ACTIVE' && w.isActive !== false);
+      if (!active.length || Number(warehouses.total) > listOf(warehouses).length) return;
+      const balances = new Map<string, number>();
+      await Promise.all(active.map(async warehouse => {
+        // The ledger summary is read-only. The general balances list can repair rows on read.
+        const warehouseId = warehouse.id;
+        const [report, reserved] = await Promise.all([
+          apiService.get<any>('/inventory/reports/stock-summary', { warehouseId }, { ...config }),
+          apiService.get<any>('/inventory/reservations', { warehouseId, status: 'ACTIVE', limit: 1000 }, { ...config }),
+        ]);
+        if (!Array.isArray(report?.data) || !Array.isArray(reserved?.data) || reserved.total > reserved.data.length) {
+          throw new Error('Incomplete stock summary');
+        }
+        for (const row of report.data) {
+          if (row.balance == null || !Number.isFinite(Number(row.balance))) throw new Error('Invalid stock balance');
+          balances.set(row.itemId, (balances.get(row.itemId) ?? 0) + Number(row.balance));
+        }
+        for (const row of reserved.data) {
+          if (row.quantity == null || !Number.isFinite(Number(row.quantity))) throw new Error('Invalid reservation');
+          balances.set(row.itemId, (balances.get(row.itemId) ?? 0) - Number(row.quantity));
+        }
+      }));
+      snapshot.balances[code] = balances;
+    } catch {
+      // Never treat a partial warehouse response or missing permission as zero stock.
+    }
+  }));
+  for (const unit of listOf(await units)) snapshot.units.set(unit.id, unit.code);
+  return snapshot;
+}
 
 /**
  * Page through a list endpoint (newest first) until the rows are older than
- * `oldest`, the list ends, or MAX_PAGES is reached.
+ * `oldest` or the list ends.
  */
 export async function fetchPaged(
   path: string,
@@ -50,9 +93,12 @@ export async function fetchPaged(
   oldest: string,
 ): Promise<any[]> {
   const out: any[] = [];
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
+  for (let page = 1; ; page += 1) {
     const res: any = await apiService.get<any>(path, { ...params, page, limit: pageSize }, { silent: true });
     const rows = listOf(res);
+    if (page > 1 && rows[0]?.id && rows[0].id === out[out.length - pageSize]?.id) {
+      throw new Error('The sales list returned a repeated page. Please refresh the dashboard.');
+    }
     out.push(...rows);
     const total = Number(res?.total);
     if (rows.length < pageSize || (Number.isFinite(total) && out.length >= total)) break;
@@ -139,7 +185,7 @@ export function useSalesMarketingData() {
         }
         // Invoices from a wider window so overdue balances and the "Invoiced" stage stay right.
         const invoiceOldest = dayjs(period.prevStart).subtract(180, 'day').format('YYYY-MM-DD');
-        const [orderRows, deliveryRows, invoiceRows] = await Promise.all([
+        const [orderRows, deliveryRows, invoiceRows, stock] = await Promise.all([
           fetchPaged(
             '/sales/orders',
             { ...scope, dateFrom: period.prevStart, dateTo: period.end, sortField: 'orderDate', sortOrder: 'DESC' },
@@ -149,15 +195,18 @@ export function useSalesMarketingData() {
           ),
           fetchPaged('/sales/deliveries', { ...scope, sortField: 'deliveryDate', sortOrder: 'DESC' }, 300, 'deliveryDate', period.prevStart),
           fetchPaged('/sales/invoices', { ...scope, sortField: 'invoiceDate', sortOrder: 'DESC' }, 300, 'invoiceDate', invoiceOldest),
+          fetchStock(filters.division, divisionIds.current),
         ]);
         if (seq !== requestSeq.current) return;
         const next = buildSummary(
           period,
           filters.division,
           normaliseOrders(orderRows),
-          normaliseDeliveries(deliveryRows),
+          normaliseDeliveries(deliveryRows).filter(d => !filters.customerId || d.customerId === filters.customerId),
           normaliseInvoices(invoiceRows),
           holidays.current,
+          undefined,
+          stock,
         );
         setSummary(next);
       } catch (err: any) {

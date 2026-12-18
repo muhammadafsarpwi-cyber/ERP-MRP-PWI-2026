@@ -8,6 +8,7 @@ import React, { useMemo, useState } from 'react';
 import { Input, Progress, Segmented, Table, theme, type TableColumnsType } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import { fgNote } from './fgReadiness';
 import {
   divisionsOf,
   formatInt,
@@ -167,6 +168,19 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
       ),
     },
     {
+      title: 'Ready FG Status',
+      dataIndex: 'readiness',
+      width: 145,
+      render: (status: OrderBalanceRec['readiness']) => {
+        const [color, background] = status === 'Ready in FG' ? [token.colorSuccessText, token.colorSuccessBg]
+          : status === 'Partial FG' ? [token.gold8, token.gold1]
+          : status === 'Short in FG' ? [token.colorErrorText, token.colorErrorBg]
+          : [token.colorTextSecondary, token.colorFillTertiary];
+        return <span style={{ display: 'inline-block', color, background, padding: '2px 10px',
+          borderRadius: token.borderRadiusLG * 2, fontWeight: 600, fontSize: token.fontSizeSM }}>{status}</span>;
+      },
+    },
+    {
       title: 'Fulfilled',
       key: 'fulfilled',
       width: 130,
@@ -211,7 +225,7 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
         <div>
           <div style={{ fontSize: token.fontSizeLG, fontWeight: 700 }}>Customer & Sales Order (SOC) Balance Status</div>
           <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
-            Orders placed {summary.period.label} · ordered, dispatched and remaining quantity per order
+            Orders placed {summary.period.label} · {fgNote}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -242,7 +256,7 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
         columns={columns}
         dataSource={rows}
         pagination={{ pageSize: 10, size: 'small', showSizeChanger: false, hideOnSinglePage: true }}
-        scroll={{ x: 1000 }}
+        scroll={{ x: 1350 }}
         locale={{ emptyText: status === 'pending' ? 'No orders with a remaining balance' : 'No orders match these filters' }}
         summary={() =>
           rows.length === 0 ? null : (

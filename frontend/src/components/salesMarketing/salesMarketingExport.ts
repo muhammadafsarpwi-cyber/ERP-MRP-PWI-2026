@@ -6,11 +6,13 @@
 
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { coverage, fgNote, rankItems, volume, type Ranking } from './fgReadiness';
 import { getCompanyName } from '../../utils/companyProfile';
 import { buildZipUint8Array } from '../../utils/openingStockSpreadsheet';
 import { triggerDownloadBlob } from '../../utils/storeIssueExport';
 import {
   DIVISION_OPTIONS,
+  divisionsOf,
   formatDivisionQty,
   formatInt,
   formatPct,
@@ -60,6 +62,7 @@ const moneyText = (n: number) => (Number(n) || 0).toLocaleString('en-US', { mini
 const cellText = (c: Cell) => (typeof c === 'number' ? moneyText(c) : c);
 
 export interface ExportContext {
+  ranking: Ranking;
   summary: DashboardSummary;
   customerLabel: string;
 }
@@ -69,9 +72,10 @@ const metaLines = ({ summary, customerLabel }: ExportContext, now: Date): string
   `Period: ${summary.period.label} (previous: ${summary.period.prevStart} to ${summary.period.prevEnd})`,
   `Customer: ${customerLabel}`,
   `Generated: ${formatPkt(now)}`,
+  fgNote,
 ];
 
-const buildSections = ({ summary }: ExportContext): Section[] => [
+const buildSections = ({ summary, ranking }: ExportContext): Section[] => [
   {
     title: 'Executive KPIs',
     head: ['Metric', 'Value', 'Detail'],
@@ -95,9 +99,18 @@ const buildSections = ({ summary }: ExportContext): Section[] => [
       ['Division Share: Control Cable', formatPct(summary.divisionShare.CCD), 'Share of order demand'],
     ],
   },
+  ...divisionsOf(summary.divisionKey).map((division): Section => ({
+    title: `Top Selling Items & FG Readiness - ${division === 'CCD' ? 'Control Cable' : 'Spoke'} - Top 8 by ${ranking === 'ordered' ? 'Ordered' : 'Dispatched'} Qty`,
+    head: ['Rank', 'Item Code', 'Item / Size', 'Ordered', 'Dispatched', 'Pending Balance', 'Live Ready FG', 'FG Coverage'],
+    rows: rankItems(summary.sellingItems, division, ranking).map((item, index) => {
+      const pct = coverage(item);
+      return [index + 1, item.code, item.name, volume(item, item.ordered), volume(item, item.dispatched),
+        volume(item, item.pending), volume(item, item.stock), pct === null ? (item.pending ? 'Unavailable' : 'No balance') : `${pct}%`];
+    }),
+  })),
   {
     title: 'Customer & Sales Order (SOC) Balance Status',
-    head: ['Sales Order (SOC)', 'Order Date', 'Customer', 'Ordered Qty', 'Dispatched Qty', 'Remaining Balance Qty', 'Status'],
+    head: ['Sales Order (SOC)', 'Order Date', 'Customer', 'Ordered Qty', 'Dispatched Qty', 'Remaining Balance Qty', 'FG Readiness', 'Status'],
     rows: summary.orderBalances.map((o) => {
       const unit = o.division === 'OTHER' ? '' : ` ${unitOfDivision(o.division)}`;
       return [
@@ -107,6 +120,7 @@ const buildSections = ({ summary }: ExportContext): Section[] => [
         `${formatInt(o.orderedQty)}${unit}`,
         `${formatInt(o.dispatchedQty)}${unit}`,
         `${formatInt(o.balanceQty)}${unit}`,
+        o.readiness,
         o.completed ? 'Completed' : 'Balance Pending',
       ];
     }),
@@ -152,11 +166,12 @@ export function exportDashboardExcel(ctx: ExportContext): void {
   const now = new Date();
   const rows: string[] = [];
   let r = 0;
-  const widths = [28, 30, 30, 30, 18, 22, 16];
+  const widths: number[] = [];
   const push = (cells: Cell[], style = 0) => {
     r += 1;
     const xmlCells = cells
       .map((c, i) => {
+        if (cells.length > 1) widths[i] = Math.max(widths[i] ?? 12, String(c).length + 3);
         const ref = `${colRef(i)}${r}`;
         if (typeof c === 'number') return `<c r="${ref}" s="${style === 1 ? 1 : 2}"><v>${c}</v></c>`;
         return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xml(c)}</t></is></c>`;
@@ -259,7 +274,7 @@ export function printDashboard(ctx: ExportContext): void {
     body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:24px;font-size:11px}
     h1{font-size:16px;margin:0}h1+div{font-size:13px;font-weight:bold;margin:2px 0 8px}
     .meta{color:#444;margin-bottom:2px}h2{font-size:12px;margin:16px 0 6px}
-    table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left}
+    table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left}
     th{background:#262626;color:#fff}td.n{text-align:right;font-variant-numeric:tabular-nums}
     @page{size:A4 landscape;margin:12mm}</style></head><body>
     <h1>${html(getCompanyName().toUpperCase())}</h1><div>${html(TITLE)}</div>
