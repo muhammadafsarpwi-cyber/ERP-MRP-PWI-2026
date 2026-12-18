@@ -248,7 +248,7 @@ const SalesMarketingDashboard: React.FC = () => {
       </Spin>
       )}
 
-      {summary && <CustomerRankingTicker summary={summary} />}
+      {summary && <CustomerRankingTicker key={summary.divisionKey} summary={summary} />}
     </div>
   );
 };
