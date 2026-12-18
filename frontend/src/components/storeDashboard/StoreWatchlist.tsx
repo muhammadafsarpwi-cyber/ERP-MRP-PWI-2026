@@ -104,11 +104,15 @@ export default function StoreWatchlist({ rows, canTrace, procurement }: {
     </div>;
   };
   const procurementCell = (row: WatchRow) => {
-    if (!isLow(row)) return <span style={{ color: token.colorTextSecondary }}>Stock OK</span>;
     if (!procurement) return <span style={{ color: token.colorTextSecondary }}>Checking procurement…</span>;
     const status = procurement.get(row.key);
+    if (status?.kind === 'ok' || (!status && !isLow(row))) {
+      return <span style={{ color: token.colorTextSecondary }}>Stock OK</span>;
+    }
     if (status?.kind === 'required') {
-      return <Button shape="round" type="primary" danger size="small" style={{ fontWeight: 700 }}
+      return <Button shape="round" type="primary" danger size="small"
+        aria-label={'PR Required for ' + row.name + ' at ' + row.warehouse}
+        style={{ fontWeight: 700, boxShadow: token.boxShadowTertiary }}
         onClick={() => navigate('/procurement/requisitions')}>PR Required</Button>;
     }
     if (status?.kind === 'po' || status?.kind === 'pr') {
@@ -136,7 +140,7 @@ export default function StoreWatchlist({ rows, canTrace, procurement }: {
     <div style={{ overflowX: 'auto', marginBottom: token.marginLG }}>
       <StorePillTrack label="Filter stock alerts">
         {tabs.map(key => (
-          <button key={key} type="button" aria-pressed={mode === key} onClick={() => setMode(key)}>
+          <button key={key} type="button" disabled={key === 'required' && !procurement} aria-pressed={mode === key} onClick={() => setMode(key)}>
             {key !== 'all' && key !== 'required' && <span aria-hidden style={{ display: 'inline-block', width: 8, height: 8,
               borderRadius: '50%', marginInlineEnd: token.marginXS, background: tones[key].color,
               boxShadow: mode === key ? `0 0 0 1px ${token.colorTextLightSolid}` : undefined }} />}
@@ -159,8 +163,8 @@ export default function StoreWatchlist({ rows, canTrace, procurement }: {
         { title: 'Available', align: 'right', dataIndex: 'available', render: (_, row) =>
           <strong style={{ color: stockColor(row), fontWeight: 700 }}>{money(row.available)}</strong> },
         { title: 'Reorder / Min.', align: 'right', dataIndex: 'threshold', render: money },
+        { title: 'PROCUREMENT STATUS (PR / PO)', width: 280, align: 'left', render: (_, row) => procurementCell(row) },
         { title: 'Shortfall / Health', width: 200, render: (_, row) => health(row) },
-        { title: 'Procurement Status (PR / PO)', width: 280, render: (_, row) => procurementCell(row) },
         { title: 'Reusable Returns', align: 'right', render: (_, row) => row.holding > 0 ? <>
           <strong>{money(row.holding)}</strong><div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{row.latest}</div>
         </> : '—' },
