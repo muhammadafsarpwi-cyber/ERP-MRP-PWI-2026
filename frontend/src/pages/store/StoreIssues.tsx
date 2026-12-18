@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { getCompanyAddressTaxHtml, getCompanyNameHtml } from '../../utils/companyProfile';
 import {
   Card,
+  Segmented,
   Table,
   Button,
   Space,
@@ -71,17 +71,19 @@ import StoreVoucherPrintModal, {
 } from './components/StoreVoucherPrintModal';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 import { storeIssuesCache } from './storeIssuesCache';
-import { getLogoUrl, printHtmlContent } from '../../utils/printTemplates';
 import { shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
 import {
   buildStoreIssuesXlsxBlob,
   buildStoreIssuesCsv,
-  formatOldReturnedSplit,
-  joinPurposeRemarks,
+  consumptionHeaders,
+  formatSin,
+  sinTimestamp,
+  summarizeIssues,
+  type Consumption,
   triggerDownloadBlob,
   type StoreIssueExportRow,
 } from '../../utils/storeIssueExport';
-import { exportStoreIssuesPdf } from './storeIssuesPdf';
+import { exportStoreIssuesPdf, printStoreIssues } from '../../utils/storeIssuesPdf';
 import './storeResponsive.css';
 import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
 import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
@@ -194,6 +196,8 @@ const StoreIssues: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [destination, setDestination] = useState<string>();
+  const [view, setView] = useState<'register' | 'consumption'>('register');
   const [filterStoreId, setFilterStoreId] = useState<string | undefined>(undefined);
   const [filterDivisionId, setFilterDivisionId] = useState<string | undefined>(undefined);
   const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
@@ -745,7 +749,7 @@ const StoreIssues: React.FC = () => {
           });
         }
       }
-      const fmt = (n: number) => `${Number(n.toFixed(3)).toLocaleString('en-US')}`;
+      const fmt = formatSin;
       for (const t of itemTotals.values()) {
         const unit = t.uom ? ` ${t.uom}` : '';
         if (t.avail <= 0) {
@@ -1115,10 +1119,17 @@ const StoreIssues: React.FC = () => {
     return map;
   }, [stores]);
 
-  const filteredData = useMemo(() => {
+  const destinations = useMemo(() => [
+    ...departments.map(d => ({ value: 'dept:' + d.id, label: deptMap[d.id] + ' · Department', division: d.divisionId })),
+    ...sections.map(s => ({ value: 'section:' + s.id, label: sectionMap[s.id] + ' · Section', division: s.divisionId })),
+  ].sort((a, b) => a.label.localeCompare(b.label)), [departments, sections, deptMap, sectionMap]);
+  const sectionByDept = useMemo(() => new Map(departments.map(d => [d.id, d.sectionId])), [departments]);
+  const matching = useMemo(() => {
     const activeRange = resolveStoreDateRange(datePreset, customDateRange);
     return data.filter((item) => {
-      if (activeTab !== 'ALL' && item.status !== activeTab) return false;
+      const dept = item.issuedToDepartmentId || item.departmentId || '';
+      const section = item.sectionId || sectionByDept.get(dept);
+      if (destination && destination !== 'dept:' + dept && destination !== 'section:' + section) return false;
       if (filterStoreId && item.storeId !== filterStoreId) return false;
       if (filterDivisionId) {
         const stDivId = storeObjMap[item.storeId]?.divisionId;
@@ -1158,12 +1169,13 @@ const StoreIssues: React.FC = () => {
         matchLines
       );
     });
-  }, [data, activeTab, filterStoreId, filterDivisionId, datePreset, customDateRange, searchQuery, storeMap, storeObjMap]);
+  }, [data, destination, sectionByDept, filterStoreId, filterDivisionId, datePreset, customDateRange, searchQuery, storeMap, storeObjMap]);
 
-  // Statistics
-  const draftCount = data.filter((d) => d.status === 'DRAFT').length;
-  const postedCount = data.filter((d) => d.status === 'POSTED').length;
-  const cancelledCount = data.filter((d) => d.status === 'CANCELLED').length;
+  const filteredData = useMemo(() => activeTab === 'ALL' ? matching : matching.filter(r => r.status === activeTab),
+    [matching, activeTab]);
+  const draftCount = matching.filter((d) => d.status === 'DRAFT').length;
+  const postedCount = matching.filter((d) => d.status === 'POSTED').length;
+  const cancelledCount = matching.filter((d) => d.status === 'CANCELLED').length;
 
   // One compact line per issued item: [CODE] NAME — QTY UOM (ellipsis + full tooltip).
   const renderReturnConditionTag = (condition?: string | null) => {
@@ -1193,7 +1205,7 @@ const StoreIssues: React.FC = () => {
     const qtyLabel = `${Number.isInteger(qtyNum) ? qtyNum.toLocaleString('en-US') : Number(qtyNum.toFixed(2)).toLocaleString('en-US')}${line.uomCode ? ` ${line.uomCode}` : ''}`;
     const oldRet = Number(line.oldItemReturnedQty || 0);
     const fullText = `${codeStr ? `[${codeStr}] ` : ''}${nameStr} — ${qtyLabel}${
-      oldRet > 0 ? ` · Old returned ${oldRet.toLocaleString('en-US')} (${line.oldItemReturnCondition === 'HOLDING' ? 'Holding, reusable' : 'Scrap'})` : ''
+      oldRet > 0 ? ` · Old returned ${formatSin(oldRet)} (${line.oldItemReturnCondition === 'HOLDING' ? 'Holding, reusable' : 'Scrap'})` : ''
     }`;
 
     return (
@@ -1246,7 +1258,7 @@ const StoreIssues: React.FC = () => {
           {Number(line.oldItemReturnedQty || 0) > 0 && (
             <span style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11 }}>
               <span style={{ color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
-                ↩ {Number(line.oldItemReturnedQty).toLocaleString('en-US')}
+                ↩ {formatSin(Number(line.oldItemReturnedQty))}
               </span>
               {renderReturnConditionTag(line.oldItemReturnCondition)}
             </span>
@@ -1256,32 +1268,34 @@ const StoreIssues: React.FC = () => {
     );
   };
 
-  const buildExportRows = useCallback((): StoreIssueExportRow[] => {
+  const rows = useMemo((): StoreIssueExportRow[] => {
     return filteredData.map((r) => {
       const deptId = r.issuedToDepartmentId || r.departmentId;
+      const sectionId = r.sectionId || sectionByDept.get(deptId || '');
       const lines = Array.isArray(r.lines) ? r.lines : [];
       const itemSummary = lines
-        .map((ln: any) => `${ln.itemCode || ''} ${ln.itemName || ''} (${Number(ln.quantity || 0)} ${ln.uomCode || ''})`.trim())
+        .map((ln: any) => `${ln.itemCode || ''} ${ln.itemName || ''} (${formatSin(Number(ln.quantity || 0))} ${ln.uomCode || ''})`.trim())
         .filter(Boolean)
         .join(' | ');
       return {
+        id: r.id, departmentId: deptId,
         issueNumber: r.issueNumber,
         issueDate: r.issueDate ? dayjs(r.issueDate).format('YYYY-MM-DD') : '',
         status: r.status,
         divisionName: r.divisionId ? divisionMap[r.divisionId] || '' : '',
         storeName: r.storeName || (r.storeId ? storeMap[r.storeId] || '' : ''),
-        sectionName: r.sectionId ? sectionMap[r.sectionId] || '' : '',
+        sectionName: sectionId ? sectionMap[sectionId] || '' : '',
         departmentName: deptId ? deptMap[deptId] || '' : '',
         machineAllocation: (r.referenceDocument || 'General Allocation').replace(/^Machine:\s*/i, ''),
         operatorName: r.operatorName || '',
         shiftInchargeName: r.shiftInchargeName || '',
-        storeInchargeName: r.issuedByName || currentUserDisplayName,
-        totalOldReturnedQty: lines.reduce((acc: number, ln: any) => acc + Number(ln.oldItemReturnedQty || 0), 0),
+        storeInchargeName: r.issuedByName || '',
         purpose: r.purpose || '',
         remarks: r.remarks || '',
         lineCount: lines.length,
         itemSummary,
         lines: lines.map((ln: any, idx: number) => ({
+          itemId: ln.itemId, uomId: ln.uomId,
           lineNumber: ln.lineNumber ?? idx + 1,
           itemCode: ln.itemCode,
           itemName: ln.itemName,
@@ -1295,15 +1309,27 @@ const StoreIssues: React.FC = () => {
         })),
       };
     });
-  }, [filteredData, divisionMap, storeMap, sectionMap, deptMap, currentUserDisplayName]);
+  }, [filteredData, sectionByDept, divisionMap, storeMap, sectionMap, deptMap]);
 
+  const stats = useMemo(() => summarizeIssues(rows), [rows]);
+  const range = resolveStoreDateRange(datePreset, customDateRange);
+  const reportOptions = {
+    consumption: view === 'consumption',
+    filterSummary: [
+      range ? range.map(d => d.format('DD MMM YYYY')).join(' to ') : 'All dates',
+      activeTab === 'ALL' ? 'All statuses' : activeTab,
+      filterDivisionId && divisionMap[filterDivisionId],
+      destinations.find(d => d.value === destination)?.label,
+      filterStoreId && storeMap[filterStoreId],
+      searchQuery && 'Search: ' + searchQuery,
+    ].filter(Boolean).join(' · '),
+  };
   const handleExportExcel = (format: 'xlsx' | 'csv') => {
-    const rows = buildExportRows();
     if (rows.length === 0) {
       message.warning('No Store Issue Notes match the current filter to export');
       return;
     }
-    const stamp = dayjs().format('YYYYMMDD_HHmm');
+    const stamp = sinTimestamp().replace(/[^a-z0-9]+/gi, '_');
     if (format === 'csv') {
       const csv = buildStoreIssuesCsv(rows);
       triggerDownloadBlob(
@@ -1313,96 +1339,37 @@ const StoreIssues: React.FC = () => {
       message.success(`Exported ${rows.length} Store Issue Notes to CSV`);
       return;
     }
-    const blob = buildStoreIssuesXlsxBlob(rows);
+    const blob = buildStoreIssuesXlsxBlob(rows, reportOptions.filterSummary);
     triggerDownloadBlob(blob, `Store_Issue_Notes_${stamp}.xlsx`);
     message.success(`Exported ${rows.length} Store Issue Notes to Excel (.xlsx)`);
   };
 
-  const handleExportPdf = () => {
-    const rows = buildExportRows();
-    if (rows.length === 0) {
-      message.warning('No Store Issue Notes match the current filter to export');
+  const outputReport = (pdf: boolean) => {
+    if (!rows.length || (reportOptions.consumption && !stats.items.length)) {
+      message.warning('No records match the selected view and filters.');
       return;
     }
-    const filterParts: string[] = [];
-    if (activeTab && activeTab !== 'ALL') filterParts.push(`Status: ${activeTab.charAt(0)}${activeTab.slice(1).toLowerCase()}`);
-    if (filterDivisionId && divisionMap[filterDivisionId]) filterParts.push(`Division: ${divisionMap[filterDivisionId]}`);
-    if (filterStoreId && storeMap[filterStoreId]) filterParts.push(`Store: ${storeMap[filterStoreId]}`);
-    if (datePreset === 'CUSTOM' && customDateRange) {
-      filterParts.push(`Dates: ${customDateRange[0].format('DD-MMM-YYYY')} to ${customDateRange[1].format('DD-MMM-YYYY')}`);
-    } else if (datePreset && datePreset !== 'ALL') {
-      filterParts.push(`Dates: ${String(datePreset).replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}`);
-    }
-    if (searchQuery.trim()) filterParts.push(`Search: "${searchQuery.trim()}"`);
     try {
-      exportStoreIssuesPdf(rows, { filterSummary: filterParts.length ? filterParts.join(' · ') : 'All Store Issue Notes' });
-      message.success(`Exported ${rows.length} Store Issue Notes to PDF`);
+      if (pdf) exportStoreIssuesPdf(rows, reportOptions);
+      else printStoreIssues(rows, reportOptions);
     } catch {
-      message.error('Failed to generate the PDF export');
+      message.error('Could not generate the report.');
     }
   };
 
-  const handlePrintDirectory = () => {
-    const rows = buildExportRows();
-    const esc = (v?: string | number | null) =>
-      String(v ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-    const rowsHtml = rows
-      .map(
-        (r, i) => `
-      <tr>
-        <td style="text-align:center;">${i + 1}</td>
-        <td style="font-family:monospace;font-weight:700;white-space:nowrap;">${esc(r.issueNumber)}<div style="font-size:10px;color:#475569;">${esc(r.issueDate)}</div></td>
-        <td>${esc(r.status)}</td>
-        <td>${esc(r.storeName)}</td>
-        <td>${esc([r.sectionName, r.departmentName].filter(Boolean).join(' / ') || '—')}<div style="font-size:10px;color:#1d4ed8;">${esc(r.machineAllocation)}</div></td>
-        <td>${esc(r.itemSummary || '—')}</td>
-        <td style="white-space:nowrap;">Op: ${esc(r.operatorName || '—')}<br/>SI: ${esc(r.shiftInchargeName || '—')}<br/>SK: ${esc(r.storeInchargeName || '—')}</td>
-        <td style="text-align:right;">${esc(formatOldReturnedSplit(r))}</td>
-        <td>${esc(joinPurposeRemarks(r.purpose, r.remarks) || '—')}</td>
-      </tr>`,
-      )
-      .join('');
-
-    const html = `
-      <div class="company-header">
-        <div class="company-logo-info">
-          <img class="company-logo" src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" onerror="this.style.display='none'" />
-          <div>
-            <div class="company-name">${getCompanyNameHtml()}</div>
-            <div class="company-sub">${getCompanyAddressTaxHtml()}</div>
-            <div class="company-tax">Store Department · Status Filter: ${esc(activeTab)}${searchQuery ? ` · Search: "${esc(searchQuery)}"` : ''} · Records: ${rows.length}</div>
-          </div>
-        </div>
-        <div class="doc-badge-box">
-          <div class="doc-badge">STORE ISSUE NOTES REGISTER</div>
-          <div class="doc-badge-sub">Printed ${dayjs().format('DD-MMM-YYYY HH:mm')}</div>
-        </div>
-      </div>
-      <table class="print-table">
-        <thead>
-          <tr>
-            <th style="width:28px;text-align:center;">#</th>
-            <th>SIN # / Date</th>
-            <th>Status</th>
-            <th>Source Store</th>
-            <th>Section / Dept / Machine</th>
-            <th>Issued Item(s)</th>
-            <th>Personnel</th>
-            <th style="text-align:right;">Old Returned</th>
-            <th>Purpose / Remarks</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml || '<tr><td colspan="9" style="text-align:center;padding:14px;">No Store Issue Notes found</td></tr>'}
-        </tbody>
-      </table>
-    `;
-    printHtmlContent('Store Issue Notes Register', html);
-  };
-
+  const consumptionColumns: ColumnsType<Consumption> = ([
+    'code', 'name', 'unit', 'issued', 'holding', 'scrap', 'cost', 'vouchers',
+  ] as const).map((field, i) => ({
+    title: consumptionHeaders[i], key: field, dataIndex: field,
+    width: field === 'name' ? 250 : field === 'unit' ? 80 : 145,
+    align: i >= 3 ? 'right' : 'left',
+    sorter: (a, b) => i >= 3 ? Number(a[field]) - Number(b[field]) : String(a[field]).localeCompare(String(b[field])),
+    render: (value: string | number) => (
+      <span style={{ fontWeight: field === 'cost' ? 700 : field === 'name' ? 600 : 400 }}>
+        {typeof value === 'number' ? formatSin(value) : value}
+      </span>
+    ),
+  }));
   const columns: ColumnsType<MaterialIssue> = [
     {
       title: 'SIN #',
@@ -1621,7 +1588,7 @@ const StoreIssues: React.FC = () => {
                 icon={<EditOutlined />}
                 aria-label="Edit SIN"
                 onClick={() => handleEditDraft(record)}
-                style={{ borderColor: '#f97316', color: '#ea580c' }}
+                style={{ borderColor: token.colorWarningBorder, color: token.colorWarningText }}
               />
             </Tooltip>
           )}
@@ -1647,7 +1614,7 @@ const StoreIssues: React.FC = () => {
               icon={<WhatsAppOutlined />}
               aria-label="Share via WhatsApp"
               onClick={() => handleShareRowWhatsApp(record)}
-              style={{ color: '#16a34a', borderColor: '#86efac' }}
+              style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder }}
             />
           </Tooltip>
           {record.status === 'DRAFT' && canPost && (
@@ -1753,7 +1720,7 @@ const StoreIssues: React.FC = () => {
   );
 
   const tabItems = [
-    { key: 'ALL', label: `All Issues (${data.length})` },
+    { key: 'ALL', label: `All Issues (${matching.length})` },
     { key: 'DRAFT', label: `Draft (${draftCount})` },
     { key: 'POSTED', label: `Posted (${postedCount})` },
     { key: 'CANCELLED', label: `Cancelled (${cancelledCount})` },
@@ -1769,10 +1736,10 @@ const StoreIssues: React.FC = () => {
         subtitle="Issue spare parts, tools, and consumables to factory departments and machines"
         extra={
           <Space wrap size={8}>
-            <Button icon={<PrinterOutlined />} onClick={handlePrintDirectory}>
+            <Button icon={<PrinterOutlined />} onClick={() => outputReport(false)}>
               Print View
             </Button>
-            <Button icon={<FilePdfOutlined />} onClick={handleExportPdf}>
+            <Button icon={<FilePdfOutlined />} onClick={() => outputReport(true)}>
               Export PDF
             </Button>
             <Dropdown
@@ -1810,34 +1777,51 @@ const StoreIssues: React.FC = () => {
       />
 
       <div style={{ padding: '0 24px 24px' }}>
-        {/* Quick summary tiles */}
-        <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-          <Col xs={12} sm={6}>
-            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
-              <Typography.Text type="secondary" style={{ fontSize: '12px' }}>Total SIN Vouchers</Typography.Text>
-              <Typography.Title level={4} style={{ margin: '4px 0 0' }}>{data.length}</Typography.Title>
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
-              <Typography.Text type="secondary" style={{ fontSize: '12px' }}>Draft / Pending Post</Typography.Text>
-              <Typography.Title level={4} style={{ margin: '4px 0 0', color: token.colorPrimary }}>{draftCount}</Typography.Title>
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
-              <Typography.Text type="secondary" style={{ fontSize: '12px' }}>Posted to Stock</Typography.Text>
-              <Typography.Title level={4} style={{ margin: '4px 0 0', color: token.colorSuccess }}>{postedCount}</Typography.Title>
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
-              <Typography.Text type="secondary" style={{ fontSize: '12px' }}>Configured Stores</Typography.Text>
-              <Typography.Title level={4} style={{ margin: '4px 0 0' }}>{stores.length}</Typography.Title>
-            </Card>
-          </Col>
+        <Row gutter={[24, 24]} style={{ marginBottom: token.marginLG }}>
+          {[
+            {
+              label: 'Total Issued Value (PKR)', icon: <ExportOutlined />, background: token.colorPrimary,
+              value: stats.lines && stats.lines === stats.unpriced ? 'Unavailable' : formatSin(stats.cost),
+              detail: `${formatSin(stats.lines)} posted lines`,
+            },
+            {
+              label: 'SIN Vouchers', icon: <FileTextOutlined />, background: token.colorBgSpotlight,
+              value: `${formatSin(postedCount)} Posted`,
+              detail: `${formatSin(draftCount)} Draft Pending`,
+            },
+            {
+              label: 'Old Parts Returned', icon: <RollbackOutlined />,
+              value: <>{stats.holding} <span style={{ fontSize: token.fontSize, fontWeight: 600 }}>Holding (Reusable)</span></>, detail: `Scrap: ${stats.scrap}`,
+            },
+            {
+              label: 'Top Consuming Dept', icon: <ApartmentOutlined />,
+              value: stats.top?.name || '—',
+              detail: stats.top ? `PKR ${formatSin(stats.top.cost)} · ${formatSin(stats.top.lines)} posted lines` : 'No posted lines',
+            },
+          ].map(({ label, icon, background, value, detail }) => (
+            <Col xs={24} sm={12} xl={6} key={label}>
+              <Card variant={background ? 'borderless' : 'outlined'}
+                style={{ height: '100%', background: background || token.colorBgElevated, boxShadow: token.boxShadowTertiary,
+                  color: background ? token.colorTextLightSolid : token.colorText, fontVariantNumeric: 'tabular-nums' }}
+                styles={{ body: { padding: token.paddingLG } }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: token.marginXS,
+                  color: background ? token.colorTextLightSolid : token.colorTextSecondary,
+                  fontSize: token.fontSizeSM, fontWeight: 600, letterSpacing: 0.6, textTransform: 'uppercase' }}>
+                  {label}
+                  <span style={{ color: background ? token.colorTextLightSolid : token.colorPrimary,
+                    fontSize: token.fontSizeLG }}>{icon}</span>
+                </div>
+                <div style={{ fontSize: token.fontSizeHeading3, fontWeight: 700, lineHeight: token.lineHeightHeading3,
+                  marginBlock: token.marginSM, overflowWrap: 'anywhere' }}>{value}</div>
+                <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: token.borderRadiusLG * 2,
+                  fontSize: token.fontSizeSM, fontWeight: 600, background: background ? token.colorFill : token.colorPrimaryBg,
+                  color: background ? token.colorTextLightSolid : token.colorPrimaryText }}>{detail}</span>
+              </Card>
+            </Col>
+          ))}
         </Row>
-
+        {stats.unpriced > 0 && <Alert type="warning" showIcon style={{ marginBottom: token.marginLG }}
+          message={`${stats.unpriced} posted lines have no recorded cost. PKR totals exclude those lines.`} />}
         <StoreFilterBar
           loading={loading}
           dateRange={{
@@ -1860,20 +1844,22 @@ const StoreIssues: React.FC = () => {
                 label: d.divisionCode ? `${d.divisionCode} - ${d.name || ''}`.trim() : (d.name || d.id),
               })),
               value: filterDivisionId,
-              clears: ['storeId'],
+              clears: ['destination'],
+            },
+            {
+              key: 'destination',
+              label: 'Department / Section',
+              icon: <ApartmentOutlined />,
+              allLabel: 'All Departments and Sections',
+              options: d => destinations.filter(o => !d.divisionId || !o.division || o.division === d.divisionId),
+              value: destination,
             },
             {
               key: 'storeId',
-              label: 'Warehouse',
+              label: 'Source Store',
               icon: <ShopOutlined />,
-              allLabel: 'All Stores',
-              options: (d) =>
-                stores
-                  .filter((s) => !d.divisionId || !s.divisionId || s.divisionId === d.divisionId)
-                  .map((s) => ({
-                    value: s.id,
-                    label: `${s.storeCode} - ${s.storeName}`,
-                  })),
+              allLabel: 'All Source Stores',
+              options: stores.map(s => ({ value: s.id, label: storeMap[s.id] })),
               value: filterStoreId,
             },
             {
@@ -1896,20 +1882,40 @@ const StoreIssues: React.FC = () => {
           }}
           onApply={(values, text) => {
             setFilterDivisionId(values.divisionId);
+            setDestination(values.destination);
             setFilterStoreId(values.storeId);
             setActiveTab(values.status || 'ALL');
             setSearchQuery(text);
           }}
         />
 
-        <Card styles={{ body: { padding: 16 } }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
-            <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} style={{ marginBottom: 0 }} />
-            <Space wrap>
-              <TableColumnSelector {...selectorProps} />
-            </Space>
+        <Card styles={{ body: { padding: token.paddingLG } }} style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap',
+            gap: token.marginLG, marginBottom: token.marginLG }}>
+            <Segmented value={view} onChange={setView} size={isMobile ? 'small' : 'middle'} options={[
+              { label: 'Voucher Register', value: 'register' },
+              { label: 'Item & Chemical Consumption', value: 'consumption' },
+            ]} />
+            {view === 'register' ? <TableColumnSelector {...selectorProps} /> :
+              <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
+                Posted vouchers only · Totals cover all filtered pages
+              </span>}
           </div>
-
+          {view === 'register' && <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />}
+          {view === 'consumption' ? (
+            <Table<Consumption> size="small" rowKey="key" columns={consumptionColumns} dataSource={stats.items}
+              loading={loading} scroll={{ x: 1200 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
+              locale={{ emptyText: 'No posted items match these filters.' }}
+              summary={() => (
+                <Table.Summary.Row style={{ fontWeight: 700, background: token.colorFillQuaternary }}>
+                  <Table.Summary.Cell index={0} colSpan={3}>Posted totals</Table.Summary.Cell>
+                  {[stats.issued, stats.holding, stats.scrap, formatSin(stats.cost), formatSin(stats.posted)].map((v, i) => (
+                    <Table.Summary.Cell key={i} index={i + 3} align="right">{v}</Table.Summary.Cell>
+                  ))}
+                </Table.Summary.Row>
+              )}
+            />
+          ) : (
           <Table
             className="pwi-sin-compact-table"
             columns={visibleColumns}
@@ -1920,6 +1926,7 @@ const StoreIssues: React.FC = () => {
             scroll={{ x: 'max-content' }}
             size="small"
           />
+          )}
         </Card>
   
     </div>
@@ -2431,7 +2438,7 @@ const StoreIssues: React.FC = () => {
                   icon={<WhatsAppOutlined />}
                   onClick={handleShareFormWhatsApp}
                   disabled={lineItems.length === 0}
-                  style={{ color: '#16a34a', borderColor: '#86efac', fontWeight: 600 }}
+                  style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
                 >
                   WhatsApp
                 </Button>
@@ -2544,7 +2551,7 @@ const StoreIssues: React.FC = () => {
                   size="small"
                   icon={<WhatsAppOutlined />}
                   onClick={() => handleShareRowWhatsApp(viewRecord)}
-                  style={{ color: '#16a34a', borderColor: '#86efac', fontWeight: 600 }}
+                  style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
                 >
                   WhatsApp
                 </Button>
@@ -2572,7 +2579,7 @@ const StoreIssues: React.FC = () => {
                       setViewRecord(null);
                       handleEditDraft(rec);
                     }}
-                    style={{ borderColor: '#f97316', color: '#ea580c', fontWeight: 600 }}
+                    style={{ borderColor: token.colorWarningBorder, color: token.colorWarningText, fontWeight: 600 }}
                   >
                     Edit
                   </Button>
@@ -2657,7 +2664,7 @@ const StoreIssues: React.FC = () => {
                     key: 'quantity',
                     width: 90,
                     align: 'right' as const,
-                    render: (v: number) => <strong>{Number(v || 0).toLocaleString()}</strong>,
+                    render: (v: number) => <strong>{formatSin(Number(v || 0))}</strong>,
                   },
                   {
                     title: 'Old Returned',
@@ -2668,7 +2675,7 @@ const StoreIssues: React.FC = () => {
                     render: (v: number, r: any) =>
                       Number(v || 0) > 0 ? (
                         <Space size={4}>
-                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{Number(v).toLocaleString()}</span>
+                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatSin(Number(v))}</span>
                           {renderReturnConditionTag(r.oldItemReturnCondition)}
                         </Space>
                       ) : (
@@ -2682,7 +2689,7 @@ const StoreIssues: React.FC = () => {
                     align: 'right' as const,
                     render: (_: any, r: any) =>
                       r.remainingStock !== undefined && r.remainingStock !== null
-                        ? `${Number(r.remainingStock).toLocaleString()} ${r.uomCode || ''}`.trim()
+                        ? `${formatSin(Number(r.remainingStock))} ${r.uomCode || ''}`.trim()
                         : '—',
                   },
                   {

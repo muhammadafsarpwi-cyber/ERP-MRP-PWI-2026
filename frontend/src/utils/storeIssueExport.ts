@@ -1,6 +1,8 @@
 import { buildZipUint8Array } from './openingStockSpreadsheet';
 
 export interface StoreIssueExportLine {
+  itemId?: string;
+  uomId?: string;
   lineNumber?: number;
   itemCode?: string;
   itemName?: string;
@@ -71,6 +73,8 @@ export function joinPurposeRemarks(...parts: Array<string | null | undefined>): 
 }
 
 export interface StoreIssueExportRow {
+  id?: string;
+  departmentId?: string;
   issueNumber: string;
   issueDate: string;
   status: string;
@@ -110,267 +114,182 @@ function colIndexToLetters(colIdxZeroBased: number): string {
   return s;
 }
 
-function inlineCell(ref: string, text: string, styleIdx: number): string {
-  return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t>${escXml(text)}</t></is></c>`;
+export const formatSin = (value: number) => value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+export const sinTimestamp = (now = new Date()) => new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+}).format(now) + ' PKT';
+
+export const issueCost = (line: StoreIssueExportLine) => {
+  const amount = line.totalCost ?? (line.unitCost == null ? null : line.unitCost * Number(line.quantity ?? 0));
+  return amount != null && Number.isFinite(amount) ? amount : null;
+};
+
+export interface Consumption {
+  key: string;
+  code: string;
+  name: string;
+  unit: string;
+  issued: number;
+  holding: number;
+  scrap: number;
+  cost: number;
+  vouchers: number;
 }
 
-function numberCell(ref: string, num: number, styleIdx: number): string {
-  return `<c r="${ref}" s="${styleIdx}"><v>${Number.isFinite(num) ? num : 0}</v></c>`;
+export const consumptionHeaders = ['Item Code', 'Item Name', 'UOM', 'Total Issued Qty', 'Holding Returned',
+  'Scrap Returned', 'Total Cost (PKR)', 'Vouchers Count'];
+
+export function summarizeIssues(rows: StoreIssueExportRow[]) {
+  const items = new Map<string, Consumption>();
+  const departments = new Map<string, { name: string; cost: number; lines: number }>();
+  const units = new Map<string, { issued: number; holding: number; scrap: number }>();
+  let cost = 0, lines = 0, unpriced = 0, posted = 0;
+  for (const row of rows) {
+    if (row.status !== 'POSTED') continue;
+    posted++;
+    const name = row.departmentName || row.sectionName || 'Unassigned';
+    const deptKey = row.departmentId || name;
+    const dept = departments.get(deptKey) ?? { name, cost: 0, lines: 0 };
+    const seen = new Set<string>();
+    for (const line of row.lines ?? []) {
+      const unit = line.uomCode?.trim().toUpperCase() || 'Unknown';
+      const key = JSON.stringify([line.itemId || line.itemCode || line.itemName, line.uomId || unit]);
+      const item = items.get(key) ?? {
+        key, code: line.itemCode || '—', name: line.itemName || 'Unnamed item', unit,
+        issued: 0, holding: 0, scrap: 0, cost: 0, vouchers: 0,
+      };
+      const total = units.get(unit) ?? { issued: 0, holding: 0, scrap: 0 };
+      const issued = Number(line.quantity) || 0;
+      const returned = Math.max(0, Number(line.oldItemReturnedQty) || 0);
+      const condition = line.oldItemReturnCondition === 'HOLDING' ? 'holding' : 'scrap';
+      const value = issueCost(line);
+      if (value === null) unpriced++;
+      item.issued += issued;
+      item[condition] += returned;
+      total.issued += issued;
+      total[condition] += returned;
+      item.cost += value ?? 0;
+      dept.cost += value ?? 0;
+      dept.lines++;
+      cost += value ?? 0;
+      lines++;
+      if (!seen.has(key)) item.vouchers++;
+      seen.add(key);
+      items.set(key, item);
+      units.set(unit, total);
+    }
+    if (dept.lines) departments.set(deptKey, dept);
+  }
+  const quantities = (field: 'issued' | 'holding' | 'scrap') => Array.from(units)
+    .filter(([, values]) => values[field] !== 0)
+    .map(([unit, values]) => `${formatSin(values[field])} ${unit}`).join(' · ') || '0';
+  const top = Array.from(departments.values()).sort((a, b) => b.cost - a.cost || b.lines - a.lines)[0];
+  return { items: Array.from(items.values()).sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name)),
+    posted, cost, lines, unpriced, top, issued: quantities('issued'), holding: quantities('holding'), scrap: quantities('scrap') };
 }
 
-export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
-  const summaryHeaders = [
-    'SIN Number',
-    'Issue Date',
-    'Status',
-    'Division',
-    'Source Store',
-    'Destination Section',
-    'Destination Department',
-    'Machine / Allocation',
-    'Operator',
-    'Shift Incharge',
-    'Store Incharge',
-    'Lines',
-    'Items Summary',
-    'Old Returned Scrap Qty',
-    'Old Returned Holding (Reusable) Qty',
-    'Purpose / Part Use',
-    'Remarks',
-  ];
+type Cell = string | number | null | undefined;
+export function consumptionCells(item: Consumption) {
+  return [item.code, item.name, item.unit, item.issued, item.holding, item.scrap, item.cost, item.vouchers];
+}
 
-  const summaryHeaderCells = summaryHeaders
-    .map((h, i) => inlineCell(`${colIndexToLetters(i)}1`, h, 1))
-    .join('');
+function cleanText(value: Cell) {
+  return String(value ?? '').replace(/[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
+    .slice(0, 32767).replace(/[\uD800-\uDBFF]$/, '');
+}
 
-  const summaryRowsXml = rows
-    .map((r, idx) => {
-      const rowNum = idx + 2;
-      const lineCount = r.lineCount ?? r.lines?.length ?? 0;
-      const oldRet = splitOldReturned(r);
-      return (
-        `<row r="${rowNum}">` +
-        inlineCell(`A${rowNum}`, r.issueNumber || '', 2) +
-        inlineCell(`B${rowNum}`, r.issueDate || '', 3) +
-        inlineCell(`C${rowNum}`, r.status || '', 3) +
-        inlineCell(`D${rowNum}`, r.divisionName || '—', 2) +
-        inlineCell(`E${rowNum}`, r.storeName || '—', 2) +
-        inlineCell(`F${rowNum}`, r.sectionName || '—', 2) +
-        inlineCell(`G${rowNum}`, r.departmentName || '—', 2) +
-        inlineCell(`H${rowNum}`, r.machineAllocation || '—', 2) +
-        inlineCell(`I${rowNum}`, r.operatorName || '—', 2) +
-        inlineCell(`J${rowNum}`, r.shiftInchargeName || '—', 2) +
-        inlineCell(`K${rowNum}`, r.storeInchargeName || '—', 2) +
-        numberCell(`L${rowNum}`, lineCount, 4) +
-        inlineCell(`M${rowNum}`, r.itemSummary || '—', 2) +
-        numberCell(`N${rowNum}`, oldRet.scrap, 4) +
-        numberCell(`O${rowNum}`, oldRet.holding, 4) +
-        inlineCell(`P${rowNum}`, r.purpose || '—', 2) +
-        inlineCell(`Q${rowNum}`, r.remarks || '—', 2) +
-        '</row>'
-      );
-    })
-    .join('');
+const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const pkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
 
-  const lastSummaryRow = Math.max(2, rows.length + 1);
-  const sheet1Xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetViews>
-    <sheetView tabSelected="1" workbookViewId="0">
-      <pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>
-    </sheetView>
-  </sheetViews>
-  <cols>
-    <col min="1" max="1" width="22" customWidth="1"/>
-    <col min="2" max="2" width="14" customWidth="1"/>
-    <col min="3" max="3" width="12" customWidth="1"/>
-    <col min="4" max="4" width="18" customWidth="1"/>
-    <col min="5" max="5" width="20" customWidth="1"/>
-    <col min="6" max="6" width="20" customWidth="1"/>
-    <col min="7" max="7" width="20" customWidth="1"/>
-    <col min="8" max="8" width="28" customWidth="1"/>
-    <col min="9" max="9" width="18" customWidth="1"/>
-    <col min="10" max="10" width="18" customWidth="1"/>
-    <col min="11" max="11" width="18" customWidth="1"/>
-    <col min="12" max="12" width="9" customWidth="1"/>
-    <col min="13" max="13" width="38" customWidth="1"/>
-    <col min="14" max="14" width="18" customWidth="1"/>
-    <col min="15" max="15" width="22" customWidth="1"/>
-    <col min="16" max="16" width="26" customWidth="1"/>
-    <col min="17" max="17" width="28" customWidth="1"/>
-  </cols>
-  <sheetData>
-    <row r="1" ht="24" customHeight="1">${summaryHeaderCells}</row>
-    ${summaryRowsXml}
-  </sheetData>
-  <autoFilter ref="A1:Q${lastSummaryRow}"/>
-</worksheet>`;
+function worksheet(headers: string[], body: Cell[][], totals: Cell[], note: string) {
+  const widths = headers.map(h => h.length + 5);
+  const rowXml = (cells: Cell[], index: number, bold: boolean) => {
+    const content = cells.map((value, col) => {
+      const ref = colIndexToLetters(col) + index;
+      const text = cleanText(value);
+      if (cells.length > 1) widths[col] = Math.min(80, Math.max(widths[col], text.length + 3));
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        return `<c r="${ref}" s="${bold ? 3 : 2}" t="n"><v>${Number(value.toFixed(2))}</v></c>`;
+      }
+      const safe = escXml(text.replace(/_x[0-9a-f]{4}_/gi, match => '_x005F_' + match.slice(1)));
+      return `<c r="${ref}" s="${bold ? 1 : 0}" t="inlineStr"><is><t xml:space="preserve">${safe}</t></is></c>`;
+    }).join('');
+    return `<row r="${index}">${content}</row>`;
+  };
+  const last = body.length + 1;
+  const end = colIndexToLetters(headers.length - 1);
+  const data = [rowXml(headers, 1, true), ...body.map((cells, i) => rowXml(cells, i + 2, false)),
+    rowXml(totals, last + 1, true), rowXml([note], last + 2, false)].join('');
+  const columns = widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
+  return `<worksheet xmlns="${main}"><dimension ref="A1:${end}${last + 2}"/>
+    <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+    <cols>${columns}</cols><sheetData>${data}</sheetData>
+    ${body.length ? `<autoFilter ref="A1:${end}${last}"/>` : ''}
+    <pageSetup paperSize="9" orientation="landscape"/></worksheet>`;
+}
 
-  const lineHeaders = [
-    'SIN Number',
-    'Issue Date',
-    'Status',
-    'Line #',
-    'Item Code',
-    'Item Description',
-    'Qty Issued',
-    'UOM',
-    'Old Returned',
-    'Return Condition',
-    'Unit Cost (PKR)',
-    'Total Cost (PKR)',
-    'Machine / Allocation',
-    'Operator',
-    'Shift Incharge',
-    'Line Remarks',
-  ];
-
-  const flattenedLines: Array<{ hdr: StoreIssueExportRow; line: StoreIssueExportLine; idx: number }> = [];
-  rows.forEach((hdr) => {
-    (hdr.lines || []).forEach((line, idx) => {
-      flattenedLines.push({ hdr, line, idx: idx + 1 });
-    });
-  });
-
-  const lineHeaderCells = lineHeaders
-    .map((h, i) => inlineCell(`${colIndexToLetters(i)}1`, h, 1))
-    .join('');
-
-  const lineRowsXml = flattenedLines
-    .map(({ hdr, line, idx }, rIdx) => {
-      const rowNum = rIdx + 2;
-      return (
-        `<row r="${rowNum}">` +
-        inlineCell(`A${rowNum}`, hdr.issueNumber || '', 2) +
-        inlineCell(`B${rowNum}`, hdr.issueDate || '', 3) +
-        inlineCell(`C${rowNum}`, hdr.status || '', 3) +
-        numberCell(`D${rowNum}`, line.lineNumber ?? idx, 4) +
-        inlineCell(`E${rowNum}`, line.itemCode || '', 2) +
-        inlineCell(`F${rowNum}`, line.itemName || '', 2) +
-        numberCell(`G${rowNum}`, Number(line.quantity || 0), 4) +
-        inlineCell(`H${rowNum}`, line.uomCode || '', 3) +
-        numberCell(`I${rowNum}`, Number(line.oldItemReturnedQty || 0), 4) +
-        inlineCell(`J${rowNum}`, returnConditionLabel(line), 3) +
-        numberCell(`K${rowNum}`, Number(line.unitCost || 0), 4) +
-        numberCell(`L${rowNum}`, Number(line.totalCost || 0), 4) +
-        inlineCell(`M${rowNum}`, hdr.machineAllocation || '—', 2) +
-        inlineCell(`N${rowNum}`, hdr.operatorName || '—', 2) +
-        inlineCell(`O${rowNum}`, hdr.shiftInchargeName || '—', 2) +
-        inlineCell(`P${rowNum}`, line.remarks || '—', 2) +
-        '</row>'
-      );
-    })
-    .join('');
-
-  const lastLineRow = Math.max(2, flattenedLines.length + 1);
-  const sheet2Xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetViews>
-    <sheetView workbookViewId="0">
-      <pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>
-    </sheetView>
-  </sheetViews>
-  <cols>
-    <col min="1" max="1" width="22" customWidth="1"/>
-    <col min="2" max="2" width="14" customWidth="1"/>
-    <col min="3" max="3" width="12" customWidth="1"/>
-    <col min="4" max="4" width="9" customWidth="1"/>
-    <col min="5" max="5" width="16" customWidth="1"/>
-    <col min="6" max="6" width="38" customWidth="1"/>
-    <col min="7" max="7" width="14" customWidth="1"/>
-    <col min="8" max="8" width="10" customWidth="1"/>
-    <col min="9" max="9" width="14" customWidth="1"/>
-    <col min="10" max="10" width="20" customWidth="1"/>
-    <col min="11" max="11" width="15" customWidth="1"/>
-    <col min="12" max="12" width="15" customWidth="1"/>
-    <col min="13" max="13" width="28" customWidth="1"/>
-    <col min="14" max="14" width="18" customWidth="1"/>
-    <col min="15" max="15" width="18" customWidth="1"/>
-    <col min="16" max="16" width="30" customWidth="1"/>
-  </cols>
-  <sheetData>
-    <row r="1" ht="24" customHeight="1">${lineHeaderCells}</row>
-    ${lineRowsXml}
-  </sheetData>
-  <autoFilter ref="A1:P${lastLineRow}"/>
-</worksheet>`;
-
-  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <numFmts count="1">
-    <numFmt numFmtId="164" formatCode="#,##0.####"/>
-  </numFmts>
-  <fonts count="2">
-    <font><sz val="10"/><name val="Calibri"/><color rgb="FF0F172A"/></font>
-    <font><b/><sz val="10"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font>
-  </fonts>
-  <fills count="3">
-    <fill><patternFill patternType="none"/></fill>
-    <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/></patternFill></fill>
-  </fills>
-  <borders count="2">
-    <border><left/><right/><top/><bottom/><diagonal/></border>
-    <border>
-      <left style="thin"><color rgb="FFCBD5E1"/></left>
-      <right style="thin"><color rgb="FFCBD5E1"/></right>
-      <top style="thin"><color rgb="FFCBD5E1"/></top>
-      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
-    </border>
-  </borders>
-  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="5">
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1"/>
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>
-    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right"/></xf>
-  </cellXfs>
-</styleSheet>`;
-
-  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="Store Issue Notes" sheetId="1" r:id="rId1"/>
-    <sheet name="Line Item Details" sheetId="2" r:id="rId2"/>
-  </sheets>
-</workbook>`;
-
-  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
-  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>`;
-
-  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>`;
-
-  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>`;
-
-  const bytes = buildZipUint8Array([
-    { name: '[Content_Types].xml', content: contentTypesXml },
-    { name: '_rels/.rels', content: rootRelsXml },
-    { name: 'xl/workbook.xml', content: workbookXml },
-    { name: 'xl/_rels/workbook.xml.rels', content: workbookRelsXml },
-    { name: 'xl/styles.xml', content: stylesXml },
-    { name: 'xl/worksheets/sheet1.xml', content: sheet1Xml },
-    { name: 'xl/worksheets/sheet2.xml', content: sheet2Xml },
+export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[], filters = 'All store issues'): Blob {
+  const t = summarizeIssues(rows);
+  const note = `${sinTimestamp()} · ${filters} · Posted totals only · ${t.unpriced} lines without cost`;
+  const summary = rows.map(r => [
+    r.issueNumber, r.issueDate, r.status, r.divisionName, r.storeName, r.sectionName, r.departmentName,
+    r.machineAllocation, r.operatorName, r.shiftInchargeName, r.storeInchargeName, r.lines?.length ?? 0,
+    r.itemSummary, r.purpose, r.remarks, r.lines?.reduce((sum, line) => sum + (issueCost(line) ?? 0), 0),
+    returnedByUnit(r, 'holding'), returnedByUnit(r, 'scrap'),
   ]);
-
-  return new Blob([bytes as unknown as BlobPart], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
+  const lines = rows.flatMap(r => (r.lines ?? []).map((l, i) => [
+    r.issueNumber, r.issueDate, r.status, l.lineNumber ?? i + 1, l.itemCode, l.itemName, l.quantity, l.uomCode,
+    l.oldItemReturnedQty, returnConditionLabel(l), l.unitCost, issueCost(l), r.storeName, r.departmentName,
+    r.machineAllocation, r.operatorName, r.shiftInchargeName, l.remarks,
+  ]));
+  const sheets = [
+    { name: 'Summary', xml: worksheet(['SIN Number', 'Issue Date', 'Status', 'Division', 'Source Store', 'Section',
+      'Department', 'Machine / Allocation', 'Operator', 'Shift Incharge', 'Store Incharge', 'Lines', 'Items Summary',
+      'Purpose', 'Remarks', 'Total Cost (PKR)', 'Holding Returned', 'Scrap Returned'], summary,
+      [`Posted totals (${t.posted})`, ...Array(10).fill(''), t.lines, '', '', '', t.cost, t.holding, t.scrap], note) },
+    { name: 'Line Items', xml: worksheet(['SIN Number', 'Issue Date', 'Status', 'Line', 'Item Code', 'Item Name',
+      'Issued Qty', 'UOM', 'Old Returned', 'Return Condition', 'Unit Cost (PKR)', 'Total Cost (PKR)', 'Source Store',
+      'Department', 'Machine / Allocation', 'Operator', 'Shift Incharge', 'Line Remarks'], lines,
+      ['Posted totals', '', '', t.lines, '', '', t.issued, '', '', '', '', t.cost], note) },
+    { name: 'Item Consumption', xml: worksheet(consumptionHeaders, t.items.map(consumptionCells),
+      ['Posted totals', '', '', t.issued, t.holding, t.scrap, t.cost, t.posted], note) },
+  ];
+  const styles = `<styleSheet xmlns="${main}">
+    <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+    <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+    <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+    <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+    <cellXfs count="4">${[0, 1, 2, 3].map(i => `<xf numFmtId="${i >= 2 ? 4 : 0}" fontId="${i % 2}" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>`).join('')}</cellXfs>
+    <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const names = sheets.map(({ name }, i) => escXml(cleanText(name).replace(/[\\/?*:[\]]/g, '').slice(0, 31).replace(/^'+|'+$/g, '') || `Sheet ${i + 1}`));
+  const types = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  const bytes = buildZipUint8Array([
+    { name: '[Content_Types].xml', content: `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/>
+      <Override PartName="/xl/workbook.xml" ContentType="${types}.sheet.main+xml"/>
+      <Override PartName="/xl/styles.xml" ContentType="${types}.styles+xml"/>
+      ${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${types}.worksheet+xml"/>`).join('')}</Types>` },
+    { name: '_rels/.rels', content: `<Relationships xmlns="${pkg}"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { name: 'xl/workbook.xml', content: `<workbook xmlns="${main}" xmlns:r="${rel}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${names.map((name, i) => `<sheet name="${name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', content: `<Relationships xmlns="${pkg}">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${rel}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rIdStyles" Type="${rel}/styles" Target="styles.xml"/></Relationships>` },
+    { name: 'xl/styles.xml', content: styles },
+    ...sheets.map((sheet, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, content: sheet.xml })),
+  ]);
+  return new Blob([bytes as BlobPart], { type: types + '.sheet' });
+}
+function returnedByUnit(row: StoreIssueExportRow, field: 'holding' | 'scrap') {
+  const amounts = new Map<string, number>();
+  for (const line of row.lines ?? []) {
+    const condition = line.oldItemReturnCondition === 'HOLDING' ? 'holding' : 'scrap';
+    if (condition !== field || !line.oldItemReturnedQty) continue;
+    const unit = line.uomCode || '';
+    amounts.set(unit, (amounts.get(unit) ?? 0) + Number(line.oldItemReturnedQty));
+  }
+  if (!amounts.size) return 0;
+  return Array.from(amounts, ([unit, n]) => `${formatSin(n)} ${unit}`.trim()).join(' · ');
 }
 
 function csvCell(val: unknown): string {
@@ -404,7 +323,7 @@ export function buildStoreIssuesCsv(rows: StoreIssueExportRow[]): string {
   const lines = [
     headers.map(csvCell).join(','),
     ...rows.map((r) => {
-      const oldRet = splitOldReturned(r);
+
       return [
         r.issueNumber,
         r.issueDate,
@@ -419,8 +338,8 @@ export function buildStoreIssuesCsv(rows: StoreIssueExportRow[]): string {
         r.storeInchargeName || '',
         r.lineCount ?? r.lines?.length ?? 0,
         r.itemSummary || '',
-        oldRet.scrap,
-        oldRet.holding,
+        returnedByUnit(r, 'scrap'),
+        returnedByUnit(r, 'holding'),
         r.purpose || '',
         r.remarks || '',
       ]
