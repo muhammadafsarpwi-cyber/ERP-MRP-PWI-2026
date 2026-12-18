@@ -1210,80 +1210,69 @@ const StoreIssues: React.FC = () => {
     };
   };
 
-  const renderReturnConditionTag = (condition?: string | null) => (
+  const renderReturnConditionTag = (condition?: string | null, quantity?: number) => (
     <Tag style={badgeStyle(condition === 'HOLDING' ? 'HOLDING' : 'SCRAP')}>
-      {condition === 'HOLDING' ? 'Holding' : 'Scrap'}
+      {quantity != null && `${formatSin(quantity)} `}{condition === 'HOLDING' ? 'Holding' : 'Scrap'}
     </Tag>
   );
 
-  // One compact line per issued item: [CODE] NAME — QTY UOM (ellipsis + full tooltip).
-  const renderIssuedItemLine = (line: any) => {
-    const codeStr = String(line.itemCode || '').trim();
-    const nameStr = String(line.itemName || codeStr || '—').trim();
-    const qtyNum = Number(line.quantity || 0);
-    const qtyLabel = `${Number.isInteger(qtyNum) ? qtyNum.toLocaleString('en-US') : Number(qtyNum.toFixed(2)).toLocaleString('en-US')}${line.uomCode ? ` ${line.uomCode}` : ''}`;
-    const oldRet = Number(line.oldItemReturnedQty || 0);
-    const fullText = `${codeStr ? `[${codeStr}] ` : ''}${nameStr} — ${qtyLabel}${
-      oldRet > 0 ? ` · Old returned ${formatSin(oldRet)} (${line.oldItemReturnCondition === 'HOLDING' ? 'Holding, reusable' : 'Scrap'})` : ''
-    }`;
-
+  const rolePill = (role: 'Store Incharge' | 'Operator' | 'Shift Incharge', name?: string) => {
+    const [background, border] = role === 'Store Incharge'
+      ? [token.colorPrimaryBg, token.colorPrimaryBorder]
+      : role === 'Operator'
+        ? [token.colorInfoBg, token.colorInfoBorder]
+        : [token.colorFillAlter, token.colorBorder];
     return (
-      <Tooltip title={fullText} mouseEnterDelay={0.4}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', minWidth: 0, lineHeight: '20px' }}>
-          {codeStr && (
-            <span
-              style={{
-                flexShrink: 0,
-                color: token.colorWarningText,
-                background: token.colorWarningBg,
-                border: `1px solid ${token.colorWarningBorder}`,
-                fontWeight: 700,
-                fontSize: 11,
-                lineHeight: '16px',
-                padding: '0 5px',
-                borderRadius: token.borderRadiusSM,
-                fontFamily: token.fontFamilyCode,
-              }}
-            >
-              {codeStr}
+      <div style={{
+        background, border: `1px solid ${border}`, borderRadius: token.borderRadiusLG,
+        padding: `2px ${token.paddingXS}px`, width: 'fit-content', maxWidth: '100%',
+        whiteSpace: 'normal', wordBreak: 'normal', overflowWrap: 'anywhere', lineHeight: token.lineHeight,
+      }}>
+        <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, fontWeight: 600 }}>
+          {role}:{' '}
+        </span>
+        <strong style={{ color: token.colorText, fontWeight: 700 }}>{name?.trim() || '—'}</strong>
+      </div>
+    );
+  };
+
+  // Each line owns both zones so a wrapped name never moves its quantity to another item.
+  const itemGrid: React.CSSProperties = {
+    display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 164px', alignItems: 'center',
+    columnGap: token.marginSM, minWidth: 488,
+  };
+
+  const renderIssuedItemLine = (line: StoreLineItem) => {
+    const code = String(line.itemCode ?? '').trim();
+    const name = String(line.itemName ?? '').trim();
+    const returned = Number(line.oldItemReturnedQty || 0);
+    return (
+      <div style={itemGrid}>
+        <div style={{
+          whiteSpace: 'normal', wordBreak: 'normal', overflowWrap: 'anywhere', contain: 'inline-size',
+          color: token.colorText, fontWeight: 600, lineHeight: token.lineHeight,
+        }}>
+          {code && (
+            <span style={{ color: token.colorPrimaryText, fontFamily: token.fontFamilyCode,
+              fontSize: token.fontSizeSM, fontWeight: 700, marginInlineEnd: token.marginXS }}>
+              [{code}]
             </span>
           )}
-          <span
-            style={{
-              flex: 1,
-              minWidth: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              fontSize: 12.5,
-              fontWeight: 600,
-              color: token.colorText,
-            }}
-          >
-            {nameStr}
-          </span>
-          <span
-            style={{
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
-              fontSize: 12,
-              fontWeight: 700,
-              color: token.colorPrimary,
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            — {qtyLabel}
-          </span>
-          {Number(line.oldItemReturnedQty || 0) > 0 && (
-            <span style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11 }}>
-              <span style={{ color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
-                ↩ {formatSin(Number(line.oldItemReturnedQty))}
-              </span>
-              {renderReturnConditionTag(line.oldItemReturnCondition)}
-            </span>
-          )}
+          {name || (code ? null : '—')}
         </div>
-      </Tooltip>
+        <div style={{
+          display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: token.marginXXS,
+          flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums',
+        }}>
+          <Tag style={{
+            ...badgeStyle(), color: token.colorPrimaryText, background: token.colorPrimaryBg,
+            borderColor: token.colorPrimaryBorder, fontWeight: 700,
+          }}>
+            {formatSin(Number(line.quantity || 0))} {line.uomCode}
+          </Tag>
+          {returned > 0 && renderReturnConditionTag(line.oldItemReturnCondition, returned)}
+        </div>
+      </div>
     );
   };
 
@@ -1394,16 +1383,17 @@ const StoreIssues: React.FC = () => {
       title: 'SIN #',
       dataIndex: 'issueNumber',
       key: 'issueNumber',
-      width: 165,
-      fixed: 'left',
-      className: 'pwi-sin-nowrap-cell pwi-sin-tabular',
+      width: 266,
+      fixed: isMobile ? false : 'left',
+      className: 'pwi-sin-tabular',
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       render: (v: string, r) => (
-        <div>
+        <div style={{ display: 'grid', gap: token.marginXXS, width: 242 }}>
+          {rolePill('Store Incharge', r.issuedByName)}
           <Typography.Text strong style={{ color: token.colorPrimary, display: 'block', whiteSpace: 'nowrap' }}>
             {v}
           </Typography.Text>
-          <Typography.Text type="secondary" style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>
+          <Typography.Text type="secondary" style={{ fontSize: token.fontSizeSM, whiteSpace: 'nowrap' }}>
             {r.issueDate ? dayjs(r.issueDate).format('YYYY-MM-DD') : '—'}
           </Typography.Text>
         </div>
@@ -1448,9 +1438,14 @@ const StoreIssues: React.FC = () => {
       },
     },
     {
-      title: 'Issued Item(s)',
+      title: (
+        <div style={itemGrid}>
+          <span>Issued Item</span>
+          <span style={{ textAlign: 'right' }}>Qty &amp; Return</span>
+        </div>
+      ),
       key: 'issuedItems',
-      width: 380,
+      width: 512,
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       onCell: () => ({ style: { paddingTop: 4, paddingBottom: 4 } }),
       render: (_: any, r: MaterialIssue) => {
@@ -1472,9 +1467,12 @@ const StoreIssues: React.FC = () => {
           });
         };
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 1, width: 360, maxWidth: '100%' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginXXS }}>
             {shown.map((ln: any, idx: number) => (
-              <div key={ln.id || `${r.id}-ln-${idx}`} style={{ minWidth: 0 }}>
+              <div key={ln.id || `${r.id}-ln-${idx}`} style={{
+                borderTop: idx ? `1px solid ${token.colorBorderSecondary}` : undefined,
+                paddingTop: idx ? token.paddingXXS : 0,
+              }}>
                 {renderIssuedItemLine(ln)}
               </div>
             ))}
@@ -1527,32 +1525,14 @@ const StoreIssues: React.FC = () => {
       },
     },
     {
-      title: 'Personnel (Operator / Incharge)',
+      title: 'Personnel',
       key: 'personnel',
-      width: 225,
-      className: 'pwi-sin-nowrap-cell',
-      onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
-      render: (_: any, r: MaterialIssue) => (
-        <Space direction="vertical" size={2}>
-          <div style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
-            <Typography.Text type="secondary" style={{ fontSize: '11px' }}>Operator: </Typography.Text>
-            <Typography.Text strong style={{ fontSize: '12px' }}>
-              {r.operatorName || '—'}
-            </Typography.Text>
-          </div>
-          <div style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
-            <Typography.Text type="secondary" style={{ fontSize: '11px' }}>Shift Incharge: </Typography.Text>
-            <Typography.Text style={{ fontSize: '12px' }}>
-              {r.shiftInchargeName || '—'}
-            </Typography.Text>
-          </div>
-          <div style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>
-            <Typography.Text type="secondary" style={{ fontSize: '11px' }}>Store Incharge: </Typography.Text>
-            <Tag style={badgeStyle()}>
-              {r.issuedByName || currentUserDisplayName}
-            </Tag>
-          </div>
-        </Space>
+      width: 245,
+      render: (_: unknown, r: MaterialIssue) => (
+        <div style={{ display: 'grid', gap: token.marginXXS, width: 221 }}>
+          {rolePill('Operator', r.operatorName)}
+          {rolePill('Shift Incharge', r.shiftInchargeName)}
+        </div>
       ),
     },
     {
@@ -1581,7 +1561,7 @@ const StoreIssues: React.FC = () => {
       title: 'Actions',
       key: 'actions',
       width: 245,
-      fixed: 'right',
+      fixed: isMobile ? false : 'right',
       className: 'pwi-sin-nowrap-cell',
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       render: (_: any, record: MaterialIssue) => (
@@ -1744,26 +1724,35 @@ const StoreIssues: React.FC = () => {
   return (
     <div className="pwi-sin-page">
       <style>{`
+        .pwi-sin-page .sin-register-toolbar {
+          display: flex;
+          align-items: center;
+          gap: ${token.marginSM}px;
+          overflow-x: auto;
+          padding-block: ${token.paddingXXS}px;
+          margin-bottom: ${token.marginSM}px;
+        }
+        .pwi-sin-page .sin-register-toolbar > * {
+          flex: none;
+        }
         .pwi-sin-page .sin-pill-track {
           display: inline-flex;
-          flex-wrap: wrap;
+          white-space: nowrap;
           gap: ${token.marginXXS}px;
           padding: ${token.paddingXXS}px;
           border: 1px solid ${token.colorBorder};
           background: ${token.colorFillAlter};
           border-radius: 22px;
-          max-width: 100%;
         }
         .pwi-sin-page .sin-pill-track > button {
-          flex: 1 1 auto;
-          max-width: 100%;
-          padding: 6px ${token.paddingSM}px;
+          padding: 6px ${token.paddingXS}px;
           min-height: 34px;
           border: 1px solid ${token.colorBorder};
           border-radius: 999px;
           background: ${token.colorBgContainer};
           color: ${token.colorText};
           font: inherit;
+          font-size: ${token.fontSizeSM}px;
           font-weight: 600;
           font-variant-numeric: tabular-nums;
           cursor: pointer;
@@ -1970,22 +1959,22 @@ const StoreIssues: React.FC = () => {
         />
 
         <Card styles={{ body: { padding: token.paddingLG } }} style={{ fontVariantNumeric: 'tabular-nums' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap',
-            gap: token.marginLG, marginBottom: token.marginLG }}>
-            <SinPillGroup label="Store issue view" value={view} onChange={setView} options={[
-              { label: 'Voucher Register', key: 'register' },
-              { label: 'Item & Chemical Consumption', key: 'consumption' },
-            ]} />
-            {view === 'register' ? <TableColumnSelector {...selectorProps} /> :
+          <div className="sin-register-toolbar">
+            {view === 'register' ? (
+              <SinPillGroup label="Voucher status" value={activeTab} onChange={setActiveTab} options={statusOptions} />
+            ) : (
               <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
                 Posted vouchers only · Totals cover all filtered pages
-              </span>}
-          </div>
-          {view === 'register' && (
-            <div style={{ marginBottom: token.marginLG }}>
-              <SinPillGroup label="Voucher status" value={activeTab} onChange={setActiveTab} options={statusOptions} />
+              </span>
+            )}
+            <div style={{ display: 'flex', alignItems: 'center', marginInlineStart: 'auto', gap: token.marginSM }}>
+              <SinPillGroup label="Store issue view" value={view} onChange={setView} options={[
+                { label: 'Voucher Register', key: 'register' },
+                { label: 'Item & Chemical Consumption', key: 'consumption' },
+              ]} />
+              {view === 'register' && <TableColumnSelector {...selectorProps} />}
             </div>
-          )}
+          </div>
           {view === 'consumption' ? (
             <Table<Consumption> size="small" rowKey="key" columns={consumptionColumns} dataSource={stats.items}
               loading={loading} scroll={{ x: 1200 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
