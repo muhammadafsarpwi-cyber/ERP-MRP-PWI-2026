@@ -161,7 +161,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/barcode-management/employees', '/barcode-management/production', '/barcode-management/job-cards',
   '/barcode-management/invoices',
   // store department — StoreDashboard / StoreManagement / requests / issues / receipts / returns / transfers / adjustments / segments
-  '/store/dashboard', '/store/master', '/store/items',
+  '/store/dashboard', '/store/dashboard-2027', '/store/goods-receipts', '/store/master', '/store/items',
   '/store/my-requests', '/store/material-requests', '/store/pending-approvals',
   '/store/material-issues', '/store/material-receipts', '/store/material-returns',
   '/store/opening-stock',
@@ -206,6 +206,14 @@ function leafEntries(): Array<{ key: string; permissions: string[] }> {
 }
 
 describe('navigationConfig canonical reconciliation', () => {
+  it('places Store 2027 Dashboard directly after Store Dashboard', () => {
+    const group = NAV_ENTRIES.find((entry): entry is NavGroup => isNavGroup(entry) && entry.key === 'store');
+    expect(group?.children.slice(0, 2).map(child => child.key)).toEqual(['/store/dashboard', '/store/dashboard-2027']);
+    expect(findNavEntry('/store/dashboard-2027')).toMatchObject({
+      label: 'Store 2027 Dashboard', permissions: ['store.view'],
+    });
+  });
+
   it('resolves every discovered authenticated route to a nav entry', () => {
     for (const route of DISCOVERED_ROUTES) {
       const entry = findNavEntry(route);

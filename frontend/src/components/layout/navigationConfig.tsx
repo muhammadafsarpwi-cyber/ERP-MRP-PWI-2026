@@ -382,6 +382,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     permissions: ['store.view'],
     children: [
       { key: '/store/dashboard', label: 'Store Dashboard', icon: DashboardOutlined, color: 'info', permissions: ['store.view'] },
+      { key: '/store/dashboard-2027', label: 'Store 2027 Dashboard', icon: BarChartOutlined, color: 'primary', permissions: ['store.view'] },
       { key: 'store:purchase-requisitions', path: PURCHASE_REQUISITIONS_PATH, label: 'Purchase Requisitions', icon: EditOutlined, color: 'orange', permissions: STORE_REQUISITION_PERMISSIONS },
       { key: '/store/goods-receipts', label: 'Goods Receipts', icon: ArrowDownOutlined, color: 'success', permissions: ['store.receive.view', 'procurement.receipt.view'] },
       { key: '/store/material-issues', label: 'Store Issue Notes (SIN)', icon: ArrowUpOutlined, color: 'warning', permissions: ['store.issue.view'] },
@@ -516,6 +517,7 @@ export const NAV_ENTRIES: NavEntry[] = [
 
 /** Extra routes that reuse a canonical nav entry's icon/color (detail pages, aliases). */
 const NAV_DETAIL_ALIASES: Record<string, string> = {
+  '/store/material-receipts': '/store/goods-receipts',
   '/inventory/batches': '/inventory',
   '/inventory/serial-numbers': '/inventory',
   '/inventory/adjustments': '/inventory',

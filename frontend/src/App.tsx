@@ -155,6 +155,7 @@ import {
   ScrapDisposalManagement,
 } from './pages/store';
 import AiAssistantPage from './pages/ai-assistant/AiAssistantPage';
+import StoreDashboard2027 from './pages/store/StoreDashboard2027';
 import TeamChat from './pages/chat/TeamChat';
 import GeneralReports from './pages/reports/GeneralReports';
 import { VisitorManagement, VisitorLocationManagement } from './pages/visitor';
@@ -356,6 +357,9 @@ const App: React.FC = () => {
                   <Route path="/barcode-management/gate-passes" element={<GatePassBarcodes />} />
                   <Route path="/barcode-management/invoices" element={<InvoiceBarcodes />} />
                   <Route path="/store/dashboard" element={<StoreDashboard />} />
+                  <Route path="/store/dashboard-2027" element={
+                    <PermissionRoute permissions={['store.view']}><StoreDashboard2027 /></PermissionRoute>
+                  } />
                   <Route path="/store/master" element={<StoreManagement />} />
                   <Route path="/store/items" element={<StoreItems />} />
                   <Route path="/store/my-requests" element={<MyMaterialRequests />} />

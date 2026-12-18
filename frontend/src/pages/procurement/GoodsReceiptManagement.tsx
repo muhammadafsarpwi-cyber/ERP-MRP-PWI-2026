@@ -20,6 +20,7 @@ import { usePermission } from '../../hooks/usePermission';
 import { ALL_DIVISIONS, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { DATE_RANGE_PRESET_OPTIONS, dateRangePresetToFilters, type DateRangePreset } from '../../components/dashboard/dashboardShared';
 import PageHeader from '../../components/shared/PageHeader';
+import StoreVoucherRegister from '../store/components/StoreVoucherRegister';
 import { useUserStore } from '../../store/userStore';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 import {
@@ -1015,6 +1016,165 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     ? [{ label: <span>Linked Purchase Order</span>, options: [{ value: editPoKey, label: editingItem.poCode }] }, ...referenceOptions]
     : referenceOptions;
 
+  const renderReceiptActions = (record: GoodsReceipt) => (
+    <div className="gr-actions-group" style={themeVars}>
+      {/* 1. View Details Modal */}
+      {!store && <Tooltip title="View Receipt Details">
+        <button
+          type="button"
+          className="btn-gr-action-icon view"
+          aria-label="View receipt details"
+          onClick={() => handleOpenViewModal(record)}
+        >
+          <EyeOutlined />
+        </button>
+      </Tooltip>}
+
+      {/* 2. Print Official GRN Document */}
+      <Tooltip title="Print GRN Slip">
+        <button
+          type="button"
+          className="btn-gr-action-icon print"
+          aria-label="Print GRN slip"
+          onClick={() => handlePrintReceipt(record)}
+        >
+          <PrinterOutlined />
+        </button>
+      </Tooltip>
+
+      {/* 3. Print Inward Gate Pass */}
+      <Tooltip title="Print Inward Gate Pass">
+        <button
+          type="button"
+          className="btn-gr-action-icon gatepass"
+          aria-label="Print inward gate pass"
+          onClick={() => handlePrintGatePass(record)}
+        >
+          <SafetyCertificateOutlined />
+        </button>
+      </Tooltip>
+
+      {/* 4. Edit Receipt */}
+      {canEditReceipt && record.status !== 'CANCELLED' && (
+        <Tooltip title={record.status === 'POSTED' ? 'Edit Metadata / Notes' : 'Edit Receipt'}>
+          <button
+            type="button"
+            className="btn-gr-action-icon edit"
+            aria-label="Edit receipt"
+            onClick={() => handleOpenEditModal(record)}
+          >
+            <EditOutlined />
+          </button>
+        </Tooltip>
+      )}
+
+      {/* 5. Workflow Stage Actions */}
+      {canReceiveReceipt && record.status === 'DRAFT' && (
+        <Button
+          size="small"
+          type="primary"
+          style={{ background: token.colorInfo, borderColor: token.colorInfo, height: 30, fontSize: 12, padding: '0 8px' }}
+          icon={<CheckCircleOutlined />}
+          onClick={() => promptReceive(record)}
+        >
+          Receive
+        </Button>
+      )}
+      {canInspectReceipt && record.status === 'RECEIVED' && (
+        <Button
+          size="small"
+          type="primary"
+          style={{ height: 30, fontSize: 12, padding: '0 8px' }}
+          onClick={() => promptInspect(record)}
+        >
+          Inspect
+        </Button>
+      )}
+      {canInspectReceipt && record.status === 'INSPECTION' && (
+        <>
+          <Button
+            size="small"
+            type="primary"
+            style={{ height: 30, fontSize: 12, padding: '0 8px' }}
+            icon={<CheckOutlined />}
+            onClick={() => promptAccept(record)}
+          >
+            Accept
+          </Button>
+          <Button
+            size="small"
+            danger
+            style={{ height: 30, fontSize: 12, padding: '0 8px' }}
+            onClick={() => promptReject(record)}
+          >
+            Reject
+          </Button>
+        </>
+      )}
+      {canPostReceipt && record.status === 'ACCEPTED' && (
+        <Button
+          size="small"
+          type="primary"
+          style={{ background: token.colorPrimary, borderColor: token.colorPrimary, height: 30, fontSize: 12, padding: '0 8px' }}
+          onClick={() => promptPost(record)}
+        >
+          Post Stock
+        </Button>
+      )}
+
+      {/* 6. Reverse / Cancel for POSTED */}
+      {!useStoreApi && canCancelReceipt && record.status === 'POSTED' && (
+        <Tooltip title="Reverse Stock & Cancel GRN">
+          <button
+            type="button"
+            className="btn-gr-action-icon reverse"
+            aria-label="Reverse stock and cancel receipt"
+            onClick={() => promptCancelReceipt(record)}
+          >
+            <RollbackOutlined />
+          </button>
+        </Tooltip>
+      )}
+
+      {/* PDF / WhatsApp export of the full GRN */}
+      <ProcurementDocActions hidePrint load={async () => {
+        const receipt = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
+        const detailed = receipt?.data || receipt;
+        const division = divisions.find((d) => d.id === detailed.divisionId);
+        return buildGoodsReceiptDoc({ divisionName: division?.name, divisionCode: division?.code, ...detailed });
+      }} />
+
+      {/* Administrator: cancel any stage, reopen, delete (posted receipts are reversed first) */}
+      <ProcurementAdminActions
+        documentLabel="Goods receipt"
+        code={record.receiptCode}
+        status={record.status}
+        endpoint={`${receiptEndpoint}/${record.id}`}
+        cancelStatuses={['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED']}
+        noDelete={useStoreApi && record.status === 'POSTED'}
+        deleteStatuses={[]}
+        canCancel={canCancelReceipt}
+        canDelete={canDeleteReceipt}
+        reopenStatuses={['CANCELLED', 'REJECTED']}
+        onDone={() => fetchData()}
+      />
+
+      {/* 7. Delete (allowed for DRAFT, REJECTED, CANCELLED) */}
+      {canDeleteReceipt && (record.status === 'DRAFT' || record.status === 'REJECTED' || record.status === 'CANCELLED') && (
+        <Tooltip title="Delete Permanently">
+          <button
+            type="button"
+            className="btn-gr-action-icon delete"
+            aria-label="Delete receipt"
+            onClick={() => promptDelete(record)}
+          >
+            <DeleteOutlined />
+          </button>
+        </Tooltip>
+      )}
+    </div>
+  );
+
   const columns: ColumnsType<GoodsReceipt> = [
     {
       title: 'Receipt Code',
@@ -1082,169 +1242,19 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       title: 'Actions',
       key: 'actions',
       width: 280,
-      render: (_, record: any) => (
-        <div className="gr-actions-group" style={themeVars}>
-          {/* 1. View Details Modal */}
-          <Tooltip title="View Receipt Details">
-            <button
-              type="button"
-              className="btn-gr-action-icon view"
-              aria-label="View receipt details"
-              onClick={() => handleOpenViewModal(record)}
-            >
-              <EyeOutlined />
-            </button>
-          </Tooltip>
-
-          {/* 2. Print Official GRN Document */}
-          <Tooltip title="Print GRN Slip">
-            <button
-              type="button"
-              className="btn-gr-action-icon print"
-              aria-label="Print GRN slip"
-              onClick={() => handlePrintReceipt(record)}
-            >
-              <PrinterOutlined />
-            </button>
-          </Tooltip>
-
-          {/* 3. Print Inward Gate Pass */}
-          <Tooltip title="Print Inward Gate Pass">
-            <button
-              type="button"
-              className="btn-gr-action-icon gatepass"
-              aria-label="Print inward gate pass"
-              onClick={() => handlePrintGatePass(record)}
-            >
-              <SafetyCertificateOutlined />
-            </button>
-          </Tooltip>
-
-          {/* 4. Edit Receipt */}
-          {canEditReceipt && record.status !== 'CANCELLED' && (
-            <Tooltip title={record.status === 'POSTED' ? 'Edit Metadata / Notes' : 'Edit Receipt'}>
-              <button
-                type="button"
-                className="btn-gr-action-icon edit"
-                aria-label="Edit receipt"
-                onClick={() => handleOpenEditModal(record)}
-              >
-                <EditOutlined />
-              </button>
-            </Tooltip>
-          )}
-
-          {/* 5. Workflow Stage Actions */}
-          {canReceiveReceipt && record.status === 'DRAFT' && (
-            <Button
-              size="small"
-              type="primary"
-              style={{ background: token.colorInfo, borderColor: token.colorInfo, height: 30, fontSize: 12, padding: '0 8px' }}
-              icon={<CheckCircleOutlined />}
-              onClick={() => promptReceive(record)}
-            >
-              Receive
-            </Button>
-          )}
-          {canInspectReceipt && record.status === 'RECEIVED' && (
-            <Button
-              size="small"
-              type="primary"
-              style={{ height: 30, fontSize: 12, padding: '0 8px' }}
-              onClick={() => promptInspect(record)}
-            >
-              Inspect
-            </Button>
-          )}
-          {canInspectReceipt && record.status === 'INSPECTION' && (
-            <>
-              <Button
-                size="small"
-                type="primary"
-                style={{ height: 30, fontSize: 12, padding: '0 8px' }}
-                icon={<CheckOutlined />}
-                onClick={() => promptAccept(record)}
-              >
-                Accept
-              </Button>
-              <Button
-                size="small"
-                danger
-                style={{ height: 30, fontSize: 12, padding: '0 8px' }}
-                onClick={() => promptReject(record)}
-              >
-                Reject
-              </Button>
-            </>
-          )}
-          {canPostReceipt && record.status === 'ACCEPTED' && (
-            <Button
-              size="small"
-              type="primary"
-              style={{ background: token.colorPrimary, borderColor: token.colorPrimary, height: 30, fontSize: 12, padding: '0 8px' }}
-              onClick={() => promptPost(record)}
-            >
-              Post Stock
-            </Button>
-          )}
-
-          {/* 6. Reverse / Cancel for POSTED */}
-          {!useStoreApi && canCancelReceipt && record.status === 'POSTED' && (
-            <Tooltip title="Reverse Stock & Cancel GRN">
-              <button
-                type="button"
-                className="btn-gr-action-icon reverse"
-                aria-label="Reverse stock and cancel receipt"
-                onClick={() => promptCancelReceipt(record)}
-              >
-                <RollbackOutlined />
-              </button>
-            </Tooltip>
-          )}
-
-          {/* PDF / WhatsApp export of the full GRN */}
-          <ProcurementDocActions hidePrint load={async () => {
-            const receipt = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
-            const detailed = receipt?.data || receipt;
-            const division = divisions.find((d) => d.id === detailed.divisionId);
-            return buildGoodsReceiptDoc({ divisionName: division?.name, divisionCode: division?.code, ...detailed });
-          }} />
-
-          {/* Administrator: cancel any stage, reopen, delete (posted receipts are reversed first) */}
-          <ProcurementAdminActions
-            documentLabel="Goods receipt"
-            code={record.receiptCode}
-            status={record.status}
-            endpoint={`${receiptEndpoint}/${record.id}`}
-            cancelStatuses={['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED']}
-            noDelete={useStoreApi && record.status === 'POSTED'}
-            deleteStatuses={[]}
-            canCancel={canCancelReceipt}
-            canDelete={canDeleteReceipt}
-            reopenStatuses={['CANCELLED', 'REJECTED']}
-            onDone={() => fetchData()}
-          />
-
-          {/* 7. Delete (allowed for DRAFT, REJECTED, CANCELLED) */}
-          {canDeleteReceipt && (record.status === 'DRAFT' || record.status === 'REJECTED' || record.status === 'CANCELLED') && (
-            <Tooltip title="Delete Permanently">
-              <button
-                type="button"
-                className="btn-gr-action-icon delete"
-                aria-label="Delete receipt"
-                onClick={() => promptDelete(record)}
-              >
-                <DeleteOutlined />
-              </button>
-            </Tooltip>
-          )}
-        </div>
-      ),
+      render: (_, record) => renderReceiptActions(record),
     },
   ];
 
   return (
     <>
+      {store ? (
+        <StoreVoucherRegister kind="receipt" endpoint={receiptEndpoint} headers={allowedReceipts}
+          loading={loading || !divisionFilter.ready} refresh={fetchData} actions={renderReceiptActions}
+          create={canCreateReceipt && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+            Create Goods Receipt
+          </Button>} />
+      ) : <>
       <PageHeader
         icon={<InboxOutlined />}
         title="Goods Receipts"
@@ -1398,6 +1408,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         />
       </Card>
 
+      </>}
       {/* Upgraded Desktop Draggable & Resizable Modal */}
       <DraggableResizableModal
         title={editingItem ? `Edit Goods Receipt: ${editingItem.receiptCode}` : "Create Goods Receipt (CGR)"}
