@@ -1,17 +1,15 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Card, Table, Button, Tag, Tabs, App, Popconfirm, Modal, Form, Input, Select, DatePicker, Row, Col, Space } from 'antd';
-import { PlusOutlined, CheckOutlined, RollbackOutlined, ShopOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
-import type { ColumnsType } from 'antd/es/table';
+import { Button, App, Modal, Form, Input, Select, DatePicker, Row, Col, Space } from 'antd';
+import { PlusOutlined, CheckOutlined, RollbackOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { isValidUUID } from '../../utils/uuid';
 import { usePermission } from '../../hooks/usePermission';
 import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
 import ArAdminActions from '../../components/sales/ArAdminActions';
-import PageHeader from '../../components/shared/PageHeader';
-import StoreExportButtons from './components/StoreExportButtons';
-import StoreFilterBar, { resolveStoreDateRange, type StoreDatePreset } from './components/StoreFilterBar';
-import type { Dayjs } from 'dayjs';
+import StoreVoucherRegister from './components/StoreVoucherRegister';
+import MaterialReceiptManagement from './MaterialReceiptManagement';
+import { allPages } from './components/storeVoucherData';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
 
@@ -42,17 +40,12 @@ const StoreReturns: React.FC = () => {
   const { message, modal } = App.useApp();
   const { can, isAdmin } = usePermission();
   const canCreate = can('store.return.create');
+  const canViewReceipts = can('store.receive.view');
+  const [showReceipts, setShowReceipts] = useState(false);
   const canPost = can('store.return.post');
 
   const [data, setData] = useState<MaterialReturn[]>([]);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState('ALL');
-  const [filterStoreId, setFilterStoreId] = useState<string | undefined>();
-  const [filterCondition, setFilterCondition] = useState<string | undefined>();
-  const [searchText, setSearchText] = useState('');
-  const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
-  const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null);
-
   const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
@@ -81,7 +74,7 @@ const StoreReturns: React.FC = () => {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await apiService.get<MaterialReturn[]>('/store/material-returns');
+      const response = await allPages<MaterialReturn>('/store/material-returns', { allDates: true });
       setData(response);
     } catch {
       message.error('Failed to load material returns');
@@ -93,27 +86,6 @@ const StoreReturns: React.FC = () => {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
-
-  // Store, condition, search and date filters; the status tabs narrow this further.
-  const baseData = useMemo(() => {
-    const range = resolveStoreDateRange(datePreset, customRange);
-    const q = searchText.trim().toLowerCase();
-    return data.filter((d) => {
-      if (filterStoreId && d.storeId !== filterStoreId) return false;
-      if (filterCondition && String(d.conditionCode || '').toUpperCase() !== filterCondition) return false;
-      if (range && d.returnDate) {
-        const day = dayjs(d.returnDate);
-        if (day.isBefore(range[0], 'day') || day.isAfter(range[1], 'day')) return false;
-      }
-      if (q) {
-        const hay = [d.returnNumber, d.issueNumber, d.reason, storeMap[d.storeId], d.storeName].join(' ').toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [data, filterStoreId, filterCondition, searchText, datePreset, customRange, storeMap]);
-
-  const filteredData = activeTab === 'ALL' ? baseData : baseData.filter((d) => d.status === activeTab);
 
   const handleCreate = () => {
     form.resetFields();
@@ -259,28 +231,7 @@ const StoreReturns: React.FC = () => {
     }
   };
 
-  const columns: ColumnsType<MaterialReturn> = [
-    { title: 'Return #', dataIndex: 'returnNumber', key: 'returnNumber', width: 140 },
-    { title: 'Date', dataIndex: 'returnDate', key: 'returnDate', width: 110 },
-    { title: 'Store', dataIndex: 'storeName', key: 'storeName', width: 160, render: (v, r) => storeMap[r.storeId] || v || '—' },
-    { title: 'Issue #', dataIndex: 'issueNumber', key: 'issueNumber', width: 140 },
-    { title: 'Condition', dataIndex: 'conditionCode', key: 'conditionCode', width: 100, render: (v: string) => <Tag>{v}</Tag> },
-    { title: 'Reason', dataIndex: 'reason', key: 'reason', width: 200, ellipsis: true },
-    {
-      title: 'Status',
-      dataIndex: 'status',
-      key: 'status',
-      width: 120,
-      render: (v: string) => {
-        const colors: Record<string, string> = { DRAFT: 'default', POSTED: 'success' };
-        return <Tag color={colors[v] || 'default'}>{v}</Tag>;
-      },
-    },
-    {
-      title: 'Actions',
-      key: 'actions',
-      width: 170,
-      render: (_: any, record: MaterialReturn) => (
+  const actions = (record: MaterialReturn) => (
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           {record.status === 'DRAFT' && canPost && (
             <Button
@@ -340,115 +291,19 @@ const StoreReturns: React.FC = () => {
             ]}
           />
         </div>
-      ),
-    },
-  ];
+  );
 
-  const tabItems = [
-    { key: 'ALL', label: `All (${baseData.length})` },
-    { key: 'DRAFT', label: `Draft (${baseData.filter(d => d.status === 'DRAFT').length})` },
-    { key: 'POSTED', label: `Posted (${baseData.filter(d => d.status === 'POSTED').length})` },
-    { key: 'CANCELLED', label: `Cancelled (${baseData.filter(d => d.status === 'CANCELLED').length})` },
-  ];
-
+  if (showReceipts && canViewReceipts) {
+    return <MaterialReceiptManagement onBack={() => setShowReceipts(false)} />;
+  }
   return (
     <div>
-      <PageHeader
-        icon={<RollbackOutlined />}
-        title="Material Returns"
-        subtitle="Return unused or damaged material back into store stock"
-        extra={
-          <Space size={6} wrap>
-            <StoreExportButtons<MaterialReturn>
-              disabled={filteredData.length === 0}
-              getSpec={() => ({
-                title: 'Material Returns',
-                filters: [
-                  `Status: ${activeTab === 'ALL' ? 'All' : activeTab}`,
-                  ...(filterStoreId ? [`Store: ${storeMap[filterStoreId] || '-'}`] : []),
-                  ...(filterCondition ? [`Condition: ${filterCondition}`] : []),
-                ],
-                rows: filteredData,
-                columns: [
-                  { header: 'Return #', value: (r) => r.returnNumber },
-                  { header: 'Date', value: (r) => r.returnDate },
-                  { header: 'Store', value: (r) => storeMap[r.storeId] || r.storeName },
-                  { header: 'Issue #', value: (r) => r.issueNumber },
-                  { header: 'Condition', value: (r) => r.conditionCode },
-                  { header: 'Reason', value: (r) => r.reason },
-                  { header: 'Status', value: (r) => r.status },
-                ],
-                summary: [
-                  `Returns: ${filteredData.length}`,
-                  `Posted: ${filteredData.filter((r) => r.status === 'POSTED').length}`,
-                  `Scrap / damaged: ${filteredData.filter((r) => !['GOOD', 'REUSABLE'].includes(String(r.conditionCode || '').toUpperCase())).length}`,
-                ],
-                whatsappLine: (r) => `${r.returnNumber} | ${r.returnDate} | ${r.issueNumber || '-'} | ${r.conditionCode} | ${r.status}`,
-              })}
-            />
-            {canCreate ? (
-              <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
-                New Return
-              </Button>
-            ) : null}
-          </Space>
-        }
-      />
-      <div style={{ padding: '0 24px' }}>
-        <StoreFilterBar
-          loading={loading}
-          fields={[
-            {
-              key: 'storeId',
-              label: 'Store',
-              icon: <ShopOutlined />,
-              allLabel: 'All Stores',
-              options: stores.map((st) => ({ value: st.id, label: `${st.storeCode} - ${st.storeName}` })),
-              value: filterStoreId,
-            },
-            {
-              key: 'condition',
-              label: 'Condition',
-              icon: <SafetyCertificateOutlined />,
-              allLabel: 'All Conditions',
-              options: [
-                { value: 'GOOD', label: 'Good' },
-                { value: 'DAMAGED', label: 'Damaged' },
-                { value: 'DEFECTIVE', label: 'Defective' },
-                { value: 'EXPIRED', label: 'Expired' },
-              ],
-              value: filterCondition,
-            },
-          ]}
-          search={{ label: 'Search', placeholder: 'Return, issue note, store or reason', value: searchText }}
-          onApply={(values, text) => {
-            setFilterStoreId(values.storeId);
-            setFilterCondition(values.condition);
-            setSearchText(text);
-          }}
-          dateRange={{
-            preset: datePreset,
-            custom: customRange,
-            allowAll: true,
-            onChange: (preset, custom) => {
-              setDatePreset(preset);
-              setCustomRange(custom);
-            },
-          }}
-        />
-        <Card>
-          <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
-          <Table
-            columns={columns}
-            dataSource={filteredData}
-            rowKey="id"
-            loading={loading}
-            pagination={{ pageSize: 15 }}
-            scroll={{ x: 'max-content' }}
-            size="middle"
-          />
-        </Card>
-      </div>
+      <StoreVoucherRegister kind="return" endpoint="/store/material-returns" headers={data}
+        stores={stores} departments={departments} loading={loading} refresh={fetchData} actions={actions}
+        create={<Space wrap>
+          {canViewReceipts && <Button onClick={() => setShowReceipts(true)}>Goods Receipts</Button>}
+          {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>New Return</Button>}
+        </Space>} />
 
       <Modal
         title="Create Material Return"

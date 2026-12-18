@@ -1,23 +1,23 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Card, Table, Button, Space, Modal, Form, Input, Select, Tag, App, DatePicker, Row, Col, Drawer, Descriptions, Popconfirm,
+  Button, Space, Modal, Form, Input, Select, App, DatePicker, Row, Col,
 } from 'antd';
 import { LoadingState } from '../../components/shared/LoadingState';
-import { PlusOutlined, ArrowDownOutlined, CheckCircleOutlined, CheckOutlined, EyeOutlined, DeleteOutlined, PrinterOutlined } from '@ant-design/icons';
-import type { ColumnsType } from 'antd/es/table';
+import { PlusOutlined, CheckOutlined, DeleteOutlined, PrinterOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import ArAdminActions from '../../components/sales/ArAdminActions';
-import PageHeader from '../../components/shared/PageHeader';
+import StoreVoucherRegister from './components/StoreVoucherRegister';
+import { allPages } from './components/storeVoucherData';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
-import StoreFilterBar from './components/StoreFilterBar';
 import StoreVoucherPrintModal, { StoreVoucherData } from './components/StoreVoucherPrintModal';
 
 interface GoodsReceipt {
   id: string;
   receiptCode: string;
+  divisionId?: string;
   poCode?: string;
   supplierName?: string;
   receiptDate?: string;
@@ -25,16 +25,9 @@ interface GoodsReceipt {
   status: string;
 }
 
-const STATUS_OPTIONS = ['DRAFT', 'RECEIVED', 'INSPECTION', 'ACCEPTED', 'REJECTED', 'POSTED'];
-
-const statusColorMap: Record<string, string> = {
-  DRAFT: 'default', RECEIVED: 'blue', INSPECTION: 'orange',
-  ACCEPTED: 'green', REJECTED: 'red', POSTED: 'purple',
-};
-
-const MaterialReceiptManagement: React.FC = () => {
+const MaterialReceiptManagement: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const { message, modal } = App.useApp();
-  const { can } = usePermission();
+  const { can, allowedDivisions, divisionsUnrestricted } = usePermission();
   const canCreate = can('store.receive.create');
   const canPost = can('store.receive.post');
   const canInspect = can('store.receive.create');
@@ -57,10 +50,10 @@ const MaterialReceiptManagement: React.FC = () => {
         lines: lines.map((l: any, idx: number) => ({
           key: l.id || idx,
           lineNumber: idx + 1,
-          itemCode: l.itemCode || l.item?.code,
+          itemCode: l.itemCode || l.item?.itemCode || l.item?.code,
           itemName: l.itemName || l.item?.name || l.description || 'Item',
           uomCode: l.uomCode || l.uom?.code,
-          quantity: Number(l.receivedQty ?? l.acceptedQty ?? l.quantity ?? 0),
+          quantity: Number(l.quantityReceived ?? l.receivedQty ?? l.acceptedQty ?? l.quantity ?? 0),
           remarks: l.remarks || undefined,
         })),
       });
@@ -71,27 +64,21 @@ const MaterialReceiptManagement: React.FC = () => {
 
   const [data, setData] = useState<GoodsReceipt[]>([]);
   const [loading, setLoading] = useState(false);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
   const [modalVisible, setModalVisible] = useState(false);
   const [form] = Form.useForm();
-  const [search, setSearch] = useState('');
-  const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
-  const [pageSize] = useState(20);
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
   const [companyId, setCompanyId] = useState('');
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string }>>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<Array<{ id: string; poCode: string; supplierName?: string }>>([]);
   const [poLinesLoading, setPoLinesLoading] = useState(false);
-  const [detail, setDetail] = useState<GoodsReceipt | null>(null);
-  const [detailOpen, setDetailOpen] = useState(false);
 
   useEffect(() => {
     const erpUser = localStorage.getItem('erp_user');
     if (erpUser) {
       try { const p = JSON.parse(erpUser); if (p?.defaultCompanyId) setCompanyId(p.defaultCompanyId); } catch { /* ignore */ }
     }
+    if (!modalVisible || !canCreate) return;
     (async () => {
       try {
         const s = await apiService.get<{ data: Array<{ id: string; name: string }> }>('/procurement/suppliers', { limit: 200 });
@@ -110,25 +97,24 @@ const MaterialReceiptManagement: React.FC = () => {
         })));
       } catch { /* ignore */ }
     })();
-  }, []);
+  }, [modalVisible, canCreate]);
 
-  const fetchData = useCallback(async (pageNum: number = 1) => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const params: any = { page: pageNum, limit: pageSize };
-      if (search) params.search = search;
-      if (filterStatus) params.status = filterStatus;
-      const response = await apiService.get<{ data: GoodsReceipt[]; total: number }>('/store/receipts', params);
-      setData(response.data);
-      setTotal(response.total);
-    } catch (error) {
-      message.error('Failed to fetch material receipts');
+      setData(await allPages<GoodsReceipt>('/store/receipts', {}));
+    } catch {
+      message.error('Failed to fetch goods receipts');
     } finally {
       setLoading(false);
     }
-  }, [search, filterStatus, pageSize, message]);
+  }, [message]);
 
-  useEffect(() => { fetchData(page); }, [page, fetchData]);
+  useEffect(() => { void fetchData(); }, [fetchData]);
+  const allowed = React.useMemo(() => {
+    const ids = new Set(allowedDivisions.map(d => d.id));
+    return divisionsUnrestricted ? data : data.filter(r => r.divisionId && ids.has(r.divisionId));
+  }, [data, allowedDivisions, divisionsUnrestricted]);
 
   const handleCreate = () => {
     form.resetFields();
@@ -229,7 +215,7 @@ const MaterialReceiptManagement: React.FC = () => {
       setReceiptConfirmPhase('success');
       setModalVisible(false);
       setPendingReceiptPayload(null);
-      fetchData(page);
+      fetchData();
     } catch (err: any) {
       const msg: any = err?.response?.data?.message || err?.message || 'Failed to create material receipt';
       setReceiptFeedbackMeta((prev) => ({
@@ -262,8 +248,7 @@ const MaterialReceiptManagement: React.FC = () => {
         await apiService.patch(`/store/receipts/${record.id}/${action}`);
       }
       setRowActionState((prev) => ({ ...prev, phase: 'success' }));
-      setDetailOpen(false);
-      fetchData(page);
+      fetchData();
     } catch (err: any) {
       const msg: any = err?.response?.data?.message || err?.message || `Failed to ${action} receipt`;
       setRowActionState((prev) => ({
@@ -274,31 +259,8 @@ const MaterialReceiptManagement: React.FC = () => {
     }
   };
 
-  const openDetail = (record: GoodsReceipt) => {
-    setDetail(record);
-    setDetailOpen(true);
-  };
-
-  const columns: ColumnsType<GoodsReceipt> = [
-    { title: 'Receipt Code', dataIndex: 'receiptCode', key: 'receiptCode', width: 140 },
-    { title: 'PO', dataIndex: 'poCode', key: 'poCode', width: 110 },
-    { title: 'Supplier', dataIndex: 'supplierName', key: 'supplierName', width: 150 },
-    { title: 'Date', dataIndex: 'receiptDate', key: 'receiptDate', width: 110, render: (v) => String(v || '').slice(0, 10) },
-    { title: 'GRN', dataIndex: 'grnNumber', key: 'grnNumber', width: 110 },
-    {
-      title: 'Status', dataIndex: 'status', key: 'status', width: 170,
-      render: (status: string) => (
-        <Space>
-          <Tag color={statusColorMap[status]}>{status}</Tag>
-          {status === 'POSTED' && <Tag color="geekblue">Stock posted</Tag>}
-        </Space>
-      ),
-    },
-    {
-      title: 'Actions', key: 'actions', width: 320,
-      render: (_, record) => (
+  const actions = (record: GoodsReceipt) => (
         <Space wrap size={6}>
-          <Button size="small" className="erp-action-btn act-view" icon={<EyeOutlined />} aria-label="View" onClick={() => openDetail(record)} />
           <Button size="small" icon={<PrinterOutlined />} onClick={() => openPrintModal(record)}>Print Slip</Button>
           {record.status === 'RECEIVED' && canInspect && <Button size="small" type="primary" onClick={() => openRowAction('inspect', record)}>Inspect</Button>}
           {record.status === 'INSPECTION' && canInspect && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => openRowAction('accept', record)}>Accept</Button>}
@@ -310,7 +272,7 @@ const MaterialReceiptManagement: React.FC = () => {
           <ArAdminActions
             documentLabel="Material Receipt"
             code={record.receiptCode}
-            onDone={() => fetchData(page)}
+            onDone={() => fetchData()}
             actions={[
               ...(record.status === 'POSTED'
                 ? [{
@@ -353,43 +315,16 @@ const MaterialReceiptManagement: React.FC = () => {
             ]}
           />
         </Space>
-      ),
-    },
-  ];
+  );
 
   return (
     <div>
-      <PageHeader
-        icon={<ArrowDownOutlined />}
-        title="Material Receipts"
-        subtitle="GRN receiving into store stock (uses procurement goods receipt engine)"
-        extra={canCreate ? <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>New Receipt</Button> : undefined}
-      />
-      <div style={{ padding: '0 16px' }}>
-        <StoreFilterBar
-          loading={loading}
-          fields={[
-            {
-              key: 'status',
-              label: 'Status',
-              icon: <CheckCircleOutlined />,
-              allLabel: 'All Statuses',
-              options: STATUS_OPTIONS.map((st) => ({ value: st, label: st.charAt(0) + st.slice(1).toLowerCase() })),
-              value: filterStatus,
-            },
-          ]}
-          search={{ label: 'Search', placeholder: 'Receipt, GRN, PO or supplier', value: search }}
-          onApply={(values, text) => {
-            setFilterStatus(values.status);
-            setSearch(text);
-            setPage(1);
-          }}
-        />
-        <Card>
-          <Table columns={columns} dataSource={data} rowKey="id" loading={loading} scroll={{ x: 'max-content' }}
-            pagination={{ current: page, total, pageSize, showSizeChanger: false, onChange: setPage }} />
-        </Card>
-      </div>
+      <StoreVoucherRegister kind="receipt" endpoint="/store/receipts" headers={allowed}
+        loading={loading} refresh={fetchData} actions={actions}
+        create={<Space wrap>
+          {onBack && <Button onClick={onBack}>Back to Returns</Button>}
+          {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>New Receipt</Button>}
+        </Space>} />
 
       <Modal title="New Material Receipt" open={modalVisible}
         onOk={handleSubmit} onCancel={() => setModalVisible(false)} width={900} destroyOnHidden>
@@ -450,17 +385,6 @@ const MaterialReceiptManagement: React.FC = () => {
         </Form>
       </Modal>
 
-      <Drawer title={detail?.receiptCode || 'Receipt Detail'} open={detailOpen} onClose={() => setDetailOpen(false)} width={700}>
-        {detail && (
-          <Descriptions bordered size="small" column={1}>
-            <Descriptions.Item label="Status"><Tag color={statusColorMap[detail.status]}>{detail.status}</Tag></Descriptions.Item>
-            <Descriptions.Item label="PO Number">{detail.poCode || '—'}</Descriptions.Item>
-            <Descriptions.Item label="Supplier">{detail.supplierName || '—'}</Descriptions.Item>
-            <Descriptions.Item label="Receipt Date">{detail.receiptDate ? String(detail.receiptDate).slice(0, 10) : '—'}</Descriptions.Item>
-            <Descriptions.Item label="GRN Number">{detail.grnNumber || '—'}</Descriptions.Item>
-          </Descriptions>
-        )}
-      </Drawer>
 
       <StoreVoucherPrintModal
         open={!!printVoucher}
