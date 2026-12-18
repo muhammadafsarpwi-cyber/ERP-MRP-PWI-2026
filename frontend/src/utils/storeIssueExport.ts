@@ -22,6 +22,54 @@ const returnConditionLabel = (line: StoreIssueExportLine): string =>
       : 'Scrap'
     : '—';
 
+/**
+ * Old returned quantity of a SIN split by condition. Lines without a condition
+ * (and a header total without lines) count as Scrap, which is how they posted.
+ */
+export function splitOldReturned(r: Pick<StoreIssueExportRow, 'lines' | 'totalOldReturnedQty'>): {
+  scrap: number;
+  holding: number;
+} {
+  const lines = r.lines || [];
+  if (lines.length === 0) return { scrap: Number(r.totalOldReturnedQty || 0), holding: 0 };
+  let scrap = 0;
+  let holding = 0;
+  for (const l of lines) {
+    const q = Number(l.oldItemReturnedQty || 0);
+    if (q <= 0) continue;
+    if (l.oldItemReturnCondition === 'HOLDING') holding += q;
+    else scrap += q;
+  }
+  return { scrap: Number(scrap.toFixed(4)), holding: Number(holding.toFixed(4)) };
+}
+
+/** "2 Scrap · 1 Holding (Reusable)", or "—" when no old part was returned. */
+export function formatOldReturnedSplit(
+  r: Pick<StoreIssueExportRow, 'lines' | 'totalOldReturnedQty'>,
+  fmt: (n: number) => string = (n) => Number(n.toFixed(2)).toLocaleString('en-US'),
+): string {
+  const { scrap, holding } = splitOldReturned(r);
+  const parts = [scrap > 0 ? `${fmt(scrap)} Scrap` : '', holding > 0 ? `${fmt(holding)} Holding (Reusable)` : ''].filter(Boolean);
+  return parts.join(' · ') || '—';
+}
+
+/**
+ * Purpose and remarks joined with " | " without repeating a phrase: segments
+ * that are equal to, or contained in, another segment are dropped
+ * ("New Setting" + "New Setting Part Change" -> "New Setting Part Change").
+ */
+export function joinPurposeRemarks(...parts: Array<string | null | undefined>): string {
+  const segs = parts
+    .flatMap((p) => String(p ?? '').split(/\s*\|\s*/))
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const norm = segs.map((s) => s.toLowerCase());
+  const kept = segs.filter((_, i) =>
+    !norm.some((other, j) => j !== i && other.includes(norm[i]) && (other.length > norm[i].length || j < i)),
+  );
+  return kept.join(' | ');
+}
+
 export interface StoreIssueExportRow {
   issueNumber: string;
   issueDate: string;
@@ -85,7 +133,8 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
     'Store Incharge',
     'Lines',
     'Items Summary',
-    'Old Returned Qty',
+    'Old Returned Scrap Qty',
+    'Old Returned Holding (Reusable) Qty',
     'Purpose / Part Use',
     'Remarks',
   ];
@@ -98,10 +147,7 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
     .map((r, idx) => {
       const rowNum = idx + 2;
       const lineCount = r.lineCount ?? r.lines?.length ?? 0;
-      const oldRet = Number(
-        r.totalOldReturnedQty ??
-          (r.lines || []).reduce((acc, l) => acc + Number(l.oldItemReturnedQty || 0), 0),
-      );
+      const oldRet = splitOldReturned(r);
       return (
         `<row r="${rowNum}">` +
         inlineCell(`A${rowNum}`, r.issueNumber || '', 2) +
@@ -117,9 +163,10 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
         inlineCell(`K${rowNum}`, r.storeInchargeName || '—', 2) +
         numberCell(`L${rowNum}`, lineCount, 4) +
         inlineCell(`M${rowNum}`, r.itemSummary || '—', 2) +
-        numberCell(`N${rowNum}`, oldRet, 4) +
-        inlineCell(`O${rowNum}`, r.purpose || '—', 2) +
-        inlineCell(`P${rowNum}`, r.remarks || '—', 2) +
+        numberCell(`N${rowNum}`, oldRet.scrap, 4) +
+        numberCell(`O${rowNum}`, oldRet.holding, 4) +
+        inlineCell(`P${rowNum}`, r.purpose || '—', 2) +
+        inlineCell(`Q${rowNum}`, r.remarks || '—', 2) +
         '</row>'
       );
     })
@@ -147,15 +194,16 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[]): Blob {
     <col min="11" max="11" width="18" customWidth="1"/>
     <col min="12" max="12" width="9" customWidth="1"/>
     <col min="13" max="13" width="38" customWidth="1"/>
-    <col min="14" max="14" width="16" customWidth="1"/>
-    <col min="15" max="15" width="26" customWidth="1"/>
-    <col min="16" max="16" width="28" customWidth="1"/>
+    <col min="14" max="14" width="18" customWidth="1"/>
+    <col min="15" max="15" width="22" customWidth="1"/>
+    <col min="16" max="16" width="26" customWidth="1"/>
+    <col min="17" max="17" width="28" customWidth="1"/>
   </cols>
   <sheetData>
     <row r="1" ht="24" customHeight="1">${summaryHeaderCells}</row>
     ${summaryRowsXml}
   </sheetData>
-  <autoFilter ref="A1:P${lastSummaryRow}"/>
+  <autoFilter ref="A1:Q${lastSummaryRow}"/>
 </worksheet>`;
 
   const lineHeaders = [
@@ -348,17 +396,15 @@ export function buildStoreIssuesCsv(rows: StoreIssueExportRow[]): string {
     'Store Incharge',
     'Lines',
     'Items Summary',
-    'Old Returned Qty',
+    'Old Returned Scrap Qty',
+    'Old Returned Holding (Reusable) Qty',
     'Purpose / Part Use',
     'Remarks',
   ];
   const lines = [
     headers.map(csvCell).join(','),
     ...rows.map((r) => {
-      const oldRet = Number(
-        r.totalOldReturnedQty ??
-          (r.lines || []).reduce((acc, l) => acc + Number(l.oldItemReturnedQty || 0), 0),
-      );
+      const oldRet = splitOldReturned(r);
       return [
         r.issueNumber,
         r.issueDate,
@@ -373,7 +419,8 @@ export function buildStoreIssuesCsv(rows: StoreIssueExportRow[]): string {
         r.storeInchargeName || '',
         r.lineCount ?? r.lines?.length ?? 0,
         r.itemSummary || '',
-        oldRet,
+        oldRet.scrap,
+        oldRet.holding,
         r.purpose || '',
         r.remarks || '',
       ]

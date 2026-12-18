@@ -1,9 +1,12 @@
 import dayjs from 'dayjs';
 import {
+  WHATSAPP_CREDIT_LINE_RE,
+  buildWhatsAppShareUrl,
   getCompanyName,
-  openWhatsAppWithTemplate,
   renderWhatsAppTemplate,
+  resolveWhatsAppTemplate,
 } from './whatsappTemplateRenderer';
+import { joinPurposeRemarks } from './storeIssueExport';
 
 export interface StoreIssueWhatsAppLineInput {
   itemCode?: string;
@@ -11,6 +14,8 @@ export interface StoreIssueWhatsAppLineInput {
   quantity: number;
   uomCode?: string;
   oldItemReturnedQty?: number;
+  /** SCRAP (damaged) or HOLDING (reusable, stocked back into the store); unset reads as SCRAP. */
+  oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | string | null;
   lastIssuedSummary?: string;
   remainingStock?: number;
   remainingStockUom?: string;
@@ -64,6 +69,25 @@ export function formatLastIssuedSummaryForWhatsApp(rawSummary?: string): string 
     .join('\n');
 }
 
+/** "Old Returned (Holding): 1 SET" or "Old Returned (Scrap): 1 SET"; '' when nothing was returned. */
+export function formatOldReturnedForWhatsApp(l: StoreIssueWhatsAppLineInput): string {
+  const qty = Number(l.oldItemReturnedQty || 0);
+  if (qty <= 0) return '';
+  const condition = l.oldItemReturnCondition === 'HOLDING' ? 'Holding' : 'Scrap';
+  return `Old Returned (${condition}): ${fmtNum(qty)} ${l.uomCode || ''}`.trimEnd();
+}
+
+/**
+ * Saved SIN templates from before return conditions may say "Old Scrap Returned"
+ * or use {old_scrap_returned}. Both now map to the condition-aware {old_returned}.
+ */
+export function normalizeLegacySinTemplate(template: string): string {
+  return template
+    .replace(/[*_]*Old\s+Scrap\s+Returned[*_]*\s*:?\s*[*_]*\s*\{old_scrap_returned\}/gi, '{old_returned}')
+    .replace(/\{old_scrap_returned\}/gi, '{old_returned}')
+    .replace(/Old\s+Scrap\s+Returned/gi, 'Old Returned');
+}
+
 export function buildStoreIssueWhatsAppReplacements(
   input: StoreIssueWhatsAppInput,
 ): Record<string, string> {
@@ -80,10 +104,8 @@ export function buildStoreIssueWhatsAppReplacements(
       ? lines
           .map((l, idx) => {
             const label = [l.itemCode, l.itemName].filter(Boolean).join(' — ') || 'Store Item';
-            const retPart =
-              Number(l.oldItemReturnedQty || 0) > 0
-                ? ` | Old Scrap Returned: ${fmtNum(l.oldItemReturnedQty)} ${l.uomCode || ''}`.trimEnd()
-                : '';
+            const ret = formatOldReturnedForWhatsApp(l);
+            const retPart = ret ? ` | ${ret}` : '';
             return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${l.uomCode || 'PCS'}${retPart}`;
           })
           .join('\n')
@@ -113,10 +135,16 @@ export function buildStoreIssueWhatsAppReplacements(
           .join('\n')
       : '—';
 
-  const remarksCombined = [input.purpose, input.remarks]
-    .map((s) => String(s || '').trim())
-    .filter(Boolean)
-    .join(' | ');
+  // Purpose and remarks without repeating a phrase ("New Setting" + "New Setting Part Change").
+  const remarksCombined = joinPurposeRemarks(input.purpose, input.remarks);
+
+  const oldReturnedLines = lines
+    .map((l, idx) => {
+      const ret = formatOldReturnedForWhatsApp(l);
+      if (!ret) return '';
+      return lines.length > 1 ? `${idx + 1}. ${l.itemCode || l.itemName || 'Item'} — ${ret}` : ret;
+    })
+    .filter(Boolean);
 
   return {
     company: input.companyName || getCompanyName(),
@@ -131,20 +159,33 @@ export function buildStoreIssueWhatsAppReplacements(
     last_issued_summary: lastIssuedText,
     remaining_stock: remainingStockText,
     remarks: remarksCombined || '—',
+    old_returned: oldReturnedLines.join('\n') || '—',
   };
 }
 
 export function buildStoreIssueWhatsAppMessage(input: StoreIssueWhatsAppInput): string {
-  return renderWhatsAppTemplate('[SIN-ISSUE]', buildStoreIssueWhatsAppReplacements(input));
+  // Saved template (or the default), upgraded from legacy "Old Scrap Returned" wording first.
+  const template = normalizeLegacySinTemplate(resolveWhatsAppTemplate('[SIN-ISSUE]'));
+  return renderWhatsAppTemplate(template, buildStoreIssueWhatsAppReplacements(input), false, {
+    signature: WHATSAPP_CREDIT_LINE_RE.test(template),
+  });
 }
 
 export function shareStoreIssueOnWhatsApp(
   input: StoreIssueWhatsAppInput,
   phone?: string,
 ): string {
-  return openWhatsAppWithTemplate(
-    '[SIN-ISSUE]',
-    buildStoreIssueWhatsAppReplacements(input),
-    phone,
-  );
+  const text = buildStoreIssueWhatsAppMessage(input);
+  if (!text) return '';
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+  } catch {
+    // Ignore clipboard errors
+  }
+  if (typeof window !== 'undefined') {
+    window.open(buildWhatsAppShareUrl(text, phone), '_blank', 'noopener,noreferrer');
+  }
+  return text;
 }

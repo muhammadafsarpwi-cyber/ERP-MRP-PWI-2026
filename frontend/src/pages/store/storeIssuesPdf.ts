@@ -7,6 +7,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { getCompanyName } from '../../utils/companyProfile';
 import type { StoreIssueExportRow } from '../../utils/storeIssueExport';
+import { formatOldReturnedSplit, joinPurposeRemarks } from '../../utils/storeIssueExport';
 
 const PKT = 'Asia/Karachi';
 
@@ -96,15 +97,15 @@ export function exportStoreIssuesPdf(rows: StoreIssueExportRow[], options: Store
       r.storeName || '',
       destination,
       items || '—',
-      r.totalOldReturnedQty ? fmtQty(r.totalOldReturnedQty) : '—',
+      formatOldReturnedSplit(r, (n) => fmtQty(n)),
       people,
-      [r.purpose, r.remarks].filter(Boolean).join(' | '),
+      joinPurposeRemarks(r.purpose, r.remarks),
     ];
   });
 
   autoTable(doc, {
     startY: options.filterSummary ? 80 : 68,
-    head: [['SIN No.', 'Date', 'Status', 'Store', 'Destination', 'Issued Item(s)', 'Scrap Ret.', 'Personnel', 'Purpose / Remarks']],
+    head: [['SIN No.', 'Date', 'Status', 'Store', 'Destination', 'Issued Item(s)', 'Old Returned', 'Personnel', 'Purpose / Remarks']],
     body,
     theme: 'grid',
     styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 3, valign: 'top', overflow: 'linebreak', textColor: [30, 41, 59] },
@@ -117,7 +118,7 @@ export function exportStoreIssuesPdf(rows: StoreIssueExportRow[], options: Store
       3: { cellWidth: 70 },
       4: { cellWidth: 95 },
       5: { cellWidth: 'auto' },
-      6: { cellWidth: 44, halign: 'right' },
+      6: { cellWidth: 62, halign: 'right' },
       7: { cellWidth: 95 },
       8: { cellWidth: 90 },
     },

@@ -76,6 +76,8 @@ import { shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
 import {
   buildStoreIssuesXlsxBlob,
   buildStoreIssuesCsv,
+  formatOldReturnedSplit,
+  joinPurposeRemarks,
   triggerDownloadBlob,
   type StoreIssueExportRow,
 } from '../../utils/storeIssueExport';
@@ -1030,6 +1032,7 @@ const StoreIssues: React.FC = () => {
           quantity: Number(l.quantity || 0),
           uomCode: l.uomCode,
           oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
+          oldItemReturnCondition: l.oldItemReturnCondition || null,
           lastIssuedSummary: l.lastIssuedSummary,
           remainingStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
           remainingStockUom: l.uomCode,
@@ -1077,6 +1080,7 @@ const StoreIssues: React.FC = () => {
         quantity: Number(l.quantity || 0),
         uomCode: l.uomCode,
         oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
+        oldItemReturnCondition: l.oldItemReturnCondition ?? 'SCRAP',
         lastIssuedSummary: l.partUsageSnapshot || 'First time issuing this part to this machine',
         remainingStock:
           l.availableStock !== undefined
@@ -1356,8 +1360,8 @@ const StoreIssues: React.FC = () => {
         <td>${esc([r.sectionName, r.departmentName].filter(Boolean).join(' / ') || '—')}<div style="font-size:10px;color:#1d4ed8;">${esc(r.machineAllocation)}</div></td>
         <td>${esc(r.itemSummary || '—')}</td>
         <td style="white-space:nowrap;">Op: ${esc(r.operatorName || '—')}<br/>SI: ${esc(r.shiftInchargeName || '—')}<br/>SK: ${esc(r.storeInchargeName || '—')}</td>
-        <td style="text-align:right;">${Number(r.totalOldReturnedQty || 0).toLocaleString()}</td>
-        <td>${esc(r.purpose || r.remarks || '—')}</td>
+        <td style="text-align:right;">${esc(formatOldReturnedSplit(r))}</td>
+        <td>${esc(joinPurposeRemarks(r.purpose, r.remarks) || '—')}</td>
       </tr>`,
       )
       .join('');
@@ -1387,8 +1391,8 @@ const StoreIssues: React.FC = () => {
             <th>Section / Dept / Machine</th>
             <th>Issued Item(s)</th>
             <th>Personnel</th>
-            <th style="text-align:right;">Scrap Ret.</th>
-            <th>Purpose</th>
+            <th style="text-align:right;">Old Returned</th>
+            <th>Purpose / Remarks</th>
           </tr>
         </thead>
         <tbody>

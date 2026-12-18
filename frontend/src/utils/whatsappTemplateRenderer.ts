@@ -1008,6 +1008,7 @@ export const WHATSAPP_TEMPLATE_REGISTRY: readonly WhatsAppTemplateDefinition[] =
       '{items}',
       '{last_issued_summary}',
       '{remaining_stock}',
+      '{old_returned}',
       '{remarks}',
       '{operator_name}',
       '{generated_by}',
