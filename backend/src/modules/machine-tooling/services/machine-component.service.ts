@@ -19,6 +19,7 @@ import {
   MachineComponentQueryDto,
 } from '../dto';
 import { computeChangeCumulativeLife, fetchLiveMachineCounters } from './tool-life-calc.helper';
+import { ensureToolRunSlotSchema } from './tool-run-schema';
 
 export interface ComponentHistoryStats {
   expectedLifeQuantity: number | null;
@@ -134,14 +135,12 @@ export class MachineComponentService implements OnModuleInit {
            AND (max_threshold IS NULL OR max_threshold <= 0)
       `);
 
-      // 4. Scope component_changes uniqueness per machine + component so multi-machine components stay conflict-free
-      await mgr.query(`ALTER TABLE component_changes DROP CONSTRAINT IF EXISTS uq_component_changes_single_active`);
-      await mgr.query(`DROP INDEX IF EXISTS uq_component_changes_single_active`);
-      await mgr.query(`
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_component_changes_single_active
-          ON component_changes (company_id, machine_id, component_id)
-          WHERE (closed_at IS NULL AND is_active = true)
-      `);
+      // 4. One open run per machine + component + SLOT (H2). This used to re-create the
+      //    legacy per-component index `uq_component_changes_single_active` on every start,
+      //    which undid the per-slot index and made SIN posting fail with a duplicate key
+      //    whenever one line mounted several slots (e.g. qty 2 -> "Unit 1", "Unit 2").
+      //    Both services now converge on the same per-slot schema.
+      await ensureToolRunSlotSchema(mgr);
       await mgr.query(`ALTER TABLE component_changes DROP CONSTRAINT IF EXISTS uq_component_changes_change`);
       await mgr.query(`DROP INDEX IF EXISTS uq_component_changes_change`);
       await mgr.query(`

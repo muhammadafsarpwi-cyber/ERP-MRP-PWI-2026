@@ -38,6 +38,29 @@ export const TOOL_RUN_SLOT_SCHEMA_SQL: string[] = [
     WHERE numbered.id = cc.id AND cc.run_number IS NULL`,
 ];
 
+const SLOT_ACTIVE_INDEX_SQL = TOOL_RUN_SLOT_SCHEMA_SQL.find((sql) =>
+  sql.includes('uq_component_changes_single_active_slot') && sql.includes('CREATE UNIQUE INDEX'),
+)!;
+
+/**
+ * Self-heal for posting: the legacy per-component index
+ * `uq_component_changes_single_active` (one open run per machine + component)
+ * rejects a second open run on another slot of the same machine, e.g. a
+ * qty-2 SIN line that mounts "Unit 1" and "Unit 2". If it is still present,
+ * replace it with the per-slot index. A cheap catalogue lookup when the schema
+ * is already correct; safe inside the posting transaction.
+ */
+export async function ensureSlotScopedActiveRunIndex(runner: { query: (sql: string) => Promise<any> }): Promise<boolean> {
+  const rows = await runner.query(
+    `SELECT indexname FROM pg_indexes WHERE tablename = 'component_changes' AND indexname = 'uq_component_changes_single_active' LIMIT 1`,
+  );
+  if (!Array.isArray(rows) || rows[0]?.indexname !== 'uq_component_changes_single_active') return false;
+  await runner.query(`ALTER TABLE component_changes DROP CONSTRAINT IF EXISTS uq_component_changes_single_active`);
+  await runner.query(`DROP INDEX IF EXISTS uq_component_changes_single_active`);
+  await runner.query(SLOT_ACTIVE_INDEX_SQL);
+  return true;
+}
+
 export async function ensureToolRunSlotSchema(runner: { query: (sql: string) => Promise<any> }): Promise<void> {
   for (const sql of TOOL_RUN_SLOT_SCHEMA_SQL) {
     await runner.query(sql);

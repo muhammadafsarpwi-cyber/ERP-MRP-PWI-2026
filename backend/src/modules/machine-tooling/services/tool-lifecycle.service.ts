@@ -38,7 +38,7 @@ import {
   fetchLiveMachineCounters,
   resolveComponentLifeSpec,
 } from './tool-life-calc.helper';
-import { ensureToolRunSlotSchema } from './tool-run-schema';
+import { ensureSlotScopedActiveRunIndex, ensureToolRunSlotSchema } from './tool-run-schema';
 import {
   ComponentLifeUnit,
   componentLifeAlarm,
@@ -251,6 +251,13 @@ export class ToolLifecycleService implements OnModuleInit {
     const itemRepo = em.getRepository(Item);
 
     const result = { closedCount: 0, startedCount: 0, machineCode: null as string | null, runs: [] as Array<{ machineId: string; itemId: string; slotLabel: string | null; runNumber: number; closedRunNumber: number | null }> };
+
+    // Runs are unique per machine + component + slot. A database still carrying the legacy
+    // per-component index would reject the second slot's run with a duplicate key, so swap it
+    // for the per-slot index first (no-op once the schema is right).
+    if (await ensureSlotScopedActiveRunIndex(em)) {
+      this.logger.warn('Replaced legacy uq_component_changes_single_active with the per-slot active run index.');
+    }
 
     // Legacy fallback: SINs that only carry "Machine: CODE" in the header text.
     let headerMachineId: string | null = null;
