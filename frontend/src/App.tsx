@@ -1,4 +1,5 @@
 import React from 'react';
+import { ConfigProvider, theme } from 'antd';
 import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import MainLayout from './components/layout/MainLayout';
 import { installGlobalModalWindows, ModalWindowDock } from './components/shared/GlobalModalWindows';
@@ -387,7 +388,22 @@ const App: React.FC = () => {
       />
     </Routes>
   );
-  return <>{routes}<ModalWindowDock /></>;
+  const { token } = theme.useToken();
+  // Ant Design renders the tip beside the indicator, outside the card's token scope.
+  const spinStyle = {
+    '--erp-loader-gap': `${token.marginSM}px`,
+    '--erp-loader-line-height': token.lineHeight,
+    '--erp-tip-color': token.colorText,
+    '--erp-tip-size': `${token.fontSizeHeading4}px`,
+    '--erp-tip-margin': `${token.marginXS}px`,
+    '--erp-tip-padding': `${token.paddingLG}px`,
+  } as React.CSSProperties;
+  return (
+    <ConfigProvider spin={{ style: spinStyle }}>
+      {routes}
+      <ModalWindowDock />
+    </ConfigProvider>
+  );
 };
 
 export default App;

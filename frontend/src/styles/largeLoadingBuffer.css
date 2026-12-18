@@ -1,0 +1,82 @@
+.erp-executive-loader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.erp-orbital-indicator > .erp-executive-loader {
+  display: none;
+}
+
+/* A small standalone Spin stays compact. Nested and fullscreen Spins are overlays. */
+.ant-spin.ant-spin-spinning:has(> .erp-orbital-indicator):not(.ant-btn *, .ant-select *):is(
+  :not(.ant-spin-sm),
+  .ant-spin-nested-loading > div > .ant-spin,
+  .ant-spin-fullscreen > .ant-spin
+) {
+  display: grid;
+  grid-template-columns: minmax(0, 460px);
+  grid-template-rows: repeat(4, auto);
+  place-content: center;
+  row-gap: var(--erp-loader-gap, 12px);
+  width: 100%;
+  padding: 12px;
+  line-height: var(--erp-loader-line-height, normal);
+  font-size: inherit;
+  min-height: 360px;
+
+  &::before {
+    display: none;
+  }
+
+  /* Remove Ant's fixed dot box and the old wheel offsets from layout. */
+  & > .erp-orbital-indicator {
+    display: contents !important;
+    position: static !important;
+    line-height: inherit !important;
+  }
+
+  & > .erp-orbital-indicator > :not(.erp-executive-loader) {
+    display: none !important;
+  }
+
+  /* Share row two with Ant's live tip, including wrapped and rich text. */
+  & > .erp-orbital-indicator > .erp-executive-loader {
+    display: grid;
+    grid-area: 1 / 1 / 5 / 2;
+    grid-template-rows: subgrid;
+  }
+
+  &:has(> .ant-spin-text) .erp-executive-heading {
+    display: none;
+  }
+
+  /* The compact Spin rule also targets descendant SVGs. */
+  &.ant-spin-sm .erp-executive-loader svg {
+    width: 100% !important;
+    height: 100% !important;
+  }
+
+  & > .ant-spin-text {
+    position: static;
+    grid-area: 2 / 1;
+    z-index: 1;
+    padding: 0 var(--erp-tip-padding, 24px) !important;
+    margin-top: var(--erp-tip-margin, 8px);
+    color: var(--erp-tip-color, inherit) !important;
+    font-size: var(--erp-tip-size, 20px);
+    font-weight: 700;
+    text-shadow: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Reserve room while a short or empty table is loading. */
+.ant-spin-nested-loading:has(> div > .ant-spin-spinning > .erp-orbital-indicator) {
+  min-height: 360px;
+}
+
+.ant-spin-nested-loading:has(> div > .ant-spin-spinning > .erp-orbital-indicator)
+  > .ant-spin-container > .ant-table .ant-table-placeholder {
+  visibility: hidden;
+}

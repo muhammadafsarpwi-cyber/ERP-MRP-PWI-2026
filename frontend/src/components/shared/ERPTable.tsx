@@ -10,10 +10,9 @@ import {
   EditOutlined,
   DeleteOutlined,
   PrinterOutlined,
-  LoadingOutlined,
 } from '@ant-design/icons';
 import EmptyState from './EmptyState';
-import { OrbitalDualRingLoader, TableEmptyLoadingState } from './LoadingState';
+import { OrbitalDualRingLoader } from './LoadingState';
 import DeleteConfirmModal from './DeleteConfirmModal';
 import { markManualRefreshWindow } from '../../services/tabSessionCache';
 
@@ -80,30 +79,7 @@ export function ERPTable<T extends object = any>({
           ...(typeof pagination === 'object' ? pagination : {}),
         };
 
-  const isTableSpinning = Boolean(
-    typeof restProps.loading === 'object'
-      ? restProps.loading?.spinning !== false
-      : restProps.loading
-  );
-
-  const hasTableData = Boolean(
-    restProps.dataSource && Array.isArray(restProps.dataSource) && restProps.dataSource.length > 0
-  );
-
-  // Standardized enterprise empty state (dynamically renders prominent 2027 neon loader when loading with 0 rows)
   const resolvedLocale = React.useMemo(() => {
-    if (isTableSpinning && !hasTableData) {
-      return {
-        emptyText: (
-          <TableEmptyLoadingState
-            title={loadingTitle || 'Loading Records...'}
-            subtitle={loadingSubtitle || 'Retrieving real-time data directly from database...'}
-          />
-        ),
-        ...locale,
-      };
-    }
-
     return {
       emptyText: (
         <EmptyState
@@ -115,7 +91,7 @@ export function ERPTable<T extends object = any>({
       ),
       ...locale,
     };
-  }, [isTableSpinning, hasTableData, loadingTitle, loadingSubtitle, emptyText, emptyTitle, emptyDescription, emptyActionLabel, onEmptyAction, locale]);
+  }, [emptyText, emptyTitle, emptyDescription, emptyActionLabel, onEmptyAction, locale]);
 
   // Standardized enterprise scrolling with sticky header & internal mouse wheel scroll.
   // IMPORTANT: Do NOT use calc() or viewport-relative values for scroll.y —
@@ -178,55 +154,17 @@ export function ERPTable<T extends object = any>({
     });
   }, [restProps.columns]);
 
-  // Prominent circular rotating loading spinner positioned directly in foreground
+  // Use the same Spin overlay for the initial query and subsequent refreshes.
   const resolvedLoading = React.useMemo(() => {
     if (!restProps.loading) return false;
-    const baseConfig = typeof restProps.loading === 'object' ? restProps.loading : { spinning: !!restProps.loading };
-
-    // When there is no table data yet, resolvedLocale renders TableEmptyLoadingState directly
-    if (!hasTableData) {
-      return false;
-    }
-
+    const config = typeof restProps.loading === 'object' ? restProps.loading : {};
     return {
+      ...config,
       size: 'large' as const,
-      spinning: true,
-      indicator: (
-        <div
-          style={{
-            display: 'inline-flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px 24px',
-            background: 'transparent',
-            border: 'none',
-            boxShadow: 'none',
-            zIndex: 999,
-          }}
-        >
-          <OrbitalDualRingLoader size="default" />
-          <span
-            style={{
-              marginTop: 12,
-              fontWeight: 700,
-              fontSize: 14,
-              color: 'var(--theme-text, #1e293b)',
-              letterSpacing: '-0.01em',
-            }}
-          >
-            {loadingTitle || 'Loading Records...'}
-          </span>
-          <div className="erp-loading-meta-badge" style={{ marginTop: 8, fontSize: 10 }}>
-            <span className="erp-loading-pulse-dot" />
-            <span>LIVE DATABASE QUERY</span>
-          </div>
-        </div>
-      ),
-      ...baseConfig,
+      tip: config.tip || loadingTitle,
+      indicator: <OrbitalDualRingLoader subtitle={loadingSubtitle} />,
     };
-  }, [restProps.loading, loadingTitle, hasTableData]);
-
+  }, [restProps.loading, loadingTitle, loadingSubtitle]);
   const resolvedRowClassName = React.useCallback(
     (record: T, index: number, indent: number) => {
       const custom = typeof rowClassName === 'function'
@@ -897,4 +835,3 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
 };
 
 export default ERPTable;
-
