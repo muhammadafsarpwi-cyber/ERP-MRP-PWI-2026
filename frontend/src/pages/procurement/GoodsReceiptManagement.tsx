@@ -1259,11 +1259,35 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   return (
     <>
       {store ? (
-        <StoreVoucherRegister kind="receipt" endpoint={receiptEndpoint} headers={storeReceipts}
-          loading={loading || !divisionFilter.ready} refresh={fetchData} actions={renderReceiptActions}
-          create={canCreateReceipt && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
-            Create Goods Receipt
-          </Button>} />
+        <div className="pwi-store-grn" style={{ display: 'contents' }}>
+          {/* Only the first row of the register grid contains the four spotlight cards.
+              Override their inline solid-surface colors without changing the shared register. */}
+          <style>{`
+            .pwi-store-grn > div > .ant-row:first-child > .ant-col > .ant-card {
+              background: ${token.colorBgElevated} !important;
+              border: 1px solid ${token.colorBorderSecondary} !important;
+              font-variant-numeric: tabular-nums;
+            }
+            .pwi-store-grn > div > .ant-row:first-child > .ant-col:first-child > .ant-card {
+              background: ${token.colorPrimaryBg} !important;
+            }
+            .pwi-store-grn > div > .ant-row:first-child > .ant-col > .ant-card > .ant-card-body > div {
+              color: ${token.colorText} !important;
+            }
+            .pwi-store-grn > div > .ant-row:first-child > .ant-col > .ant-card > .ant-card-body > div:first-child {
+              border-inline-start: 3px solid ${token.colorPrimary};
+              padding-inline-start: ${token.paddingXS}px;
+            }
+            .pwi-store-grn > div > .ant-row:first-child > .ant-col > .ant-card > .ant-card-body > span {
+              color: ${token.colorTextSecondary} !important;
+            }
+          `}</style>
+          <StoreVoucherRegister kind="receipt" endpoint={receiptEndpoint} headers={storeReceipts}
+            loading={loading || !divisionFilter.ready} refresh={fetchData} actions={renderReceiptActions}
+            create={canCreateReceipt && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+              Create Goods Receipt
+            </Button>} />
+        </div>
       ) : <>
       <PageHeader
         icon={<InboxOutlined />}
