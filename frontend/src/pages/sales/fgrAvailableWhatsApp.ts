@@ -156,13 +156,10 @@ export function buildFgrAvailableDispatchWhatsApp(params: {
       group.items.forEach((it, iIdx) => {
         const l = lineOf(it);
         const packs = l.packs.count > 0 ? `${formatNumber(l.packs.count, 2)} ${l.packs.unit} / ` : '';
-        // "1. *CCD-FGR-001* 5 MM PVC 2P Outer Casing" then
-        // "   ▪ 6 Coils / 3,000 M __ Weight: 133.5 KG" (weight left out when unknown).
-        const name = clean(it.itemName);
-        lines.push(`${iIdx + 1}. *${clean(it.itemCode)}*${name ? ` ${name}` : ''}`);
-        lines.push(
-          `   ▪ ${packs}${formatNumber(it.readyQty, 2)} ${l.unit}${l.weightKg > 0 ? ` __ Weight: ${formatNumber(l.weightKg, 2)} KG` : ''}`,
-        );
+        // "1. 5 MM PVC 2P Outer Casing" then "   ▪ 6 Coils / 3,000 M".
+        // Weight is reported once, as Total Weight in the totals.
+        lines.push(`${iIdx + 1}. ${clean(it.itemName) || clean(it.itemCode)}`);
+        lines.push(`   ▪ ${packs}${formatNumber(it.readyQty, 2)} ${l.unit}`);
       });
     });
   });
@@ -203,7 +200,8 @@ export function buildFgrAvailableDispatchWhatsApp(params: {
     template,
     {
       company: getCompanyName(),
-      warehouse: params.warehouse || 'FG Dispatch Warehouse',
+      // "FG Dispatch Warehouse · Control Cable Division": no "(DIV-002-CCD)" code, also in saved templates.
+      warehouse: clean(String(params.warehouse || 'FG Dispatch Warehouse').replace(/\s*\((?:DIV-[^)]*)\)/gi, '')),
       date: dayjs().format('DD-MMM-YYYY'),
       time: dayjs().format('hh:mm A'),
       items: lines.join('\n').trimStart() || 'No ready finished goods stock.',
