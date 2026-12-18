@@ -156,10 +156,12 @@ export function buildFgrAvailableDispatchWhatsApp(params: {
       group.items.forEach((it, iIdx) => {
         const l = lineOf(it);
         const packs = l.packs.count > 0 ? `${formatNumber(l.packs.count, 2)} ${l.packs.unit} / ` : '';
-        lines.push(`${iIdx + 1}. *${clean(it.itemCode)}*`);
-        lines.push(`• ${clean(it.itemName)}`);
+        // "1. *CCD-FGR-001* 5 MM PVC 2P Outer Casing" then
+        // "   ▪ 6 Coils / 3,000 M __ Weight: 133.5 KG" (weight left out when unknown).
+        const name = clean(it.itemName);
+        lines.push(`${iIdx + 1}. *${clean(it.itemCode)}*${name ? ` ${name}` : ''}`);
         lines.push(
-          `• ${packs}${formatNumber(it.readyQty, 2)} ${l.unit}${l.weightKg > 0 ? ` __ Weight: ${formatNumber(l.weightKg, 2)} KG` : ''}`,
+          `   ▪ ${packs}${formatNumber(it.readyQty, 2)} ${l.unit}${l.weightKg > 0 ? ` __ Weight: ${formatNumber(l.weightKg, 2)} KG` : ''}`,
         );
       });
     });
