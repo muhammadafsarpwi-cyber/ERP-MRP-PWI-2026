@@ -18,6 +18,8 @@ interface FgrAvailablePanelProps {
 }
 
 const fmt0 = (n: number) => formatDecimal(Number(n) || 0, 0);
+/** Coils / cartons: exact to 2 decimals (121.5 Coils is never shown as 122). */
+const fmtPack = (n: number) => formatDecimal(Number(n) || 0, 2);
 const fmtParts = (parts: Parameters<typeof formatQtyParts>[0]) => formatQtyParts(parts, (n) => formatDecimal(n, 0));
 
 /**
@@ -37,6 +39,11 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
   const setSearch = onSearchChange ?? setLocalSearch;
   const visible = useMemo(() => filterFgrRows(rows, search), [rows, search]);
   const summary = useMemo(() => summarizeFgr(visible), [visible]);
+  // Item-master weight per line (see applyFgrItemMasters), summed in KG.
+  const totalWeightKg = useMemo(
+    () => Math.round(visible.reduce((s, r) => s + (Number(r.readyWeightKg) || 0), 0) * 100) / 100,
+    [visible],
+  );
   const { token } = theme.useToken();
   /** Package units on screen: Coils (Control Cable), CTN (Spoke), or both in All Divisions. */
   const packUnits = useMemo(() => {
@@ -122,13 +129,13 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
         const pack = fgrPackUnitOf(r);
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-            <span style={{ fontWeight: 700 }}>{n > 0 ? `${fmt0(n)} ${pack}` : '—'}</span>
+            <span style={{ fontWeight: 700 }}>{n > 0 ? `${fmtPack(n)} ${pack}` : '—'}</span>
             {short > 0 && (
               <Tooltip
-                title={`Daily Packing Entry shows ${fmt0(n + short)} ${pack} packed and not dispatched, but the warehouse balance holds ${fmt0(short)} ${pack} (${fmt0(Number(r.shortfallQty) || 0)} ${fgrUnitOf(r)}) less. Usually another order's delivery took these ${packUnitWord(pack).toLowerCase()}.`}
+                title={`Daily Packing Entry shows ${fmtPack(n + short)} ${pack} packed and not dispatched, but the warehouse balance holds ${fmtPack(short)} ${pack} (${fmt0(Number(r.shortfallQty) || 0)} ${fgrUnitOf(r)}) less. Usually another order's delivery took these ${packUnitWord(pack).toLowerCase()}.`}
               >
                 <Tag color="orange" style={{ margin: 0, fontSize: 10.5, fontWeight: 700 }}>
-                  {fmt0(short)} {pack} short in warehouse
+                  {fmtPack(short)} {pack} short in warehouse
                 </Tag>
               </Tooltip>
             )}
@@ -171,7 +178,8 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
               </div>
               <div style={{ fontSize: 22, fontWeight: 800, color: '#0d9488', lineHeight: 1.2 }}>{fmtParts(summary.total)}</div>
               <div style={{ fontSize: 11, color: 'var(--inv-text-muted, #94a3b8)' }}>
-                {formatQtyParts(summary.packages.length > 0 ? summary.packages : [{ unit: packUnits[0], qty: 0 }], fmt0)} · {visible.length} lines · {summary.customers} customers / stock groups
+                {formatQtyParts(summary.packages.length > 0 ? summary.packages : [{ unit: packUnits[0], qty: 0 }], fmtPack)} · Total Weight:{' '}
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatDecimal(totalWeightKg, 2)} KG</span> · {visible.length} lines · {summary.customers} customers / stock groups
               </div>
             </div>
           </div>
@@ -183,7 +191,7 @@ const FgrAvailablePanel: React.FC<FgrAvailablePanelProps> = ({
                 style={{ margin: 0, padding: '3px 8px', fontSize: 12 }}
               >
                 <strong>{s.style}:</strong> {fmtParts(s.total)}
-                {s.cartons > 0 ? ` (${formatQtyParts(s.packages, fmt0)})` : ''}
+                {s.cartons > 0 ? ` (${formatQtyParts(s.packages, fmtPack)})` : ''}
               </Tag>
             ))}
           </div>

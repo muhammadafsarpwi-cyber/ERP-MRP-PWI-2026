@@ -77,6 +77,29 @@ export function fgrLinePacks(row: FgrRow, master?: FgrItemMaster | null): { coun
   return { count: round2(count), unit: label };
 }
 
+/**
+ * FGR rows with item-master math applied, for the table, summary, WhatsApp and
+ * every export alike: package count and warehouse shortfall per `fgrLinePacks`
+ * (Control Cable: metres ÷ metres per coil; Spoke: cartons recorded at packing)
+ * and weight per `fgrLineWeightKg`. Applying it twice gives the same rows.
+ */
+export function applyFgrItemMasters<T extends FgrRow>(rows: T[], itemMasters: Map<string, FgrItemMaster>): T[] {
+  return rows.map((r) => {
+    const master = itemMasters.get(String(r.itemId)) || null;
+    const packs = fgrLinePacks(r, master);
+    const short = fgrLinePacks(
+      { ...r, readyQty: Number(r.shortfallQty) || 0, readyCartons: Number(r.shortfallCartons) || 0 },
+      master,
+    );
+    return {
+      ...r,
+      readyCartons: packs.count,
+      shortfallCartons: short.count,
+      readyWeightKg: fgrLineWeightKg(r, master),
+    };
+  });
+}
+
 /** Units listed side by side, never added across units ("31,700 GRS · 881,750 M"). */
 const joinByUnit = (parts: Array<{ unit: string; qty: number }>, fallback: string): string => {
   const byUnit = new Map<string, number>();
