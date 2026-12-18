@@ -18,15 +18,19 @@ type Detail = Header & {
   remarks?: string; reason?: string; notes?: string; postedAt?: string; createdAt?: string;
   receivedByName?: string; inspectedByName?: string; returnedByName?: string; createdByName?: string;
   conditionCode?: string; currencyCode?: string; exchangeRate?: number;
-  po?: { currencyCode?: string; exchangeRate?: number }; lines?: RawLine[];
+  supplier?: { name?: string }; warehouse?: { name?: string };
+  requisitionCode?: string; prCode?: string; requisition?: { requisitionCode?: string };
+  po?: { poCode?: string; requisition?: { requisitionCode?: string }; requisitionCode?: string; currencyCode?: string; exchangeRate?: number }; lines?: RawLine[];
 };
 export type Line = {
   id: string; itemId: string; code: string; name: string; qty: number; unit: string;
+  unitRate?: number; accepted?: number;
   condition: string; value: number | null; remarks?: string;
 };
 export type Voucher = Header & {
   number: string; date: string; stamp: string; store: string; warehouseId?: string; storeId?: string;
   party: string; reference: string; division: string; personnel: string; notes: string; reason: string;
+  grn?: { code: string; number: string; pr?: string; po?: string; delivery?: string; currency: string };
   lines: Line[]; missing: boolean;
 };
 type Movement = { referenceId: string; itemId: string; direction: string; transactionType: string;
@@ -79,7 +83,16 @@ export async function loadVouchers(headers: Header[], endpoint: string, kind: Ki
     bounded(headers, signal, async header => {
       try {
         const result = await apiService.get<Detail | { data: Detail }>(endpoint + '/' + header.id, {}, { signal });
-        return { ...header, ...('data' in result ? result.data : result) } as Detail;
+        const detail = 'data' in result ? result.data : result;
+        const list = header as Detail;
+        if (!receipt) return { ...list, ...detail };
+        return {
+          ...list, ...detail,
+          supplierName: detail.supplierName || detail.supplier?.name || list.supplierName || list.supplier?.name,
+          warehouseName: detail.warehouseName || detail.warehouse?.name || list.warehouseName,
+          po: { ...list.po, ...detail.po, requisition: detail.po?.requisition?.requisitionCode
+            ? detail.po.requisition : list.po?.requisition },
+        };
       } catch { return header as Detail; }
     }),
     !receipt && permissions.costs && headers.some(h => h.status === 'POSTED')
@@ -112,7 +125,14 @@ export async function loadVouchers(headers: Header[], endpoint: string, kind: Ki
     const instant = new Date(d.postedAt || d.createdAt || '');
     const valid = Number.isFinite(instant.getTime());
     const date = (d.receiptDate || d.returnDate)?.slice(0, 10) || (valid ? pktDay(instant) : '—');
-    const rate = (d.currencyCode || d.po?.currencyCode || 'PKR').toUpperCase() === 'PKR'
+    const currency = (d.currencyCode || d.po?.currencyCode || 'PKR').toUpperCase();
+    const grn = receipt ? {
+      code: d.receiptCode || '—', number: d.grnNumber || '—', currency, delivery: d.deliveryNoteNumber,
+      pr: d.po?.requisition?.requisitionCode || d.po?.requisitionCode || d.requisition?.requisitionCode
+        || d.requisitionCode || d.prCode || d.notes?.match(/PR #([A-Z0-9-]+)/i)?.[1],
+      po: d.po?.poCode || d.poCode || d.notes?.match(/PO #([A-Z0-9-]+)/i)?.[1],
+    } : undefined;
+    const rate = currency === 'PKR'
       ? 1 : Number(d.exchangeRate || d.po?.exchangeRate);
     const lines = (d.lines || []).map((l): Line => {
       const item = l.item || items.get(l.itemId);
@@ -124,6 +144,7 @@ export async function loadVouchers(headers: Header[], endpoint: string, kind: Ki
         : condition && !usable(condition) ? 0 : null;
       return { id: l.id, itemId: l.itemId, code: item?.itemCode || '—', name: item?.name || l.description || 'Unlisted item',
         qty, unit: l.uom?.code || uoms.get(l.uomId || '') || item?.uomCode || '—',
+        ...(receipt && { accepted, unitRate: l.unitPrice == null ? undefined : Number(l.unitPrice) }),
         condition, value, remarks: l.remarks };
     });
     if (!receipt && d.status === 'POSTED') {
@@ -145,7 +166,7 @@ export async function loadVouchers(headers: Header[], endpoint: string, kind: Ki
       stamp: valid ? date + ' · ' + clock.format(instant) + ' PKT' : date,
       storeId: d.storeId, warehouseId: d.warehouseId || store?.warehouseId, store: d.warehouseName || store?.storeName || d.storeName || '—',
       party: (receipt ? d.supplierName : departments.find(p => p.id === (d.fromDepartmentId || d.departmentId))?.name) || '—',
-      division: d.divisionName || '—', reference: receipt ? [d.receiptCode, d.poCode, d.deliveryNoteNumber].filter(Boolean).join(' · ') : d.issueNumber || '',
+      division: d.divisionName || '—', grn, reference: grn ? [grn.pr, grn.po].filter(Boolean).join(' → ') : d.issueNumber || '',
       personnel: (receipt ? d.receivedByName : d.returnedByName) || d.createdByName || '—',
       reason: (receipt ? d.inspectedByName : d.reason) || '—', notes: d.notes || d.remarks || '—',
       lines, missing: !Array.isArray(d.lines),

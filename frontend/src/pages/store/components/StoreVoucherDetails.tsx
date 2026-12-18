@@ -42,7 +42,7 @@ function StockBreakdown({ row }: { row: Voucher }) {
     });
     return () => request.abort();
   }, [row, readStore, readInventory]);
-  return <div style={{ width: 'min(510px, calc(100vw - 56px))', fontVariantNumeric: 'tabular-nums' }}>
+  return <div style={{ width: row.grn ? 'min(660px, calc(100vw - 56px))' : 'min(510px, calc(100vw - 56px))', fontVariantNumeric: 'tabular-nums' }}>
     <strong>{row.number} · {row.store}</strong>
     <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, marginBlock: token.marginXS }}>
       {stock ? 'Available warehouse stock' : 'Checking warehouse stock…'}
@@ -50,14 +50,16 @@ function StockBreakdown({ row }: { row: Voucher }) {
     <div style={{ maxHeight: '48vh', overflowY: 'auto' }}>
       {row.lines.map(line => {
         const balance = stock?.get(line.itemId);
-        return <div key={line.id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto auto',
+        return <div key={line.id} style={{ display: 'grid', gridTemplateColumns: row.grn ? 'minmax(130px, 1fr) repeat(3, minmax(110px, auto))' : 'minmax(0, 1fr) auto auto',
           gap: token.marginSM, alignItems: 'center', paddingBlock: token.paddingXS,
           borderTop: `1px solid ${token.colorBorderSecondary}` }}>
           <div style={{ overflowWrap: 'anywhere' }}>
             <div style={{ fontSize: token.fontSizeSM, color: token.colorPrimaryText }}>{line.code}</div>
             <strong>{line.name}</strong>
           </div>
-          <div>{formatSin(line.qty)} {line.unit}<div style={{ fontSize: token.fontSizeSM }}>{pretty(line.condition)}</div></div>
+          <div>{row.grn && <><small>Received</small><br /></>}{formatSin(line.qty)} {line.unit}<div style={{ fontSize: token.fontSizeSM }}>{pretty(line.condition)}</div></div>
+          {row.grn && <div style={{ textAlign: 'right' }}><small>Unit Rate ({row.grn.currency})</small><br />
+            {amount(line.unitRate ?? null)}</div>}
           <div style={{ textAlign: 'right' }}><small>Available</small><br />
             <strong>{!stock ? '…' : balance?.available == null ? 'Unavailable'
               : formatSin(Number(balance.available)) + ' ' + (balance.uomCode || line.unit)}</strong>
@@ -125,12 +127,14 @@ export function VoucherDetails({ row, receipt, close, actions }: {
       <div style={{ display: 'grid', gap: token.marginLG, marginBottom: token.marginLG,
         gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 450px), 1fr))' }}>
         {card(receipt ? 'Voucher & Source' : 'Voucher & Destination', <FileTextOutlined />, [
-          [receipt ? 'GRN #' : 'Return #', row.number], ['Date & Time (PKT)', row.stamp],
+          ...(row.grn ? [['Receipt Code', row.grn.code], ['GRN Number', row.grn.number],
+            ['Division', row.division]] : [['Return #', row.number]]) as [string, string][], ['Date & Time (PKT)', row.stamp],
           [receipt ? 'Supplier' : 'Returning Department', row.party], ['Destination Store', row.store],
-          [receipt ? 'Receipt / PO / Delivery Note' : 'Issue Note', row.reference],
+          [receipt ? 'PR → PO Reference' : 'Issue Note', row.reference],
         ])}
         {card('Personnel & Notes', <UserOutlined />, [
           [receipt ? 'Received By' : 'Returned By', row.personnel], [receipt ? 'Inspected By' : 'Reason', row.reason],
+          ...(row.grn ? [['Delivery Note', row.grn.delivery || '—'], ['Value Basis', 'Accepted quantity before tax']] : []) as [string, string][],
           ['Remarks', row.notes],
         ])}
       </div>
@@ -141,8 +145,10 @@ export function VoucherDetails({ row, receipt, close, actions }: {
           { title: 'Item Description', dataIndex: 'name', render: (name, line) => <><strong>{name}</strong>
             {line.remarks && <div style={{ color: token.colorTextSecondary }}>{line.remarks}</div>}</> },
           { title: 'UOM', dataIndex: 'unit', width: 80 },
-          { title: qtyLabel + ' Qty', dataIndex: 'qty', width: 136, align: 'right', render: formatSin },
-          { title: receipt ? 'Value Basis' : 'Condition', width: 130, render: (_, l) => <Tag>{receipt ? 'Accepted' : pretty(l.condition)}</Tag> },
+          { title: qtyLabel + ' Qty', dataIndex: 'qty', width: 136, align: 'right', render: (qty, l) => <>{formatSin(qty)}
+            {receipt && l.accepted != null && l.accepted !== qty && <div>Accepted {formatSin(l.accepted)}</div>}</> },
+          { title: receipt ? 'Unit Rate (' + row.grn?.currency + ')' : 'Condition', width: 130,
+            align: receipt ? 'right' : undefined, render: (_, l) => receipt ? amount(l.unitRate ?? null) : <Tag>{pretty(l.condition)}</Tag> },
           { title: 'Value (PKR)', dataIndex: 'value', align: 'right', width: 155, render: amount },
         ]} summary={() => <Table.Summary.Row style={{ fontWeight: 700, background: token.colorFillAlter }}>
           <Table.Summary.Cell index={0} colSpan={4}>Total</Table.Summary.Cell>

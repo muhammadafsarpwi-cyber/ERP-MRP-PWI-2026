@@ -361,6 +361,16 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     return names;
   }, [allowedReceipts, suppliers]);
 
+  const storeReceipts = useMemo(() => {
+    if (!store) return allowedReceipts;
+    const destinations = new Map(warehouses.map(w => [w.id, w.name]));
+    return allowedReceipts.map(row => ({
+      ...row,
+      supplierName: row.supplierName || row.supplier?.name || supplierNames.get(row.supplierId ?? ''),
+      warehouseName: row.warehouseName || destinations.get(row.warehouseId ?? ''),
+    }));
+  }, [store, allowedReceipts, supplierNames, warehouses]);
+
   const draftSupplierOptions = useMemo(() => {
     const options = new Map<string, string>();
     for (const receipt of allowedReceipts) {
@@ -1249,7 +1259,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   return (
     <>
       {store ? (
-        <StoreVoucherRegister kind="receipt" endpoint={receiptEndpoint} headers={allowedReceipts}
+        <StoreVoucherRegister kind="receipt" endpoint={receiptEndpoint} headers={storeReceipts}
           loading={loading || !divisionFilter.ready} refresh={fetchData} actions={renderReceiptActions}
           create={canCreateReceipt && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
             Create Goods Receipt
