@@ -21,7 +21,6 @@ import {
   Popover,
   AutoComplete,
   Dropdown,
-  Descriptions,
   theme,
 } from 'antd';
 import {
@@ -1763,6 +1762,135 @@ const StoreIssues: React.FC = () => {
     { key: 'CANCELLED', label: `Cancelled (${cancelledCount})` },
   ];
 
+  const renderVoucherDetails = (issue: MaterialIssue) => {
+    const departmentId = issue.issuedToDepartmentId || issue.departmentId || '';
+    const sectionId = issue.sectionId || sectionByDept.get(departmentId) || '';
+    const divisionId = issue.divisionId || storeObjMap[issue.storeId]?.divisionId || '';
+    type VoucherLine = IssuedLine & { lineNumber?: number; lastIssuedSummary?: string };
+    const lines: VoucherLine[] = Array.isArray(issue.lines) ? issue.lines : [];
+    const labelStyle: React.CSSProperties = {
+      fontSize: token.fontSizeSM, color: token.colorTextSecondary, fontWeight: 600,
+      letterSpacing: '0.04em', textTransform: 'uppercase',
+    };
+    const field = (label: string, value?: React.ReactNode, full = false) => (
+      <div style={{ minWidth: 0, gridColumn: full ? '1 / -1' : undefined }}>
+        <dt style={labelStyle}>{label}</dt>
+        <dd style={{ margin: 0, marginTop: token.marginXXS, color: token.colorText, fontWeight: 700,
+          whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+          {value || <Typography.Text type="secondary">—</Typography.Text>}
+        </dd>
+      </div>
+    );
+    const card = (icon: React.ReactNode, title: string, fields: React.ReactNode) => (
+      <section style={{
+        padding: token.paddingLG, background: token.colorBgContainer, minWidth: 0,
+        border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadiusLG,
+      }}>
+        <Space size={token.marginXS} style={{ fontWeight: 700, fontSize: token.fontSizeLG }}>
+          <span style={{ color: token.colorPrimary }}>{icon}</span>{title}
+        </Space>
+        <dl style={{
+          display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, max(192px, 45%)), 1fr))',
+          gap: token.marginLG, margin: 0, marginTop: token.marginLG,
+        }}>{fields}</dl>
+      </section>
+    );
+
+    // A warehouse balance is a snapshot and can repeat across several lines.
+    // Total only movements, keeping each unit separate even on draft vouchers.
+    const totals = new Map<string, { unit: string; issued: number; returned: number }>();
+    lines.forEach((line, index) => {
+      const unit = line.uomCode?.trim().toUpperCase();
+      const key = unit || line.uomId || `line-${index}`;
+      const total = totals.get(key) || { unit: unit || '—', issued: 0, returned: 0 };
+      total.issued += Number(line.quantity || 0);
+      total.returned += Number(line.oldItemReturnedQty || 0);
+      totals.set(key, total);
+    });
+    const header = (title: string) => <span style={{ ...labelStyle, whiteSpace: 'nowrap' }}>{title}</span>;
+    return (
+      <div style={{ padding: token.paddingLG, display: 'grid', gap: token.marginLG, gridTemplateColumns: 'minmax(0, 1fr)',
+        overflowY: 'auto', background: token.colorBgLayout }}>
+        <div style={{ display: 'grid', gap: token.marginLG,
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 460px), 1fr))' }}>
+          {card(<FileTextOutlined />, 'Voucher & Destination', <>
+            {field('SIN #', <span style={{ color: token.colorPrimaryText }}>{issue.issueNumber}</span>)}
+            {field('Issue Date & Time (PKT)', <span style={{ whiteSpace: 'nowrap', fontSize: token.fontSizeSM }}>
+              {registerDateTime(issue)}
+            </span>)}
+            {field('Division', divisionMap[divisionId])}
+            {field('Source Store', issue.storeName || storeMap[issue.storeId])}
+            {field('Destination Section', sectionMap[sectionId])}
+            {field('Department', deptMap[departmentId])}
+            {field('Machine / Allocation', (issue.referenceDocument || 'General / Plant Allocation').replace(/^Machine:\s*/i, ''), true)}
+          </>)}
+          {card(<UserOutlined />, 'Personnel & Purpose', <>
+            {field('Store Incharge', issue.issuedByName, true)}
+            {field('Operator Name', issue.operatorName)}
+            {field('Shift Incharge', issue.shiftInchargeName)}
+            {field('Purpose', issue.purpose, true)}
+            {field('Remarks', issue.remarks, true)}
+          </>)}
+        </div>
+        <section style={{ background: token.colorBgContainer, border: `1px solid ${token.colorBorderSecondary}`,
+          borderRadius: token.borderRadiusLG, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: `${token.paddingMD}px ${token.paddingLG}px` }}>
+            <strong style={{ fontSize: token.fontSizeLG }}>Issued Items</strong>
+            <span style={labelStyle}>{lines.length} {lines.length === 1 ? 'line' : 'lines'}</span>
+          </div>
+          <Table<VoucherLine>
+            size="small"
+            loading={loadingView}
+            pagination={false}
+            rowKey={(line, index) => String(line.id || line.lineNumber || index)}
+            dataSource={lines}
+            tableLayout="fixed"
+            scroll={{ x: 940 }}
+            columns={[
+              { title: header('#'), width: 42, align: 'center', key: 'line', render: (_, line, i) => line.lineNumber ?? i + 1 },
+              { title: header('Item Code'), dataIndex: 'itemCode', width: 128,
+                render: code => <strong style={{ fontFamily: token.fontFamilyCode, overflowWrap: 'anywhere' }}>{code || '—'}</strong> },
+              { title: header('Item Description'), dataIndex: 'itemName',
+                render: (name, line) => <span style={{ overflowWrap: 'anywhere', fontWeight: 600 }}>
+                  {name || '—'} {line.lastIssuedSummary && (
+                    <Tooltip title={`Last issued: ${line.lastIssuedSummary}`}>
+                      <InfoCircleOutlined tabIndex={0} aria-label="Last issued information" style={{ color: token.colorTextSecondary }} />
+                    </Tooltip>
+                  )}
+                </span> },
+              { title: header('UOM'), dataIndex: 'uomCode', width: 68, align: 'center' },
+              { title: header('Issued Qty'), dataIndex: 'quantity', width: 110, align: 'right',
+                render: value => <strong>{formatSin(Number(value || 0))}</strong> },
+              { title: header('Old Returned'), dataIndex: 'oldItemReturnedQty', width: 152, align: 'right',
+                render: (value, line) => Number(value) > 0 ? (
+                  <Space size={token.marginXS} wrap>
+                    <strong>{formatSin(Number(value))}</strong>
+                    {renderReturnConditionTag(line.oldItemReturnCondition)}
+                  </Space>
+                ) : <Typography.Text type="secondary">—</Typography.Text> },
+              { title: header('Remaining Store Stock'), dataIndex: 'remainingStock', width: 212, align: 'right',
+                render: (value, line) => value == null ? '—' : <strong>{formatSin(Number(value))} {line.uomCode}</strong> },
+            ]}
+            summary={() => (
+              <Table.Summary>
+                {Array.from(totals, ([key, total]) => (
+                  <Table.Summary.Row key={key} style={{ background: token.colorFillAlter, fontWeight: 700 }}>
+                    <Table.Summary.Cell index={0} colSpan={3}>Total</Table.Summary.Cell>
+                    <Table.Summary.Cell index={3} align="center">{total.unit}</Table.Summary.Cell>
+                    <Table.Summary.Cell index={4} align="right">{formatSin(total.issued)}</Table.Summary.Cell>
+                    <Table.Summary.Cell index={5} align="right">{formatSin(total.returned)}</Table.Summary.Cell>
+                    <Table.Summary.Cell index={6} align="right">—</Table.Summary.Cell>
+                  </Table.Summary.Row>
+                ))}
+              </Table.Summary>
+            )}
+          />
+        </section>
+      </div>
+    );
+  };
+
   const activeDivisionName = activeDivisionId ? divisionMap[activeDivisionId] : undefined;
 
   return (
@@ -2605,210 +2733,46 @@ const StoreIssues: React.FC = () => {
         voucher={printVoucher}
       />
 
-      {/* VIEW STORE ISSUE NOTE DETAILS MODAL */}
+      {/* View Store Issue Note */}
       <Modal
         open={!!viewRecord}
         onCancel={() => setViewRecord(null)}
+        wrapClassName="erp-draggable-modal-wrap"
+        closable={false}
         footer={null}
         centered
-        width={960}
-        closable={false}
+        width={1060}
+        style={{ maxWidth: '96vw' }}
         styles={{
-          content: {
-            padding: 7,
-            borderRadius: 20,
-            background: token.colorFillSecondary,
-            border: `1px solid ${token.colorBorder}`,
-            boxShadow: token.boxShadow,
-          },
-          body: { padding: 0 },
+          content: { padding: 0, overflow: 'hidden', borderRadius: token.borderRadiusLG, background: token.colorBgContainer },
+          body: { padding: 0, maxHeight: '90dvh', display: 'flex', flexDirection: 'column', fontVariantNumeric: 'tabular-nums' },
         }}
       >
-        {viewRecord && (
-          <div
-            style={{
-              borderRadius: 14,
-              background: token.colorBgContainer,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '14px 20px',
-                background: token.colorFillAlter,
-                borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                gap: 12,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Space size={10}>
-                <Typography.Text strong style={{ fontSize: 16 }}>
-                  Store Issue Note — {viewRecord.issueNumber}
-                </Typography.Text>
-                <Tag style={badgeStyle(viewRecord.status)}>{viewRecord.status}</Tag>
-              </Space>
-              <Space size={8}>
-                <Button
-                  size="small"
-                  icon={<WhatsAppOutlined />}
-                  onClick={() => handleShareRowWhatsApp(viewRecord)}
-                  style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
-                >
-                  WhatsApp
-                </Button>
-                <Button
-                  size="small"
-                  icon={<FilePdfOutlined />}
-                  onClick={() => handleDirectDownloadPdf(viewRecord)}
-                >
-                  PDF
-                </Button>
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<PrinterOutlined />}
-                  onClick={() => handleDirectPrint(viewRecord)}
-                >
-                  Print
-                </Button>
-                {canUpdate && viewRecord.status !== 'CANCELLED' && (
-                  <Button
-                    size="small"
-                    icon={<EditOutlined />}
-                    onClick={() => {
-                      const rec = viewRecord;
-                      setViewRecord(null);
-                      handleEditDraft(rec);
-                    }}
-                    style={{ borderColor: token.colorWarningBorder, color: token.colorWarningText, fontWeight: 600 }}
-                  >
-                    Edit
-                  </Button>
-                )}
-                <Button type="text" size="small" icon={<CloseOutlined />} onClick={() => setViewRecord(null)} />
-              </Space>
-            </div>
-
-            <div style={{ padding: 20, maxHeight: '76vh', overflowY: 'auto' }}>
-              <Descriptions
-                bordered
-                size="small"
-                column={{ xs: 1, sm: 2, md: 3 }}
-                style={{ marginBottom: 16 }}
-              >
-                <Descriptions.Item label="SIN #">
-                  <Typography.Text strong style={{ fontFamily: 'monospace' }}>
-                    {viewRecord.issueNumber}
-                  </Typography.Text>
-                </Descriptions.Item>
-                <Descriptions.Item label="Issue Date">
-                  {viewRecord.issueDate ? dayjs(viewRecord.issueDate).format('DD-MMM-YYYY') : '—'}
-                </Descriptions.Item>
-                <Descriptions.Item label="Division">
-                  {viewRecord.divisionId ? divisionMap[viewRecord.divisionId] || '—' : '—'}
-                </Descriptions.Item>
-                <Descriptions.Item label="Source Store">
-                  {viewRecord.storeName || (viewRecord.storeId ? storeMap[viewRecord.storeId] || '—' : '—')}
-                </Descriptions.Item>
-                <Descriptions.Item label="Destination Section">
-                  {viewRecord.sectionId ? sectionMap[viewRecord.sectionId] || '—' : '—'}
-                </Descriptions.Item>
-                <Descriptions.Item label="Department">
-                  {(viewRecord.issuedToDepartmentId || viewRecord.departmentId)
-                    ? deptMap[viewRecord.issuedToDepartmentId || viewRecord.departmentId!] || '—'
-                    : '—'}
-                </Descriptions.Item>
-                <Descriptions.Item label="Machine / Allocation" span={2}>
-                  {(viewRecord.referenceDocument || 'General / Plant Allocation').replace(/^Machine:\s*/i, '')}
-                </Descriptions.Item>
-                <Descriptions.Item label="Store Incharge">
-                  {viewRecord.issuedByName || currentUserDisplayName}
-                </Descriptions.Item>
-                <Descriptions.Item label="Operator">
-                  {viewRecord.operatorName || '—'}
-                </Descriptions.Item>
-                <Descriptions.Item label="Shift Incharge">
-                  {viewRecord.shiftInchargeName || '—'}
-                </Descriptions.Item>
-                <Descriptions.Item label="Purpose">
-                  {viewRecord.purpose || '—'}
-                </Descriptions.Item>
-                {viewRecord.remarks && (
-                  <Descriptions.Item label="Remarks" span={3}>
-                    {viewRecord.remarks}
-                  </Descriptions.Item>
-                )}
-              </Descriptions>
-
-              <Table
-                size="small"
-                bordered
-                loading={loadingView}
-                pagination={false}
-                rowKey={(r: any, idx?: number) => String(r.id || idx)}
-                dataSource={Array.isArray(viewRecord.lines) ? viewRecord.lines : []}
-                scroll={{ x: 'max-content' }}
-                columns={[
-                  { title: '#', key: 'ln', width: 42, align: 'center', render: (_: any, r: any, i: number) => r.lineNumber ?? i + 1 },
-                  {
-                    title: 'Item Code',
-                    dataIndex: 'itemCode',
-                    key: 'itemCode',
-                    width: 120,
-                    render: (v: string) => <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{v || '—'}</span>,
-                  },
-                  { title: 'Item Description', dataIndex: 'itemName', key: 'itemName', width: 220 },
-                  { title: 'UOM', dataIndex: 'uomCode', key: 'uomCode', width: 65, align: 'center' },
-                  {
-                    title: 'Issued Qty',
-                    dataIndex: 'quantity',
-                    key: 'quantity',
-                    width: 90,
-                    align: 'right' as const,
-                    render: (v: number) => <strong>{formatSin(Number(v || 0))}</strong>,
-                  },
-                  {
-                    title: 'Old Returned',
-                    dataIndex: 'oldItemReturnedQty',
-                    key: 'oldItemReturnedQty',
-                    width: 150,
-                    align: 'right' as const,
-                    render: (v: number, r: any) =>
-                      Number(v || 0) > 0 ? (
-                        <Space size={4}>
-                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatSin(Number(v))}</span>
-                          {renderReturnConditionTag(r.oldItemReturnCondition)}
-                        </Space>
-                      ) : (
-                        <Typography.Text type="secondary">—</Typography.Text>
-                      ),
-                  },
-                  {
-                    title: 'Remaining Store Stock',
-                    key: 'remainingStock',
-                    width: 140,
-                    align: 'right' as const,
-                    render: (_: any, r: any) =>
-                      r.remainingStock !== undefined && r.remainingStock !== null
-                        ? `${formatSin(Number(r.remainingStock))} ${r.uomCode || ''}`.trim()
-                        : '—',
-                  },
-                  {
-                    title: 'Last Issued Info',
-                    dataIndex: 'lastIssuedSummary',
-                    key: 'lastIssuedSummary',
-                    width: 240,
-                    render: (v?: string) => <span style={{ fontSize: 11.5 }}>{v || '—'}</span>,
-                  },
-                ]}
-              />
-            </div>
-          </div>
-        )}
+        {viewRecord && <>
+          <header style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap',
+            gap: token.marginMD, padding: `${token.paddingMD}px ${token.paddingLG}px`,
+            borderBottom: `1px solid ${token.colorBorderSecondary}`,
+          }}>
+            <Space wrap size={token.marginSM}>
+              <strong style={{ fontSize: token.fontSizeLG }}>Store Issue Note</strong>
+              <Tag style={badgeStyle(viewRecord.status)}>{viewRecord.status}</Tag>
+            </Space>
+            <Space wrap size={token.marginXS}>
+              <Button icon={<WhatsAppOutlined />} onClick={() => handleShareRowWhatsApp(viewRecord)}>WhatsApp</Button>
+              <Button icon={<FilePdfOutlined />} onClick={() => handleDirectDownloadPdf(viewRecord)}>PDF</Button>
+              <Button type="primary" icon={<PrinterOutlined />} onClick={() => handleDirectPrint(viewRecord)}>Print</Button>
+              {canUpdate && viewRecord.status !== 'CANCELLED' && (
+                <Button icon={<EditOutlined />} onClick={() => {
+                  setViewRecord(null);
+                  handleEditDraft(viewRecord);
+                }}>Edit</Button>
+              )}
+              <Button type="text" icon={<CloseOutlined />} onClick={() => setViewRecord(null)}>Close</Button>
+            </Space>
+          </header>
+          {renderVoucherDetails(viewRecord)}
+        </>}
       </Modal>
 
       <ConfirmAndSuccessModal
