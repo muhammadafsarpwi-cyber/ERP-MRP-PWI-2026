@@ -1,30 +1,79 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Card, Input, Segmented, Space, Table, Tag, theme } from 'antd';
+import { Button, Card, Input, Progress, Space, Table, theme } from 'antd';
 import { ArrowRightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { isLow, money, type WatchRow } from './snapshot';
 
+const categories = {
+  out: { label: 'Out of Stock', matches: (r: WatchRow) => r.available <= 0 },
+  low: { label: 'Low Stock', matches: (r: WatchRow) => r.available > 0 && isLow(r) },
+  holding: { label: 'Holding Reusable', matches: (r: WatchRow) => r.holding > 0 && r.available > 0 },
+};
+type Category = keyof typeof categories;
+const keys = Object.keys(categories) as Category[];
+
 export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; canTrace: boolean }) {
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const [mode, setMode] = useState('All');
+  const [mode, setMode] = useState<Category | 'all'>('all');
   const [query, setQuery] = useState('');
-  const filtered = useMemo(() => rows.filter(row =>
-    (mode === 'All' || (mode === 'Holding Reusable' ? row.holding > 0 && row.available > 0 : isLow(row)))
-    && [row.code, row.name, row.warehouse].join(' ').toLowerCase().includes(query.trim().toLowerCase())), [rows, query, mode]);
-  return <Card>
+  const matches = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return term ? rows.filter(row => [row.code, row.name, row.warehouse].join(' ').toLowerCase().includes(term)) : rows;
+  }, [rows, query]);
+  const groups = useMemo(() => ({
+    all: matches,
+    out: matches.filter(categories.out.matches),
+    low: matches.filter(categories.low.matches),
+    holding: matches.filter(categories.holding.matches),
+  }), [matches]);
+  const tones = {
+    out: { background: token.colorErrorBg, color: token.colorErrorText, borderColor: token.colorErrorBorder },
+    low: { background: token.colorWarningBg, color: token.colorWarningText, borderColor: token.colorWarningBorder },
+    holding: { background: token.colorSuccessBg, color: token.colorSuccessText, borderColor: token.colorSuccessBorder },
+  };
+  const stockColor = (row: WatchRow) => categories.out.matches(row) ? token.colorErrorText
+    : categories.low.matches(row) ? token.colorWarningText : token.colorSuccessText;
+  const health = (row: WatchRow) => {
+    if (!(row.threshold > 0)) return <span style={{ color: token.colorTextSecondary }}>No target set</span>;
+    const percent = Math.max(0, row.available / row.threshold * 100);
+    const color = stockColor(row);
+    return <div style={{ display: 'grid', gap: token.marginXXS }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: token.marginXS, color,
+        fontWeight: 700, fontSize: token.fontSizeSM }}>
+        <span>{row.available < row.threshold ? money(row.available - row.threshold) + ' ' + row.unit + ' short' : 'Target met'}</span>
+        <span>{money(percent)}%</span>
+      </div>
+      <Progress size="small" percent={Math.min(100, percent)} showInfo={false} strokeColor={color}
+        trailColor={token.colorFillSecondary} style={{ margin: 0 }} />
+    </div>;
+  };
+  const tabs: Array<'all' | Category> = ['all', ...keys];
+  return <Card style={{ borderColor: token.colorBorderSecondary, boxShadow: token.boxShadowTertiary,
+    fontVariantNumeric: 'tabular-nums' }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center',
       gap: token.marginLG, marginBottom: token.marginLG }}>
-      <strong style={{ fontSize: token.fontSizeLG }}>Critical Stock & Holding Returns · {money(filtered.length)}</strong>
-      <Space wrap>
-        <div style={{ maxWidth: 'calc(100vw - 96px)', overflowX: 'auto' }}>
-          <Segmented options={['All', 'Low / Out of Stock', 'Holding Reusable']} value={mode} onChange={setMode} />
-        </div>
-        <Input prefix={<SearchOutlined />} placeholder="Search items or warehouses" value={query} allowClear
-          onChange={e => setQuery(e.target.value)} style={{ width: 250 }} />
-      </Space>
+      <strong style={{ fontSize: token.fontSizeLG, color: token.colorText }}>Stock Alerts &amp; Reusable Holding Watchlist</strong>
+      <Input prefix={<SearchOutlined />} placeholder="Search items or warehouses" aria-label="Search items or warehouses"
+        value={query} allowClear onChange={e => setQuery(e.target.value)} style={{ width: 260, maxWidth: '100%' }} />
     </div>
-    <Table<WatchRow> dataSource={filtered} rowKey="key" size="small" scroll={{ x: 1050 }}
+    <Space wrap role="group" aria-label="Filter stock alerts" style={{ marginBottom: token.marginLG }}>
+      {tabs.map(key => {
+        const selected = key === mode;
+        const tone = key === 'all'
+          ? { background: token.colorPrimaryBg, color: token.colorPrimaryText, borderColor: token.colorPrimaryBorder }
+          : tones[key];
+        return <Button key={key} shape="round" aria-pressed={selected} onClick={() => setMode(key)}
+          style={{ fontWeight: 600, color: selected ? tone.color : token.colorText,
+            background: selected ? tone.background : token.colorBgElevated,
+            borderColor: selected ? tone.color : token.colorBorderSecondary,
+            boxShadow: selected ? token.boxShadowTertiary : 'none' }}>
+          {key !== 'all' && <span aria-hidden style={{ width: 8, height: 8, borderRadius: '50%', background: tone.color }} />}
+          {key === 'all' ? 'All Alerts' : categories[key].label} ({money(groups[key].length)})
+        </Button>;
+      })}
+    </Space>
+    <Table<WatchRow> dataSource={groups[mode]} rowKey="key" size="small" scroll={{ x: 1260 }}
       pagination={{ pageSize: 10, showSizeChanger: false }}
       columns={[
         { title: 'Item', width: 225, render: (_, row) => <div>
@@ -34,17 +83,19 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
         { title: 'Warehouse', dataIndex: 'warehouse', width: 160 },
         { title: 'UOM', dataIndex: 'unit', width: 62 },
         { title: 'On Hand', align: 'right', dataIndex: 'onHand', render: money },
-        { title: 'Available', align: 'right', dataIndex: 'available', render: value => <strong>{money(value)}</strong> },
+        { title: 'Available', align: 'right', dataIndex: 'available', render: (_, row) =>
+          <strong style={{ color: stockColor(row), fontWeight: 700 }}>{money(row.available)}</strong> },
         { title: 'Reorder / Min.', align: 'right', dataIndex: 'threshold', render: money },
+        { title: 'Shortfall / Health', width: 200, render: (_, row) => health(row) },
         { title: 'Reusable Returns', align: 'right', render: (_, row) => row.holding > 0 ? <>
           <strong>{money(row.holding)}</strong><div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{row.latest}</div>
         </> : '—' },
-        { title: 'Status', width: 156, render: (_, row) => <Space direction="vertical" size={token.marginXXS}>
-          {isLow(row) && <Tag style={{ color: token.colorText, background: token.colorFillSecondary, fontWeight: 600 }}>
-            {row.available <= 0 ? 'Out of stock' : 'Low stock'}
-          </Tag>}
-          {row.holding > 0 && row.available > 0 && <Tag style={{ color: token.colorPrimaryText, background: token.colorPrimaryBg,
-            borderColor: token.colorPrimaryBorder, fontWeight: 600 }}>Holding Reusable</Tag>}
+        { title: 'Status', width: 172, render: (_, row) => <Space direction="vertical" size={token.marginXXS}>
+          {keys.filter(key => categories[key].matches(row)).map(key =>
+            <span key={key} style={{ display: 'inline-flex', ...tones[key], borderStyle: 'solid', borderWidth: 1,
+              borderRadius: 999, padding: '2px 10px', fontWeight: 700, fontSize: token.fontSizeSM, whiteSpace: 'nowrap' }}>
+              {key === 'holding' ? 'Holding (Reusable)' : categories[key].label}
+            </span>)}
         </Space> },
         { title: 'Item History', hidden: !canTrace, render: (_, row) =>
           <Button size="small" type="link" icon={<ArrowRightOutlined />}
@@ -53,6 +104,7 @@ export default function StoreWatchlist({ rows, canTrace }: { rows: WatchRow[]; c
           </Button> },
       ]} />
     <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+      All Alerts counts each row once. Low stock can also include reusable returns.
       Reusable returns show quantities received during the period. Check current availability before reissuing.
     </div>
   </Card>;
