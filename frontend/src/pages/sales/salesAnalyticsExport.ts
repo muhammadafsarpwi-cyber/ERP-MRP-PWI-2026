@@ -11,7 +11,6 @@ import { getCompanyName } from '../../utils/companyProfile';
 import { buildZipUint8Array } from '../../utils/openingStockSpreadsheet';
 import { triggerDownloadBlob } from '../../utils/storeIssueExport';
 import { formatNumber } from '../../utils/numberFormat';
-import { packUnitFor } from './salesAnalyticsUi';
 
 export type ReportCell = string | number | null | undefined;
 
@@ -496,52 +495,6 @@ export function printSalesAnalyticsReport(report: SalesAnalyticsReport): boolean
     window.setTimeout(() => frame.isConnected && frame.remove(), 60000);
   }, 250);
   return true;
-}
-
-// ===================== FGR AVAILABLE WHATSAPP (division-aware packages) =====================
-
-interface FgrPackRow {
-  uom?: string;
-  __unit?: string;
-  __divisionName?: string;
-  readyCartons?: number;
-  readyQty?: number;
-}
-
-/**
- * The FGR Available WhatsApp builder writes every package count as CTN. For
- * Control Cable lines (metres) the package is a coil, so item lines become
- * "12 Coils / 3,000 M" and the totals line "Total Coils" (or a per-unit split
- * like "61 CTN · 12 Coils" in All Divisions). Spoke lines keep CTN.
- */
-export function applyFgrWhatsAppPackUnits(text: string, rows: FgrPackRow[]): string {
-  const live = rows.filter((r) => Math.round(Number(r.readyQty) || 0) > 0);
-  const packOf = (r: FgrPackRow) => packUnitFor(r.uom || r.__unit || 'GRS', r.__divisionName);
-  const byPack = new Map<string, number>();
-  live.forEach((r) => byPack.set(packOf(r), (byPack.get(packOf(r)) || 0) + (Number(r.readyCartons) || 0)));
-  if (!Array.from(byPack.keys()).some((p) => p !== 'CTN')) return text;
-
-  // Item lines: "• 12 CTN / 3,000 M" -> "• 12 Coils / 3,000 M" (metre lines only).
-  let out = text.replace(/(\d[\d,.]*) CTN \/ ([\d,.]+ M)(?![A-Za-z])/g, '$1 Coils / $2');
-
-  // Totals line: the builder prints the all-row sum followed by " CTN".
-  const allCartons = live.reduce((s, r) => s + (Number(r.readyCartons) || 0), 0);
-  const builderTotal = `${formatNumber(allCartons, 0)} CTN`;
-  const packTotal =
-    Array.from(byPack.entries())
-      .filter(([, n]) => Math.round(n) !== 0)
-      .map(([p, n]) => `${formatNumber(n, 0)} ${p}`)
-      .join(' · ') || `0 ${Array.from(byPack.keys())[0]}`;
-  const onlyCoils = byPack.size === 1 && byPack.has('Coils');
-  out = out
-    .split('\n')
-    .map((line) => {
-      if (!/total cartons/i.test(line) || !line.includes(builderTotal)) return line;
-      const replaced = line.replace(builderTotal, packTotal);
-      return onlyCoils ? replaced.replace(/Total Cartons/i, 'Total Coils') : replaced.replace(/Total Cartons/i, 'Total Packages');
-    })
-    .join('\n');
-  return out;
 }
 
 // ===================== RECORD ROWS → SECTION =====================

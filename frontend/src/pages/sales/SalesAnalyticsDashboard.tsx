@@ -46,11 +46,10 @@ import {
 import usePermission from '../../hooks/usePermission';
 import FgrAvailablePanel from './FgrAvailablePanel';
 import { splitFulfillmentOrders, fgrUnitOf, fgrPackUnitOf, filterFgrRows, type FgrRow } from './fulfillmentView.util';
-import { buildFgrAvailableWhatsApp } from '../production/packing/packingWhatsApp';
+import { buildFgrAvailableDispatchWhatsApp, type FgrItemMaster } from './fgrAvailableWhatsApp';
 import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
 import {
-  applyFgrWhatsAppPackUnits,
   exportSalesAnalyticsExcel,
   exportSalesAnalyticsPdf,
   printSalesAnalyticsReport,
@@ -1875,6 +1874,27 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     }
   })();
 
+  // Item-master weights and coil / carton sizes for the FGR WhatsApp report (the FGR API carries none).
+  const fgrItemMastersRef = useRef<Map<string, FgrItemMaster> | null>(null);
+  const loadFgrItemMasters = useCallback(async (): Promise<Map<string, FgrItemMaster>> => {
+    try {
+      const res = await apiService.get<{ data?: FgrItemMaster[] }>(
+        '/items',
+        { view: 'directory', itemTypes: 'FINISHED_GOOD', limit: '5000' },
+        { silent: true },
+      );
+      const list = Array.isArray(res?.data) ? res.data : [];
+      const map = new Map(list.filter((i) => i?.id).map((i) => [String(i.id), i] as [string, FgrItemMaster]));
+      if (map.size > 0) fgrItemMastersRef.current = map;
+      return map;
+    } catch {
+      return new Map();
+    }
+  }, []);
+  useEffect(() => {
+    if (fgrRows.length > 0 && !fgrItemMastersRef.current) void loadFgrItemMasters();
+  }, [fgrRows, loadFgrItemMasters]);
+
   // FGR Available on WhatsApp: the rows on screen (search applied), copied and opened in WhatsApp.
   const handleShareFgrWhatsApp = async () => {
     const rows = filterFgrRows(fgrRows, fgrSearch);
@@ -1883,13 +1903,11 @@ export const SalesAnalyticsDashboard: React.FC = () => {
       return;
     }
     const divisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : '';
-    const text = applyFgrWhatsAppPackUnits(
-      buildFgrAvailableWhatsApp({
-        rows,
-        warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
-      }),
+    const text = buildFgrAvailableDispatchWhatsApp({
       rows,
-    );
+      itemMasters: fgrItemMastersRef.current || (await loadFgrItemMasters()),
+      warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
+    });
     try {
       await navigator.clipboard.writeText(text);
       message.success('FGR Available report copied to the clipboard');
