@@ -104,8 +104,24 @@ interface MaterialIssue {
   shiftInchargeName?: string;
   issuedByName?: string;
   status: string;
+  postedAt?: string | null;
   createdAt?: string;
   lines?: any[];
+}
+
+const sinTime = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', hour12: true,
+});
+
+function registerDateTime(issue: MaterialIssue) {
+  // Keep the voucher's accounting date even if posting happened on another day.
+  const date = issue.issueDate?.slice(0, 10) || '—';
+  for (const timestamp of [issue.postedAt, issue.createdAt]) {
+    if (!timestamp || !timestamp.includes(':')) continue;
+    const instant = Date.parse(timestamp);
+    if (Number.isFinite(instant)) return `${date} · ${sinTime.format(instant)} PKT`;
+  }
+  return date;
 }
 
 interface StoreOption {
@@ -1236,38 +1252,29 @@ const StoreIssues: React.FC = () => {
     );
   };
 
-  // Each line owns both zones so a wrapped name never moves its quantity to another item.
-  const itemGrid: React.CSSProperties = {
-    display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 164px', alignItems: 'center',
-    columnGap: token.marginSM, minWidth: 488,
-  };
-
   const renderIssuedItemLine = (line: StoreLineItem) => {
     const code = String(line.itemCode ?? '').trim();
     const name = String(line.itemName ?? '').trim();
     const returned = Number(line.oldItemReturnedQty || 0);
     return (
-      <div style={itemGrid}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: token.marginXXS }}>
+        <Tag style={{
+          ...badgeStyle(), fontFamily: token.fontFamilyCode, fontWeight: 700,
+          color: token.colorPrimaryText, background: token.colorPrimaryBg, borderColor: token.colorPrimaryBorder,
+        }}>
+          {code || '—'}
+        </Tag>
         <div style={{
-          whiteSpace: 'normal', wordBreak: 'normal', overflowWrap: 'anywhere', contain: 'inline-size',
+          width: '100%', whiteSpace: 'normal', wordBreak: 'normal', overflowWrap: 'anywhere', contain: 'inline-size',
           color: token.colorText, fontWeight: 600, lineHeight: token.lineHeight,
         }}>
-          {code && (
-            <span style={{ color: token.colorPrimaryText, fontFamily: token.fontFamilyCode,
-              fontSize: token.fontSizeSM, fontWeight: 700, marginInlineEnd: token.marginXS }}>
-              [{code}]
-            </span>
-          )}
-          {name || (code ? null : '—')}
+          {name || '—'}
         </div>
         <div style={{
-          display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: token.marginXXS,
+          display: 'flex', alignItems: 'center', gap: token.marginXS,
           flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums',
         }}>
-          <Tag style={{
-            ...badgeStyle(), color: token.colorPrimaryText, background: token.colorPrimaryBg,
-            borderColor: token.colorPrimaryBorder, fontWeight: 700,
-          }}>
+          <Tag style={{ ...badgeStyle(), color: token.colorText, fontWeight: 700 }}>
             {formatSin(Number(line.quantity || 0))} {line.uomCode}
           </Tag>
           {returned > 0 && renderReturnConditionTag(line.oldItemReturnCondition, returned)}
@@ -1394,7 +1401,7 @@ const StoreIssues: React.FC = () => {
             {v}
           </Typography.Text>
           <Typography.Text type="secondary" style={{ fontSize: token.fontSizeSM, whiteSpace: 'nowrap' }}>
-            {r.issueDate ? dayjs(r.issueDate).format('YYYY-MM-DD') : '—'}
+            {registerDateTime(r)}
           </Typography.Text>
         </div>
       ),
@@ -1438,14 +1445,9 @@ const StoreIssues: React.FC = () => {
       },
     },
     {
-      title: (
-        <div style={itemGrid}>
-          <span>Issued Item</span>
-          <span style={{ textAlign: 'right' }}>Qty &amp; Return</span>
-        </div>
-      ),
+      title: 'Issued Item(s)',
       key: 'issuedItems',
-      width: 512,
+      width: 380,
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       onCell: () => ({ style: { paddingTop: 4, paddingBottom: 4 } }),
       render: (_: any, r: MaterialIssue) => {
@@ -1467,11 +1469,11 @@ const StoreIssues: React.FC = () => {
           });
         };
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginXXS }}>
+          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 356, gap: token.marginXS }}>
             {shown.map((ln: any, idx: number) => (
               <div key={ln.id || `${r.id}-ln-${idx}`} style={{
                 borderTop: idx ? `1px solid ${token.colorBorderSecondary}` : undefined,
-                paddingTop: idx ? token.paddingXXS : 0,
+                paddingTop: idx ? token.paddingXS : 0,
               }}>
                 {renderIssuedItemLine(ln)}
               </div>
