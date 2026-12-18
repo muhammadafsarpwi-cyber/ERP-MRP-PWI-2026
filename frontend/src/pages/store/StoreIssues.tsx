@@ -18,6 +18,7 @@ import {
   Divider,
   Alert,
   Tooltip,
+  Popover,
   AutoComplete,
   Dropdown,
   Descriptions,
@@ -107,6 +108,118 @@ interface MaterialIssue {
   postedAt?: string | null;
   createdAt?: string;
   lines?: any[];
+}
+
+type IssuedLine = Omit<StoreLineItem, 'key'> & { id?: string; remainingStock?: number | null };
+
+function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName?: string }) {
+  const { token } = theme.useToken();
+  const [open, setOpen] = useState(false);
+  const [fresh, setFresh] = useState<IssuedLine[] | null>();
+  const lines: IssuedLine[] = Array.isArray(issue.lines) ? issue.lines : [];
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    // One detail request covers every line, including repeated items and batches.
+    // remainingStock is already the warehouse's available balance after posting.
+    apiService.get<MaterialIssue | { data: MaterialIssue }>(`/store/material-issues/${issue.id}`)
+      .then(response => {
+        const detail = 'data' in response ? response.data : response;
+        if (active) setFresh(Array.isArray(detail?.lines) && detail.lines.length ? detail.lines : null);
+      })
+      .catch(() => { if (active) setFresh(null); });
+    return () => { active = false; };
+  }, [open, issue.id]);
+
+  if (!lines.length) return <Typography.Text type="secondary">—</Typography.Text>;
+  const qty = (value: unknown, unit?: string) =>
+    value == null || value === '' || !Number.isFinite(Number(value))
+      ? 'Unavailable' : `${formatSin(Number(value))} ${unit || ''}`.trim();
+  const returnStatus = (line: IssuedLine) => {
+    if (!(Number(line.oldItemReturnedQty) > 0)) return null;
+    return line.oldItemReturnCondition === 'HOLDING'
+      ? { label: 'Holding', color: token.colorSuccessText }
+      : { label: 'Scrap', color: token.colorErrorText };
+  };
+  const pill: React.CSSProperties = {
+    display: 'inline-flex', alignItems: 'center', gap: token.marginXXS, borderRadius: 999,
+    background: token.colorFillAlter, border: `1px solid ${token.colorBorderSecondary}`,
+    paddingInline: token.paddingXS, lineHeight: '22px', whiteSpace: 'nowrap',
+    fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorText,
+  };
+  const label: React.CSSProperties = {
+    color: token.colorTextSecondary, fontSize: token.fontSizeSM, fontWeight: 600, textTransform: 'uppercase',
+  };
+  const grid: React.CSSProperties = {
+    display: 'grid', gridTemplateColumns: 'minmax(160px, 1fr) 90px 116px 106px',
+    gap: token.marginSM, alignItems: 'center', paddingBlock: token.paddingXS, minWidth: 520,
+  };
+  const details = fresh ?? lines;
+  const content = open && (
+    <div style={{ width: 'min(580px, calc(100vw - 56px))', fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: token.marginSM }}>
+        <strong>{issue.issueNumber}</strong>
+        <span style={{ color: token.colorTextSecondary }}>{storeName || issue.storeName}</span>
+      </div>
+      <div role="status" style={{ fontSize: token.fontSizeSM, color: fresh === null ? token.colorWarningText : token.colorTextSecondary }}>
+        {fresh === undefined ? 'Refreshing available warehouse stock…'
+          : fresh === null ? 'Refresh failed. Showing last known warehouse stock.' : 'Current available warehouse stock'}
+      </div>
+      <div tabIndex={0} style={{ overflow: 'auto', maxHeight: 'min(380px, 55vh)', marginTop: token.marginXS }}>
+        <div style={{ ...grid, ...label, position: 'sticky', top: 0, background: token.colorBgElevated }}>
+          <span>Item</span><span style={{ textAlign: 'right' }}>Issued</span>
+          <span>Return status</span><span style={{ textAlign: 'right' }}>Available</span>
+        </div>
+        {details.map((line, index) => {
+          const status = returnStatus(line);
+          return (
+            <div key={line.id || index} style={{ ...grid, borderTop: `1px solid ${token.colorBorderSecondary}` }}>
+              <div style={{ overflowWrap: 'anywhere' }}>
+                <div style={{ fontFamily: token.fontFamilyCode, fontSize: token.fontSizeSM, color: token.colorPrimaryText }}>
+                  {line.itemCode || '—'}
+                </div>
+                <div style={{ fontWeight: 600 }}>{line.itemName || '—'}</div>
+              </div>
+              <strong style={{ textAlign: 'right' }}>{qty(line.quantity, line.uomCode)}</strong>
+              {status ? (
+                <span style={{ color: status.color, fontWeight: 600, fontSize: token.fontSizeSM }}>
+                  {status.label} · {qty(line.oldItemReturnedQty, line.uomCode)}
+                </span>
+              ) : <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>No return</span>}
+              <strong style={{ textAlign: 'right' }}>{qty(line.remainingStock, line.uomCode)}</strong>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+  const extra = lines.length - 2;
+  return (
+    <Popover trigger={['hover', 'focus']} mouseEnterDelay={0.18} placement="top" content={content}
+      open={open} onOpenChange={next => { if (!next) setFresh(undefined); setOpen(next); }}>
+      <div tabIndex={0} aria-label={`Issued items and warehouse stock for ${issue.issueNumber}`}
+        onKeyDown={event => { if (event.key === 'Escape') { setOpen(false); setFresh(undefined); } }}
+        style={{ display: 'flex', alignItems: 'center', gap: token.marginXS, width: 480,
+          paddingBlock: token.paddingXS, cursor: 'help', fontVariantNumeric: 'tabular-nums' }}>
+        {lines.slice(0, 2).map((line, index) => {
+          const status = returnStatus(line);
+          return (
+            <span key={line.id || index} style={{ ...pill, minWidth: 0, maxWidth: lines.length === 1 ? '100%' : extra > 0 ? 178 : 236,
+              overflow: 'hidden', boxSizing: 'border-box' }}>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line.itemName || line.itemCode || '—'}</span>
+              <strong style={{ flexShrink: 0 }}>· {qty(line.quantity, line.uomCode)}</strong>
+              {status && <span aria-label={status.label} role="img" style={{ color: status.color }}>●</span>}
+            </span>
+          );
+        })}
+        {extra > 0 && (
+          <span style={{ ...pill, flexShrink: 0, color: token.colorPrimaryText, background: token.colorPrimaryBg,
+            borderColor: token.colorPrimaryBorder }}>+{extra} more {extra === 1 ? 'item' : 'items'}</span>
+        )}
+      </div>
+    </Popover>
+  );
 }
 
 const sinTime = new Intl.DateTimeFormat('en-US', {
@@ -238,8 +351,6 @@ const StoreIssues: React.FC = () => {
   const [filterDivisionId, setFilterDivisionId] = useState<string | undefined>(undefined);
   const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
   const [customDateRange, setCustomDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
-  // SIN list: notes whose full item list is expanded past the first 5 lines.
-  const [expandedItemRows, setExpandedItemRows] = useState<Set<string>>(() => new Set());
 
   // Dialog & Form states
   const [modalOpen, setModalOpen] = useState(false);
@@ -1252,37 +1363,6 @@ const StoreIssues: React.FC = () => {
     );
   };
 
-  const renderIssuedItemLine = (line: StoreLineItem) => {
-    const code = String(line.itemCode ?? '').trim();
-    const name = String(line.itemName ?? '').trim();
-    const returned = Number(line.oldItemReturnedQty || 0);
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: token.marginXXS }}>
-        <Tag style={{
-          ...badgeStyle(), fontFamily: token.fontFamilyCode, fontWeight: 700,
-          color: token.colorPrimaryText, background: token.colorPrimaryBg, borderColor: token.colorPrimaryBorder,
-        }}>
-          {code || '—'}
-        </Tag>
-        <div style={{
-          width: '100%', whiteSpace: 'normal', wordBreak: 'normal', overflowWrap: 'anywhere', contain: 'inline-size',
-          color: token.colorText, fontWeight: 600, lineHeight: token.lineHeight,
-        }}>
-          {name || '—'}
-        </div>
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: token.marginXS,
-          flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums',
-        }}>
-          <Tag style={{ ...badgeStyle(), color: token.colorText, fontWeight: 700 }}>
-            {formatSin(Number(line.quantity || 0))} {line.uomCode}
-          </Tag>
-          {returned > 0 && renderReturnConditionTag(line.oldItemReturnCondition, returned)}
-        </div>
-      </div>
-    );
-  };
-
   const rows = useMemo((): StoreIssueExportRow[] => {
     return filteredData.map((r) => {
       const deptId = r.issuedToDepartmentId || r.departmentId;
@@ -1447,50 +1527,12 @@ const StoreIssues: React.FC = () => {
     {
       title: 'Issued Item(s)',
       key: 'issuedItems',
-      width: 380,
+      width: 500,
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
-      onCell: () => ({ style: { paddingTop: 4, paddingBottom: 4 } }),
-      render: (_: any, r: MaterialIssue) => {
-        const lines = Array.isArray(r.lines) ? r.lines : [];
-        if (lines.length === 0) {
-          return <Typography.Text type="secondary">—</Typography.Text>;
-        }
-        const ITEM_PREVIEW = 5;
-        const expanded = expandedItemRows.has(r.id);
-        const shown = expanded ? lines : lines.slice(0, ITEM_PREVIEW);
-        const hiddenCount = lines.length - ITEM_PREVIEW;
-        const toggle = (e: React.MouseEvent) => {
-          e.stopPropagation();
-          setExpandedItemRows((prev) => {
-            const next = new Set(prev);
-            if (next.has(r.id)) next.delete(r.id);
-            else next.add(r.id);
-            return next;
-          });
-        };
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 356, gap: token.marginXS }}>
-            {shown.map((ln: any, idx: number) => (
-              <div key={ln.id || `${r.id}-ln-${idx}`} style={{
-                borderTop: idx ? `1px solid ${token.colorBorderSecondary}` : undefined,
-                paddingTop: idx ? token.paddingXS : 0,
-              }}>
-                {renderIssuedItemLine(ln)}
-              </div>
-            ))}
-            {hiddenCount > 0 && (
-              <Button
-                type="link"
-                size="small"
-                onClick={toggle}
-                style={{ padding: 0, height: 20, fontSize: 12, fontWeight: 600, alignSelf: 'flex-start' }}
-              >
-                {expanded ? 'Show fewer items' : `+${hiddenCount} more item${hiddenCount === 1 ? '' : 's'}`}
-              </Button>
-            )}
-          </div>
-        );
-      },
+      onCell: () => ({ style: { paddingBlock: 0 } }),
+      render: (_: unknown, issue: MaterialIssue) => (
+        <IssuedItemsCell key={issue.id} issue={issue} storeName={storeObjMap[issue.storeId]?.storeName} />
+      ),
     },
     {
       title: 'Destination Dept & Machine',
