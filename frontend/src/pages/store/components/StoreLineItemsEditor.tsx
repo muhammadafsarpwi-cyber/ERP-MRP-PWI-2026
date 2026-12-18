@@ -71,6 +71,8 @@ export interface StoreLineItem {
   poLineId?: string;
   unitPrice?: number;
   oldItemReturnedQty?: number;
+  /** Condition of the returned old part: SCRAP (damaged) or HOLDING (reusable, stocked back in). */
+  oldItemReturnCondition?: 'SCRAP' | 'HOLDING';
   /** Machine position / slot the part is mounted in (e.g. "Belt Slot 1"); split per unit when quantity > 1. */
   slotLabel?: string;
 }
@@ -981,17 +983,22 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   };
 
   const oldReturnColumn = {
-    title: 'Old Returned (Scrap)',
+    title: (
+      <Tooltip title="Quantity of the old part handed back. Scrap: logged as scrap, not added to usable stock. Holding (Reusable): stocked back into the source store so it can be issued again.">
+        <span>Old Returned</span>
+      </Tooltip>
+    ),
     key: 'oldItemReturnedQty',
-    width: 130,
+    width: 230,
     render: (_: unknown, record: StoreLineItem) => (
+      <Space.Compact style={{ width: '100%' }}>
       <InputNumber
         min={0}
         step={1}
         placeholder="0"
         value={enterNav ? record.oldItemReturnedQty : record.oldItemReturnedQty ?? 0}
         disabled={disabled}
-        style={{ width: '100%' }}
+        style={{ width: '100%', minWidth: 70 }}
         ref={enterNav ? bindRef(record.key, 'scrap') : undefined}
         onKeyDown={enterNav ? handleEnter(record.key, 'scrap') : undefined}
         onChange={(v) =>
@@ -1000,6 +1007,18 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           })
         }
       />
+      <Select
+        value={record.oldItemReturnCondition ?? 'SCRAP'}
+        disabled={disabled}
+        style={{ width: 132, flexShrink: 0 }}
+        popupMatchSelectWidth={false}
+        onChange={(v) => updateLine(record.key, { oldItemReturnCondition: v })}
+        options={[
+          { value: 'SCRAP', label: 'Scrap' },
+          { value: 'HOLDING', label: 'Holding (Reusable)' },
+        ]}
+      />
+      </Space.Compact>
     ),
   };
 

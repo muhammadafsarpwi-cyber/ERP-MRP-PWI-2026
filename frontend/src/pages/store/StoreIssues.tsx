@@ -216,6 +216,13 @@ const StoreIssues: React.FC = () => {
   /** False for legacy SIN numbers that do not follow `SIN-YYYYMMDD-<BookNo>`: those stay untouched on edit. */
   const [sinNumberSynced, setSinNumberSynced] = useState(true);
   const sinFieldGap = 6;
+  // Live completion shading for the required SIN Header fields: empty = light red, filled = light green.
+  const watchedHeader = Form.useWatch([], form) as Record<string, unknown> | undefined;
+  const sinFill = (name: string): string => {
+    const v = watchedHeader?.[name];
+    const filled = v !== undefined && v !== null && String(v).trim() !== '';
+    return filled ? 'sin-fill-ok' : 'sin-fill-empty';
+  };
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
   const [lifecycleModalItem, setLifecycleModalItem] = useState<{ itemId: string; itemCode?: string; itemName?: string } | null>(null);
   const [operatorSuggestions, setOperatorSuggestions] = useState<string[]>([]);
@@ -489,14 +496,13 @@ const StoreIssues: React.FC = () => {
     setEditingIssueStatus(null);
     setEditingOriginalLineQtyMap({});
     form.resetFields();
-    const autoBookNo = String(Math.floor(1000 + Math.random() * 9000));
-    const today = dayjs();
+    // Book / Slip No. and Machine start blank and are required, so no default is ever saved by accident.
     setSinNumberSynced(true);
     form.setFieldsValue({
-      bookNo: autoBookNo,
-      issueNumber: buildSinNumber(today, autoBookNo),
-      issueDate: today,
-      machineSelection: 'OTHER_GENERAL',
+      bookNo: undefined,
+      issueNumber: '',
+      issueDate: dayjs(),
+      machineSelection: undefined,
       issuedByName: currentUserDisplayName,
     });
     setDestDivisionId(undefined);
@@ -604,6 +610,7 @@ const StoreIssues: React.FC = () => {
           quantity: Number(l.quantity || 1),
           availableStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
           oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
+          oldItemReturnCondition: l.oldItemReturnCondition === 'HOLDING' ? 'HOLDING' : 'SCRAP',
           remarks: l.remarks || undefined,
           slotLabel: l.slotLabel || undefined,
         })),
@@ -623,7 +630,7 @@ const StoreIssues: React.FC = () => {
     form.setFieldsValue({
       sectionId: undefined,
       departmentId: undefined,
-      machineSelection: 'OTHER_GENERAL',
+      machineSelection: undefined,
     });
     setMachines([]);
 
@@ -646,7 +653,7 @@ const StoreIssues: React.FC = () => {
   const handleSectionChange = (secId?: string) => {
     setDestSectionId(secId);
     setDestDepartmentId(undefined);
-    form.setFieldsValue({ departmentId: undefined, machineSelection: 'OTHER_GENERAL' });
+    form.setFieldsValue({ departmentId: undefined, machineSelection: undefined });
     setMachines([]);
   };
 
@@ -655,9 +662,9 @@ const StoreIssues: React.FC = () => {
     const deptObj = departments.find((d) => d.id === deptId);
     if (deptObj?.sectionId && !destSectionId) {
       setDestSectionId(deptObj.sectionId);
-      form.setFieldsValue({ sectionId: deptObj.sectionId, machineSelection: 'OTHER_GENERAL' });
+      form.setFieldsValue({ sectionId: deptObj.sectionId, machineSelection: undefined });
     } else {
-      form.setFieldsValue({ machineSelection: 'OTHER_GENERAL' });
+      form.setFieldsValue({ machineSelection: undefined });
     }
     if (deptId) {
       loadMachinesForDepartment(deptId);
@@ -782,6 +789,8 @@ const StoreIssues: React.FC = () => {
           itemId: l.itemId,
           quantity: Number(l.quantity || 0),
           oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
+          oldItemReturnCondition:
+            Number(l.oldItemReturnedQty || 0) > 0 ? (l.oldItemReturnCondition === 'HOLDING' ? 'HOLDING' : 'SCRAP') : undefined,
           uomId: l.uomId,
           // H2: relational machine + position for the tool-run lifecycle (no text parsing).
           machineId: hasRealMachine ? values.machineSelection : null,
@@ -1152,12 +1161,35 @@ const StoreIssues: React.FC = () => {
   const cancelledCount = data.filter((d) => d.status === 'CANCELLED').length;
 
   // One compact line per issued item: [CODE] NAME — QTY UOM (ellipsis + full tooltip).
+  const renderReturnConditionTag = (condition?: string | null) => {
+    const holding = condition === 'HOLDING';
+    return (
+      <Tag
+        bordered
+        style={{
+          margin: 0,
+          fontSize: 11,
+          lineHeight: '16px',
+          paddingInline: 5,
+          color: holding ? token.colorSuccessText : token.colorErrorText,
+          background: holding ? token.colorSuccessBg : token.colorErrorBg,
+          borderColor: holding ? token.colorSuccessBorder : token.colorErrorBorder,
+        }}
+      >
+        {holding ? 'Holding' : 'Scrap'}
+      </Tag>
+    );
+  };
+
   const renderIssuedItemLine = (line: any) => {
     const codeStr = String(line.itemCode || '').trim();
     const nameStr = String(line.itemName || codeStr || '—').trim();
     const qtyNum = Number(line.quantity || 0);
     const qtyLabel = `${Number.isInteger(qtyNum) ? qtyNum.toLocaleString('en-US') : Number(qtyNum.toFixed(2)).toLocaleString('en-US')}${line.uomCode ? ` ${line.uomCode}` : ''}`;
-    const fullText = `${codeStr ? `[${codeStr}] ` : ''}${nameStr} — ${qtyLabel}`;
+    const oldRet = Number(line.oldItemReturnedQty || 0);
+    const fullText = `${codeStr ? `[${codeStr}] ` : ''}${nameStr} — ${qtyLabel}${
+      oldRet > 0 ? ` · Old returned ${oldRet.toLocaleString('en-US')} (${line.oldItemReturnCondition === 'HOLDING' ? 'Holding, reusable' : 'Scrap'})` : ''
+    }`;
 
     return (
       <Tooltip title={fullText} mouseEnterDelay={0.4}>
@@ -1206,6 +1238,14 @@ const StoreIssues: React.FC = () => {
           >
             — {qtyLabel}
           </span>
+          {Number(line.oldItemReturnedQty || 0) > 0 && (
+            <span style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11 }}>
+              <span style={{ color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                ↩ {Number(line.oldItemReturnedQty).toLocaleString('en-US')}
+              </span>
+              {renderReturnConditionTag(line.oldItemReturnCondition)}
+            </span>
+          )}
         </div>
       </Tooltip>
     );
@@ -2042,6 +2082,18 @@ const StoreIssues: React.FC = () => {
                     .sin-header-compact .ant-form-item-label > label { height: auto; font-size: ${token.fontSizeSM}px; }
                     .sin-header-compact .ant-form-item-extra { min-height: 0; font-size: ${token.fontSizeSM}px; }
                     .sin-header-compact .ant-form-item-explain { min-height: 0; }
+                    .sin-header-compact .sin-fill-empty .ant-input-outlined,
+                    .sin-header-compact .sin-fill-empty .ant-picker-outlined,
+                    .sin-header-compact .sin-fill-empty .ant-select-outlined .ant-select-selector {
+                      background: ${token.colorErrorBg} !important;
+                      border-color: ${token.colorErrorBorder} !important;
+                    }
+                    .sin-header-compact .sin-fill-ok .ant-input-outlined,
+                    .sin-header-compact .sin-fill-ok .ant-picker-outlined,
+                    .sin-header-compact .sin-fill-ok .ant-select-outlined .ant-select-selector {
+                      background: ${token.colorSuccessBg} !important;
+                      border-color: ${token.colorSuccessBorder} !important;
+                    }
                   `}</style>
                   <Typography.Text
                     strong
@@ -2061,6 +2113,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="divisionId"
+                    className={sinFill('divisionId')}
                     label="Division"
                     rules={[{ required: true, message: 'Please select division' }]}
                     style={{ marginBottom: sinFieldGap }}
@@ -2080,6 +2133,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="storeId"
+                    className={sinFill('storeId')}
                     label="Source Store"
                     rules={[{ required: true, message: 'Select source store' }]}
                     style={{ marginBottom: sinFieldGap }}
@@ -2099,6 +2153,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="issueDate"
+                    className={sinFill('issueDate')}
                     label="SIN Date"
                     rules={[{ required: true, message: 'Date is required' }]}
                     style={{ marginBottom: sinFieldGap }}
@@ -2113,6 +2168,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="bookNo"
+                    className={sinNumberSynced ? sinFill('bookNo') : undefined}
                     label="Book / Slip No."
                     tooltip={
                       sinNumberSynced
@@ -2125,7 +2181,7 @@ const StoreIssues: React.FC = () => {
                   >
                     <Input
                       prefix={<NumberOutlined style={{ color: token.colorTextTertiary }} />}
-                      placeholder="e.g. 0142"
+                      placeholder="Enter book / slip no."
                       maxLength={20}
                       disabled={!sinNumberSynced}
                       style={{ fontVariantNumeric: 'tabular-nums' }}
@@ -2172,7 +2228,12 @@ const StoreIssues: React.FC = () => {
                     />
                   </Form.Item>
 
-                  <Form.Item name="sectionId" label="Destination Section" style={{ marginBottom: sinFieldGap }}>
+                  <Form.Item
+                    name="sectionId"
+                    label="Destination Section"
+                    className={sinFill('sectionId')}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
                     <Select
                       showSearch
                       allowClear
@@ -2189,6 +2250,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="departmentId"
+                    className={sinFill('departmentId')}
                     label="Issued To Department"
                     rules={[{ required: true, message: 'Please select destination department' }]}
                     style={{ marginBottom: sinFieldGap }}
@@ -2208,6 +2270,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="machineSelection"
+                    className={sinFill('machineSelection')}
                     style={{ marginBottom: sinFieldGap }}
                     label={
                       <Space size={6}>
@@ -2243,6 +2306,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="operatorName"
+                    className={sinFill('operatorName')}
                     style={{ marginBottom: sinFieldGap }}
                     label={
                       <Space size={5}>
@@ -2265,6 +2329,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="shiftInchargeName"
+                    className={sinFill('shiftInchargeName')}
                     style={{ marginBottom: sinFieldGap }}
                     label={
                       <Space size={5}>
@@ -2287,6 +2352,7 @@ const StoreIssues: React.FC = () => {
 
                   <Form.Item
                     name="issuedByName"
+                    className={sinFill('issuedByName')}
                     style={{ marginBottom: sinFieldGap }}
                     label={
                       <Space size={5}>
@@ -2301,7 +2367,12 @@ const StoreIssues: React.FC = () => {
                     />
                   </Form.Item>
 
-                  <Form.Item name="purpose" label="Purpose / Reason for Issue" style={{ marginBottom: sinFieldGap }}>
+                  <Form.Item
+                    name="purpose"
+                    label="Purpose / Reason for Issue"
+                    className={sinFill('purpose')}
+                    style={{ marginBottom: sinFieldGap }}
+                  >
                     <Input placeholder="e.g. Preventive maintenance, Bearing replacement, Tool changeover" />
                   </Form.Item>
 
@@ -2583,12 +2654,20 @@ const StoreIssues: React.FC = () => {
                     render: (v: number) => <strong>{Number(v || 0).toLocaleString()}</strong>,
                   },
                   {
-                    title: 'Old Scrap Ret.',
+                    title: 'Old Returned',
                     dataIndex: 'oldItemReturnedQty',
                     key: 'oldItemReturnedQty',
-                    width: 105,
+                    width: 150,
                     align: 'right' as const,
-                    render: (v: number) => Number(v || 0).toLocaleString(),
+                    render: (v: number, r: any) =>
+                      Number(v || 0) > 0 ? (
+                        <Space size={4}>
+                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{Number(v).toLocaleString()}</span>
+                          {renderReturnConditionTag(r.oldItemReturnCondition)}
+                        </Space>
+                      ) : (
+                        <Typography.Text type="secondary">—</Typography.Text>
+                      ),
                   },
                   {
                     title: 'Remaining Store Stock',

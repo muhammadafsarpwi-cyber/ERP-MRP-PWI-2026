@@ -95,6 +95,18 @@ export interface MaintenanceIssueResult {
   totalCost: number | null;
 }
 
+/** Idempotent: SIN line condition of the returned old part (NULL = SCRAP). */
+const STORE_ISSUE_LINE_RETURN_CONDITION_SQL = `
+  ALTER TABLE material_issue_lines
+    ADD COLUMN IF NOT EXISTS old_item_return_condition VARCHAR(20) NULL
+`;
+
+/** SCRAP unless HOLDING is chosen; NULL when no old part was returned. */
+function normalizeReturnCondition(condition: unknown, returnedQty: unknown): 'SCRAP' | 'HOLDING' | null {
+  if (Number(returnedQty || 0) <= 0) return null;
+  return String(condition || '').toUpperCase() === 'HOLDING' ? 'HOLDING' : 'SCRAP';
+}
+
 @Injectable()
 export class StoreService implements OnModuleInit {
   private readonly logger = new Logger(StoreService.name);
@@ -136,7 +148,7 @@ export class StoreService implements OnModuleInit {
         `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'stock_ledger'::regclass AND conname = 'stock_ledger_transaction_type_check'`,
       );
       const currentDef = String(defRows?.[0]?.def || '');
-      if (!currentDef.includes('MATERIAL_ISSUE') || !currentDef.includes('SCRAP_DISPOSAL')) {
+      if (!currentDef.includes('MATERIAL_ISSUE') || !currentDef.includes('SCRAP_DISPOSAL') || !currentDef.includes('HOLDING_RETURN')) {
         await this.materialIssueRepo.manager.query(
           `ALTER TABLE stock_ledger DROP CONSTRAINT IF EXISTS stock_ledger_transaction_type_check`,
         );
@@ -145,7 +157,7 @@ export class StoreService implements OnModuleInit {
             'RECEIPT','GOODS_RECEIPT','ISSUE','MATERIAL_ISSUE','MATERIAL_RETURN','MATERIAL_RETURN_SCRAP','SCRAP_DISPOSAL',
             'TRANSFER_OUT','TRANSFER_IN','ADJUSTMENT_IN','ADJUSTMENT_OUT','OPENING','RETURN_IN','RETURN_OUT',
             'SALES_DELIVERY','SALES_RETURN','PRODUCTION_RECEIPT','PRODUCTION_ISSUE','PRODUCTION_SCRAP',
-            'PRODUCTION_CONSUMPTION','PRODUCTION_REVERSAL'
+            'PRODUCTION_CONSUMPTION','PRODUCTION_REVERSAL','HOLDING_RETURN'
           ))`,
         );
       }
@@ -161,6 +173,8 @@ export class StoreService implements OnModuleInit {
              ADD COLUMN IF NOT EXISTS shift_incharge_name VARCHAR(150)`,
         );
       }
+      // SIN old returned parts: SCRAP (damaged) or HOLDING (reusable, stocked back in).
+      await this.materialIssueRepo.manager.query(STORE_ISSUE_LINE_RETURN_CONDITION_SQL);
       // M7: approver notes are kept apart from the requester's remarks.
       const mrCols = await this.materialIssueRepo.manager.query(
         `SELECT column_name FROM information_schema.columns WHERE table_name = 'material_requests' AND column_name = 'approval_remarks'`,
@@ -1647,6 +1661,7 @@ export class StoreService implements OnModuleInit {
               mi.remarks AS issue_remarks,
               mil.quantity,
               mil.old_item_returned_qty,
+              mil.old_item_return_condition,
               mil.remarks AS line_remarks,
               COALESCE(u.code, $4, 'PCS') AS uom_code
        FROM material_issue_lines mil
@@ -1839,6 +1854,7 @@ export class StoreService implements OnModuleInit {
         referenceDocument: row.reference_document || null,
         purpose: row.purpose || null,
         oldItemReturnedQty: Number(row.old_item_returned_qty || 0),
+        oldItemReturnCondition: Number(row.old_item_returned_qty || 0) > 0 ? (row.old_item_return_condition || 'SCRAP') : null,
         remarks: row.line_remarks || row.issue_remarks || null,
       })),
     };
@@ -2009,6 +2025,7 @@ export class StoreService implements OnModuleInit {
                 mil.serial_number,
                 mil.requires_old_item_return,
                 mil.old_item_returned_qty,
+                mil.old_item_return_condition,
                 mil.remarks,
                 i.item_code,
                 i.name AS item_name,
@@ -2079,6 +2096,7 @@ export class StoreService implements OnModuleInit {
           serialNumber: r.serial_number,
           requiresOldItemReturn: Boolean(r.requires_old_item_return),
           oldItemReturnedQty: Number(r.old_item_returned_qty || 0),
+          oldItemReturnCondition: Number(r.old_item_returned_qty || 0) > 0 ? (r.old_item_return_condition || 'SCRAP') : null,
           remarks: r.remarks,
           itemCode: r.item_code || '',
           itemName: r.item_name || '',
@@ -2224,6 +2242,7 @@ export class StoreService implements OnModuleInit {
           rack: dto.lines[i].rack || null,
           requiresOldItemReturn: Boolean(dto.lines[i].requiresOldItemReturn),
           oldItemReturnedQty: Number(dto.lines[i].oldItemReturnedQty || 0),
+          oldItemReturnCondition: normalizeReturnCondition(dto.lines[i].oldItemReturnCondition, dto.lines[i].oldItemReturnedQty),
           remarks: dto.lines[i].remarks || null,
           machineId: dto.lines[i].machineId || null,
           slotLabel: dto.lines[i].slotLabel?.trim() || null,
@@ -2298,6 +2317,7 @@ export class StoreService implements OnModuleInit {
             rack: lines[i].rack || null,
             requiresOldItemReturn: Boolean(lines[i].requiresOldItemReturn),
             oldItemReturnedQty: Number(lines[i].oldItemReturnedQty || 0),
+            oldItemReturnCondition: normalizeReturnCondition(lines[i].oldItemReturnCondition, lines[i].oldItemReturnedQty),
             remarks: lines[i].remarks || null,
             machineId: lines[i].machineId || null,
             slotLabel: lines[i].slotLabel?.trim() || null,
@@ -2375,6 +2395,7 @@ export class StoreService implements OnModuleInit {
                 rack: lines[i].rack || null,
                 requiresOldItemReturn: Boolean(lines[i].requiresOldItemReturn),
                 oldItemReturnedQty: Number(lines[i].oldItemReturnedQty || 0),
+                oldItemReturnCondition: normalizeReturnCondition(lines[i].oldItemReturnCondition, lines[i].oldItemReturnedQty),
                 remarks: lines[i].remarks || null,
                 machineId: lines[i].machineId || null,
                 slotLabel: lines[i].slotLabel?.trim() || null,
@@ -2483,19 +2504,22 @@ export class StoreService implements OnModuleInit {
               manager,
             );
 
-            const newScrap = Number(line.oldItemReturnedQty || 0);
-            if (newScrap > 0) {
-              const scrapConv = await this.convertToBaseUom(manager, line.itemId, line.uomId, newScrap);
-              await this.addToScrapOrQuarantinePool(
-                manager,
-                locked.companyId,
-                line.itemId,
-                targetStore.warehouseId!,
-                scrapConv.postUomId,
-                scrapConv.postQty,
-                'scrap',
-              );
-            }
+            await this.postOldItemReturn(manager, line, {
+              companyId: locked.companyId,
+              warehouseId: targetStore.warehouseId!,
+              baseUnitCost,
+              issueId: locked.id,
+              issueNumber: locked.issueNumber,
+              transactionDate: documentTransactionDate(headerUpdates.issueDate ?? locked.issueDate),
+              userId,
+              divisionId: headerUpdates.divisionId !== undefined ? headerUpdates.divisionId : locked.divisionId,
+              sectionId: headerUpdates.sectionId !== undefined ? headerUpdates.sectionId : locked.sectionId,
+              departmentId:
+                headerUpdates.departmentId ||
+                headerUpdates.issuedToDepartmentId ||
+                locked.departmentId ||
+                locked.issuedToDepartmentId,
+            });
           }
 
           if (locked.requestId) {
@@ -2796,6 +2820,84 @@ export class StoreService implements OnModuleInit {
     );
   }
 
+  /**
+   * Book the old part returned on a SIN line. SCRAP (default) goes to the scrap
+   * pool and never back into usable stock. HOLDING (reusable) is a positive
+   * HOLDING_RETURN ledger entry into the source store at the issue's unit cost,
+   * tagged with machine, position and remarks, so it can be issued again. It
+   * carries the SIN reference, so edit / cancel reversal and the GL consumption
+   * sync net it out automatically.
+   */
+  private async postOldItemReturn(
+    manager: EntityManager,
+    line: MaterialIssueLine,
+    ctx: {
+      companyId: string;
+      warehouseId: string;
+      baseUnitCost: number;
+      issueId: string;
+      issueNumber: string;
+      transactionDate: Date;
+      userId?: string | null;
+      divisionId?: string | null;
+      sectionId?: string | null;
+      departmentId?: string | null;
+    },
+  ): Promise<void> {
+    const returned = Number(line.oldItemReturnedQty || 0);
+    if (returned <= 0) return;
+    const conv = await this.convertToBaseUom(manager, line.itemId, line.uomId, returned);
+
+    if (line.oldItemReturnCondition !== 'HOLDING') {
+      await this.addToScrapOrQuarantinePool(
+        manager, ctx.companyId, line.itemId, ctx.warehouseId, conv.postUomId, conv.postQty, 'scrap',
+      );
+      return;
+    }
+
+    let machineLabel = '';
+    if (line.machineId) {
+      const rows: Array<{ machine_code: string | null; name: string | null }> =
+        (await manager.query(`SELECT machine_code, machine_name AS name FROM machines WHERE id = $1 LIMIT 1`, [line.machineId])) || [];
+      machineLabel = [rows[0]?.machine_code, rows[0]?.name].filter(Boolean).join(' - ');
+    }
+    const tags = [
+      `Holding return (reusable) on Store Issue Note ${ctx.issueNumber}`,
+      machineLabel ? `Machine: ${machineLabel}` : '',
+      line.slotLabel ? `Position: ${line.slotLabel}` : '',
+      line.remarks ? `Remarks: ${line.remarks}` : '',
+    ].filter(Boolean).join(' | ');
+
+    const unitCost = ctx.baseUnitCost > 0 ? ctx.baseUnitCost : null;
+    await this.stockLedgerService.create(
+      {
+        companyId: ctx.companyId,
+        transactionType: 'HOLDING_RETURN',
+        transactionDate: ctx.transactionDate,
+        itemId: line.itemId,
+        warehouseId: ctx.warehouseId,
+        batchId: line.batchId || undefined,
+        quantity: conv.postQty,
+        unitCost,
+        totalCost: unitCost !== null ? Number((conv.postQty * unitCost).toFixed(4)) : null,
+        uomId: conv.postUomId,
+        direction: 'IN',
+        referenceType: 'MATERIAL_ISSUE',
+        referenceId: ctx.issueId,
+        referenceNumber: ctx.issueNumber,
+        notes: tags.slice(0, 500),
+        createdBy: ctx.userId || undefined,
+        divisionId: ctx.divisionId ?? null,
+        sectionId: ctx.sectionId ?? null,
+        departmentId: ctx.departmentId ?? null,
+      },
+      manager,
+    );
+    await this.inventoryBalanceService.updateBalance(
+      ctx.companyId, line.itemId, ctx.warehouseId, null, line.batchId, conv.postUomId, conv.postQty, 'IN', manager,
+    );
+  }
+
   private async addToScrapOrQuarantinePool(
     manager: EntityManager,
     companyId: string,
@@ -3006,20 +3108,19 @@ export class StoreService implements OnModuleInit {
         null, line.batchId, postUomId, postQty, 'OUT', manager,
       );
 
-      // Old consumable / tool exchange: log returned old item into Scrap Drum pool
-      const oldReturned = Number(line.oldItemReturnedQty || 0);
-      if (oldReturned > 0) {
-        const oldConv = await this.convertToBaseUom(manager, line.itemId, line.uomId, oldReturned);
-        await this.addToScrapOrQuarantinePool(
-          manager,
-          locked.companyId,
-          line.itemId,
-          warehouseId,
-          oldConv.postUomId,
-          oldConv.postQty,
-          'scrap',
-        );
-      }
+      // Old consumable / tool exchange: SCRAP -> Scrap Drum pool, HOLDING -> back into usable stock.
+      await this.postOldItemReturn(manager, line, {
+        companyId: locked.companyId,
+        warehouseId,
+        baseUnitCost,
+        issueId: locked.id,
+        issueNumber: locked.issueNumber,
+        transactionDate: issueTxnDate,
+        userId,
+        divisionId: locked.divisionId,
+        sectionId: locked.sectionId,
+        departmentId: locked.departmentId || locked.issuedToDepartmentId,
+      });
     }
 
     if (locked.requestId) {
@@ -3863,7 +3964,8 @@ export class StoreService implements OnModuleInit {
   ): Promise<void> {
     for (const line of lines) {
       const oldScrap = Number(line.oldItemReturnedQty || 0);
-      if (oldScrap <= 0) continue;
+      // HOLDING returns were stocked back in through the ledger, which reverseDocumentStock already nets out.
+      if (oldScrap <= 0 || line.oldItemReturnCondition === 'HOLDING') continue;
       const conv = await this.convertToBaseUom(manager, line.itemId, line.uomId, oldScrap);
       const balRepo = manager.getRepository(InventoryBalance);
       const bal = await balRepo.findOne({

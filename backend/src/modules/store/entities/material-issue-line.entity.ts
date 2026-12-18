@@ -49,6 +49,13 @@ export class MaterialIssueLine {
   @Column({ name: 'old_item_returned_qty', type: 'decimal', precision: 15, scale: 4, default: 0 })
   oldItemReturnedQty!: number;
 
+  /**
+   * Condition of the returned old part: SCRAP (damaged, logged to the scrap pool)
+   * or HOLDING (reusable, stocked back into the source store). NULL means SCRAP.
+   */
+  @Column({ name: 'old_item_return_condition', type: 'varchar', length: 20, nullable: true })
+  oldItemReturnCondition!: 'SCRAP' | 'HOLDING' | null;
+
   @Column({ type: 'text', nullable: true })
   remarks!: string | null;
 
