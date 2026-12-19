@@ -102,10 +102,13 @@ export function shiftStats(logs: Line[]) {
     shifts.set(line.shiftKey, Math.max(shifts.get(line.shiftKey) ?? 0, line.overtime));
     if (line.operator !== '—') operators.add(line.operator.trim());
     if (line.running != null) { running += line.running; runningCount++; }
-    if (line.downtime != null) { downtime += line.downtime * 60; downtimeCount++; }
+    if (line.downtime != null) { downtime += line.downtime; downtimeCount++; }
   }
   const scheduled = Array.from(shifts.values()).reduce((total, ot) => total + 8 + ot, 0);
-  return { scheduled, running: runningCount ? running : null, downtime: downtimeCount ? downtime : null,
+  return { scheduled,
+    downtimePercent: downtimeCount === entries.size ? ratio(downtime, scheduled) : null,
+    runningFraction: runningCount === entries.size && scheduled > 0 && running <= scheduled ? running / scheduled : null,
+    running: runningCount ? running : null, downtime: downtimeCount ? downtime : null,
     partial: (runningCount > 0 && runningCount < entries.size) || (downtimeCount > 0 && downtimeCount < entries.size),
     operators: Array.from(operators), count: entries.size };
 }
@@ -125,10 +128,7 @@ export async function jobCounts({ filters }: Snapshot, signal: AbortSignal) {
   const params = {
     dateFrom: filters.from + 'T00:00:00+05:00', dateTo: filters.to, limit: 100,
   };
-  const jobs = await pages<Job>('/maintenance/job-cards', params, signal, true).catch(error => {
-    if (signal.aborted || error?.response?.status !== 404) throw error;
-    return pages<Job>('/maintenance', params, signal, true);
-  });
+  const jobs = await pages<Job>('/master-data/maintenance/job-cards', params, signal, true);
   for (const job of jobs) {
     const raised = new Date(job.requestedAt || job.createdAt || '');
     if (!job.machineId || !Number.isFinite(raised.getTime())) throw new Error('Incomplete job card');

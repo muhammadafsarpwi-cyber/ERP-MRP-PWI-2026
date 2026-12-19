@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Drawer, Empty, Progress, theme } from 'antd';
+import { Drawer, Empty, theme } from 'antd';
 import { ArrowRightOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, type Snapshot, type Summary } from './model';
 import { issueCounts, jobCounts, machineGroups, shiftStats, type Counts, type MachineCardData } from './machineData';
@@ -18,6 +18,18 @@ function ProductionBar({ output }: { output: MachineCardData['outputs'][number] 
   const plan = shared ? null : target;
   const gap = plan == null ? null : plan - actual;
   const percent = ratio(actual, plan ?? 0);
+  const { runningFraction, downtimePercent, downtime } = useMemo(() => shiftStats(output.logs), [output.logs]);
+  const efficiency = plan && runningFraction ? ratio(actual, plan * runningFraction) : null;
+  // Achieved output takes precedence when production has recovered some or all downtime loss.
+  const achieved = Math.max(0, Math.min(100, percent ?? 0));
+  const loss = Math.min(100 - achieved, downtimePercent ?? 0);
+  const remaining = 100 - achieved - loss;
+  const lostTime = downtimePercent == null || downtime == null ? '—' : fmt(downtime) + ' h · ' + pct(downtimePercent);
+  const segments = [
+    { color: t.colorSuccess, width: achieved, label: 'Achieved', value: pct(percent) },
+    { color: t.colorWarning, width: loss, label: 'Downtime', value: lostTime },
+    { color: t.colorError, width: remaining, label: 'Gap', value: pct(remaining) },
+  ];
   return <div>
     <div className="pd-quantities">
       <div><span className="pd-label">Target Qty</span>{shared ? 'Shared' : plan ? fmt(plan) : '—'}</div>
@@ -25,11 +37,29 @@ function ProductionBar({ output }: { output: MachineCardData['outputs'][number] 
       <div><span className="pd-label">{gap != null && gap < 0 ? 'Surplus' : 'Remaining'}</span>{gap == null ? '—' : fmt(Math.abs(gap))}</div>
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: t.marginSM, marginTop: t.marginXS }}>
-      <small>{unit}</small>
-      <Progress percent={Math.min(100, percent ?? 0)} strokeWidth={14} showInfo={false}
-        strokeColor={t.colorSuccess} trailColor={plan ? t.colorError : t.colorFillSecondary} />
+      <small style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{unit}</small>
+      <div aria-hidden="true" style={{ display: 'flex', flex: 1, height: 14, borderRadius: 14,
+        overflow: 'hidden', background: t.colorFillSecondary }}>
+        {plan && segments.map(s => <span key={s.label} style={{ width: s.width + '%', background: s.color }} />)}
+      </div>
       <strong style={{ whiteSpace: 'nowrap', fontSize: t.fontSizeLG }}>{plan ? pct(percent) : shared ? 'Shared plan' : 'No target'}</strong>
     </div>
+    {plan && <div className="pd-between" style={{ marginTop: t.marginXS }}>
+      {segments.map(s => (
+        <small key={s.label}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: t.marginXXS }}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: s.color }} />
+            {s.label}
+          </span>
+          <b style={{ color: t.colorText, whiteSpace: 'nowrap' }}>{s.value}</b>
+        </small>
+      ))}
+    </div>}
+    <div className="pd-between" style={{ marginTop: t.marginXS }}>
+      <small>Running Efficiency</small><strong>{pct(efficiency)}</strong>
+    </div>
+    {plan && downtimePercent != null && downtimePercent > loss &&
+      <small>Downtime accounts for {pct(loss)} of the target after recovery.</small>}
   </div>;
 }
 
@@ -55,15 +85,20 @@ function MachineCard({ machine, stage, jobs, issues, open }: {
       <div><span className="pd-label">Scheduled</span>
         <b>{stats.count ? fmt(stats.scheduled) + ' h' : '—'}</b>
         <small>Running · {time(stats.running, 'h')}</small>
-        <small>Downtime · {time(stats.downtime, 'min')}</small>
-        {(stats.running ?? 0) + (stats.downtime ?? 0) / 60 > stats.scheduled + 0.01 &&
+        <small>Downtime · {time(stats.downtime, 'h')}
+          {stats.downtimePercent != null && ' (' + pct(stats.downtimePercent) + ')'}
+        </small>
+        {(stats.running ?? 0) + (stats.downtime ?? 0) > stats.scheduled + 0.01 &&
           <small style={{ color: t.colorWarningText }}>Logged time exceeds scheduled hours</small>}
         {stats.partial && <small>Partial time logs</small>}
       </div>
       <div><span className="pd-label">Job Cards</span><b>{jobs}</b><small>Maintenance requests</small></div>
       <div><span className="pd-label">Store Issues (SIN)</span><b>{issues}</b><small>Tooling and spares</small></div>
       <div><span className="pd-label">Reject Rate</span>
-        <b>{outputs.map(o => pct(ratio(o.scrap, o.actual + o.scrap)) + (outputs.length > 1 ? ' ' + o.unit : '')).join(' · ') || '—'}</b>
+        <b>{outputs.length ? outputs.map((o, i) => <React.Fragment key={o.unit}>
+          {i > 0 && ' · '}{pct(ratio(o.scrap, o.actual + o.scrap))}
+          {outputs.length > 1 && <span style={{ whiteSpace: 'nowrap' }}> {o.unit}</span>}
+        </React.Fragment>) : '—'}</b>
         <small>Operators · {stats.operators.join(', ') || '—'}</small>
       </div>
     </div>

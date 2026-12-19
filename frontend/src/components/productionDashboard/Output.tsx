@@ -182,7 +182,7 @@ export function Register({ lines, expand }: { lines: Line[]; expand?: () => void
           { title: 'Actual Qty', align: 'right', render: (_, r) => <strong>{fmt(r.actual)} {r.unit}</strong> },
           { title: 'Scrap', render: (_, r) => fmt(r.scrap) + ' ' + r.unit },
           { title: 'Running', render: (_, r) => r.running == null ? 'Not logged' : fmt(r.running) + ' h' },
-          { title: 'Downtime', render: (_, r) => r.downtime == null ? 'Not logged' : fmt(r.downtime * 60) + ' min' },
+          { title: 'Downtime', render: (_, r) => r.downtime == null ? 'Not logged' : fmt(r.downtime) + ' h' },
           { title: 'Overtime', render: (_, r) => fmt(r.overtime) + ' h' },
           { title: 'Operator', dataIndex: 'operator' },
           { title: 'Timestamp PKT', dataIndex: 'timestamp' },
