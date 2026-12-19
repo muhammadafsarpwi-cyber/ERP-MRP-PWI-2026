@@ -298,6 +298,21 @@ export class CreateMaterialIssueLineDto {
   @Min(0)
   oldItemReturnedQty?: number;
 
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  oldReturnedQty?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  oldReturnedScrapQty?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  oldReturnedHoldingQty?: number;
+
   /** SCRAP (default) or HOLDING (reusable, stocked back into the source store). */
   @IsOptional()
   @IsIn(['SCRAP', 'HOLDING'])

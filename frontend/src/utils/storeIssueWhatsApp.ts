@@ -1,3 +1,4 @@
+import { returnQuantities } from './storeIssueExport';
 import dayjs from 'dayjs';
 import {
   WHATSAPP_CREDIT_LINE_RE,
@@ -13,6 +14,9 @@ export interface StoreIssueWhatsAppLineInput {
   itemName?: string;
   quantity: number;
   uomCode?: string;
+  oldReturnedScrapQty?: number | null;
+  oldReturnedHoldingQty?: number | null;
+  oldReturnedQty?: number | null;
   oldItemReturnedQty?: number;
   /** SCRAP (damaged) or HOLDING (reusable, stocked back into the store); unset reads as SCRAP. */
   oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | string | null;
@@ -74,10 +78,11 @@ export function formatLastIssuedSummaryForWhatsApp(rawSummary?: string): string 
 
 /** "Old Returned (Holding): 1 SET" or "Old Returned (Scrap): 1 SET"; '' when nothing was returned. */
 export function formatOldReturnedForWhatsApp(l: StoreIssueWhatsAppLineInput): string {
-  const qty = Number(l.oldItemReturnedQty || 0);
-  if (qty <= 0) return '';
-  const condition = l.oldItemReturnCondition === 'HOLDING' ? 'Holding' : 'Scrap';
-  return `Old Returned (${condition}): ${fmtNum(qty)} ${l.uomCode || ''}`.trimEnd();
+  const { oldReturnedScrapQty: scrap, oldReturnedHoldingQty: holding } = returnQuantities(l);
+  const amount = (n: number) => `${fmtNum(n)} ${l.uomCode || ''}`.trimEnd();
+  if (scrap && holding) return `Old Returned: ${amount(scrap)} Scrap · ${amount(holding)} Holding`;
+  if (!scrap && !holding) return '';
+  return `Old Returned (${holding ? 'Holding' : 'Scrap'}): ${amount(holding || scrap)}`;
 }
 
 /**

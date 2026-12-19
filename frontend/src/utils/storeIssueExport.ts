@@ -8,6 +8,9 @@ export interface StoreIssueExportLine {
   itemName?: string;
   quantity?: number;
   uomCode?: string;
+  oldReturnedScrapQty?: number | null;
+  oldReturnedHoldingQty?: number | null;
+  oldReturnedQty?: number | null;
   oldItemReturnedQty?: number;
   /** SCRAP (damaged) or HOLDING (reusable, stocked back into the store). */
   oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | string | null;
@@ -16,13 +19,22 @@ export interface StoreIssueExportLine {
   remarks?: string | null;
 }
 
-/** Export label for a line's returned old part: blank when nothing was returned. */
-const returnConditionLabel = (line: StoreIssueExportLine): string =>
-  Number(line.oldItemReturnedQty || 0) > 0
-    ? line.oldItemReturnCondition === 'HOLDING'
-      ? 'Holding (Reusable)'
-      : 'Scrap'
-    : '—';
+export type ReturnFields = Pick<StoreIssueExportLine, 'oldReturnedScrapQty' | 'oldReturnedHoldingQty' |
+  'oldReturnedQty' | 'oldItemReturnedQty' | 'oldItemReturnCondition'>;
+
+// Explicit zeros clear a legacy return. Never add the legacy total to split fields.
+export function returnQuantities(line: ReturnFields) {
+  const split = line.oldReturnedScrapQty != null || line.oldReturnedHoldingQty != null;
+  const legacy = Number(line.oldItemReturnedQty ?? line.oldReturnedQty ?? 0);
+  const reusable = line.oldItemReturnCondition === 'HOLDING';
+  const scrap = split ? Number(line.oldReturnedScrapQty ?? 0) : reusable ? 0 : legacy;
+  const holding = split ? Number(line.oldReturnedHoldingQty ?? 0) : reusable ? legacy : 0;
+  const condition: 'SCRAP' | 'HOLDING' | undefined = holding && !scrap ? 'HOLDING' : scrap && !holding ? 'SCRAP' : undefined;
+  return {
+    oldReturnedScrapQty: scrap, oldReturnedHoldingQty: holding,
+    oldItemReturnedQty: Number((scrap + holding).toFixed(4)), oldItemReturnCondition: condition,
+  };
+}
 
 /**
  * Old returned quantity of a SIN split by condition. Lines without a condition
@@ -37,10 +49,9 @@ export function splitOldReturned(r: Pick<StoreIssueExportRow, 'lines' | 'totalOl
   let scrap = 0;
   let holding = 0;
   for (const l of lines) {
-    const q = Number(l.oldItemReturnedQty || 0);
-    if (q <= 0) continue;
-    if (l.oldItemReturnCondition === 'HOLDING') holding += q;
-    else scrap += q;
+    const quantities = returnQuantities(l);
+    scrap += quantities.oldReturnedScrapQty;
+    holding += quantities.oldReturnedHoldingQty;
   }
   return { scrap: Number(scrap.toFixed(4)), holding: Number(holding.toFixed(4)) };
 }
@@ -161,14 +172,15 @@ export function summarizeIssues(rows: StoreIssueExportRow[]) {
       };
       const total = units.get(unit) ?? { issued: 0, holding: 0, scrap: 0 };
       const issued = Number(line.quantity) || 0;
-      const returned = Math.max(0, Number(line.oldItemReturnedQty) || 0);
-      const condition = line.oldItemReturnCondition === 'HOLDING' ? 'holding' : 'scrap';
+      const returned = returnQuantities(line);
       const value = issueCost(line);
       if (value === null) unpriced++;
       item.issued += issued;
-      item[condition] += returned;
+      item.scrap += returned.oldReturnedScrapQty;
+      item.holding += returned.oldReturnedHoldingQty;
       total.issued += issued;
-      total[condition] += returned;
+      total.scrap += returned.oldReturnedScrapQty;
+      total.holding += returned.oldReturnedHoldingQty;
       item.cost += value ?? 0;
       dept.cost += value ?? 0;
       dept.lines++;
@@ -241,7 +253,7 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[], filters = 
   ]);
   const lines = rows.flatMap(r => (r.lines ?? []).map((l, i) => [
     r.issueNumber, r.issueDate, r.status, l.lineNumber ?? i + 1, l.itemCode, l.itemName, l.quantity, l.uomCode,
-    l.oldItemReturnedQty, returnConditionLabel(l), l.unitCost, issueCost(l), r.storeName, r.departmentName,
+    returnQuantities(l).oldReturnedScrapQty, returnQuantities(l).oldReturnedHoldingQty, l.unitCost, issueCost(l), r.storeName, r.departmentName,
     r.machineAllocation, r.operatorName, r.shiftInchargeName, l.remarks,
   ]));
   const sheets = [
@@ -250,9 +262,9 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[], filters = 
       'Purpose', 'Remarks', 'Total Cost (PKR)', 'Holding Returned', 'Scrap Returned'], summary,
       [`Posted totals (${t.posted})`, ...Array(10).fill(''), t.lines, '', '', '', t.cost, t.holding, t.scrap], note) },
     { name: 'Line Items', xml: worksheet(['SIN Number', 'Issue Date', 'Status', 'Line', 'Item Code', 'Item Name',
-      'Issued Qty', 'UOM', 'Old Returned', 'Return Condition', 'Unit Cost (PKR)', 'Total Cost (PKR)', 'Source Store',
+      'Issued Qty', 'UOM', 'Scrap Qty', 'Holding Qty', 'Unit Cost (PKR)', 'Total Cost (PKR)', 'Source Store',
       'Department', 'Machine / Allocation', 'Operator', 'Shift Incharge', 'Line Remarks'], lines,
-      ['Posted totals', '', '', t.lines, '', '', t.issued, '', '', '', '', t.cost], note) },
+      ['Posted totals', '', '', t.lines, '', '', t.issued, '', t.scrap, t.holding, '', t.cost], note) },
     { name: 'Item Consumption', xml: worksheet(consumptionHeaders, t.items.map(consumptionCells),
       ['Posted totals', '', '', t.issued, t.holding, t.scrap, t.cost, t.posted], note) },
   ];
@@ -283,10 +295,11 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[], filters = 
 function returnedByUnit(row: StoreIssueExportRow, field: 'holding' | 'scrap') {
   const amounts = new Map<string, number>();
   for (const line of row.lines ?? []) {
-    const condition = line.oldItemReturnCondition === 'HOLDING' ? 'holding' : 'scrap';
-    if (condition !== field || !line.oldItemReturnedQty) continue;
+    const returned = returnQuantities(line);
+    const amount = field === 'holding' ? returned.oldReturnedHoldingQty : returned.oldReturnedScrapQty;
+    if (!amount) continue;
     const unit = line.uomCode || '';
-    amounts.set(unit, (amounts.get(unit) ?? 0) + Number(line.oldItemReturnedQty));
+    amounts.set(unit, (amounts.get(unit) ?? 0) + amount);
   }
   if (!amounts.size) return 0;
   return Array.from(amounts, ([unit, n]) => `${formatSin(n)} ${unit}`.trim()).join(' · ');

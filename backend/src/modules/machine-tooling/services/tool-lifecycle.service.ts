@@ -50,7 +50,7 @@ import { ensureComponentLifePmSchema } from '../../maintenance/services/maintena
 import { classifyComponentType, isGeneralAllocation, isSinToolingItem } from './component-type-classifier';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
-import { expandToolSlots, localDateKey, slotKey } from '../../store/services/store-posting.util';
+import { expandToolSlots, localDateKey, sinReturns, slotKey } from '../../store/services/store-posting.util';
 
 // Only these labels describe the first/default position. Unit 2 and named
 // positions remain independent even when they share the same store item.
@@ -254,6 +254,9 @@ export class ToolLifecycleService implements OnModuleInit {
       lineId?: string | null;
       itemId: string;
       quantity: number;
+      oldReturnedScrapQty?: number | null;
+      oldReturnedHoldingQty?: number | null;
+      oldReturnedQty?: number | null;
       oldItemReturnedQty?: number;
       /** SCRAP (default) or HOLDING (reusable, stocked back into the store). */
       oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | null;
@@ -341,6 +344,11 @@ export class ToolLifecycleService implements OnModuleInit {
         const item = eligible.get(line.itemId);
         if (!item) continue;
         const slots = issuePositions(line.slotLabel, Number(line.quantity));
+        const returned = sinReturns(line);
+        if (slots.length > 1 && (!Number.isInteger(returned.oldReturnedScrapQty) ||
+            !Number.isInteger(returned.oldReturnedHoldingQty))) {
+          throw new BadRequestException('Use whole Scrap and Holding quantities for individual machine positions.');
+        }
         for (const slot of slots) {
           const key = item.id + '/' + equivalentSlots(slot)[0];
           if (occupied.has(key)) {
@@ -349,14 +357,15 @@ export class ToolLifecycleService implements OnModuleInit {
           occupied.add(key);
         }
         const component = await this.ensureComponentForIssue(componentRepo, companyId, machine, item, line.uomId, issueNumber, userId);
-        const hasOldReturn = Number(line.oldItemReturnedQty || 0) > 0;
-        const oldReturnHolding = line.oldItemReturnCondition === 'HOLDING';
         // Split the SIN total once. The legacy unitCost is already per piece.
         const perPosition = line.totalCost && slots.length === Number(line.quantity)
           ? Number((line.totalCost / slots.length).toFixed(4)) : line.unitCost ?? null;
         const snapUnitCost = await this.resolveToolSnapshotCost(companyId, item.id, component, perPosition);
 
-        for (const slot of slots) {
+        for (const [slotIndex, slot] of slots.entries()) {
+          // Use SIN position order even when a slot has no prior active run.
+          const hasOldReturn = slotIndex < returned.oldItemReturnedQty;
+          const oldReturnHolding = hasOldReturn && slotIndex >= returned.oldReturnedScrapQty;
           const position = { companyId, machineId: machine.id, componentId: component.id,
             itemId: item.id, slots: equivalentSlots(slot) };
           const sameItem = `cc.company_id = :companyId AND cc.machine_id = :machineId

@@ -49,9 +49,17 @@ export class MaterialIssueLine {
   @Column({ name: 'old_item_returned_qty', type: 'decimal', precision: 15, scale: 4, default: 0 })
   oldItemReturnedQty!: number;
 
+  // NULL on legacy rows whose full quantity belongs to their recorded condition.
+  @Column({ name: 'old_returned_scrap_qty', type: 'decimal', precision: 15, scale: 4, nullable: true })
+  oldReturnedScrapQty?: number | null;
+
+  @Column({ name: 'old_returned_holding_qty', type: 'decimal', precision: 15, scale: 4, nullable: true })
+  oldReturnedHoldingQty?: number | null;
+
   /**
    * Condition of the returned old part: SCRAP (damaged, logged to the scrap pool)
-   * or HOLDING (reusable, stocked back into the source store). NULL means SCRAP.
+   * or HOLDING (reusable, stocked back into the source store). Mixed returns
+   * leave this null. Only legacy rows without split fields default to scrap.
    */
   @Column({ name: 'old_item_return_condition', type: 'varchar', length: 20, nullable: true })
   oldItemReturnCondition!: 'SCRAP' | 'HOLDING' | null;

@@ -1,3 +1,4 @@
+import { formatOldReturnedSplit } from './storeIssueExport';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { getCompanyName } from './companyProfile';
@@ -24,7 +25,8 @@ function report(rows: StoreIssueExportRow[], { filterSummary, consumption }: Rep
   const body = consumption ? t.items.map(item => consumptionCells(item).map(v => typeof v === 'number' ? formatSin(v) : v))
     : rows.map(r => {
       const items = (r.lines ?? []).map(l => {
-        const returned = l.oldItemReturnedQty ? ` · ${formatSin(l.oldItemReturnedQty)} ${l.uomCode || ''} ${l.oldItemReturnCondition === 'HOLDING' ? 'holding' : 'scrap'}` : '';
+        const split = formatOldReturnedSplit({ lines: [l] }, formatSin);
+        const returned = split === '—' ? '' : ` · ${split}`;
         return `• ${l.itemCode || ''} ${l.itemName || ''} — ${formatSin(l.quantity ?? 0)} ${l.uomCode || ''}${returned}`;
       });
       return [

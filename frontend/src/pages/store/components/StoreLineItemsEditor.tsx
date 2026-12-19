@@ -1,3 +1,4 @@
+import { formatOldReturnedSplit, returnQuantities } from '../../../utils/storeIssueExport';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, theme } from 'antd';
 import { PlusOutlined, DeleteOutlined, InfoCircleOutlined, AppstoreOutlined, WarningOutlined, CheckCircleOutlined, HistoryOutlined } from '@ant-design/icons';
@@ -18,7 +19,11 @@ export interface PartMachineHistoryRun {
   shiftInchargeName?: string | null;
   referenceDocument?: string | null;
   purpose?: string | null;
+  oldReturnedScrapQty?: number | null;
+  oldReturnedHoldingQty?: number | null;
+  oldReturnedQty?: number | null;
   oldItemReturnedQty?: number;
+  oldItemReturnCondition?: string | null;
   remarks?: string | null;
 }
 
@@ -70,6 +75,9 @@ export interface StoreLineItem {
   partUsageSnapshot?: string;
   poLineId?: string;
   unitPrice?: number;
+  oldReturnedScrapQty?: number | null;
+  oldReturnedHoldingQty?: number | null;
+  oldReturnedQty?: number | null;
   oldItemReturnedQty?: number;
   /** Condition of the returned old part: SCRAP (damaged) or HOLDING (reusable, stocked back in). */
   oldItemReturnCondition?: 'SCRAP' | 'HOLDING';
@@ -116,8 +124,8 @@ export interface StoreLineItemsEditorProps {
   excludeIssueId?: string;
   onInspectLifecycle?: (item: { itemId: string; itemCode?: string; itemName?: string }) => void;
   /**
-   * Store Issue Note quick entry: new lines start with blank Issue Qty / Old Returned (Scrap),
-   * and Enter moves Item -> Issue Qty -> Old Returned (Scrap) -> Part Use / Purpose -> next line.
+   * Store Issue Note quick entry: new lines start with blank Issue Qty / Scrap and Holding,
+   * and Enter moves Item -> Issue Qty -> Scrap and Holding -> Part Use / Purpose -> next line.
    */
   quickEntry?: boolean;
   /**
@@ -254,7 +262,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   const enterNav = mode === 'issue' && quickEntry;
 
   // Focus targets for the Enter-key flow, keyed by `${lineKey}:${field}`.
-  type NavField = 'item' | 'qty' | 'scrap' | 'remarks';
+  type NavField = 'item' | 'qty' | 'scrap' | 'holding' | 'remarks';
   const fieldRefs = useRef<Record<string, { focus: () => void } | null>>({});
   const pendingFocusRef = useRef<string | null>(null);
   const remarksOpenRef = useRef<Record<string, boolean>>({});
@@ -519,7 +527,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     }
   }, [value]);
 
-  const NAV_ORDER: NavField[] = ['item', 'qty', 'scrap', 'remarks'];
+  const NAV_ORDER: NavField[] = ['item', 'qty', 'scrap', 'holding', 'remarks'];
   const focusNext = (lineKey: string, from: NavField) => {
     for (let i = NAV_ORDER.indexOf(from) + 1; i < NAV_ORDER.length; i++) {
       if (focusField(lineKey, NAV_ORDER[i])) return;
@@ -619,7 +627,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
               </div>
               <div style={{ color: token.colorTextSecondary, marginTop: 2 }}>
                 Qty: <strong>{Number(run.quantity || 0).toLocaleString()} {run.uomCode || 'PCS'}</strong>
-                {run.oldItemReturnedQty ? ` · Old Scrap: ${Number(run.oldItemReturnedQty).toLocaleString()}` : ''}
+                {returnQuantities(run).oldItemReturnedQty > 0 ? ` · Returned: ${formatOldReturnedSplit({ lines: [run] })}` : ''}
                 {run.operatorName ? ` · Operator: ${run.operatorName}` : ''}
                 {run.shiftInchargeName ? ` · Incharge: ${run.shiftInchargeName}` : ''}
               </div>
@@ -997,6 +1005,29 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     ),
   };
 
+  const renderReturns = (record: StoreLineItem) => {
+    const split = returnQuantities(record);
+    const over = split.oldItemReturnedQty > Number(record.quantity || 0);
+    return <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: token.marginXS }}>
+      {(['scrap', 'holding'] as const).map(field => {
+        const scrap = field === 'scrap';
+        const key = scrap ? 'oldReturnedScrapQty' : 'oldReturnedHoldingQty';
+        const label = scrap ? 'Scrap' : 'Holding';
+        return <label key={field} style={{ color: scrap ? token.colorErrorText : token.colorSuccessText,
+          fontSize: token.fontSizeSM, fontWeight: 600, textAlign: 'left' }}>
+          {label}
+          <InputNumber min={0} step={1} placeholder="0" aria-label={label + ' quantity'}
+            value={split[key] || null} status={over ? 'error' : undefined}
+            style={{ width: '100%', background: scrap ? token.colorErrorBg : token.colorSuccessBg,
+              borderColor: scrap ? token.colorErrorBorder : token.colorSuccessBorder, fontVariantNumeric: 'tabular-nums' }}
+            ref={enterNav ? bindRef(record.key, field) : undefined}
+            onKeyDown={enterNav ? handleEnter(record.key, field) : undefined}
+            onChange={v => updateLine(record.key, returnQuantities({ ...split, [key]: Number(v ?? 0) }))} />
+        </label>;
+      })}
+    </div>;
+  };
+
   const oldReturnColumn = {
     title: (
       <Tooltip title="Quantity of the old part handed back. Scrap: logged as scrap, not added to usable stock. Holding (Reusable): stocked back into the source store so it can be issued again.">
@@ -1005,36 +1036,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     ),
     key: 'oldItemReturnedQty',
     width: 230,
-    render: (_: unknown, record: StoreLineItem) => (
-      <Space.Compact style={{ width: '100%' }}>
-      <InputNumber
-        min={0}
-        step={1}
-        placeholder="0"
-        value={enterNav ? record.oldItemReturnedQty : record.oldItemReturnedQty ?? 0}
-        disabled={disabled}
-        style={{ width: '100%', minWidth: 70 }}
-        ref={enterNav ? bindRef(record.key, 'scrap') : undefined}
-        onKeyDown={enterNav ? handleEnter(record.key, 'scrap') : undefined}
-        onChange={(v) =>
-          updateLine(record.key, {
-            oldItemReturnedQty: enterNav && (v === null || v === undefined) ? undefined : Number(v || 0),
-          })
-        }
-      />
-      <Select
-        value={record.oldItemReturnCondition ?? 'SCRAP'}
-        disabled={disabled}
-        style={{ width: 132, flexShrink: 0 }}
-        popupMatchSelectWidth={false}
-        onChange={(v) => updateLine(record.key, { oldItemReturnCondition: v })}
-        options={[
-          { value: 'SCRAP', label: 'Scrap' },
-          { value: 'HOLDING', label: 'Holding (Reusable)' },
-        ]}
-      />
-      </Space.Compact>
-    ),
+    render: (_: unknown, record: StoreLineItem) => renderReturns(record),
   };
 
   const hasMachine = mode === 'issue' && Boolean(machineId) && machineId !== 'OTHER_GENERAL';
@@ -1321,6 +1323,10 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                     </Col>
                   </Row>
 
+                  {mode === 'issue' && <div style={{ marginBottom: token.marginXS }}>
+                    <Typography.Text type="secondary">Old Returned</Typography.Text>
+                    {renderReturns(record)}
+                  </div>}
                   {hasMachine && (
                     <div style={{ marginBottom: 8 }}>
                       <Typography.Text type="secondary" style={{ fontSize: '11px', display: 'block', marginBottom: 2 }}>

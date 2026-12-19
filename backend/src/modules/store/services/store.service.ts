@@ -35,7 +35,8 @@ import { ComponentChange, ToolLifecycleStatus } from '../../machine-tooling/enti
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
-import { documentTransactionDate } from './store-posting.util';
+import { documentTransactionDate, sinReturns, type SinReturns } from './store-posting.util';
+import { STORE_ISSUE_LINE_RETURN_CONDITION_SQL } from '../../../database/migrations/1842000000000-StoreIssueSplitReturns';
 import { maintenanceMaterialCondition, storeItemCondition } from '../../../common/store-item-scope.util';
 
 /** Minimum length of the mandatory reason for an Administrator override. */
@@ -117,16 +118,24 @@ export interface MaintenanceIssueResult {
   totalCost: number | null;
 }
 
-/** Idempotent: SIN line condition of the returned old part (NULL = SCRAP). */
-const STORE_ISSUE_LINE_RETURN_CONDITION_SQL = `
-  ALTER TABLE material_issue_lines
-    ADD COLUMN IF NOT EXISTS old_item_return_condition VARCHAR(20) NULL
-`;
+function issueReturnFields(line: SinReturns & { quantity: number; slotLabel?: string | null }) {
+  const fields = sinReturns(line);
+  if (line.slotLabel?.trim() && (!Number.isInteger(fields.oldReturnedScrapQty) ||
+      !Number.isInteger(fields.oldReturnedHoldingQty))) {
+    throw new BadRequestException('Use whole Scrap and Holding quantities for individual machine positions.');
+  }
+  if (fields.oldReturnedHoldingQty < 0 || fields.oldReturnedScrapQty < 0 ||
+      !Number.isFinite(fields.oldItemReturnedQty) || fields.oldItemReturnedQty > Number(line.quantity)) {
+    throw new BadRequestException('Scrap and holding quantities must be non-negative and cannot total more than the issued quantity.');
+  }
+  return fields;
+}
 
-/** SCRAP unless HOLDING is chosen; NULL when no old part was returned. */
-function normalizeReturnCondition(condition: unknown, returnedQty: unknown): 'SCRAP' | 'HOLDING' | null {
-  if (Number(returnedQty || 0) <= 0) return null;
-  return String(condition || '').toUpperCase() === 'HOLDING' ? 'HOLDING' : 'SCRAP';
+function readIssueReturns(row: any) {
+  return sinReturns({
+    oldReturnedScrapQty: row.old_returned_scrap_qty, oldReturnedHoldingQty: row.old_returned_holding_qty,
+    oldItemReturnedQty: row.old_item_returned_qty, oldItemReturnCondition: row.old_item_return_condition,
+  });
 }
 
 @Injectable()
@@ -1688,6 +1697,7 @@ export class StoreService implements OnModuleInit {
               mil.quantity,
               mil.old_item_returned_qty,
               mil.old_item_return_condition,
+              mil.old_returned_scrap_qty, mil.old_returned_holding_qty,
               mil.remarks AS line_remarks,
               COALESCE(u.code, $4, 'PCS') AS uom_code
        FROM material_issue_lines mil
@@ -1879,8 +1889,7 @@ export class StoreService implements OnModuleInit {
         shiftInchargeName: row.shift_incharge_name || null,
         referenceDocument: row.reference_document || null,
         purpose: row.purpose || null,
-        oldItemReturnedQty: Number(row.old_item_returned_qty || 0),
-        oldItemReturnCondition: Number(row.old_item_returned_qty || 0) > 0 ? (row.old_item_return_condition || 'SCRAP') : null,
+        ...readIssueReturns(row),
         remarks: row.line_remarks || row.issue_remarks || null,
       })),
     };
@@ -2052,6 +2061,7 @@ export class StoreService implements OnModuleInit {
                 mil.requires_old_item_return,
                 mil.old_item_returned_qty,
                 mil.old_item_return_condition,
+                mil.old_returned_scrap_qty, mil.old_returned_holding_qty,
                 mil.slot_label,
                 mil.remarks,
                 ${sinTrackingFields},
@@ -2126,8 +2136,7 @@ export class StoreService implements OnModuleInit {
           batchId: r.batch_id,
           serialNumber: r.serial_number,
           requiresOldItemReturn: Boolean(r.requires_old_item_return),
-          oldItemReturnedQty: Number(r.old_item_returned_qty || 0),
-          oldItemReturnCondition: Number(r.old_item_returned_qty || 0) > 0 ? (r.old_item_return_condition || 'SCRAP') : null,
+          ...readIssueReturns(r),
           remarks: r.remarks,
           itemCode: r.item_code || '',
           itemName: r.item_name || '',
@@ -2235,6 +2244,7 @@ export class StoreService implements OnModuleInit {
             remainingStock: d?.remaining_stock != null ? Number(d.remaining_stock) : 0,
             onHandStock: d?.on_hand_stock != null ? Number(d.on_hand_stock) : 0,
             toolTrackingEligible,
+            ...sinReturns(l),
             lastIssuedSummary: toolTrackingEligible ? this.extractLineLastIssuedSummary(d) : '',
           };
         });
@@ -2247,6 +2257,7 @@ export class StoreService implements OnModuleInit {
   }
 
   async createMaterialIssue(dto: CreateMaterialIssueDto, userId: string, ctx?: StoreActorContext) {
+    const returns = dto.lines?.map(issueReturnFields);
     await this.assertStoreItems(this.materialIssueRepo.manager, (dto.lines || []).map((l) => l.itemId));
     if (dto.requestId) {
       // M3: block a regular user early; an Administrator's override is decided at posting.
@@ -2279,8 +2290,7 @@ export class StoreService implements OnModuleInit {
           bin: dto.lines[i].bin || null,
           rack: dto.lines[i].rack || null,
           requiresOldItemReturn: Boolean(dto.lines[i].requiresOldItemReturn),
-          oldItemReturnedQty: Number(dto.lines[i].oldItemReturnedQty || 0),
-          oldItemReturnCondition: normalizeReturnCondition(dto.lines[i].oldItemReturnCondition, dto.lines[i].oldItemReturnedQty),
+          ...returns[i],
           remarks: dto.lines[i].remarks || null,
           machineId: dto.lines[i].machineId || null,
           slotLabel: dto.lines[i].slotLabel?.trim() || null,
@@ -2319,6 +2329,7 @@ export class StoreService implements OnModuleInit {
     }
 
     const lines = Array.isArray(payload) ? payload : payload.lines;
+    const returns = lines?.map(issueReturnFields) ?? [];
     if (lines && lines.length > 0) {
       await this.assertStoreItems(this.materialIssueRepo.manager, lines.map((l) => l.itemId));
     }
@@ -2354,8 +2365,7 @@ export class StoreService implements OnModuleInit {
             bin: lines[i].bin || null,
             rack: lines[i].rack || null,
             requiresOldItemReturn: Boolean(lines[i].requiresOldItemReturn),
-            oldItemReturnedQty: Number(lines[i].oldItemReturnedQty || 0),
-            oldItemReturnCondition: normalizeReturnCondition(lines[i].oldItemReturnCondition, lines[i].oldItemReturnedQty),
+            ...returns[i],
             remarks: lines[i].remarks || null,
             machineId: lines[i].machineId || null,
             slotLabel: lines[i].slotLabel?.trim() || null,
@@ -2432,8 +2442,7 @@ export class StoreService implements OnModuleInit {
                 bin: lines[i].bin || null,
                 rack: lines[i].rack || null,
                 requiresOldItemReturn: Boolean(lines[i].requiresOldItemReturn),
-                oldItemReturnedQty: Number(lines[i].oldItemReturnedQty || 0),
-                oldItemReturnCondition: normalizeReturnCondition(lines[i].oldItemReturnCondition, lines[i].oldItemReturnedQty),
+                ...returns[i],
                 remarks: lines[i].remarks || null,
                 machineId: lines[i].machineId || null,
                 slotLabel: lines[i].slotLabel?.trim() || null,
@@ -2811,8 +2820,7 @@ export class StoreService implements OnModuleInit {
         lineId: l.id,
         itemId: l.itemId,
         quantity: Number(l.quantity || 0),
-        oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
-        oldItemReturnCondition: l.oldItemReturnCondition ?? null,
+        ...sinReturns(l),
         unitCost: Number(l.unitCost || 0) > 0 ? Number(l.unitCost) : null,
         totalCost: Number(l.totalCost || 0) > 0 ? Number(l.totalCost) : null,
         uomId: l.uomId,
@@ -2884,16 +2892,15 @@ export class StoreService implements OnModuleInit {
       departmentId?: string | null;
     },
   ): Promise<void> {
-    const returned = Number(line.oldItemReturnedQty || 0);
-    if (returned <= 0) return;
-    const conv = await this.convertToBaseUom(manager, line.itemId, line.uomId, returned);
-
-    if (line.oldItemReturnCondition !== 'HOLDING') {
+    const { oldReturnedScrapQty: scrap, oldReturnedHoldingQty: holding } = issueReturnFields(line);
+    if (scrap > 0) {
+      const damaged = await this.convertToBaseUom(manager, line.itemId, line.uomId, scrap);
       await this.addToScrapOrQuarantinePool(
-        manager, ctx.companyId, line.itemId, ctx.warehouseId, conv.postUomId, conv.postQty, 'scrap',
+        manager, ctx.companyId, line.itemId, ctx.warehouseId, damaged.postUomId, damaged.postQty, 'scrap',
       );
-      return;
     }
+    if (!holding) return;
+    const conv = await this.convertToBaseUom(manager, line.itemId, line.uomId, holding);
 
     let machineLabel = '';
     if (line.machineId) {
@@ -2901,10 +2908,13 @@ export class StoreService implements OnModuleInit {
         (await manager.query(`SELECT machine_code, machine_name AS name FROM machines WHERE id = $1 LIMIT 1`, [line.machineId])) || [];
       machineLabel = [rows[0]?.machine_code, rows[0]?.name].filter(Boolean).join(' - ');
     }
+    const holdingSlots = line.slotLabel?.split(',').map(s => s.trim()).filter(Boolean) || [];
+    const positions = holdingSlots.length === Number(line.quantity)
+      ? holdingSlots.slice(scrap, scrap + holding).join(', ') : line.slotLabel;
     const tags = [
       `Holding return (reusable) on Store Issue Note ${ctx.issueNumber}`,
       machineLabel ? `Machine: ${machineLabel}` : '',
-      line.slotLabel ? `Position: ${line.slotLabel}` : '',
+      positions ? `Position: ${positions}` : '',
       line.remarks ? `Remarks: ${line.remarks}` : '',
     ].filter(Boolean).join(' | ');
 
@@ -4003,9 +4013,9 @@ export class StoreService implements OnModuleInit {
     lines: MaterialIssueLine[],
   ): Promise<void> {
     for (const line of lines) {
-      const oldScrap = Number(line.oldItemReturnedQty || 0);
+      const oldScrap = sinReturns(line).oldReturnedScrapQty;
       // HOLDING returns were stocked back in through the ledger, which reverseDocumentStock already nets out.
-      if (oldScrap <= 0 || line.oldItemReturnCondition === 'HOLDING') continue;
+      if (oldScrap <= 0) continue;
       const conv = await this.convertToBaseUom(manager, line.itemId, line.uomId, oldScrap);
       const balRepo = manager.getRepository(InventoryBalance);
       const bal = await balRepo.findOne({
@@ -4085,6 +4095,8 @@ export class StoreService implements OnModuleInit {
         prev.productionCounterBefore = null;
         prev.lifecycleStatus = ToolLifecycleStatus.ACTIVE;
         prev.closedAt = null;
+        prev.dispositionType = null;
+        prev.dispositionNote = null;
         prev.reason = `Re-opened: ${issueNumber} ${verb} - ${reason}`.slice(0, 500);
         await repo.save(prev);
       }

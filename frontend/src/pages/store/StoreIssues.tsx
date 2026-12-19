@@ -71,6 +71,8 @@ import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLif
 import { storeIssuesCache } from './storeIssuesCache';
 import { shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
 import {
+  returnQuantities,
+  type ReturnFields,
   buildStoreIssuesXlsxBlob,
   buildStoreIssuesCsv,
   consumptionHeaders,
@@ -107,6 +109,19 @@ interface MaterialIssue {
   postedAt?: string | null;
   createdAt?: string;
   lines?: any[];
+}
+
+function ReturnBadges({ line, empty = null }: { line: ReturnFields; empty?: React.ReactNode }) {
+  const { token } = theme.useToken();
+  const { oldReturnedScrapQty: scrap, oldReturnedHoldingQty: holding } = returnQuantities(line);
+  if (!scrap && !holding) return <>{empty}</>;
+  return <span style={{ display: 'inline-flex', gap: token.marginXXS, flexWrap: 'wrap',
+    fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+    {scrap > 0 && <Tag style={{ margin: 0, color: token.colorErrorText, background: token.colorErrorBg,
+      borderColor: token.colorErrorBorder }}>{formatSin(scrap)} Scrap</Tag>}
+    {holding > 0 && <Tag style={{ margin: 0, color: token.colorSuccessText, background: token.colorSuccessBg,
+      borderColor: token.colorSuccessBorder }}>{formatSin(holding)} Holding</Tag>}
+  </span>;
 }
 
 type IssuedLine = Omit<StoreLineItem, 'key'> & { id?: string; remainingStock?: number | null };
@@ -148,12 +163,6 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
   const qty = (value: unknown, unit?: string) =>
     value == null || value === '' || !Number.isFinite(Number(value))
       ? 'Unavailable' : `${formatSin(Number(value))} ${unit || ''}`.trim();
-  const returnStatus = (line: IssuedLine) => {
-    if (!(Number(line.oldItemReturnedQty) > 0)) return null;
-    return line.oldItemReturnCondition === 'HOLDING'
-      ? { label: 'Holding', color: token.colorSuccessText }
-      : { label: 'Scrap', color: token.colorErrorText };
-  };
   const pill: React.CSSProperties = {
     display: 'inline-flex', alignItems: 'center', gap: token.marginXXS, borderRadius: 999,
     background: token.colorFillAlter, border: `1px solid ${token.colorBorderSecondary}`,
@@ -184,7 +193,6 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
           <span>Return status</span><span style={{ textAlign: 'right' }}>Available</span>
         </div>
         {details.map((line, index) => {
-          const status = returnStatus(line);
           return (
             <div key={line.id || index} style={{ ...grid, borderTop: `1px solid ${token.colorBorderSecondary}` }}>
               <div style={{ overflowWrap: 'anywhere' }}>
@@ -195,11 +203,7 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
                 <PositionBadges label={line.slotLabel} />
               </div>
               <strong style={{ textAlign: 'right' }}>{qty(line.quantity, line.uomCode)}</strong>
-              {status ? (
-                <span style={{ color: status.color, fontWeight: 600, fontSize: token.fontSizeSM }}>
-                  {status.label} · {qty(line.oldItemReturnedQty, line.uomCode)}
-                </span>
-              ) : <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>No return</span>}
+              <ReturnBadges line={line} empty={<Typography.Text type="secondary">No return</Typography.Text>} />
               <strong style={{ textAlign: 'right' }}>{qty(line.remainingStock, line.uomCode)}</strong>
             </div>
           );
@@ -216,14 +220,13 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
         style={{ display: 'flex', alignItems: 'center', gap: token.marginXS, width: 480,
           paddingBlock: token.paddingXS, cursor: 'help', fontVariantNumeric: 'tabular-nums' }}>
         {lines.slice(0, 2).map((line, index) => {
-          const status = returnStatus(line);
           return (
             <span key={line.id || index} style={{ minWidth: 0, maxWidth: lines.length === 1 ? '100%' : extra > 0 ? 178 : 236 }}>
               <span style={{ ...pill, maxWidth: '100%', overflow: 'hidden', boxSizing: 'border-box' }}>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line.itemName || line.itemCode || '—'}</span>
                 <strong style={{ flexShrink: 0 }}>· {qty(line.quantity, line.uomCode)}</strong>
-                {status && <span aria-label={status.label} role="img" style={{ color: status.color }}>●</span>}
               </span>
+              <ReturnBadges line={line} />
               <PositionBadges label={line.slotLabel} />
             </span>
           );
@@ -777,8 +780,7 @@ const StoreIssues: React.FC = () => {
           uomCode: l.uomCode || '',
           quantity: Number(l.quantity || 1),
           availableStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
-          oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
-          oldItemReturnCondition: l.oldItemReturnCondition === 'HOLDING' ? 'HOLDING' : 'SCRAP',
+          ...returnQuantities(l),
           remarks: l.remarks || undefined,
           slotLabel: l.slotLabel || undefined,
         })),
@@ -891,7 +893,17 @@ const StoreIssues: React.FC = () => {
           message.error(`Enter an Issue Qty greater than zero for line "${line.itemCode || line.itemName || 'item'}"`);
           return;
         }
+        const returned = returnQuantities(line);
+        if (returned.oldItemReturnedQty > Number(line.quantity)) {
+          message.error(`${line.itemCode || line.itemName} · Scrap and Holding together cannot exceed Issue Qty.`);
+          return;
+        }
         if (hasRealMachine) {
+          if (splitPositions(line.slotLabel).length > 1 &&
+              (!Number.isInteger(returned.oldReturnedScrapQty) || !Number.isInteger(returned.oldReturnedHoldingQty))) {
+            message.error('Use whole Scrap and Holding quantities for individual machine positions.');
+            return;
+          }
           const error = positionError(line);
           if (error) {
             message.error(`${line.itemCode || line.itemName} · ${error}`);
@@ -972,9 +984,7 @@ const StoreIssues: React.FC = () => {
         lines: lineItems.map((l) => ({
           itemId: l.itemId,
           quantity: Number(l.quantity || 0),
-          oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
-          oldItemReturnCondition:
-            Number(l.oldItemReturnedQty || 0) > 0 ? (l.oldItemReturnCondition === 'HOLDING' ? 'HOLDING' : 'SCRAP') : undefined,
+          ...returnQuantities(l),
           uomId: l.uomId,
           // H2: relational machine + position for the tool-run lifecycle (no text parsing).
           machineId: hasRealMachine ? values.machineSelection : null,
@@ -1125,7 +1135,8 @@ const StoreIssues: React.FC = () => {
         itemName: l.itemName || l.itemId,
         uomCode: l.uomCode,
         quantity: Number(l.quantity || 0),
-        returnedQty: Number(l.oldItemReturnedQty || 0),
+        ...returnQuantities(l),
+        returnedQty: returnQuantities(l).oldItemReturnedQty,
         returnCondition: l.oldItemReturnCondition || null,
         lastIssuedInfo: l.lastIssuedSummary || undefined,
         remainingStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
@@ -1237,8 +1248,7 @@ const StoreIssues: React.FC = () => {
           itemName: l.itemName || l.itemId,
           quantity: Number(l.quantity || 0),
           uomCode: l.uomCode,
-          oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
-          oldItemReturnCondition: l.oldItemReturnCondition || null,
+          ...returnQuantities(l),
           lastIssuedSummary: l.lastIssuedSummary,
           slotLabel: l.slotLabel,
           toolTrackingEligible: l.toolTrackingEligible === true,
@@ -1287,8 +1297,7 @@ const StoreIssues: React.FC = () => {
         itemName: l.itemName,
         quantity: Number(l.quantity || 0),
         uomCode: l.uomCode,
-        oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
-        oldItemReturnCondition: l.oldItemReturnCondition ?? 'SCRAP',
+        ...returnQuantities(l),
         toolTrackingEligible: Boolean(trackingStore && trackingCatalog?.store === trackingStore
           && machines.some(m => m.id === values.machineSelection) && l.itemId && trackingCatalog.ids.has(l.itemId)),
         lastIssuedSummary: l.partUsageSnapshot,
@@ -1397,12 +1406,6 @@ const StoreIssues: React.FC = () => {
     };
   };
 
-  const renderReturnConditionTag = (condition?: string | null, quantity?: number) => (
-    <Tag style={badgeStyle(condition === 'HOLDING' ? 'HOLDING' : 'SCRAP')}>
-      {quantity != null && `${formatSin(quantity)} `}{condition === 'HOLDING' ? 'Holding' : 'Scrap'}
-    </Tag>
-  );
-
   const rolePill = (role: 'Store Incharge' | 'Operator' | 'Shift Incharge', name?: string) => {
     const [background, border] = role === 'Store Incharge'
       ? [token.colorPrimaryBg, token.colorPrimaryBorder]
@@ -1456,8 +1459,7 @@ const StoreIssues: React.FC = () => {
           itemName: ln.itemName,
           quantity: Number(ln.quantity || 0),
           uomCode: ln.uomCode,
-          oldItemReturnedQty: Number(ln.oldItemReturnedQty || 0),
-          oldItemReturnCondition: ln.oldItemReturnCondition || null,
+          ...returnQuantities(ln),
           unitCost: ln.unitCost != null ? Number(ln.unitCost) : null,
           totalCost: ln.totalCost != null ? Number(ln.totalCost) : null,
           remarks: ln.remarks,
@@ -1859,13 +1861,15 @@ const StoreIssues: React.FC = () => {
 
     // A warehouse balance is a snapshot and can repeat across several lines.
     // Total only movements, keeping each unit separate even on draft vouchers.
-    const totals = new Map<string, { unit: string; issued: number; returned: number }>();
+    const totals = new Map<string, { unit: string; issued: number; oldReturnedScrapQty: number; oldReturnedHoldingQty: number }>();
     lines.forEach((line, index) => {
       const unit = line.uomCode?.trim().toUpperCase();
       const key = unit || line.uomId || `line-${index}`;
-      const total = totals.get(key) || { unit: unit || '—', issued: 0, returned: 0 };
+      const total = totals.get(key) || { unit: unit || '—', issued: 0, oldReturnedScrapQty: 0, oldReturnedHoldingQty: 0 };
       total.issued += Number(line.quantity || 0);
-      total.returned += Number(line.oldItemReturnedQty || 0);
+      const split = returnQuantities(line);
+      total.oldReturnedScrapQty += split.oldReturnedScrapQty;
+      total.oldReturnedHoldingQty += split.oldReturnedHoldingQty;
       totals.set(key, total);
     });
     const header = (title: string) => <span style={{ ...labelStyle, whiteSpace: 'nowrap' }}>{title}</span>;
@@ -1925,12 +1929,7 @@ const StoreIssues: React.FC = () => {
               { title: header('Issued Qty'), dataIndex: 'quantity', width: 110, align: 'right',
                 render: value => <strong>{formatSin(Number(value || 0))}</strong> },
               { title: header('Old Returned'), dataIndex: 'oldItemReturnedQty', width: 152, align: 'right',
-                render: (value, line) => Number(value) > 0 ? (
-                  <Space size={token.marginXS} wrap>
-                    <strong>{formatSin(Number(value))}</strong>
-                    {renderReturnConditionTag(line.oldItemReturnCondition)}
-                  </Space>
-                ) : <Typography.Text type="secondary">—</Typography.Text> },
+                render: (_, line) => <ReturnBadges line={line} empty="—" /> },
               { title: header('Remaining Store Stock'), dataIndex: 'remainingStock', width: 212, align: 'right',
                 render: (value, line) => value == null ? '—' : <strong>{formatSin(Number(value))} {line.uomCode}</strong> },
             ]}
@@ -1941,7 +1940,7 @@ const StoreIssues: React.FC = () => {
                     <Table.Summary.Cell index={0} colSpan={3}>Total</Table.Summary.Cell>
                     <Table.Summary.Cell index={3} align="center">{total.unit}</Table.Summary.Cell>
                     <Table.Summary.Cell index={4} align="right">{formatSin(total.issued)}</Table.Summary.Cell>
-                    <Table.Summary.Cell index={5} align="right">{formatSin(total.returned)}</Table.Summary.Cell>
+                    <Table.Summary.Cell index={5} align="right"><ReturnBadges line={total} empty="—" /></Table.Summary.Cell>
                     <Table.Summary.Cell index={6} align="right">—</Table.Summary.Cell>
                   </Table.Summary.Row>
                 ))}

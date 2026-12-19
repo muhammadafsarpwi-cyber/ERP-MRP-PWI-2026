@@ -5,6 +5,28 @@
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
+export interface SinReturns {
+  oldReturnedScrapQty?: number | null;
+  oldReturnedHoldingQty?: number | null;
+  oldItemReturnedQty?: number | null;
+  oldReturnedQty?: number | null;
+  oldItemReturnCondition?: string | null;
+}
+
+/** Explicit zeros clear legacy values. Never add the legacy total to split fields. */
+export function sinReturns(line: SinReturns) {
+  const split = line.oldReturnedScrapQty != null || line.oldReturnedHoldingQty != null;
+  const legacy = Number(line.oldItemReturnedQty ?? line.oldReturnedQty ?? 0);
+  const reusable = line.oldItemReturnCondition === 'HOLDING';
+  const scrap = split ? Number(line.oldReturnedScrapQty ?? 0) : reusable ? 0 : legacy;
+  const holding = split ? Number(line.oldReturnedHoldingQty ?? 0) : reusable ? legacy : 0;
+  const condition: 'SCRAP' | 'HOLDING' | null = holding && !scrap ? 'HOLDING' : scrap && !holding ? 'SCRAP' : null;
+  return {
+    oldReturnedScrapQty: scrap, oldReturnedHoldingQty: holding,
+    oldItemReturnedQty: Number((scrap + holding).toFixed(4)), oldItemReturnCondition: condition,
+  };
+}
+
 /** Local calendar date (YYYY-MM-DD) of `d`. */
 export function localDateKey(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

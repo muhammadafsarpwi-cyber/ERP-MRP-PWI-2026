@@ -1,3 +1,4 @@
+import { formatOldReturnedSplit } from '../../../utils/storeIssueExport';
 import React from 'react';
 import { getCompanyAddressTaxHtml, getCompanyAddressTaxLine, getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { Modal, Button, Table, Tag, Space, Typography, theme } from 'antd';
@@ -20,6 +21,8 @@ export interface StoreVoucherLine {
   itemName: string;
   uomCode?: string;
   quantity: number;
+  oldReturnedScrapQty?: number | null;
+  oldReturnedHoldingQty?: number | null;
   returnedQty?: number;
   /** Store Issue Note: SCRAP (damaged) or HOLDING (reusable, stocked back into the store). */
   returnCondition?: 'SCRAP' | 'HOLDING' | string | null;
@@ -54,6 +57,10 @@ export interface StoreVoucherData {
 
 /** Old returned quantity, with Scrap / Holding when the voucher line records a condition. */
 const formatReturned = (l: StoreVoucherLine): string => {
+  if (l.oldReturnedScrapQty != null || l.oldReturnedHoldingQty != null) {
+    return formatOldReturnedSplit({ lines: [{ oldReturnedScrapQty: l.oldReturnedScrapQty,
+      oldReturnedHoldingQty: l.oldReturnedHoldingQty }] }, formatDecimal);
+  }
   const qty = Number(l.returnedQty || 0);
   if (qty <= 0 || !l.returnCondition) return formatDecimal(qty);
   return `${formatDecimal(qty)} (${l.returnCondition === 'HOLDING' ? 'Holding' : 'Scrap'})`;
