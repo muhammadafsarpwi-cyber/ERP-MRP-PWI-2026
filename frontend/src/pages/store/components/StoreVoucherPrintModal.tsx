@@ -1,4 +1,4 @@
-import { formatOldReturnedSplit } from '../../../utils/storeIssueExport';
+import { meterSuffix, formatOldReturnedSplit } from '../../../utils/storeIssueExport';
 import React from 'react';
 import { getCompanyAddressTaxHtml, getCompanyAddressTaxLine, getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { Modal, Button, Table, Tag, Space, Typography, theme } from 'antd';
@@ -21,6 +21,7 @@ export interface StoreVoucherLine {
   itemName: string;
   uomCode?: string;
   quantity: number;
+  weightPerMeter?: number;
   oldReturnedScrapQty?: number | null;
   oldReturnedHoldingQty?: number | null;
   returnedQty?: number;
@@ -54,6 +55,14 @@ export interface StoreVoucherData {
   remarks?: string;
   lines: StoreVoucherLine[];
 }
+
+const issuedQuantity = (line: StoreVoucherLine) =>
+  formatDecimal(line.quantity || 0) + meterSuffix(line.quantity, line.uomCode, line.weightPerMeter);
+const availableQuantity = (line: StoreVoucherLine) => {
+  const unit = line.remainingStockUom || line.uomCode || '';
+  return line.remainingStock == null ? '—' :
+    `${formatDecimal(line.remainingStock)} ${unit}${meterSuffix(line.remainingStock, unit, line.weightPerMeter)}`.trim();
+};
 
 /** Old returned quantity, with Scrap / Holding when the voucher line records a condition. */
 const formatReturned = (l: StoreVoucherLine): string => {
@@ -107,7 +116,7 @@ export function printStoreVoucherHtml(voucher: StoreVoucherData): void {
         <td style="font-family:monospace;font-weight:700;">${escapeHtml(l.itemCode || '—')}</td>
         <td>${escapeHtml(l.itemName || '—')}</td>
         <td style="text-align:center;">${escapeHtml(l.uomCode || '—')}</td>
-        <td style="text-align:right;font-weight:700;">${formatDecimal(l.quantity || 0)}</td>
+        <td style="text-align:right;font-weight:700;">${issuedQuantity(l)}</td>
         ${
           isIssueVoucher || voucher.type === 'RGP'
             ? `<td style="text-align:right;">${escapeHtml(formatReturned(l))}</td>`
@@ -117,7 +126,7 @@ export function printStoreVoucherHtml(voucher: StoreVoucherData): void {
           isIssueVoucher
             ? `<td style="text-align:right;white-space:nowrap;">${
                 l.remainingStock !== undefined && l.remainingStock !== null
-                  ? `${formatDecimal(l.remainingStock)} ${escapeHtml(l.remainingStockUom || l.uomCode || '')}`
+                  ? escapeHtml(availableQuantity(l))
                   : '—'
               }</td>
                <td style="font-size:10.5px;">${escapeHtml(l.lastIssuedInfo || '—')}</td>`
@@ -317,10 +326,10 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
             l.itemCode || '—',
             l.itemName || '—',
             l.uomCode || '—',
-            formatDecimal(l.quantity || 0),
+            issuedQuantity(l),
             formatReturned(l),
             l.remainingStock !== undefined && l.remainingStock !== null
-              ? `${formatDecimal(l.remainingStock)} ${l.remainingStockUom || l.uomCode || ''}`.trim()
+              ? availableQuantity(l)
               : '—',
             l.lastIssuedInfo || '—',
             l.remarks || voucher.purpose || '—',
@@ -330,7 +339,7 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
             l.itemCode || '—',
             l.itemName || '—',
             l.uomCode || '—',
-            formatDecimal(l.quantity || 0),
+            issuedQuantity(l),
             formatReturned(l),
             l.remarks || voucher.purpose || '—',
           ],
@@ -341,12 +350,13 @@ export function downloadStoreVoucherPdf(voucher: StoreVoucherData): void {
       ? {
           0: { cellWidth: 8, halign: 'center' },
           1: { cellWidth: 20, fontStyle: 'bold' },
-          2: { cellWidth: 34 },
+          2: { cellWidth: 29 },
           3: { cellWidth: 11, halign: 'center' },
-          4: { cellWidth: 14, halign: 'right', fontStyle: 'bold' },
+          4: { cellWidth: 23, halign: 'right', fontStyle: 'bold' },
           5: { cellWidth: 15, halign: 'right' },
-          6: { cellWidth: 17, halign: 'right' },
-          7: { cellWidth: 35 },
+          6: { cellWidth: 27, halign: 'right' },
+          7: { cellWidth: 24 },
+          8: { cellWidth: 24 },
         }
       : {
           0: { cellWidth: 9, halign: 'center' },
@@ -547,7 +557,7 @@ export const StoreVoucherPrintModal: React.FC<StoreVoucherPrintModalProps> = ({
                   key: 'quantity',
                   width: 95,
                   align: 'right' as const,
-                  render: (v) => <strong>{formatDecimal(v || 0)}</strong>,
+                  render: (_, line) => <strong>{issuedQuantity(line)}</strong>,
                 },
                 {
                   title: 'Old Returned',
@@ -566,7 +576,7 @@ export const StoreVoucherPrintModal: React.FC<StoreVoucherPrintModalProps> = ({
                         align: 'right' as const,
                         render: (_: unknown, r: StoreVoucherLine) =>
                           r.remainingStock !== undefined && r.remainingStock !== null
-                            ? `${formatDecimal(r.remainingStock)} ${r.remainingStockUom || r.uomCode || ''}`.trim()
+                            ? availableQuantity(r)
                             : '—',
                       },
                       {

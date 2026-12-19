@@ -1,4 +1,3 @@
-import { returnQuantities } from './storeIssueExport';
 import dayjs from 'dayjs';
 import {
   WHATSAPP_CREDIT_LINE_RE,
@@ -7,12 +6,13 @@ import {
   renderWhatsAppTemplate,
   resolveWhatsAppTemplate,
 } from './whatsappTemplateRenderer';
-import { joinPurposeRemarks } from './storeIssueExport';
+import { joinPurposeRemarks, meterSuffix, returnQuantities } from './storeIssueExport';
 
 export interface StoreIssueWhatsAppLineInput {
   itemCode?: string;
   itemName?: string;
   quantity: number;
+  weightPerMeter?: number;
   uomCode?: string;
   oldReturnedScrapQty?: number | null;
   oldReturnedHoldingQty?: number | null;
@@ -117,7 +117,7 @@ export function buildStoreIssueWhatsAppReplacements(
             const positions = (l.slotLabel || '').split(',').map(p => p.trim()).filter(Boolean);
             const badges = positions.length ? '\n   Position' + (positions.length > 1 ? 's' : '') + ': '
               + positions.map(p => '[' + p + ']').join(' ') : '';
-            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${l.uomCode || 'PCS'}${retPart}${badges}`;
+            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${l.uomCode || 'PCS'}${meterSuffix(l.quantity, l.uomCode, l.weightPerMeter)}${retPart}${badges}`;
           })
           .join('\n')
       : 'No items listed';
@@ -143,7 +143,7 @@ export function buildStoreIssueWhatsAppReplacements(
             const uom = l.remainingStockUom || l.uomCode || 'PCS';
             const rem = l.remainingStock !== undefined && l.remainingStock !== null ? fmtNum(l.remainingStock) : '—';
             const prefix = lines.length > 1 ? `${idx + 1}. ` : '';
-            return `${prefix}${codeLabel}: ${rem} ${uom}`;
+            return `${prefix}${codeLabel}: ${rem} ${uom}${l.remainingStock == null ? '' : meterSuffix(l.remainingStock, uom, l.weightPerMeter)}`;
           })
           .join('\n')
       : '—';

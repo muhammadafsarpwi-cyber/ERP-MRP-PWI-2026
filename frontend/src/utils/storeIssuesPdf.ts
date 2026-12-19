@@ -1,10 +1,9 @@
-import { formatOldReturnedSplit } from './storeIssueExport';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { getCompanyName } from './companyProfile';
 import { printHtmlContent } from './printTemplates';
 import {
-  consumptionCells, consumptionHeaders, formatSin, issueCost, joinPurposeRemarks,
+  formatOldReturnedSplit, meterSuffix, consumptionCells, consumptionHeaders, formatSin, issueCost, joinPurposeRemarks,
   sinTimestamp, summarizeIssues, type StoreIssueExportRow,
 } from './storeIssueExport';
 
@@ -18,7 +17,9 @@ const signatures = ['Prepared By', 'Store Incharge', 'Approved By'];
 function report(rows: StoreIssueExportRow[], { filterSummary, consumption }: ReportOptions) {
   const t = summarizeIssues(rows);
   const title = consumption ? 'Item & Chemical Consumption' : 'Store Issue Notes Register';
-  const meta = [filterSummary, 'Totals cover posted vouchers only',
+  const costs = Object.entries(t.groups).map(([label, cost]) => label + ' PKR ' + formatSin(cost));
+  const meta = [filterSummary, 'Totals cover posted vouchers only', ...costs,
+    t.linerMeters == null ? '' : 'PE Liner equivalent: ' + formatSin(t.linerMeters) + ' M',
     t.unpriced ? `${t.unpriced} lines without cost excluded from PKR totals` : ''].filter(Boolean).join(' · ');
   const header = consumption ? consumptionHeaders :
     ['SIN / Date / Status', 'Source Store', 'Destination / Machine', 'Issued Items', 'Personnel', 'Purpose / Remarks', 'Cost (PKR)'];
@@ -27,7 +28,9 @@ function report(rows: StoreIssueExportRow[], { filterSummary, consumption }: Rep
       const items = (r.lines ?? []).map(l => {
         const split = formatOldReturnedSplit({ lines: [l] }, formatSin);
         const returned = split === '—' ? '' : ` · ${split}`;
-        return `• ${l.itemCode || ''} ${l.itemName || ''} — ${formatSin(l.quantity ?? 0)} ${l.uomCode || ''}${returned}`;
+        const stock = l.remainingStock == null ? '' : meterSuffix(l.remainingStock, l.uomCode, l.weightPerMeter);
+        const available = stock ? ` · Stock: ${formatSin(l.remainingStock!)} KG${stock}` : '';
+        return `• ${l.itemCode || ''} ${l.itemName || ''} — ${formatSin(l.quantity ?? 0)} ${l.uomCode || ''}${meterSuffix(l.quantity ?? 0, l.uomCode, l.weightPerMeter)}${returned}${available}`;
       });
       return [
         [r.issueNumber, r.issueDate, r.status].join('\n'), r.storeName || '—',
@@ -40,9 +43,9 @@ function report(rows: StoreIssueExportRow[], { filterSummary, consumption }: Rep
       ];
     });
   const totals = consumption
-    ? ['Posted totals', '', '', t.issued, t.holding, t.scrap, formatSin(t.cost), formatSin(t.posted)]
+    ? ['Posted totals', '', '', t.issued, t.meters == null ? '—' : formatSin(t.meters), t.holding, t.scrap, formatSin(t.cost), formatSin(t.posted)]
     : ['Posted totals', `${t.posted} vouchers`, `${t.lines} lines`, t.issued, 'Holding: ' + t.holding, 'Scrap: ' + t.scrap, formatSin(t.cost)];
-  const widths = consumption ? [12, 24, 6, 12, 12, 12, 13, 9] : [13, 11, 15, 27, 13, 11, 10];
+  const widths = consumption ? [11, 21, 5, 11, 11, 10, 10, 12, 9] : [13, 11, 15, 27, 13, 11, 10];
   return { title, meta, header, body, totals, widths, timestamp: sinTimestamp() };
 }
 

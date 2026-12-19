@@ -72,6 +72,7 @@ import { storeIssuesCache } from './storeIssuesCache';
 import { shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
 import {
   returnQuantities,
+  equivalentMeters, meterSuffix, issueGroups, issueGroup, issueItemSummary,
   type ReturnFields,
   buildStoreIssuesXlsxBlob,
   buildStoreIssuesCsv,
@@ -88,7 +89,38 @@ import './storeResponsive.css';
 import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
 import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
 
+interface SinMasterItem {
+  id: string;
+  weightPerMeter?: number | string | null;
+  category?: { name?: string };
+  categoryName?: string;
+  itemType?: string;
+  itemTypeName?: string;
+}
+
+type SinCatalog = Map<string, SinMasterItem>;
+
+function weightFor(catalog: SinCatalog, line: { itemId?: string }) {
+  return Number(catalog.get(line.itemId || '')?.weightPerMeter) || undefined;
+}
+
+async function allSinPages<T extends { id: string }>(path: string, params: Record<string, string>, refresh: boolean) {
+  const result = new Map<string, T>();
+  const limit = 500;
+  for (let page = 1; ; page++) {
+    const response = await apiService.get<T[] | { data: T[] }>(path,
+      { ...params, limit, page, ...(refresh ? { nocache: '1' } : {}) }, { useEtag: !refresh });
+    const batch = Array.isArray(response) ? response : response.data;
+    if (!Array.isArray(batch)) throw new Error('Invalid Store Issue Note lookup response.');
+    const before = result.size;
+    for (const row of batch) result.set(row.id, row);
+    if (batch.length < limit) return Array.from(result.values());
+    if (result.size === before) throw new Error('Repeated Store Issue Note lookup page.');
+  }
+}
+
 interface MaterialIssue {
+  lineCount?: number;
   id: string;
   issueNumber: string;
   issueDate: string;
@@ -109,6 +141,24 @@ interface MaterialIssue {
   postedAt?: string | null;
   createdAt?: string;
   lines?: any[];
+}
+
+async function loadSinRegister(refresh: boolean) {
+  const issues = await allSinPages<MaterialIssue>('/store/material-issues', { allDates: 'true' }, refresh);
+  // The list endpoint can return headers alone when line enrichment fails.
+  const missing = issues.filter(issue => issue.status === 'POSTED' &&
+    (!Array.isArray(issue.lines) || issue.lines.length < Number(issue.lineCount ?? 1)));
+  for (let start = 0; start < missing.length; start += 4) {
+    await Promise.all(missing.slice(start, start + 4).map(async issue => {
+      const response = await apiService.get<MaterialIssue | { data: MaterialIssue }>(`/store/material-issues/${issue.id}`);
+      const detail = 'data' in response ? response.data : response;
+      if (!Array.isArray(detail.lines) || detail.lines.length < Number(issue.lineCount ?? 1)) {
+        throw new Error('Incomplete posted Store Issue Note.');
+      }
+      issue.lines = detail.lines;
+    }));
+  }
+  return issues;
 }
 
 function ReturnBadges({ line, empty = null }: { line: ReturnFields; empty?: React.ReactNode }) {
@@ -139,7 +189,7 @@ function PositionBadges({ label }: { label?: string | null }) {
   </span>;
 }
 
-function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName?: string }) {
+function IssuedItemsCell({ issue, storeName, catalog }: { catalog: SinCatalog; issue: MaterialIssue; storeName?: string }) {
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
   const [fresh, setFresh] = useState<IssuedLine[] | null>();
@@ -160,9 +210,9 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
   }, [open, issue.id]);
 
   if (!lines.length) return <Typography.Text type="secondary">—</Typography.Text>;
-  const qty = (value: unknown, unit?: string) =>
+  const qty = (value: unknown, line: IssuedLine) =>
     value == null || value === '' || !Number.isFinite(Number(value))
-      ? 'Unavailable' : `${formatSin(Number(value))} ${unit || ''}`.trim();
+      ? 'Unavailable' : `${formatSin(Number(value))} ${line.uomCode || ''}${meterSuffix(Number(value), line.uomCode, weightFor(catalog, line))}`.trim();
   const pill: React.CSSProperties = {
     display: 'inline-flex', alignItems: 'center', gap: token.marginXXS, borderRadius: 999,
     background: token.colorFillAlter, border: `1px solid ${token.colorBorderSecondary}`,
@@ -202,9 +252,9 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
                 <div style={{ fontWeight: 600 }}>{line.itemName || '—'}</div>
                 <PositionBadges label={line.slotLabel} />
               </div>
-              <strong style={{ textAlign: 'right' }}>{qty(line.quantity, line.uomCode)}</strong>
+              <strong style={{ textAlign: 'right' }}>{qty(line.quantity, line)}</strong>
               <ReturnBadges line={line} empty={<Typography.Text type="secondary">No return</Typography.Text>} />
-              <strong style={{ textAlign: 'right' }}>{qty(line.remainingStock, line.uomCode)}</strong>
+              <strong style={{ textAlign: 'right' }}>{qty(line.remainingStock, line)}</strong>
             </div>
           );
         })}
@@ -224,7 +274,7 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
             <span key={line.id || index} style={{ minWidth: 0, maxWidth: lines.length === 1 ? '100%' : extra > 0 ? 178 : 236 }}>
               <span style={{ ...pill, maxWidth: '100%', overflow: 'hidden', boxSizing: 'border-box' }}>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line.itemName || line.itemCode || '—'}</span>
-                <strong style={{ flexShrink: 0 }}>· {qty(line.quantity, line.uomCode)}</strong>
+                <strong style={{ maxWidth: '70%', whiteSpace: 'normal', textAlign: 'right' }}>· {qty(line.quantity, line)}</strong>
               </span>
               <ReturnBadges line={line} />
               <PositionBadges label={line.slotLabel} />
@@ -359,6 +409,8 @@ const StoreIssues: React.FC = () => {
   const canPost = can('store.issue.post');
 
   // Main data states
+  const [catalog, setCatalog] = useState<SinCatalog>(() => new Map());
+  const [group, setGroup] = useState<'All Items' | typeof issueGroups[number]>('All Items');
   const [data, setData] = useState<MaterialIssue[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('ALL');
@@ -513,31 +565,21 @@ const StoreIssues: React.FC = () => {
 
   // 2. Fetch issues list (sticky client cache until mutation or explicit Refresh)
   const fetchData = useCallback(async (forceRefresh = false) => {
-    const cacheKey = storeIssuesCache.keys.issuesList('default');
-    if (forceRefresh) {
-      storeIssuesCache.invalidateIssues();
-    } else {
-      const cached = storeIssuesCache.getCached<MaterialIssue[]>(cacheKey);
-      if (cached) {
-        setData(cached);
-        return;
-      }
-    }
-
+    if (forceRefresh) storeIssuesCache.invalidateIssues();
     setLoading(true);
     try {
-      const list = await storeIssuesCache.getOrFetch(
-        cacheKey,
-        async () => {
-          const response = await apiService.get<MaterialIssue[]>(
-            '/store/material-issues',
-            forceRefresh ? { nocache: '1' } : undefined,
-            { useEtag: !forceRefresh },
-          );
-          return Array.isArray(response) ? response : [];
-        },
-        storeIssuesCache.ttls.issues,
-      );
+      const [list, master] = await Promise.all([
+        storeIssuesCache.getOrFetch(storeIssuesCache.keys.issuesList('allDates'),
+          () => loadSinRegister(forceRefresh),
+          storeIssuesCache.ttls.issues),
+        storeIssuesCache.getOrFetch(storeIssuesCache.keys.issuesList('itemWeights'),
+          () => allSinPages<SinMasterItem>('/master-data/items', { view: 'directory' }, forceRefresh),
+          storeIssuesCache.ttls.lookup).catch(() => {
+            message.warning('Item master unavailable. Meter equivalents and category matching may be incomplete.');
+            return [];
+          }),
+      ]);
+      setCatalog(new Map(master.map(item => [item.id, item])));
       setData(list);
     } catch {
       message.error('Failed to load store issue notes');
@@ -1134,6 +1176,7 @@ const StoreIssues: React.FC = () => {
         itemCode: l.itemCode,
         itemName: l.itemName || l.itemId,
         uomCode: l.uomCode,
+        weightPerMeter: weightFor(catalog, l),
         quantity: Number(l.quantity || 0),
         ...returnQuantities(l),
         returnedQty: returnQuantities(l).oldItemReturnedQty,
@@ -1246,6 +1289,7 @@ const StoreIssues: React.FC = () => {
         lines: lines.map((l: any) => ({
           itemCode: l.itemCode,
           itemName: l.itemName || l.itemId,
+          weightPerMeter: weightFor(catalog, l),
           quantity: Number(l.quantity || 0),
           uomCode: l.uomCode,
           ...returnQuantities(l),
@@ -1295,6 +1339,7 @@ const StoreIssues: React.FC = () => {
       lines: lineItems.map((l) => ({
         itemCode: l.itemCode,
         itemName: l.itemName,
+        weightPerMeter: weightFor(catalog, l),
         quantity: Number(l.quantity || 0),
         uomCode: l.uomCode,
         ...returnQuantities(l),
@@ -1387,8 +1432,10 @@ const StoreIssues: React.FC = () => {
     });
   }, [data, destination, sectionByDept, filterStoreId, filterDivisionId, datePreset, customDateRange, searchQuery, storeMap, storeObjMap]);
 
-  const filteredData = useMemo(() => activeTab === 'ALL' ? matching : matching.filter(r => r.status === activeTab),
-    [matching, activeTab]);
+  const filteredData = useMemo(() => {
+    const status = view === 'consumption' ? 'POSTED' : activeTab;
+    return status === 'ALL' ? matching : matching.filter(r => r.status === status);
+  }, [matching, activeTab, view]);
   const draftCount = matching.filter((d) => d.status === 'DRAFT').length;
   const postedCount = matching.filter((d) => d.status === 'POSTED').length;
   const cancelledCount = matching.filter((d) => d.status === 'CANCELLED').length;
@@ -1426,15 +1473,19 @@ const StoreIssues: React.FC = () => {
     );
   };
 
-  const rows = useMemo((): StoreIssueExportRow[] => {
+  const registerRows = useMemo((): StoreIssueExportRow[] => {
     return filteredData.map((r) => {
       const deptId = r.issuedToDepartmentId || r.departmentId;
       const sectionId = r.sectionId || sectionByDept.get(deptId || '');
-      const lines = Array.isArray(r.lines) ? r.lines : [];
-      const itemSummary = lines
-        .map((ln: any) => `${ln.itemCode || ''} ${ln.itemName || ''} (${formatSin(Number(ln.quantity || 0))} ${ln.uomCode || ''})`.trim())
-        .filter(Boolean)
-        .join(' | ');
+      const lines = (r.lines ?? []).map(ln => {
+        const master = catalog.get(ln.itemId);
+        return {
+          ...ln, weightPerMeter: weightFor(catalog, ln),
+          group: issueGroup(ln.itemName, master?.category?.name || master?.categoryName || ln.categoryName,
+            master?.itemTypeName || master?.itemType || ln.itemTypeName || ln.itemType),
+        };
+      });
+      const itemSummary = issueItemSummary(lines);
       return {
         id: r.id, departmentId: deptId,
         issueNumber: r.issueNumber,
@@ -1453,11 +1504,12 @@ const StoreIssues: React.FC = () => {
         lineCount: lines.length,
         itemSummary,
         lines: lines.map((ln: any, idx: number) => ({
-          itemId: ln.itemId, uomId: ln.uomId,
+          itemId: ln.itemId, uomId: ln.uomId, group: ln.group, weightPerMeter: ln.weightPerMeter,
           lineNumber: ln.lineNumber ?? idx + 1,
           itemCode: ln.itemCode,
           itemName: ln.itemName,
           quantity: Number(ln.quantity || 0),
+          remainingStock: ln.remainingStock == null ? undefined : Number(ln.remainingStock),
           uomCode: ln.uomCode,
           ...returnQuantities(ln),
           unitCost: ln.unitCost != null ? Number(ln.unitCost) : null,
@@ -1466,15 +1518,25 @@ const StoreIssues: React.FC = () => {
         })),
       };
     });
-  }, [filteredData, sectionByDept, divisionMap, storeMap, sectionMap, deptMap]);
+  }, [filteredData, catalog, sectionByDept, divisionMap, storeMap, sectionMap, deptMap]);
 
-  const stats = useMemo(() => summarizeIssues(rows), [rows]);
+  const stats = useMemo(() => summarizeIssues(registerRows), [registerRows]);
+  const rows = useMemo(() => {
+    if (view === 'register') return registerRows;
+    return registerRows.flatMap(row => {
+      if (row.status !== 'POSTED') return [];
+      const lines = (row.lines ?? []).filter(line => group === 'All Items' || line.group === group);
+      return lines.length ? [{ ...row, lines, lineCount: lines.length, itemSummary: issueItemSummary(lines) }] : [];
+    });
+  }, [registerRows, view, group]);
+  const consumption = useMemo(() => view === 'consumption' && group !== 'All Items'
+    ? summarizeIssues(rows) : stats, [view, group, rows, stats]);
   const range = resolveStoreDateRange(datePreset, customDateRange);
   const reportOptions = {
     consumption: view === 'consumption',
     filterSummary: [
       range ? range.map(d => d.format('DD MMM YYYY')).join(' to ') : 'All dates',
-      activeTab === 'ALL' ? 'All statuses' : activeTab,
+      view === 'consumption' ? 'Posted · ' + group : activeTab === 'ALL' ? 'All statuses' : activeTab,
       filterDivisionId && divisionMap[filterDivisionId],
       destinations.find(d => d.value === destination)?.label,
       filterStoreId && storeMap[filterStoreId],
@@ -1502,7 +1564,7 @@ const StoreIssues: React.FC = () => {
   };
 
   const outputReport = (pdf: boolean) => {
-    if (!rows.length || (reportOptions.consumption && !stats.items.length)) {
+    if (!rows.length || (reportOptions.consumption && !consumption.items.length)) {
       message.warning('No records match the selected view and filters.');
       return;
     }
@@ -1515,15 +1577,15 @@ const StoreIssues: React.FC = () => {
   };
 
   const consumptionColumns: ColumnsType<Consumption> = ([
-    'code', 'name', 'unit', 'issued', 'holding', 'scrap', 'cost', 'vouchers',
+    'code', 'name', 'unit', 'issued', 'meters', 'holding', 'scrap', 'cost', 'vouchers',
   ] as const).map((field, i) => ({
     title: consumptionHeaders[i], key: field, dataIndex: field,
     width: field === 'name' ? 250 : field === 'unit' ? 80 : 145,
     align: i >= 3 ? 'right' : 'left',
     sorter: (a, b) => i >= 3 ? Number(a[field]) - Number(b[field]) : String(a[field]).localeCompare(String(b[field])),
-    render: (value: string | number) => (
-      <span style={{ fontWeight: field === 'cost' ? 700 : field === 'name' ? 600 : 400 }}>
-        {typeof value === 'number' ? formatSin(value) : value}
+    render: (value: string | number | null) => (
+      <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: field === 'cost' ? 700 : field === 'name' ? 600 : 400 }}>
+        {typeof value === 'number' ? formatSin(value) : value ?? '—'}
       </span>
     ),
   }));
@@ -1593,7 +1655,7 @@ const StoreIssues: React.FC = () => {
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       onCell: () => ({ style: { paddingBlock: 0 } }),
       render: (_: unknown, issue: MaterialIssue) => (
-        <IssuedItemsCell key={issue.id} issue={issue} storeName={storeObjMap[issue.storeId]?.storeName} />
+        <IssuedItemsCell catalog={catalog} key={issue.id} issue={issue} storeName={storeObjMap[issue.storeId]?.storeName} />
       ),
     },
     {
@@ -1861,12 +1923,14 @@ const StoreIssues: React.FC = () => {
 
     // A warehouse balance is a snapshot and can repeat across several lines.
     // Total only movements, keeping each unit separate even on draft vouchers.
-    const totals = new Map<string, { unit: string; issued: number; oldReturnedScrapQty: number; oldReturnedHoldingQty: number }>();
+    const totals = new Map<string, { unit: string; issued: number; meters: number | null; oldReturnedScrapQty: number; oldReturnedHoldingQty: number }>();
     lines.forEach((line, index) => {
       const unit = line.uomCode?.trim().toUpperCase();
       const key = unit || line.uomId || `line-${index}`;
-      const total = totals.get(key) || { unit: unit || '—', issued: 0, oldReturnedScrapQty: 0, oldReturnedHoldingQty: 0 };
+      const total = totals.get(key) || { unit: unit || '—', issued: 0, meters: null, oldReturnedScrapQty: 0, oldReturnedHoldingQty: 0 };
       total.issued += Number(line.quantity || 0);
+      const meters = equivalentMeters(Number(line.quantity), unit, weightFor(catalog, line));
+      if (meters != null) total.meters = (total.meters ?? 0) + meters;
       const split = returnQuantities(line);
       total.oldReturnedScrapQty += split.oldReturnedScrapQty;
       total.oldReturnedHoldingQty += split.oldReturnedHoldingQty;
@@ -1927,11 +1991,11 @@ const StoreIssues: React.FC = () => {
                 </span> },
               { title: header('UOM'), dataIndex: 'uomCode', width: 68, align: 'center' },
               { title: header('Issued Qty'), dataIndex: 'quantity', width: 110, align: 'right',
-                render: value => <strong>{formatSin(Number(value || 0))}</strong> },
+                render: (value, line) => <strong>{formatSin(Number(value || 0))}{meterSuffix(Number(value), line.uomCode, weightFor(catalog, line))}</strong> },
               { title: header('Old Returned'), dataIndex: 'oldItemReturnedQty', width: 152, align: 'right',
                 render: (_, line) => <ReturnBadges line={line} empty="—" /> },
               { title: header('Remaining Store Stock'), dataIndex: 'remainingStock', width: 212, align: 'right',
-                render: (value, line) => value == null ? '—' : <strong>{formatSin(Number(value))} {line.uomCode}</strong> },
+                render: (value, line) => value == null ? '—' : <strong>{formatSin(Number(value))} {line.uomCode}{meterSuffix(Number(value), line.uomCode, weightFor(catalog, line))}</strong> },
             ]}
             summary={() => (
               <Table.Summary>
@@ -1939,7 +2003,7 @@ const StoreIssues: React.FC = () => {
                   <Table.Summary.Row key={key} style={{ background: token.colorFillAlter, fontWeight: 700 }}>
                     <Table.Summary.Cell index={0} colSpan={3}>Total</Table.Summary.Cell>
                     <Table.Summary.Cell index={3} align="center">{total.unit}</Table.Summary.Cell>
-                    <Table.Summary.Cell index={4} align="right">{formatSin(total.issued)}</Table.Summary.Cell>
+                    <Table.Summary.Cell index={4} align="right">{formatSin(total.issued)}{total.meters != null && ` (${formatSin(total.meters)} M)`}</Table.Summary.Cell>
                     <Table.Summary.Cell index={5} align="right"><ReturnBadges line={total} empty="—" /></Table.Summary.Cell>
                     <Table.Summary.Cell index={6} align="right">—</Table.Summary.Cell>
                   </Table.Summary.Row>
@@ -2164,7 +2228,7 @@ const StoreIssues: React.FC = () => {
               options: stores.map(s => ({ value: s.id, label: storeMap[s.id] })),
               value: filterStoreId,
             },
-            {
+            ...(view === 'register' ? [{
               key: 'status',
               label: 'Status',
               icon: <CheckOutlined />,
@@ -2175,7 +2239,7 @@ const StoreIssues: React.FC = () => {
                 { value: 'CANCELLED', label: 'Cancelled' },
               ],
               value: activeTab === 'ALL' ? undefined : activeTab,
-            },
+            }] : []),
           ]}
           search={{
             label: 'Search',
@@ -2186,7 +2250,7 @@ const StoreIssues: React.FC = () => {
             setFilterDivisionId(values.divisionId);
             setDestination(values.destination);
             setFilterStoreId(values.storeId);
-            setActiveTab(values.status || 'ALL');
+            if (view === 'register') setActiveTab(values.status || 'ALL');
             setSearchQuery(text);
           }}
         />
@@ -2209,18 +2273,35 @@ const StoreIssues: React.FC = () => {
             </div>
           </div>
           {view === 'consumption' ? (
-            <Table<Consumption> size="small" rowKey="key" columns={consumptionColumns} dataSource={stats.items}
-              loading={loading} scroll={{ x: 1200 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
-              locale={{ emptyText: 'No posted items match these filters.' }}
-              summary={() => (
-                <Table.Summary.Row style={{ fontWeight: 700, background: token.colorFillQuaternary }}>
-                  <Table.Summary.Cell index={0} colSpan={3}>Posted totals</Table.Summary.Cell>
-                  {[stats.issued, stats.holding, stats.scrap, formatSin(stats.cost), formatSin(stats.posted)].map((v, i) => (
-                    <Table.Summary.Cell key={i} index={i + 3} align="right">{v}</Table.Summary.Cell>
+            <div style={{ display: 'grid', gap: token.marginLG, minWidth: 0, fontVariantNumeric: 'tabular-nums' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: token.marginLG }}>
+                <SinPillGroup label="Consumption group" value={group} onChange={setGroup}
+                  options={(['All Items', ...issueGroups] as const).map(key => ({ key, label: key }))} />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginXS }}>
+                  {issueGroups.map(label => (
+                    <span key={label} style={{ borderRadius: 999, padding: `${token.paddingXXS}px ${token.paddingSM}px`,
+                      background: token.colorPrimaryBg, border: `1px solid ${token.colorPrimaryBorder}`,
+                      color: token.colorPrimaryText, fontSize: token.fontSizeSM }}>
+                      {label} <strong>PKR {formatSin(stats.groups[label])}</strong>
+                      {label === 'PE Liner' && stats.linerMeters != null && <strong> · {formatSin(stats.linerMeters)} M</strong>}
+                    </span>
                   ))}
-                </Table.Summary.Row>
-              )}
-            />
+                </div>
+              </div>
+              <Table<Consumption> size="small" rowKey="key" columns={consumptionColumns} dataSource={consumption.items}
+                loading={loading} scroll={{ x: 1380 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
+                locale={{ emptyText: 'No posted items match these filters.' }}
+                summary={() => (
+                  <Table.Summary.Row style={{ fontWeight: 700, background: token.colorFillQuaternary }}>
+                    <Table.Summary.Cell index={0} colSpan={3}>Posted totals</Table.Summary.Cell>
+                    {[consumption.issued, consumption.meters == null ? '—' : formatSin(consumption.meters) + ' M',
+                      consumption.holding, consumption.scrap, formatSin(consumption.cost), formatSin(consumption.posted)].map((v, i) => (
+                      <Table.Summary.Cell key={i} index={i + 3} align="right">{v}</Table.Summary.Cell>
+                    ))}
+                  </Table.Summary.Row>
+                )}
+              />
+            </div>
           ) : (
           <Table
             className="pwi-sin-compact-table"
