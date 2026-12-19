@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { create } from 'zustand';
 import {
   Card,
   Table,
@@ -36,6 +38,7 @@ import {
   InfoCircleOutlined,
   CalendarOutlined,
   FileTextOutlined,
+  MinusOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   PrinterOutlined,
@@ -419,9 +422,64 @@ function SinPillGroup<T extends string>({ label, options, value, onChange }: {
   );
 }
 
+type SinSize = { width?: number; height?: number };
+type SinDraft = {
+  owner?: string;
+  company?: string | null;
+  fields: Record<string, unknown>;
+  lineItems: StoreLineItem[];
+  editingIssueId: string | null;
+  editingIssueStatus: string | null;
+  editingOriginalLineQtyMap: Record<string, number>;
+  postedEditReason: string;
+  sinNumberSynced: boolean;
+  selectedSourceStoreId?: string;
+  activeDivisionId?: string;
+  destDivisionId?: string;
+  destSectionId?: string;
+  destDepartmentId?: string;
+  machines: MachineOption[];
+  size: SinSize;
+  maximized: boolean;
+};
+
+// The router unmounts the register. Keep only one in-memory draft for this login.
+const useSinDock = create<{ draft: SinDraft | null; restoring: boolean }>(() => ({
+  draft: null, restoring: false,
+}));
+const dockKey = 'store-issue-draft';
+const clearSinDock = () => useSinDock.setState({ draft: null, restoring: false });
+
+function SinRestoreButton() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { token } = theme.useToken();
+  const draft = useSinDock(state => state.draft);
+  if (!draft) return null;
+  const book = String(draft.fields.bookNo || '');
+  return (
+    <Button
+      type="primary"
+      shape="round"
+      icon={<FileTextOutlined />}
+      style={{
+        background: token.colorPrimary, boxShadow: token.boxShadowSecondary,
+        maxWidth: '90vw', height: 'auto', minHeight: 44, whiteSpace: 'normal',
+        paddingBlock: token.paddingXS, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
+      }}
+      onClick={() => {
+        useSinDock.setState({ restoring: true });
+        if (location.pathname !== '/store/material-issues') navigate('/store/material-issues');
+      }}
+    >
+      {draft.editingIssueId ? 'SIN Edit' : 'SIN Draft'}{book && ` · Book #${book}`} · Click to Restore
+    </Button>
+  );
+}
+
 const StoreIssues: React.FC = () => {
   const { token } = theme.useToken();
-  const { message, modal } = App.useApp();
+  const { message, modal, notification } = App.useApp();
   const { can, isAdmin } = usePermission();
   const currentUser = useUserStore((s) => s.user);
   const currentUserDisplayName = useMemo(() => {
@@ -501,6 +559,43 @@ const StoreIssues: React.FC = () => {
   // Responsive state
   const [isMobile, setIsMobile] = useState<boolean>(() => typeof window !== 'undefined' && window.innerWidth <= 768);
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
+  const [size, setSize] = useState<SinSize>({});
+  const frameRef = React.useRef<HTMLDivElement>(null);
+  const drag = React.useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const { draft, restoring } = useSinDock();
+  const minimized = Boolean(draft);
+
+  useEffect(() => {
+    if (!modalOpen) {
+      setSize({});
+      setIsMaximized(false);
+    }
+  }, [modalOpen]);
+
+  const minimize = () => {
+    useSinDock.setState({ draft: {
+      owner: currentUser?.id, company: currentUser?.defaultCompanyId,
+      fields: form.getFieldsValue(true), lineItems, editingIssueId, editingIssueStatus,
+      editingOriginalLineQtyMap, postedEditReason, sinNumberSynced, selectedSourceStoreId,
+      activeDivisionId, destDivisionId, destSectionId, destDepartmentId, machines,
+      size, maximized: isMaximized,
+    }, restoring: false });
+
+    // Ant App owns the dock across routes. Drop the draft when the login or company changes.
+    const unsubscribe = useUserStore.subscribe(({ user }) => {
+      if (user?.id !== currentUser?.id || user?.defaultCompanyId !== currentUser?.defaultCompanyId) {
+        setModalOpen(false);
+        clearSinDock();
+        notification.destroy(dockKey);
+      }
+    });
+    notification.open({
+      key: dockKey, placement: 'bottomLeft', duration: 0, closable: false,
+      role: 'status', message: <SinRestoreButton />, onClose: unsubscribe,
+      style: { padding: 0, width: 'fit-content', maxWidth: '90vw', borderRadius: token.borderRadiusLG,
+        boxShadow: 'none', background: 'transparent' },
+    });
+  };
 
   useEffect(() => {
     const handleResize = () => setIsMobile(window.innerWidth <= 768);
@@ -648,6 +743,33 @@ const StoreIssues: React.FC = () => {
     }
   }, []);
 
+  useEffect(() => {
+    if (!draft || !restoring) return;
+    if (draft.owner !== currentUser?.id || draft.company !== currentUser?.defaultCompanyId) return;
+    // On this route the hidden form is still mounted. Rehydrate only after a route change.
+    if (!modalOpen) {
+      form.setFieldsValue(draft.fields);
+      setLineItems(draft.lineItems);
+      setEditingIssueId(draft.editingIssueId);
+      setEditingIssueStatus(draft.editingIssueStatus);
+      setEditingOriginalLineQtyMap(draft.editingOriginalLineQtyMap);
+      setPostedEditReason(draft.postedEditReason);
+      setSinNumberSynced(draft.sinNumberSynced);
+      setSelectedSourceStoreId(draft.selectedSourceStoreId);
+      setActiveDivisionId(draft.activeDivisionId);
+      setDestDivisionId(draft.destDivisionId);
+      setDestSectionId(draft.destSectionId);
+      setDestDepartmentId(draft.destDepartmentId);
+      setMachines(draft.machines);
+      if (draft.destDepartmentId && !draft.machines.length) void loadMachinesForDepartment(draft.destDepartmentId);
+      setSize(draft.size);
+      setIsMaximized(draft.maximized);
+      setModalOpen(true);
+    }
+    clearSinDock();
+    notification.destroy(dockKey);
+  }, [draft, restoring, currentUser, modalOpen, form, loadMachinesForDepartment, notification]);
+
   // Cascaded operational sections based on destination division (excluding Store sections)
   const filteredSections = useMemo(() => {
     const storeSecIds = new Set(stores.map((st) => st.sectionId).filter(Boolean));
@@ -729,6 +851,10 @@ const StoreIssues: React.FC = () => {
 
   // Open Create Dialog
   const handleCreate = () => {
+    if (minimized) {
+      useSinDock.setState({ restoring: true });
+      return;
+    }
     setEditingIssueId(null);
     setEditingIssueStatus(null);
     setEditingOriginalLineQtyMap({});
@@ -754,6 +880,10 @@ const StoreIssues: React.FC = () => {
 
   // Open Edit Dialog for DRAFT or POSTED issue
   const handleEditDraft = async (record: MaterialIssue) => {
+    if (minimized) {
+      useSinDock.setState({ restoring: true });
+      return;
+    }
     try {
       const detail = await apiService.get<any>(`/store/material-issues/${record.id}`);
       const d: MaterialIssue = detail?.data || detail || record;
@@ -2368,17 +2498,17 @@ const StoreIssues: React.FC = () => {
         closable={false}
         // Opt out of the global window chrome: this modal renders its own single header strip.
         wrapClassName="erp-draggable-modal-wrap"
-        open={modalOpen}
+        open={modalOpen && !minimized}
         zIndex={1050}
         onCancel={() => {
           setModalOpen(false);
           setEditingIssueId(null);
         }}
-        width={isMaximized ? '98vw' : 1080}
+        width={isMaximized ? '98vw' : isMobile ? '96vw' : size.width ?? 1080}
         style={{
-          top: isMaximized ? 10 : 20,
+          top: isMaximized ? '1dvh' : '3dvh',
           margin: '0 auto',
-          maxWidth: isMaximized ? '98vw' : '96vw',
+          maxWidth: isMaximized || (!isMobile && size.width) ? '98vw' : '96vw',
           padding: 0,
         }}
         styles={{
@@ -2391,11 +2521,15 @@ const StoreIssues: React.FC = () => {
             padding: 0,
           },
         }}
-        destroyOnHidden
+        destroyOnHidden={!minimized}
       >
         <div
+          ref={frameRef}
+          className="sin-window"
           style={{
-            padding: 7,
+            position: 'relative',
+            boxSizing: 'border-box',
+            padding: isMobile ? 3 : 7,
             borderRadius: 20,
             background: token.colorPrimaryBg,
             border: `1px solid ${token.colorPrimaryBorder}`,
@@ -2403,11 +2537,16 @@ const StoreIssues: React.FC = () => {
           }}
         >
           <div
+            className="sin-window-content"
             style={{
               display: 'flex',
               flexDirection: 'column',
-              height: isMaximized ? 'max(400px, 100dvh - 38px)' : undefined,
-              maxHeight: isMaximized ? undefined : 'max(400px, 100dvh - 58px)',
+              boxSizing: 'border-box',
+              height: isMobile ? (isMaximized ? 'calc(98dvh - 8px)' : 'calc(94dvh - 8px)')
+                : isMaximized ? 'calc(98dvh - 16px)'
+                : size.height ? size.height - 16 : undefined,
+              maxHeight: isMobile ? 'calc(98dvh - 8px)' : isMaximized ? undefined : 'calc(94dvh - 16px)',
+              minHeight: isMobile ? undefined : 'min(404px, 94dvh - 16px)',
               borderRadius: 14,
               background: token.colorBgContainer,
               border: `1px solid ${token.colorBorderSecondary}`,
@@ -2447,8 +2586,9 @@ const StoreIssues: React.FC = () => {
                 <div>
                   <div
                     style={{
-                      fontSize: 11,
-                      fontWeight: 700,
+                      display: isMobile ? 'none' : 'block',
+                      fontSize: token.fontSizeSM,
+                      fontWeight: 600,
                       letterSpacing: '0.07em',
                       textTransform: 'uppercase',
                       color: token.colorPrimaryText,
@@ -2456,7 +2596,7 @@ const StoreIssues: React.FC = () => {
                   >
                     STORE DEPARTMENT · STORE ISSUE NOTE (SIN)
                   </div>
-                  <div style={{ fontSize: 18, fontWeight: 800, color: token.colorText }}>
+                  <div style={{ fontSize: isMobile ? token.fontSize : token.fontSizeLG, fontWeight: 700, color: token.colorText }}>
                     {editingIssueId
                       ? editingIssueStatus === 'POSTED'
                         ? 'Edit Posted Store Issue Note'
@@ -2466,19 +2606,26 @@ const StoreIssues: React.FC = () => {
                 </div>
               </div>
 
-              <Space size={8}>
+              <Space size={isMobile ? 0 : 8}>
                 {editingIssueId && !isMobile && (
                   <Tag style={badgeStyle(editingIssueStatus || 'DRAFT')}>
                     {editingIssueStatus === 'POSTED' ? 'EDITING POSTED SIN' : 'EDITING DRAFT'}
                   </Tag>
                 )}
+                <Tooltip title="Minimize">
+                  <Button type="text" size="small" aria-label="Minimize" icon={<MinusOutlined />}
+                    onClick={minimize} style={{ color: token.colorTextSecondary }} />
+                </Tooltip>
                 <Tooltip title={isMaximized ? 'Restore Default Size' : 'Maximize / Fullscreen'}>
                   <Button
                     type="text"
                     size="small"
                     aria-label={isMaximized ? 'Restore default size' : 'Maximize'}
                     icon={isMaximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-                    onClick={() => setIsMaximized(!isMaximized)}
+                    onClick={() => {
+                      setSize({});
+                      setIsMaximized(!isMaximized);
+                    }}
                     style={{ color: token.colorTextSecondary }}
                   />
                 </Tooltip>
@@ -2498,6 +2645,7 @@ const StoreIssues: React.FC = () => {
 
             {/* WIZARD BODY */}
             <div
+              className="sin-window-body"
               style={{
                 padding: isMobile ? token.paddingSM : token.padding,
                 flex: '1 1 auto',
@@ -2506,6 +2654,38 @@ const StoreIssues: React.FC = () => {
             >
               <Form form={form} layout="vertical">
                 <style>{`
+                  .sin-window { container-type: inline-size; }
+                  @container (max-width: 895px) {
+                    .sin-window-columns > .ant-col { flex: 0 0 100%; max-width: 100%; }
+                  }
+                  @media (max-height: 480px) {
+                    .sin-window > .sin-window-content { overflow-y: auto !important; }
+                    .sin-window .sin-window-body { flex-shrink: 0 !important; }
+                  }
+                  @media (max-width: 767px) {
+                    .sin-window .sin-header-fields > .ant-form-item { grid-column: 1 / -1; }
+                    .sin-window .ant-btn,
+                    .sin-window .ant-picker,
+                    .sin-window .ant-input-affix-wrapper,
+                    .sin-window .ant-input:not(.ant-input-affix-wrapper > .ant-input),
+                    .sin-window .ant-select,
+                    .sin-window .ant-select .ant-select-selector,
+                    .sin-window .ant-input-number,
+                    .sin-window .ant-input-number-input { min-height: 40px; }
+                    .sin-window .ant-btn { min-width: 40px; }
+                    .sin-window .sin-actions {
+                      display: grid;
+                      grid-template-columns: repeat(2, minmax(0, 1fr));
+                      width: 100%;
+                    }
+                    .sin-window .sin-actions .ant-space-item:last-child { grid-column: 1 / -1; }
+                    .sin-window .sin-actions .ant-btn {
+                      width: 100%;
+                      padding-inline: ${token.paddingXS}px;
+                      height: auto;
+                      white-space: normal;
+                    }
+                  }
                   .sin-header-card {
                     container-type: inline-size;
                     height: 100%;
@@ -2566,7 +2746,7 @@ const StoreIssues: React.FC = () => {
                     outline-offset: 1px;
                   }
                 `}</style>
-                <Row gutter={[token.marginLG, token.marginLG]} style={{ marginBottom: token.marginLG }}>
+                <Row className="sin-window-columns" gutter={[token.marginLG, token.marginLG]} style={{ marginBottom: token.marginLG }}>
                   <Col xs={24} lg={12}>
                     <section className="sin-header-card">
                       <h3><ShopOutlined />Voucher &amp; Store</h3>
@@ -2862,7 +3042,7 @@ const StoreIssues: React.FC = () => {
                 Issued By: <strong style={{ color: token.colorText }}>{currentUserDisplayName}</strong> · Line Items:{' '}
                 <strong style={{ color: token.colorPrimaryText }}>{lineItems.length}</strong>
               </Typography.Text>
-              <Space size={10} wrap>
+              <Space className="sin-actions" size={10} wrap>
                 <Button
                   icon={<WhatsAppOutlined />}
                   onClick={handleShareFormWhatsApp}
@@ -2899,6 +3079,42 @@ const StoreIssues: React.FC = () => {
               </Space>
             </div>
           </div>
+          {!isMobile && !isMaximized && (['ew', 'ns', 'nwse'] as const).map(axis => (
+            <div
+              key={axis}
+              aria-hidden="true"
+              style={{
+                position: 'absolute', right: 0, bottom: 0, touchAction: 'none', userSelect: 'none',
+                cursor: `${axis}-resize`, width: axis === 'ns' ? '100%' : axis === 'ew' ? 8 : 18,
+                height: axis === 'ew' ? '100%' : axis === 'ns' ? 8 : 18,
+              }}
+              onPointerDown={event => {
+                if (!event.isPrimary || event.button !== 0 || !frameRef.current) return;
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                const { width, height } = frameRef.current.getBoundingClientRect();
+                drag.current = { x: event.clientX, y: event.clientY, width, height };
+              }}
+              onPointerMove={event => {
+                const start = drag.current;
+                if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                // The centered window expands equally on both sides.
+                const width = start.width + 2 * (event.clientX - start.x);
+                const height = start.height + event.clientY - start.y;
+                setSize(previous => ({
+                  width: axis === 'ns' ? previous.width : Math.min(window.innerWidth * 0.98, Math.max(680, width)),
+                  height: axis === 'ew' ? previous.height : Math.min(window.innerHeight * 0.94, Math.max(420, height)),
+                }));
+              }}
+              onLostPointerCapture={() => { drag.current = null; }}
+            >
+              {axis === 'nwse' && (
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <path d="M3 13L13 3M8 13L13 8" stroke={token.colorPrimary} strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              )}
+            </div>
+          ))}
         </div>
       </Modal>
 
