@@ -15,7 +15,6 @@ import {
   Row,
   Col,
   Typography,
-  Divider,
   Alert,
   Tooltip,
   Popover,
@@ -464,7 +463,6 @@ const StoreIssues: React.FC = () => {
   const watchedBookNo = Form.useWatch('bookNo', form);
   /** False for legacy SIN numbers that do not follow `SIN-YYYYMMDD-<BookNo>`: those stay untouched on edit. */
   const [sinNumberSynced, setSinNumberSynced] = useState(true);
-  const sinFieldGap = 6;
   // Live completion shading for the required SIN Header fields: empty = light red, filled = light green.
   const watchedHeader = Form.useWatch([], form) as Record<string, unknown> | undefined;
   const sinFill = (name: string): string => {
@@ -2376,14 +2374,13 @@ const StoreIssues: React.FC = () => {
           setModalOpen(false);
           setEditingIssueId(null);
         }}
-        width={isMaximized ? '98vw' : isMobile ? '100%' : 1080}
-        style={
-          isMaximized
-            ? { top: 10, margin: '0 auto', maxWidth: '98vw', padding: 0 }
-            : isMobile
-              ? { top: 10, margin: '0 auto', maxWidth: '100vw' }
-              : { top: 20, maxWidth: 1120 }
-        }
+        width={isMaximized ? '98vw' : 1080}
+        style={{
+          top: isMaximized ? 10 : 20,
+          margin: '0 auto',
+          maxWidth: isMaximized ? '98vw' : '96vw',
+          padding: 0,
+        }}
         styles={{
           content: {
             padding: 0,
@@ -2407,6 +2404,10 @@ const StoreIssues: React.FC = () => {
         >
           <div
             style={{
+              display: 'flex',
+              flexDirection: 'column',
+              height: isMaximized ? 'max(400px, 100dvh - 38px)' : undefined,
+              maxHeight: isMaximized ? undefined : 'max(400px, 100dvh - 58px)',
               borderRadius: 14,
               background: token.colorBgContainer,
               border: `1px solid ${token.colorBorderSecondary}`,
@@ -2416,24 +2417,24 @@ const StoreIssues: React.FC = () => {
             {/* WIZARD HEADER */}
             <div
               style={{
-                padding: '16px 22px',
+                padding: token.paddingSM,
                 borderBottom: `1px solid ${token.colorBorderSecondary}`,
                 background: token.colorFillAlter,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 12,
-                flexWrap: 'wrap',
+                flexShrink: 0,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: token.marginSM, minWidth: 0 }}>
                 <div
                   style={{
+                    display: isMobile ? 'none' : 'flex',
                     width: 42,
                     height: 42,
                     borderRadius: 11,
                     background: token.colorPrimary,
-                    display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     color: token.colorTextLightSolid,
@@ -2466,7 +2467,7 @@ const StoreIssues: React.FC = () => {
               </div>
 
               <Space size={8}>
-                {editingIssueId && (
+                {editingIssueId && !isMobile && (
                   <Tag style={badgeStyle(editingIssueStatus || 'DRAFT')}>
                     {editingIssueStatus === 'POSTED' ? 'EDITING POSTED SIN' : 'EDITING DRAFT'}
                   </Tag>
@@ -2475,6 +2476,7 @@ const StoreIssues: React.FC = () => {
                   <Button
                     type="text"
                     size="small"
+                    aria-label={isMaximized ? 'Restore default size' : 'Maximize'}
                     icon={isMaximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
                     onClick={() => setIsMaximized(!isMaximized)}
                     style={{ color: token.colorTextSecondary }}
@@ -2483,6 +2485,7 @@ const StoreIssues: React.FC = () => {
                 <Button
                   type="text"
                   size="small"
+                  aria-label="Close"
                   icon={<CloseOutlined />}
                   onClick={() => {
                     setModalOpen(false);
@@ -2496,337 +2499,330 @@ const StoreIssues: React.FC = () => {
             {/* WIZARD BODY */}
             <div
               style={{
-                padding: '18px 22px',
-                maxHeight: isMaximized ? 'calc(92vh - 148px)' : 'calc(82vh - 148px)',
+                padding: isMobile ? token.paddingSM : token.padding,
+                flex: '1 1 auto',
                 overflowY: 'auto',
               }}
             >
-              <Alert
-                type="info"
-                showIcon
-                icon={<InfoCircleOutlined />}
-                message="Factory Store Issue Note (SIN) Voucher"
-                description="Select the source store, destination department/machine, operator, and shift incharge. Item selection and live machine lifecycle tracking are strictly scoped to the chosen division."
-                style={{ marginBottom: 16 }}
-              />
-
               <Form form={form} layout="vertical">
-                {/* SIN HEADER — single-column vertical flow, one field beneath another */}
-                <div
-                  className="sin-header-compact"
-                  style={{
-                    padding: '10px 16px',
-                    borderRadius: 10,
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    background: token.colorFillAlter,
-                    marginBottom: token.marginMD,
-                  }}
-                >
-                  <style>{`
-                    .sin-header-compact .ant-form-item-label { padding-bottom: 2px !important; line-height: 1.3; }
-                    .sin-header-compact .ant-form-item-label > label { height: auto; font-size: ${token.fontSizeSM}px; }
-                    .sin-header-compact .ant-form-item-extra { min-height: 0; font-size: ${token.fontSizeSM}px; }
-                    .sin-header-compact .ant-form-item-explain { min-height: 0; }
-                    .sin-header-compact .sin-fill-empty .ant-input-outlined,
-                    .sin-header-compact .sin-fill-empty .ant-picker-outlined,
-                    .sin-header-compact .sin-fill-empty .ant-select-outlined .ant-select-selector {
-                      background: ${token.colorErrorBg} !important;
-                      border-color: ${token.colorErrorBorder} !important;
-                    }
-                    .sin-header-compact .sin-fill-ok .ant-input-outlined,
-                    .sin-header-compact .sin-fill-ok .ant-picker-outlined,
-                    .sin-header-compact .sin-fill-ok .ant-select-outlined .ant-select-selector {
-                      background: ${token.colorSuccessBg} !important;
-                      border-color: ${token.colorSuccessBorder} !important;
-                    }
-                  `}</style>
-                  <Typography.Text
-                    strong
-                    style={{
-                      display: 'block',
-                      marginBottom: 6,
-                      color: token.colorTextSecondary,
-                      fontSize: token.fontSizeSM,
-                      fontWeight: 600,
-                      letterSpacing: 0.6,
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    <ShopOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
-                    SIN Header
-                  </Typography.Text>
+                <style>{`
+                  .sin-header-card {
+                    container-type: inline-size;
+                    height: 100%;
+                    padding: ${token.paddingSM}px;
+                    background: ${token.colorFillAlter};
+                    border: 1px solid ${token.colorBorderSecondary};
+                    border-radius: ${token.borderRadiusLG}px;
+                  }
+                  .sin-header-card h3 {
+                    margin: 0 0 ${token.marginXS}px;
+                    color: ${token.colorTextSecondary};
+                    font-size: ${token.fontSizeSM}px;
+                    font-weight: 600;
+                    letter-spacing: 0.05em;
+                    text-transform: uppercase;
+                  }
+                  .sin-header-card h3 .anticon {
+                    margin-inline-end: ${token.marginXS}px;
+                    color: ${token.colorPrimary};
+                  }
+                  .sin-header-fields {
+                    display: grid;
+                    grid-template-columns: repeat(6, minmax(0, 1fr));
+                    gap: ${token.marginXS}px ${token.marginSM}px;
+                  }
+                  .sin-header-fields > .ant-form-item {
+                    grid-column: span 3;
+                    min-width: 0;
+                    margin: 0;
+                  }
+                  .sin-header-fields > .sin-wide { grid-column: 1 / -1; }
+                  .sin-header-fields > .sin-person { grid-column: span 2; }
+                  @container (max-width: 399px) {
+                    .sin-header-fields > .ant-form-item { grid-column: 1 / -1; }
+                  }
+                  .sin-header-fields .ant-form-item .ant-form-item-label { padding-bottom: 2px; line-height: 1.3; }
+                  .sin-header-fields .ant-form-item-label > label {
+                    height: auto;
+                    font-size: ${token.fontSizeSM}px;
+                    font-weight: 600;
+                  }
+                  .sin-header-fields .sin-fill-empty {
+                    --sin-bg: ${token.colorErrorBg};
+                    --sin-border: ${token.colorErrorBorder};
+                  }
+                  .sin-header-fields .sin-fill-ok {
+                    --sin-bg: ${token.colorSuccessBg};
+                    --sin-border: ${token.colorSuccessBorder};
+                  }
+                  .sin-header-fields .ant-form-item:is(.sin-fill-empty, .sin-fill-ok)
+                    :is(.ant-input-outlined, .ant-picker-outlined, .ant-select-outlined .ant-select-selector) {
+                    background-color: var(--sin-bg);
+                    border-color: var(--sin-border);
+                    transition: background-color ${token.motionDurationMid}, border-color ${token.motionDurationMid};
+                  }
+                  .sin-header-fields :is(.ant-input-affix-wrapper, .ant-picker, .ant-select-selector):focus-within {
+                    outline: 2px solid ${token.colorPrimaryBorder};
+                    outline-offset: 1px;
+                  }
+                `}</style>
+                <Row gutter={[token.marginLG, token.marginLG]} style={{ marginBottom: token.marginLG }}>
+                  <Col xs={24} lg={12}>
+                    <section className="sin-header-card">
+                      <h3><ShopOutlined />Voucher &amp; Store</h3>
+                      <div className="sin-header-fields">
+                        <Form.Item
+                          name="divisionId"
+                          className={`sin-wide ${sinFill('divisionId')}`}
+                          label="Division"
+                          rules={[{ required: true, message: 'Please select division' }]}
+                        >
+                          <Select
+                            showSearch
+                            allowClear
+                            optionFilterProp="label"
+                            placeholder="Select Division"
+                            onChange={handleDivisionChange}
+                            options={divisions.map((d) => ({
+                              value: d.id,
+                              label: `${d.code || d.divisionCode || 'DIV'} — ${d.name || d.divisionName}`,
+                            }))}
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="divisionId"
-                    className={sinFill('divisionId')}
-                    label="Division"
-                    rules={[{ required: true, message: 'Please select division' }]}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <Select
-                      showSearch
-                      allowClear
-                      optionFilterProp="label"
-                      placeholder="Select Division"
-                      onChange={handleDivisionChange}
-                      options={divisions.map((d) => ({
-                        value: d.id,
-                        label: `${d.code || d.divisionCode || 'DIV'} — ${d.name || d.divisionName}`,
-                      }))}
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="storeId"
+                          className={`sin-wide ${sinFill('storeId')}`}
+                          label="Source Store"
+                          rules={[{ required: true, message: 'Select source store' }]}
+                        >
+                          <Select
+                            showSearch
+                            optionFilterProp="label"
+                            placeholder={activeDivisionId ? 'Select Store' : 'Select Division first'}
+                            onChange={handleSourceStoreChange}
+                            disabled={!activeDivisionId && stores.length > 0}
+                            options={filteredStores.map((s) => ({
+                              value: s.id,
+                              label: `${s.storeCode} — ${s.storeName}`,
+                            }))}
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="storeId"
-                    className={sinFill('storeId')}
-                    label="Source Store"
-                    rules={[{ required: true, message: 'Select source store' }]}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
-                      placeholder={activeDivisionId ? 'Select Store' : 'Select Division first'}
-                      onChange={handleSourceStoreChange}
-                      disabled={!activeDivisionId && stores.length > 0}
-                      options={filteredStores.map((s) => ({
-                        value: s.id,
-                        label: `${s.storeCode} — ${s.storeName}`,
-                      }))}
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="issueDate"
+                          className={sinFill('issueDate')}
+                          label="SIN Date"
+                          rules={[{ required: true, message: 'Date is required' }]}
+                        >
+                          <DatePicker
+                            prefix={<CalendarOutlined style={{ color: token.colorTextTertiary }} />}
+                            style={{ width: '100%' }}
+                            format="YYYY-MM-DD"
+                            allowClear={false}
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="issueDate"
-                    className={sinFill('issueDate')}
-                    label="SIN Date"
-                    rules={[{ required: true, message: 'Date is required' }]}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <DatePicker
-                      prefix={<CalendarOutlined style={{ color: token.colorTextTertiary }} />}
-                      style={{ width: '100%' }}
-                      format="YYYY-MM-DD"
-                      allowClear={false}
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="bookNo"
+                          className={sinNumberSynced ? sinFill('bookNo') : undefined}
+                          label="Book / Slip No."
+                          tooltip={
+                            sinNumberSynced
+                              ? 'Enter the number from the physical book or slip.'
+                              : 'This SIN uses a legacy number format, so its number is kept as is.'
+                          }
+                          normalize={(v) => sanitizeSinBookNo(v)}
+                          rules={sinNumberSynced ? [{ required: true, message: 'Book / Slip No. is required' }] : []}
+                        >
+                          <Input
+                            prefix={<NumberOutlined style={{ color: token.colorTextTertiary }} />}
+                            placeholder="Enter book / slip no."
+                            maxLength={20}
+                            disabled={!sinNumberSynced}
+                            style={{ fontVariantNumeric: 'tabular-nums' }}
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="bookNo"
-                    className={sinNumberSynced ? sinFill('bookNo') : undefined}
-                    label="Book / Slip No."
-                    tooltip={
-                      sinNumberSynced
-                        ? 'Pre-filled with the next sequence suffix. Edit it to match the physical book or slip.'
-                        : 'This SIN uses a legacy number format, so its number is kept as is.'
-                    }
-                    normalize={(v) => sanitizeSinBookNo(v)}
-                    rules={sinNumberSynced ? [{ required: true, message: 'Book / Slip No. is required' }] : []}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <Input
-                      prefix={<NumberOutlined style={{ color: token.colorTextTertiary }} />}
-                      placeholder="Enter book / slip no."
-                      maxLength={20}
-                      disabled={!sinNumberSynced}
-                      style={{ fontVariantNumeric: 'tabular-nums' }}
-                    />
-                  </Form.Item>
-
-                  <Form.Item
-                    name="issueNumber"
-                    label={
-                      <Space size={8}>
-                        <span>SIN Number</span>
-                        <Tooltip title="Locked. Generated as SIN-YYYYMMDD-<Book No.> from SIN Date and Book / Slip No.">
-                          <Tag
-                            bordered={false}
-                            icon={<LockOutlined />}
+                        <Form.Item
+                          name="issueNumber"
+                          className="sin-wide"
+                          label={
+                            <Space size={8}>
+                              <span>SIN Number</span>
+                              <Tooltip title="Locked. Generated as SIN-YYYYMMDD-<Book No.> from SIN Date and Book / Slip No.">
+                                <Tag
+                                  bordered={false}
+                                  icon={<LockOutlined />}
+                                  style={{
+                                    marginInlineEnd: 0,
+                                    fontSize: token.fontSizeSM,
+                                    color: token.colorTextSecondary,
+                                    background: token.colorFillSecondary,
+                                  }}
+                                >
+                                  Read-only
+                                </Tag>
+                              </Tooltip>
+                            </Space>
+                          }
+                          rules={[{ required: true, message: 'SIN Number is generated from SIN Date and Book / Slip No.' }]}
+                        >
+                          <Input
+                            readOnly
+                            tabIndex={-1}
+                            prefix={<FileTextOutlined style={{ color: token.colorTextTertiary }} />}
+                            suffix={<LockOutlined style={{ color: token.colorTextQuaternary }} />}
+                            placeholder="SIN-YYYYMMDD-0000"
                             style={{
-                              marginInlineEnd: 0,
-                              fontSize: token.fontSizeSM,
-                              color: token.colorTextSecondary,
-                              background: token.colorFillSecondary,
+                              background: token.colorBgContainerDisabled,
+                              color: token.colorText,
+                              fontWeight: 700,
+                              fontVariantNumeric: 'tabular-nums',
+                              cursor: 'default',
                             }}
-                          >
-                            Read-only
-                          </Tag>
-                        </Tooltip>
-                      </Space>
-                    }
-                    rules={[{ required: true, message: 'SIN Number is generated from SIN Date and Book / Slip No.' }]}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <Input
-                      readOnly
-                      tabIndex={-1}
-                      prefix={<FileTextOutlined style={{ color: token.colorTextTertiary }} />}
-                      suffix={<LockOutlined style={{ color: token.colorTextQuaternary }} />}
-                      placeholder="SIN-YYYYMMDD-0000"
-                      style={{
-                        background: token.colorBgContainerDisabled,
-                        color: token.colorText,
-                        fontWeight: 700,
-                        fontVariantNumeric: 'tabular-nums',
-                        cursor: 'default',
-                      }}
-                    />
-                  </Form.Item>
+                          />
+                        </Form.Item>
+                      </div>
+                    </section>
+                  </Col>
+                  <Col xs={24} lg={12}>
+                    <section className="sin-header-card">
+                      <h3><ApartmentOutlined />Destination &amp; Personnel</h3>
+                      <div className="sin-header-fields">
+                        <Form.Item
+                          name="sectionId"
+                          label="Destination Section"
+                          className={sinFill('sectionId')}
+                        >
+                          <Select
+                            showSearch
+                            allowClear
+                            optionFilterProp="label"
+                            placeholder="Select Section"
+                            onChange={handleSectionChange}
+                            disabled={!activeDivisionId && filteredSections.length === 0}
+                            options={filteredSections.map((s) => ({
+                              value: s.id,
+                              label: `${s.code || s.sectionCode || 'SEC'} — ${s.name || s.sectionName}`,
+                            }))}
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="sectionId"
-                    label="Destination Section"
-                    className={sinFill('sectionId')}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <Select
-                      showSearch
-                      allowClear
-                      optionFilterProp="label"
-                      placeholder="Select Section"
-                      onChange={handleSectionChange}
-                      disabled={!activeDivisionId && filteredSections.length === 0}
-                      options={filteredSections.map((s) => ({
-                        value: s.id,
-                        label: `${s.code || s.sectionCode || 'SEC'} — ${s.name || s.sectionName}`,
-                      }))}
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="departmentId"
+                          className={sinFill('departmentId')}
+                          label="Issued To Department"
+                          rules={[{ required: true, message: 'Please select destination department' }]}
+                        >
+                          <Select
+                            showSearch
+                            optionFilterProp="label"
+                            placeholder="Select Department"
+                            onChange={handleDepartmentChange}
+                            disabled={!activeDivisionId && filteredDepartments.length === 0}
+                            options={filteredDepartments.map((d) => ({
+                              value: d.id,
+                              label: `${d.code || d.departmentCode || 'DEPT'} — ${d.name || d.departmentName}`,
+                            }))}
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="departmentId"
-                    className={sinFill('departmentId')}
-                    label="Issued To Department"
-                    rules={[{ required: true, message: 'Please select destination department' }]}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
-                      placeholder="Select Department"
-                      onChange={handleDepartmentChange}
-                      disabled={!activeDivisionId && filteredDepartments.length === 0}
-                      options={filteredDepartments.map((d) => ({
-                        value: d.id,
-                        label: `${d.code || d.departmentCode || 'DEPT'} — ${d.name || d.departmentName}`,
-                      }))}
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="machineSelection"
+                          className={`sin-wide ${sinFill('machineSelection')}`}
+                          label={
+                            <Space size={6}>
+                              <SettingOutlined style={{ color: token.colorPrimary }} />
+                              <span>Machine / Equipment Selection</span>
+                            </Space>
+                          }
+                          tooltip="Pick the factory machine receiving the items, or General / Plant Allocation for non-machine issues."
+                          rules={[{ required: true, message: 'Please select a machine or General' }]}
+                        >
+                          <Select
+                            showSearch
+                            loading={loadingMachines}
+                            placeholder="Select a machine or general allocation"
+                            optionFilterProp="label"
+                            options={[
+                              {
+                                value: 'OTHER_GENERAL',
+                                label: 'General / Plant Allocation (No Specific Machine)',
+                              },
+                              ...machines.map((m) => {
+                                const mName = (m as any).machineName || (m as any).name || '';
+                                return {
+                                  value: m.id,
+                                  label: mName
+                                    ? `${m.machineCode} — ${mName} (${m.machineType || 'Machine'})`
+                                    : `${m.machineCode} (${m.machineType || 'Machine'})`,
+                                };
+                              }),
+                            ]}
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="machineSelection"
-                    className={sinFill('machineSelection')}
-                    style={{ marginBottom: sinFieldGap }}
-                    label={
-                      <Space size={6}>
-                        <SettingOutlined style={{ color: token.colorPrimary }} />
-                        <span>Machine / Equipment Selection</span>
-                      </Space>
-                    }
-                    tooltip="Pick the factory machine receiving the items, or General / Plant Allocation for non-machine issues."
-                    rules={[{ required: true, message: 'Please select a machine or General' }]}
-                  >
-                    <Select
-                      showSearch
-                      loading={loadingMachines}
-                      placeholder="Select machine (e.g. SPK-01, FT-01) or General Allocation"
-                      optionFilterProp="label"
-                      options={[
-                        {
-                          value: 'OTHER_GENERAL',
-                          label: '⚙️ General / Plant Allocation (No Specific Machine)',
-                        },
-                        ...machines.map((m) => {
-                          const mName = (m as any).machineName || (m as any).name || '';
-                          return {
-                            value: m.id,
-                            label: mName
-                              ? `⚙️ ${m.machineCode} — ${mName} (${m.machineType || 'Machine'})`
-                              : `⚙️ ${m.machineCode} (${m.machineType || 'Machine'})`,
-                          };
-                        }),
-                      ]}
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="operatorName"
+                          className={`sin-person ${sinFill('operatorName')}`}
+                          label="Operator Name"
+                        >
+                          <AutoComplete
+                            allowClear
+                            placeholder="Enter name"
+                            options={operatorSuggestions.map((name) => ({ value: name, label: name }))}
+                            filterOption={(inputValue, option) =>
+                              String(option?.value || '')
+                                .toLowerCase()
+                                .includes(inputValue.toLowerCase())
+                            }
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="operatorName"
-                    className={sinFill('operatorName')}
-                    style={{ marginBottom: sinFieldGap }}
-                    label={
-                      <Space size={5}>
-                        <UserOutlined style={{ color: token.colorTextSecondary }} />
-                        <span>Operator Name (Receiver)</span>
-                      </Space>
-                    }
-                  >
-                    <AutoComplete
-                      allowClear
-                      placeholder="Select or type Operator Name"
-                      options={operatorSuggestions.map((name) => ({ value: name, label: name }))}
-                      filterOption={(inputValue, option) =>
-                        String(option?.value || '')
-                          .toLowerCase()
-                          .includes(inputValue.toLowerCase())
-                      }
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="shiftInchargeName"
+                          className={`sin-person ${sinFill('shiftInchargeName')}`}
+                          label="Shift Incharge"
+                        >
+                          <AutoComplete
+                            allowClear
+                            placeholder="Enter name"
+                            options={shiftInchargeSuggestions.map((name) => ({ value: name, label: name }))}
+                            filterOption={(inputValue, option) =>
+                              String(option?.value || '')
+                                .toLowerCase()
+                                .includes(inputValue.toLowerCase())
+                            }
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="shiftInchargeName"
-                    className={sinFill('shiftInchargeName')}
-                    style={{ marginBottom: sinFieldGap }}
-                    label={
-                      <Space size={5}>
-                        <UserOutlined style={{ color: token.colorTextSecondary }} />
-                        <span>Shift Incharge / Dept. Head</span>
-                      </Space>
-                    }
-                  >
-                    <AutoComplete
-                      allowClear
-                      placeholder="Select or type Shift Incharge"
-                      options={shiftInchargeSuggestions.map((name) => ({ value: name, label: name }))}
-                      filterOption={(inputValue, option) =>
-                        String(option?.value || '')
-                          .toLowerCase()
-                          .includes(inputValue.toLowerCase())
-                      }
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="issuedByName"
+                          className={`sin-person ${sinFill('issuedByName')}`}
+                          label="Issued By"
+                        >
+                          <Input
+                            prefix={<UserOutlined style={{ color: token.colorTextTertiary }} />}
+                            placeholder="Enter name"
+                          />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="issuedByName"
-                    className={sinFill('issuedByName')}
-                    style={{ marginBottom: sinFieldGap }}
-                    label={
-                      <Space size={5}>
-                        <UserOutlined style={{ color: token.colorTextSecondary }} />
-                        <span>Issued By (Store Incharge)</span>
-                      </Space>
-                    }
-                  >
-                    <Input
-                      prefix={<UserOutlined style={{ color: token.colorTextTertiary }} />}
-                      placeholder="Issued By (Store Incharge)"
-                    />
-                  </Form.Item>
+                        <Form.Item
+                          name="purpose"
+                          label="Purpose"
+                          className={sinFill('purpose')}
+                        >
+                          <Input placeholder="Reason for issue" />
+                        </Form.Item>
 
-                  <Form.Item
-                    name="purpose"
-                    label="Purpose / Reason for Issue"
-                    className={sinFill('purpose')}
-                    style={{ marginBottom: sinFieldGap }}
-                  >
-                    <Input placeholder="e.g. Preventive maintenance, Bearing replacement, Tool changeover" />
-                  </Form.Item>
-
-                  <Form.Item name="remarks" label="Remarks / Special Instructions" style={{ marginBottom: 0 }}>
-                    <Input.TextArea placeholder="Optional additional remarks" autoSize={{ minRows: 1, maxRows: 4 }} />
-                  </Form.Item>
-                </div>
-
-                <Divider style={{ margin: '10px 0 16px' }} />
+                        <Form.Item name="remarks" label="Remarks">
+                          <Input.TextArea placeholder="Optional" autoSize={{ minRows: 1, maxRows: 4 }} />
+                        </Form.Item>
+                      </div>
+                    </section>
+                  </Col>
+                </Row>
 
                 {/* SECTION 4: ISSUED ITEMS STRICTLY FILTERED BY DIVISION */}
                 <StoreLineItemsEditor
@@ -2851,7 +2847,8 @@ const StoreIssues: React.FC = () => {
             {/* WIZARD FOOTER */}
             <div
               style={{
-                padding: '14px 22px',
+                padding: token.paddingSM,
+                flexShrink: 0,
                 borderTop: `1px solid ${token.colorBorderSecondary}`,
                 background: token.colorFillAlter,
                 display: 'flex',
@@ -2865,7 +2862,7 @@ const StoreIssues: React.FC = () => {
                 Issued By: <strong style={{ color: token.colorText }}>{currentUserDisplayName}</strong> · Line Items:{' '}
                 <strong style={{ color: token.colorPrimaryText }}>{lineItems.length}</strong>
               </Typography.Text>
-              <Space size={10}>
+              <Space size={10} wrap>
                 <Button
                   icon={<WhatsAppOutlined />}
                   onClick={handleShareFormWhatsApp}
