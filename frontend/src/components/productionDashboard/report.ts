@@ -11,12 +11,12 @@ const escape = (v: Cell) => String(v).replace(/[\u0000-\u0008\u000b-\u001f]/g, '
 
 function sheets(snapshot: Snapshot, s: Summary, view: View): Sheet[] {
   const totals = s.units.map(b => [divisions[b.division], 'Total', b.unit, b.actual, b.target || '—',
-    b.target ? Math.max(0, b.target - b.plannedActual) : '—', pct(ratio(b.plannedActual, b.target)), b.scrap]);
+    b.target ? Math.max(0, b.target - b.actual) : '—', pct(ratio(b.actual, b.target)), b.scrap]);
   const stages: Sheet = {
     name: 'Department Targets',
     columns: ['Division', 'Stage / Dept', 'Unit', 'Actual Qty', 'Target Qty', 'Remaining Gap', 'Achievement %', 'Scrap'],
     rows: s.stages.map(b => [divisions[b.division], b.stage, b.unit || '—', b.days.size ? b.actual : '—', b.target || '—',
-      b.target ? Math.max(0, b.target - b.plannedActual) : '—', pct(ratio(b.plannedActual, b.target)), b.days.size ? b.scrap : '—']),
+      b.target ? Math.max(0, b.target - b.actual) : '—', pct(ratio(b.actual, b.target)), b.days.size ? b.scrap : '—']),
     totals,
   };
   if (view === 'Department Targets') return [stages];
@@ -27,13 +27,13 @@ function sheets(snapshot: Snapshot, s: Summary, view: View): Sheet[] {
     rows: snapshot.lines.map(l => [divisions[l.division], l.date, l.machine, l.stage, l.item, l.shift, l.unit, l.actual,
       l.target || '—', pct(ratio(l.actual, l.target)), l.operator, l.timestamp]),
     totals: s.units.map(b => [divisions[b.division], 'Total', '', '', '', '', b.unit, b.actual, b.target || '—',
-      pct(ratio(b.plannedActual, b.target)), '', '']),
+      pct(ratio(b.actual, b.target)), '', '']),
   };
   if (view === 'Machine Output') return [register];
   return [{
     name: 'Overview', columns: ['Division', 'Unit', 'Actual Qty', 'Active Days', 'Average Daily Output', 'Achievement %', 'Rejection Rate %'],
     rows: [], totals: s.units.map(b => [divisions[b.division], b.unit, b.actual, b.days.size, b.actual / b.days.size,
-      pct(ratio(b.plannedActual, b.target)), pct(ratio(b.scrap, b.actual + b.scrap))]),
+      pct(ratio(b.actual, b.target)), pct(ratio(b.scrap, b.actual + b.scrap))]),
   }, stages, register];
 }
 

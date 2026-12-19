@@ -1,7 +1,6 @@
 import api from '../../services/api';
-import { classifyShift, masterRateOf, proRataTarget, type ReportRowSource } from '../../pages/production/entries/dailyProductionReport';
+import { classifyShift, masterRateOf, STANDARD_SHIFT_HOURS, type ReportRowSource } from '../../pages/production/entries/dailyProductionReport';
 import { effectiveRunning } from '../../pages/production/entries/downtimeHours';
-import { entryOvertimeHours } from '../../pages/production/entries/overtimeHours';
 
 export const divisions = { 'DIV-001-SPI': 'Spoke Division', 'DIV-002-CCD': 'Control Cable Division' };
 export type Division = keyof typeof divisions;
@@ -29,7 +28,7 @@ type Weights = {
 interface Entry extends ReportRowSource {
   item?: (NonNullable<ReportRowSource['item']> & Weights) | null;
   nestedItems?: (NonNullable<ReportRowSource['nestedItems']>[number] & Weights)[] | null;
-  id: string; divisionId: string; machineId?: string; createdAt: string;
+  id: string; divisionId: string; machineId?: string; shiftId?: string; createdAt: string;
   section?: { name?: string };
 }
 export interface Line {
@@ -39,6 +38,10 @@ export interface Line {
   convertedKg: number | null;
   partialWeight?: boolean;
   kgRate?: number | null;
+  slot: string;
+  baseTarget: number;
+  overtimeTarget: number;
+  overtimeFraction: number;
 }
 
 function positive(value?: Rate) {
@@ -57,7 +60,7 @@ function convertedKg(qty: number, unit: string, item?: Weights | null): number |
 }
 export interface Bucket {
   key: string; division: Division; unit: string; stage: string; actual: number; scrap: number;
-  target: number; plannedActual: number; days: Set<string>;
+  target: number; days: Set<string>;
 }
 const orders = {
   'DIV-001-SPI': [/straight/i, /swag/i, /^(?!.*plat|.*pack).*spoke/i, /thread/i, /plat/i, /pack/i],
@@ -118,12 +121,26 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     const childUnits = children.map(item => normalizeUnit(item.uomCode) || unit);
     if (!unit || childUnits.includes('') || (code === 'DIV-002-CCD' &&
         [unit, ...childUnits].some(u => /^(CTN|CARTONS?)$/.test(u)))) { excluded++; continue; }
-    const hours = effectiveRunning(Number(row.runningHours || 0), Number(row.downtimeHours || 0),
-      Number(row.shift?.plannedHours || 0), entryOvertimeHours(row));
+    const overtime = positive(row.overtimeHours);
     const rate = masterRateOf(row);
-    const target = proRataTarget(row.targetQuantity, hours, rate).target;
+    const stored = positive(row.targetQuantity);
+    const packing = /^HAND-PACK/i.test(machineCode);
+    const shiftHours = packing ? STANDARD_SHIFT_HOURS
+      : positive(row.shift?.plannedHours) || positive(rate?.standardHours) || STANDARD_SHIFT_HOURS;
+    // Hand packing saves the full plan including OT. Strip it before combining batches.
+    const regularHours = effectiveRunning(Math.max(0, positive(row.runningHours) - overtime),
+      positive(row.downtimeHours), positive(row.shift?.plannedHours), 0);
+    const baseTarget = packing ? stored * shiftHours / (shiftHours + overtime)
+      : rate && regularHours > 0 ? rate.perHour * regularHours : stored;
+    // Use the locked hourly rate when available. Otherwise apply the recorded hours
+    // to the shared base, including when only a sibling batch carries the shift plan.
+    const overtimeTarget = rate ? overtime * rate.perHour : 0;
+    const overtimeFraction = rate ? 0 : overtime / shiftHours;
+    const target = baseTarget * (1 + overtimeFraction) + overtimeTarget;
     const base = {
       date, division: code as Division, stage, shift, machine: machineCode,
+      slot: JSON.stringify([code, date, stage.trim().toLowerCase(), row.shiftId || shift, row.machineId || 'DEPT']),
+      baseTarget, overtimeTarget, overtimeFraction,
       machineKey: row.machineId || (machineCode !== '—' && !/^HAND-PACK/i.test(machineCode) ? code + machineCode : undefined),
       timestamp: stamp(new Date(row.createdAt)), operator: row.operatorName || '—',
     };
@@ -151,6 +168,8 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
         const output = outputs.get(childUnit) ?? {
           ...base, key: row.id + '/' + childUnit, unit: childUnit, item: '',
           actual: 0, scrap: 0, target: childUnit === unit ? target : 0,
+          overtimeFraction: childUnit === unit ? overtimeFraction : 0,
+          baseTarget: childUnit === unit ? baseTarget : 0, overtimeTarget: childUnit === unit ? overtimeTarget : 0,
         };
         output.item += (output.item ? ' · ' : '') + (child.itemName || child.itemCode || '—');
         output.actual += Number(child.actualQuantity) || 0;
@@ -186,17 +205,48 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
 
 export type Snapshot = Awaited<ReturnType<typeof loadProduction>>;
 
+// Keep individual register rows intact. All aggregate views use one plan per shift and machine.
+// A machine number may identify a packing batch, so only the persisted machine ID defines a slot.
+function combineSlots(lines: Line[]) {
+  const slots = new Map<string, Line>();
+  // Reconcile mixed count units before comparing plans. Never combine KG and length.
+  const pieceSlots = new Set(lines.filter(l => l.unit === 'PCS').map(l => l.slot));
+  for (const source of lines) {
+    const line = source.unit === 'GRS' && pieceSlots.has(source.slot) ? {
+      ...source, unit: 'PCS', actual: source.actual * 144, scrap: source.scrap * 144,
+      target: source.target * 144, baseTarget: source.baseTarget * 144,
+      overtimeTarget: source.overtimeTarget * 144, kgRate: source.kgRate == null ? null : source.kgRate / 144,
+    } : source;
+    const key = line.slot + '|' + line.unit;
+    const slot = slots.get(key);
+    if (!slot) {
+      slots.set(key, { ...line });
+      continue;
+    }
+    slot.actual += line.actual;
+    slot.scrap += line.scrap;
+    // Prefer the largest recorded base if a batch has a missing or reduced target.
+    slot.baseTarget = Math.max(slot.baseTarget, line.baseTarget);
+    slot.overtimeTarget += line.overtimeTarget;
+    slot.overtimeFraction += line.overtimeFraction;
+    slot.target = slot.baseTarget * (1 + slot.overtimeFraction) + slot.overtimeTarget;
+    if (slot.kgRate !== line.kgRate) slot.kgRate = null;
+    slot.partialWeight = slot.partialWeight || line.partialWeight || slot.convertedKg == null || line.convertedKg == null;
+    if (line.convertedKg != null) slot.convertedKg = (slot.convertedKg ?? 0) + line.convertedKg;
+  }
+  return Array.from(slots.values());
+}
+
 function group(lines: Line[], byStage: boolean) {
   const groups = new Map<string, Bucket>();
   for (const row of lines) {
     const stage = byStage ? row.stage : '';
     const key = [row.division, stage, row.unit].join('|');
     const b = groups.get(key) ?? { key, division: row.division, unit: row.unit, stage, days: new Set<string>(),
-      actual: 0, target: 0, plannedActual: 0, scrap: 0 };
+      actual: 0, target: 0, scrap: 0 };
     b.actual += row.actual;
     b.scrap += row.scrap;
     b.target += row.target;
-    if (row.target > 0) b.plannedActual += row.actual;
     b.days.add(row.date);
     groups.set(key, b);
   }
@@ -235,12 +285,13 @@ function heroTotals(lines: Line[]) {
 }
 
 export function summarize(lines: Line[], departments: Snapshot['departments'] = []) {
-  const units = group(lines, false);
-  const stages = group(lines, true);
+  const slots = combineSlots(lines);
+  const units = group(slots, false);
+  const stages = group(slots, true);
   for (const { division, stage } of departments) {
     if (!stages.some(b => b.division === division && b.stage === stage)) {
       stages.push({ division, stage, key: division + '|' + stage, unit: '', actual: 0, target: 0,
-        plannedActual: 0, scrap: 0, days: new Set() });
+        scrap: 0, days: new Set() });
     }
   }
   stages.sort(compareBuckets);
@@ -250,8 +301,8 @@ export function summarize(lines: Line[], departments: Snapshot['departments'] = 
     return valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : null;
   };
   return {
-    units, stages, hero: heroTotals(lines),
-    achievement: mean(units.map(b => ratio(b.plannedActual, b.target))),
+    slots, units, stages, hero: heroTotals(lines),
+    achievement: mean(units.map(b => ratio(b.actual, b.target))),
     rejection: mean(units.map(b => ratio(b.scrap, b.actual + b.scrap))),
     machines: new Set(lines.filter(l => l.actual > 0 && l.machineKey).map(l => l.machineKey)).size,
   };

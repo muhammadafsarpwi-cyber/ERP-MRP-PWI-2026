@@ -70,7 +70,7 @@ export default function ProductionDashboard2027() {
         .pd-2027 .pd-filters label{display:grid;gap:6px;min-width:0}
         .pd-2027 .pd-filters .ant-picker,.pd-2027 .pd-filters .ant-select{width:100%}
         .pd-2027 .pd-switch{display:flex;gap:5px;border:1px solid ${t.colorBorder};border-radius:28px;background:${t.colorFillAlter};padding:4px;max-width:100%;overflow-x:auto}
-        .pd-2027 .pd-stages{margin-top:${t.marginLG}px;flex-wrap:wrap;border-radius:${t.borderRadiusLG}px}
+        .pd-2027 .pd-stages{margin-bottom:${t.marginLG}px;flex-wrap:wrap;border-radius:${t.borderRadiusLG}px}
         .pd-2027 .pd-stages button:active{transform:translateY(1px)}
         .pd-2027 .pd-switch button,.pd-2027 .pd-link{font:inherit;font-size:13px;font-weight:600;white-space:nowrap;border-radius:24px;border:1px solid ${t.colorBorder};background:${t.colorBgContainer};color:${t.colorText};padding:7px 14px;cursor:pointer}
         .pd-2027 .pd-switch button:hover,.pd-2027 .pd-link:hover{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryHover};color:${t.colorPrimaryText}}

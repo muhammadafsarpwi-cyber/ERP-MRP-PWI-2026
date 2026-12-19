@@ -35,7 +35,7 @@ export function ProductionOverview({ lines, summary, expand }: {
     setChoice(value);
   }
   const { series, average, partial, estimated, missingTarget, selected } = useMemo(
-    () => dailyOutput(lines, division, stage, unit), [lines, division, stage, unit]);
+    () => dailyOutput(summary.slots, division, stage, unit), [summary.slots, division, stage, unit]);
   const scope = [division.slice(-3), stage || 'All Stages', partial ? 'Partial weight' : ''].filter(Boolean).join(' · ');
   const labels = compare ? ['Day', 'Night'] : ['Actual', 'Target'];
   const colors = [t.colorPrimary, t.colorPrimaryBorderHover];
@@ -51,13 +51,6 @@ export function ProductionOverview({ lines, summary, expand }: {
                 label: o.label, value: o.value, disabled: kgOnly && o.division === division && o.unit !== 'KG',
               }))} />
           </div>
-          <div className="pd-switch pd-stages" role="group" aria-label="Production stage">
-            {['', ...stages].map(name => (
-              <button key={name} type="button" aria-pressed={stage === name} onClick={() => setStage(name)}>
-                {name || 'All Stages'}
-              </button>
-            ))}
-          </div>
           <div className="pd-between" style={{ marginBlock: t.margin }}>
             <div className="pd-switch">
               {['Actual vs. Target', 'Day vs. Night'].map((label, i) => (
@@ -69,6 +62,13 @@ export function ProductionOverview({ lines, summary, expand }: {
                 <span style={{ color: colors[i] }}>●</span> {label}
               </span>
             ))}</div>
+          </div>
+          <div className="pd-switch pd-stages" role="group" aria-label="Production stage">
+            {['', ...stages].map(name => (
+              <button key={name} type="button" aria-pressed={stage === name} onClick={() => setStage(name)}>
+                {name || 'All Stages'}
+              </button>
+            ))}
           </div>
           {series.length === 0 ? (
             <Empty style={{ paddingBlock: t.paddingXL }} description={!selected ? 'No entries for this stage.'

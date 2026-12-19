@@ -101,14 +101,14 @@ export function TargetRings({ summary, showAll }: { summary: Summary; showAll?: 
       </div>
       <div className="pd-rings">
         {stages.map(b => {
-          const completion = ratio(b.plannedActual, b.target);
-          const gap = Math.max(0, b.target - b.plannedActual);
+          const completion = ratio(b.actual, b.target);
+          const gap = Math.max(0, b.target - b.actual);
           return (
             <Card className="pd-surface" key={b.key}>
               <div className="pd-label">{divisions[b.division]} · {b.unit || 'No entries'}</div>
               <h2 style={{ marginTop: t.marginXXS }}>{b.stage}</h2>
               <div style={{ textAlign: 'center', marginBlock: t.marginLG }}>
-                <Tooltip title={completion == null ? 'No target recorded' : 'Completion uses entries with a target'}>
+                <Tooltip title={completion == null ? 'No target recorded' : 'All output divided by shift targets, including recorded overtime'}>
                   <Progress type="circle" size={132} strokeWidth={11} percent={Math.min(100, completion ?? 0)}
                     strokeColor={t.colorPrimary} trailColor={t.colorFillSecondary}
                     format={() => <strong style={{ fontSize: t.fontSizeHeading4, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: t.colorText }}>{pct(completion)}</strong>} />
