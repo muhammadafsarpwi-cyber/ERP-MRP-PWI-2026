@@ -81,7 +81,17 @@ export default function ProductionDashboard2027() {
         .pd-2027 .pd-overview{grid-template-columns:minmax(0, .85fr) minmax(0, 1.3fr)}
         .pd-2027 .pd-hero{position:relative;overflow:hidden;box-shadow:${t.boxShadowSecondary};border-radius:18px;padding:24px;display:flex;flex-direction:column;justify-content:space-between;gap:24px}
         .pd-2027 .pd-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
-        .pd-2027 .pd-rings{grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr))}
+        .pd-2027 .pd-targets{container-type:inline-size;min-width:0}
+        .pd-2027 .pd-rings{display:flex;flex-wrap:wrap;justify-content:center;--columns:1}
+        @container (min-width:540px){.pd-2027 .pd-rings{--columns:2}}
+        @container (min-width:840px){.pd-2027 .pd-rings{--columns:3}}
+        @container (min-width:1430px){.pd-2027 .pd-rings{--columns:5}}
+        .pd-2027 .pd-target{flex:0 0 calc((100% + 24px) / var(--columns) - 24px);box-sizing:border-box;cursor:pointer;position:relative;transition:border-color ${t.motionDurationMid},box-shadow ${t.motionDurationMid}}
+        .pd-2027 .pd-target:hover{border-color:${t.colorPrimaryHover}}
+        .pd-2027 .pd-target[data-active=true]{border-color:${t.colorPrimary};box-shadow:0 0 0 2px ${t.colorPrimaryBgHover},${t.boxShadowSecondary}}
+        .pd-2027 .pd-target button{position:absolute;inset:0;z-index:1;background:none;cursor:pointer;border:0;border-radius:inherit}
+        .pd-2027 .pd-target button:focus-visible{outline:3px solid ${t.colorPrimaryHover};outline-offset:4px}
+        .pd-2027 .pd-target .pd-between{font-size:${t.fontSizeSM}px;gap:${t.marginXXS}px}
         .pd-2027 .pd-analysis{grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr)}
         @media(max-width:1250px){.pd-2027 .pd-analysis{grid-template-columns:minmax(0,1fr)}.pd-2027 .pd-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
         @media(max-width:1000px){.pd-2027 .pd-overview{grid-template-columns:minmax(0,1fr)}}
@@ -134,11 +144,11 @@ export default function ProductionDashboard2027() {
         <Alert showIcon type="error" message="Unable to load production entries. Use Apply Filters to retry." />
       ) : snapshot && <>
         {snapshot.warnings && <Alert type="warning" showIcon message={snapshot.warnings} />}
-        {!snapshot.lines.length && !(view === 'Department Targets' && summary.stages.length) ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
-          view === 'Department Targets' ? <TargetRings summary={summary} /> :
+        {!snapshot.lines.length && (view === 'Machine Output' || !summary.stages.length) ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
+          view === 'Department Targets' || !snapshot.lines.length ? <TargetRings summary={summary} snapshot={snapshot} /> :
           view === 'Machine Output' ? <Register lines={snapshot.lines} /> : <>
             <ProductionOverview lines={snapshot.lines} summary={summary} expand={() => setView('Machine Output')} />
-            <TargetRings summary={summary} showAll={() => setView('Department Targets')} />
+            <TargetRings summary={summary} snapshot={snapshot} />
           </>}
       </>}
     </main>

@@ -218,14 +218,16 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     excluded > 0 && fmt(excluded) + ' entries outside the supported divisions or units were excluded.',
   ].filter(Boolean).join(' ');
   const departments = new Map<string, { division: Division; stage: string }>();
+  const roster: { division: Division; stage: string; id: string; code: string }[] = [];
   for (const m of machines || []) {
     const division = m.division?.divisionCode || codes.get(m.divisionId || '');
     const stage = m.department?.name?.trim();
     if (!stage || m.status !== 'ACTIVE' || (division !== 'DIV-001-SPI' && division !== 'DIV-002-CCD')) continue;
     if (filters.division !== 'All' && filters.division !== division) continue;
     departments.set(division + '|' + stage, { division, stage });
+    roster.push({ division, stage, id: m.id, code: m.machineCode });
   }
-  return { filters, lines, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
+  return { filters, lines, roster, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
 }
 
 export type Snapshot = Awaited<ReturnType<typeof loadProduction>>;

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Card, Progress, Space, theme, Tooltip } from 'antd';
+import { Card, Progress, Space, theme } from 'antd';
 import { AimOutlined, ArrowRightOutlined, CalendarOutlined, ControlOutlined, PlusOutlined, ToolOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
-import { divisions, fmt, pct, ratio, type Summary } from './model';
+import { MachineBreakdown } from './MachineBreakdown';
+import { divisions, fmt, pct, ratio, type Snapshot, type Summary } from './model';
 
 function Count({ value }: { value: number }) {
   const [n, set] = useState(0);
@@ -90,29 +91,31 @@ export function Spotlight({ summary, average, unit, scope }: {
   );
 }
 
-export function TargetRings({ summary, showAll }: { summary: Summary; showAll?: () => void }) {
+export function TargetRings({ summary, snapshot }: { summary: Summary; snapshot: Snapshot }) {
   const { token: t } = theme.useToken();
-  const stages = showAll ? summary.stages.filter(b => b.days.size).slice(0, 3) : summary.stages;
+  const { stages } = summary;
+  const [key, setKey] = useState(stages[0]?.key);
+  const active = stages.find(b => b.key === key) ?? stages[0];
+  if (!active) return null;
   return (
-    <section>
-      <div className="pd-between" style={{ marginBottom: t.margin }}>
-        <h2>Department Targets</h2>
-        {showAll && <Button type="link" onClick={showAll}>View all stages ({summary.stages.length})</Button>}
-      </div>
+    <section className="pd-targets">
+      <h2 style={{ marginBottom: t.marginLG }}>Department Targets</h2>
       <div className="pd-rings">
         {stages.map(b => {
           const completion = ratio(b.actual, b.target);
           const gap = Math.max(0, b.target - b.actual);
           return (
-            <Card className="pd-surface" key={b.key}>
+            <Card className="pd-surface pd-target" key={b.key} data-active={active.key === b.key}>
+              <button type="button" aria-pressed={active.key === b.key} aria-controls="pd-machine-breakdown"
+                aria-label={['Show machines for', b.stage, divisions[b.division], b.unit, pct(completion)].join(' ')}
+                onClick={() => setKey(b.key)} />
               <div className="pd-label">{divisions[b.division]} · {b.unit || 'No entries'}</div>
               <h2 style={{ marginTop: t.marginXXS }}>{b.stage}</h2>
               <div style={{ textAlign: 'center', marginBlock: t.marginLG }}>
-                <Tooltip title={completion == null ? 'No target recorded' : 'All output divided by shift targets, including recorded overtime'}>
-                  <Progress type="circle" size={132} strokeWidth={11} percent={Math.min(100, completion ?? 0)}
-                    strokeColor={t.colorPrimary} trailColor={t.colorFillSecondary}
-                    format={() => <strong style={{ fontSize: t.fontSizeHeading4, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: t.colorText }}>{pct(completion)}</strong>} />
-                </Tooltip>
+                <Progress type="circle" size={185} strokeWidth={15} percent={Math.min(100, completion ?? 0)}
+                  strokeColor={t.colorPrimary} trailColor={t.colorFillSecondary}
+                  format={() => <strong style={{ fontSize: pct(completion).length > 7 ? t.fontSizeHeading4 : t.fontSizeHeading3,
+                    fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: t.colorText }}>{pct(completion)}</strong>} />
               </div>
               {['Target Qty', 'Actual Produced Qty', 'Remaining Gap'].map((label, i) => (
                 <div className="pd-between" key={label} style={{ paddingBlock: t.paddingXXS }}>
@@ -124,6 +127,7 @@ export function TargetRings({ summary, showAll }: { summary: Summary; showAll?: 
           );
         })}
       </div>
+      <MachineBreakdown key={active.key} stage={active} snapshot={snapshot} slots={summary.slots} />
     </section>
   );
 }
