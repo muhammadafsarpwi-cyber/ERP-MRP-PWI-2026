@@ -2,6 +2,8 @@ import { buildZipUint8Array } from '../../utils/openingStockSpreadsheet';
 import { printHtmlContent } from '../../utils/printTemplates';
 import { divisions, fmt, pct, ratio, stamp, type Snapshot, type Summary, type View } from './model';
 
+import type { Analysis } from './downtime';
+
 type Cell = string | number;
 type Sheet = { name: string; columns: string[]; rows: Cell[][]; totals: Cell[][] };
 export type Mode = 'excel' | 'pdf' | 'print';
@@ -81,8 +83,32 @@ function excel(data: Sheet[], caption: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
-export async function exportReport(mode: Mode, snap: Snapshot, summary: Summary, view: View) {
-  const data = sheets(snap, summary, view);
+function downtimeSheets(d: Analysis): Sheet[] {
+  const totals = d.filteredHours;
+  const reasons: Sheet = {
+    name: 'Downtime by Reason',
+    columns: ['Reason', 'Hours', 'Minutes', 'Share'],
+    rows: d.filteredReasons.map(r => [r.name, r.hours, r.hours * 60, pct(ratio(r.hours, totals))]),
+    totals: [['Total', totals, totals * 60, '100%']],
+  };
+  const log: Sheet = d.events ? {
+    name: 'Downtime Events',
+    columns: ['Division', 'Date', 'Shift', 'Machine', 'Stage', 'Reason', 'Remarks', 'Hours', 'Minutes', 'Operator'],
+    rows: d.rows.map(r => [divisions[r.division], r.date, r.shift, r.machine, r.stage, r.category, r.note,
+      r.hours, r.hours * 60, r.operator]),
+    totals: [['Total', '', '', '', '', '', '', totals, totals * 60, '']],
+  } : {
+    name: 'Downtime by Machine',
+    columns: ['Division', 'Machine', 'Stage', 'Downtime by Reason', 'Events', 'Hours', 'Minutes'],
+    rows: d.machines.map(m => [divisions[m.division], m.machine, m.stages,
+      m.reasons.map(r => r.name + ' (' + fmt(r.hours) + ' h)').join(' · '), m.count, m.hours, m.hours * 60]),
+    totals: [['Total', '', '', '', d.rows.length, totals, totals * 60]],
+  };
+  return [reasons, log];
+}
+
+export async function exportReport(mode: Mode, snap: Snapshot, summary: Summary, view: View, downtime?: Analysis) {
+  const data = downtime ? downtimeSheets(downtime) : sheets(snap, summary, view);
   const f = snap.filters;
   const caption = [f.from + ' to ' + f.to, f.division === 'All' ? 'All Divisions' : divisions[f.division],
     f.shift === 'All' ? 'All Shifts' : f.shift, stamp(new Date())].join(' · ');

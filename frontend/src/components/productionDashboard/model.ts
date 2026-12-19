@@ -6,7 +6,7 @@ import { effectiveRunning } from '../../pages/production/entries/downtimeHours';
 export const divisions = { 'DIV-001-SPI': 'Spoke Division', 'DIV-002-CCD': 'Control Cable Division' };
 export type Division = keyof typeof divisions;
 export type Filters = { division: Division | 'All'; shift: 'All' | 'Day' | 'Night'; from: string; to: string };
-export const views = ['Overview', 'Department Targets', 'Machine Output'] as const;
+export const views = ['Overview', 'Department Targets', 'Machine Output', 'Downtime Analysis'] as const;
 export type View = typeof views[number];
 export const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 export const pct = (n: number | null) => n == null ? '—' : fmt(n) + '%';
@@ -25,7 +25,20 @@ type Weights = {
   weightPerPiece?: Rate; weightPerGross?: Rate;
   weightPerMeter?: Rate; finishedWeightPerMeter?: Rate;
 };
+export interface StopDetail {
+  downtimeHours?: number | string;
+  downtimeReason?: { name?: string } | string | null;
+  downtimeReasonText?: string | null;
+  remarks?: string | null;
+}
+export interface TimeRecord extends StopDetail {
+  id: string; division: Division; stage: string; machine: string; machineKey: string;
+  shift: string; shiftKey: string; date: string; operator: string; overtime: number;
+  downtimes?: StopDetail[];
+}
 interface Entry extends ReportRowSource {
+  downtimeReason?: StopDetail['downtimeReason'];
+  downtimes?: StopDetail[];
   item?: (NonNullable<ReportRowSource['item']> & Weights) | null;
   nestedItems?: (NonNullable<ReportRowSource['nestedItems']>[number] & Weights)[] | null;
   id: string; entryNumber?: string; divisionId: string; machineId?: string; shiftId?: string; createdAt: string;
@@ -111,6 +124,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
   }
   const equipment = new Map(machines?.map(m => [m.id, m]));
   const lines: Line[] = [];
+  const times: TimeRecord[] = [];
   const spokePackingShifts = new Map<string, { hours: number; batches: Line[] }>();
   let excluded = 0;
   for (const row of entries) {
@@ -123,12 +137,23 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
         (filters.shift !== 'All' && filters.shift !== shift) || date < filters.from || date > filters.to) continue;
     const stage = row.department?.name || machine?.department?.name || row.section?.name || 'Unassigned';
     const machineCode = row.machine?.machineCode || machine?.machineCode || row.machineNo || '—';
+    // Time belongs to the entry, independent of the number or units of its outputs.
+    const overtime = positive(row.overtimeHours);
+    const shiftKey = date + '|' + (row.shiftId || shift);
+    const station = !row.machineId && (machineCode === '—' || /^HAND-PACK/i.test(machineCode))
+      ? 'Unassigned' : machineCode;
+    times.push({
+      id: row.id, division: code, stage, date, shift, shiftKey, overtime, operator: row.operatorName || '—',
+      machine: station, machineKey: code + '|' + (station === 'Unassigned' ? stage + '|unassigned'
+        : station === '—' ? row.machineId : station.trim().toUpperCase()),
+      downtimeHours: row.downtimeHours, downtimeReasonText: row.downtimeReasonText,
+      downtimeReason: row.downtimeReason, downtimes: row.downtimes, remarks: row.remarks,
+    });
     const children = row.nestedItems || [];
     const unit = normalizeUnit(row.uom?.code || children[0]?.uomCode);
     const childUnits = children.map(item => normalizeUnit(item.uomCode) || unit);
     if (!unit || childUnits.includes('') || (code === 'DIV-002-CCD' &&
         [unit, ...childUnits].some(u => /^(CTN|CARTONS?)$/.test(u)))) { excluded++; continue; }
-    const overtime = positive(row.overtimeHours);
     const rate = masterRateOf(row);
     const stored = positive(row.targetQuantity);
     const packing = /^HAND-PACK/i.test(machineCode);
@@ -147,7 +172,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     // Legacy records default both time fields to zero when no time was logged.
     const timed = positive(row.runningHours) || positive(row.downtimeHours);
     const base = {
-      entryId: row.id, entryNumber: row.entryNumber, shiftKey: date + '|' + (row.shiftId || shift),
+      entryId: row.id, entryNumber: row.entryNumber, shiftKey,
       machineName: machine?.name || row.machine?.name, overtime,
       running: timed && row.runningHours != null ? positive(row.runningHours) : null,
       downtime: timed && row.downtimeHours != null ? positive(row.downtimeHours) : null,
@@ -237,7 +262,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     departments.set(division + '|' + stage, { division, stage });
     roster.push({ division, stage, id: m.id, code: m.machineCode, name: m.name });
   }
-  return { filters, lines, roster, codes, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
+  return { filters, lines, times, roster, codes, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
 }
 
 export type Snapshot = Awaited<ReturnType<typeof loadProduction>>;

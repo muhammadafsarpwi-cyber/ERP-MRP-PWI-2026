@@ -6,6 +6,8 @@ import PageHeader from '../../components/shared/PageHeader';
 import { IndustrialLoader } from '../../components/shared/IndustrialLoader';
 import { datePKT, divisions, loadProduction, summarize, views, type Filters, type Snapshot, type View } from '../../components/productionDashboard/model';
 import { TargetRings } from '../../components/productionDashboard/Spotlight';
+import { DowntimeAnalysis } from '../../components/productionDashboard/DowntimeAnalysis';
+import { useDowntime, type LogFilters } from '../../components/productionDashboard/downtime';
 import { MachineOutput } from '../../components/productionDashboard/MachineOutput';
 import { departmentKey } from '../../components/productionDashboard/machineData';
 import { ProductionOverview } from '../../components/productionDashboard/Output';
@@ -29,12 +31,16 @@ export default function ProductionDashboard2027() {
   const [failed, setFailed] = useState(false);
   const [exporting, setExporting] = useState<Mode>();
   const summary = useMemo(() => summarize(snapshot?.lines ?? [], snapshot?.departments), [snapshot]);
+  const [logFilters, setLogFilters] = useState<LogFilters>({});
+  const analyzing = view === 'Downtime Analysis';
+  const downtime = useDowntime(analyzing && !loading && !failed ? snapshot?.times : undefined, logFilters);
   const month = thisMonth();
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     setDepartment('');
+    setLogFilters({});
     setLoading(true);
     setFailed(false);
     // Defer until after Strict Mode's synchronous mount / cleanup cycle.
@@ -53,13 +59,13 @@ export default function ProductionDashboard2027() {
     try {
       const filtered = view === 'Machine Output' && department;
       const lines = filtered ? snapshot.lines.filter(line => departmentKey(line) === department) : snapshot.lines;
-      await exportReport(mode, { ...snapshot, lines }, filtered ? summarize(lines) : summary, view);
+      await exportReport(mode, { ...snapshot, lines }, filtered ? summarize(lines) : summary, view, downtime);
     }
     catch { message.error('Unable to prepare the production report. Please try again.'); }
     finally { setExporting(undefined); }
   }
 
-  const hasData = view === 'Department Targets' ? summary.stages.length : snapshot?.lines.length;
+  const hasData = analyzing ? !downtime?.pending && downtime?.rows.length : view === 'Department Targets' ? summary.stages.length : snapshot?.lines.length;
   const blocked = loading || failed || !hasData || Boolean(exporting);
   const selection = snapshot?.filters;
   const dirty = Object.keys(draft).some(k => draft[k as keyof Filters] !== applied[k as keyof Filters]);
@@ -171,7 +177,9 @@ export default function ProductionDashboard2027() {
         <Alert showIcon type="error" message="Unable to load production entries. Use Apply Filters to retry." />
       ) : snapshot && <>
         {snapshot.warnings && <Alert type="warning" showIcon message={snapshot.warnings} />}
-        {!snapshot.lines.length && !summary.stages.length ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
+        {downtime ? <DowntimeAnalysis data={downtime} filters={logFilters} change={setLogFilters}
+          allDivisions={snapshot.filters.division === 'All'} /> :
+          !snapshot.lines.length && !summary.stages.length ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
           view === 'Machine Output' ? <MachineOutput snapshot={snapshot} summary={summary} selected={department} select={setDepartment} /> :
           view === 'Department Targets' || !snapshot.lines.length ? <TargetRings summary={summary} snapshot={snapshot} /> :
           <>
