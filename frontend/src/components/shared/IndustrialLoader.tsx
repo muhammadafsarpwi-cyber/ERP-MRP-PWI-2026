@@ -13,16 +13,29 @@ export interface IndustrialLoaderProps {
   style?: React.CSSProperties;
 }
 
-const SPOKES = Array.from({ length: 12 }, (_, i) => (i * 360) / 12);
+const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)');
+function subscribeMotion(onChange: () => void) {
+  if (!reducedMotion) return () => undefined;
+  reducedMotion.addEventListener('change', onChange);
+  return () => reducedMotion.removeEventListener('change', onChange);
+}
+const prefersStill = () => !!reducedMotion && reducedMotion.matches;
 
-/**
- * Multi-Ring Industrial Precision Loader: an outer primary arc, two
- * counter-rotating middle arcs (emerald and gold) and a slowly turning
- * spoked-wheel core with a pulsing hub. All colors come from theme tokens,
- * so it follows the Light, Dark, Crystal and 3-Color Studio palettes.
- */
+/** Shared orbital graphic for executive cards and full-size loading indicators. */
 export const IndustrialLoader: React.FC<IndustrialLoaderProps> = ({ size = 92, fill = false, className = '', svgClassName = '', style }) => {
   const { token } = theme.useToken();
+  const still = React.useSyncExternalStore(subscribeMotion, prefersStill, () => true);
+  const id = React.useId().replace(/:/g, '');
+  const sun = 'erp-sun-' + id;
+  const glow = 'erp-glow-' + id;
+  const orbit = 'erp-orbit-' + id;
+  const sky = `color-mix(in srgb, ${token.blue} 40%, ${token.cyan})`;
+  const silver = `color-mix(in srgb, ${token.colorText} 30%, ${token.colorWhite})`;
+  const arcs = [
+    { radius: 29, length: 42, start: 24, color: sky, duration: 1.8 },
+    { radius: 41, length: 36, start: 155, color: token.orange, duration: 2.7 },
+    { radius: 53, length: 32, start: 260, color: silver, duration: 3.8 },
+  ];
   const dim = fill ? '100%' : size;
   return (
     <div
@@ -37,66 +50,43 @@ export const IndustrialLoader: React.FC<IndustrialLoaderProps> = ({ size = 92, f
         height="100%"
         style={{ display: 'block', width: '100%', height: '100%', overflow: 'visible' }}
       >
-        {/* Soft glow */}
-        <circle cx="64" cy="64" r="60" fill={token.colorPrimary} opacity={0.06} />
-        {/* Tracks */}
-        <circle cx="64" cy="64" r="56" fill="none" stroke={token.colorBorderSecondary} strokeWidth="4" />
-        <circle cx="64" cy="64" r="44" fill="none" stroke={token.colorBorderSecondary} strokeWidth="3" opacity={0.7} />
-        {/* Outer primary arc */}
-        <circle
-          className="erp-ind-ring erp-ind-ring--outer"
-          cx="64"
-          cy="64"
-          r="56"
-          fill="none"
-          stroke={token.colorPrimary}
-          strokeWidth="5"
-          strokeLinecap="round"
-          strokeDasharray="110 242"
-        />
-        {/* Middle counter-rotating emerald and gold arcs */}
-        <circle
-          className="erp-ind-ring erp-ind-ring--emerald"
-          cx="64"
-          cy="64"
-          r="44"
-          fill="none"
-          stroke={token.green6}
-          strokeWidth="4"
-          strokeLinecap="round"
-          strokeDasharray="58 218"
-        />
-        <circle
-          className="erp-ind-ring erp-ind-ring--gold"
-          cx="64"
-          cy="64"
-          r="44"
-          fill="none"
-          stroke={token.gold6}
-          strokeWidth="4"
-          strokeLinecap="round"
-          strokeDasharray="34 242"
-        />
-        {/* Spoked-wheel core */}
-        <g className="erp-ind-ring erp-ind-ring--core">
-          <circle cx="64" cy="64" r="30" fill={token.colorBgContainer} stroke={token.colorTextTertiary} strokeWidth="2" />
-          <circle cx="64" cy="64" r="25" fill="none" stroke={token.colorBorder} strokeWidth="1" strokeDasharray="2 3" />
-          {SPOKES.map((deg) => (
-            <line
-              key={deg}
-              x1="64"
-              y1="64"
-              x2="64"
-              y2="37"
-              stroke={token.colorTextSecondary}
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              transform={`rotate(${deg} 64 64)`}
-            />
+        <defs>
+          <radialGradient id={sun} cx="34%" cy="28%" r="74%">
+            <stop offset="0%" stopColor={`color-mix(in srgb, ${token.gold} 70%, ${token.colorWhite})`} />
+            <stop offset="58%" stopColor={token.orange} />
+            <stop offset="100%" stopColor={`color-mix(in srgb, ${token.orange} 65%, ${token.volcano})`} />
+          </radialGradient>
+          <filter id={glow} x="-150%" y="-150%" width="400%" height="400%">
+            <feGaussianBlur stdDeviation="5" />
+          </filter>
+        </defs>
+        <circle cx="64" cy="64" r="19" fill={token.orange} opacity="0.52" filter={`url(#${glow})`} />
+        <circle cx="64" cy="64" r="17" fill={`url(#${sun})`} />
+        <g fill="none" strokeLinecap="round" strokeWidth="3">
+          {arcs.map(({ radius, length, start, color, duration }, index) => (
+            <g key={radius} transform={`rotate(${start} 64 64)`}>
+              <circle
+                className="erp-ind-ring"
+                cx="64" cy="64" r={radius} pathLength="100"
+                stroke={color} strokeDasharray={`${length} ${100 - length}`}
+                style={{ animation: still ? 'none' : `erp-ind-cw ${duration}s linear infinite ${index === 1 ? 'reverse' : 'normal'}` }}
+              />
+            </g>
           ))}
         </g>
-        <circle className="erp-ind-hub" cx="64" cy="64" r="8" fill={token.colorPrimary} />
-        <circle cx="64" cy="64" r="3" fill={token.colorBgContainer} />
+        <g transform="rotate(-18 64 64)">
+          <path id={orbit} d="M124 64 a60 24 0 1 1 -120 0 a60 24 0 1 1 120 0 Z"
+            fill="none" stroke={token.colorTextSecondary} strokeOpacity="0.42" strokeWidth="1.2" />
+          <g transform={still ? 'translate(124 64)' : undefined}>
+            {!still && (
+              <animateMotion dur="4.8s" repeatCount="indefinite" calcMode="paced">
+                <mpath href={`#${orbit}`} />
+              </animateMotion>
+            )}
+            <circle r="5" fill={sky} filter={`url(#${glow})`} />
+            <circle r="4" fill={token.colorWhite} stroke={sky} strokeWidth="1" />
+          </g>
+        </g>
       </svg>
     </div>
   );
