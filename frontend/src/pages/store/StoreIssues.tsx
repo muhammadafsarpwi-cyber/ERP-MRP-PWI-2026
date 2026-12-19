@@ -71,10 +71,10 @@ import StoreVoucherPrintModal, {
 } from './components/StoreVoucherPrintModal';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 import { storeIssuesCache } from './storeIssuesCache';
-import { formatSinMeters, shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
+import { shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
 import {
   returnQuantities,
-  equivalentMeters, meterSuffix, issueGroups, issueGroup, issueItemSummary,
+  displayMeters, equivalentMeters, meterSuffix, issueGroups, issueGroup, issueItemSummary,
   type ReturnFields,
   buildStoreIssuesXlsxBlob,
   buildStoreIssuesCsv,
@@ -91,33 +91,17 @@ import './storeResponsive.css';
 import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArAdminActions';
 import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
 
-interface SinMasterItem {
-  name?: string;
-  id: string;
-  weightPerMeter?: number | string | null;
-  category?: { name?: string };
-  categoryName?: string;
-  itemType?: string;
-  itemTypeName?: string;
+interface SinConversion {
+  gramsPerMeter?: number | null;
+  weightPerMeter?: number | null;
 }
 
-type SinCatalog = Map<string, SinMasterItem>;
-
-function weightFor(catalog: SinCatalog, line: { itemId?: string; weightPerMeter?: number | string | null }) {
-  const weight = Number(catalog.get(line.itemId || '')?.weightPerMeter);
-  if (Number.isFinite(weight) && weight > 0) return weight;
-  const fallback = Number(line.weightPerMeter);
-  return Number.isFinite(fallback) && fallback > 0 ? fallback : undefined;
-}
-
-function consumptionGroup(catalog: SinCatalog, line: {
-  itemId?: string; itemName?: string; categoryName?: string; itemTypeName?: string; itemType?: string;
+function consumptionGroup(line: {
+  itemName?: string; categoryName?: string; itemTypeName?: string; itemType?: string;
 }) {
-  const master = catalog.get(line.itemId || '');
-  const names = [line.itemName, master?.name, line.categoryName, master?.categoryName, master?.category?.name];
-  if (names.some(name => /\b(?:pe[\s_-]*)?liners?\b/i.test(name?.replace(/_/g, ' ') ?? ''))) return 'PE Liner';
-  return issueGroup(line.itemName, master?.category?.name || master?.categoryName || line.categoryName,
-    master?.itemTypeName || master?.itemType || line.itemTypeName || line.itemType);
+  if ([line.itemName, line.categoryName].some(name =>
+    /\b(?:pe[\s_-]*)?liners?\b/i.test(name?.replace(/_/g, ' ') ?? ''))) return 'PE Liner';
+  return issueGroup(line.itemName, line.categoryName, line.itemTypeName || line.itemType);
 }
 
 interface PageInfo {
@@ -205,7 +189,7 @@ function ReturnBadges({ line, empty = null }: { line: ReturnFields; empty?: Reac
   </span>;
 }
 
-type IssuedLine = Omit<StoreLineItem, 'key'> & { id?: string; remainingStock?: number | null };
+type IssuedLine = Omit<StoreLineItem, 'key'> & SinConversion & { id?: string; remainingStock?: number | null };
 
 function PositionBadges({ label }: { label?: string | null }) {
   const { token } = theme.useToken();
@@ -220,7 +204,7 @@ function PositionBadges({ label }: { label?: string | null }) {
   </span>;
 }
 
-function IssuedItemsCell({ issue, storeName, catalog }: { catalog: SinCatalog; issue: MaterialIssue; storeName?: string }) {
+function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName?: string }) {
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
   const [fresh, setFresh] = useState<IssuedLine[] | null>();
@@ -243,7 +227,7 @@ function IssuedItemsCell({ issue, storeName, catalog }: { catalog: SinCatalog; i
   if (!lines.length) return <Typography.Text type="secondary">—</Typography.Text>;
   const qty = (value: unknown, line: IssuedLine) =>
     value == null || value === '' || !Number.isFinite(Number(value))
-      ? 'Unavailable' : `${formatSin(Number(value))} ${line.uomCode || ''}${meterSuffix(Number(value), line.uomCode, weightFor(catalog, line))}`.trim();
+      ? 'Unavailable' : `${formatSin(Number(value))} ${line.uomCode || ''}${meterSuffix(Number(value), line.uomCode, line.weightPerMeter, line.gramsPerMeter)}`.trim();
   const pill: React.CSSProperties = {
     display: 'inline-flex', alignItems: 'center', gap: token.marginXXS, borderRadius: 999,
     background: token.colorFillAlter, border: `1px solid ${token.colorBorderSecondary}`,
@@ -303,7 +287,8 @@ function IssuedItemsCell({ issue, storeName, catalog }: { catalog: SinCatalog; i
         {lines.slice(0, 2).map((line, index) => {
           const amount = line.quantity == null ? NaN : Number(line.quantity);
           const unit = line.uomCode?.trim().toUpperCase();
-          const meters = formatSinMeters(amount, unit, weightFor(catalog, line));
+          const meters = equivalentMeters(amount, unit, line.weightPerMeter, line.gramsPerMeter);
+          const stock = line.remainingStock == null ? '' : meterSuffix(line.remainingStock, unit, line.weightPerMeter, line.gramsPerMeter);
           return (
             <span key={line.id || index} style={{ width: '100%' }}>
               <span style={{ ...pill, width: '100%', boxSizing: 'border-box', gap: token.marginXS }}>
@@ -313,13 +298,19 @@ function IssuedItemsCell({ issue, storeName, catalog }: { catalog: SinCatalog; i
                 <strong style={{ marginInlineStart: 'auto', whiteSpace: 'nowrap', flexShrink: 0 }}>
                   · {Number.isFinite(amount) ? `${formatSin(amount)} ${unit || ''}`.trim() : 'Unavailable'}
                 </strong>
-                {meters && (
+                {meters != null && (
                   <Tag style={{ marginInlineEnd: 0, flexShrink: 0, whiteSpace: 'nowrap', fontWeight: 700,
                     background: token.colorPrimaryBg, borderColor: token.colorPrimaryBorder, color: token.colorPrimaryText }}>
-                    ≈ {meters}
+                    ≈ {formatSin(displayMeters(meters))} M
                   </Tag>
                 )}
               </span>
+              {stock && (
+                <span style={{ display: 'block', color: token.colorTextSecondary, fontSize: token.fontSizeSM,
+                  textAlign: 'right', fontWeight: 600 }}>
+                  Remaining Store Stock · {formatSin(Number(line.remainingStock))} KG{stock}
+                </span>
+              )}
               <ReturnBadges line={line} />
               <PositionBadges label={line.slotLabel} />
             </span>
@@ -353,6 +344,7 @@ interface StoreOption {
   id: string;
   storeCode: string;
   storeName: string;
+  warehouseId?: string;
   storeType?: string;
   divisionId?: string | null;
   departmentId?: string | null;
@@ -508,7 +500,6 @@ const StoreIssues: React.FC = () => {
   const canPost = can('store.issue.post');
 
   // Main data states
-  const [catalog, setCatalog] = useState<SinCatalog>(() => new Map());
   const [group, setGroup] = useState<'All Items' | typeof issueGroups[number]>('All Items');
   const [data, setData] = useState<MaterialIssue[]>([]);
   const [loading, setLoading] = useState(true);
@@ -703,19 +694,8 @@ const StoreIssues: React.FC = () => {
     if (forceRefresh) storeIssuesCache.invalidateIssues();
     setLoading(true);
     try {
-      const [list, master] = await Promise.all([
-        storeIssuesCache.getOrFetch(storeIssuesCache.keys.issuesList('allDates'),
-          () => loadSinRegister(forceRefresh),
-          storeIssuesCache.ttls.issues),
-        storeIssuesCache.getOrFetch(storeIssuesCache.keys.issuesList('itemWeights'),
-          () => allSinPages<SinMasterItem>('/master-data/items', { view: 'directory' }, forceRefresh),
-          storeIssuesCache.ttls.lookup).catch(() => {
-            message.warning('Item master unavailable. Meter equivalents and category matching may be incomplete.');
-            return null;
-          }),
-      ]);
-      // Retain the last successful weights if a refresh fails.
-      if (master) setCatalog(new Map(master.map(item => [item.id, item])));
+      const list = await storeIssuesCache.getOrFetch(storeIssuesCache.keys.issuesList('allDatesWithConversions'),
+        () => loadSinRegister(forceRefresh), storeIssuesCache.ttls.issues);
       setData(list);
     } catch {
       message.error('Failed to load store issue notes');
@@ -992,6 +972,9 @@ const StoreIssues: React.FC = () => {
           uomId: l.uomId,
           uomCode: l.uomCode || '',
           quantity: Number(l.quantity || 1),
+          conversionItemId: l.itemId,
+          gramsPerMeter: l.gramsPerMeter,
+          weightPerMeter: l.weightPerMeter,
           availableStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
           ...returnQuantities(l),
           remarks: l.remarks || undefined,
@@ -1347,7 +1330,7 @@ const StoreIssues: React.FC = () => {
         itemCode: l.itemCode,
         itemName: l.itemName || l.itemId,
         uomCode: l.uomCode,
-        weightPerMeter: weightFor(catalog, l),
+        weightPerMeter: l.weightPerMeter, gramsPerMeter: l.gramsPerMeter,
         quantity: Number(l.quantity || 0),
         ...returnQuantities(l),
         returnedQty: returnQuantities(l).oldItemReturnedQty,
@@ -1402,28 +1385,38 @@ const StoreIssues: React.FC = () => {
     }
   };
 
-  // The editor keeps only the legacy item type. Use the same master-data
-  // decision as posting, including category exclusions, before sharing drafts.
-  const trackingStore = modalOpen && watchedMachineSelection && watchedMachineSelection !== 'OTHER_GENERAL'
-    ? selectedSourceStoreId : undefined;
-  const [trackingCatalog, setTrackingCatalog] = useState<{ store: string; ids: Set<string> }>();
+  // Unsaved items have no SIN detail yet. Use the Store lookup for all allocations.
+  type StoreItemMetadata = SinConversion & { toolTrackingEligible?: boolean };
+  const draftStore = modalOpen ? selectedSourceStoreId : undefined;
+  const trackingStore = watchedMachineSelection && watchedMachineSelection !== 'OTHER_GENERAL' ? draftStore : undefined;
+  const [draftCatalog, setDraftCatalog] = useState<{ store: string; items: Map<string, StoreItemMetadata> }>();
   useEffect(() => {
-    setTrackingCatalog(undefined);
-    if (!trackingStore) return;
+    setDraftCatalog(undefined);
+    if (!draftStore) return;
     const request = new AbortController();
-    type Entry = { itemId: string; item?: { toolTrackingEligible?: boolean } };
-    apiService.get<Entry[] | { data: Entry[] }>('/store/stores/' + trackingStore + '/items', { limit: 1000 },
+    type Entry = { itemId: string; item?: StoreItemMetadata };
+    apiService.get<Entry[] | { data: Entry[] }>('/store/stores/' + draftStore + '/items', { limit: 1000 },
       { useEtag: true, signal: request.signal })
       .then(result => {
-        const items = Array.isArray(result) ? result : result.data;
-        const ids = new Set(items.filter(row => row.item?.toolTrackingEligible === true).map(row => row.itemId));
-        if (!request.signal.aborted) setTrackingCatalog({ store: trackingStore, ids });
+        const rows = Array.isArray(result) ? result : result.data;
+        const items = new Map(rows.map(row => [row.itemId, row.item ?? {}]));
+        if (!request.signal.aborted) setDraftCatalog({ store: draftStore, items });
       })
       .catch(() => {
-        if (!request.signal.aborted) setTrackingCatalog({ store: trackingStore, ids: new Set() });
+        if (!request.signal.aborted) setDraftCatalog({ store: draftStore, items: new Map() });
       });
     return () => request.abort();
-  }, [trackingStore]);
+  }, [draftStore]);
+
+  const draftItem = (line: StoreLineItem & SinConversion & { conversionItemId?: string }): StoreItemMetadata => {
+    const item = draftCatalog?.store === draftStore ? draftCatalog?.items.get(line.itemId || '') : undefined;
+    const original = line.conversionItemId === line.itemId ? line : undefined;
+    return {
+      gramsPerMeter: item?.gramsPerMeter ?? original?.gramsPerMeter,
+      weightPerMeter: item?.weightPerMeter ?? original?.weightPerMeter,
+      toolTrackingEligible: item?.toolTrackingEligible,
+    };
+  };
 
   const handleShareRowWhatsApp = async (record: MaterialIssue) => {
     try {
@@ -1460,7 +1453,7 @@ const StoreIssues: React.FC = () => {
         lines: lines.map((l: any) => ({
           itemCode: l.itemCode,
           itemName: l.itemName || l.itemId,
-          weightPerMeter: weightFor(catalog, l),
+          weightPerMeter: l.weightPerMeter, gramsPerMeter: l.gramsPerMeter,
           quantity: Number(l.quantity || 0),
           uomCode: l.uomCode,
           ...returnQuantities(l),
@@ -1496,6 +1489,17 @@ const StoreIssues: React.FC = () => {
     const secId = values.sectionId || destSectionId;
     const deptId = values.departmentId || destDepartmentId;
 
+    // Match the editor's running balance. Posted quantities are already deducted from stock.
+    const balances = new Map<string, number>();
+    const remainingFor = (line: StoreLineItem) => {
+      if (!line.itemId || line.availableStock == null) return undefined;
+      const prior = editingIssueStatus === 'POSTED' ? editingOriginalLineQtyMap[line.itemId] ?? 0 : 0;
+      const available = balances.get(line.itemId) ?? (Number(line.availableStock) + prior);
+      const remaining = Math.max(0, available - Number(line.quantity || 0));
+      balances.set(line.itemId, remaining);
+      return remaining;
+    };
+
     shareStoreIssueOnWhatsApp({
       sinNumber: values.issueNumber || 'DRAFT',
       date: values.issueDate ? values.issueDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
@@ -1507,24 +1511,25 @@ const StoreIssues: React.FC = () => {
       issuedByName: values.issuedByName ? String(values.issuedByName).trim() : currentUserDisplayName,
       purpose: values.purpose,
       remarks: values.remarks,
-      lines: lineItems.map((l) => ({
-        itemCode: l.itemCode,
-        itemName: l.itemName,
-        weightPerMeter: weightFor(catalog, l),
-        quantity: Number(l.quantity || 0),
-        uomCode: l.uomCode,
-        ...returnQuantities(l),
-        toolTrackingEligible: Boolean(trackingStore && trackingCatalog?.store === trackingStore
-          && machines.some(m => m.id === values.machineSelection) && l.itemId && trackingCatalog.ids.has(l.itemId)),
-        lastIssuedSummary: l.partUsageSnapshot,
-        slotLabel: trackingStore ? l.slotLabel : undefined,
-        remainingStock:
-          l.availableStock !== undefined
-            ? Math.max(0, Number(l.availableStock || 0) - Number(l.quantity || 0))
-            : undefined,
-        remainingStockUom: l.uomCode,
-        remarks: l.remarks,
-      })),
+      lines: lineItems.map((l) => {
+        const metadata = draftItem(l);
+        return {
+          itemCode: l.itemCode,
+          itemName: l.itemName,
+          gramsPerMeter: metadata.gramsPerMeter,
+          weightPerMeter: metadata.weightPerMeter,
+          quantity: Number(l.quantity || 0),
+          uomCode: l.uomCode,
+          ...returnQuantities(l),
+          toolTrackingEligible: Boolean(trackingStore && metadata.toolTrackingEligible
+            && machines.some(m => m.id === values.machineSelection)),
+          lastIssuedSummary: l.partUsageSnapshot,
+          slotLabel: trackingStore ? l.slotLabel : undefined,
+          remainingStock: remainingFor(l),
+          remainingStockUom: l.uomCode,
+          remarks: l.remarks,
+        };
+      }),
     });
     message.success('WhatsApp Store Issue message opened and copied to clipboard');
   };
@@ -1650,11 +1655,11 @@ const StoreIssues: React.FC = () => {
       const deptId = r.issuedToDepartmentId || r.departmentId;
       const sectionId = r.sectionId || sectionByDept.get(deptId || '');
       const lines = (r.lines ?? []).map(ln => ({
-        ...ln, weightPerMeter: weightFor(catalog, ln), group: consumptionGroup(catalog, ln),
+        ...ln, group: consumptionGroup(ln),
       }));
       const itemSummary = issueItemSummary(lines);
       return {
-        id: r.id, departmentId: deptId,
+        id: r.id, departmentId: deptId, stockLocationId: storeObjMap[r.storeId]?.warehouseId || r.storeId,
         issueNumber: r.issueNumber,
         issueDate: r.issueDate ? dayjs(r.issueDate).format('YYYY-MM-DD') : '',
         status: r.status,
@@ -1671,7 +1676,7 @@ const StoreIssues: React.FC = () => {
         lineCount: lines.length,
         itemSummary,
         lines: lines.map((ln: any, idx: number) => ({
-          itemId: ln.itemId, uomId: ln.uomId, group: ln.group, weightPerMeter: ln.weightPerMeter,
+          itemId: ln.itemId, uomId: ln.uomId, group: ln.group, weightPerMeter: ln.weightPerMeter, gramsPerMeter: ln.gramsPerMeter,
           lineNumber: ln.lineNumber ?? idx + 1,
           itemCode: ln.itemCode,
           itemName: ln.itemName,
@@ -1685,12 +1690,12 @@ const StoreIssues: React.FC = () => {
         })),
       };
     });
-  }, [filteredData, catalog, sectionByDept, divisionMap, storeMap, sectionMap, deptMap]);
+  }, [filteredData, storeObjMap, sectionByDept, divisionMap, storeMap, sectionMap, deptMap]);
 
   const stats = useMemo(() => summarizeIssues(registerRows), [registerRows]);
   const linerDrafts = useMemo(() => view === 'consumption' ? matching.filter(issue =>
-    issue.status === 'DRAFT' && issue.lines?.some(line => consumptionGroup(catalog, line) === 'PE Liner')
-  ).length : 0, [view, matching, catalog]);
+    issue.status === 'DRAFT' && issue.lines?.some(line => consumptionGroup(line) === 'PE Liner')
+  ).length : 0, [view, matching]);
 
   const groupOptions = useMemo(() => {
     // Match the item and UOM identity used by summarizeIssues, across all posted pages.
@@ -1764,16 +1769,16 @@ const StoreIssues: React.FC = () => {
   };
 
   const consumptionColumns: ColumnsType<Consumption> = ([
-    'code', 'name', 'unit', 'issued', 'meters', 'holding', 'scrap', 'cost', 'vouchers',
+    'code', 'name', 'unit', 'issued', 'meters', 'holding', 'scrap', 'cost', 'vouchers', 'remainingStock', 'stockMeters',
   ] as const).map((field, i) => ({
     title: consumptionHeaders[i], key: field, dataIndex: field,
-    width: [145, 270, 80, 150, 145, 155, 145, 160, 130][i],
+    width: [145, 270, 80, 150, 145, 155, 145, 160, 130, 160, 180][i],
     ellipsis: field === 'name' || field === 'code',
     align: i >= 3 ? 'right' : 'left',
     sorter: (a, b) => i >= 3 ? Number(a[field]) - Number(b[field]) : String(a[field]).localeCompare(String(b[field])),
     render: (value: string | number | null) => (
       <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: field === 'cost' ? 700 : field === 'name' ? 600 : 400 }}>
-        {typeof value === 'number' ? formatSin(value) : value ?? '—'}
+        {typeof value === 'number' ? formatSin(field === 'meters' || field === 'stockMeters' ? displayMeters(value) : value) : value ?? '—'}
       </span>
     ),
   }));
@@ -1844,7 +1849,7 @@ const StoreIssues: React.FC = () => {
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       onCell: () => ({ style: { paddingBlock: 0 } }),
       render: (_: unknown, issue: MaterialIssue) => (
-        <IssuedItemsCell catalog={catalog} key={issue.id} issue={issue} storeName={storeObjMap[issue.storeId]?.storeName} />
+        <IssuedItemsCell key={issue.id} issue={issue} storeName={storeObjMap[issue.storeId]?.storeName} />
       ),
     },
     {
@@ -2122,7 +2127,7 @@ const StoreIssues: React.FC = () => {
       const key = unit || line.uomId || `line-${index}`;
       const total = totals.get(key) || { unit: unit || '—', issued: 0, meters: null, oldReturnedScrapQty: 0, oldReturnedHoldingQty: 0 };
       total.issued += Number(line.quantity || 0);
-      const meters = equivalentMeters(Number(line.quantity), unit, weightFor(catalog, line));
+      const meters = equivalentMeters(Number(line.quantity), unit, line.weightPerMeter, line.gramsPerMeter);
       if (meters != null) total.meters = (total.meters ?? 0) + meters;
       const split = returnQuantities(line);
       total.oldReturnedScrapQty += split.oldReturnedScrapQty;
@@ -2183,12 +2188,12 @@ const StoreIssues: React.FC = () => {
                   <PositionBadges label={line.slotLabel} />
                 </span> },
               { title: header('UOM'), dataIndex: 'uomCode', width: 68, align: 'center' },
-              { title: header('Issued Qty'), dataIndex: 'quantity', width: 110, align: 'right',
-                render: (value, line) => <strong>{formatSin(Number(value || 0))}{meterSuffix(Number(value), line.uomCode, weightFor(catalog, line))}</strong> },
+              { title: header('Issued Qty'), dataIndex: 'quantity', width: 180, align: 'right',
+                render: (value, line) => <strong>{formatSin(Number(value || 0))} {line.uomCode}{meterSuffix(Number(value), line.uomCode, line.weightPerMeter, line.gramsPerMeter)}</strong> },
               { title: header('Old Returned'), dataIndex: 'oldItemReturnedQty', width: 152, align: 'right',
                 render: (_, line) => <ReturnBadges line={line} empty="—" /> },
               { title: header('Remaining Store Stock'), dataIndex: 'remainingStock', width: 212, align: 'right',
-                render: (value, line) => value == null ? '—' : <strong>{formatSin(Number(value))} {line.uomCode}{meterSuffix(Number(value), line.uomCode, weightFor(catalog, line))}</strong> },
+                render: (value, line) => value == null ? '—' : <strong>{formatSin(Number(value))} {line.uomCode}{meterSuffix(Number(value), line.uomCode, line.weightPerMeter, line.gramsPerMeter)}</strong> },
             ]}
             summary={() => (
               <Table.Summary>
@@ -2196,7 +2201,7 @@ const StoreIssues: React.FC = () => {
                   <Table.Summary.Row key={key} style={{ background: token.colorFillAlter, fontWeight: 700 }}>
                     <Table.Summary.Cell index={0} colSpan={3}>Total</Table.Summary.Cell>
                     <Table.Summary.Cell index={3} align="center">{total.unit}</Table.Summary.Cell>
-                    <Table.Summary.Cell index={4} align="right">{formatSin(total.issued)}{total.meters != null && ` (${formatSin(total.meters)} M)`}</Table.Summary.Cell>
+                    <Table.Summary.Cell index={4} align="right">{formatSin(total.issued)}{total.meters != null && ` (${formatSin(displayMeters(total.meters))} M)`}</Table.Summary.Cell>
                     <Table.Summary.Cell index={5} align="right"><ReturnBadges line={total} empty="—" /></Table.Summary.Cell>
                     <Table.Summary.Cell index={6} align="right">—</Table.Summary.Cell>
                   </Table.Summary.Row>
@@ -2479,19 +2484,19 @@ const StoreIssues: React.FC = () => {
                       {label === 'PE Liner' && stats.groups[label] === 0 && linerDrafts > 0 && (
                         <span style={{ color: token.colorTextSecondary }}> · {formatSin(linerDrafts)} {linerDrafts === 1 ? 'Draft' : 'Drafts'}</span>
                       )}
-                      {label === 'PE Liner' && stats.linerMeters != null && <strong> · {formatSin(stats.linerMeters)} M</strong>}
+                      {label === 'PE Liner' && stats.linerMeters != null && <strong> · {formatSin(displayMeters(stats.linerMeters))} M</strong>}
                     </span>
                   ))}
                 </div>
               </div>
               <Table<Consumption> tableLayout="fixed" style={{ minWidth: 0 }} size="small" rowKey="key" columns={consumptionColumns} dataSource={consumption.items}
-                loading={loading} scroll={{ x: 1380 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
+                loading={loading} scroll={{ x: 1720 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
                 locale={{ emptyText: 'No posted items match these filters.' }}
                 summary={() => (
                   <Table.Summary.Row style={{ fontWeight: 700, background: token.colorFillQuaternary }}>
                     <Table.Summary.Cell index={0} colSpan={3}>Posted totals</Table.Summary.Cell>
-                    {[consumption.issued, consumption.meters == null ? '—' : formatSin(consumption.meters) + ' M',
-                      consumption.holding, consumption.scrap, formatSin(consumption.cost), formatSin(consumption.posted)].map((v, i) => (
+                    {[consumption.issued, consumption.meters == null ? '—' : formatSin(displayMeters(consumption.meters)) + ' M',
+                      consumption.holding, consumption.scrap, formatSin(consumption.cost), formatSin(consumption.posted), '', ''].map((v, i) => (
                       <Table.Summary.Cell key={i} index={i + 3} align="right">{v}</Table.Summary.Cell>
                     ))}
                   </Table.Summary.Row>
@@ -3070,7 +3075,7 @@ const StoreIssues: React.FC = () => {
                 <Button
                   icon={<WhatsAppOutlined />}
                   onClick={handleShareFormWhatsApp}
-                  loading={loading || Boolean(trackingStore && trackingCatalog?.store !== trackingStore)}
+                  loading={Boolean(draftStore && draftCatalog?.store !== draftStore)}
                   disabled={lineItems.length === 0}
                   style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
                 >

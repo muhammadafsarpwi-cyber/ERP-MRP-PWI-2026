@@ -11,26 +11,35 @@ export function issueGroup(name?: string, category?: string, type?: string): Iss
   return 'Other';
 }
 
-export function equivalentMeters(quantity: number, unit?: string, weight?: number | null) {
-  if (unit?.trim().toUpperCase() !== 'KG' || !weight || weight <= 0 || !Number.isFinite(weight)) return null;
-  const meters = quantity / weight;
+export function equivalentMeters(quantity: number, unit?: string, weight?: number | null, grams?: number | null) {
+  if (unit?.trim().toUpperCase() !== 'KG') return null;
+  const gpm = Number(grams);
+  const kgpm = Number(weight);
+  const meters = Number.isFinite(gpm) && gpm > 0 ? (quantity * 1000) / gpm
+    : Number.isFinite(kgpm) && kgpm > 0 ? quantity / kgpm : null;
   return Number.isFinite(meters) ? meters : null;
 }
 
-export function meterSuffix(quantity: number, unit?: string, weight?: number | null) {
-  const meters = equivalentMeters(quantity, unit, weight);
-  return meters == null ? '' : ` (${formatSin(meters)} M)`;
+// Round only for display. Consumption totals accumulate unrounded lengths.
+export const displayMeters = (meters: number) => Math.abs(meters) < 1 ? meters : Math.round(meters);
+
+export function meterSuffix(quantity: number, unit?: string, weight?: number | null, grams?: number | null) {
+  const meters = equivalentMeters(quantity, unit, weight, grams);
+  return meters == null ? '' : ` (${formatSin(displayMeters(meters))} M)`;
 }
 
 export function issueItemSummary(lines: StoreIssueExportLine[]) {
   return lines.map(l => {
     const qty = Number(l.quantity ?? 0);
-    return `${l.itemCode || ''} ${l.itemName || ''} (${formatSin(qty)} ${l.uomCode || ''}${meterSuffix(qty, l.uomCode, l.weightPerMeter)})`.trim();
+    const stock = l.remainingStock == null ? '' : meterSuffix(l.remainingStock, l.uomCode, l.weightPerMeter, l.gramsPerMeter);
+    const available = stock ? ` · Stock: ${formatSin(Number(l.remainingStock))} KG${stock}` : '';
+    return `${l.itemCode || ''} ${l.itemName || ''} (${formatSin(qty)} ${l.uomCode || ''}${meterSuffix(qty, l.uomCode, l.weightPerMeter, l.gramsPerMeter)})${available}`.trim();
   }).join(' | ');
 }
 
 export interface StoreIssueExportLine {
-  weightPerMeter?: number;
+  gramsPerMeter?: number | null;
+  weightPerMeter?: number | null;
   remainingStock?: number;
   group?: IssueGroup;
   itemId?: string;
@@ -116,6 +125,7 @@ export function joinPurposeRemarks(...parts: Array<string | null | undefined>): 
 }
 
 export interface StoreIssueExportRow {
+  stockLocationId?: string;
   id?: string;
   departmentId?: string;
   issueNumber: string;
@@ -175,6 +185,8 @@ export interface Consumption {
   unit: string;
   issued: number;
   meters: number | null;
+  remainingStock: number | null;
+  stockMeters: number | null;
   holding: number;
   scrap: number;
   cost: number;
@@ -182,10 +194,11 @@ export interface Consumption {
 }
 
 export const consumptionHeaders = ['Item Code', 'Item Name', 'UOM', 'Total Issued Qty', 'Equivalent (M)', 'Holding Returned',
-  'Scrap Returned', 'Total Cost (PKR)', 'Vouchers Count'];
+  'Scrap Returned', 'Total Cost (PKR)', 'Vouchers Count', 'Remaining Stock', 'Stock Equivalent (M)'];
 
 export function summarizeIssues(rows: StoreIssueExportRow[]) {
   const items = new Map<string, Consumption>();
+  const seenBalances = new Set<string>();
   const groups: Record<IssueGroup, number> = { 'PE Liner': 0, Chemicals: 0, 'Tooling & Spares': 0, Other: 0 };
   let meters: number | null = null;
   let linerMeters: number | null = null;
@@ -204,7 +217,7 @@ export function summarizeIssues(rows: StoreIssueExportRow[]) {
       const key = JSON.stringify([line.itemId || line.itemCode || line.itemName, line.uomId || unit]);
       const item = items.get(key) ?? {
         key, code: line.itemCode || '—', name: line.itemName || 'Unnamed item', unit,
-        issued: 0, meters: null, holding: 0, scrap: 0, cost: 0, vouchers: 0,
+        issued: 0, meters: null, remainingStock: null, stockMeters: null, holding: 0, scrap: 0, cost: 0, vouchers: 0,
       };
       const total = units.get(unit) ?? { issued: 0, holding: 0, scrap: 0 };
       const issued = Number(line.quantity) || 0;
@@ -213,11 +226,20 @@ export function summarizeIssues(rows: StoreIssueExportRow[]) {
       if (value === null) unpriced++;
       const group = line.group ?? issueGroup(line.itemName);
       groups[group] += value ?? 0;
-      const length = equivalentMeters(issued, unit, line.weightPerMeter);
+      const length = equivalentMeters(issued, unit, line.weightPerMeter, line.gramsPerMeter);
       if (length != null) {
         item.meters = (item.meters ?? 0) + length;
         meters = (meters ?? 0) + length;
         if (group === 'PE Liner') linerMeters = (linerMeters ?? 0) + length;
+      }
+      // Each voucher repeats the current warehouse balance, not a stock movement.
+      const balanceKey = JSON.stringify([key, row.stockLocationId || row.storeName]);
+      if (line.remainingStock != null && !seenBalances.has(balanceKey)) {
+        seenBalances.add(balanceKey);
+        const balance = Number(line.remainingStock);
+        item.remainingStock = (item.remainingStock ?? 0) + balance;
+        const stockLength = equivalentMeters(balance, unit, line.weightPerMeter, line.gramsPerMeter);
+        if (stockLength != null) item.stockMeters = (item.stockMeters ?? 0) + stockLength;
       }
       item.issued += issued;
       item.scrap += returned.oldReturnedScrapQty;
@@ -248,7 +270,9 @@ export function summarizeIssues(rows: StoreIssueExportRow[]) {
 
 type Cell = string | number | null | undefined;
 export function consumptionCells(item: Consumption) {
-  return [item.code, item.name, item.unit, item.issued, item.meters ?? '—', item.holding, item.scrap, item.cost, item.vouchers];
+  return [item.code, item.name, item.unit, item.issued, item.meters == null ? '—' : displayMeters(item.meters),
+    item.holding, item.scrap, item.cost, item.vouchers, item.remainingStock ?? '—',
+    item.stockMeters == null ? '—' : displayMeters(item.stockMeters)];
 }
 
 function cleanText(value: Cell) {
@@ -296,11 +320,15 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[], filters = 
     r.itemSummary, r.purpose, r.remarks, r.lines?.reduce((sum, line) => sum + (issueCost(line) ?? 0), 0),
     returnedByUnit(r, 'holding'), returnedByUnit(r, 'scrap'),
   ]);
+  const excelMeters = (qty: number, line: StoreIssueExportLine) => {
+    const length = equivalentMeters(qty, line.uomCode, line.weightPerMeter, line.gramsPerMeter);
+    return length == null ? null : displayMeters(length);
+  };
   const lines = rows.flatMap(r => (r.lines ?? []).map((l, i) => [
     r.issueNumber, r.issueDate, r.status, l.lineNumber ?? i + 1, l.itemCode, l.itemName, l.quantity, l.uomCode,
-    equivalentMeters(l.quantity ?? 0, l.uomCode, l.weightPerMeter), returnQuantities(l).oldReturnedScrapQty, returnQuantities(l).oldReturnedHoldingQty, l.unitCost, issueCost(l), r.storeName, r.departmentName,
+    excelMeters(l.quantity ?? 0, l), returnQuantities(l).oldReturnedScrapQty, returnQuantities(l).oldReturnedHoldingQty, l.unitCost, issueCost(l), r.storeName, r.departmentName,
     r.machineAllocation, r.operatorName, r.shiftInchargeName, l.remarks, l.remainingStock,
-    l.remainingStock == null ? null : equivalentMeters(l.remainingStock, l.uomCode, l.weightPerMeter),
+    l.remainingStock == null ? null : excelMeters(l.remainingStock, l),
   ]));
   const sheets = [
     { name: 'Summary', xml: worksheet(['SIN Number', 'Issue Date', 'Status', 'Division', 'Source Store', 'Section',
@@ -310,9 +338,9 @@ export function buildStoreIssuesXlsxBlob(rows: StoreIssueExportRow[], filters = 
     { name: 'Line Items', xml: worksheet(['SIN Number', 'Issue Date', 'Status', 'Line', 'Item Code', 'Item Name',
       'Issued Qty', 'UOM', 'Equivalent (M)', 'Scrap Qty', 'Holding Qty', 'Unit Cost (PKR)', 'Total Cost (PKR)', 'Source Store',
       'Department', 'Machine / Allocation', 'Operator', 'Shift Incharge', 'Line Remarks', 'Remaining Stock', 'Stock Equivalent (M)'], lines,
-      ['Posted totals', '', '', t.lines, '', '', t.issued, '', t.meters, t.scrap, t.holding, '', t.cost], note) },
+      ['Posted totals', '', '', t.lines, '', '', t.issued, '', t.meters == null ? null : displayMeters(t.meters), t.scrap, t.holding, '', t.cost], note) },
     { name: 'Item Consumption', xml: worksheet(consumptionHeaders, t.items.map(consumptionCells),
-      ['Posted totals', '', '', t.issued, t.meters, t.holding, t.scrap, t.cost, t.posted], note) },
+      ['Posted totals', '', '', t.issued, t.meters == null ? null : displayMeters(t.meters), t.holding, t.scrap, t.cost, t.posted], note) },
     { name: 'Group Costs', xml: worksheet(['Item Group', 'Total Cost (PKR)'],
       Object.entries(t.groups), ['Posted totals', t.cost], note) },
     { name: 'Department Costs', xml: worksheet(['Department / Section', 'Posted Lines', 'Total Cost (PKR)'],

@@ -21,7 +21,8 @@ export interface StoreVoucherLine {
   itemName: string;
   uomCode?: string;
   quantity: number;
-  weightPerMeter?: number;
+  gramsPerMeter?: number | null;
+  weightPerMeter?: number | null;
   oldReturnedScrapQty?: number | null;
   oldReturnedHoldingQty?: number | null;
   returnedQty?: number;
@@ -56,12 +57,14 @@ export interface StoreVoucherData {
   lines: StoreVoucherLine[];
 }
 
-const issuedQuantity = (line: StoreVoucherLine) =>
-  formatDecimal(line.quantity || 0) + meterSuffix(line.quantity, line.uomCode, line.weightPerMeter);
+const issuedQuantity = (line: StoreVoucherLine) => {
+  const suffix = meterSuffix(line.quantity, line.uomCode, line.weightPerMeter, line.gramsPerMeter);
+  return formatDecimal(line.quantity || 0) + (suffix ? ' KG' + suffix : '');
+};
 const availableQuantity = (line: StoreVoucherLine) => {
   const unit = line.remainingStockUom || line.uomCode || '';
   return line.remainingStock == null ? '—' :
-    `${formatDecimal(line.remainingStock)} ${unit}${meterSuffix(line.remainingStock, unit, line.weightPerMeter)}`.trim();
+    `${formatDecimal(line.remainingStock)} ${unit}${meterSuffix(line.remainingStock, unit, line.weightPerMeter, line.gramsPerMeter)}`.trim();
 };
 
 /** Old returned quantity, with Scrap / Holding when the voucher line records a condition. */

@@ -321,13 +321,13 @@ export class StoreController {
     );
   }
 
-  @Get('material-issues')
+  @Get(['material-issues', 'issues'])
   @RequirePermission('store.issue.view')
   async findAllMaterialIssues(@Req() req: any, @Query() query: any) {
     return this.storeService.findAllMaterialIssues(this.getCompanyId(req), query, this.divisionScope(req));
   }
 
-  @Get('material-issues/:id')
+  @Get(['material-issues/:id', 'issues/:id'])
   @RequirePermission('store.issue.view')
   async findMaterialIssueById(@Param('id') id: string, @Req() req: any) {
     return this.storeService.findMaterialIssueById(id, this.getCompanyId(req), this.divisionScope(req));

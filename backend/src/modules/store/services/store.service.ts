@@ -42,9 +42,16 @@ import { maintenanceMaterialCondition, storeItemCondition } from '../../../commo
 /** Minimum length of the mandatory reason for an Administrator override. */
 export const STORE_ADMIN_REASON_MIN = 5;
 
+function sinConversionFields(row?: { grams_per_meter?: string | number; weight_per_meter?: string | number }) {
+  return {
+    gramsPerMeter: row?.grams_per_meter == null ? null : Number(row.grams_per_meter),
+    weightPerMeter: row?.weight_per_meter == null ? null : Number(row.weight_per_meter),
+  };
+}
+
 // Shared by the SIN list and detail queries. A legacy header is usable only
 // when its code resolves to an active machine belonging to this company.
-const sinTrackingFields = `mi.reference_document, ic.name AS category_name, ic.category_code,
+const sinTrackingFields = `mi.reference_document, i.grams_per_meter, i.weight_per_meter, ic.name AS category_name, ic.category_code,
   it.name AS item_type_name, it.code AS item_type_code,
   EXISTS (
     SELECT 1 FROM machines m
@@ -437,6 +444,7 @@ export class StoreService implements OnModuleInit {
         const itemDetails = await this.storeRepo.manager.query(
           `SELECT i.id, i.item_code, i.name, i.item_type, i.is_store_item, i.storage_location,
                   i.minimum_stock_level, i.reorder_level, i.maximum_stock_level,
+                  i.grams_per_meter, i.weight_per_meter,
                   u.code as uom_code, u.name as uom_name, ic.name as category_name, ic.category_code,
                   it.name AS item_type_name, it.code AS item_type_code
            FROM items i
@@ -488,6 +496,7 @@ export class StoreService implements OnModuleInit {
               isStoreItem: Boolean(d.is_store_item),
               storageLocation: d.storage_location || null,
               categoryName: d.category_name,
+              ...sinConversionFields(d),
               toolTrackingEligible: sinItemEligible(d),
               uomCode: d.uom_code,
               uomName: d.uom_name,
@@ -526,6 +535,7 @@ export class StoreService implements OnModuleInit {
             isStoreItem: Boolean(d.is_store_item),
             storageLocation: d.storage_location || null,
             categoryName: d.category_name,
+            ...sinConversionFields(d),
             toolTrackingEligible: sinItemEligible(d),
             uomCode: d.uom_code,
             uomName: d.uom_name,
@@ -2142,6 +2152,9 @@ export class StoreService implements OnModuleInit {
           itemName: r.item_name || '',
           itemType: r.item_type || '',
           uomCode: r.uom_code || '',
+          ...sinConversionFields(r),
+          categoryName: r?.category_name,
+          itemTypeName: r?.item_type_name,
           remainingStock: Number(r.remaining_stock ?? 0),
           onHandStock: Number(r.on_hand_stock ?? 0),
           toolTrackingEligible,
@@ -2241,6 +2254,9 @@ export class StoreService implements OnModuleInit {
             itemName: d?.item_name || l.itemName || '',
             itemType: d?.item_type || l.itemType || '',
             uomCode: d?.uom_code || l.uomCode || '',
+            ...sinConversionFields(d),
+            categoryName: d?.category_name,
+            itemTypeName: d?.item_type_name,
             remainingStock: d?.remaining_stock != null ? Number(d.remaining_stock) : 0,
             onHandStock: d?.on_hand_stock != null ? Number(d.on_hand_stock) : 0,
             toolTrackingEligible,

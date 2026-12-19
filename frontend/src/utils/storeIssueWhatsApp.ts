@@ -6,13 +6,14 @@ import {
   renderWhatsAppTemplate,
   resolveWhatsAppTemplate,
 } from './whatsappTemplateRenderer';
-import { equivalentMeters, joinPurposeRemarks, returnQuantities } from './storeIssueExport';
+import { meterSuffix, joinPurposeRemarks, returnQuantities } from './storeIssueExport';
 
 export interface StoreIssueWhatsAppLineInput {
   itemCode?: string;
   itemName?: string;
   quantity: number;
-  weightPerMeter?: number;
+  gramsPerMeter?: number | null;
+  weightPerMeter?: number | null;
   uomCode?: string;
   oldReturnedScrapQty?: number | null;
   oldReturnedHoldingQty?: number | null;
@@ -96,18 +97,6 @@ export function normalizeLegacySinTemplate(template: string): string {
     .replace(/Old\s+Scrap\s+Returned/gi, 'Old Returned');
 }
 
-/** Compact meter display for the register and sharing. Keep sub-meter quantities visible. */
-export function formatSinMeters(quantity: number, unit?: string, weight?: number): string {
-  const meters = equivalentMeters(quantity, unit, weight);
-  if (meters == null) return '';
-  return `${fmtNum(Math.abs(meters) < 1 ? meters : Math.round(meters))} M`;
-}
-
-function meterSuffix(quantity: number, unit?: string, weight?: number): string {
-  const label = formatSinMeters(quantity, unit, weight);
-  return label ? ` (${label})` : '';
-}
-
 export function buildStoreIssueWhatsAppReplacements(
   input: StoreIssueWhatsAppInput,
 ): Record<string, string> {
@@ -130,7 +119,7 @@ export function buildStoreIssueWhatsAppReplacements(
             const positions = (l.slotLabel || '').split(',').map(p => p.trim()).filter(Boolean);
             const badges = positions.length ? '\n   Position' + (positions.length > 1 ? 's' : '') + ': '
               + positions.map(p => '[' + p + ']').join(' ') : '';
-            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${unit}${meterSuffix(l.quantity, unit, l.weightPerMeter)}${retPart}${badges}`;
+            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${unit}${meterSuffix(l.quantity, unit, l.weightPerMeter, l.gramsPerMeter)}${retPart}${badges}`;
           })
           .join('\n')
       : 'No items listed';
@@ -156,7 +145,7 @@ export function buildStoreIssueWhatsAppReplacements(
             const uom = l.remainingStockUom || l.uomCode || 'PCS';
             const rem = l.remainingStock !== undefined && l.remainingStock !== null ? fmtNum(l.remainingStock) : '—';
             const prefix = lines.length > 1 ? `${idx + 1}. ` : '';
-            return `${prefix}${codeLabel}: ${rem} ${uom}${l.remainingStock == null ? '' : meterSuffix(l.remainingStock, uom, l.weightPerMeter)}`;
+            return `${prefix}${codeLabel}: ${rem} ${uom}${l.remainingStock == null ? '' : meterSuffix(l.remainingStock, uom, l.weightPerMeter, l.gramsPerMeter)}`;
           })
           .join('\n')
       : '—';
