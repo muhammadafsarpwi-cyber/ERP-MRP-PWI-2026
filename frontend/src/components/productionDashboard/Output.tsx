@@ -38,7 +38,7 @@ export function ProductionOverview({ lines, summary, expand }: {
     () => dailyOutput(summary.slots, division, stage, unit), [summary.slots, division, stage, unit]);
   const scope = [division.slice(-3), stage || 'All Stages', partial ? 'Partial weight' : ''].filter(Boolean).join(' · ');
   const labels = compare ? ['Day', 'Night'] : ['Actual', 'Target'];
-  const colors = compare ? [t.colorPrimary, t.colorPrimaryBorderHover] : [t.colorSuccess, t.colorError];
+  const colors = [t.colorPrimary, compare ? t.colorPrimaryBorderHover : t.colorPrimaryBorder];
   return (
     <>
       <Spotlight summary={summary} average={average} unit={unit} scope={scope} />
@@ -116,7 +116,7 @@ function RecentEntries({ lines }: { lines: Line[] }) {
     <div className="pd-recent">
       <table aria-label="Recent production entries">
         <colgroup>
-          {['17%', '24%', '21%', '21%', '17%'].map((width, i) => (
+          {['17%', '20%', '23%', '23%', '17%'].map((width, i) => (
             <col key={recentHeaders[i]} style={{ width }} />
           ))}
         </colgroup>
@@ -138,16 +138,16 @@ function RecentEntries({ lines }: { lines: Line[] }) {
                   <span className="pd-badge">{row.shift}</span>
                 </td>
                 <td data-label={recentHeaders[2]}>
-                  <div style={{ color: t.colorErrorText }} title="Target quantity">
+                  <div style={{ color: t.colorErrorText, fontWeight: 600 }} title="Target quantity">
                     {row.target ? fmt(row.target) + ' ' + row.unit : '—'}
                   </div>
-                  <strong style={{ color: t.colorSuccessText }} title="Actual quantity">
+                  <strong style={{ color: t.colorSuccessText, fontWeight: 700 }} title="Actual quantity">
                     {fmt(row.actual)} {row.unit}
                   </strong>
                 </td>
                 <td data-label={recentHeaders[3]}>
-                  <span className="pd-clip" title={row.operator}>{row.operator}</span>
-                  <span className="pd-badge" style={{ background: t.colorPrimaryBg, color: t.colorPrimaryText }}>
+                  <span className="pd-clip" style={{ color: t.colorText, fontWeight: 600 }} title={row.operator}>{row.operator}</span>
+                  <span className="pd-badge" style={{ background: t.colorPrimaryBg, color: t.colorPrimaryText, fontWeight: 700 }}>
                     {achievement}
                   </span>
                 </td>

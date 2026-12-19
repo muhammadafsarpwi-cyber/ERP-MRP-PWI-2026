@@ -78,7 +78,7 @@ export default function ProductionDashboard2027() {
         .pd-2027 .pd-recent table{width:100%;table-layout:fixed;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:${t.fontSizeSM}px}
         .pd-2027 .pd-recent :is(th,td){padding:${t.paddingXS}px ${t.paddingXXS}px;text-align:left;white-space:normal;overflow-wrap:anywhere;border-bottom:1px solid ${t.colorBorderSecondary}}
         .pd-2027 .pd-recent th{background:${t.colorFillAlter};color:${t.colorTextSecondary};text-transform:uppercase;font-weight:600;line-height:1.35}
-        .pd-2027 .pd-recent :is(th,td):nth-child(3){text-align:right;padding-inline-end:${t.paddingXS}px}
+        .pd-2027 .pd-recent td:is(:nth-child(3),:nth-child(4))>*{font-size:14px;line-height:1.4}
         .pd-2027 .pd-recent tbody tr:hover{background:${t.colorFillAlter}}
         .pd-2027 .pd-recent tbody tr:last-child td{border-bottom:0}
         .pd-2027 .pd-recent .pd-clip{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -88,7 +88,6 @@ export default function ProductionDashboard2027() {
           .pd-2027 .pd-recent :is(thead,colgroup){display:none}
           .pd-2027 .pd-recent tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px;border-bottom:1px solid ${t.colorBorder}}
           .pd-2027 .pd-recent tr td{border:0}
-          .pd-2027 .pd-recent tr td:nth-child(3){text-align:left}
           .pd-2027 .pd-recent td::before{content:attr(data-label);display:block;color:${t.colorTextSecondary};font-weight:600}
           .pd-2027 .pd-recent td:last-child{grid-column:1/-1}
           .pd-2027 .pd-recent td:last-child div{display:inline;margin-inline-end:${t.marginXS}px}
