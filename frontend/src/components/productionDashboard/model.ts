@@ -1,5 +1,4 @@
 import api from '../../services/api';
-import { resolvePackConfig } from '../../pages/sales/orderCommandFilters.util';
 import { classifyShift, masterRateOf, proRataTarget, type ReportRowSource } from '../../pages/production/entries/dailyProductionReport';
 import { effectiveRunning } from '../../pages/production/entries/downtimeHours';
 import { entryOvertimeHours } from '../../pages/production/entries/overtimeHours';
@@ -22,7 +21,14 @@ interface Machine {
   id: string; machineCode: string; divisionId?: string; division?: ReportRowSource['division'];
   department?: ReportRowSource['department']; status?: string;
 }
+type Rate = number | string | null;
+type Weights = {
+  weightPerPiece?: Rate; weightPerGross?: Rate;
+  weightPerMeter?: Rate; finishedWeightPerMeter?: Rate;
+};
 interface Entry extends ReportRowSource {
+  item?: (NonNullable<ReportRowSource['item']> & Weights) | null;
+  nestedItems?: (NonNullable<ReportRowSource['nestedItems']>[number] & Weights)[] | null;
   id: string; divisionId: string; machineId?: string; createdAt: string;
   section?: { name?: string };
 }
@@ -30,6 +36,23 @@ export interface Line {
   key: string; division: Division; unit: string; stage: string; machine: string; machineKey?: string;
   item: string; shift: string; date: string; timestamp: string; operator: string;
   actual: number; target: number; scrap: number;
+  convertedKg: number | null;
+  partialWeight?: boolean;
+}
+
+function positive(value?: Rate) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function convertedKg(qty: number, unit: string, item?: Weights | null): number | null {
+  if (!qty) return 0;
+  if (unit === 'PCS' || unit === 'GRS') {
+    const kgPerPiece = positive(item?.weightPerPiece) || positive(item?.weightPerGross) / 144;
+    return kgPerPiece ? qty * (unit === 'GRS' ? 144 : 1) * kgPerPiece : null;
+  }
+  const kgPerMeter = positive(item?.weightPerMeter) || positive(item?.finishedWeightPerMeter);
+  return unit === 'M' && kgPerMeter ? qty * kgPerMeter : null;
 }
 export interface Bucket {
   key: string; division: Division; unit: string; stage: string; actual: number; scrap: number;
@@ -48,6 +71,7 @@ function normalizeUnit(value?: string | null) {
   const unit = value?.trim().toUpperCase() || '';
   if (/^(MTRS?|METERS?)$/.test(unit)) return 'M';
   if (/^(PC|PIECES?)$/.test(unit)) return 'PCS';
+  if (/^(GROSS|GRS)$/.test(unit)) return 'GRS';
   if (/^KGS?$/.test(unit)) return 'KG';
   return unit;
 }
@@ -93,7 +117,6 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     const childUnits = children.map(item => normalizeUnit(item.uomCode) || unit);
     if (!unit || childUnits.includes('') || (code === 'DIV-002-CCD' &&
         [unit, ...childUnits].some(u => /^(CTN|CARTONS?)$/.test(u)))) { excluded++; continue; }
-    const items = children.map(item => item.itemName || item.itemCode).filter(Boolean);
     const hours = effectiveRunning(Number(row.runningHours || 0), Number(row.downtimeHours || 0),
       Number(row.shift?.plannedHours || 0), entryOvertimeHours(row));
     const rate = masterRateOf(row);
@@ -103,9 +126,24 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
       machineKey: row.machineId || (machineCode !== '—' && !/^HAND-PACK/i.test(machineCode) ? code + machineCode : undefined),
       timestamp: stamp(new Date(row.createdAt)), operator: row.operatorName || '—',
     };
+    // Weight is item-specific. Preserve the register's header quantity for single-unit documents.
+    const weightFor = (uom: string, qty: number) => {
+      if (children.length < 2) {
+        return { convertedKg: convertedKg(qty, uom, children[0]) ?? convertedKg(qty, uom, row.item) };
+      }
+      let kg: number | null = null;
+      let partialWeight = false;
+      children.forEach((child, index) => {
+        if (childUnits[index] !== uom || !Number(child.actualQuantity)) return;
+        const value = convertedKg(Number(child.actualQuantity), uom, child);
+        if (value == null) partialWeight = true;
+        else kg = (kg ?? 0) + value;
+      });
+      return { convertedKg: kg, partialWeight };
+    };
     // A document target belongs only to its header unit, never to every output.
     if (childUnits.some(u => u !== unit)) {
-      const outputs = new Map<string, Line>();
+      const outputs = new Map<string, Omit<Line, 'convertedKg'>>();
       children.forEach((child, index) => {
         const childUnit = childUnits[index];
         const output = outputs.get(childUnit) ?? {
@@ -117,11 +155,14 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
         output.scrap += Number(child.scrapQuantity) || 0;
         outputs.set(childUnit, output);
       });
-      lines.push(...Array.from(outputs.values()));
+      outputs.forEach(output => lines.push({ ...output, ...weightFor(output.unit, output.actual) }));
     } else {
+      const actual = Number(row.actualQuantity) || 0;
+      const items = children.map(item => item.itemName || item.itemCode).filter(Boolean);
       lines.push({
         ...base, key: row.id, unit, item: items.join(' · ') || row.item?.name || row.item?.itemCode || '—',
-        actual: Number(row.actualQuantity) || 0, scrap: Number(row.scrapQuantity) || 0, target,
+        ...weightFor(unit, actual),
+        actual, scrap: Number(row.scrapQuantity) || 0, target,
       });
     }
   }
@@ -164,6 +205,33 @@ function compareBuckets(a: Bucket, b: Bucket) {
   return a.division.localeCompare(b.division) || rank(a) - rank(b) || a.stage.localeCompare(b.stage) || a.unit.localeCompare(b.unit);
 }
 
+function heroTotals(lines: Line[]) {
+  const totals = new Map<Division, {
+    division: Division; actual: number; kg: number; missing: boolean; known: boolean; flattening: number;
+  }>();
+  for (const line of lines) {
+    const { division, unit, actual, stage } = line;
+    const total = totals.get(division) ?? { division, actual: 0, kg: 0, missing: false, known: false, flattening: 0 };
+    totals.set(division, total);
+    if (division === 'DIV-001-SPI') {
+      if (unit !== 'PCS' && unit !== 'GRS') continue;
+      total.actual += unit === 'GRS' ? actual * 144 : actual;
+    } else if (/flatten/i.test(stage)) {
+      if (unit === 'KG') total.flattening += actual;
+      continue;
+    } else {
+      if (unit !== 'M') continue;
+      total.actual += actual;
+    }
+    if (line.convertedKg == null || line.partialWeight) total.missing = true;
+    if (line.convertedKg != null && actual > 0) {
+      total.known = true;
+      total.kg += line.convertedKg;
+    }
+  }
+  return Array.from(totals.values()).sort((a, b) => a.division.localeCompare(b.division));
+}
+
 export function summarize(lines: Line[], departments: Snapshot['departments'] = []) {
   const units = group(lines, false);
   const stages = group(lines, true);
@@ -180,18 +248,10 @@ export function summarize(lines: Line[], departments: Snapshot['departments'] = 
     return valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : null;
   };
   return {
-    units, stages,
+    units, stages, hero: heroTotals(lines),
     achievement: mean(units.map(b => ratio(b.plannedActual, b.target))),
     rejection: mean(units.map(b => ratio(b.scrap, b.actual + b.scrap))),
     machines: new Set(lines.filter(l => l.actual > 0 && l.machineKey).map(l => l.machineKey)).size,
   };
 }
 export type Summary = ReturnType<typeof summarize>;
-export function secondary(b: Bucket) {
-  if (b.division === 'DIV-001-SPI' && b.unit === 'GRS') return fmt(b.actual * 144) + ' PCS';
-  if (b.division === 'DIV-002-CCD' && b.unit === 'M') {
-    const pack = resolvePackConfig(b.unit, b.division);
-    return '≈ ' + fmt(b.actual / pack.defaultPackSize) + ' ' + pack.packUnitLabel + ' at ' + fmt(pack.defaultPackSize) + ' M';
-  }
-  return '';
-}

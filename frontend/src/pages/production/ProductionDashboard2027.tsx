@@ -12,7 +12,7 @@ import { exportReport, type Mode } from '../../components/productionDashboard/re
 function thisMonth(): Filters {
   const today = dayjs(datePKT());
   return { from: today.startOf('month').format('YYYY-MM-DD'), to: today.endOf('month').format('YYYY-MM-DD'),
-    division: 'All', shift: 'All' };
+    division: 'DIV-001-SPI', shift: 'All' };
 }
 
 export default function ProductionDashboard2027() {

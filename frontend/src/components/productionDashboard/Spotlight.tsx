@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Button, Card, Progress, Space, theme, Tooltip } from 'antd';
 import { AimOutlined, ArrowRightOutlined, CalendarOutlined, ControlOutlined, PlusOutlined, ToolOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
-import { divisions, fmt, pct, ratio, secondary, type Summary } from './model';
+import { divisions, fmt, pct, ratio, type Summary } from './model';
 
 function Count({ value }: { value: number }) {
   const [n, set] = useState(0);
@@ -47,15 +47,29 @@ export function Spotlight({ summary }: { summary: Summary }) {
         </svg>
         <div style={{ position: 'relative' }}>
           <div className="pd-label" style={{ color: 'inherit' }}>Total production output</div>
-          {units.map(b => (
-            <div key={b.key} style={{ marginTop: t.marginLG }}>
-              <div style={{ fontWeight: 600 }}>{divisions[b.division]}</div>
-              <div style={{ fontSize: 'clamp(26px, 2.5vw, 40px)', lineHeight: 1.25, fontWeight: 700 }}>
-                <Count value={b.actual} /> <span style={{ fontSize: t.fontSizeLG }}>{b.unit}</span>
+          {summary.hero.map(b => {
+            const spoke = b.division === 'DIV-001-SPI';
+            const weight = b.known ? fmt(b.kg) + ' KG' + (b.missing ? ' (partial)' : '') : 'Weight unavailable';
+            return (
+              <div key={b.division} style={{ marginTop: t.marginLG }}>
+                <div style={{ fontWeight: 600 }}>{divisions[b.division]}</div>
+                <div style={{ fontSize: 'clamp(26px, 2.5vw, 40px)', lineHeight: 1.25, fontWeight: 700 }}>
+                  <Count value={b.actual} /> <span style={{ fontSize: t.fontSizeLG }}>{spoke ? 'PCS' : 'M'}</span>
+                </div>
+                <div style={{ marginTop: t.marginXXS }}>
+                  {spoke && <>{(b.actual / 144).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} GRS · </>}
+                  {weight}
+                </div>
+                {!spoke && (
+                  <span style={{ display: 'inline-block', marginTop: t.marginSM, paddingBlock: t.paddingXXS,
+                    paddingInline: t.paddingSM, borderRadius: 24, background: t.colorBgContainer,
+                    color: t.colorPrimaryText, fontSize: t.fontSizeSM, fontWeight: 600 }}>
+                    Flattening Dept: {fmt(b.flattening)} KG
+                  </span>
+                )}
               </div>
-              {secondary(b) && <div>{secondary(b)}</div>}
-            </div>
-          ))}
+            );
+          })}
         </div>
         <Space wrap>
           <Link to="/production/entries/new" className="pd-link"><PlusOutlined /> New Production Entry</Link>
