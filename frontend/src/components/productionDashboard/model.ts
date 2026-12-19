@@ -1,4 +1,5 @@
 import api from '../../services/api';
+import { computeLockedPackingTarget } from '../../pages/production/packing/packingTargetConfig';
 import { classifyShift, masterRateOf, STANDARD_SHIFT_HOURS, type ReportRowSource } from '../../pages/production/entries/dailyProductionReport';
 import { effectiveRunning } from '../../pages/production/entries/downtimeHours';
 
@@ -105,6 +106,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
   const codes = new Map(orgs?.map(d => [d.id, d.divisionCode || d.code]));
   const equipment = new Map(machines?.map(m => [m.id, m]));
   const lines: Line[] = [];
+  const spokePackingShifts = new Map<string, { hours: number; batches: Line[] }>();
   let excluded = 0;
   for (const row of entries) {
     const machine = equipment.get(row.machineId || '');
@@ -160,6 +162,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
       });
       return { convertedKg: kg, partialWeight };
     };
+    const firstLine = lines.length;
     // A document target belongs only to its header unit, never to every output.
     if (childUnits.some(u => u !== unit)) {
       const outputs = new Map<string, Omit<Line, 'convertedKg'>>();
@@ -185,6 +188,28 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
         ...weightFor(unit, actual),
         actual, scrap: Number(row.scrapQuantity) || 0, target,
       });
+    }
+    // Spoke Packing uses one department plan, regardless of machine or batch.
+    if (code === 'DIV-001-SPI' && /^spoke\s+packing$/i.test(stage.trim())) {
+      const key = JSON.stringify([code, date, 'Spoke Packing', row.shiftId || shift]);
+      const plan = spokePackingShifts.get(key) ?? { hours: 0, batches: [] as Line[] };
+      // Like Daily Packing Entry, repeated OT values describe the same shift.
+      plan.hours = Math.max(plan.hours, overtime);
+      for (const line of lines.slice(firstLine)) {
+        if (line.unit !== 'PCS' && line.unit !== 'GRS') continue;
+        line.slot = key;
+        plan.batches.push(line);
+      }
+      spokePackingShifts.set(key, plan);
+    }
+  }
+  for (const { hours, batches } of spokePackingShifts.values()) {
+    const plan = computeLockedPackingTarget(hours);
+    for (const batch of batches) {
+      // The locked plan already includes OT. combineSlots takes it once via max.
+      batch.target = batch.baseTarget = batch.unit === 'GRS' ? plan.totalGross : plan.totalPcs;
+      batch.overtimeTarget = 0;
+      batch.overtimeFraction = 0;
     }
   }
   const warnings = [
