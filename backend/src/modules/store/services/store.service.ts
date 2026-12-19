@@ -2052,6 +2052,32 @@ export class StoreService implements OnModuleInit {
     return 'First time issuing this part to this machine';
   }
 
+  // Optional machine history must not prevent a SIN from showing KG equivalents.
+  // Only use IDs from the already scoped issue list or authorized detail record.
+  private async loadBasicIssueLines(issueIds: string[]) {
+    return this.storeRepo.manager.query(
+      `SELECT mil.*, mil.id AS line_id, i.item_code, i.name AS item_name, i.item_type,
+              i.grams_per_meter, i.weight_per_meter, COALESCE(u.code, bu.code) AS uom_code,
+              bal.remaining_stock, bal.on_hand_stock
+         FROM material_issue_lines mil
+         JOIN material_issues mi ON mi.id = mil.issue_id
+         LEFT JOIN stores s ON s.id = mi.store_id
+         LEFT JOIN items i ON i.id = mil.item_id
+         LEFT JOIN uoms u ON u.id = mil.uom_id
+         LEFT JOIN uoms bu ON bu.id = i.base_uom_id
+         LEFT JOIN LATERAL (
+           SELECT COALESCE(SUM(ib.available), 0) AS remaining_stock,
+                  COALESCE(SUM(ib.on_hand), 0) AS on_hand_stock
+             FROM inventory_balances ib
+            WHERE ib.company_id = mi.company_id AND ib.warehouse_id = s.warehouse_id
+              AND ib.item_id = mil.item_id
+         ) bal ON true
+        WHERE mil.issue_id = ANY($1)
+        ORDER BY mil.line_number, mil.created_at`,
+      [issueIds],
+    );
+  }
+
   private async attachEnrichedIssueLines(issues: MaterialIssue[]): Promise<void> {
     const issueIds = issues.map((i) => i.id).filter(Boolean);
     if (issueIds.length === 0) return;
@@ -2128,7 +2154,7 @@ export class StoreService implements OnModuleInit {
           WHERE mil.issue_id = ANY($1)
           ORDER BY mil.line_number ASC, mil.created_at ASC`,
         [issueIds],
-      );
+      ).catch(() => this.loadBasicIssueLines(issueIds));
 
       const byIssueId = new Map<string, any[]>();
       for (const r of rows || []) {
@@ -2241,7 +2267,7 @@ export class StoreService implements OnModuleInit {
            ) prev_iss ON true
            WHERE mil.issue_id = $1`,
           [issue.id],
-        );
+        ).catch(() => this.loadBasicIssueLines([issue.id]));
         const detailByLineId = new Map<string, any>(
           lineDetails.map((d: any) => [d.line_id, d]),
         );
@@ -2265,7 +2291,8 @@ export class StoreService implements OnModuleInit {
           };
         });
       } catch {
-        // Fallback gracefully if enrichment fails
+        // Keep the response shape without inventing a conversion when both reads fail.
+        issue.lines = issue.lines.map(line => ({ ...line, ...sinConversionFields() }));
       }
     }
 

@@ -1424,6 +1424,8 @@ const StoreIssues: React.FC = () => {
       const needsFetch =
         existingLines.length === 0 ||
         existingLines.some((l: any) => l.remainingStock === undefined || l.lastIssuedSummary === undefined
+          || (l.uomCode?.trim().toUpperCase() === 'KG'
+            && (l.gramsPerMeter === undefined || l.weightPerMeter === undefined))
           || l.toolTrackingEligible === undefined || l.slotLabel === undefined);
 
       let source: any = record;
