@@ -1625,9 +1625,25 @@ addToDept(org, {
 
   async findDowntimeReasons(companyId: string): Promise<DowntimeReason[]> {
     const effectiveCompanyId = companyId || '7725aa04-a270-4314-9e82-90949cbe7791';
-    return this.downtimeReasonRepo.find({
+    const active = await this.downtimeReasonRepo.find({
       where: { companyId: effectiveCompanyId, isActive: true },
-      order: { name: 'ASC' },
+      order: { name: 'ASC', id: 'ASC' },
+    });
+    // Keep existing foreign keys without renaming master records used by older entries.
+    const options = [
+      ['Material Shortage', 'Material Shortage'],
+      ['Bobbin Not Available', 'Bobbin not available'],
+      ['Setup / Die & Machine Setting', 'Setup / Changeover'],
+      ['Manpower / Operator Shortage', 'Manpower Unavailable'],
+      ['No Order / Waiting', 'No Order / Waiting'],
+      ['Power Outage / Load Shedding', 'Power Failure'],
+      ['Electrical Maintenance', 'Electric Maintenance'],
+      ['Mechanical Maintenance', 'Machine Maintenance'],
+      ['Other', 'Other'],
+    ];
+    return options.flatMap(([name, legacy]) => {
+      const row = active.find(r => r.name === name) ?? active.find(r => r.name === legacy);
+      return row ? [Object.assign(row, { name })] : [];
     });
   }
 

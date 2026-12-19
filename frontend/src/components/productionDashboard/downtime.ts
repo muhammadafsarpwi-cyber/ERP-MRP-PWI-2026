@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import api from '../../services/api';
+import { classifyReason, reasons as categories } from '../../pages/production/entries/downtimeReasons';
 import { fmt, type StopDetail, type TimeRecord } from './model';
 
 export type LogFilters = { stage?: string; machine?: string; reason?: string; events?: boolean };
@@ -13,16 +14,17 @@ const sum = (rows: Incident[]) => rows.reduce((n, row) => n + row.hours, 0);
 
 function reason(row: StopDetail) {
   const value = row.downtimeReason;
-  return (typeof value === 'string' ? value : value?.name)?.trim() || row.downtimeReasonText?.trim();
+  return row.downtimeReasonText?.trim() || (typeof value === 'string' ? value : value?.name)?.trim();
 }
 
 function incidents(entry: TimeRecord, detail: Detail): Incident[] {
   const children = detail.downtimes?.filter(d => hours(d) > 0) ?? [];
   const lines = children.length ? children : [entry];
   return lines.map((line, index) => {
-    const category = (reason(line) || (!children.length && reason(detail)) || 'Uncategorized').replace(/\s+/g, ' ');
-    const text = line.downtimeReasonText?.trim();
-    const note = [text !== category ? text : '', line.remarks?.trim() || entry.remarks?.trim()].filter(Boolean).join(' · ');
+    const text = reason(line) || (!children.length && reason(detail)) || '';
+    const remarks = line.remarks?.trim() || entry.remarks?.trim() || '';
+    const category = classifyReason(text, remarks);
+    const note = [text && text !== category && !remarks.includes(text) ? text : '', remarks].filter(Boolean).join(' · ');
     return { ...entry, key: entry.id + '/' + index, hours: hours(line), category, note };
   });
 }
@@ -85,9 +87,13 @@ function ranked(rows: Incident[], key: (r: Incident) => string) {
 
 const reasonKey = (r: Incident) => r.category.toLowerCase();
 const machineKey = (r: Incident) => r.machineKey;
-const reasons = (rows: Incident[]) => ranked(rows, reasonKey).map(g => ({
-  key: g.id, name: g.first.category, hours: g.hours,
-}));
+function reasons(rows: Incident[], includeEmpty = false) {
+  const totals = new Map(ranked(rows, reasonKey).map(g => [g.id, g.hours]));
+  return categories.map(name => ({
+    key: name.toLowerCase(), name, hours: totals.get(name.toLowerCase()) ?? 0,
+  })).filter(r => includeEmpty || r.hours > 0)
+    .sort((a, b) => Number(a.name === 'Other') - Number(b.name === 'Other') || b.hours - a.hours);
+}
 
 function analyze(times: TimeRecord[], result: Result, filters: LogFilters, pending: boolean) {
   const shifts = new Map<string, number>();
@@ -105,7 +111,7 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters, pendi
     stages: Array.from(new Set(g.rows.map(r => r.stage))).join(' · '), reasons: reasons(g.rows), count: g.rows.length,
   }));
   return {
-    pending, total: sum(all), scheduled, fallback: result.fallback, reasons: reasons(all),
+    pending, total: sum(all), scheduled, fallback: result.fallback, reasons: reasons(all, true),
     worst: ranked(all.filter(r => r.machine !== 'Unassigned' && r.machine !== '—'), machineKey)[0],
     stages: Array.from(new Map(all.map(r => [stageKey(r), r])).values()),
     stations: Array.from(new Map(byStage.map(r => [r.machineKey, r])).values())

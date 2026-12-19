@@ -22,6 +22,7 @@ import { useLookups, ItemLk } from './lookups';
 import { useEntryDockStore, EntryContextParams } from './entryDockStore';
 import { splitEntryItemLines, consumedQuantityFromAuditLines } from './entryLines';
 import DowntimeReasonSelect from './DowntimeReasonSelect';
+import { reasonFields, savedReason } from './downtimeReasons';
 import './productionEntryModal.css';
 import '../../../styles/rejectionEntry.css';
 import {
@@ -999,8 +1000,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
       downtimeEntries: (e as any).downtimes?.map((dt: any) => ({
         id: dt.id,
         lineNumber: dt.lineNumber,
-        downtimeReasonId: dt.downtimeReasonId ?? dt.downtimeReason?.id ?? undefined,
-        downtimeReason: dt.downtimeReasonText ?? (typeof dt.downtimeReason === 'string' ? dt.downtimeReason : dt.downtimeReason?.reasonName || dt.downtimeReason?.name || dt.downtimeReason?.description) ?? undefined,
+        downtimeReasonId: savedReason(dt),
         downtimeHours: toNum(dt.downtimeHours),
         remarks: dt.remarks ?? undefined,
         confirmed: true,
@@ -2644,7 +2644,9 @@ const EntryForm: React.FC<EntryFormProps> = ({
       const downtimeLines = rawDowntimeLines.filter((d: any) => d?.downtimeReasonId && toNum(d?.downtimeHours) > 0);
       const computedDowntime = sumDowntimeLines(downtimeLines);
       if (downtimeLines.length) {
-        payload.downtimes = buildDowntimePayload(downtimeLines);
+        payload.downtimes = buildDowntimePayload(downtimeLines.map(line => ({
+          ...line, ...reasonFields(line.downtimeReasonId, lookups.downtimeReasons),
+        })));
       }
       // Authoritative aggregate downtime + running hours for the parent entry
       payload.downtimeHours = computedDowntime;
@@ -4828,8 +4830,6 @@ const EntryForm: React.FC<EntryFormProps> = ({
                               const hasHours = hours !== undefined && hours !== null && hours !== '' && toNum(hours) > 0;
                               const isIncomplete = (hasReason && !hasHours) || (!hasReason && hasHours);
                               const isComplete = hasReason && hasHours;
-                              const reason = lookups.downtimeReasons.find((r) => r.id === reasonId);
-                              const isOther = reason?.name?.toLowerCase() === 'other';
                               return (
                                 <div
                                   data-testid={`downtime-row-${f.name}`}
@@ -4878,10 +4878,6 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                           placeholder="Downtime reason"
                                           style={{ height: 38 }}
                                           className={reasonId ? 'erp-field-filled' : 'erp-field-unfilled'}
-                                          options={lookups.downtimeReasons.map((r) => ({ value: r.id, label: r.name }))}
-                                          onReasonCreated={() => {
-                                            void lookups.loadDowntimeReasons?.();
-                                          }}
                                         />
                                       </Form.Item>
                                     </Col>
@@ -4913,7 +4909,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                     </Col>
                                     <Col xs={17} sm={5}>
                                       <Form.Item name={[f.name, 'remarks']} noStyle>
-                                        <Input placeholder="Notes" style={{ height: 38 }} />
+                                        <Input placeholder="Remarks / Notes" style={{ height: 38 }} />
                                       </Form.Item>
                                     </Col>
                                     <Col xs={7} sm={4} style={{ textAlign: 'right' }}>
@@ -4937,17 +4933,6 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                       </Space>
                                     </Col>
                                   </Row>
-                                  {/* "Other" reason text field */}
-                                  {isOther && (
-                                    <Form.Item name={[f.name, 'downtimeReason']} noStyle>
-                                      <Input
-                                        size="small"
-                                        maxLength={200}
-                                        placeholder="Specify reason…"
-                                        style={{ marginTop: 4 }}
-                                      />
-                                    </Form.Item>
-                                  )}
                                 </div>
                               );
                             }}

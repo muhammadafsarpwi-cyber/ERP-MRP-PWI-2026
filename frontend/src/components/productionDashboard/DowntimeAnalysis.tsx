@@ -9,7 +9,8 @@ type Props = { data: Analysis; filters: LogFilters; change: (next: LogFilters) =
 export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props) {
   const { token: t } = theme.useToken();
   const { total, scheduled, reasons, worst, rows, machines, filteredHours, events, pending } = data;
-  const top = reasons[0];
+  // The highest total can belong to Other even though its bar is always last.
+  const top = total ? reasons.reduce((best, r) => r.hours > best.hours ? r : best) : undefined;
   const share = (hours: number) => pct(ratio(hours, total));
   const prefix = (r: TimeRecord) => allDivisions ? r.division.slice(-3) + ' · ' : '';
   const cards = [
@@ -22,7 +23,7 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
       detail: worst ? prefix(worst.first) + worst.first.stage + ' · ' + fmt(worst.hours) + ' h · ' + share(worst.hours)
         : 'No machine downtime recorded' },
   ];
-  const field = (label: string, value: string | undefined, options: { value: string; label: string }[],
+  const field = (label: string, value: string | undefined, options: { value: string; label: string; disabled?: boolean }[],
     onChange: (value?: string) => void) => (
     <label style={{ minWidth: 0 }}>
       <span className="pd-label" style={{ marginBottom: t.marginXXS }}>{label}</span>
@@ -35,7 +36,8 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
     <style>{`
       .pd-2027 .pd-loss-grid{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
       .pd-2027 .pd-loss-row{width:100%;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,2fr) 90px 70px;gap:20px;padding:12px 16px;border-radius:${t.borderRadiusLG}px;border:1px solid ${t.colorBorderSecondary};background:${t.colorBgContainer};color:${t.colorText};cursor:pointer;font:inherit;font-variant-numeric:tabular-nums;text-align:right}
-      .pd-2027 .pd-loss-row:hover,.pd-2027 .pd-loss-row[aria-pressed=true]{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryBorderHover}}
+      .pd-2027 .pd-loss-row:disabled{cursor:default;color:${t.colorTextSecondary}}
+      .pd-2027 .pd-loss-row:enabled:hover,.pd-2027 .pd-loss-row[aria-pressed=true]{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryBorderHover}}
       .pd-2027 .pd-loss-row:focus-visible{outline:2px solid ${t.colorPrimary};outline-offset:2px}
       @media(max-width:720px){.pd-2027 .pd-loss-row{grid-template-columns:1fr auto auto;gap:8px}.pd-2027 .pd-loss-track{grid-column:1/-1;grid-row:2}}
     `}</style>
@@ -62,7 +64,7 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
       {!!data.fallback && <small>Entry totals used for {fmt(data.fallback)} records with unavailable or inconsistent incident details.</small>}
       {!top ? <Empty description="No downtime recorded for these filters." /> :
         <div style={{ display: 'grid', gap: t.marginXS, marginTop: 20 }}>
-          {reasons.map(r => <button key={r.key} className="pd-loss-row" aria-pressed={filters.reason === r.key}
+          {reasons.map(r => <button key={r.key} className="pd-loss-row" disabled={!r.hours} aria-pressed={filters.reason === r.key}
             onClick={() => change({ ...filters, reason: filters.reason === r.key ? undefined : r.key })}>
             <b style={{ textAlign: 'left', overflowWrap: 'anywhere' }}>{r.name}</b>
             <span className="pd-loss-track" style={{ background: t.colorFillSecondary, height: 10, borderRadius: 12 }}>
@@ -87,7 +89,7 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         {field('Machine', filters.machine, data.stations.map(r => ({ value: r.machineKey,
           label: prefix(r) + r.machine + (r.machine === 'Unassigned' ? ' · ' + r.stage : '') })),
           machine => change({ ...filters, machine }))}
-        {field('Downtime Reason', filters.reason, reasons.map(r => ({ value: r.key, label: r.name })),
+        {field('Downtime Reason', filters.reason, reasons.map(r => ({ value: r.key, label: r.name, disabled: !r.hours })),
           reason => change({ ...filters, reason }))}
       </div>
       <div className="pd-between" style={{ marginBottom: t.marginSM }}>

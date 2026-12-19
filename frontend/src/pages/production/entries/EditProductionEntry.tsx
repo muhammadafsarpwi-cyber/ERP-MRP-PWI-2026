@@ -49,6 +49,7 @@ import { entryOvertimeHours } from './overtimeHours';
 import { splitEntryItemLines, consumedQuantityFromAuditLines } from './entryLines';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import DowntimeReasonSelect from './DowntimeReasonSelect';
+import { reasonFields, savedReason } from './downtimeReasons';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -180,16 +181,16 @@ export const EditProductionEntry: React.FC = () => {
         ? data.downtimes.map((dt: any, idx: number) => ({
             id: dt.id,
             lineNumber: dt.lineNumber ?? idx + 1,
-            downtimeReasonId: dt.downtimeReasonId || undefined,
+            downtimeReasonId: savedReason(dt),
             downtimeHours: toNum(dt.downtimeHours),
             remarks: dt.remarks || '',
           }))
         : toNum(data.downtimeHours) > 0
         ? [{
             lineNumber: 1,
-            downtimeReasonId: data.downtimeReasonId || undefined,
+            downtimeReasonId: savedReason(data),
             downtimeHours: toNum(data.downtimeHours),
-            remarks: data.downtimeReasonText || '',
+            remarks: data.downtimeReasonText && data.downtimeReasonText !== savedReason(data) ? data.downtimeReasonText : '',
           }]
         : [];
 
@@ -479,12 +480,10 @@ export const EditProductionEntry: React.FC = () => {
       const downtimesPayload = (values.downtimes || [])
         .filter((dt: DowntimeLineState) => toNum(dt.downtimeHours) > 0 || dt.downtimeReasonId)
         .map((dt: DowntimeLineState, idx: number) => {
-          const reasonObj = lookups.downtimeReasons.find((r) => r.id === dt.downtimeReasonId);
           return {
             id: dt.id,
             lineNumber: idx + 1,
-            downtimeReasonId: dt.downtimeReasonId || null,
-            downtimeReason: reasonObj?.name || null,
+            ...reasonFields(dt.downtimeReasonId || 'Other', lookups.downtimeReasons),
             downtimeHours: toNum(dt.downtimeHours),
             remarks: dt.remarks || null,
           };
@@ -1074,8 +1073,6 @@ export const EditProductionEntry: React.FC = () => {
                           >
                             <DowntimeReasonSelect
                               placeholder="Select Reason"
-                              options={lookups.downtimeReasons.map((r) => ({ value: r.id, label: r.name }))}
-                              onReasonCreated={() => void lookups.loadDowntimeReasons?.()}
                             />
                           </Form.Item>
                         </Col>
