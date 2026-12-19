@@ -38,6 +38,7 @@ export interface Line {
   actual: number; target: number; scrap: number;
   convertedKg: number | null;
   partialWeight?: boolean;
+  kgRate?: number | null;
 }
 
 function positive(value?: Rate) {
@@ -59,7 +60,7 @@ export interface Bucket {
   target: number; plannedActual: number; days: Set<string>;
 }
 const orders = {
-  'DIV-001-SPI': [/straight/i, /swag/i, /^(?!.*plat|.*pack).*spoke/i, /plat/i, /pack/i],
+  'DIV-001-SPI': [/straight/i, /swag/i, /^(?!.*plat|.*pack).*spoke/i, /thread/i, /plat/i, /pack/i],
   'DIV-002-CCD': [/flatten/i, /spiral/i, /pvc/i, /^(?!.*cut).*pack/i, /cut/i],
 };
 const rank = (b: Bucket) => {
@@ -129,7 +130,8 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     // Weight is item-specific. Preserve the register's header quantity for single-unit documents.
     const weightFor = (uom: string, qty: number) => {
       if (children.length < 2) {
-        return { convertedKg: convertedKg(qty, uom, children[0]) ?? convertedKg(qty, uom, row.item) };
+        const kgRate = convertedKg(1, uom, children[0]) ?? convertedKg(1, uom, row.item);
+        return { kgRate, convertedKg: !qty ? 0 : kgRate == null ? null : qty * kgRate };
       }
       let kg: number | null = null;
       let partialWeight = false;

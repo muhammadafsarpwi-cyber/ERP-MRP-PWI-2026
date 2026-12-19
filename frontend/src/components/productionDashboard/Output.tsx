@@ -1,65 +1,110 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Card, Select, Table, theme, Typography } from 'antd';
+import { Button, Card, Empty, Select, Table, theme, Typography } from 'antd';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Spotlight } from './Spotlight';
+import { chartUnits, dailyOutput } from './dailyOutput';
 import { divisions, fmt, pct, ratio, type Line, type Summary } from './model';
 
-export function OutputChart({ lines, summary }: { lines: Line[]; summary: Summary }) {
+export function ProductionOverview({ lines, summary, expand }: {
+  lines: Line[]; summary: Summary; expand: () => void;
+}) {
   const { token: t } = theme.useToken();
-  const [unitKey, setUnit] = useState(summary.units[0].key);
+  const options = useMemo(() => Array.from(new Set(summary.units.map(b => b.division))).flatMap(division => {
+    const stages = Array.from(new Set(summary.stages.filter(b => b.division === division).map(b => b.stage)));
+    return chartUnits(division).map(unit => ({
+      value: division + '/' + unit, division, unit, stages,
+      label: divisions[division] + ' · ' + (unit === 'M' ? 'Meters (M)' : unit),
+    }));
+  }), [summary]);
+  const [choice, setChoice] = useState(options[0].value);
+  const [stage, setStage] = useState('');
   const [compare, setCompare] = useState(false);
-  const unit = summary.units.find(b => b.key === unitKey) ?? summary.units[0];
-  const series = useMemo(() => {
-    const dates = new Map<string, { date: string; actual: number; target: number; day: number; night: number }>();
-    for (const l of lines) {
-      if (l.unit !== unit.unit || l.division !== unit.division) continue;
-      const d = dates.get(l.date) ?? { date: l.date, actual: 0, target: 0, day: 0, night: 0 };
-      d.actual += l.actual;
-      d.target += l.target;
-      if (l.shift === 'Day') d.day += l.actual;
-      if (l.shift === 'Night') d.night += l.actual;
-      dates.set(l.date, d);
-    }
-    return Array.from(dates.values()).sort((a, b) => a.date.localeCompare(b.date));
-  }, [lines, unit]);
+  const preferred = options.find(o => o.value === choice) ?? options[0];
+  const { division, stages } = preferred;
+  // A KG-only stage temporarily overrides the display without losing the preferred unit.
+  const kgOnly = useMemo(() => {
+    if (division === 'DIV-002-CCD' && /flatten/i.test(stage)) return true;
+    const rows = lines.filter(l => l.division === division && (!stage || l.stage === stage));
+    return rows.length > 0 && rows.every(l => l.unit === 'KG');
+  }, [lines, division, stage]);
+  const unit = kgOnly ? 'KG' : preferred.unit;
+  function chooseUnit(value: string) {
+    const next = options.find(o => o.value === value);
+    if (!next) return;
+    if (next.division !== division) setStage('');
+    setChoice(value);
+  }
+  const { series, average, partial, estimated, missingTarget, selected } = useMemo(
+    () => dailyOutput(lines, division, stage, unit), [lines, division, stage, unit]);
+  const scope = [division.slice(-3), stage || 'All Stages', partial ? 'Partial weight' : ''].filter(Boolean).join(' · ');
   const labels = compare ? ['Day', 'Night'] : ['Actual', 'Target'];
   const colors = [t.colorPrimary, t.colorPrimaryBorderHover];
   return (
-    <Card className="pd-surface">
-      <div className="pd-between">
-        <h2>Production Overview</h2>
-        <Select aria-label="Chart division and unit" value={unit.key} onChange={setUnit}
-          style={{ width: 216, maxWidth: '100%' }} options={summary.units.map(b => ({
-            label: divisions[b.division] + ' · ' + b.unit, value: b.key,
-          }))} />
+    <>
+      <Spotlight summary={summary} average={average} unit={unit} scope={scope} />
+      <div className="pd-analysis">
+        <Card className="pd-surface">
+          <div className="pd-between">
+            <h2>Production Overview</h2>
+            <Select aria-label="Chart division and unit" value={division + '/' + unit} onChange={chooseUnit}
+              style={{ width: 258, maxWidth: '100%' }} options={options.map(o => ({
+                label: o.label, value: o.value, disabled: kgOnly && o.division === division && o.unit !== 'KG',
+              }))} />
+          </div>
+          <div className="pd-switch pd-stages" role="group" aria-label="Production stage">
+            {['', ...stages].map(name => (
+              <button key={name} type="button" aria-pressed={stage === name} onClick={() => setStage(name)}>
+                {name || 'All Stages'}
+              </button>
+            ))}
+          </div>
+          <div className="pd-between" style={{ marginBlock: t.margin }}>
+            <div className="pd-switch">
+              {['Actual vs. Target', 'Day vs. Night'].map((label, i) => (
+                <button key={label} aria-pressed={compare === Boolean(i)} onClick={() => setCompare(Boolean(i))}>{label}</button>
+              ))}
+            </div>
+            <div>{labels.map((label, i) => (
+              <span key={label} style={{ marginInlineEnd: t.marginSM, fontSize: t.fontSizeSM }}>
+                <span style={{ color: colors[i] }}>●</span> {label}
+              </span>
+            ))}</div>
+          </div>
+          {series.length === 0 ? (
+            <Empty style={{ paddingBlock: t.paddingXL }} description={!selected ? 'No entries for this stage.'
+              : partial ? 'Item weights are unavailable.' : 'No output in this unit. Try another unit.'} />
+          ) : <div style={{ overflowX: 'auto' }}>
+            <div style={{ minWidth: Math.min(10000, 90 + series.length * 32) }}>
+              <ResponsiveContainer width="100%" height={290}>
+                <BarChart data={series} barCategoryGap="6%" barGap={2} margin={{ top: 8, right: 10, bottom: 0, left: 0 }}>
+                  <CartesianGrid vertical={false} stroke={t.colorBorderSecondary} />
+                  <XAxis dataKey="date" tickFormatter={v => String(v).slice(5)} minTickGap={20}
+                    tickLine={false} axisLine={false} tick={{ fill: t.colorTextSecondary, fontSize: t.fontSizeSM }} />
+                  <YAxis width={76} tickFormatter={fmt} tickLine={false} axisLine={false}
+                    tick={{ fill: t.colorTextSecondary, fontSize: t.fontSizeSM }} />
+                  <Tooltip cursor={{ fill: t.colorFillAlter }} formatter={v => fmt(Number(v)) + ' ' + unit}
+                    contentStyle={{ background: t.colorBgElevated, borderColor: t.colorBorder, borderRadius: t.borderRadiusLG }}
+                    itemStyle={{ color: t.colorText }} />
+                  {labels.map((label, i) => <Bar key={label} dataKey={label.toLowerCase()} name={label}
+                    maxBarSize={56} fill={colors[i]} radius={[6, 6, 0, 0]} isAnimationActive={false} />)}
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>}
+          <div aria-live="polite" className="pd-between" style={{ marginTop: t.margin }}>
+            <strong>Daily average · {average == null ? '—' : fmt(average) + ' ' + unit}</strong>
+            <small>{series.length} production {series.length === 1 ? 'day' : 'days'}</small>
+          </div>
+          <small>{[
+            partial && 'Some item weights are missing.',
+            !compare && estimated && 'Multi-item target weights use the recorded output mix.',
+            !compare && missingTarget && 'Some target weights are unavailable.',
+            !compare && series.length > 0 && !series.some(d => d.target) && 'No recorded targets in this unit.',
+          ].filter(Boolean).join(' ')}</small>
+        </Card>
+        <Register lines={lines} expand={expand} />
       </div>
-      <div className="pd-between" style={{ marginBlock: t.margin }}>
-        <div className="pd-switch">
-          {['Actual vs. Target', 'Day vs. Night'].map((label, i) => (
-            <button key={label} aria-pressed={compare === Boolean(i)} onClick={() => setCompare(Boolean(i))}>{label}</button>
-          ))}
-        </div>
-        <div>{labels.map((label, i) => (
-          <span key={label} style={{ marginInlineEnd: t.marginSM, fontSize: t.fontSizeSM }}>
-            <span style={{ color: colors[i] }}>●</span> {label}
-          </span>
-        ))}</div>
-      </div>
-      <ResponsiveContainer width="100%" height={290}>
-        <BarChart data={series} barGap={2} margin={{ top: 8, right: 10, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke={t.colorBorderSecondary} />
-          <XAxis dataKey="date" tickFormatter={v => String(v).slice(5)} minTickGap={20}
-            tickLine={false} axisLine={false} tick={{ fill: t.colorTextSecondary, fontSize: t.fontSizeSM }} />
-          <YAxis width={76} tickFormatter={fmt} tickLine={false} axisLine={false}
-            tick={{ fill: t.colorTextSecondary, fontSize: t.fontSizeSM }} />
-          <Tooltip cursor={{ fill: t.colorFillAlter }} formatter={v => fmt(Number(v)) + ' ' + unit.unit}
-            contentStyle={{ background: t.colorBgElevated, borderColor: t.colorBorder, borderRadius: t.borderRadiusLG }}
-            itemStyle={{ color: t.colorText }} />
-          {labels.map((label, i) => <Bar key={label} dataKey={label.toLowerCase()} name={label}
-            maxBarSize={38} fill={colors[i]} radius={[4, 4, 0, 0]} isAnimationActive={false} />)}
-        </BarChart>
-      </ResponsiveContainer>
-      <small>Production dates with entries · {unit.unit}{!compare && !unit.target ? ' · No recorded targets' : ''}</small>
-    </Card>
+    </>
   );
 }
 

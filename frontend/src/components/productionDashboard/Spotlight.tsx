@@ -22,9 +22,11 @@ function Count({ value }: { value: number }) {
   return <>{fmt(n)}</>;
 }
 
-export function Spotlight({ summary }: { summary: Summary }) {
+export function Spotlight({ summary, average, unit, scope }: {
+  summary: Summary; average: number | null; unit: string; scope: string;
+}) {
   const { token: t } = theme.useToken();
-  const { units, achievement, rejection, machines } = summary;
+  const { achievement, rejection, machines } = summary;
   const metric = (title: string, icon: React.ReactNode, value: React.ReactNode, note: string) => (
     <Card className="pd-surface">
       <div className="pd-between">
@@ -80,12 +82,8 @@ export function Spotlight({ summary }: { summary: Summary }) {
         {metric('Overall Target Achievement', <AimOutlined />, percent(achievement),
           achievement == null ? 'No targets recorded' : 'Mean of targeted division and unit rates')}
         {metric('Active Machines Running', <ToolOutlined />, <Count value={machines} />, 'Distinct machines with output in this period')}
-        {metric('Average Daily Output', <CalendarOutlined />, units.map(b => (
-          <div key={b.key} style={{ fontSize: t.fontSizeLG }}>
-            <Count value={b.actual / b.days.size} /> {b.unit}
-            <small style={{ marginInlineStart: t.marginXS }}>{b.division.slice(-3)}</small>
-          </div>
-        )), 'Per recorded production day')}
+        {metric('Average Daily Output', <CalendarOutlined />,
+          average == null ? '—' : <><Count value={average} /> {unit}</>, scope)}
         {metric('Scrap / Rejection Rate', <ControlOutlined />, percent(rejection), 'Mean reject share of good and rejected output')}
       </div>
     </div>
@@ -111,9 +109,9 @@ export function TargetRings({ summary, showAll }: { summary: Summary; showAll?: 
               <h2 style={{ marginTop: t.marginXXS }}>{b.stage}</h2>
               <div style={{ textAlign: 'center', marginBlock: t.marginLG }}>
                 <Tooltip title={completion == null ? 'No target recorded' : 'Completion uses entries with a target'}>
-                  <Progress type="circle" size={148} strokeWidth={9} percent={Math.min(100, completion ?? 0)}
+                  <Progress type="circle" size={132} strokeWidth={11} percent={Math.min(100, completion ?? 0)}
                     strokeColor={t.colorPrimary} trailColor={t.colorFillSecondary}
-                    format={() => <strong style={{ fontSize: t.fontSizeHeading4, color: t.colorText }}>{pct(completion)}</strong>} />
+                    format={() => <strong style={{ fontSize: t.fontSizeHeading4, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: t.colorText }}>{pct(completion)}</strong>} />
                 </Tooltip>
               </div>
               {['Target Qty', 'Actual Produced Qty', 'Remaining Gap'].map((label, i) => (

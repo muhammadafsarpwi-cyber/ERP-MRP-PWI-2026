@@ -5,8 +5,8 @@ import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { IndustrialLoader } from '../../components/shared/IndustrialLoader';
 import { datePKT, divisions, loadProduction, summarize, views, type Filters, type Snapshot, type View } from '../../components/productionDashboard/model';
-import { Spotlight, TargetRings } from '../../components/productionDashboard/Spotlight';
-import { OutputChart, Register } from '../../components/productionDashboard/Output';
+import { TargetRings } from '../../components/productionDashboard/Spotlight';
+import { ProductionOverview, Register } from '../../components/productionDashboard/Output';
 import { exportReport, type Mode } from '../../components/productionDashboard/report';
 
 function thisMonth(): Filters {
@@ -70,6 +70,8 @@ export default function ProductionDashboard2027() {
         .pd-2027 .pd-filters label{display:grid;gap:6px;min-width:0}
         .pd-2027 .pd-filters .ant-picker,.pd-2027 .pd-filters .ant-select{width:100%}
         .pd-2027 .pd-switch{display:flex;gap:5px;border:1px solid ${t.colorBorder};border-radius:28px;background:${t.colorFillAlter};padding:4px;max-width:100%;overflow-x:auto}
+        .pd-2027 .pd-stages{margin-top:${t.marginLG}px;flex-wrap:wrap;border-radius:${t.borderRadiusLG}px}
+        .pd-2027 .pd-stages button:active{transform:translateY(1px)}
         .pd-2027 .pd-switch button,.pd-2027 .pd-link{font:inherit;font-size:13px;font-weight:600;white-space:nowrap;border-radius:24px;border:1px solid ${t.colorBorder};background:${t.colorBgContainer};color:${t.colorText};padding:7px 14px;cursor:pointer}
         .pd-2027 .pd-switch button:hover,.pd-2027 .pd-link:hover{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryHover};color:${t.colorPrimaryText}}
         .pd-2027 .pd-switch button[aria-pressed=true]{background:${t.colorPrimary};border-color:${t.colorPrimary};color:${t.colorTextLightSolid};box-shadow:${t.boxShadowSecondary};font-weight:700}
@@ -135,11 +137,7 @@ export default function ProductionDashboard2027() {
         {!snapshot.lines.length && !(view === 'Department Targets' && summary.stages.length) ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
           view === 'Department Targets' ? <TargetRings summary={summary} /> :
           view === 'Machine Output' ? <Register lines={snapshot.lines} /> : <>
-            <Spotlight summary={summary} />
-            <div className="pd-analysis">
-              <OutputChart lines={snapshot.lines} summary={summary} />
-              <Register lines={snapshot.lines} expand={() => setView('Machine Output')} />
-            </div>
+            <ProductionOverview lines={snapshot.lines} summary={summary} expand={() => setView('Machine Output')} />
             <TargetRings summary={summary} showAll={() => setView('Department Targets')} />
           </>}
       </>}
