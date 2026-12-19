@@ -38,7 +38,7 @@ export function ProductionOverview({ lines, summary, expand }: {
     () => dailyOutput(summary.slots, division, stage, unit), [summary.slots, division, stage, unit]);
   const scope = [division.slice(-3), stage || 'All Stages', partial ? 'Partial weight' : ''].filter(Boolean).join(' · ');
   const labels = compare ? ['Day', 'Night'] : ['Actual', 'Target'];
-  const colors = [t.colorPrimary, t.colorPrimaryBorderHover];
+  const colors = compare ? [t.colorPrimary, t.colorPrimaryBorderHover] : [t.colorSuccess, t.colorError];
   return (
     <>
       <Spotlight summary={summary} average={average} unit={unit} scope={scope} />
@@ -108,16 +108,72 @@ export function ProductionOverview({ lines, summary, expand }: {
   );
 }
 
+const recentHeaders = ['Machine / Stage', 'Item & Shift', 'Target / Actual', 'Operator / Achievement', 'Timestamp (PKT)'];
+
+function RecentEntries({ lines }: { lines: Line[] }) {
+  const { token: t } = theme.useToken();
+  return (
+    <div className="pd-recent">
+      <table aria-label="Recent production entries">
+        <colgroup>
+          {['17%', '24%', '21%', '21%', '17%'].map((width, i) => (
+            <col key={recentHeaders[i]} style={{ width }} />
+          ))}
+        </colgroup>
+        <thead>
+          <tr>{recentHeaders.map(label => <th key={label} scope="col">{label}</th>)}</tr>
+        </thead>
+        <tbody>
+          {lines.slice(0, 6).map(row => {
+            const achievement = pct(ratio(row.actual, row.target));
+            const [date, time] = row.timestamp.split(/,?\s+(?=\d{2}:\d{2} PKT$)/);
+            return (
+              <tr key={row.key}>
+                <td data-label={recentHeaders[0]}>
+                  <strong className="pd-clip" title={row.machine}>{row.machine}</strong>
+                  <small title={divisions[row.division]}>{row.stage}</small>
+                </td>
+                <td data-label={recentHeaders[1]}>
+                  <span className="pd-clip" title={row.item}>{row.item}</span>
+                  <span className="pd-badge">{row.shift}</span>
+                </td>
+                <td data-label={recentHeaders[2]}>
+                  <div style={{ color: t.colorErrorText }} title="Target quantity">
+                    {row.target ? fmt(row.target) + ' ' + row.unit : '—'}
+                  </div>
+                  <strong style={{ color: t.colorSuccessText }} title="Actual quantity">
+                    {fmt(row.actual)} {row.unit}
+                  </strong>
+                </td>
+                <td data-label={recentHeaders[3]}>
+                  <span className="pd-clip" title={row.operator}>{row.operator}</span>
+                  <span className="pd-badge" style={{ background: t.colorPrimaryBg, color: t.colorPrimaryText }}>
+                    {achievement}
+                  </span>
+                </td>
+                <td data-label={recentHeaders[4]}>
+                  <div>{date}</div>
+                  <small>{time}</small>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function Register({ lines, expand }: { lines: Line[]; expand?: () => void }) {
   const { token: t } = theme.useToken();
   return (
     <Card className="pd-surface">
       <div className="pd-between" style={{ marginBottom: t.margin }}>
-        <h2>Machine Output &amp; Recent Production Entries</h2>
+        <h2>{expand ? 'Machine Output & Recent Entries' : 'Machine Output & Recent Production Entries'}</h2>
         {expand && <Button type="link" onClick={expand}>View all ({fmt(lines.length)})</Button>}
       </div>
-      <Table<Line> rowKey="key" size="small" dataSource={expand ? lines.slice(0, 6) : lines}
-        scroll={{ x: 'max-content' }} pagination={expand ? false : { pageSize: 15, showSizeChanger: false, showTotal: n => fmt(n) + ' entries' }}
+      {expand ? <RecentEntries lines={lines} /> : <Table<Line> rowKey="key" size="small" dataSource={lines}
+        scroll={{ x: 'max-content' }} pagination={{ pageSize: 15, showSizeChanger: false, showTotal: n => fmt(n) + ' entries' }}
         columns={[
           { title: 'Machine Code', dataIndex: 'machine', render: value => <strong>{value}</strong> },
           { title: 'Stage / Dept', dataIndex: 'stage', render: (v, r) => <div>{v}<br /><small>{divisions[r.division]}</small></div> },
@@ -128,7 +184,7 @@ export function Register({ lines, expand }: { lines: Line[]; expand?: () => void
           { title: 'Achievement %', align: 'right', render: (_, r) => <strong style={{ color: t.colorPrimaryText }}>{pct(ratio(r.actual, r.target))}</strong> },
           { title: 'Operator', dataIndex: 'operator' },
           { title: 'Timestamp PKT', dataIndex: 'timestamp' },
-        ]} />
+        ]} />}
     </Card>
   );
 }

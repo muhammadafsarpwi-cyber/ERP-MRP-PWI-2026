@@ -70,9 +70,29 @@ export default function ProductionDashboard2027() {
         .pd-2027 .pd-filters label{display:grid;gap:6px;min-width:0}
         .pd-2027 .pd-filters .ant-picker,.pd-2027 .pd-filters .ant-select{width:100%}
         .pd-2027 .pd-switch{display:flex;gap:5px;border:1px solid ${t.colorBorder};border-radius:28px;background:${t.colorFillAlter};padding:4px;max-width:100%;overflow-x:auto}
-        .pd-2027 .pd-stages{margin-bottom:${t.marginLG}px;flex-wrap:wrap;border-radius:${t.borderRadiusLG}px}
+        .pd-2027 .pd-stages{width:100%;box-sizing:border-box;margin-bottom:${t.marginLG}px;flex-wrap:wrap;border-radius:${t.borderRadiusLG}px}
         .pd-2027 .pd-stages button:active{transform:translateY(1px)}
         .pd-2027 .pd-switch button,.pd-2027 .pd-link{font:inherit;font-size:13px;font-weight:600;white-space:nowrap;border-radius:24px;border:1px solid ${t.colorBorder};background:${t.colorBgContainer};color:${t.colorText};padding:7px 14px;cursor:pointer}
+        .pd-2027 .pd-switch.pd-stages button{flex:1 1 88px;min-width:0;text-align:center;white-space:normal;overflow-wrap:anywhere;padding-inline:${t.paddingXS}px}
+        .pd-2027 .pd-recent{container-type:inline-size;min-width:0}
+        .pd-2027 .pd-recent table{width:100%;table-layout:fixed;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:${t.fontSizeSM}px}
+        .pd-2027 .pd-recent :is(th,td){padding:${t.paddingXS}px ${t.paddingXXS}px;text-align:left;white-space:normal;overflow-wrap:anywhere;border-bottom:1px solid ${t.colorBorderSecondary}}
+        .pd-2027 .pd-recent th{background:${t.colorFillAlter};color:${t.colorTextSecondary};text-transform:uppercase;font-weight:600;line-height:1.35}
+        .pd-2027 .pd-recent :is(th,td):nth-child(3){text-align:right;padding-inline-end:${t.paddingXS}px}
+        .pd-2027 .pd-recent tbody tr:hover{background:${t.colorFillAlter}}
+        .pd-2027 .pd-recent tbody tr:last-child td{border-bottom:0}
+        .pd-2027 .pd-recent .pd-clip{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .pd-2027 .pd-recent .pd-badge{display:inline-block;box-sizing:border-box;max-width:100%;margin-top:3px;padding:1px ${t.paddingXS}px;border-radius:24px;background:${t.colorFillSecondary};color:${t.colorText};font-weight:600}
+        @container (max-width: 515px) {
+          .pd-2027 .pd-recent :is(table,tbody){display:block}
+          .pd-2027 .pd-recent :is(thead,colgroup){display:none}
+          .pd-2027 .pd-recent tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px;border-bottom:1px solid ${t.colorBorder}}
+          .pd-2027 .pd-recent tr td{border:0}
+          .pd-2027 .pd-recent tr td:nth-child(3){text-align:left}
+          .pd-2027 .pd-recent td::before{content:attr(data-label);display:block;color:${t.colorTextSecondary};font-weight:600}
+          .pd-2027 .pd-recent td:last-child{grid-column:1/-1}
+          .pd-2027 .pd-recent td:last-child div{display:inline;margin-inline-end:${t.marginXS}px}
+        }
         .pd-2027 .pd-switch button:hover,.pd-2027 .pd-link:hover{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryHover};color:${t.colorPrimaryText}}
         .pd-2027 .pd-switch button[aria-pressed=true]{background:${t.colorPrimary};border-color:${t.colorPrimary};color:${t.colorTextLightSolid};box-shadow:${t.boxShadowSecondary};font-weight:700}
         .pd-2027 .pd-switch button:focus-visible,.pd-2027 .pd-link:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
