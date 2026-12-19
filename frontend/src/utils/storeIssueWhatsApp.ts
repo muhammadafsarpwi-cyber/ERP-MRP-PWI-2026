@@ -17,6 +17,7 @@ export interface StoreIssueWhatsAppLineInput {
   /** SCRAP (damaged) or HOLDING (reusable, stocked back into the store); unset reads as SCRAP. */
   oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | string | null;
   lastIssuedSummary?: string;
+  slotLabel?: string | null;
   /** Master-data whitelist plus a confirmed machine allocation. Missing means excluded. */
   toolTrackingEligible?: boolean;
   remainingStock?: number;
@@ -108,7 +109,10 @@ export function buildStoreIssueWhatsAppReplacements(
             const label = [l.itemCode, l.itemName].filter(Boolean).join(' — ') || 'Store Item';
             const ret = formatOldReturnedForWhatsApp(l);
             const retPart = ret ? ` | ${ret}` : '';
-            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${l.uomCode || 'PCS'}${retPart}`;
+            const positions = (l.slotLabel || '').split(',').map(p => p.trim()).filter(Boolean);
+            const badges = positions.length ? '\n   Position' + (positions.length > 1 ? 's' : '') + ': '
+              + positions.map(p => '[' + p + ']').join(' ') : '';
+            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${l.uomCode || 'PCS'}${retPart}${badges}`;
           })
           .join('\n')
       : 'No items listed';

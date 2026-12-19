@@ -361,6 +361,7 @@ interface ActiveToolRec {
 }
 
 interface LifeRowRec {
+  slotLabel?: string | null;
   unitCost?: number | null; canRemount?: boolean;
   id: string; machineId: string;
   machine: { id: string; machineCode?: string | null; machineNumber?: string | null; name?: string | null } | null;
@@ -2834,6 +2835,17 @@ const MachineToolingManagement: React.FC = () => {
     },
   ];
 
+  const renderRunPosition = (run: LifeRowRec) => {
+    const slot = run.slotLabel?.trim();
+    const code = slot ? run.toolCode.replace(' · ' + slot + ' · Run #', ' · Run #') : run.toolCode;
+    return <div style={{ display: 'grid', justifyItems: 'start', gap: token.marginXXS }}>
+      <code style={{ fontWeight: 700, color: token.colorText }}>{code}</code>
+      {slot && <span style={{ background: token.colorPrimaryBg, color: token.colorPrimaryText,
+        border: '1px solid ' + token.colorPrimaryBorder, borderRadius: 999, paddingInline: token.paddingXS,
+        fontSize: token.fontSizeSM, lineHeight: '22px', fontWeight: 600, overflowWrap: 'anywhere' }}>{slot}</span>}
+    </div>;
+  };
+
   const lifeColumns: ColumnsType<LifeRowRec> = [
     {
       title: 'Machine', key: 'machine', width: 145,
@@ -2856,7 +2868,7 @@ const MachineToolingManagement: React.FC = () => {
       title: 'Tool Run', key: 'tool', width: 190,
       render: (_, r) => (
         <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.3 }}>
-          <code style={{ fontWeight: 700, color: 'var(--theme-accent)' }}>{r.toolCode}</code>
+          {renderRunPosition(r)}
           {r.oldToolCode && (
             <span style={{ fontSize: 11, color: token.colorTextSecondary }}>Prev: {r.oldToolCode}</span>
           )}
@@ -6951,7 +6963,7 @@ const MachineToolingManagement: React.FC = () => {
                     label: 'Component',
                     children: `${sessionDetailRow.component?.componentCode ?? '—'} — ${sessionDetailRow.component?.componentName ?? ''}`,
                   },
-                  { key: 'tool', label: 'Tool Run', children: <code>{sessionDetailRow.toolCode}</code> },
+                  { key: 'tool', label: 'Tool Run', children: renderRunPosition(sessionDetailRow) },
                   { key: 'status', label: 'Status', children: <LifeStatusPill run={sessionDetailRow} /> },
                   {
                     key: 'life',

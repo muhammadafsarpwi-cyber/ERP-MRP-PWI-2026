@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, AutoComplete, theme } from 'antd';
+import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, theme } from 'antd';
 import { PlusOutlined, DeleteOutlined, InfoCircleOutlined, AppstoreOutlined, WarningOutlined, CheckCircleOutlined, HistoryOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -192,21 +192,35 @@ const emptyLine = (mode: 'request' | 'issue' | 'return' | 'receipt', quickEntry 
   return line;
 };
 
-/** Standard plant positions for Machine Position / Slot; operators may still type any custom text. */
+const positionGroup = (label: string, names: string[]) => ({
+  label, options: names.map(value => ({ value, label: value })),
+});
 const SLOT_POSITION_OPTIONS = [
-  'Complete Set',
-  'Die 1 (1st Punch)',
-  'Die 2 (2nd Punch)',
-  'Left Side',
-  'Right Side',
-  'Front',
-  'Rear',
-  'Slot 1',
-  'Slot 2',
-].map((value) => ({ value, label: value }));
+  positionGroup('Full Set', ['Complete Set']),
+  positionGroup('Numbered Bearings', [1, 2, 3, 4].map(n => 'Bearing #' + n)),
+  positionGroup('Numbered Belts', [1, 2, 3, 4].map(n => 'Belt #' + n)),
+  positionGroup('Dies & Sides', ['Die #1 (1st Punch)', 'Die #2 (2nd Punch)', 'Left', 'Right',
+    'Up (Top)', 'Down (Bottom)', 'Front', 'Rear']),
+];
 
-const filterSlotOption = (input: string, option?: { value?: string }) =>
-  String(option?.value ?? '').toLowerCase().includes(input.toLowerCase());
+export const splitPositions = (label?: string | null) =>
+  (label || '').split(',').map(part => part.trim()).filter(Boolean);
+
+export const positionKey = (label: string) => {
+  const key = label.trim().toUpperCase();
+  return key === 'COMPLETE SET' || key === 'UNIT 1' ? '' : key;
+};
+
+export function positionError(line: StoreLineItem) {
+  const positions = splitPositions(line.slotLabel);
+  if (!positions.length) return;
+  if (positions.join(', ').length > 60) return 'Keep the combined position labels within 60 characters.';
+  if (new Set(positions.map(positionKey)).size !== positions.length) return 'Select each position only once.';
+  if (positions.length > 1 && positions.some(p => p.toUpperCase() === 'COMPLETE SET')) {
+    return 'Select Complete Set alone or choose individual positions.';
+  }
+  if (positions.length !== Number(line.quantity)) return 'Select one position per issued piece.';
+}
 
 const getItemTypeTagColor = (type?: string) => {
   switch (type) {
@@ -554,6 +568,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     if (!item) return;
     updateLine(key, {
       itemId: item.id,
+      ...(mode === 'issue' && value.find(line => line.key === key)?.itemId !== item.id ? { slotLabel: undefined } : {}),
       itemCode: item.itemCode,
       itemName: item.name,
       itemType: item.itemType,
@@ -1023,27 +1038,29 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   };
 
   const hasMachine = mode === 'issue' && Boolean(machineId) && machineId !== 'OTHER_GENERAL';
+  const positionSelector = (record: StoreLineItem) => {
+    const error = positionError(record);
+    return <div>
+      <Select<string[]>
+        mode="tags" allowClear maxTagCount="responsive" tokenSeparators={[',']}
+        aria-label="Machine Position / Slot"
+        placeholder="Select 1 or more positions (e.g. Bearing #1, #3)"
+        value={splitPositions(record.slotLabel)} options={SLOT_POSITION_OPTIONS}
+        disabled={disabled} style={{ width: '100%' }} status={error ? 'error' : undefined}
+        onChange={labels => updateLine(record.key, { slotLabel: splitPositions(labels.join(',')).join(', ') })}
+      />
+      {error && <div role="alert" style={{ color: token.colorErrorText, fontSize: token.fontSizeSM }}>{error}</div>}
+    </div>;
+  };
   const slotColumn = {
     title: (
-      <Tooltip title="Machine position the part is fitted in. Each machine + item + position keeps its own Run #1, #2, #3 life history. With a quantity above 1, one run is started per unit (e.g. Belt Slot 1, Belt Slot 2), or list the positions separated by commas.">
+      <Tooltip title="Select one position per piece. Type a custom position and press Enter. Only the selected positions are replaced.">
         <span>Machine Position / Slot</span>
       </Tooltip>
     ),
     key: 'slotLabel',
-    width: 170,
-    render: (_: unknown, record: StoreLineItem) => (
-      <AutoComplete
-        style={{ width: '100%' }}
-        placeholder="Select or type position"
-        value={record.slotLabel}
-        maxLength={60}
-        disabled={disabled}
-        allowClear
-        options={SLOT_POSITION_OPTIONS}
-        filterOption={filterSlotOption}
-        onChange={(v) => updateLine(record.key, { slotLabel: v ?? '' })}
-      />
-    ),
+    width: 310,
+    render: (_: unknown, record: StoreLineItem) => positionSelector(record),
   };
 
   const desktopColumns: ColumnsType<StoreLineItem> = [
@@ -1309,16 +1326,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       <Typography.Text type="secondary" style={{ fontSize: '11px', display: 'block', marginBottom: 2 }}>
                         Machine Position / Slot
                       </Typography.Text>
-                      <AutoComplete
-                        style={{ width: '100%' }}
-                        placeholder="Select or type position"
-                        value={record.slotLabel}
-                        maxLength={60}
-                        allowClear
-                        options={SLOT_POSITION_OPTIONS}
-                        filterOption={filterSlotOption}
-                        onChange={(v) => updateLine(record.key, { slotLabel: v ?? '' })}
-                      />
+                      {positionSelector(record)}
                     </div>
                   )}
                   <div>
@@ -1360,7 +1368,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
               ? 'Select a Division or Source Store first to view items.'
               : 'No items added. Click "Add Item Line" to select a part or material.',
           }}
-          scroll={{ x: 1100 }}
+          scroll={{ x: hasMachine ? 1400 : 1100 }}
         />
       )}
 

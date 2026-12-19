@@ -60,6 +60,22 @@ const equivalentSlots = (label?: string | null) => {
   return first.includes(key) ? first : [key];
 };
 const slotPredicate = "UPPER(BTRIM(COALESCE(cc.slot_label, ''))) IN (:...slots)";
+
+function issuePositions(label: string | null | undefined, quantity: number): Array<string | null> {
+  // Keep the legacy Unit 1, Unit 2 fallback only for unlabelled issues.
+  if (!label?.trim()) return expandToolSlots(null, quantity);
+  const positions = label.split(',').map(value => value.trim());
+  if (positions.some(value => !value) || positions.length !== quantity) {
+    throw new BadRequestException('Select one distinct machine position per issued piece.');
+  }
+  if (positions.join(', ').length > 60) {
+    throw new BadRequestException('Keep the combined position labels within 60 characters.');
+  }
+  if (positions.length > 1 && positions.some(value => slotKey(value) === 'COMPLETE SET')) {
+    throw new BadRequestException('Select Complete Set alone or choose individual positions.');
+  }
+  return positions;
+}
 const previousDay = (day: string) => new Date(Date.parse(day + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
 const endBeforeIssue = (day: string) => new Date(Date.parse(day + 'T00:00:00+05:00') - 1);
 const pktDay = (date: Date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Karachi' }).format(date);
@@ -242,6 +258,7 @@ export class ToolLifecycleService implements OnModuleInit {
       /** SCRAP (default) or HOLDING (reusable, stocked back into the store). */
       oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | null;
       unitCost?: number | null;
+      totalCost?: number | null;
       uomId?: string | null;
       remarks?: string | null;
       machineId?: string | null;
@@ -319,13 +336,25 @@ export class ToolLifecycleService implements OnModuleInit {
       result.machineCode = result.machineCode || machine.machineCode;
       const currentCounter = await this.counterAtWith(em, companyId, machine.id, previousDay(normalizedDate));
 
+      const occupied = new Set<string>();
       for (const line of machineLines) {
         const item = eligible.get(line.itemId);
         if (!item) continue;
+        const slots = issuePositions(line.slotLabel, Number(line.quantity));
+        for (const slot of slots) {
+          const key = item.id + '/' + equivalentSlots(slot)[0];
+          if (occupied.has(key)) {
+            throw new BadRequestException(`Duplicate position ${slot || 'Complete Set'} for ${item.itemCode} on ${machine.machineCode}.`);
+          }
+          occupied.add(key);
+        }
         const component = await this.ensureComponentForIssue(componentRepo, companyId, machine, item, line.uomId, issueNumber, userId);
         const hasOldReturn = Number(line.oldItemReturnedQty || 0) > 0;
         const oldReturnHolding = line.oldItemReturnCondition === 'HOLDING';
-        const slots = expandToolSlots(line.slotLabel, Number(line.quantity || 0));
+        // Split the SIN total once. The legacy unitCost is already per piece.
+        const perPosition = line.totalCost && slots.length === Number(line.quantity)
+          ? Number((line.totalCost / slots.length).toFixed(4)) : line.unitCost ?? null;
+        const snapUnitCost = await this.resolveToolSnapshotCost(companyId, item.id, component, perPosition);
 
         for (const slot of slots) {
           const position = { companyId, machineId: machine.id, componentId: component.id,
@@ -390,8 +419,6 @@ export class ToolLifecycleService implements OnModuleInit {
             action: 'MOUNTED',
             reason: `Issued via ${issueNumber}`,
           };
-          const snapUnitCost = await this.resolveToolSnapshotCost(companyId, item.id, component, line.unitCost ?? null);
-
           const nextRun = changeRepo.create({
             companyId,
             machineId: machine.id,
@@ -1807,6 +1834,7 @@ export class ToolLifecycleService implements OnModuleInit {
             }
           : null,
         toolCode: c.newToolCode,
+        slotLabel: c.slotLabel ?? null,
         newToolDescription: c.newToolDescription,
         oldToolCode: c.oldToolCode,
         installDate: c.changeDate,

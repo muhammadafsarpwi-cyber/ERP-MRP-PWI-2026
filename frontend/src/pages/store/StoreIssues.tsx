@@ -61,7 +61,7 @@ import PageHeader from '../../components/shared/PageHeader';
 import StoreFilterBar, { resolveStoreDateRange, type StoreDatePreset } from './components/StoreFilterBar';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import TableColumnSelector, { useColumnVisibility } from '../../components/shared/TableColumnSelector';
-import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
+import StoreLineItemsEditor, { positionError, positionKey, splitPositions, StoreLineItem } from './components/StoreLineItemsEditor';
 import StoreVoucherPrintModal, {
   StoreVoucherData,
   printStoreVoucherHtml,
@@ -110,6 +110,19 @@ interface MaterialIssue {
 }
 
 type IssuedLine = Omit<StoreLineItem, 'key'> & { id?: string; remainingStock?: number | null };
+
+function PositionBadges({ label }: { label?: string | null }) {
+  const { token } = theme.useToken();
+  const positions = splitPositions(label);
+  if (!positions.length) return null;
+  return <span style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginXXS, marginTop: token.marginXXS }}>
+    {positions.map(position => <span key={position} style={{
+      paddingInline: token.paddingXS, borderRadius: 999, fontSize: token.fontSizeSM, fontWeight: 600,
+      color: token.colorPrimaryText, border: '1px solid ' + token.colorPrimaryBorder,
+      background: token.colorPrimaryBg, overflowWrap: 'anywhere', lineHeight: '20px',
+    }}>{position}</span>)}
+  </span>;
+}
 
 function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName?: string }) {
   const { token } = theme.useToken();
@@ -179,6 +192,7 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
                   {line.itemCode || '—'}
                 </div>
                 <div style={{ fontWeight: 600 }}>{line.itemName || '—'}</div>
+                <PositionBadges label={line.slotLabel} />
               </div>
               <strong style={{ textAlign: 'right' }}>{qty(line.quantity, line.uomCode)}</strong>
               {status ? (
@@ -204,11 +218,13 @@ function IssuedItemsCell({ issue, storeName }: { issue: MaterialIssue; storeName
         {lines.slice(0, 2).map((line, index) => {
           const status = returnStatus(line);
           return (
-            <span key={line.id || index} style={{ ...pill, minWidth: 0, maxWidth: lines.length === 1 ? '100%' : extra > 0 ? 178 : 236,
-              overflow: 'hidden', boxSizing: 'border-box' }}>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line.itemName || line.itemCode || '—'}</span>
-              <strong style={{ flexShrink: 0 }}>· {qty(line.quantity, line.uomCode)}</strong>
-              {status && <span aria-label={status.label} role="img" style={{ color: status.color }}>●</span>}
+            <span key={line.id || index} style={{ minWidth: 0, maxWidth: lines.length === 1 ? '100%' : extra > 0 ? 178 : 236 }}>
+              <span style={{ ...pill, maxWidth: '100%', overflow: 'hidden', boxSizing: 'border-box' }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line.itemName || line.itemCode || '—'}</span>
+                <strong style={{ flexShrink: 0 }}>· {qty(line.quantity, line.uomCode)}</strong>
+                {status && <span aria-label={status.label} role="img" style={{ color: status.color }}>●</span>}
+              </span>
+              <PositionBadges label={line.slotLabel} />
             </span>
           );
         })}
@@ -860,6 +876,8 @@ const StoreIssues: React.FC = () => {
         return;
       }
 
+      const hasRealMachine = Boolean(values.machineSelection && values.machineSelection !== 'OTHER_GENERAL');
+      const occupied = new Set<string>();
       for (const line of lineItems) {
         if (!line.itemId || !isValidUUID(line.itemId)) {
           message.error(`Please select a valid item for line "${line.itemName || 'unknown'}"`);
@@ -872,6 +890,21 @@ const StoreIssues: React.FC = () => {
         if (line.quantity === undefined || line.quantity === null || Number(line.quantity) <= 0) {
           message.error(`Enter an Issue Qty greater than zero for line "${line.itemCode || line.itemName || 'item'}"`);
           return;
+        }
+        if (hasRealMachine) {
+          const error = positionError(line);
+          if (error) {
+            message.error(`${line.itemCode || line.itemName} · ${error}`);
+            return;
+          }
+          for (const position of splitPositions(line.slotLabel)) {
+            const key = line.itemId + '/' + positionKey(position);
+            if (occupied.has(key)) {
+              message.error(`${position} is already selected for ${line.itemCode || line.itemName}.`);
+              return;
+            }
+            occupied.add(key);
+          }
         }
       }
 
@@ -914,7 +947,6 @@ const StoreIssues: React.FC = () => {
 
       // Resolve machine name for reference document
       let machineRef = 'General / Plant Allocation';
-      const hasRealMachine = Boolean(values.machineSelection && values.machineSelection !== 'OTHER_GENERAL');
       if (values.machineSelection && values.machineSelection !== 'OTHER_GENERAL') {
         const found = machines.find((m) => m.id === values.machineSelection);
         if (found) {
@@ -946,7 +978,7 @@ const StoreIssues: React.FC = () => {
           uomId: l.uomId,
           // H2: relational machine + position for the tool-run lifecycle (no text parsing).
           machineId: hasRealMachine ? values.machineSelection : null,
-          slotLabel: hasRealMachine && l.slotLabel?.trim() ? l.slotLabel.trim() : null,
+          slotLabel: hasRealMachine ? splitPositions(l.slotLabel).join(', ') || null : null,
           remarks:
             l.remarks && l.partUsageSnapshot && !String(l.remarks).includes(l.partUsageSnapshot)
               ? `${l.remarks} | ${l.partUsageSnapshot}`
@@ -1174,7 +1206,7 @@ const StoreIssues: React.FC = () => {
       const needsFetch =
         existingLines.length === 0 ||
         existingLines.some((l: any) => l.remainingStock === undefined || l.lastIssuedSummary === undefined
-          || l.toolTrackingEligible === undefined);
+          || l.toolTrackingEligible === undefined || l.slotLabel === undefined);
 
       let source: any = record;
       if (needsFetch) {
@@ -1208,6 +1240,7 @@ const StoreIssues: React.FC = () => {
           oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
           oldItemReturnCondition: l.oldItemReturnCondition || null,
           lastIssuedSummary: l.lastIssuedSummary,
+          slotLabel: l.slotLabel,
           toolTrackingEligible: l.toolTrackingEligible === true,
           remainingStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
           remainingStockUom: l.uomCode,
@@ -1259,6 +1292,7 @@ const StoreIssues: React.FC = () => {
         toolTrackingEligible: Boolean(trackingStore && trackingCatalog?.store === trackingStore
           && machines.some(m => m.id === values.machineSelection) && l.itemId && trackingCatalog.ids.has(l.itemId)),
         lastIssuedSummary: l.partUsageSnapshot,
+        slotLabel: trackingStore ? l.slotLabel : undefined,
         remainingStock:
           l.availableStock !== undefined
             ? Math.max(0, Number(l.availableStock || 0) - Number(l.quantity || 0))
@@ -1885,6 +1919,7 @@ const StoreIssues: React.FC = () => {
                       <InfoCircleOutlined tabIndex={0} aria-label="Last issued information" style={{ color: token.colorTextSecondary }} />
                     </Tooltip>
                   )}
+                  <PositionBadges label={line.slotLabel} />
                 </span> },
               { title: header('UOM'), dataIndex: 'uomCode', width: 68, align: 'center' },
               { title: header('Issued Qty'), dataIndex: 'quantity', width: 110, align: 'right',

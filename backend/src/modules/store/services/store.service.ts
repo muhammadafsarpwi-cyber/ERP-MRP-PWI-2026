@@ -2052,6 +2052,7 @@ export class StoreService implements OnModuleInit {
                 mil.requires_old_item_return,
                 mil.old_item_returned_qty,
                 mil.old_item_return_condition,
+                mil.slot_label,
                 mil.remarks,
                 ${sinTrackingFields},
                 i.item_code,
@@ -2135,6 +2136,7 @@ export class StoreService implements OnModuleInit {
           remainingStock: Number(r.remaining_stock ?? 0),
           onHandStock: Number(r.on_hand_stock ?? 0),
           toolTrackingEligible,
+          slotLabel: r.slot_label ?? null,
           lastIssuedSummary: toolTrackingEligible ? this.extractLineLastIssuedSummary(r) : '',
         });
         byIssueId.set(r.issue_id, list);
@@ -2812,6 +2814,7 @@ export class StoreService implements OnModuleInit {
         oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
         oldItemReturnCondition: l.oldItemReturnCondition ?? null,
         unitCost: Number(l.unitCost || 0) > 0 ? Number(l.unitCost) : null,
+        totalCost: Number(l.totalCost || 0) > 0 ? Number(l.totalCost) : null,
         uomId: l.uomId,
         remarks: l.remarks,
         machineId: l.machineId || null,
