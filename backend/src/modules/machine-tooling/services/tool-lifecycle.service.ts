@@ -1749,9 +1749,11 @@ export class ToolLifecycleService implements OnModuleInit {
     if (conditionStatus) qb.andWhere('cc.conditionStatus = :conditionStatus', { conditionStatus });
     if (from) qb.andWhere('cc.changeDate >= :from', { from });
     if (to) qb.andWhere('cc.changeDate <= :to', { to });
-    if (status === 'ACTIVE') qb.andWhere('cc.closedAt IS NULL');
-    if (status === 'STANDBY') qb.andWhere('cc.lifecycleStatus = :standbyStatus', { standbyStatus: ToolLifecycleStatus.STANDBY });
-    if (status === 'CLOSED') qb.andWhere('cc.closedAt IS NOT NULL AND cc.lifecycleStatus = :closedStatus', { closedStatus: ToolLifecycleStatus.CLOSED });
+    // A returned tool has a closed production window but remains reusable.
+    const reusable = "(cc.lifecycleStatus = 'STANDBY' OR COALESCE(cc.dispositionType, '') = 'RETURN_TO_STORE' OR COALESCE(cc.dispositionNote, '') = 'Holding (Reusable)')";
+    if (status === 'ACTIVE') qb.andWhere(`cc.closedAt IS NULL AND NOT ${reusable}`);
+    if (status === 'STANDBY' || status === 'HOLDING') qb.andWhere(reusable);
+    if (status === 'CLOSED') qb.andWhere(`cc.closedAt IS NOT NULL AND NOT ${reusable}`);
     if (search) {
       qb.andWhere(
         '(component.componentCode ILIKE :search OR component.componentName ILIKE :search OR cc.newToolCode ILIKE :search OR cc.oldToolCode ILIKE :search OR machine.machineCode ILIKE :search OR machine.name ILIKE :search OR cc.dispositionType ILIKE :search)',
@@ -1760,7 +1762,7 @@ export class ToolLifecycleService implements OnModuleInit {
     }
 
     const total = await qb.getCount();
-    qb.orderBy('cc.changeDate', 'DESC').addOrderBy('cc.changedAt', 'DESC');
+    qb.orderBy('cc.changeDate', 'DESC').addOrderBy('cc.changedAt', 'DESC').addOrderBy('cc.id', 'DESC');
     qb.skip((page - 1) * limit).take(limit);
     const changes = await qb.getMany();
 
@@ -1777,12 +1779,9 @@ export class ToolLifecycleService implements OnModuleInit {
       const lifeSpec = resolveComponentLifeSpec(c, lifeSpecs);
       const expected = lifeSpec.expectedLifeQuantity;
       const priorAccumulated = numOrNull(c.accumulatedLifeBeforeCurrentSession) ?? 0;
-      const effectiveStatus =
-        c.closedAt === null
-          ? ToolLifecycleStatus.ACTIVE
-          : c.lifecycleStatus === ToolLifecycleStatus.STANDBY
-            ? ToolLifecycleStatus.STANDBY
-            : ToolLifecycleStatus.CLOSED;
+      const holding = c.lifecycleStatus === ToolLifecycleStatus.STANDBY ||
+        c.dispositionType === 'RETURN_TO_STORE' || c.dispositionNote === 'Holding (Reusable)';
+      const effectiveStatus = holding ? 'HOLDING' : c.closedAt ? ToolLifecycleStatus.CLOSED : ToolLifecycleStatus.ACTIVE;
       const productionLife = computeChangeCumulativeLife(c, liveCounters);
       const lifeProgressPct =
         expected !== null && expected > 0 ? Number(((productionLife / expected) * 100).toFixed(1)) : null;
@@ -1826,6 +1825,8 @@ export class ToolLifecycleService implements OnModuleInit {
         reason: c.reason,
         remarks: c.remarks,
         status: effectiveStatus,
+        canRemount: c.lifecycleStatus === ToolLifecycleStatus.STANDBY,
+        unitCost: numOrNull(c.unitCost),
         closedAt: c.closedAt,
         jobCardNo: (c.jobCard as any)?.jobCardNo ?? (c.jobCard as any)?.code ?? null,
         storeIssueNumber: (c.storeIssue as any)?.issueNumber ?? null,
@@ -1848,7 +1849,7 @@ export class ToolLifecycleService implements OnModuleInit {
       summary: {
         installs: data.length,
         active: data.filter((r) => r.status === ToolLifecycleStatus.ACTIVE).length,
-        standby: data.filter((r) => r.status === ToolLifecycleStatus.STANDBY).length,
+        standby: data.filter((r) => r.status === 'HOLDING').length,
         closed: data.filter((r) => r.status === ToolLifecycleStatus.CLOSED).length,
         withDisposition: data.filter((r) => r.dispositionType).length,
         totalProductionLife: lives.length ? Number(lives.reduce((a, b) => a + b, 0).toFixed(4)) : 0,

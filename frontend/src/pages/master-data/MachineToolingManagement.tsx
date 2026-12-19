@@ -1,3 +1,4 @@
+import ToolLifeOverview, { isScrappedRun, lifeStatus, lifeNumber, LifeStatusPill, summarizeLife, type LifeStatus } from './ToolLifeOverview';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App, Button, Space, Select, Form, Input, InputNumber, Popconfirm, Tabs,
@@ -360,6 +361,7 @@ interface ActiveToolRec {
 }
 
 interface LifeRowRec {
+  unitCost?: number | null; canRemount?: boolean;
   id: string; machineId: string;
   machine: { id: string; machineCode?: string | null; machineNumber?: string | null; name?: string | null } | null;
   componentId: string;
@@ -2439,7 +2441,7 @@ const MachineToolingManagement: React.FC = () => {
   };
 
   /* ── Tab 5: Tool Life History report ─────────────────────────────────────── */
-  const [lifeRows, setLifeRows] = useState<LifeRowRec[]>([]);
+  const [allLifeRows, setLifeRows] = useState<LifeRowRec[]>([]);
   const [lifeTotal, setLifeTotal] = useState(0);
   const [lifeLoading, setLifeLoading] = useState(false);
   const [lifePage, setLifePage] = useState(1);
@@ -2448,45 +2450,54 @@ const MachineToolingManagement: React.FC = () => {
   const [fLifeMachine, setFLifeMachine] = useState<string | undefined>(undefined);
   const [fLifeComponent, setFLifeComponent] = useState<string | undefined>(undefined);
   const [fLifeDisposition, setFLifeDisposition] = useState<string | undefined>(undefined);
-  const [fLifeStatus, setFLifeStatus] = useState<string | undefined>(undefined);
+  const [fLifeStatus, setFLifeStatus] = useState<LifeStatus>();
   const [fLifeFrom, setFLifeFrom] = useState<string | undefined>(undefined);
   const [fLifeTo, setFLifeTo] = useState<string | undefined>(undefined);
-  const [lifeSummary, setLifeSummary] = useState<LifeReportData['summary'] | null>(null);
-
-  const lifeFilterCount = useMemo(
-    () => [fLifeMachine, fLifeComponent, fLifeDisposition, fLifeStatus, fLifeFrom, fLifeTo].filter(Boolean).length,
-    [fLifeMachine, fLifeComponent, fLifeDisposition, fLifeStatus, fLifeFrom, fLifeTo],
-  );
-
-  const fetchLifeReport = useCallback(
-    async (pageNum: number = 1) => {
-      setLifeLoading(true);
-      try {
-        const params: any = { page: pageNum, limit: lifePageSize };
-        if (lifeSearch) params.search = lifeSearch;
-        if (fLifeMachine) params.machineId = fLifeMachine;
-        if (fLifeComponent) params.componentId = fLifeComponent;
-        if (fLifeDisposition) params.dispositionType = fLifeDisposition;
-        if (fLifeStatus) params.status = fLifeStatus;
-        if (fLifeFrom) params.from = fLifeFrom;
-        if (fLifeTo) params.to = fLifeTo;
-        const res = await apiService.get<LifeReportData>('/machine-tooling/life-report', params);
-        setLifeRows(res.data || []);
-        setLifeTotal(res.total || 0);
-        setLifeSummary(res.summary || null);
-      } catch (error: any) {
-        message.error(extractApiError(error, 'Failed to load tool life history'));
-      } finally {
-        setLifeLoading(false);
+  const [appliedLife, setAppliedLife] = useState<Record<string, string | undefined>>({});
+  const lifeRequest = useRef<AbortController>();
+  const lifeSummary = useMemo(() => summarizeLife(allLifeRows), [allLifeRows]);
+  const lifeRows = useMemo(() => fLifeStatus
+    ? allLifeRows.filter(row => fLifeStatus === 'CLOSED' ? isScrappedRun(row) : lifeStatus(row) === fLifeStatus)
+    : allLifeRows, [allLifeRows, fLifeStatus]);
+  const selectLifeStatus = (status?: LifeStatus) => {
+    setFLifeStatus(status);
+    setLifePage(1);
+  };
+  const fetchLifeReport = useCallback(async (pageNum = 1) => {
+    lifeRequest.current?.abort();
+    const request = new AbortController();
+    lifeRequest.current = request;
+    setLifeLoading(true);
+    try {
+      // The API summary is page-local. Build a complete set for cards, filters and exports.
+      const runs = new Map<string, LifeRowRec>();
+      for (let page = 1; ; page++) {
+        const before = runs.size;
+        const res = await apiService.get<LifeReportData>('/machine-tooling/life-report',
+          { ...appliedLife, page, limit: 500 }, { signal: request.signal });
+        if (request.signal.aborted) return;
+        res.data.forEach(row => runs.set(row.id, row));
+        if (runs.size >= res.total) break;
+        if (before === runs.size) throw new Error('Incomplete tool life history. Please refresh.');
       }
-    },
-    [lifePageSize, lifeSearch, fLifeMachine, fLifeComponent, fLifeDisposition, fLifeStatus, fLifeFrom, fLifeTo, message],
-  );
+      setLifeRows([...runs.values()]);
+      setLifeTotal(runs.size);
+      setLifePage(pageNum);
+    } catch (error: any) {
+      if (!request.signal.aborted) {
+        setLifeRows([]);
+        setLifeTotal(0);
+        message.error(extractApiError(error, 'Failed to load tool life history'));
+      }
+    } finally {
+      if (!request.signal.aborted) setLifeLoading(false);
+    }
+  }, [appliedLife, message]);
 
   useEffect(() => {
-    if (activeTab === 'life') fetchLifeReport(lifePage);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, lifePage, fetchLifeReport]);
+    if (activeTab === 'life') void fetchLifeReport();
+    return () => lifeRequest.current?.abort();
+  }, [activeTab, fetchLifeReport]);
 
   // Hydrate all tab count badges (Change History, Active Tools, Tool Life History, Standby) once on mount
   useEffect(() => {
@@ -2509,10 +2520,8 @@ const MachineToolingManagement: React.FC = () => {
           setActiveTools(actRes.value.data || []);
           setActiveToolsTotal(actRes.value.total || 0);
         }
-        if (lifeRes.status === 'fulfilled' && lifeRes.value) {
-          setLifeRows(lifeRes.value.data || []);
+        if (lifeRes.status === 'fulfilled' && lifeRes.value && !lifeRequest.current) {
           setLifeTotal(lifeRes.value.total || 0);
-          setLifeSummary(lifeRes.value.summary || null);
         }
         if (stRes.status === 'fulfilled' && stRes.value) {
           setStandbyTools(stRes.value.data || []);
@@ -2655,7 +2664,7 @@ const MachineToolingManagement: React.FC = () => {
   /* ── Lifecycle table columns ─────────────────────────────────────────────── */
   const lifeComponentOptions = useMemo(() => {
     const map = new Map<string, { value: string; label: string }>();
-    for (const r of lifeRows) {
+    for (const r of allLifeRows) {
       if (r.component) {
         map.set(r.component.id, {
           value: r.component.id,
@@ -2664,7 +2673,7 @@ const MachineToolingManagement: React.FC = () => {
       }
     }
     return Array.from(map.values());
-  }, [lifeRows]);
+  }, [allLifeRows]);
 
   const activeToolColumns: ColumnsType<ActiveToolRec> = [
     {
@@ -2831,7 +2840,7 @@ const MachineToolingManagement: React.FC = () => {
       render: (_, r) => (
         <div style={{ lineHeight: 1.3 }}>
           <span style={{ fontWeight: 600 }}>{r.machine?.machineCode ?? '—'}</span>
-          {r.machine?.name && <div style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>{r.machine.name}</div>}
+          {r.machine?.name && <div style={{ fontSize: 11, color: token.colorTextSecondary }}>{r.machine.name}</div>}
         </div>
       ),
     },
@@ -2849,7 +2858,7 @@ const MachineToolingManagement: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.3 }}>
           <code style={{ fontWeight: 700, color: 'var(--theme-accent)' }}>{r.toolCode}</code>
           {r.oldToolCode && (
-            <span style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>Prev: {r.oldToolCode}</span>
+            <span style={{ fontSize: 11, color: token.colorTextSecondary }}>Prev: {r.oldToolCode}</span>
           )}
         </div>
       ),
@@ -2873,14 +2882,14 @@ const MachineToolingManagement: React.FC = () => {
         return (
           <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.35 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontWeight: 700, color: r.status === 'ACTIVE' ? 'var(--theme-primary)' : 'var(--theme-text)', fontVariantNumeric: 'tabular-nums' }}>
-                {fmtNum(r.productionLife)} {PRODUCTION_UOM}
+              <span style={{ fontWeight: 700, color: r.status === 'ACTIVE' ? token.colorPrimaryText : token.colorText, fontVariantNumeric: 'tabular-nums' }}>
+                {lifeNumber(r.productionLife)} {PRODUCTION_UOM}
               </span>
               {r.status === 'ACTIVE' && renderLiveBadge()}
             </div>
             {pct != null && expected != null && (
-              <span style={{ fontSize: 11, color: pct >= 100 ? '#dc2626' : pct >= 80 ? '#d97706' : '#059669', fontWeight: 600 }}>
-                {pct}% of {fmtNum(expected)} {PRODUCTION_UOM}
+              <span style={{ fontSize: 11, color: pct >= 100 ? token.colorErrorText : pct >= 80 ? token.colorWarningText : token.colorSuccessText, fontWeight: 600 }}>
+                {pct}% of {lifeNumber(expected)} {PRODUCTION_UOM}
               </span>
             )}
           </div>
@@ -2892,7 +2901,7 @@ const MachineToolingManagement: React.FC = () => {
       render: (_, r) => {
         if (r.status === 'ACTIVE') {
           return (
-            <span style={{ color: '#059669', fontWeight: 600, fontSize: 12.5 }}>
+            <span style={{ color: token.colorSuccessText, fontWeight: 600, fontSize: 12.5 }}>
               In Service (Running)
             </span>
           );
@@ -2923,14 +2932,7 @@ const MachineToolingManagement: React.FC = () => {
     },
     {
       title: 'Status', key: 'status', width: 125,
-      render: (_, r) =>
-        r.status === 'STANDBY' ? (
-          <Tag color="gold" icon={<PauseCircleOutlined />} style={{ fontWeight: 700, margin: 0 }}>
-            STANDBY
-          </Tag>
-        ) : (
-          <StatusBadge status={r.status} />
-        ),
+      render: (_, r) => <LifeStatusPill run={r} />,
     },
     {
       title: 'Actions', key: 'actions', width: 92, fixed: 'right', align: 'center',
@@ -2950,14 +2952,14 @@ const MachineToolingManagement: React.FC = () => {
             `Unmount or changeover tool ${r.toolCode}`,
             () => openChangeoverFromLifeRow(r),
           )}
-          {r.status === 'STANDBY' && can('manufacturing.component_change.create') && renderActionPill(
+          {r.canRemount && can('manufacturing.component_change.create') && renderActionPill(
             'green',
             <PlayCircleOutlined />,
             `Re-Mount Standby Tool — ${r.toolCode}`,
             `Re-mount standby tool ${r.toolCode}`,
             openRemountModal,
           )}
-          {r.status === 'CLOSED' && renderActionPill(
+          {(r.status === 'CLOSED' || (r.status === 'HOLDING' && !r.canRemount)) && renderActionPill(
             'amber',
             <EditOutlined />,
             r.dispositionType ? `Edit Disposition — ${r.toolCode}` : `Record Disposition — ${r.toolCode}`,
@@ -3589,27 +3591,13 @@ const MachineToolingManagement: React.FC = () => {
     };
 
     if (activeTab === 'life') {
-      const params: Record<string, any> = { page: 1, limit: 2000 };
-      if (lifeSearch) params.search = lifeSearch;
-      if (fLifeMachine) params.machineId = fLifeMachine;
-      if (fLifeComponent) params.componentId = fLifeComponent;
-      if (fLifeDisposition) params.dispositionType = fLifeDisposition;
-      if (fLifeStatus) params.status = fLifeStatus;
-      if (fLifeFrom) params.from = fLifeFrom;
-      if (fLifeTo) params.to = fLifeTo;
-
-      let rows = lifeRows;
-      let summary = lifeSummary;
-      try {
-        const res = await apiService.get<LifeReportData>('/machine-tooling/life-report', params, { silent: true });
-        if (res?.data) {
-          rows = res.data;
-          summary = res.summary || lifeSummary;
-        }
-      } catch {}
-
+      const { search: lifeSearch, machineId: fLifeMachine, dispositionType: fLifeDisposition,
+        componentId: componentFilter, from: fLifeFrom, to: fLifeTo } = appliedLife;
+      const rows = lifeRows;
+      const summary = summarizeLife(rows);
       const filterParts: string[] = [];
       if (fLifeStatus) filterParts.push(`Status: ${fLifeStatus}`);
+      if (componentFilter) filterParts.push('Component: ' + (lifeComponentOptions.find(o => o.value === componentFilter)?.label || componentFilter));
       if (fLifeMachine) filterParts.push(`Machine: ${lookupMachineLabel(fLifeMachine)}`);
       if (fLifeDisposition) filterParts.push(`Disposition: ${DISPOSITION_LABELS[fLifeDisposition] || fLifeDisposition}`);
       if (fLifeFrom || fLifeTo) filterParts.push(`Period: ${fLifeFrom || '...'} to ${fLifeTo || '...'}`);
@@ -3624,19 +3612,11 @@ const MachineToolingManagement: React.FC = () => {
         kpis: [
           { label: 'Total Runs', value: String(summary?.installs ?? rows.length), tone: 'neutral' },
           { label: 'Active', value: String(summary?.active ?? rows.filter((r) => r.status === 'ACTIVE').length), tone: 'success' },
-          { label: 'Standby', value: String(summary?.standby ?? rows.filter((r) => r.status === 'STANDBY').length), tone: 'warning' },
-          { label: 'Closed', value: String(summary?.closed ?? rows.filter((r) => r.status === 'CLOSED').length), tone: 'neutral' },
-          { label: 'With Disposition', value: String(summary?.withDisposition ?? rows.filter((r) => !!r.dispositionType).length), tone: 'primary' },
-          {
-            label: 'Total Production Life',
-            value: `${fmtNum(summary?.totalProductionLife ?? rows.reduce((s, r) => s + (num(r.productionLife) || 0), 0))} ${PRODUCTION_UOM}`,
-            tone: 'primary',
-          },
-          {
-            label: 'Avg Life',
-            value: summary?.avgLife != null ? `${fmtNum(summary.avgLife)} ${PRODUCTION_UOM}` : '—',
-            tone: 'neutral',
-          },
+          { label: 'Holding (Reusable)', value: lifeNumber(summary.holding), tone: 'success' },
+          { label: 'Scrapped / Closed', value: lifeNumber(summary.closed) + ' · PKR ' + lifeNumber(summary.cost)
+            + (summary.missing ? ' recorded · ' + summary.missing + ' unpriced' : ''), tone: 'neutral' },
+          { label: 'Production Life', value: lifeNumber(summary.totalProductionLife) + ' PCS · '
+            + lifeNumber(summary.avgLife) + ' avg PCS / run', tone: 'primary' },
         ],
         columns: [
           { header: '#', key: 'seq', align: 'center', widthWeight: 0.45 },
@@ -3664,7 +3644,7 @@ const MachineToolingManagement: React.FC = () => {
           condition: r.conditionStatus || '—',
           disposition: r.dispositionType ? DISPOSITION_LABELS[r.dispositionType] || r.dispositionType : 'Pending',
           voucher: r.storeIssueNumber || r.jobCardNo || '—',
-          status: r.status || '—',
+          status: lifeStatus(r),
         })),
       };
     }
@@ -3967,7 +3947,7 @@ const MachineToolingManagement: React.FC = () => {
     };
   }, [
     activeTab, printedByName, machines, divisions,
-    lifeSearch, fLifeMachine, fLifeComponent, fLifeDisposition, fLifeStatus, fLifeFrom, fLifeTo, lifeRows, lifeSummary,
+    appliedLife, lifeComponentOptions, fLifeStatus, lifeRows,
     atSearch, fAtMachine, activeTools, standbyTools.length,
     chgSearch, fChgMachine, fChgComponent, fChgCondition, fChgFrom, fChgTo, changes,
     report, reportMonth, fReportDivision, fReportMachine,
@@ -5158,19 +5138,19 @@ const MachineToolingManagement: React.FC = () => {
 
         {activeTab === 'life' && (
           <>
-            <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--theme-border, rgba(148, 163, 184, 0.12))' }}>
+            <div style={{ padding: '8px 10px', borderBottom: '1px solid ' + token.colorBorderSecondary }}>
               <TableToolbar
                 showExportButtons={false}
                 searchPlaceholder="Search tool, component, machine, disposition..."
                 searchValue={lifeSearch}
-                onSearchChange={(v) => { setLifeSearch(v); setLifePage(1); }}
+                onSearchChange={(v) => { setLifeSearch(v); }}
                 filters={[
                   {
                     key: 'machine',
                     placeholder: 'Machine',
                     value: fLifeMachine,
                     options: machineOptions,
-                    onChange: (v) => { setFLifeMachine(v); setLifePage(1); },
+                    onChange: (v) => { setFLifeMachine(v); },
                     width: 180,
                   },
                   {
@@ -5178,7 +5158,7 @@ const MachineToolingManagement: React.FC = () => {
                     placeholder: 'Component',
                     value: fLifeComponent,
                     options: lifeComponentOptions,
-                    onChange: (v) => { setFLifeComponent(v); setLifePage(1); },
+                    onChange: (v) => { setFLifeComponent(v); },
                     width: 180,
                   },
                   {
@@ -5186,19 +5166,7 @@ const MachineToolingManagement: React.FC = () => {
                     placeholder: 'Disposition',
                     value: fLifeDisposition,
                     options: DISPOSITION_TYPES.map((d) => ({ value: d, label: DISPOSITION_LABELS[d] ?? d })),
-                    onChange: (v) => { setFLifeDisposition(v); setLifePage(1); },
-                    width: 170,
-                  },
-                  {
-                    key: 'status',
-                    placeholder: 'Status',
-                    value: fLifeStatus,
-                    options: [
-                      { value: 'ACTIVE', label: 'ACTIVE' },
-                      { value: 'STANDBY', label: 'STANDBY (REUSABLE)' },
-                      { value: 'CLOSED', label: 'CLOSED' },
-                    ],
-                    onChange: (v) => { setFLifeStatus(v); setLifePage(1); },
+                    onChange: (v) => { setFLifeDisposition(v); },
                     width: 170,
                   },
                 ]}
@@ -5208,21 +5176,24 @@ const MachineToolingManagement: React.FC = () => {
                       placeholder="From"
                       allowClear
                       value={fLifeFrom ? dayjs(fLifeFrom) : undefined}
-                      onChange={(d) => { setFLifeFrom(d ? d.format('YYYY-MM-DD') : undefined); setLifePage(1); }}
+                      onChange={(d) => { setFLifeFrom(d ? d.format('YYYY-MM-DD') : undefined); }}
                       style={{ width: 130 }}
                     />
                     <DatePicker
                       placeholder="To"
                       allowClear
                       value={fLifeTo ? dayjs(fLifeTo) : undefined}
-                      onChange={(d) => { setFLifeTo(d ? d.format('YYYY-MM-DD') : undefined); setLifePage(1); }}
+                      onChange={(d) => { setFLifeTo(d ? d.format('YYYY-MM-DD') : undefined); }}
                       style={{ width: 130 }}
                     />
+                    <Button type="primary" loading={lifeLoading} onClick={() => setAppliedLife({
+                      search: lifeSearch.trim() || undefined, machineId: fLifeMachine, componentId: fLifeComponent,
+                      dispositionType: fLifeDisposition, from: fLifeFrom, to: fLifeTo,
+                    })}>Apply Filters</Button>
                     <Button
-                      type="link" danger
-                      disabled={lifeFilterCount === 0}
+                      type="link"
                       onClick={() => {
-                        setFLifeMachine(undefined); setFLifeComponent(undefined);
+                        setLifeSearch(''); setAppliedLife({}); setFLifeMachine(undefined); setFLifeComponent(undefined);
                         setFLifeDisposition(undefined); setFLifeStatus(undefined);
                         setFLifeFrom(undefined); setFLifeTo(undefined);
                         setLifePage(1);
@@ -5234,214 +5205,13 @@ const MachineToolingManagement: React.FC = () => {
                 }
               />
             </div>
-            {/* 7 Interactive Executive KPI Summary Cards */}
-            <div
-              style={{
-                padding: '14px 16px 6px',
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-                gap: 12,
-              }}
-            >
-              {[
-                {
-                  label: 'Total Runs',
-                  value: lifeSummary?.installs ?? 0,
-                  accent: '#3b82f6',
-                  bgTint: 'rgba(59, 130, 246, 0.12)',
-                  icon: <ToolOutlined />,
-                  color: token.colorText,
-                  filterStatus: undefined as string | undefined,
-                  clickable: true,
-                  isSelected: fLifeStatus === undefined,
-                },
-                {
-                  label: 'Active',
-                  value: lifeSummary?.active ?? 0,
-                  accent: '#10b981',
-                  bgTint: 'rgba(16, 185, 129, 0.12)',
-                  icon: <CheckCircleOutlined />,
-                  color: '#059669',
-                  filterStatus: 'ACTIVE',
-                  clickable: true,
-                  isSelected: fLifeStatus === 'ACTIVE',
-                },
-                {
-                  label: 'Standby (Reusable)',
-                  value: lifeSummary?.standby ?? standbyTools.length,
-                  accent: '#d97706',
-                  bgTint: 'rgba(217, 119, 6, 0.12)',
-                  icon: <PauseCircleOutlined />,
-                  color: '#d97706',
-                  filterStatus: 'STANDBY',
-                  clickable: true,
-                  isSelected: fLifeStatus === 'STANDBY',
-                },
-                {
-                  label: 'Closed',
-                  value: lifeSummary?.closed ?? 0,
-                  accent: '#64748b',
-                  bgTint: 'rgba(100, 116, 139, 0.12)',
-                  icon: <HistoryOutlined />,
-                  color: token.colorText,
-                  filterStatus: 'CLOSED',
-                  clickable: true,
-                  isSelected: fLifeStatus === 'CLOSED',
-                },
-                {
-                  label: 'With Disposition',
-                  value: lifeSummary?.withDisposition ?? 0,
-                  accent: '#8b5cf6',
-                  bgTint: 'rgba(139, 92, 246, 0.12)',
-                  icon: <TagOutlined />,
-                  color: token.colorText,
-                  clickable: false,
-                  isSelected: false,
-                },
-                {
-                  label: 'Total Production Life',
-                  value: `${fmtNum(lifeSummary?.totalProductionLife)} ${PRODUCTION_UOM}`,
-                  accent: '#0284c7',
-                  bgTint: 'rgba(2, 132, 199, 0.12)',
-                  icon: <ThunderboltOutlined />,
-                  color: token.colorText,
-                  clickable: false,
-                  isSelected: false,
-                },
-                {
-                  label: 'Avg Life',
-                  value: `${fmtNum(lifeSummary?.avgLife)} ${PRODUCTION_UOM}`,
-                  accent: '#059669',
-                  bgTint: 'rgba(5, 150, 105, 0.12)',
-                  icon: <RiseOutlined />,
-                  color: token.colorText,
-                  clickable: false,
-                  isSelected: false,
-                },
-              ].map((kpi) => {
-                const card = (
-                  <div
-                    key={kpi.label}
-                    className={`pwi-kpi-card ${kpi.clickable ? 'pwi-kpi-card--clickable' : ''} ${kpi.isSelected && fLifeStatus ? 'pwi-kpi-card--active' : ''}`}
-                    onClick={
-                      kpi.clickable
-                        ? () => {
-                            setFLifeStatus(kpi.filterStatus);
-                            setLifePage(1);
-                          }
-                        : undefined
-                    }
-                    style={{
-                      ['--kpi-accent' as any]: kpi.accent,
-                      background: token.colorBgContainer,
-                      border: `1px solid ${token.colorBorderSecondary}`,
-                      borderTop: `3px solid ${kpi.accent}`,
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-                      <span style={{ fontSize: 12, fontWeight: 600, color: token.colorTextSecondary }}>
-                        {kpi.label}
-                      </span>
-                      <span
-                        style={{
-                          width: 32,
-                          height: 32,
-                          borderRadius: 9,
-                          background: kpi.bgTint,
-                          color: kpi.accent,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: 15,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {kpi.icon}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 25, fontWeight: 800, color: kpi.color, lineHeight: 1.15, fontVariantNumeric: 'tabular-nums' }}>
-                      {kpi.value}
-                    </div>
-                  </div>
-                );
-                return kpi.clickable ? (
-                  <Tooltip key={kpi.label} title={`Click to filter by ${kpi.label}`}>
-                    {card}
-                  </Tooltip>
-                ) : (
-                  card
-                );
-              })}
-            </div>
-
-            {/* Segmented Status Filter Pills */}
-            <div style={{ padding: '12px 16px 4px', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-              <Button
-                className="pwi-status-pill-btn"
-                type={!fLifeStatus ? 'primary' : 'default'}
-                onClick={() => { setFLifeStatus(undefined); setLifePage(1); }}
-              >
-                All Runs ({lifeSummary?.installs ?? lifeTotal})
-              </Button>
-              <Button
-                className="pwi-status-pill-btn"
-                type={fLifeStatus === 'ACTIVE' ? 'primary' : 'default'}
-                icon={<CheckCircleOutlined />}
-                onClick={() => { setFLifeStatus('ACTIVE'); setLifePage(1); }}
-              >
-                Active ({lifeSummary?.active ?? 0})
-              </Button>
-              <Button
-                className="pwi-status-pill-btn"
-                type={fLifeStatus === 'STANDBY' ? 'primary' : 'default'}
-                icon={<PauseCircleOutlined />}
-                onClick={() => { setFLifeStatus('STANDBY'); setLifePage(1); }}
-                style={
-                  fLifeStatus === 'STANDBY'
-                    ? { background: '#d97706', borderColor: '#d97706' }
-                    : { borderColor: '#f59e0b', color: '#d97706' }
-                }
-              >
-                Standby (Reusable) ({lifeSummary?.standby ?? standbyTools.length})
-              </Button>
-              <Button
-                className="pwi-status-pill-btn"
-                type={fLifeStatus === 'CLOSED' ? 'primary' : 'default'}
-                icon={<HistoryOutlined />}
-                onClick={() => { setFLifeStatus('CLOSED'); setLifePage(1); }}
-              >
-                Closed ({lifeSummary?.closed ?? 0})
-              </Button>
-            </div>
-
-            {/* Sleek Minimal Callout Bar */}
-            <div
-              style={{
-                margin: '10px 16px 12px',
-                padding: '10px 14px',
-                borderRadius: 8,
-                background: token.colorFillAlter,
-                border: `1px solid ${token.colorBorderSecondary}`,
-                borderLeft: '3px solid #0284c7',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                fontSize: 13,
-                color: token.colorTextSecondary,
-              }}
-            >
-              <InfoCircleOutlined style={{ color: '#0284c7', fontSize: 15, flexShrink: 0 }} />
-              <div>
-                <strong style={{ color: token.colorText }}>Automatic Production Life</strong> —{' '}
-                <span>Live production counter accumulated from Daily Production Entries between tool mount and unmount/close dates.</span>
-              </div>
-            </div>
+            <ToolLifeOverview summary={lifeSummary} selected={fLifeStatus} onSelect={selectLifeStatus} />
             <div style={{ width: '100%', overflowX: 'auto' }}>
               <ERPTable
                 columns={lifeColumns}
                 dataSource={lifeRows}
                 rowKey="id"
-                loading={false}
+                loading={lifeLoading}
                 scroll={{ x: 'max-content' }}
                 containerStyle={{ border: 'none', borderRadius: 0, boxShadow: 'none' }}
                 emptyTitle="No lifecycle history"
@@ -5450,7 +5220,7 @@ const MachineToolingManagement: React.FC = () => {
                 onEmptyAction={can('manufacturing.component_change.create') ? () => { setActiveTab('active'); openInstall(); } : undefined}
                 pagination={{
                   current: lifePage,
-                  total: lifeTotal,
+                  total: lifeRows.length,
                   pageSize: lifePageSize,
                   onChange: (p, ps) => { setLifePage(ps !== lifePageSize ? 1 : p); setLifePageSize(ps); },
                 }}
@@ -7182,7 +6952,7 @@ const MachineToolingManagement: React.FC = () => {
                     children: `${sessionDetailRow.component?.componentCode ?? '—'} — ${sessionDetailRow.component?.componentName ?? ''}`,
                   },
                   { key: 'tool', label: 'Tool Run', children: <code>{sessionDetailRow.toolCode}</code> },
-                  { key: 'status', label: 'Status', children: <StatusBadge status={sessionDetailRow.status} /> },
+                  { key: 'status', label: 'Status', children: <LifeStatusPill run={sessionDetailRow} /> },
                   {
                     key: 'life',
                     label: 'Production Life',
