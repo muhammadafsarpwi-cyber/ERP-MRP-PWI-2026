@@ -71,7 +71,7 @@ import StoreVoucherPrintModal, {
 } from './components/StoreVoucherPrintModal';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 import { storeIssuesCache } from './storeIssuesCache';
-import { shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
+import { formatSinMeters, shareStoreIssueOnWhatsApp } from '../../utils/storeIssueWhatsApp';
 import {
   returnQuantities,
   equivalentMeters, meterSuffix, issueGroups, issueGroup, issueItemSummary,
@@ -103,8 +103,11 @@ interface SinMasterItem {
 
 type SinCatalog = Map<string, SinMasterItem>;
 
-function weightFor(catalog: SinCatalog, line: { itemId?: string }) {
-  return Number(catalog.get(line.itemId || '')?.weightPerMeter) || undefined;
+function weightFor(catalog: SinCatalog, line: { itemId?: string; weightPerMeter?: number | string | null }) {
+  const weight = Number(catalog.get(line.itemId || '')?.weightPerMeter);
+  if (Number.isFinite(weight) && weight > 0) return weight;
+  const fallback = Number(line.weightPerMeter);
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : undefined;
 }
 
 function consumptionGroup(catalog: SinCatalog, line: {
@@ -295,14 +298,27 @@ function IssuedItemsCell({ issue, storeName, catalog }: { catalog: SinCatalog; i
       open={open} onOpenChange={next => { if (!next) setFresh(undefined); setOpen(next); }}>
       <div tabIndex={0} aria-label={`Issued items and warehouse stock for ${issue.issueNumber}`}
         onKeyDown={event => { if (event.key === 'Escape') { setOpen(false); setFresh(undefined); } }}
-        style={{ display: 'flex', alignItems: 'center', gap: token.marginXS, width: 480,
+        style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: token.marginXS, width: '100%',
           paddingBlock: token.paddingXS, cursor: 'help', fontVariantNumeric: 'tabular-nums' }}>
         {lines.slice(0, 2).map((line, index) => {
+          const amount = line.quantity == null ? NaN : Number(line.quantity);
+          const unit = line.uomCode?.trim().toUpperCase();
+          const meters = formatSinMeters(amount, unit, weightFor(catalog, line));
           return (
-            <span key={line.id || index} style={{ minWidth: 0, maxWidth: lines.length === 1 ? '100%' : extra > 0 ? 178 : 236 }}>
-              <span style={{ ...pill, maxWidth: '100%', overflow: 'hidden', boxSizing: 'border-box' }}>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line.itemName || line.itemCode || '—'}</span>
-                <strong style={{ maxWidth: '70%', whiteSpace: 'normal', textAlign: 'right' }}>· {qty(line.quantity, line)}</strong>
+            <span key={line.id || index} style={{ width: '100%' }}>
+              <span style={{ ...pill, width: '100%', boxSizing: 'border-box', gap: token.marginXS }}>
+                <span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: 340 }}>
+                  {line.itemName || line.itemCode || '—'}
+                </span>
+                <strong style={{ marginInlineStart: 'auto', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  · {Number.isFinite(amount) ? `${formatSin(amount)} ${unit || ''}`.trim() : 'Unavailable'}
+                </strong>
+                {meters && (
+                  <Tag style={{ marginInlineEnd: 0, flexShrink: 0, whiteSpace: 'nowrap', fontWeight: 700,
+                    background: token.colorPrimaryBg, borderColor: token.colorPrimaryBorder, color: token.colorPrimaryText }}>
+                    ≈ {meters}
+                  </Tag>
+                )}
               </span>
               <ReturnBadges line={line} />
               <PositionBadges label={line.slotLabel} />
@@ -495,7 +511,7 @@ const StoreIssues: React.FC = () => {
   const [catalog, setCatalog] = useState<SinCatalog>(() => new Map());
   const [group, setGroup] = useState<'All Items' | typeof issueGroups[number]>('All Items');
   const [data, setData] = useState<MaterialIssue[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [destination, setDestination] = useState<string>();
@@ -695,10 +711,11 @@ const StoreIssues: React.FC = () => {
           () => allSinPages<SinMasterItem>('/master-data/items', { view: 'directory' }, forceRefresh),
           storeIssuesCache.ttls.lookup).catch(() => {
             message.warning('Item master unavailable. Meter equivalents and category matching may be incomplete.');
-            return [];
+            return null;
           }),
       ]);
-      setCatalog(new Map(master.map(item => [item.id, item])));
+      // Retain the last successful weights if a refresh fails.
+      if (master) setCatalog(new Map(master.map(item => [item.id, item])));
       setData(list);
     } catch {
       message.error('Failed to load store issue notes');
@@ -1617,12 +1634,13 @@ const StoreIssues: React.FC = () => {
       <div style={{
         background, border: `1px solid ${border}`, borderRadius: token.borderRadiusLG,
         padding: `2px ${token.paddingXS}px`, width: 'fit-content', maxWidth: '100%',
-        whiteSpace: 'normal', wordBreak: 'normal', overflowWrap: 'anywhere', lineHeight: token.lineHeight,
+        whiteSpace: 'nowrap', lineHeight: token.lineHeight,
       }}>
-        <span style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, fontWeight: 600 }}>
+        <span style={{ display: role === 'Store Incharge' ? 'inline' : 'block', color: token.colorTextSecondary,
+          textTransform: 'uppercase', fontSize: token.fontSizeSM, fontWeight: 600 }}>
           {role}:{' '}
         </span>
-        <strong style={{ color: token.colorText, fontWeight: 700 }}>{name?.trim() || '—'}</strong>
+        <strong style={{ color: token.colorText, fontWeight: 700, whiteSpace: 'nowrap' }}>{name?.trim() || '—'}</strong>
       </div>
     );
   };
@@ -1821,7 +1839,8 @@ const StoreIssues: React.FC = () => {
     {
       title: 'Issued Item(s)',
       key: 'issuedItems',
-      width: 500,
+      width: 510,
+      minWidth: 440,
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       onCell: () => ({ style: { paddingBlock: 0 } }),
       render: (_: unknown, issue: MaterialIssue) => (
@@ -1865,9 +1884,10 @@ const StoreIssues: React.FC = () => {
     {
       title: 'Personnel',
       key: 'personnel',
-      width: 245,
+      width: 220,
+      minWidth: 195,
       render: (_: unknown, r: MaterialIssue) => (
-        <div style={{ display: 'grid', gap: token.marginXXS, width: 221 }}>
+        <div style={{ display: 'grid', gap: token.marginXXS, minWidth: 195, width: 'max-content' }}>
           {rolePill('Operator', r.operatorName)}
           {rolePill('Shift Incharge', r.shiftInchargeName)}
         </div>
@@ -1877,12 +1897,14 @@ const StoreIssues: React.FC = () => {
       title: 'Purpose / Remarks',
       dataIndex: 'purpose',
       key: 'purpose',
-      width: 190,
-      ellipsis: true,
+      width: 240,
+      minWidth: 220,
       onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       render: (v: string, r) => (
         <Tooltip title={r.remarks ? `${v || 'No purpose'} | Remarks: ${r.remarks}` : v}>
-          <span>{v || r.remarks || '—'}</span>
+          <span style={{ display: 'block', maxWidth: 224, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+            {v || r.remarks || '—'}
+          </span>
         </Tooltip>
       ),
     },
@@ -1944,6 +1966,7 @@ const StoreIssues: React.FC = () => {
               size="small"
               icon={<WhatsAppOutlined />}
               aria-label="Share via WhatsApp"
+              disabled={loading}
               onClick={() => handleShareRowWhatsApp(record)}
               style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder }}
             />
@@ -2478,6 +2501,7 @@ const StoreIssues: React.FC = () => {
           ) : (
           <Table
             className="pwi-sin-compact-table"
+            tableLayout="auto"
             columns={visibleColumns}
             dataSource={filteredData}
             rowKey="id"
@@ -3046,7 +3070,7 @@ const StoreIssues: React.FC = () => {
                 <Button
                   icon={<WhatsAppOutlined />}
                   onClick={handleShareFormWhatsApp}
-                  loading={Boolean(trackingStore && trackingCatalog?.store !== trackingStore)}
+                  loading={loading || Boolean(trackingStore && trackingCatalog?.store !== trackingStore)}
                   disabled={lineItems.length === 0}
                   style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
                 >
@@ -3160,7 +3184,7 @@ const StoreIssues: React.FC = () => {
               <Tag style={badgeStyle(viewRecord.status)}>{viewRecord.status}</Tag>
             </Space>
             <Space wrap size={token.marginXS}>
-              <Button icon={<WhatsAppOutlined />} onClick={() => handleShareRowWhatsApp(viewRecord)}>WhatsApp</Button>
+              <Button loading={loading} icon={<WhatsAppOutlined />} onClick={() => handleShareRowWhatsApp(viewRecord)}>WhatsApp</Button>
               <Button icon={<FilePdfOutlined />} onClick={() => handleDirectDownloadPdf(viewRecord)}>PDF</Button>
               <Button type="primary" icon={<PrinterOutlined />} onClick={() => handleDirectPrint(viewRecord)}>Print</Button>
               {canUpdate && viewRecord.status !== 'CANCELLED' && (

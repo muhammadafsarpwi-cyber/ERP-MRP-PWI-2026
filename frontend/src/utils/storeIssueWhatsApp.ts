@@ -6,7 +6,7 @@ import {
   renderWhatsAppTemplate,
   resolveWhatsAppTemplate,
 } from './whatsappTemplateRenderer';
-import { joinPurposeRemarks, meterSuffix, returnQuantities } from './storeIssueExport';
+import { equivalentMeters, joinPurposeRemarks, returnQuantities } from './storeIssueExport';
 
 export interface StoreIssueWhatsAppLineInput {
   itemCode?: string;
@@ -96,6 +96,18 @@ export function normalizeLegacySinTemplate(template: string): string {
     .replace(/Old\s+Scrap\s+Returned/gi, 'Old Returned');
 }
 
+/** Compact meter display for the register and sharing. Keep sub-meter quantities visible. */
+export function formatSinMeters(quantity: number, unit?: string, weight?: number): string {
+  const meters = equivalentMeters(quantity, unit, weight);
+  if (meters == null) return '';
+  return `${fmtNum(Math.abs(meters) < 1 ? meters : Math.round(meters))} M`;
+}
+
+function meterSuffix(quantity: number, unit?: string, weight?: number): string {
+  const label = formatSinMeters(quantity, unit, weight);
+  return label ? ` (${label})` : '';
+}
+
 export function buildStoreIssueWhatsAppReplacements(
   input: StoreIssueWhatsAppInput,
 ): Record<string, string> {
@@ -112,12 +124,13 @@ export function buildStoreIssueWhatsAppReplacements(
       ? lines
           .map((l, idx) => {
             const label = [l.itemCode, l.itemName].filter(Boolean).join(' — ') || 'Store Item';
+            const unit = l.uomCode?.trim().toUpperCase() || 'PCS';
             const ret = formatOldReturnedForWhatsApp(l);
             const retPart = ret ? ` | ${ret}` : '';
             const positions = (l.slotLabel || '').split(',').map(p => p.trim()).filter(Boolean);
             const badges = positions.length ? '\n   Position' + (positions.length > 1 ? 's' : '') + ': '
               + positions.map(p => '[' + p + ']').join(' ') : '';
-            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${l.uomCode || 'PCS'}${meterSuffix(l.quantity, l.uomCode, l.weightPerMeter)}${retPart}${badges}`;
+            return `${idx + 1}. *${label}*\n   Qty Issued: ${fmtNum(l.quantity)} ${unit}${meterSuffix(l.quantity, unit, l.weightPerMeter)}${retPart}${badges}`;
           })
           .join('\n')
       : 'No items listed';
