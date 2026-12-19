@@ -16,9 +16,8 @@ export const stamp = (date: Date) => Number.isFinite(date.getTime())
   ? date.toLocaleString('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' PKT' : '—';
 
-interface Org { id: string; divisionCode?: string; code?: string }
 interface Machine {
-  id: string; machineCode: string; divisionId?: string; division?: ReportRowSource['division'];
+  id: string; name?: string; machineCode: string; divisionId?: string; division?: ReportRowSource['division'];
   department?: ReportRowSource['department']; status?: string;
 }
 type Rate = number | string | null;
@@ -29,13 +28,15 @@ type Weights = {
 interface Entry extends ReportRowSource {
   item?: (NonNullable<ReportRowSource['item']> & Weights) | null;
   nestedItems?: (NonNullable<ReportRowSource['nestedItems']>[number] & Weights)[] | null;
-  id: string; divisionId: string; machineId?: string; shiftId?: string; createdAt: string;
+  id: string; entryNumber?: string; divisionId: string; machineId?: string; shiftId?: string; createdAt: string;
   section?: { name?: string };
 }
 export interface Line {
   key: string; division: Division; unit: string; stage: string; machine: string; machineKey?: string;
   item: string; shift: string; date: string; timestamp: string; operator: string;
   actual: number; target: number; scrap: number;
+  entryId: string; entryNumber?: string; shiftKey: string; machineName?: string;
+  running: number | null; downtime: number | null; overtime: number;
   convertedKg: number | null;
   partialWeight?: boolean;
   kgRate?: number | null;
@@ -64,7 +65,7 @@ export interface Bucket {
   target: number; days: Set<string>;
 }
 const orders = {
-  'DIV-001-SPI': [/straight/i, /swag/i, /^(?!.*plat|.*pack).*spoke/i, /thread/i, /plat/i, /pack/i],
+  'DIV-001-SPI': [/straight/i, /swag/i, /^(?!.*plat|.*pack|.*thread).*spoke/i, /thread/i, /plat/i, /pack/i],
   'DIV-002-CCD': [/flatten/i, /spiral/i, /pvc/i, /^(?!.*cut).*pack/i, /cut/i],
 };
 const rank = (b: Bucket) => {
@@ -81,29 +82,33 @@ function normalizeUnit(value?: string | null) {
   return unit;
 }
 
-async function pages<T extends { id: string }>(url: string, params: object, signal: AbortSignal) {
+export async function pages<T extends { id: string }>(url: string, params: { limit: number } & Record<string, unknown>, signal: AbortSignal, silent = false) {
   const rows = new Map<string, T>();
   for (let page = 1; ; page++) {
     const result = await api.get<T[] | { data: T[]; total?: number; totalPages?: number }>(
-      url, { ...params, page }, { signal });
+      url, { ...params, page }, { signal, silent });
     const data = Array.isArray(result) ? result : result.data;
     if (!Array.isArray(data)) throw new Error('Invalid list response');
     const before = rows.size;
     data.forEach(row => rows.set(row.id, row));
-    if (Array.isArray(result) || (result.total != null ? rows.size >= result.total : page >= (result.totalPages ?? 1))) break;
+    const complete = Array.isArray(result) ? data.length < params.limit
+      : result.total != null ? rows.size >= result.total : page >= (result.totalPages ?? 1);
+    if (complete) break;
     if (before === rows.size) throw new Error('Incomplete production data');
   }
   return Array.from(rows.values());
 }
 
 export async function loadProduction(filters: Filters, signal: AbortSignal) {
-  const [orgs, machines, entries] = await Promise.all([
-    pages<Org>('/divisions', {}, signal).catch(() => null),
+  const [machines, entries] = await Promise.all([
     pages<Machine>('/machines', { limit: 100 }, signal).catch(() => null),
     pages<Entry>('/production/entries', { dateFrom: filters.from, dateTo: filters.to,
       status: 'COMPLETED', limit: 2000 }, signal),
   ]);
-  const codes = new Map(orgs?.map(d => [d.id, d.divisionCode || d.code]));
+  const codes = new Map<string, string>();
+  for (const record of [...(machines ?? []), ...entries]) {
+    if (record.divisionId && record.division?.divisionCode) codes.set(record.divisionId, record.division.divisionCode);
+  }
   const equipment = new Map(machines?.map(m => [m.id, m]));
   const lines: Line[] = [];
   const spokePackingShifts = new Map<string, { hours: number; batches: Line[] }>();
@@ -139,7 +144,13 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     const overtimeTarget = rate ? overtime * rate.perHour : 0;
     const overtimeFraction = rate ? 0 : overtime / shiftHours;
     const target = baseTarget * (1 + overtimeFraction) + overtimeTarget;
+    // Legacy records default both time fields to zero when no time was logged.
+    const timed = positive(row.runningHours) || positive(row.downtimeHours);
     const base = {
+      entryId: row.id, entryNumber: row.entryNumber, shiftKey: date + '|' + (row.shiftId || shift),
+      machineName: machine?.name || row.machine?.name, overtime,
+      running: timed && row.runningHours != null ? positive(row.runningHours) : null,
+      downtime: timed && row.downtimeHours != null ? positive(row.downtimeHours) : null,
       date, division: code as Division, stage, shift, machine: machineCode,
       slot: JSON.stringify([code, date, stage.trim().toLowerCase(), row.shiftId || shift, row.machineId || 'DEPT']),
       baseTarget, overtimeTarget, overtimeFraction,
@@ -214,20 +225,19 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
   }
   const warnings = [
     !machines && 'Machine details are limited to production entries.',
-    !orgs && 'Division details are limited to production entries.',
     excluded > 0 && fmt(excluded) + ' entries outside the supported divisions or units were excluded.',
   ].filter(Boolean).join(' ');
   const departments = new Map<string, { division: Division; stage: string }>();
-  const roster: { division: Division; stage: string; id: string; code: string }[] = [];
+  const roster: { division: Division; stage: string; id: string; code: string; name?: string }[] = [];
   for (const m of machines || []) {
     const division = m.division?.divisionCode || codes.get(m.divisionId || '');
     const stage = m.department?.name?.trim();
     if (!stage || m.status !== 'ACTIVE' || (division !== 'DIV-001-SPI' && division !== 'DIV-002-CCD')) continue;
     if (filters.division !== 'All' && filters.division !== division) continue;
     departments.set(division + '|' + stage, { division, stage });
-    roster.push({ division, stage, id: m.id, code: m.machineCode });
+    roster.push({ division, stage, id: m.id, code: m.machineCode, name: m.name });
   }
-  return { filters, lines, roster, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
+  return { filters, lines, roster, codes, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
 }
 
 export type Snapshot = Awaited<ReturnType<typeof loadProduction>>;

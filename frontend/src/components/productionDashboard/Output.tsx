@@ -169,19 +169,21 @@ export function Register({ lines, expand }: { lines: Line[]; expand?: () => void
   return (
     <Card className="pd-surface">
       <div className="pd-between" style={{ marginBottom: t.margin }}>
-        <h2>{expand ? 'Machine Output & Recent Entries' : 'Machine Output & Recent Production Entries'}</h2>
-        {expand && <Button type="link" onClick={expand}>View all ({fmt(lines.length)})</Button>}
+        <h2>{expand ? 'Machine Output & Recent Entries' : 'Production Entries'}</h2>
+        {expand && <Button type="link" onClick={expand}>View Machines</Button>}
       </div>
       {expand ? <RecentEntries lines={lines} /> : <Table<Line> rowKey="key" size="small" dataSource={lines}
-        scroll={{ x: 'max-content' }} pagination={{ pageSize: 15, showSizeChanger: false, showTotal: n => fmt(n) + ' entries' }}
+        scroll={{ x: 'max-content' }} pagination={{ pageSize: 15, showSizeChanger: false, showTotal: n => fmt(n) + ' output lines' }}
         columns={[
-          { title: 'Machine Code', dataIndex: 'machine', render: value => <strong>{value}</strong> },
-          { title: 'Stage / Dept', dataIndex: 'stage', render: (v, r) => <div>{v}<br /><small>{divisions[r.division]}</small></div> },
+          { title: 'Production Date', dataIndex: 'date' },
+          { title: 'Entry', render: (_, r) => r.entryNumber || '—' },
           { title: 'Item', dataIndex: 'item', render: value => <Typography.Text style={{ width: 205 }} ellipsis={{ tooltip: value }}>{value}</Typography.Text> },
           { title: 'Shift', dataIndex: 'shift' },
           { title: 'Actual Qty', align: 'right', render: (_, r) => <strong>{fmt(r.actual)} {r.unit}</strong> },
-          { title: 'Target Qty', align: 'right', render: (_, r) => r.target ? fmt(r.target) + ' ' + r.unit : '—' },
-          { title: 'Achievement %', align: 'right', render: (_, r) => <strong style={{ color: t.colorPrimaryText }}>{pct(ratio(r.actual, r.target))}</strong> },
+          { title: 'Scrap', render: (_, r) => fmt(r.scrap) + ' ' + r.unit },
+          { title: 'Running', render: (_, r) => r.running == null ? 'Not logged' : fmt(r.running) + ' h' },
+          { title: 'Downtime', render: (_, r) => r.downtime == null ? 'Not logged' : fmt(r.downtime * 60) + ' min' },
+          { title: 'Overtime', render: (_, r) => fmt(r.overtime) + ' h' },
           { title: 'Operator', dataIndex: 'operator' },
           { title: 'Timestamp PKT', dataIndex: 'timestamp' },
         ]} />}

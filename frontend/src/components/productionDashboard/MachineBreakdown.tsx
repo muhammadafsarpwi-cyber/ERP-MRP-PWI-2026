@@ -1,60 +1,8 @@
 import React, { useMemo } from 'react';
 import { Card, Empty, Space, theme } from 'antd';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { divisions, fmt, pct, ratio, type Bucket, type Line, type Snapshot } from './model';
-
-interface Props {
-  stage: Bucket;
-  snapshot: Snapshot;
-  slots: Line[];
-}
-
-function machineData({ stage, snapshot, slots }: Props) {
-  const matches = (r: { division: string; stage: string }) =>
-    r.division === stage.division && r.stage.trim().toLowerCase() === stage.stage.trim().toLowerCase();
-  const machines = new Map<string, { code: string; actual: number; target: number; shared: boolean }>();
-  const byCode = new Map<string, string>();
-  for (const machine of snapshot.roster.filter(matches)) {
-    const code = machine.code || machine.id;
-    machines.set(machine.id, { code, actual: 0, target: 0, shared: false });
-    byCode.set(code.toUpperCase(), machine.id);
-  }
-
-  // The consolidated slot carries the authoritative target, but its first batch
-  // cannot identify every machine that contributed to a shared department plan.
-  const plans = new Map(slots.filter(s => matches(s) && s.unit === stage.unit)
-    .map(s => [s.slot, { target: s.target, contributors: new Set<string>() }]));
-  for (const row of snapshot.lines) {
-    const plan = plans.get(row.slot);
-    if (!plan || !matches(row)) continue;
-    const grossToPieces = row.unit === 'GRS' && stage.unit === 'PCS';
-    if (row.unit !== stage.unit && !grossToPieces) continue;
-    const id = byCode.get(row.machine.toUpperCase()) || row.machineKey || 'department';
-    const machine = machines.get(id) ?? {
-      code: id === 'department' ? 'Department' : row.machine, actual: 0, target: 0, shared: false,
-    };
-    machine.actual += row.actual * (grossToPieces ? 144 : 1);
-    machines.set(id, machine);
-    plan.contributors.add(id);
-  }
-  let sharedTarget = 0;
-  for (const { target, contributors } of plans.values()) {
-    if (!target) continue;
-    if (contributors.size > 1) sharedTarget += target;
-    for (const id of contributors) {
-      const machine = machines.get(id)!;
-      if (contributors.size > 1) machine.shared = true;
-      else machine.target += target;
-    }
-  }
-  const rows = Array.from(machines.values())
-    .sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }))
-    .map(m => ({
-      code: m.code, actual: m.actual, target: m.target || null,
-      completion: m.shared ? 'Shared' : pct(ratio(m.actual, m.target)),
-    }));
-  return { rows, sharedTarget };
-}
+import { divisions, fmt } from './model';
+import { machineData, type MachineProps as Props } from './machineData';
 
 export function MachineBreakdown({ stage, snapshot, slots }: Props) {
   const { token: t } = theme.useToken();

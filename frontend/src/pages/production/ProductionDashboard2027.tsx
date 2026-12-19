@@ -6,7 +6,9 @@ import PageHeader from '../../components/shared/PageHeader';
 import { IndustrialLoader } from '../../components/shared/IndustrialLoader';
 import { datePKT, divisions, loadProduction, summarize, views, type Filters, type Snapshot, type View } from '../../components/productionDashboard/model';
 import { TargetRings } from '../../components/productionDashboard/Spotlight';
-import { ProductionOverview, Register } from '../../components/productionDashboard/Output';
+import { MachineOutput } from '../../components/productionDashboard/MachineOutput';
+import { departmentKey } from '../../components/productionDashboard/machineData';
+import { ProductionOverview } from '../../components/productionDashboard/Output';
 import { exportReport, type Mode } from '../../components/productionDashboard/report';
 
 function thisMonth(): Filters {
@@ -21,6 +23,7 @@ export default function ProductionDashboard2027() {
   const [draft, setDraft] = useState(thisMonth);
   const [applied, apply] = useState(draft);
   const [view, setView] = useState<View>('Overview');
+  const [department, setDepartment] = useState('');
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -31,6 +34,7 @@ export default function ProductionDashboard2027() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    setDepartment('');
     setLoading(true);
     setFailed(false);
     // Defer until after Strict Mode's synchronous mount / cleanup cycle.
@@ -46,7 +50,11 @@ export default function ProductionDashboard2027() {
   async function download(mode: Mode) {
     if (!snapshot || loading || failed) return;
     setExporting(mode);
-    try { await exportReport(mode, snapshot, summary, view); }
+    try {
+      const filtered = view === 'Machine Output' && department;
+      const lines = filtered ? snapshot.lines.filter(line => departmentKey(line) === department) : snapshot.lines;
+      await exportReport(mode, { ...snapshot, lines }, filtered ? summarize(lines) : summary, view);
+    }
     catch { message.error('Unable to prepare the production report. Please try again.'); }
     finally { setExporting(undefined); }
   }
@@ -163,10 +171,11 @@ export default function ProductionDashboard2027() {
         <Alert showIcon type="error" message="Unable to load production entries. Use Apply Filters to retry." />
       ) : snapshot && <>
         {snapshot.warnings && <Alert type="warning" showIcon message={snapshot.warnings} />}
-        {!snapshot.lines.length && (view === 'Machine Output' || !summary.stages.length) ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
+        {!snapshot.lines.length && !summary.stages.length ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
+          view === 'Machine Output' ? <MachineOutput snapshot={snapshot} summary={summary} selected={department} select={setDepartment} /> :
           view === 'Department Targets' || !snapshot.lines.length ? <TargetRings summary={summary} snapshot={snapshot} /> :
-          view === 'Machine Output' ? <Register lines={snapshot.lines} /> : <>
-            <ProductionOverview lines={snapshot.lines} summary={summary} expand={() => setView('Machine Output')} />
+          <>
+            <ProductionOverview lines={snapshot.lines} summary={summary} expand={() => { setDepartment(''); setView('Machine Output'); }} />
             <TargetRings summary={summary} snapshot={snapshot} />
           </>}
       </>}
