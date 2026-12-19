@@ -1,0 +1,148 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Alert, App, Button, Card, DatePicker, Empty, Select, Space, theme } from 'antd';
+import { DashboardOutlined, FileExcelOutlined, FilePdfOutlined, FilterOutlined, PrinterOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
+import PageHeader from '../../components/shared/PageHeader';
+import { IndustrialLoader } from '../../components/shared/IndustrialLoader';
+import { datePKT, divisions, loadProduction, summarize, views, type Filters, type Snapshot, type View } from '../../components/productionDashboard/model';
+import { Spotlight, TargetRings } from '../../components/productionDashboard/Spotlight';
+import { OutputChart, Register } from '../../components/productionDashboard/Output';
+import { exportReport, type Mode } from '../../components/productionDashboard/report';
+
+function thisMonth(): Filters {
+  const today = dayjs(datePKT());
+  return { from: today.startOf('month').format('YYYY-MM-DD'), to: today.endOf('month').format('YYYY-MM-DD'),
+    division: 'All', shift: 'All' };
+}
+
+export default function ProductionDashboard2027() {
+  const { token: t } = theme.useToken();
+  const { message } = App.useApp();
+  const [draft, setDraft] = useState(thisMonth);
+  const [applied, apply] = useState(draft);
+  const [view, setView] = useState<View>('Overview');
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [exporting, setExporting] = useState<Mode>();
+  const summary = useMemo(() => summarize(snapshot?.lines ?? [], snapshot?.departments), [snapshot]);
+  const month = thisMonth();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setFailed(false);
+    // Defer until after Strict Mode's synchronous mount / cleanup cycle.
+    const timer = window.setTimeout(() => {
+      loadProduction(applied, signal)
+        .then(data => { if (!signal.aborted) setSnapshot(data); })
+        .catch(() => { if (!signal.aborted) setFailed(true); })
+        .finally(() => { if (!signal.aborted) setLoading(false); });
+    }, 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [applied]);
+
+  async function download(mode: Mode) {
+    if (!snapshot || loading || failed) return;
+    setExporting(mode);
+    try { await exportReport(mode, snapshot, summary, view); }
+    catch { message.error('Unable to prepare the production report. Please try again.'); }
+    finally { setExporting(undefined); }
+  }
+
+  const hasData = view === 'Department Targets' ? summary.stages.length : snapshot?.lines.length;
+  const blocked = loading || failed || !hasData || Boolean(exporting);
+  const selection = snapshot?.filters;
+  const dirty = Object.keys(draft).some(k => draft[k as keyof Filters] !== applied[k as keyof Filters]);
+  return (
+    <main className="pd-2027">
+      <PageHeader title="Production 2027 Dashboard" subtitle="Production Department" icon={<DashboardOutlined />} />
+      <style>{`
+        .pd-2027{display:grid;gap:24px;min-width:0;grid-template-columns:minmax(0,1fr);color:${t.colorText};font-variant-numeric:tabular-nums}
+        .pd-2027 h2{color:${t.colorText};margin:0;font-size:18px;font-weight:700;letter-spacing:-.02em}
+        .pd-2027 small{font-weight:400;color:${t.colorTextSecondary};font-size:${t.fontSizeSM}px}
+        .pd-2027 .pd-label{display:block;font-size:${t.fontSizeSM}px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:${t.colorTextSecondary}}
+        .pd-2027 .pd-surface{min-width:0;border:1px solid ${t.colorBorderSecondary};background:${t.colorBgContainer};box-shadow:${t.boxShadowSecondary};border-radius:18px}
+        .pd-2027 .pd-surface>.ant-card-body{padding:20px}
+        .pd-2027 .pd-between{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+        .pd-2027 .pd-filters{display:grid;grid-template-columns:minmax(220px,1.25fr) minmax(135px,.65fr) minmax(275px,1.4fr) auto;align-items:end;gap:20px}
+        .pd-2027 .pd-filters label{display:grid;gap:6px;min-width:0}
+        .pd-2027 .pd-filters .ant-picker,.pd-2027 .pd-filters .ant-select{width:100%}
+        .pd-2027 .pd-switch{display:flex;gap:5px;border:1px solid ${t.colorBorder};border-radius:28px;background:${t.colorFillAlter};padding:4px;max-width:100%;overflow-x:auto}
+        .pd-2027 .pd-switch button,.pd-2027 .pd-link{font:inherit;font-size:13px;font-weight:600;white-space:nowrap;border-radius:24px;border:1px solid ${t.colorBorder};background:${t.colorBgContainer};color:${t.colorText};padding:7px 14px;cursor:pointer}
+        .pd-2027 .pd-switch button:hover,.pd-2027 .pd-link:hover{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryHover};color:${t.colorPrimaryText}}
+        .pd-2027 .pd-switch button[aria-pressed=true]{background:${t.colorPrimary};border-color:${t.colorPrimary};color:${t.colorTextLightSolid};box-shadow:${t.boxShadowSecondary};font-weight:700}
+        .pd-2027 .pd-switch button:focus-visible,.pd-2027 .pd-link:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
+        .pd-2027 .pd-link{display:inline-flex;align-items:center;gap:6px;color:${t.colorPrimaryText}}
+        .pd-2027 .pd-overview,.pd-2027 .pd-analysis,.pd-2027 .pd-metrics,.pd-2027 .pd-rings{display:grid;gap:24px;min-width:0}
+        .pd-2027 .pd-overview{grid-template-columns:minmax(0, .85fr) minmax(0, 1.3fr)}
+        .pd-2027 .pd-hero{position:relative;overflow:hidden;box-shadow:${t.boxShadowSecondary};border-radius:18px;padding:24px;display:flex;flex-direction:column;justify-content:space-between;gap:24px}
+        .pd-2027 .pd-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+        .pd-2027 .pd-rings{grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr))}
+        .pd-2027 .pd-analysis{grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr)}
+        @media(max-width:1250px){.pd-2027 .pd-analysis{grid-template-columns:minmax(0,1fr)}.pd-2027 .pd-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+        @media(max-width:1000px){.pd-2027 .pd-overview{grid-template-columns:minmax(0,1fr)}}
+        @media(max-width:680px){.pd-2027 .pd-metrics,.pd-2027 .pd-filters{grid-template-columns:minmax(0,1fr)}.pd-2027 .pd-surface>.ant-card-body{padding:16px}}
+      `}</style>
+      <Card className="pd-surface">
+        <div className="pd-between" style={{ marginBottom: t.marginLG }}>
+          <div className="pd-switch" role="group" aria-label="Dashboard view">
+            {views.map(v => <button key={v} aria-pressed={v === view} onClick={() => setView(v)}>{v}</button>)}
+          </div>
+          <Space wrap>
+            <Button icon={<FileExcelOutlined />} disabled={blocked} loading={exporting === 'excel'} onClick={() => download('excel')}>Export Excel</Button>
+            <Button icon={<FilePdfOutlined />} disabled={blocked} loading={exporting === 'pdf'} onClick={() => download('pdf')}>Export PDF</Button>
+            <Button icon={<PrinterOutlined />} disabled={blocked} loading={exporting === 'print'} onClick={() => download('print')}>Print View</Button>
+          </Space>
+        </div>
+        <div className="pd-filters">
+          <label><span className="pd-label">Division</span>
+            <Select aria-label="Division" size="large" value={draft.division}
+              options={[{ label: 'All Divisions', value: 'All' }, ...Object.entries(divisions).map(([value, name]) => ({ value, label: value + ' ' + name }))]}
+              onChange={(division: Filters['division']) => setDraft({ ...draft, division })} />
+          </label>
+          <label><span className="pd-label">Shift</span>
+            <Select aria-label="Shift" size="large" value={draft.shift}
+              options={['All', 'Day', 'Night'].map(value => ({ value, label: value === 'All' ? 'All Shifts' : value }))}
+              onChange={(shift: Filters['shift']) => setDraft({ ...draft, shift })} />
+          </label>
+          <label><span className="pd-label">Date Range{draft.from === month.from && draft.to === month.to && ' · This Month'}</span>
+            <DatePicker.RangePicker size="large" allowClear={false} format="DD MMM YYYY"
+              presets={[{ label: 'This Month', value: [dayjs(month.from), dayjs(month.to)] }]}
+              value={[dayjs(draft.from), dayjs(draft.to)]} onChange={range => {
+                if (range?.[0] && range[1]) setDraft({ ...draft, from: range[0].format('YYYY-MM-DD'), to: range[1].format('YYYY-MM-DD') });
+              }} />
+          </label>
+          <Button type="primary" size="large" icon={<FilterOutlined />} loading={loading}
+            onClick={() => apply({ ...draft })}>Apply Filters</Button>
+        </div>
+        {selection && !loading && !failed && (
+          <div className="pd-between" style={{ marginTop: t.margin }}>
+            <small>{selection.division === 'All' ? 'All Divisions' : divisions[selection.division]} · {selection.shift === 'All' ? 'All Shifts' : selection.shift} · {selection.from} to {selection.to}{dirty && ' · Unapplied changes'}</small>
+            <small>Updated {snapshot.loaded}</small>
+          </div>
+        )}
+      </Card>
+      {loading ? (
+        <Card className="pd-surface" style={{ textAlign: 'center', paddingBlock: 56 }}>
+          <div role="status"><IndustrialLoader size={128} style={{ margin: '0 auto 24px' }} />Loading production and targets…</div>
+        </Card>
+      ) : failed ? (
+        <Alert showIcon type="error" message="Unable to load production entries. Use Apply Filters to retry." />
+      ) : snapshot && <>
+        {snapshot.warnings && <Alert type="warning" showIcon message={snapshot.warnings} />}
+        {!snapshot.lines.length && !(view === 'Department Targets' && summary.stages.length) ? <Card className="pd-surface"><Empty description="No completed entries for these filters." /></Card> :
+          view === 'Department Targets' ? <TargetRings summary={summary} /> :
+          view === 'Machine Output' ? <Register lines={snapshot.lines} /> : <>
+            <Spotlight summary={summary} />
+            <div className="pd-analysis">
+              <OutputChart lines={snapshot.lines} summary={summary} />
+              <Register lines={snapshot.lines} expand={() => setView('Machine Output')} />
+            </div>
+            <TargetRings summary={summary} showAll={() => setView('Department Targets')} />
+          </>}
+      </>}
+    </main>
+  );
+}

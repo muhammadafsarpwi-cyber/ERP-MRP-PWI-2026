@@ -73,6 +73,7 @@ import {
   SerialNumberManagement,
 } from './pages/inventory';
 import Production from './pages/production/Production';
+import ProductionDashboard2027 from './pages/production/ProductionDashboard2027';
 import { DispatchPackagesPage } from './pages/dispatch';
 import {
   CompanyManagement,
@@ -266,6 +267,7 @@ const App: React.FC = () => {
                   <Route path="/procurement/receipts" element={<GoodsReceiptManagement />} />
                   <Route path="/procurement/returns" element={<PurchaseReturnManagement />} />
                   <Route path="/procurement/invoices" element={<PurchaseInvoiceManagement />} />
+                  <Route path="/production/dashboard-2027" element={<ProductionDashboard2027 />} />
                   <Route path="/production/*" element={<Production />} />
                   <Route path="/maintenance" element={<MaintenanceDashboard />} />
                   <Route path="/maintenance/job-cards" element={<JobCardList />} />

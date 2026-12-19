@@ -246,6 +246,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     icon: BuildOutlined,
     color: 'cyan',
     children: [
+      { key: '/production/dashboard-2027', label: 'Production 2027 Dashboard', icon: DashboardOutlined, color: 'primary', permissions: ['manufacturing.dashboard.view'] },
       { key: '/production/dashboard', label: 'Production Dashboard', icon: DashboardOutlined, color: 'cyan', permissions: ['manufacturing.dashboard.view'] },
       { key: '/master-data/machine-tools', label: 'Machine Tools & Components', icon: ToolOutlined, color: 'info', permissions: ['manufacturing.tool_component.view', 'manufacturing.component_change.view'] },
       { key: '/production/open-stock', label: 'Production Item Open Stock', icon: DatabaseOutlined, color: 'cyan', permissions: ['manufacturing.open_stock.view'] },

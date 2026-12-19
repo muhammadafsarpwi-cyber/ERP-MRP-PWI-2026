@@ -121,7 +121,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/procurement/suppliers', '/procurement/requisitions', '/procurement/rfqs',
   '/procurement/quotations', '/procurement/orders', '/procurement/receipts',
   '/procurement/returns', '/procurement/invoices',
-  '/production/dashboard', '/production/open-stock', '/production/entries', '/production/packing', '/production/receiving',
+  '/production/dashboard-2027', '/production/dashboard', '/production/open-stock', '/production/entries', '/production/packing', '/production/receiving',
   '/production/rework-returns',
   '/production/returns', '/production/receiving-report',
   '/production/bom', '/production/routings', '/production/targets',
@@ -206,6 +206,13 @@ function leafEntries(): Array<{ key: string; permissions: string[] }> {
 }
 
 describe('navigationConfig canonical reconciliation', () => {
+  it('opens the Production Department menu with the 2027 dashboard', () => {
+    const group = NAV_ENTRIES.find((entry): entry is NavGroup => isNavGroup(entry) && entry.key === 'production');
+    expect(group?.children[0]).toMatchObject({
+      key: '/production/dashboard-2027', label: 'Production 2027 Dashboard', permissions: ['manufacturing.dashboard.view'],
+    });
+  });
+
   it('places Store 2027 Dashboard directly after Store Dashboard', () => {
     const group = NAV_ENTRIES.find((entry): entry is NavGroup => isNavGroup(entry) && entry.key === 'store');
     expect(group?.children.slice(0, 2).map(child => child.key)).toEqual(['/store/dashboard', '/store/dashboard-2027']);
