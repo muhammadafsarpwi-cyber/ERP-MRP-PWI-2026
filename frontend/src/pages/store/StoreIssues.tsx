@@ -90,6 +90,7 @@ import ArAdminActions, { MIN_AR_REASON_LENGTH } from '../../components/sales/ArA
 import { askQuantityOverride, isQuantityOverrideError } from './components/quantityOverride';
 
 interface SinMasterItem {
+  name?: string;
   id: string;
   weightPerMeter?: number | string | null;
   category?: { name?: string };
@@ -104,17 +105,42 @@ function weightFor(catalog: SinCatalog, line: { itemId?: string }) {
   return Number(catalog.get(line.itemId || '')?.weightPerMeter) || undefined;
 }
 
+function consumptionGroup(catalog: SinCatalog, line: {
+  itemId?: string; itemName?: string; categoryName?: string; itemTypeName?: string; itemType?: string;
+}) {
+  const master = catalog.get(line.itemId || '');
+  const names = [line.itemName, master?.name, line.categoryName, master?.categoryName, master?.category?.name];
+  if (names.some(name => /\b(?:pe[\s_-]*)?liners?\b/i.test(name?.replace(/_/g, ' ') ?? ''))) return 'PE Liner';
+  return issueGroup(line.itemName, master?.category?.name || master?.categoryName || line.categoryName,
+    master?.itemTypeName || master?.itemType || line.itemTypeName || line.itemType);
+}
+
+interface PageInfo {
+  totalPages?: number;
+  total?: number;
+}
+
 async function allSinPages<T extends { id: string }>(path: string, params: Record<string, string>, refresh: boolean) {
   const result = new Map<string, T>();
-  const limit = 500;
+  const limit = path === '/store/material-issues' ? 100 : 500;
+  let totalPages: number | undefined;
+  let total: number | undefined;
   for (let page = 1; ; page++) {
-    const response = await apiService.get<T[] | { data: T[] }>(path,
+    const response = await apiService.get<T[] | (PageInfo & { data: T[]; meta?: PageInfo; pagination?: PageInfo })>(path,
       { ...params, limit, page, ...(refresh ? { nocache: '1' } : {}) }, { useEtag: !refresh });
     const batch = Array.isArray(response) ? response : response.data;
     if (!Array.isArray(batch)) throw new Error('Invalid Store Issue Note lookup response.');
     const before = result.size;
     for (const row of batch) result.set(row.id, row);
-    if (batch.length < limit) return Array.from(result.values());
+    if (!Array.isArray(response)) {
+      const info = response.pagination ?? response.meta;
+      totalPages = response.totalPages ?? info?.totalPages ?? totalPages;
+      total = response.total ?? info?.total ?? total;
+    }
+    // Bare SIN arrays have no page count. A short page can still have a successor.
+    const done = totalPages != null ? page >= totalPages : total != null ? result.size >= total : !batch.length;
+    if (done) return Array.from(result.values());
+    if (!batch.length && totalPages != null) continue;
     if (result.size === before) throw new Error('Repeated Store Issue Note lookup page.');
   }
 }
@@ -146,14 +172,14 @@ interface MaterialIssue {
 async function loadSinRegister(refresh: boolean) {
   const issues = await allSinPages<MaterialIssue>('/store/material-issues', { allDates: 'true' }, refresh);
   // The list endpoint can return headers alone when line enrichment fails.
-  const missing = issues.filter(issue => issue.status === 'POSTED' &&
+  const missing = issues.filter(issue => (issue.status === 'POSTED' || issue.status === 'DRAFT') &&
     (!Array.isArray(issue.lines) || issue.lines.length < Number(issue.lineCount ?? 1)));
   for (let start = 0; start < missing.length; start += 4) {
     await Promise.all(missing.slice(start, start + 4).map(async issue => {
       const response = await apiService.get<MaterialIssue | { data: MaterialIssue }>(`/store/material-issues/${issue.id}`);
       const detail = 'data' in response ? response.data : response;
       if (!Array.isArray(detail.lines) || detail.lines.length < Number(issue.lineCount ?? 1)) {
-        throw new Error('Incomplete posted Store Issue Note.');
+        throw new Error('Incomplete Store Issue Note.');
       }
       issue.lines = detail.lines;
     }));
@@ -1477,14 +1503,9 @@ const StoreIssues: React.FC = () => {
     return filteredData.map((r) => {
       const deptId = r.issuedToDepartmentId || r.departmentId;
       const sectionId = r.sectionId || sectionByDept.get(deptId || '');
-      const lines = (r.lines ?? []).map(ln => {
-        const master = catalog.get(ln.itemId);
-        return {
-          ...ln, weightPerMeter: weightFor(catalog, ln),
-          group: issueGroup(ln.itemName, master?.category?.name || master?.categoryName || ln.categoryName,
-            master?.itemTypeName || master?.itemType || ln.itemTypeName || ln.itemType),
-        };
-      });
+      const lines = (r.lines ?? []).map(ln => ({
+        ...ln, weightPerMeter: weightFor(catalog, ln), group: consumptionGroup(catalog, ln),
+      }));
       const itemSummary = issueItemSummary(lines);
       return {
         id: r.id, departmentId: deptId,
@@ -1521,6 +1542,26 @@ const StoreIssues: React.FC = () => {
   }, [filteredData, catalog, sectionByDept, divisionMap, storeMap, sectionMap, deptMap]);
 
   const stats = useMemo(() => summarizeIssues(registerRows), [registerRows]);
+  const linerDrafts = useMemo(() => view === 'consumption' ? matching.filter(issue =>
+    issue.status === 'DRAFT' && issue.lines?.some(line => consumptionGroup(catalog, line) === 'PE Liner')
+  ).length : 0, [view, matching, catalog]);
+
+  const groupOptions = useMemo(() => {
+    // Match the item and UOM identity used by summarizeIssues, across all posted pages.
+    const keys = new Map(issueGroups.map(label => [label, new Set<string>()] as const));
+    for (const row of registerRows) {
+      if (row.status !== 'POSTED') continue;
+      for (const line of row.lines ?? []) {
+        if (!line.group || line.group === 'Other') continue;
+        keys.get(line.group)?.add(JSON.stringify([line.itemId || line.itemCode || line.itemName,
+          line.uomId || line.uomCode?.trim().toUpperCase() || 'Unknown']));
+      }
+    }
+    return (['All Items', ...issueGroups] as const).map(key => ({
+      key, label: `${key} (${formatSin(key === 'All Items' ? stats.items.length : keys.get(key)!.size)})`,
+    }));
+  }, [registerRows, stats.items.length]);
+
   const rows = useMemo(() => {
     if (view === 'register') return registerRows;
     return registerRows.flatMap(row => {
@@ -1580,7 +1621,8 @@ const StoreIssues: React.FC = () => {
     'code', 'name', 'unit', 'issued', 'meters', 'holding', 'scrap', 'cost', 'vouchers',
   ] as const).map((field, i) => ({
     title: consumptionHeaders[i], key: field, dataIndex: field,
-    width: field === 'name' ? 250 : field === 'unit' ? 80 : 145,
+    width: [145, 270, 80, 150, 145, 155, 145, 160, 130][i],
+    ellipsis: field === 'name' || field === 'code',
     align: i >= 3 ? 'right' : 'left',
     sorter: (a, b) => i >= 3 ? Number(a[field]) - Number(b[field]) : String(a[field]).localeCompare(String(b[field])),
     render: (value: string | number | null) => (
@@ -2273,22 +2315,25 @@ const StoreIssues: React.FC = () => {
             </div>
           </div>
           {view === 'consumption' ? (
-            <div style={{ display: 'grid', gap: token.marginLG, minWidth: 0, fontVariantNumeric: 'tabular-nums' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: token.marginLG, minWidth: 0, fontVariantNumeric: 'tabular-nums' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: token.marginLG }}>
                 <SinPillGroup label="Consumption group" value={group} onChange={setGroup}
-                  options={(['All Items', ...issueGroups] as const).map(key => ({ key, label: key }))} />
+                  options={groupOptions} />
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginXS }}>
                   {issueGroups.map(label => (
                     <span key={label} style={{ borderRadius: 999, padding: `${token.paddingXXS}px ${token.paddingSM}px`,
                       background: token.colorPrimaryBg, border: `1px solid ${token.colorPrimaryBorder}`,
                       color: token.colorPrimaryText, fontSize: token.fontSizeSM }}>
                       {label} <strong>PKR {formatSin(stats.groups[label])}</strong>
+                      {label === 'PE Liner' && stats.groups[label] === 0 && linerDrafts > 0 && (
+                        <span style={{ color: token.colorTextSecondary }}> · {formatSin(linerDrafts)} {linerDrafts === 1 ? 'Draft' : 'Drafts'}</span>
+                      )}
                       {label === 'PE Liner' && stats.linerMeters != null && <strong> · {formatSin(stats.linerMeters)} M</strong>}
                     </span>
                   ))}
                 </div>
               </div>
-              <Table<Consumption> size="small" rowKey="key" columns={consumptionColumns} dataSource={consumption.items}
+              <Table<Consumption> tableLayout="fixed" style={{ minWidth: 0 }} size="small" rowKey="key" columns={consumptionColumns} dataSource={consumption.items}
                 loading={loading} scroll={{ x: 1380 }} pagination={{ pageSize: 12, showTotal: t => `${t} items` }}
                 locale={{ emptyText: 'No posted items match these filters.' }}
                 summary={() => (
