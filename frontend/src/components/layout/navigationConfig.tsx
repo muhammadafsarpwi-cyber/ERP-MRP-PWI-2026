@@ -236,7 +236,6 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/master-data/uom-conversions', label: 'UOM Conversions', icon: SwapOutlined, color: 'info', permissions: ['uom_conversion.view'] },
       { key: '/master-data/machines', label: 'Machine Master', icon: ToolOutlined, color: 'info', permissions: ['manufacturing.machine.view'] },
       { key: '/master-data/operations', label: 'Operations', icon: SettingOutlined, color: 'info', permissions: ['manufacturing.operation.view'] },
-      { key: '/master-data/machine-tools', label: 'Machine Tools & Components', icon: ToolOutlined, color: 'info', permissions: ['manufacturing.tool_component.view', 'manufacturing.component_change.view'] },
       { key: '/production/targets', label: 'Machine Targets', icon: AimOutlined, color: 'info', permissions: ['manufacturing.machine_target.view'] },
     ],
   },
@@ -248,6 +247,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     color: 'cyan',
     children: [
       { key: '/production/dashboard', label: 'Production Dashboard', icon: DashboardOutlined, color: 'cyan', permissions: ['manufacturing.dashboard.view'] },
+      { key: '/master-data/machine-tools', label: 'Machine Tools & Components', icon: ToolOutlined, color: 'info', permissions: ['manufacturing.tool_component.view', 'manufacturing.component_change.view'] },
       { key: '/production/open-stock', label: 'Production Item Open Stock', icon: DatabaseOutlined, color: 'cyan', permissions: ['manufacturing.open_stock.view'] },
       { key: '/production/receiving', label: 'Daily Raw Material Receiving', icon: InboxOutlined, color: 'success', permissions: ['manufacturing.material_receiving.view'] },
       { key: '/production/entries', label: 'Daily Production Entry', icon: EditOutlined, color: 'cyan', permissions: ['manufacturing.production.entries.view'] },

@@ -18,16 +18,38 @@ export interface ComponentLifeSpec {
  * active, non-deleted `production_entries`.
  * Shared across Active Tools, Tool Life History, Change History, and Monthly Consumption.
  */
+type ToolCounters = Map<string, number> & { byRun?: Map<string, number> };
+
 export async function fetchLiveMachineCounters(
   manager: EntityManager | undefined,
   companyId: string,
   machineIds: string[],
-): Promise<Map<string, number>> {
-  const counters = new Map<string, number>();
+  runs: Array<{ id: string }> = [],
+): Promise<ToolCounters> {
+  const counters: ToolCounters = new Map();
   const uniqueMachineIds = [...new Set(machineIds.filter(Boolean))];
-  if (!uniqueMachineIds.length || typeof manager?.query !== 'function') {
-    return counters;
+  if (typeof manager?.query !== 'function') return counters;
+  // Legacy SIN counters can include the installation day. Read single-mount
+  // windows directly so backfilled entries cannot leak across a replacement.
+  // Remounted tools keep their recorded session totals and standby gaps.
+  const ids = runs.map(r => r.id).filter(Boolean);
+  if (ids.length) {
+    const totals = await manager.query(
+      `SELECT cc.id, COALESCE(SUM(pe.actual_quantity), 0)::numeric(19,4) AS qty
+         FROM component_changes cc
+         LEFT JOIN production_entries pe ON pe.company_id = cc.company_id
+          AND pe.machine_id = cc.machine_id AND pe.is_active AND pe.deleted_at IS NULL
+          AND pe.entry_date >= cc.change_date
+          AND pe.entry_date <= (COALESCE(cc.closed_at, NOW()) AT TIME ZONE 'Asia/Karachi')::date
+        WHERE cc.company_id = $1 AND cc.id = ANY($2::uuid[]) AND cc.is_active
+          AND cc.store_issue_id IS NOT NULL AND cc.lifecycle_status IN ('ACTIVE', 'CLOSED')
+          AND COALESCE(jsonb_array_length(cc.mounting_sessions), 0) <= 1
+        GROUP BY cc.id`,
+      [companyId, ids],
+    );
+    counters.byRun = new Map(totals.map((r: { id: string; qty: string }) => [r.id, Number(r.qty)]));
   }
+  if (!uniqueMachineIds.length) return counters;
 
   const rows = await manager.query(
     `SELECT machine_id, COALESCE(SUM(actual_quantity), 0)::numeric(19,4) AS counter_value
@@ -59,9 +81,11 @@ export function computeChangeCumulativeLife(
     | 'productionCounterAfter'
     | 'accumulatedLifeBeforeCurrentSession'
     | 'productionSincePrevious'
-  >,
-  liveCounters: Map<string, number>,
+  > & { id?: string },
+  liveCounters: ToolCounters,
 ): number {
+  const windowTotal = change.id ? liveCounters.byRun?.get(change.id) : undefined;
+  if (windowTotal !== undefined) return windowTotal;
   const installCounter = numOrNull(change.productionCounterAfter);
   const priorAccumulated = numOrNull(change.accumulatedLifeBeforeCurrentSession) ?? 0;
   const storedLife = numOrNull(change.productionSincePrevious);

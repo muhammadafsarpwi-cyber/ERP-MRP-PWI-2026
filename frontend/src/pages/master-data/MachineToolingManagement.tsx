@@ -116,6 +116,10 @@ const DISPOSITION_LABELS: Record<string, string> = {
   RETAINED: 'Retained',
   OTHER: 'Other',
 };
+const closedDay = (value?: string | null) => value
+  ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Karachi' }).format(new Date(value)) : null;
+const replacementLabel = (note?: string | null) =>
+  note === 'Holding (Reusable)' || note === 'Scrapped / Replaced' ? note : null;
 const DISPOSITION_COLORS: Record<string, string> = {
   RETURN_TO_STORE: 'geekblue', SENT_FOR_REWORK: 'orange', SCRAPPED: 'red', LOST: 'magenta', RETAINED: 'gold', OTHER: 'default',
 };
@@ -192,6 +196,7 @@ interface ChangeRec {
   uomCode?: string | null;
   isLiveActive?: boolean;
   closedAt?: string | null;
+  dispositionNote?: string | null;
   lifecycleStatus?: string | null;
   reason: string | null;
   conditionStatus: string | null; remarks: string | null; changedAt?: string | null; isActive: boolean;
@@ -1805,6 +1810,7 @@ const MachineToolingManagement: React.FC = () => {
   // Tooling Change History Column Visibility
   const DEFAULT_TOOLING_CHG_COLUMNS: Record<string, boolean> = {
     date: true,
+    closedDate: true,
     machine: true,
     component: true,
     toolChange: true,
@@ -1815,6 +1821,7 @@ const MachineToolingManagement: React.FC = () => {
   };
   const TOOLING_CHG_COLUMN_LABELS: Record<string, string> = {
     date: 'Date & Time',
+    closedDate: 'Closed Date',
     machine: 'Machine',
     component: 'Component',
     toolChange: 'Tool Change',
@@ -1836,6 +1843,14 @@ const MachineToolingManagement: React.FC = () => {
     {
       title: 'Date', key: 'date', width: 112, sorter: true,
       render: (_, r) => renderDateValue(r.changeDate, r.changeTime),
+    },
+    {
+      title: 'Closed Date', key: 'closedDate', width: 162,
+      render: (_, r) => <div style={{ fontVariantNumeric: 'tabular-nums', color: token.colorText }}>
+        {closedDay(r.closedAt) || '—'}
+        {r.closedAt && replacementLabel(r.dispositionNote) &&
+          <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{r.dispositionNote}</div>}
+      </div>,
     },
     {
       title: 'Machine', key: 'machine', width: 138,
@@ -2845,7 +2860,7 @@ const MachineToolingManagement: React.FC = () => {
     },
     {
       title: 'Closed Date', key: 'removed', width: 125,
-      render: (_, r) => renderDateValue(r.removeDate),
+      render: (_, r) => renderDateValue(r.removeDate || closedDay(r.closedAt)),
     },
     {
       title: 'Production Life', key: 'life', width: 205, sorter: true,
@@ -2898,7 +2913,7 @@ const MachineToolingManagement: React.FC = () => {
       render: (_, r) =>
         r.dispositionType ? (
           <Tooltip title={r.dispositionNote || `Disposition of tool ${r.toolCode}`}>
-            <Tag color={DISPOSITION_COLORS[r.dispositionType] ?? 'default'}>{DISPOSITION_LABELS[r.dispositionType] ?? r.dispositionType}</Tag>
+            <Tag color={DISPOSITION_COLORS[r.dispositionType] ?? 'default'}>{replacementLabel(r.dispositionNote) ?? DISPOSITION_LABELS[r.dispositionType] ?? r.dispositionType}</Tag>
           </Tooltip>
         ) : EMPTY,
     },
@@ -3755,6 +3770,7 @@ const MachineToolingManagement: React.FC = () => {
         columns: [
           { header: '#', key: 'seq', align: 'center', widthWeight: 0.45 },
           { header: 'Change Date', key: 'changeDate', widthWeight: 0.85 },
+          { header: 'Closed Date', key: 'closedDate', widthWeight: 0.85 },
           { header: 'Machine', key: 'machine', widthWeight: 1.4 },
           { header: 'Component', key: 'component', widthWeight: 1.4 },
           { header: 'Old Tool', key: 'oldTool', widthWeight: 0.95 },
@@ -3767,6 +3783,7 @@ const MachineToolingManagement: React.FC = () => {
         rows: rows.map((r, idx) => ({
           seq: idx + 1,
           changeDate: fmtDate(r.changeDate),
+          closedDate: fmtDate(closedDay(r.closedAt)),
           machine: fmtMachine(r.machine),
           component: r.component ? `${r.component.componentCode} — ${r.component.componentName}` : '—',
           oldTool: r.oldToolCode || '—',
@@ -6273,6 +6290,7 @@ const MachineToolingManagement: React.FC = () => {
                 <ERPTable
                   columns={[
                     { title: 'Date', key: 'date', width: 120, render: (_, r) => renderDateValue(r.changeDate, r.changeTime) },
+                    { title: 'Closed Date', key: 'closedDate', width: 120, render: (_, r) => renderDateValue(closedDay(r.closedAt)) },
                     { title: 'Machine', key: 'machine', width: 110, render: (_, r) => <Tag color="geekblue" style={{ margin: 0, fontWeight: 600 }}>{r.machine?.machineCode ?? '—'}</Tag> },
                     { title: 'Tool', key: 'tool', width: 185, render: (_, r) => `${r.oldToolCode || '—'} → ${r.newToolCode}` },
                     { title: 'Counter Before', key: 'cb', width: 120, align: 'right', render: (_, r) => fmtNum(r.productionCounterBefore) },

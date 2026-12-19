@@ -124,7 +124,7 @@ export class ComponentChangeService {
           c.lifecycleStatus !== ToolLifecycleStatus.CLOSED,
       )
       .map((c) => c.machineId);
-    const liveCounters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds);
+    const liveCounters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds, rows);
 
     const data = rows.map((c) => this.enrichChangeWithLiveLife(c, liveCounters));
     return { data, total, page, limit };
@@ -173,9 +173,9 @@ export class ComponentChangeService {
       (change.closedAt === null || change.closedAt === undefined) &&
       change.lifecycleStatus !== ToolLifecycleStatus.STANDBY &&
       change.lifecycleStatus !== ToolLifecycleStatus.CLOSED;
-    const liveCounters = isLiveActive
-      ? await fetchLiveMachineCounters(this.changeRepo.manager, companyId, [change.machineId])
-      : new Map<string, number>();
+    const liveCounters = await fetchLiveMachineCounters(
+      this.changeRepo.manager, companyId, isLiveActive ? [change.machineId] : [], [change],
+    );
     return this.enrichChangeWithLiveLife(change, liveCounters);
   }
 
@@ -598,7 +598,7 @@ export class ComponentChangeService {
           c.lifecycleStatus !== ToolLifecycleStatus.CLOSED,
       )
       .map((c) => c.machineId);
-    const liveCounters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds);
+    const liveCounters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds, changes);
     const { invCostMap, latestGrnPriceMap } = await this.loadCostLookups(companyId, changes);
 
     const groups = new Map<string, any>();
@@ -789,7 +789,7 @@ export class ComponentChangeService {
 
     const activeChanges = await qb.getMany();
     const activeMachineIds = activeChanges.map((c) => c.machineId);
-    const liveCounters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds);
+    const liveCounters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds, activeChanges);
     const { invCostMap, latestGrnPriceMap } = await this.loadCostLookups(companyId, activeChanges);
 
     const now = new Date();

@@ -693,7 +693,7 @@ export class MachineComponentService implements OnModuleInit {
       ]),
     );
 
-    const liveCounters = await fetchLiveMachineCounters(mgr, companyId, allScopeMachineIds);
+    const liveCounters = await fetchLiveMachineCounters(mgr, companyId, allScopeMachineIds, changes);
 
     const enrichedChanges = changes.map((c) => {
       const currentLifeQty = computeChangeCumulativeLife(c, liveCounters);

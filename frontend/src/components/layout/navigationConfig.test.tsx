@@ -330,6 +330,7 @@ describe('navigationConfig canonical reconciliation', () => {
       { url: '/sales/orders', open: 'sales', active: '/sales/orders' },
       { url: '/procurement/orders', open: 'procurement', active: '/procurement/orders' },
       { url: '/production/routings', open: 'production', active: '/production/routings' },
+      { url: '/master-data/machine-tools', open: 'production', active: '/master-data/machine-tools' },
       { url: '/maintenance/job-cards', open: 'maintenance', active: '/maintenance/job-cards' },
       { url: '/maintenance/job-cards?statuses=OPEN,ASSIGNED', open: 'maintenance', active: '/maintenance/job-cards?statuses=OPEN,ASSIGNED' },
       { url: '/maintenance/job-cards?statuses=IN_PROGRESS,ON_HOLD,WAITING_FOR_PARTS', open: 'maintenance', active: '/maintenance/job-cards?statuses=IN_PROGRESS,ON_HOLD,WAITING_FOR_PARTS' },

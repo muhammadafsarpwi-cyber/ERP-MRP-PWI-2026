@@ -52,6 +52,18 @@ import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { expandToolSlots, localDateKey, slotKey } from '../../store/services/store-posting.util';
 
+// Only these labels describe the first/default position. Unit 2 and named
+// positions remain independent even when they share the same store item.
+const equivalentSlots = (label?: string | null) => {
+  const first = ['', 'COMPLETE SET', 'UNIT 1'];
+  const key = slotKey(label);
+  return first.includes(key) ? first : [key];
+};
+const slotPredicate = "UPPER(BTRIM(COALESCE(cc.slot_label, ''))) IN (:...slots)";
+const previousDay = (day: string) => new Date(Date.parse(day + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+const endBeforeIssue = (day: string) => new Date(Date.parse(day + 'T00:00:00+05:00') - 1);
+const pktDay = (date: Date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Karachi' }).format(date);
+
 /** Who is acting on a tool run (built only from the authenticated request). */
 export interface ToolRunActorContext {
   userId?: string | null;
@@ -297,44 +309,54 @@ export class ToolLifecycleService implements OnModuleInit {
         throw new BadRequestException(`Machine for Store Issue Note ${issueNumber} was not found or is inactive.`);
       }
       result.machineCode = result.machineCode || machine.machineCode;
-      const currentCounter = await this.counterAtWith(em, companyId, machine.id, normalizedDate);
+      const currentCounter = await this.counterAtWith(em, companyId, machine.id, previousDay(normalizedDate));
 
       for (const line of machineLines) {
         const item = await itemRepo.findOne({ where: { id: line.itemId, companyId } });
         if (!item) continue;
         const component = await this.ensureComponentForIssue(componentRepo, companyId, machine, item, line.uomId, issueNumber, userId);
         const hasOldReturn = Number(line.oldItemReturnedQty || 0) > 0;
-        const oldReturnHolding = hasOldReturn && line.oldItemReturnCondition === 'HOLDING';
+        const oldReturnHolding = line.oldItemReturnCondition === 'HOLDING';
         const slots = expandToolSlots(line.slotLabel, Number(line.quantity || 0));
 
         for (const slot of slots) {
-          const key = slotKey(slot);
-
-          // 2. Close the open run on this machine + component + slot.
-          const previousActive = await changeRepo
+          const position = { companyId, machineId: machine.id, componentId: component.id,
+            itemId: item.id, slots: equivalentSlots(slot) };
+          const sameItem = `cc.company_id = :companyId AND cc.machine_id = :machineId
+            AND (cc.component_id = :componentId OR cc.component_id IN
+              (SELECT mc.id FROM machine_components mc WHERE mc.company_id = :companyId AND mc.item_id = :itemId))
+            AND cc.is_active = true AND ${slotPredicate}`;
+          const prior = await changeRepo
             .createQueryBuilder('cc')
             .setLock('pessimistic_write')
-            .where('cc.company_id = :companyId AND cc.machine_id = :machineId AND cc.component_id = :componentId', {
-              companyId,
-              machineId: machine.id,
-              componentId: component.id,
-            })
-            .andWhere('cc.is_active = true AND cc.closed_at IS NULL')
-            .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = :key`, { key })
-            .getOne();
+            .where(sameItem, position)
+            .andWhere("cc.closed_at IS NULL AND cc.lifecycle_status = 'ACTIVE'")
+            .orderBy('cc.change_date', 'ASC').addOrderBy('cc.changed_at', 'ASC')
+            .getMany();
+          const previousActive = prior[prior.length - 1];
+          if (previousActive && previousActive.changeDate > normalizedDate) {
+            throw new BadRequestException(`A later run already exists for ${item.itemCode} on ${machine.machineCode}.`);
+          }
 
           let closedRunNumber: number | null = null;
-          if (previousActive) {
-            this.closeRunForReplacement(previousActive, {
+          for (const [index, run] of prior.entries()) {
+            const nextDate = prior[index + 1]?.changeDate ?? normalizedDate;
+            const closingCounter = nextDate === normalizedDate ? currentCounter
+              : await this.counterAtWith(em, companyId, machine.id, previousDay(nextDate));
+            if (run.storeIssueId && (run.mountingSessions?.length ?? 0) <= 1) {
+              run.productionCounterAfter = String(await this.counterAtWith(em, companyId, machine.id, previousDay(run.changeDate)));
+            }
+            this.closeRunForReplacement(run, {
               machineCode: machine.machineCode,
-              closingCounter: currentCounter,
+              closingCounter,
+              closedAt: endBeforeIssue(nextDate),
               issueNumber,
               hasOldReturn,
               oldReturnHolding,
               userId,
             });
-            await changeRepo.save(previousActive);
-            closedRunNumber = previousActive.runNumber ?? null;
+            await changeRepo.save(run);
+            closedRunNumber = run.runNumber ?? null;
             result.closedCount++;
           }
 
@@ -343,13 +365,7 @@ export class ToolLifecycleService implements OnModuleInit {
             .createQueryBuilder('cc')
             .select('COALESCE(MAX(cc.run_number), 0)', 'maxRun')
             .addSelect('COUNT(*)', 'cnt')
-            .where('cc.company_id = :companyId AND cc.machine_id = :machineId AND cc.component_id = :componentId', {
-              companyId,
-              machineId: machine.id,
-              componentId: component.id,
-            })
-            .andWhere('cc.is_active = true')
-            .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = :key`, { key })
+            .where(sameItem, position)
             .getRawOne();
           const runNumber = Math.max(Number(maxRow?.maxRun || 0), Number(maxRow?.cnt || 0)) + 1;
           const codeParts = [item.itemCode, slot, `Run #${runNumber}`].filter(Boolean);
@@ -423,6 +439,7 @@ export class ToolLifecycleService implements OnModuleInit {
       oldReturnHolding?: boolean;
       userId?: string;
       closeReason?: string;
+      closedAt?: Date;
     },
   ): void {
     const installCounter = numOrNull(run.productionCounterAfter) ?? 0;
@@ -438,11 +455,12 @@ export class ToolLifecycleService implements OnModuleInit {
           ? `Replaced by new issue ${opts.issueNumber} (Old Returned to Holding, reusable)`
           : `Replaced by new issue ${opts.issueNumber} (Old Returned Scrap)`
         : `Replaced by new issue ${opts.issueNumber}`);
-    const closedAtIso = new Date().toISOString();
+    const closedAtIso = (opts.closedAt ?? new Date()).toISOString();
 
     if (sessions.length > 0 && !sessions[sessions.length - 1].unmountedAt) {
       sessions[sessions.length - 1] = {
         ...sessions[sessions.length - 1],
+        startCounter: installCounter,
         unmountedAt: closedAtIso,
         endCounter: closingCounter,
         sessionProduction: sessionProd,
@@ -469,13 +487,14 @@ export class ToolLifecycleService implements OnModuleInit {
     run.productionSincePrevious = String(totalAccumulated);
     run.mountingSessions = sessions;
     run.lifecycleStatus = ToolLifecycleStatus.CLOSED;
-    run.closedAt = new Date();
+    run.closedAt = new Date(closedAtIso);
     run.conditionStatus = opts.hasOldReturn ? 'USED' : run.conditionStatus || 'USED';
-    run.dispositionType = opts.hasOldReturn
-      ? opts.oldReturnHolding
-        ? 'RETURN_TO_STORE'
-        : 'SCRAPPED'
-      : run.dispositionType || 'RETURN_TO_STORE';
+    if (opts.issueNumber) {
+      run.dispositionType = opts.oldReturnHolding ? 'RETURN_TO_STORE' : 'SCRAPPED';
+      run.dispositionNote = opts.oldReturnHolding ? 'Holding (Reusable)' : 'Scrapped / Replaced';
+    } else {
+      run.dispositionType = run.dispositionType || 'RETURN_TO_STORE';
+    }
     run.reason = closeReason;
     run.updatedBy = opts.userId ?? null;
   }
@@ -610,11 +629,13 @@ export class ToolLifecycleService implements OnModuleInit {
       this.changeRepo.manager,
       companyId,
       rows.map((r) => r.machine_id),
+      rows,
     );
 
     const data = rows.map((r) => {
       const total = computeChangeCumulativeLife(
         {
+          id: r.id,
           machineId: r.machine_id,
           closedAt: r.closed_at,
           lifecycleStatus: r.lifecycle_status,
@@ -709,7 +730,7 @@ export class ToolLifecycleService implements OnModuleInit {
       .where('cc.company_id = :companyId', { companyId: run.companyId })
       .andWhere('cc.machine_id = :machineId', { machineId: run.machineId })
       .andWhere('cc.component_id = :componentId', { componentId: run.componentId })
-      .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = UPPER(COALESCE(:slot, ''))`, { slot: run.slotLabel ?? null })
+      .andWhere(slotPredicate, { slots: equivalentSlots(run.slotLabel) })
       .andWhere('cc.is_active = true')
       .andWhere('cc.closed_at IS NULL');
     if (excludeId) qb.andWhere('cc.id <> :excludeId', { excludeId });
@@ -848,7 +869,7 @@ export class ToolLifecycleService implements OnModuleInit {
           .where('cc.company_id = :companyId', { companyId })
           .andWhere('cc.machine_id = :machineId', { machineId: run.machineId })
           .andWhere('cc.component_id = :componentId', { componentId: run.componentId })
-          .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = UPPER(COALESCE(:slot, ''))`, { slot: run.slotLabel ?? null })
+          .andWhere(slotPredicate, { slots: equivalentSlots(run.slotLabel) })
           .andWhere('cc.is_active = true')
           .andWhere('cc.closed_at IS NOT NULL')
           .andWhere('cc.id <> :id', { id: run.id })
@@ -901,7 +922,7 @@ export class ToolLifecycleService implements OnModuleInit {
         const d = String(input.issuedDate).slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new BadRequestException('Issued Date must be a valid date (YYYY-MM-DD).');
         if (d !== String(run.changeDate).slice(0, 10)) {
-          const counter = await this.counterAtWith(manager, companyId, machine.id, d);
+          const counter = await this.counterAtWith(manager, companyId, machine.id, run.storeIssueId ? previousDay(d) : d);
           changes.push(`issued date ${String(run.changeDate).slice(0, 10)} -> ${d}`);
           run.changeDate = d;
           run.productionCounterAfter = String(counter);
@@ -919,7 +940,7 @@ export class ToolLifecycleService implements OnModuleInit {
             .where('cc.company_id = :companyId', { companyId })
             .andWhere('cc.machine_id = :machineId', { machineId: run.machineId })
             .andWhere('cc.component_id = :componentId', { componentId: run.componentId })
-            .andWhere(`UPPER(COALESCE(cc.slot_label, '')) = UPPER(COALESCE(:slot, ''))`, { slot: run.slotLabel ?? null })
+            .andWhere(slotPredicate, { slots: equivalentSlots(run.slotLabel) })
             .andWhere('cc.is_active = true')
             .andWhere('cc.run_number = :n', { n })
             .andWhere('cc.id <> :id', { id: run.id })
@@ -967,21 +988,11 @@ export class ToolLifecycleService implements OnModuleInit {
     });
     if (activeRuns.length === 0) return 0;
 
-    const rows = await this.changeRepo.manager.query(
-      `SELECT COALESCE(SUM(actual_quantity), 0)::numeric(19,4) AS counter_value
-         FROM production_entries
-        WHERE company_id = $1 AND machine_id = $2 AND is_active = TRUE AND deleted_at IS NULL`,
-      [companyId, machineId],
-    );
-    const derived = numOrNull(rows[0]?.counter_value) ?? 0;
-
+    const counters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, [machineId], activeRuns);
     for (const run of activeRuns) {
-      const installCounter = numOrNull(run.productionCounterAfter) ?? 0;
-      const priorAccumulated = numOrNull(run.accumulatedLifeBeforeCurrentSession) ?? 0;
-      const currentSessionUsed = Math.max(0, derived - installCounter);
-      const liveTotal = Number((priorAccumulated + currentSessionUsed).toFixed(4));
-      run.productionSincePrevious = String(liveTotal);
-      await this.changeRepo.save(run);
+      const life = computeChangeCumulativeLife(run, counters);
+      await this.changeRepo.update({ id: run.id, companyId, closedAt: IsNull(), lifecycleStatus: ToolLifecycleStatus.ACTIVE },
+        { productionSincePrevious: String(life) });
     }
     return activeRuns.length;
   }
@@ -1329,6 +1340,7 @@ export class ToolLifecycleService implements OnModuleInit {
         this.changeRepo.manager,
         companyId,
         changes.map((c) => c.machineId),
+        changes,
       ),
       fetchComponentLifeSpecs(this.changeRepo.manager, companyId),
     ]);
@@ -1439,7 +1451,7 @@ export class ToolLifecycleService implements OnModuleInit {
         installCounter,
         derivedCounter: derived,
         accumulatedLifeBeforeCurrentSession: priorAccumulated,
-        currentSessionProduction: currentSessionUsed,
+        currentSessionProduction: counters.byRun?.get(c.id) ?? currentSessionUsed,
         usedByInstalled: usedUnit,
         usedPieces: used,
         lifeUnit,
@@ -1632,9 +1644,9 @@ export class ToolLifecycleService implements OnModuleInit {
       relations: ['machine', 'component', 'component.item', 'component.uom', 'jobCard', 'storeIssue', 'changedByUser'],
     });
     if (!change || !change.isActive) throw new NotFoundException(`Change '${changeId}' not found in this company`);
-    const derived = await this.currentCounter(companyId, change.machineId);
-    const installCounter = numOrNull(change.productionCounterAfter);
-    const used = installCounter !== null ? derived - installCounter : derived;
+    const counters = await fetchLiveMachineCounters(this.changeRepo.manager, companyId, [change.machineId], [change]);
+    const derived = counters.get(change.machineId) ?? 0;
+    const used = computeChangeCumulativeLife(change, counters);
     const expected = numOrNull((change.component as any)?.expectedLifeQuantity);
     return {
       ...change,
@@ -1750,7 +1762,7 @@ export class ToolLifecycleService implements OnModuleInit {
     // Derive live counters for any ACTIVE rows included in the report so current life is always live
     const activeMachineIds = changes.filter((c) => c.closedAt === null).map((c) => c.machineId);
     const [liveCounters, lifeSpecs] = await Promise.all([
-      fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds),
+      fetchLiveMachineCounters(this.changeRepo.manager, companyId, activeMachineIds, changes),
       fetchComponentLifeSpecs(this.changeRepo.manager, companyId),
     ]);
 
@@ -1795,7 +1807,7 @@ export class ToolLifecycleService implements OnModuleInit {
         oldToolCode: c.oldToolCode,
         installDate: c.changeDate,
         installTime: c.changeTime,
-        removeDate: c.closedAt ? new Date(c.closedAt).toISOString().slice(0, 10) : null,
+        removeDate: c.closedAt ? pktDay(new Date(c.closedAt)) : null,
         installCounter,
         removalCounter,
         productionLife,
@@ -2000,7 +2012,7 @@ export class ToolLifecycleService implements OnModuleInit {
    * Recalculates and persists install counters (`production_counter_after`), `change_date`,
    * `mounting_sessions` window counters/production, and cumulative `production_since_previous`
    * across Store-Issue-linked and active/standby/closed `component_changes` using explicit
-   * per-session date windows (`entry_date > startDate` and `entry_date <= endDate`).
+   * SIN windows include the issue date and end before the replacement date.
    */
   async recalculateLinkedToolRuns(options?: {
     companyId?: string;
@@ -2124,8 +2136,11 @@ export class ToolLifecycleService implements OnModuleInit {
         for (let idx = 0; idx < sessions.length; idx++) {
           const s = sessions[idx];
           const sMachId = s.machineId || r.machine_id;
-          const sStart = String(s.mountedAt || targetDate).slice(0, 10);
-          const sEnd = s.unmountedAt ? String(s.unmountedAt).slice(0, 10) : null;
+          const mountDay = String(s.mountedAt || targetDate).slice(0, 10);
+          const sStart = idx === 0 && r.store_issue_id ? previousDay(mountDay) : mountDay;
+          const closeDay = r.closed_at ? pktDay(new Date(r.closed_at)) : null;
+          const unmounted = s.unmountedAt ? String(s.unmountedAt).slice(0, 10) : null;
+          const sEnd = closeDay && (!unmounted || closeDay < unmounted) ? closeDay : unmounted;
           const w = await queryWindowStats(r.company_id, sMachId, sStart, sEnd);
           const sessionProd = Number(w.windowProduction.toFixed(4));
           if (
@@ -2152,17 +2167,15 @@ export class ToolLifecycleService implements OnModuleInit {
         newLife = Number((priorSum + activeWindowProd).toFixed(4));
       } else {
         // Single-session run: bounded window from mount/install date to unmount/closed date (or NOW if active)
-        const closedDate = !isActive && r.closed_at ? new Date(r.closed_at).toISOString().slice(0, 10) : null;
-        const w = await queryWindowStats(r.company_id, r.machine_id, targetDate, closedDate);
+        const closedDate = !isActive && r.closed_at ? pktDay(new Date(r.closed_at)) : null;
+        const w = await queryWindowStats(r.company_id, r.machine_id, r.store_issue_id ? previousDay(targetDate) : targetDate, closedDate);
 
         if (r.store_issue_id) {
           newAfter = w.counterAtStart;
-          if (isActive) {
-            newLife = Number(w.windowProduction.toFixed(4));
-          } else if (newBefore !== null) {
-            newLife = Number(Math.max(0, newBefore - newAfter).toFixed(4));
-          } else {
-            newLife = Number(w.windowProduction.toFixed(4));
+          newLife = Number(w.windowProduction.toFixed(4));
+          if (closedDate) {
+            newBefore = w.counterAtEnd;
+            newAccumulatedBeforeCurrent = newLife;
           }
         } else if (isActive) {
           // Manual install without Store Issue: preserve manual installCounter when set, else derive
@@ -2174,11 +2187,16 @@ export class ToolLifecycleService implements OnModuleInit {
 
         if (r.store_issue_id && sessions.length === 1) {
           const s0 = sessions[0];
+          if (closedDate && (Number(s0.endCounter) !== newBefore || Number(s0.sessionProduction) !== newLife)) {
+            s0.endCounter = newBefore;
+            s0.sessionProduction = newLife;
+            sessionsChanged = true;
+          }
           const timePart = typeof s0.mountedAt === 'string' && s0.mountedAt.includes('T')
             ? s0.mountedAt.slice(10)
             : 'T00:00:00';
           const expectedMountedAt = `${targetDate}${timePart}`;
-          const expectedReason = r.issue_number ? `Issued via ${r.issue_number}` : s0.reason;
+          const expectedReason = isActive && r.issue_number ? `Issued via ${r.issue_number}` : s0.reason;
           if (
             s0.mountedAt !== expectedMountedAt ||
             Number(s0.startCounter) !== newAfter ||
