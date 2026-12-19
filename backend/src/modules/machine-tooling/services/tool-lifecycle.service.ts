@@ -8,7 +8,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, IsNull, Repository } from 'typeorm';
+import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import {
   ComponentChange,
   MountingSessionRecord,
@@ -47,7 +47,7 @@ import {
   usedInLifeUnit,
 } from './component-life-alarm.util';
 import { ensureComponentLifePmSchema } from '../../maintenance/services/maintenance-store-link.schema';
-import { classifyComponentType } from './component-type-classifier';
+import { classifyComponentType, isGeneralAllocation, isSinToolingItem } from './component-type-classifier';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { expandToolSlots, localDateKey, slotKey } from '../../store/services/store-posting.util';
@@ -264,12 +264,7 @@ export class ToolLifecycleService implements OnModuleInit {
 
     const result = { closedCount: 0, startedCount: 0, machineCode: null as string | null, runs: [] as Array<{ machineId: string; itemId: string; slotLabel: string | null; runNumber: number; closedRunNumber: number | null }> };
 
-    // Runs are unique per machine + component + slot. A database still carrying the legacy
-    // per-component index would reject the second slot's run with a duplicate key, so swap it
-    // for the per-slot index first (no-op once the schema is right).
-    if (await ensureSlotScopedActiveRunIndex(em)) {
-      this.logger.warn('Replaced legacy uq_component_changes_single_active with the per-slot active run index.');
-    }
+    if (isGeneralAllocation(referenceDocument)) return result;
 
     // Legacy fallback: SINs that only carry "Machine: CODE" in the header text.
     let headerMachineId: string | null = null;
@@ -285,14 +280,27 @@ export class ToolLifecycleService implements OnModuleInit {
       else this.logger.warn(`Material Issue ${issueNumber}: machine '${headerCode}' not found for tool tracking.`);
     }
 
+    const candidates = (lines || []).filter(line => (line.machineId || headerMachineId)
+      && line.machineId !== 'OTHER_GENERAL' && line.itemId && Number(line.quantity) > 0);
+    if (!candidates.length) return result;
+    const items = await itemRepo.find({
+      where: { companyId, id: In([...new Set(candidates.map(line => line.itemId))]) },
+      relations: ['category', 'itemTypeRef'],
+    });
+    const eligible = new Map(items.filter(item => isSinToolingItem(
+      item.itemType, item.itemTypeRef?.code, item.itemTypeRef?.name, item.category?.categoryCode, item.category?.name,
+    )).map(item => [item.id, item]));
     const byMachine = new Map<string, typeof lines>();
-    for (const line of lines || []) {
+    for (const line of candidates) {
       const machineId = line.machineId || headerMachineId;
-      if (!machineId || machineId === 'OTHER_GENERAL' || !line.itemId || !(Number(line.quantity || 0) > 0)) continue;
+      if (!machineId || !eligible.has(line.itemId)) continue;
       if (!byMachine.has(machineId)) byMachine.set(machineId, []);
       byMachine.get(machineId)!.push(line);
     }
     if (byMachine.size === 0) return result;
+    if (await ensureSlotScopedActiveRunIndex(em)) {
+      this.logger.warn('Replaced legacy uq_component_changes_single_active with the per-slot active run index.');
+    }
 
     const normalizedDate = String(issueDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
     const nowTime = new Date().toTimeString().slice(0, 5);
@@ -312,7 +320,7 @@ export class ToolLifecycleService implements OnModuleInit {
       const currentCounter = await this.counterAtWith(em, companyId, machine.id, previousDay(normalizedDate));
 
       for (const line of machineLines) {
-        const item = await itemRepo.findOne({ where: { id: line.itemId, companyId } });
+        const item = eligible.get(line.itemId);
         if (!item) continue;
         const component = await this.ensureComponentForIssue(componentRepo, companyId, machine, item, line.uomId, issueNumber, userId);
         const hasOldReturn = Number(line.oldItemReturnedQty || 0) > 0;
@@ -528,10 +536,7 @@ export class ToolLifecycleService implements OnModuleInit {
       return component;
     }
     // M9: type from the Item Master (item type, then category), never from name keywords.
-    const categoryRows: Array<{ name: string | null; code: string | null }> = item.categoryId
-      ? (await componentRepo.manager.query(`SELECT name, category_code AS code FROM item_categories WHERE id = $1 LIMIT 1`, [item.categoryId])) || []
-      : [];
-    const inferredType = classifyComponentType(item.itemType, categoryRows[0]?.name, categoryRows[0]?.code);
+    const inferredType = classifyComponentType(item.itemType, item.category?.name, item.category?.categoryCode);
     const created = componentRepo.create({
       companyId,
       machineId: machine.id,

@@ -17,6 +17,8 @@ export interface StoreIssueWhatsAppLineInput {
   /** SCRAP (damaged) or HOLDING (reusable, stocked back into the store); unset reads as SCRAP. */
   oldItemReturnCondition?: 'SCRAP' | 'HOLDING' | string | null;
   lastIssuedSummary?: string;
+  /** Master-data whitelist plus a confirmed machine allocation. Missing means excluded. */
+  toolTrackingEligible?: boolean;
   remainingStock?: number;
   remainingStockUom?: string;
   remarks?: string;
@@ -114,13 +116,15 @@ export function buildStoreIssueWhatsAppReplacements(
   const lastIssuedText =
     lines
       .map((l, idx) => {
+        if (l.toolTrackingEligible !== true || !(l.quantity > 0)) return '';
         const formatted = formatLastIssuedSummaryForWhatsApp(l.lastIssuedSummary);
         if (lines.length > 1) {
           return `${idx + 1}. *${l.itemCode || l.itemName || 'Item'}*\n${formatted}`;
         }
         return formatted;
       })
-      .join('\n\n') || 'First time issuing this part to this machine';
+      .filter(Boolean)
+      .join('\n\n');
 
   const remainingStockText =
     lines.length > 0
@@ -165,8 +169,15 @@ export function buildStoreIssueWhatsAppReplacements(
 
 export function buildStoreIssueWhatsAppMessage(input: StoreIssueWhatsAppInput): string {
   // Saved template (or the default), upgraded from legacy "Old Scrap Returned" wording first.
-  const template = normalizeLegacySinTemplate(resolveWhatsAppTemplate('[SIN-ISSUE]'));
-  return renderWhatsAppTemplate(template, buildStoreIssueWhatsAppReplacements(input), false, {
+  const replacements = buildStoreIssueWhatsAppReplacements(input);
+  let template = normalizeLegacySinTemplate(resolveWhatsAppTemplate('[SIN-ISSUE]'));
+  if (!replacements.last_issued_summary) {
+    // Remove the optional heading and its divider before rendering saved templates.
+    template = template.replace(/\r\n?/g, '\n')
+      .replace(/^(?:[ \t]*[━─—=-]{3,}[ \t]*\n)?[^\n{]*last issued\s*(?:&|and)\s*production output[^\n{]*\s*\{last_issued_summary\}[ \t]*\n?/gim, '')
+      .replace(/^[ \t]*\{last_issued_summary\}[ \t]*\n?/gm, '');
+  }
+  return renderWhatsAppTemplate(template, replacements, false, {
     signature: WHATSAPP_CREDIT_LINE_RE.test(template),
   });
 }

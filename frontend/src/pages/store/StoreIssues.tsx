@@ -1145,12 +1145,36 @@ const StoreIssues: React.FC = () => {
     }
   };
 
+  // The editor keeps only the legacy item type. Use the same master-data
+  // decision as posting, including category exclusions, before sharing drafts.
+  const trackingStore = modalOpen && watchedMachineSelection && watchedMachineSelection !== 'OTHER_GENERAL'
+    ? selectedSourceStoreId : undefined;
+  const [trackingCatalog, setTrackingCatalog] = useState<{ store: string; ids: Set<string> }>();
+  useEffect(() => {
+    setTrackingCatalog(undefined);
+    if (!trackingStore) return;
+    const request = new AbortController();
+    type Entry = { itemId: string; item?: { toolTrackingEligible?: boolean } };
+    apiService.get<Entry[] | { data: Entry[] }>('/store/stores/' + trackingStore + '/items', { limit: 1000 },
+      { useEtag: true, signal: request.signal })
+      .then(result => {
+        const items = Array.isArray(result) ? result : result.data;
+        const ids = new Set(items.filter(row => row.item?.toolTrackingEligible === true).map(row => row.itemId));
+        if (!request.signal.aborted) setTrackingCatalog({ store: trackingStore, ids });
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setTrackingCatalog({ store: trackingStore, ids: new Set() });
+      });
+    return () => request.abort();
+  }, [trackingStore]);
+
   const handleShareRowWhatsApp = async (record: MaterialIssue) => {
     try {
       const existingLines = Array.isArray(record.lines) ? record.lines : [];
       const needsFetch =
         existingLines.length === 0 ||
-        existingLines.some((l: any) => l.remainingStock === undefined || l.lastIssuedSummary === undefined);
+        existingLines.some((l: any) => l.remainingStock === undefined || l.lastIssuedSummary === undefined
+          || l.toolTrackingEligible === undefined);
 
       let source: any = record;
       if (needsFetch) {
@@ -1184,6 +1208,7 @@ const StoreIssues: React.FC = () => {
           oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
           oldItemReturnCondition: l.oldItemReturnCondition || null,
           lastIssuedSummary: l.lastIssuedSummary,
+          toolTrackingEligible: l.toolTrackingEligible === true,
           remainingStock: l.remainingStock != null ? Number(l.remainingStock) : undefined,
           remainingStockUom: l.uomCode,
           remarks: l.remarks,
@@ -1231,7 +1256,9 @@ const StoreIssues: React.FC = () => {
         uomCode: l.uomCode,
         oldItemReturnedQty: Number(l.oldItemReturnedQty || 0),
         oldItemReturnCondition: l.oldItemReturnCondition ?? 'SCRAP',
-        lastIssuedSummary: l.partUsageSnapshot || 'First time issuing this part to this machine',
+        toolTrackingEligible: Boolean(trackingStore && trackingCatalog?.store === trackingStore
+          && machines.some(m => m.id === values.machineSelection) && l.itemId && trackingCatalog.ids.has(l.itemId)),
+        lastIssuedSummary: l.partUsageSnapshot,
         remainingStock:
           l.availableStock !== undefined
             ? Math.max(0, Number(l.availableStock || 0) - Number(l.quantity || 0))
@@ -2682,6 +2709,7 @@ const StoreIssues: React.FC = () => {
                 <Button
                   icon={<WhatsAppOutlined />}
                   onClick={handleShareFormWhatsApp}
+                  loading={Boolean(trackingStore && trackingCatalog?.store !== trackingStore)}
                   disabled={lineItems.length === 0}
                   style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
                 >

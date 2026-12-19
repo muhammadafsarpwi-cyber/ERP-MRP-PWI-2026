@@ -1,5 +1,22 @@
 import { ComponentType } from '../entities/machine-component.entity';
 
+// The display classifier below has a catch-all spare/consumable type. SIN
+// tracking requires positive master-data evidence and never uses item names.
+const sinTypes = new Set([
+  'TOOL', 'TOOLS', 'TOOLING', 'MACHINE TOOLING', 'MACHINE TOOLS',
+  'DIE', 'DIES', 'PUNCH', 'PUNCHES', 'DIES PUNCHES', 'DIES AND PUNCHES', 'DIE PUNCH',
+  'SPARE PART', 'SPARE PARTS', 'SPARES', 'MECH SPARE', 'MECHANICAL SPARE', 'SP',
+]);
+
+export function isSinToolingItem(...fields: Array<string | null | undefined>): boolean {
+  const labels = fields.map(field => String(field ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim());
+  const excluded = /\b(CHEMICALS?|CHEM|CONSUMABLES?|RAW MATERIALS?|RM|PACKAGING|PACKING|PKG)\b/;
+  return !labels.some(label => excluded.test(label)) && labels.some(label => sinTypes.has(label));
+}
+
+export const isGeneralAllocation = (reference?: string | null) =>
+  /^(?:machine:\s*)?(?:general\b|plant allocation\b|other_general\b|non-machine\b)/i.test(String(reference || '').trim());
+
 /**
  * M9: machine component type from the Item Master, not from name keywords.
  *

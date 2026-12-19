@@ -30,6 +30,7 @@ import { Department } from '../../organization/entities/department.entity';
 import { Item, UomConversion } from '../../item/entities';
 import { InventoryBalance, InventoryPolicy } from '../../inventory/entities';
 import { ToolLifecycleService } from '../../machine-tooling/services/tool-lifecycle.service';
+import { isGeneralAllocation, isSinToolingItem } from '../../machine-tooling/services/component-type-classifier';
 import { ComponentChange, ToolLifecycleStatus } from '../../machine-tooling/entities/component-change.entity';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
@@ -39,6 +40,27 @@ import { maintenanceMaterialCondition, storeItemCondition } from '../../../commo
 
 /** Minimum length of the mandatory reason for an Administrator override. */
 export const STORE_ADMIN_REASON_MIN = 5;
+
+// Shared by the SIN list and detail queries. A legacy header is usable only
+// when its code resolves to an active machine belonging to this company.
+const sinTrackingFields = `mi.reference_document, ic.name AS category_name, ic.category_code,
+  it.name AS item_type_name, it.code AS item_type_code,
+  EXISTS (
+    SELECT 1 FROM machines m
+    WHERE m.company_id = mi.company_id AND m.is_active
+      AND (m.id = mil.machine_id OR (
+        mil.machine_id IS NULL AND mi.reference_document ILIKE 'Machine:%'
+        AND LOWER(TRIM((regexp_split_to_array(substr(mi.reference_document, 9), '[[:space:]]+[—–-][[:space:]]+'))[1]))
+          IN (LOWER(m.machine_code), LOWER(m.machine_number))
+      ))
+  ) AS has_machine`;
+
+const sinItemEligible = (row: Record<string, string>) => isSinToolingItem(
+  row.item_type, row.item_type_code, row.item_type_name, row.category_name, row.category_code,
+);
+
+const sinTrackingEligible = (row: any): boolean =>
+  row?.has_machine === true && !isGeneralAllocation(row.reference_document) && sinItemEligible(row);
 
 /**
  * Who is acting on a Store document. Built ONLY from the authenticated request
@@ -406,10 +428,12 @@ export class StoreService implements OnModuleInit {
         const itemDetails = await this.storeRepo.manager.query(
           `SELECT i.id, i.item_code, i.name, i.item_type, i.is_store_item, i.storage_location,
                   i.minimum_stock_level, i.reorder_level, i.maximum_stock_level,
-                  u.code as uom_code, u.name as uom_name, ic.name as category_name
+                  u.code as uom_code, u.name as uom_name, ic.name as category_name, ic.category_code,
+                  it.name AS item_type_name, it.code AS item_type_code
            FROM items i
            LEFT JOIN uoms u ON u.id = i.base_uom_id
            LEFT JOIN item_categories ic ON ic.id = i.category_id
+           LEFT JOIN item_types it ON it.id = i.item_type_id
            WHERE i.id IN (${placeholders})`,
           itemIds,
         );
@@ -455,6 +479,7 @@ export class StoreService implements OnModuleInit {
               isStoreItem: Boolean(d.is_store_item),
               storageLocation: d.storage_location || null,
               categoryName: d.category_name,
+              toolTrackingEligible: sinItemEligible(d),
               uomCode: d.uom_code,
               uomName: d.uom_name,
             }
@@ -492,6 +517,7 @@ export class StoreService implements OnModuleInit {
             isStoreItem: Boolean(d.is_store_item),
             storageLocation: d.storage_location || null,
             categoryName: d.category_name,
+            toolTrackingEligible: sinItemEligible(d),
             uomCode: d.uom_code,
             uomName: d.uom_name,
           },
@@ -2027,6 +2053,7 @@ export class StoreService implements OnModuleInit {
                 mil.old_item_returned_qty,
                 mil.old_item_return_condition,
                 mil.remarks,
+                ${sinTrackingFields},
                 i.item_code,
                 i.name AS item_name,
                 i.item_type,
@@ -2041,6 +2068,8 @@ export class StoreService implements OnModuleInit {
            INNER JOIN material_issues mi ON mi.id = mil.issue_id
            LEFT JOIN stores s ON s.id = mi.store_id
            LEFT JOIN items i ON i.id = mil.item_id
+           LEFT JOIN item_categories ic ON ic.id = i.category_id
+           LEFT JOIN item_types it ON it.id = i.item_type_id
            LEFT JOIN uoms u ON u.id = mil.uom_id
            LEFT JOIN uoms bu ON bu.id = i.base_uom_id
            LEFT JOIN LATERAL (
@@ -2083,6 +2112,7 @@ export class StoreService implements OnModuleInit {
       const byIssueId = new Map<string, any[]>();
       for (const r of rows || []) {
         const list = byIssueId.get(r.issue_id) ?? [];
+        const toolTrackingEligible = sinTrackingEligible(r);
         list.push({
           id: r.id,
           issueId: r.issue_id,
@@ -2104,7 +2134,8 @@ export class StoreService implements OnModuleInit {
           uomCode: r.uom_code || '',
           remainingStock: Number(r.remaining_stock ?? 0),
           onHandStock: Number(r.on_hand_stock ?? 0),
-          lastIssuedSummary: this.extractLineLastIssuedSummary(r),
+          toolTrackingEligible,
+          lastIssuedSummary: toolTrackingEligible ? this.extractLineLastIssuedSummary(r) : '',
         });
         byIssueId.set(r.issue_id, list);
       }
@@ -2133,6 +2164,7 @@ export class StoreService implements OnModuleInit {
         const lineDetails = await this.storeRepo.manager.query(
           `SELECT mil.id AS line_id,
                   mil.remarks,
+                  ${sinTrackingFields},
                   i.item_code,
                   i.name AS item_name,
                   i.item_type,
@@ -2147,6 +2179,8 @@ export class StoreService implements OnModuleInit {
            INNER JOIN material_issues mi ON mi.id = mil.issue_id
            LEFT JOIN stores s ON s.id = mi.store_id
            LEFT JOIN items i ON i.id = mil.item_id
+           LEFT JOIN item_categories ic ON ic.id = i.category_id
+           LEFT JOIN item_types it ON it.id = i.item_type_id
            LEFT JOIN uoms u ON u.id = mil.uom_id
            LEFT JOIN uoms bu ON bu.id = i.base_uom_id
            LEFT JOIN LATERAL (
@@ -2189,6 +2223,7 @@ export class StoreService implements OnModuleInit {
         );
         issue.lines = issue.lines.map((l: any) => {
           const d = detailByLineId.get(l.id);
+          const toolTrackingEligible = sinTrackingEligible(d);
           return {
             ...l,
             itemCode: d?.item_code || l.itemCode || '',
@@ -2197,7 +2232,8 @@ export class StoreService implements OnModuleInit {
             uomCode: d?.uom_code || l.uomCode || '',
             remainingStock: d?.remaining_stock != null ? Number(d.remaining_stock) : 0,
             onHandStock: d?.on_hand_stock != null ? Number(d.on_hand_stock) : 0,
-            lastIssuedSummary: d ? this.extractLineLastIssuedSummary(d) : l.lastIssuedSummary,
+            toolTrackingEligible,
+            lastIssuedSummary: toolTrackingEligible ? this.extractLineLastIssuedSummary(d) : '',
           };
         });
       } catch {
@@ -2760,7 +2796,7 @@ export class StoreService implements OnModuleInit {
     lines: MaterialIssueLine[],
     userId?: string | null,
   ): Promise<void> {
-    if (!this.toolLifecycleService) return;
+    if (!this.toolLifecycleService || isGeneralAllocation(issue.referenceDocument)) return;
     const hasMachine = lines.some((l) => l.machineId) || /^Machine:\s*/i.test(String(issue.referenceDocument || ''));
     if (!hasMachine) return;
     await this.toolLifecycleService.handlePostedMaterialIssue({
