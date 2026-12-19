@@ -773,12 +773,58 @@ export class ProductionEntryService {
 
     qb.skip((page - 1) * limit).take(limit);
 
+    // A single parent reason cannot multiply rows or affect pagination.
+    if (canNarrowSelect) {
+      qb.leftJoin('pe.downtimeReason', 'entryReason', 'entryReason.companyId = pe.companyId')
+        .addSelect(['entryReason.id', 'entryReason.name']);
+    }
     const [data, total] = await qb.getManyAndCount();
     await populateAuditNames(this.entryRepo.manager.connection, data);
     await this.hydrateMasterTargetRates(data);
     await this.hydrateNestedItems(data);
-    await this.hydrateReceiptWarehouses(data, companyId);
+    await Promise.all([
+      this.hydrateReceiptWarehouses(data, companyId),
+      this.hydrateDowntimes(data, companyId),
+    ]);
     return { data, total, page, limit, summary };
+  }
+
+  private async hydrateDowntimes(entries: ProductionEntry[], companyId: string) {
+    if (!entries.length) return;
+    type Stop = { id: string; reason: string | null; minutes: number; remarks: string | null };
+    const byEntry = new Map<string, Stop[]>();
+    // Restrict children to the authorized page. Join reason names in the same query
+    // for older records that only have a lookup ID.
+    try {
+      const rows = await this.entryDowntimeRepo.createQueryBuilder('dt')
+        .leftJoin('dt.downtimeReason', 'reason', 'reason.companyId = dt.companyId')
+        .select(['dt.id', 'dt.productionEntryId', 'dt.downtimeHours', 'dt.downtimeReasonText',
+          'dt.remarks', 'reason.id', 'reason.name'])
+        .where('dt.companyId = :companyId', { companyId })
+        .andWhere('dt.productionEntryId IN (:...ids)', { ids: entries.map(e => e.id) })
+        .andWhere('dt.isActive = true')
+        .orderBy('dt.productionEntryId', 'ASC')
+        .addOrderBy('dt.lineNumber', 'ASC')
+        .addOrderBy('dt.id', 'ASC')
+        .getMany();
+      for (const row of rows) {
+        const stops = byEntry.get(row.productionEntryId) ?? [];
+        stops.push({
+          id: row.id,
+          reason: row.downtimeReasonText?.trim() || row.downtimeReason?.name || null,
+          minutes: Math.round(Number(row.downtimeHours) * 6000) / 100,
+          remarks: row.remarks,
+        });
+        byEntry.set(row.productionEntryId, stops);
+      }
+    } catch (error) {
+      // Legacy databases may lack the child table. Keep the parent hours available.
+      if (!(error instanceof QueryFailedError) || error.driverError?.code !== '42P01') throw error;
+      this.logger.warn('Downtime lines unavailable. Using entry totals.');
+    }
+    for (const entry of entries) {
+      Object.assign(entry, { downtimes: byEntry.get(entry.id) ?? [] });
+    }
   }
 
   /**

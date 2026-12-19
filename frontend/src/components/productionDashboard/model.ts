@@ -26,6 +26,10 @@ type Weights = {
   weightPerMeter?: Rate; finishedWeightPerMeter?: Rate;
 };
 export interface StopDetail {
+  id?: string;
+  reason?: string | null;
+  minutes?: number | string;
+  downtimeMinutes?: number | string;
   downtimeHours?: number | string;
   downtimeReason?: { name?: string } | string | null;
   downtimeReasonText?: string | null;
@@ -37,6 +41,7 @@ export interface TimeRecord extends StopDetail {
   downtimes?: StopDetail[];
 }
 interface Entry extends ReportRowSource {
+  downtimeMinutes?: number | string;
   downtimeReason?: StopDetail['downtimeReason'];
   downtimes?: StopDetail[];
   item?: (NonNullable<ReportRowSource['item']> & Weights) | null;
@@ -146,7 +151,8 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
       id: row.id, division: code, stage, date, shift, shiftKey, overtime, operator: row.operatorName || '—',
       machine: station, machineKey: code + '|' + (station === 'Unassigned' ? stage + '|unassigned'
         : station === '—' ? row.machineId : station.trim().toUpperCase()),
-      downtimeHours: row.downtimeHours, downtimeReasonText: row.downtimeReasonText,
+      downtimeHours: row.downtimeHours, downtimeMinutes: row.downtimeMinutes,
+      downtimeReasonText: row.downtimeReasonText,
       downtimeReason: row.downtimeReason, downtimes: row.downtimes, remarks: row.remarks,
     });
     const children = row.nestedItems || [];

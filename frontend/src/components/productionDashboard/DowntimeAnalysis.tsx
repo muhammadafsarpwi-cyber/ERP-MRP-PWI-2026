@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Card, Empty, Select, Spin, Table, theme } from 'antd';
+import { Button, Card, Empty, Select, Table, theme } from 'antd';
 import { ClockCircleOutlined, SettingOutlined, ToolOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, type TimeRecord } from './model';
 import { duration, stageKey, type Analysis, type LogFilters } from './downtime';
@@ -8,7 +8,7 @@ type Props = { data: Analysis; filters: LogFilters; change: (next: LogFilters) =
 
 export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props) {
   const { token: t } = theme.useToken();
-  const { total, scheduled, reasons, worst, rows, machines, filteredHours, events, pending } = data;
+  const { total, scheduled, reasons, worst, rows, machines, filteredHours, events } = data;
   // The highest total can belong to Other even though its bar is always last.
   const top = total ? reasons.reduce((best, r) => r.hours > best.hours ? r : best) : undefined;
   const share = (hours: number) => pct(ratio(hours, total));
@@ -17,8 +17,8 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
     { label: 'Total Downtime', icon: <ClockCircleOutlined />, value: fmt(total) + ' h',
       detail: scheduled ? fmt(total * 60) + ' min · ' + pct(ratio(total, scheduled)) + ' of ' + fmt(scheduled) + ' scheduled hours'
         : 'No scheduled hours recorded' },
-    { label: 'Top Downtime Reason', icon: <ToolOutlined />, value: pending ? 'Loading…' : top?.name ?? '—',
-      detail: pending ? 'Checking incident details' : top ? fmt(top.hours) + ' h · ' + share(top.hours) + ' of downtime' : 'No recorded downtime' },
+    { label: 'Top Downtime Reason', icon: <ToolOutlined />, value: top?.name ?? '—',
+      detail: top ? fmt(top.hours) + ' h · ' + share(top.hours) + ' of downtime' : 'No recorded downtime' },
     { label: 'Most Affected Machine', icon: <SettingOutlined />, value: worst?.first.machine ?? '—',
       detail: worst ? prefix(worst.first) + worst.first.stage + ' · ' + fmt(worst.hours) + ' h · ' + share(worst.hours)
         : 'No machine downtime recorded' },
@@ -51,17 +51,12 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         <small>{detail}</small>
       </Card>)}
     </div>
-    {pending ? <Card className="pd-surface">
-      <div role="status" style={{ display: 'flex', alignItems: 'center', gap: t.margin }}>
-        <Spin size="small" /> Loading downtime reasons and shift logs…
-      </div>
-    </Card> : <>
     <Card className="pd-surface">
       <div className="pd-between">
         <h2>Downtime by Reason</h2>
         <small>{fmt(total)} h · Select a reason to filter the log</small>
       </div>
-      {!!data.fallback && <small>Entry totals used for {fmt(data.fallback)} records with unavailable or inconsistent incident details.</small>}
+      {!!data.fallback && <small>Entry totals used for {fmt(data.fallback)} records without individual downtime lines.</small>}
       {!top ? <Empty description="No downtime recorded for these filters." /> :
         <div style={{ display: 'grid', gap: t.marginXS, marginTop: 20 }}>
           {reasons.map(r => <button key={r.key} className="pd-loss-row" disabled={!r.hours} aria-pressed={filters.reason === r.key}
@@ -113,6 +108,5 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         { title: 'Total Downtime', align: 'right', width: 180, render: (_, r) => <b>{duration(r.hours)}</b> },
       ]} />}
     </Card>}
-    </>}
   </>;
 }

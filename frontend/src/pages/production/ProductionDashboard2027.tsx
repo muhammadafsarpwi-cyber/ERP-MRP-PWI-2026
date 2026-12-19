@@ -3,7 +3,7 @@ import { Alert, App, Button, Card, DatePicker, Empty, Select, Space, theme } fro
 import { DashboardOutlined, FileExcelOutlined, FilePdfOutlined, FilterOutlined, PrinterOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
-import { IndustrialLoader } from '../../components/shared/IndustrialLoader';
+import { LoadingState } from '../../components/shared/LoadingState';
 import { datePKT, divisions, loadProduction, summarize, views, type Filters, type Snapshot, type View } from '../../components/productionDashboard/model';
 import { TargetRings } from '../../components/productionDashboard/Spotlight';
 import { DowntimeAnalysis } from '../../components/productionDashboard/DowntimeAnalysis';
@@ -170,9 +170,10 @@ export default function ProductionDashboard2027() {
         )}
       </Card>
       {loading ? (
-        <Card className="pd-surface" style={{ textAlign: 'center', paddingBlock: 56 }}>
-          <div role="status"><IndustrialLoader size={128} style={{ margin: '0 auto 24px' }} />Loading production and targets…</div>
-        </Card>
+        <div role="status">
+          <LoadingState size="large" title={analyzing ? 'Loading Downtime Analysis' : 'Loading Production'}
+            subtitle={analyzing ? 'Fetching downtime reasons and shift logs…' : 'Fetching production entries and targets…'} />
+        </div>
       ) : failed ? (
         <Alert showIcon type="error" message="Unable to load production entries. Use Apply Filters to retry." />
       ) : snapshot && <>
