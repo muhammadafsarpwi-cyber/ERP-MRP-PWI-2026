@@ -268,6 +268,7 @@ const App: React.FC = () => {
                   <Route path="/procurement/returns" element={<PurchaseReturnManagement />} />
                   <Route path="/procurement/invoices" element={<PurchaseInvoiceManagement />} />
                   <Route path="/production/dashboard-2027" element={<ProductionDashboard2027 />} />
+                  <Route path="/production/entries/new" element={<Navigate to="/production/entries" replace />} />
                   <Route path="/production/*" element={<Production />} />
                   <Route path="/maintenance" element={<MaintenanceDashboard />} />
                   <Route path="/maintenance/job-cards" element={<JobCardList />} />

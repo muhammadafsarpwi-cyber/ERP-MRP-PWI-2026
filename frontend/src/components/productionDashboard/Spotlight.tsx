@@ -75,7 +75,7 @@ export function Spotlight({ summary, average, unit, scope }: {
           })}
         </div>
         <Space wrap>
-          <Link to="/production/entries/new" className="pd-link"><PlusOutlined /> New Production Entry</Link>
+          <Link to="/production/entries" className="pd-link"><PlusOutlined /> New Production Entry</Link>
           <Link to="/production/entries" className="pd-link">Production Register <ArrowRightOutlined /></Link>
         </Space>
       </section>
