@@ -119,6 +119,32 @@ export const PALETTES: PaletteDef[] = [
   },
   // ── 3-Color Studio Palettes: designed for one mode, with a matching other one ──
   {
+    id: 'nova-warm-glass',
+    name: 'Nova Warm Glass',
+    tag: 'Light',
+    category: 'studio',
+    swatch: ['#F8F4EA', '#1B6B50', '#FFFFFF'],
+    nativeMode: 'light',
+    light: {
+      primary: '#20342D', surface: '#FFFFFF', accent: '#1B6B50', accentHover: '#195D47', background: '#F8F4EA',
+      studio: {
+        ink: '#192D26',
+        heroAccent: { background: '#1B6B50', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#F2C681' },
+        heroContrast: { background: '#20342D', ink: '#FFFFFF', line: '#99DDC0', offDay: '#F2C681' },
+        chart: ['#1B6B50', '#D99D52', '#20342D', '#78B79B', '#98613D'],
+      },
+    },
+    dark: {
+      primary: '#14251F', surface: '#1E302A', accent: '#89DBB7', background: '#101B17',
+      studio: {
+        ink: '#F8F4EA',
+        heroAccent: { background: '#1B6B50', ink: '#FFFFFF', line: '#FFFFFF', offDay: '#F2C681' },
+        heroContrast: { background: '#F8F4EA', ink: '#192D26', line: '#1B6B50', offDay: '#98613D' },
+        chart: ['#89DBB7', '#F2C681', '#F8F4EA', '#48B492', '#DC9670'],
+      },
+    },
+  },
+  {
     id: 'studio-cream-electric',
     name: 'Cream · Charcoal · Electric Blue',
     tag: 'Light',

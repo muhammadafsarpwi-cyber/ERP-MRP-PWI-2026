@@ -723,3 +723,85 @@
 .erp-mobile-nav-drawer .ant-menu-submenu-title > .erp-nav-icon {
   margin-right: 12px;
 }
+
+/* Nova's glass belongs to the navigation, independently of the Crystal toggle.
+   A custom accent clears data-studio even when the stored palette ID remains. */
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light'] {
+  --nova-glass: color-mix(in srgb, var(--theme-background) 84%, transparent);
+  --nova-shadow: color-mix(in srgb, var(--nav-ink) 10%, transparent);
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+:is(.erp-desktop-sider, .erp-mobile-nav-drawer .ant-drawer-content) {
+  background: var(--nova-glass) !important;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: 6px 0 30px var(--nova-shadow), inset -1px 0 var(--theme-surface);
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+:is(.erp-desktop-sider, .erp-mobile-nav-drawer)
+:is(.erp-sidebar-brand-fixed, .erp-sidebar-footer-fixed, .ant-layout-sider-trigger,
+    .ant-drawer-header, .ant-drawer-body, .ant-menu-light, .ant-menu-sub.ant-menu-inline) {
+  background: transparent !important;
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+:is(.erp-desktop-sider, .erp-mobile-nav-drawer, .ant-menu-submenu-popup) .erp-nav-icon {
+  color: var(--nav-text) !important;
+}
+
+/* The selected parent stands in for the active page on the collapsed rail. */
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+:is(.erp-desktop-sider, .erp-mobile-nav-drawer, .ant-menu-submenu-popup)
+:is(.ant-menu-item-selected, .ant-menu-inline-collapsed > .ant-menu-submenu-selected > .ant-menu-submenu-title,
+    .erp-sidebar-footer-fixed [aria-current='page']) {
+  background: var(--theme-surface) !important;
+  color: var(--nav-ink) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 2px 4px var(--nova-shadow), 0 5px 14px var(--nova-shadow) !important;
+  transform: none;
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+:is(.erp-desktop-sider, .erp-mobile-nav-drawer, .ant-menu-submenu-popup)
+.ant-menu-item-selected :is(.ant-menu-title-content, .erp-nav-label-text) {
+  color: var(--nav-ink) !important;
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+:is(.erp-desktop-sider, .erp-mobile-nav-drawer, .ant-menu-submenu-popup)
+:is(.ant-menu-item-selected, .ant-menu-submenu-selected > .ant-menu-submenu-title,
+    .erp-sidebar-footer-fixed [aria-current='page']) > :is(.erp-nav-icon, .anticon) {
+  color: var(--theme-accent) !important;
+  filter: none;
+  transform: none;
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+.erp-desktop-sider .ant-menu-inline-collapsed {
+  width: 100%;
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light']
+.erp-desktop-sider .ant-menu-inline-collapsed :is(.ant-menu-item, .ant-menu-submenu-title) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 0 !important;
+  margin: 6px auto !important;
+  width: 44px;
+  height: 44px !important;
+  transform: none;
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light'] .ant-menu-inline-collapsed-tooltip {
+  --antd-arrow-background-color: var(--nav-ink);
+}
+
+html[data-palette='nova-warm-glass'][data-studio][data-theme='light'] .ant-menu-inline-collapsed-tooltip .ant-tooltip-inner {
+  background: var(--nav-ink);
+  color: var(--theme-surface);
+  font-weight: 600;
+  border-radius: 8px;
+}

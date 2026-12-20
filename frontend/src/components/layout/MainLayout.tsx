@@ -536,6 +536,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
 
   const resolvedThemeMode = resolveThemeMode(themeMode, osPrefersDark);
   const isLight = resolvedThemeMode === 'light';
+  const novaPreset = useThemeStore(({ draft }) => draft.paletteId === 'nova-warm-glass' && !draft.customAccent);
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -546,7 +547,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
           collapsible
           collapsed={effectivelyCollapsed}
           onCollapse={handleManualCollapse}
-          onMouseEnter={openHoverSidebar}
+          // Keep Nova's collapsed rail stationary for menu tooltips and flyouts.
+          onMouseEnter={isLight && novaPreset ? undefined : openHoverSidebar}
           onMouseLeave={scheduleCloseHoverSidebar}
           breakpoint="lg"
           collapsedWidth={80}
@@ -693,6 +695,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
             <div
               onClick={() => handleMenuClick({ key: '/settings' })}
               title="Settings"
+              aria-current={location.pathname.startsWith('/settings') ? 'page' : undefined}
               style={{
                 display: 'flex',
                 alignItems: 'center',
