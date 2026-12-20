@@ -1,28 +1,27 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getCompanyAddressLine, getCompanyLogoUrl, getCompanyName, getCompanyProfile, getCompanyTaxLine } from '../../utils/companyProfile';
 import {
-  Alert, Table, Button, Form, Input, Select, App,
-  InputNumber, Descriptions, DatePicker, Tooltip,
-  Modal, Tag, Badge, theme,
+  Alert, Table, Button, Form, Input, Select, App, InputNumber, Descriptions, DatePicker,
+  Tooltip, Modal, Tag, Badge, theme,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, EyeOutlined, DollarOutlined,
-  PrinterOutlined, ReloadOutlined, FileExcelOutlined,
-  FilterOutlined, CloseCircleOutlined, CalendarOutlined,
-  ClockCircleOutlined, FileTextOutlined, UserOutlined,
-  UnorderedListOutlined, PercentageOutlined, CheckCircleOutlined,
-  WalletOutlined, MailOutlined, WhatsAppOutlined, StopOutlined,
-  DeleteOutlined, BranchesOutlined, ShopOutlined,
-  ThunderboltOutlined, BarcodeOutlined, CameraOutlined, SoundOutlined,
-  SaveOutlined, ClearOutlined, CloseOutlined, SearchOutlined,
-  ApartmentOutlined, SafetyCertificateOutlined, ExclamationCircleFilled, BellOutlined,
+  PlusOutlined, EditOutlined, EyeOutlined, DollarOutlined, PrinterOutlined,
+  ReloadOutlined, FileExcelOutlined, FilterOutlined, CalendarOutlined,
+  ClockCircleOutlined, FileTextOutlined, UserOutlined, UnorderedListOutlined,
+  PercentageOutlined, CheckCircleOutlined, WalletOutlined, MailOutlined, WhatsAppOutlined,
+  StopOutlined, DeleteOutlined, BranchesOutlined, ShopOutlined, SaveOutlined,
+  ClearOutlined, CloseOutlined, SearchOutlined, ApartmentOutlined,
+  SafetyCertificateOutlined, ExclamationCircleFilled, BellOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useLocation, useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
-import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import { useItemScan } from '../../components/shared/itemScan';
-import { AdminOverrideNotice } from '../../components/shared/AdminOverrideNotice';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SalesSheetTitle } from '../../components/sales/SalesSheet';
+import {
+  SalesInvoiceSheetForm, useFinishedGoods, type FinishedGood, type InvoiceLineField, type InvoiceSheetLine,
+} from '../../components/sales/SalesInvoiceSheetForm';
 import { formatDecimal } from '../../utils/numberFormat';
 import { SaveResultDialog, PreConfirmVerificationCard, TableColumnSelector, useColumnVisibility } from '../../components/shared';
 import {
@@ -116,34 +115,42 @@ interface CustomerOption {
   outstandingBalance?: number;
 }
 
-export interface CreateInvoiceLineItem {
-  id: string;
-  productId: string;
-  productName: string;
-  itemCode?: string;
-  quantity: number;
-  price: number;
-  discount: number;
-  gstRate: number;
-  lineTotal: number;
-  /** Real invoice line fields (edit mode). */
-  itemId?: string | null;
-  uomCode?: string | null;
-  socNumber?: string | null;
-  /** True for lines loaded from a saved invoice: item and quantity are fixed. */
-  locked?: boolean;
-}
+const lineAmount = (line: Pick<InvoiceSheetLine, 'quantity' | 'price' | 'discount' | 'gstRate'>) => {
+  const taxable = Math.max(0, Number(line.quantity || 0) * Number(line.price || 0) - Number(line.discount || 0));
+  return Math.round(taxable * (1 + Number(line.gstRate || 0) / 100) * 100) / 100;
+};
 
-export const DEFAULT_PRODUCTS = [
-  { id: 'prod-1', name: 'High Tensile Galvanized Wire 2.5mm', code: 'PWI-GW-250', stock: 1450, uom: 'kg', price: 340 },
-  { id: 'prod-2', name: 'Hard Drawn Bright Wire 3.0mm', code: 'PWI-HD-300', stock: 2890, uom: 'kg', price: 310 },
-  { id: 'prod-3', name: 'Annealed Binding Wire 1.6mm', code: 'PWI-BW-160', stock: 4200, uom: 'kg', price: 295 },
-  { id: 'prod-4', name: 'High Carbon Spring Steel Wire', code: 'PWI-SW-400', stock: 680, uom: 'kg', price: 480 },
-  { id: 'prod-5', name: 'Galvanized Barbed Wire 2.0mm', code: 'PWI-BB-200', stock: 1120, uom: 'kg', price: 365 },
-  { id: 'prod-6', name: 'SAE 1008 Wire Rod 5.5mm', code: 'PWI-ROD-55', stock: 12500, uom: 'kg', price: 260 },
-  { id: 'prod-7', name: 'Chain Link Fence Wire Mesh', code: 'PWI-CH-350', stock: 350, uom: 'rolls', price: 4200 },
-  { id: 'prod-8', name: 'Zinc Phosphated Wire 4.0mm', code: 'PWI-PW-001', stock: 950, uom: 'kg', price: 390 },
-];
+let lineNumber = 0;
+const blankLine = (): InvoiceSheetLine => ({
+  id: `line-${Date.now()}-${lineNumber++}`,
+  productName: '',
+  quantity: 1,
+  price: 0,
+  discount: 0,
+  gstRate: getDefaultSalesTaxRate(),
+  lineTotal: 0,
+});
+
+/** Puts an item on a line in the unit it is sold in. */
+const withItem = (line: InvoiceSheetLine, item: FinishedGood): InvoiceSheetLine => {
+  const unit = item.salesUom || item.salesUomId ? item.salesUom : item.baseUom;
+  const next = {
+    ...line,
+    itemId: item.id,
+    itemCode: item.itemCode,
+    productName: item.name,
+    uomId: item.salesUomId || item.salesUom?.id || item.baseUomId || item.baseUom?.id,
+    uomCode: unit?.code || (item.salesUomId ? 'GRS' : 'PCS'),
+    price: Number(item.sellingPrice || 0),
+  };
+  return { ...next, lineTotal: lineAmount(next) };
+};
+
+/** An invoice has no reference field of its own, so it is kept as the first line of the notes. */
+const splitNotes = (saved?: string | null) => {
+  const match = /^Ref: ([^\n]*)(?:\n([\s\S]*))?$/.exec(saved || '');
+  return match ? { reference: match[1], notes: match[2] || '' } : { reference: '', notes: saved || '' };
+};
 
 const DOCUMENT_TYPES = ['All types', 'invoice', 'quotation', 'proforma'];
 
@@ -195,10 +202,10 @@ const SalesInvoiceManagement: React.FC = () => {
     [filterDocType, filterCustomer, filterOverdue, filterDateFrom, filterDateTo],
   );
 
-  // View Mode: 'list' | 'create' | 'edit' (Eliminating all 1965 cramped modals)
+  // The invoice sheet is open in 'create' and 'edit'.
   const [viewMode, setViewMode] = useState<'list' | 'create' | 'edit'>('list');
 
-  // Executive Invoice Creation / Edit State (Matching User Screenshots 2, 3, 4)
+  // Invoice sheet values
   const [createDocType, setCreateDocType] = useState<string>('invoice');
   const [createCustomerId, setCreateCustomerId] = useState<string | undefined>(undefined);
   const [createDate, setCreateDate] = useState<dayjs.Dayjs | null>(dayjs());
@@ -208,21 +215,16 @@ const SalesInvoiceManagement: React.FC = () => {
   const [createOverallDiscount, setCreateOverallDiscount] = useState<number>(0);
   const [createShipping, setCreateShipping] = useState<number>(0);
   const [createNotes, setCreateNotes] = useState<string>('');
-  const [scanCamera, setScanCamera] = useState(false);
-  const [scanText, setScanText] = useState<string>('');
-  const [createLines, setCreateLines] = useState<CreateInvoiceLineItem[]>([
-    {
-      id: 'line-1',
-      productId: 'prod-1',
-      productName: 'High Tensile Galvanized Wire 2.5mm',
-      itemCode: 'PWI-GW-250',
-      quantity: 100,
-      price: 340,
-      discount: 0,
-      gstRate: 18,
-      lineTotal: 40120,
-    },
-  ]);
+  const [createDivisionId, setCreateDivisionId] = useState<string | undefined>(undefined);
+  const [createLines, setCreateLines] = useState<InvoiceSheetLine[]>([]);
+  const [companyId] = useState<string>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('erp_user') || '{}')?.defaultCompanyId || '';
+    } catch {
+      return '';
+    }
+  });
+  const { items: finishedGoods, setSearch: searchFinishedGoods } = useFinishedGoods(companyId, createDivisionId, viewMode !== 'list');
 
   // Modals
   const [detailVisible, setDetailVisible] = useState(false);
@@ -563,11 +565,10 @@ const SalesInvoiceManagement: React.FC = () => {
     return 0; // No invoices and no known outstanding balance -> nothing is owed
   }, [createCustomerId, data, customers]);
 
-  // Create Invoice (Opens Full Executive 2027 Workspace)
-  const handleCreate = useCallback(() => {
-    setEditingItem(null);
+  const resetInvoiceForm = useCallback(() => {
     setCreateDocType('invoice');
-    setCreateCustomerId(customers[0]?.id);
+    setCreateCustomerId(undefined);
+    setCreateDivisionId(divisionParam);
     setCreateDate(dayjs());
     setCreateDueDate(dayjs().add(30, 'day'));
     setCreatePaymentTerms(getDefaultCustomerPaymentTerm());
@@ -575,22 +576,14 @@ const SalesInvoiceManagement: React.FC = () => {
     setCreateOverallDiscount(0);
     setCreateShipping(0);
     setCreateNotes('');
-    setCreateLines([
-      {
-        id: `line-${Date.now()}`,
-        productId: DEFAULT_PRODUCTS[0].id,
-        productName: DEFAULT_PRODUCTS[0].name,
-        itemCode: DEFAULT_PRODUCTS[0].code,
-        quantity: 1,
-        price: DEFAULT_PRODUCTS[0].price,
-        discount: 0,
-        gstRate: getDefaultSalesTaxRate(),
-        lineTotal: Math.round(DEFAULT_PRODUCTS[0].price * 1.18),
-      },
-    ]);
+    setCreateLines([blankLine()]);
+  }, [divisionParam]);
+
+  const handleCreate = useCallback(() => {
+    setEditingItem(null);
+    resetInvoiceForm();
     setViewMode('create');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [customers]);
+  }, [resetInvoiceForm]);
 
   // Register action buttons into Main Header (Top Application Header)
   useEffect(() => {
@@ -604,7 +597,7 @@ const SalesInvoiceManagement: React.FC = () => {
             icon={<PlusOutlined />}
             onClick={handleCreate}
           >
-            + New Invoice
+            Create Sales Invoice
           </Button>
         ) : null,
       },
@@ -653,23 +646,27 @@ const SalesInvoiceManagement: React.FC = () => {
 
   const handleEdit = async (listRecord: SalesInvoice) => {
     // Load the saved invoice so the form edits its real lines, not a placeholder.
-    let record: SalesInvoice = listRecord;
+    let record: SalesInvoice;
     try {
       const response = await apiService.get<any>(`/sales/invoices/${listRecord.id}`);
-      record = (response as any)?.data || response || listRecord;
+      record = (response as any)?.data || response;
     } catch {
-      record = listRecord;
+      // Saving without the stored lines would replace them.
+      message.error('The invoice could not be loaded. Try again.');
+      return;
     }
     setEditingItem(record);
+    setCreateDivisionId(record.divisionId || record.salesOrder?.divisionId || record.salesOrder?.division?.id || undefined);
     setCreateDocType(record.documentType || (record.invoiceNo?.startsWith('QUO') ? 'quotation' : 'invoice'));
     setCreateCustomerId(record.customerId);
     setCreateDate(record.invoiceDate ? dayjs(record.invoiceDate) : dayjs());
     setCreateDueDate(record.dueDate ? dayjs(record.dueDate) : dayjs().add(30, 'day'));
     setCreatePaymentTerms(record.paymentTerms || getDefaultCustomerPaymentTerm());
-    setCreateReference(record.notes || '');
+    const saved = splitNotes(record.notes);
+    setCreateReference(saved.reference);
     setCreateOverallDiscount(Number(record.discountAmount) || 0);
     setCreateShipping(0);
-    setCreateNotes(record.notes || '');
+    setCreateNotes(saved.notes);
     const savedItems: any[] = Array.isArray((record as any).items) ? (record as any).items : [];
     if (savedItems.length > 0) {
       const lineDiscountSum = savedItems.reduce((acc, it) => acc + Number(it.discountAmount || 0), 0);
@@ -685,7 +682,6 @@ const SalesInvoiceManagement: React.FC = () => {
           const taxable = Math.max(0, qty * price - disc);
           return {
             id: it.id || `line-${idx + 1}`,
-            productId: `saved-${it.id || idx}`,
             productName: it.product || it.description || it.itemCode || 'Item',
             itemCode: it.itemCode || undefined,
             itemId: it.itemId || null,
@@ -701,65 +697,17 @@ const SalesInvoiceManagement: React.FC = () => {
         }),
       );
     } else {
-      setCreateLines([
-        {
-          id: `line-${Date.now()}`,
-          productId: DEFAULT_PRODUCTS[0].id,
-          productName: DEFAULT_PRODUCTS[0].name,
-          itemCode: DEFAULT_PRODUCTS[0].code,
-          quantity: 1,
-          price: Number(record.subtotal) || Number(record.totalAmount) || 0,
-          discount: 0,
-          gstRate: getDefaultSalesTaxRate(),
-          lineTotal: Number(record.totalAmount) || 0,
-        },
-      ]);
+      setCreateLines([]);
     }
     setViewMode('edit');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleClearForm = () => {
-    setCreateCustomerId(customers[0]?.id);
-    setCreateDocType('invoice');
-    setCreateDate(dayjs());
-    setCreateDueDate(dayjs().add(30, 'day'));
-    setCreatePaymentTerms(getDefaultCustomerPaymentTerm());
-    setCreateReference('');
-    setCreateOverallDiscount(0);
-    setCreateShipping(0);
-    setCreateNotes('');
-    setCreateLines([
-      {
-        id: `line-${Date.now()}`,
-        productId: DEFAULT_PRODUCTS[0].id,
-        productName: DEFAULT_PRODUCTS[0].name,
-        itemCode: DEFAULT_PRODUCTS[0].code,
-        quantity: 1,
-        price: DEFAULT_PRODUCTS[0].price,
-        discount: 0,
-        gstRate: getDefaultSalesTaxRate(),
-        lineTotal: Math.round(DEFAULT_PRODUCTS[0].price * 1.18),
-      },
-    ]);
+    resetInvoiceForm();
     message.info('Form cleared');
   };
 
-  const handleAddLine = () => {
-    const nextProd = DEFAULT_PRODUCTS[createLines.length % DEFAULT_PRODUCTS.length];
-    const newLine: CreateInvoiceLineItem = {
-      id: `line-${Date.now()}-${Math.random()}`,
-      productId: nextProd.id,
-      productName: nextProd.name,
-      itemCode: nextProd.code,
-      quantity: 1,
-      price: nextProd.price,
-      discount: 0,
-      gstRate: getDefaultSalesTaxRate(),
-      lineTotal: Math.round(nextProd.price * 1.18),
-    };
-    setCreateLines(prev => [...prev, newLine]);
-  };
+  const handleAddLine = () => setCreateLines(prev => [...prev, blankLine()]);
 
   const handleRemoveLine = (id: string) => {
     if (createLines.length <= 1) {
@@ -769,58 +717,45 @@ const SalesInvoiceManagement: React.FC = () => {
     setCreateLines(prev => prev.filter(l => l.id !== id));
   };
 
-  const handleProductSelect = (lineId: string, productId: string) => {
-    const prod = DEFAULT_PRODUCTS.find(p => p.id === productId);
-    if (!prod) return;
-    setCreateLines(lines => lines.map(line => {
-      if (line.id !== lineId) return line;
-      const price = prod.price;
-      const qty = line.quantity || 1;
-      const disc = line.discount || 0;
-      const gst = line.gstRate ?? 18;
-      const taxable = Math.max(0, (qty * price) - disc);
-      const lineTotal = Math.round(taxable * (1 + gst / 100));
-      return {
-        ...line,
-        productId: prod.id,
-        productName: prod.name,
-        itemCode: prod.code,
-        price,
-        lineTotal,
-      };
-    }));
-  };
+  const handleItemSelect = (lineId: string, item: FinishedGood) =>
+    setCreateLines(lines => lines.map(line => (line.id === lineId ? withItem(line, item) : line)));
 
-  const handleLineFieldChange = (lineId: string, field: 'quantity' | 'price' | 'discount' | 'gstRate', val: number) => {
+  const handleLineFieldChange = (lineId: string, field: InvoiceLineField, val: number) =>
     setCreateLines(lines => lines.map(line => {
       if (line.id !== lineId) return line;
       const updated = { ...line, [field]: Number(val || 0) };
-      const qty = field === 'quantity' ? Number(val || 0) : line.quantity;
-      const price = field === 'price' ? Number(val || 0) : line.price;
-      const disc = field === 'discount' ? Number(val || 0) : line.discount;
-      const gst = field === 'gstRate' ? Number(val || 0) : line.gstRate;
-      const taxable = Math.max(0, (qty * price) - disc);
-      updated.lineTotal = Math.round(taxable * (1 + gst / 100) * 100) / 100;
-      return updated;
+      return { ...updated, lineTotal: lineAmount(updated) };
     }));
+
+  const handleDivisionChange = (divisionId: string) => {
+    setCreateDivisionId(divisionId);
+    if (createLines.some(l => l.itemId)) {
+      setCreateLines([blankLine()]);
+      message.info('Division changed: the invoice lines were cleared.');
+    }
   };
 
-  const scanInvoiceItem = useItemScan<{
-    id: string; itemCode: string; name: string; sellingPrice?: number;
-  }>({
-    scope: [viewMode, editingItem?.id, isOverrideEditing].join(':'),
-    catalog: DEFAULT_PRODUCTS.map(p => ({ id: p.id, itemCode: p.code, name: p.name, sellingPrice: p.price })),
+  const scanInvoiceItem = useItemScan<FinishedGood>({
+    scope: [viewMode, editingItem?.id, isOverrideEditing, createDivisionId].join(':'),
+    companyId,
+    catalog: finishedGoods,
     warn: text => message.warning(text),
     accept: item => {
       if (viewMode === 'list' || isOverrideEditing) return;
-      const price = Number(item.sellingPrice || 0);
-      const gstRate = getDefaultSalesTaxRate();
-      const newLine: CreateInvoiceLineItem = {
-        id: 'line-' + Date.now(), productId: item.id, productName: item.name, itemCode: item.itemCode,
-        quantity: 1, price, discount: 0, gstRate,
-        lineTotal: Math.round(price * (1 + gstRate / 100) * 100) / 100,
-      };
-      setCreateLines(prev => [...prev, newLine]);
+      // The lookup covers the whole item master, so apply the same limits as the item list.
+      if (item.itemType !== 'FINISHED_GOOD') {
+        message.warning(`${item.itemCode} is not a finished good.`);
+        return;
+      }
+      if (createDivisionId && item.divisionId && item.divisionId !== createDivisionId) {
+        message.warning(`${item.itemCode} belongs to another division.`);
+        return;
+      }
+      setCreateLines(prev => {
+        // Use an empty line before adding another one.
+        const empty = prev.find(l => !l.locked && !l.itemId);
+        return empty ? prev.map(l => (l === empty ? withItem(l, item) : l)) : [...prev, withItem(blankLine(), item)];
+      });
       message.success('Scanned ' + item.name + ' [' + item.itemCode + ']');
     },
   });
@@ -871,8 +806,20 @@ const SalesInvoiceManagement: React.FC = () => {
       message.error('Please select a customer');
       return;
     }
+    if (!editingItem && !createDivisionId) {
+      message.error('Please select a division');
+      return;
+    }
     if (createLines.length === 0) {
       message.error('Please add at least one line item');
+      return;
+    }
+    if (createLines.some(l => !l.locked && !l.itemId)) {
+      message.error('Select an item on every line, or remove the empty lines');
+      return;
+    }
+    if (!isOverrideEditing && createLines.some(l => !(Number(l.quantity) > 0))) {
+      message.error('Enter a quantity above zero on every line');
       return;
     }
     setPendingPostToLedger(postToLedger);
@@ -895,7 +842,8 @@ const SalesInvoiceManagement: React.FC = () => {
       invoiceDate: createDate ? createDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
       dueDate: createDueDate ? createDueDate.format('YYYY-MM-DD') : undefined,
       paymentTerms: createPaymentTerms,
-      notes: createNotes || (createReference ? `Ref: ${createReference}` : undefined),
+      notes: [createReference.trim() && `Ref: ${createReference.trim()}`, createNotes].filter(Boolean).join('\n'),
+      ...(isEdit ? {} : { divisionId: createDivisionId }),
       subtotal: calculatedSubtotal,
       discountAmount: calculatedTotalDiscount,
       taxAmount: calculatedTaxAmount,
@@ -905,12 +853,12 @@ const SalesInvoiceManagement: React.FC = () => {
         const ratePct = Number(l.gstRate || 0);
         const taxAmt = Math.round(((taxable * ratePct) / 100) * 100) / 100;
         return {
-          ...(l.locked
-            ? { id: l.id, itemId: l.itemId || undefined, uomCode: l.uomCode || undefined, socNumber: l.socNumber || undefined }
-            : {}),
+          ...(l.locked ? { id: l.id, socNumber: l.socNumber || undefined } : { uomId: l.uomId || undefined }),
+          itemId: l.itemId || undefined,
+          uomCode: l.uomCode || undefined,
           itemCode: l.itemCode,
           description: l.productName,
-          quantity: Number(l.quantity || 1),
+          quantity: Number(l.quantity || 0),
           unitPrice: Number(l.price || 0),
           discountAmount: Number(l.discount || 0),
           taxRate: ratePct,
@@ -1583,722 +1531,382 @@ const SalesInvoiceManagement: React.FC = () => {
 
   return (
     <div className="inv-page-container">
-      {/* 2027 EXECUTIVE CREATION & EDITING WORKSPACE (Matching User Screenshots 2, 3, 4) */}
-      {viewMode !== 'list' ? (
-        <div className="create-inv-workspace">
-          {/* Top Bar matching user screenshots 2, 3, 4 */}
-          <div className="create-inv-top-bar">
-            <div className="create-inv-header-title">
-              <div className="create-inv-header-title-text">
-                <ThunderboltOutlined style={{ color: '#10b981' }} />
-                <span>{viewMode === 'edit' ? `Edit Invoice: ${editingItem?.invoiceNo}` : 'Create Invoice'}</span>
-              </div>
-              <div className="create-inv-breadcrumb">
-                Home / Sales / Invoices / {viewMode === 'edit' ? 'Edit' : 'Create'}
-              </div>
-            </div>
-            <div className="create-inv-top-actions">
-              <Button
-                className="btn-top-action"
-                icon={<UnorderedListOutlined />}
-                onClick={() => setViewMode('list')}
-              >
-                All Invoices
-              </Button>
-              <Button
-                className="btn-top-action"
-                icon={<ClearOutlined />}
-                onClick={handleClearForm}
-              >
-                Clear Form
-              </Button>
-            </div>
+      <EngineeringSheetModal
+        title={<SalesSheetTitle document="Sales Invoice" code={editingItem?.invoiceNo} editing={viewMode === 'edit'} />}
+        minimizedTitle="Sales Invoice"
+        open={viewMode !== 'list'}
+        onCancel={() => setViewMode('list')}
+        width={1160}
+        height={800}
+        footer={viewMode === 'edit' ? [
+          <Button key="cancel" onClick={() => setViewMode('list')}>Cancel</Button>,
+          <Button key="save" type="primary" style={{ fontWeight: 600 }} onClick={() => handleSubmitForm(false)}>
+            Update Sales Invoice
+          </Button>,
+        ] : [
+          <Button key="clear" type="text" onClick={handleClearForm}>Clear Form</Button>,
+          <Button key="cancel" onClick={() => setViewMode('list')}>Cancel</Button>,
+          <Button key="draft" onClick={() => handleSubmitForm(false)}>Save as Draft</Button>,
+          <Button key="post" type="primary" style={{ fontWeight: 600 }} onClick={() => handleSubmitForm(true)}>
+            Save Invoice & Post to Ledger
+          </Button>,
+        ]}
+      >
+        <SalesInvoiceSheetForm
+          editing={viewMode === 'edit'}
+          override={isOverrideEditing}
+          status={editingItem?.status}
+          customers={customers}
+          customerId={createCustomerId}
+          customerName={editingItem ? getCustomerDisplayName(editingItem) : undefined}
+          onCustomer={setCreateCustomerId}
+          divisions={divisionFilter.divisions}
+          divisionId={createDivisionId}
+          divisionName={editingItem?.divisionName}
+          onDivision={handleDivisionChange}
+          documentType={createDocType}
+          onDocumentType={setCreateDocType}
+          date={createDate}
+          onDate={setCreateDate}
+          dueDate={createDueDate}
+          onDueDate={setCreateDueDate}
+          terms={createPaymentTerms}
+          termOptions={getPaymentTermOptions(createPaymentTerms)}
+          onTerms={setCreatePaymentTerms}
+          reference={createReference}
+          onReference={setCreateReference}
+          notes={createNotes}
+          onNotes={setCreateNotes}
+          outstanding={selectedCustomerBalance}
+          lines={createLines}
+          items={finishedGoods}
+          onItemSearch={searchFinishedGoods}
+          onItem={handleItemSelect}
+          onField={handleLineFieldChange}
+          onAddLine={handleAddLine}
+          onRemoveLine={handleRemoveLine}
+          onScan={scanInvoiceItem}
+          discount={createOverallDiscount}
+          onDiscount={setCreateOverallDiscount}
+          shipping={createShipping}
+          onShipping={setCreateShipping}
+          totals={{ subtotal: calculatedSubtotal, discount: calculatedTotalDiscount, tax: calculatedTaxAmount, grand: calculatedGrandTotal }}
+        />
+      </EngineeringSheetModal>
+
+      {/* Main Card */}
+      <div className="inv-main-card">
+        {/* Card Header Title */}
+        <div className="inv-card-header">
+          <FileTextOutlined className="inv-card-header-icon" />
+          <h2 className="inv-card-header-title">Invoices</h2>
+        </div>
+
+        {/* Process Chevron Ribbon (Reference Image) */}
+        <div className="inv-chevron-ribbon">
+          <div
+            className={`inv-chevron-item chev-all ${activeChevron === 'ALL' ? 'active' : ''}`}
+            onClick={() => { setActiveChevron('ALL'); setPage(1); }}
+          >
+            ALL ({chevronCounts.all})
           </div>
-
-          {/* Form Card Title */}
-          <div className="create-inv-card-title">
-            <FileTextOutlined style={{ color: token.colorPrimary }} />
-            <span>{viewMode === 'edit' ? `Invoice #${editingItem?.invoiceNo}` : 'New Invoice'}</span>
+          <div
+            className={`inv-chevron-item chev-pending ${activeChevron === 'PENDING' ? 'active' : ''}`}
+            onClick={() => { setActiveChevron('PENDING'); setPage(1); }}
+          >
+            PENDING ({chevronCounts.pending})
           </div>
-
-          {viewMode === 'edit' &&
-            editingItem &&
-            !['pending', 'draft'].includes(String(editingItem.status || '').toLowerCase()) && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginBottom: 14 }}
-                message="Admin Override Mode"
-                description={
-                  <AdminOverrideNotice
-                    status={editingItem.status}
-                    restriction="Items and quantities are fixed because they must match the delivered goods; prices, discounts, GST and dates can be changed. The total cannot go below the amount already paid. When the total changes, the customer ledger entry is restated and a GL adjustment journal is posted."
-                  />
-                }
-              />
-            )}
-
-          {/* 2-Column Responsive Field Grid */}
-          <div className="create-inv-grid">
-            {/* Field 1: Document Type */}
-            <div className="create-inv-field">
-              <label className="create-inv-label required">
-                <FileTextOutlined style={{ color: '#10b981' }} /> Document Type
-              </label>
-              <Select
-                value={createDocType}
-                onChange={(val) => setCreateDocType(val)}
-                style={{ width: '100%' }}
-                options={[
-                  { value: 'invoice', label: 'Invoice' },
-                  { value: 'proforma', label: 'Proforma' },
-                  { value: 'quotation', label: 'Quotation' },
-                ]}
-              />
-            </div>
-
-            {/* Field 2: Customer */}
-            <div className="create-inv-field">
-              <label className="create-inv-label required">
-                <UserOutlined style={{ color: '#10b981' }} /> Customer
-              </label>
-              <Select
-                showSearch
-                optionFilterProp="label"
-                placeholder="Search or select customer..."
-                value={createCustomerId}
-                onChange={(val) => setCreateCustomerId(val)}
-                style={{ width: '100%' }}
-                options={customers.map(c => ({
-                  value: c.id,
-                  label: `${c.customerCode ? `[${c.customerCode}] ` : ''}${c.name}`,
-                }))}
-              />
-            </div>
-
-            {/* Field 3: Date */}
-            <div className="create-inv-field">
-              <label className="create-inv-label required">
-                <CalendarOutlined style={{ color: '#10b981' }} /> Date
-              </label>
-              <DatePicker
-                style={{ width: '100%' }}
-                value={createDate}
-                onChange={(d) => setCreateDate(d)}
-                format="YYYY-MM-DD"
-              />
-            </div>
-
-            {/* Field 4: Due Date */}
-            <div className="create-inv-field">
-              <label className="create-inv-label">
-                <ClockCircleOutlined style={{ color: '#10b981' }} /> Due Date
-              </label>
-              <DatePicker
-                style={{ width: '100%' }}
-                value={createDueDate}
-                onChange={(d) => setCreateDueDate(d)}
-                format="YYYY-MM-DD"
-                placeholder="mm/dd/yyyy"
-              />
-            </div>
-
-            {/* Field 5: Payment Terms */}
-            <div className="create-inv-field">
-              <label className="create-inv-label">
-                <WalletOutlined style={{ color: '#10b981' }} /> Payment Terms
-              </label>
-              <Select
-                value={createPaymentTerms}
-                onChange={(val) => setCreatePaymentTerms(val)}
-                style={{ width: '100%' }}
-                options={getPaymentTermOptions(createPaymentTerms)}
-              />
-            </div>
-
-            {/* Field 6: Reference */}
-            <div className="create-inv-field">
-              <label className="create-inv-label">
-                <BranchesOutlined style={{ color: '#10b981' }} /> # Reference / Originating SOC
-              </label>
-              <Input
-                placeholder="e.g. SOC-2026-0004 or PO-8891"
-                value={createReference}
-                onChange={(e) => setCreateReference(e.target.value)}
-              />
-            </div>
+          <div
+            className={`inv-chevron-item chev-partial ${activeChevron === 'PARTIAL' ? 'active' : ''}`}
+            onClick={() => { setActiveChevron('PARTIAL'); setPage(1); }}
+          >
+            PARTIAL ({chevronCounts.partial})
           </div>
-
-          {/* Smart Informational Banners (Matching Screenshots 3 & 4) */}
-          {selectedCustomerBalance > 0 && (
-            <div className="inv-form-banner banner-warning">
-              <span>⚖️</span>
-              <span>
-                Previous balance: <strong>Rs {formatDecimal(selectedCustomerBalance)}</strong> still outstanding before this bill.
-              </span>
-            </div>
-          )}
-
-          <div className="inv-form-banner banner-info">
-            <span>ℹ️</span>
-            <span>
-              {createDocType === 'invoice'
-                ? 'An invoice deducts stock and posts to the ledger as a receivable.'
-                : createDocType === 'quotation'
-                ? 'A quotation reserves nothing — no stock movement and no ledger entry until it is raised as an invoice.'
-                : 'A proforma invoice provides estimated charges prior to shipment without creating accounting receivables.'}
-            </span>
+          <div
+            className={`inv-chevron-item chev-paid ${activeChevron === 'PAID' ? 'active' : ''}`}
+            onClick={() => { setActiveChevron('PAID'); setPage(1); }}
+          >
+            PAID ({chevronCounts.paid})
           </div>
-
-          {/* LINE ITEMS Section */}
-          <div className="line-items-section">
-            <div className="line-items-section-header">
-              <UnorderedListOutlined /> LINE ITEMS
-            </div>
-
-            {/* Barcode Quick-Scanner Bar (Matching Screenshots 2, 3, 4) */}
-            <div className="inv-barcode-scanner-box">
-              <BarcodeOutlined style={{ fontSize: 18, color: '#10b981' }} />
-              <input
-                placeholder="Scan a QR label or type a SKU / Item Code (press Enter)..."
-                value={scanText}
-                onChange={(e) => setScanText(e.target.value)}
-                disabled={isOverrideEditing}
-                onKeyDown={event => {
-                  if (event.key !== 'Enter') return;
-                  event.preventDefault();
-                  scanInvoiceItem(event.currentTarget.value);
-                  setScanText('');
-                }}
-              />
-              <Button
-                size="small"
-                icon={<CameraOutlined />}
-                disabled={isOverrideEditing}
-                onClick={() => setScanCamera(true)}
-              >
-                Camera
-              </Button>
-              <Button
-                size="small"
-                icon={<SoundOutlined />}
-                onClick={() => message.info('Scan audio beeper enabled')}
-              />
-            </div>
-
-            <BarcodeScanner open={scanCamera && !isOverrideEditing} onClose={() => setScanCamera(false)}
-              onScan={scanInvoiceItem} title="Scan item barcode or QR code" />
-
-            {/* Line Items Table with High-Contrast Dark Header */}
-            <div className="line-items-table-wrapper">
-              <table className="line-items-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: '38%' }}>PRODUCT</th>
-                    <th style={{ width: '12%', textAlign: 'right' }}>QTY</th>
-                    <th style={{ width: '15%', textAlign: 'right' }}>PRICE (Rs)</th>
-                    <th style={{ width: '12%', textAlign: 'right' }}>DISCOUNT</th>
-                    <th style={{ width: '10%', textAlign: 'center' }}>GST</th>
-                    <th style={{ width: '15%', textAlign: 'right' }}>LINE TOTAL</th>
-                    <th style={{ width: '6%', textAlign: 'center' }}></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {createLines.map((line) => (
-                    <tr key={line.id}>
-                      <td>
-                        {line.locked ? (
-                          <div style={{ fontWeight: 600, color: token.colorText, lineHeight: 1.3 }}>
-                            {line.productName}
-                            <div style={{ fontSize: 11, color: token.colorTextSecondary, fontWeight: 500 }}>
-                              {[line.itemCode, line.uomCode, line.socNumber].filter(Boolean).join(' · ')}
-                            </div>
-                          </div>
-                        ) : (
-                          <Select
-                            showSearch
-                            optionFilterProp="label"
-                            style={{ width: '100%' }}
-                            value={line.productId}
-                            labelRender={({ label }) => label ?? [line.productName, line.itemCode].filter(Boolean).join(' / ')}
-                            onChange={(val) => handleProductSelect(line.id, val)}
-                            options={DEFAULT_PRODUCTS.map(p => ({
-                              value: p.id,
-                              label: `${p.name} [${p.code}] (${formatDecimal(p.stock)} ${p.uom})`,
-                            }))}
-                          />
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <InputNumber
-                          style={{ width: '100%' }}
-                          min={0}
-                          value={line.quantity}
-                          disabled={Boolean(line.locked) && isOverrideEditing}
-                          onChange={(v) => handleLineFieldChange(line.id, 'quantity', v ?? 1)}
-                        />
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <InputNumber
-                          style={{ width: '100%' }}
-                          min={0}
-                          precision={2}
-                          value={line.price}
-                          onChange={(v) => handleLineFieldChange(line.id, 'price', v ?? 0)}
-                        />
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <InputNumber
-                          style={{ width: '100%' }}
-                          min={0}
-                          precision={2}
-                          value={line.discount}
-                          onChange={(v) => handleLineFieldChange(line.id, 'discount', v ?? 0)}
-                        />
-                      </td>
-                      <td style={{ textAlign: 'center' }}>
-                        <Select
-                          style={{ width: '100%' }}
-                          value={line.gstRate}
-                          onChange={(v) => handleLineFieldChange(line.id, 'gstRate', v)}
-                          options={[
-                            { value: 18, label: '18%' },
-                            { value: 0, label: '0% (Exempt)' },
-                          ]}
-                        />
-                      </td>
-                      <td style={{ textAlign: 'right', fontWeight: 700, color: token.colorText }}>
-                        Rs {formatDecimal(line.lineTotal)}
-                      </td>
-                      <td style={{ textAlign: 'center' }}>
-                        <Button
-                          type="text"
-                          danger
-                          icon={<DeleteOutlined />}
-                          disabled={isOverrideEditing}
-                          onClick={() => handleRemoveLine(line.id)}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Add Line Button (Matching user screenshot 2 & 3: slate button with plus) */}
-            <button className="btn-add-line-slate" onClick={handleAddLine} disabled={isOverrideEditing}>
-              <PlusOutlined /> Add Line
-            </button>
-          </div>
-
-          {/* Bottom Summary & Notes Grid */}
-          <div className="inv-create-bottom-grid">
-            <div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 14 }}>
-                <div className="create-inv-field">
-                  <label className="create-inv-label">
-                    <PercentageOutlined style={{ color: '#10b981' }} /> Overall Discount (Rs)
-                  </label>
-                  <InputNumber
-                    style={{ width: '100%' }}
-                    min={0}
-                    precision={2}
-                    value={createOverallDiscount}
-                    onChange={(v) => setCreateOverallDiscount(v ?? 0)}
-                  />
-                </div>
-                <div className="create-inv-field">
-                  <label className="create-inv-label">
-                    <ShopOutlined style={{ color: '#10b981' }} /> Shipping / Freight (Rs)
-                  </label>
-                  <InputNumber
-                    style={{ width: '100%' }}
-                    min={0}
-                    precision={2}
-                    value={createShipping}
-                    onChange={(v) => setCreateShipping(v ?? 0)}
-                  />
-                </div>
-              </div>
-
-              <div className="create-inv-field">
-                <label className="create-inv-label">
-                  <FileTextOutlined style={{ color: '#10b981' }} /> Billing Address / Instructions
-                </label>
-                <Input.TextArea
-                  rows={3}
-                  placeholder="Special instructions, gate pass details, delivery transport..."
-                  value={createNotes}
-                  onChange={(e) => setCreateNotes(e.target.value)}
-                />
-              </div>
-            </div>
-
-            {/* Right Financial Summary Card (Exact match to Screenshots 2 & 4) */}
-            <div className="inv-create-summary-card">
-              <div className="inv-create-summary-row">
-                <span>Subtotal</span>
-                <span>Rs {formatDecimal(calculatedSubtotal)}</span>
-              </div>
-              {calculatedTotalDiscount > 0 && (
-                <div className="inv-create-summary-row">
-                  <span>Discount</span>
-                  <span style={{ color: '#ea580c' }}>- Rs {formatDecimal(calculatedTotalDiscount)}</span>
-                </div>
-              )}
-              <div className="inv-create-summary-row">
-                <span>Sales Tax / GST (18%)</span>
-                <span>Rs {formatDecimal(calculatedTaxAmount)}</span>
-              </div>
-              {createShipping > 0 && (
-                <div className="inv-create-summary-row">
-                  <span>Shipping</span>
-                  <span>Rs {formatDecimal(createShipping)}</span>
-                </div>
-              )}
-              <div className="inv-create-summary-row grand-total">
-                <span>Grand Total</span>
-                <span>Rs {formatDecimal(calculatedGrandTotal)}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Footer Action Buttons */}
-          <div className="inv-create-footer-actions">
-            <Button onClick={() => setViewMode('list')}>
-              Cancel
-            </Button>
-            <Button
-              icon={<SaveOutlined />}
-              onClick={() => handleSubmitForm(false)}
-            >
-              Save as Draft
-            </Button>
-            <Button
-              type="primary"
-              style={{ backgroundColor: '#10b981', borderColor: '#10b981' }}
-              icon={<CheckCircleOutlined />}
-              onClick={() => handleSubmitForm(true)}
-            >
-              Save Invoice & Post to Ledger
-            </Button>
+          <div
+            className={`inv-chevron-item chev-cancelled ${activeChevron === 'CANCELLED' ? 'active' : ''}`}
+            onClick={() => { setActiveChevron('CANCELLED'); setPage(1); }}
+          >
+            CANCELLED ({chevronCounts.cancelled})
           </div>
         </div>
-      ) : (
-        /* Main Card */
-        <div className="inv-main-card">
-          {/* Card Header Title */}
-          <div className="inv-card-header">
-            <FileTextOutlined className="inv-card-header-icon" />
-            <h2 className="inv-card-header-title">Invoices</h2>
+
+        {/* Distinctive Mint Green Accent Line */}
+        <div className="inv-mint-accent-line" />
+
+        {/* Controls Row: Search Bar & Unified Filters Button & Show Entries */}
+        <div className="inv-table-controls" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+          <div className="inv-search-control" style={{ flex: '1 1 240px', maxWidth: 360 }}>
+            <Input
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search invoices, customer..."
+              className="inv-search-input"
+              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              allowClear
+            />
           </div>
 
-          {/* Process Chevron Ribbon (Reference Image) */}
-          <div className="inv-chevron-ribbon">
-            <div
-              className={`inv-chevron-item chev-all ${activeChevron === 'ALL' ? 'active' : ''}`}
-              onClick={() => { setActiveChevron('ALL'); setPage(1); }}
-            >
-              ALL ({chevronCounts.all})
-            </div>
-            <div
-              className={`inv-chevron-item chev-pending ${activeChevron === 'PENDING' ? 'active' : ''}`}
-              onClick={() => { setActiveChevron('PENDING'); setPage(1); }}
-            >
-              PENDING ({chevronCounts.pending})
-            </div>
-            <div
-              className={`inv-chevron-item chev-partial ${activeChevron === 'PARTIAL' ? 'active' : ''}`}
-              onClick={() => { setActiveChevron('PARTIAL'); setPage(1); }}
-            >
-              PARTIAL ({chevronCounts.partial})
-            </div>
-            <div
-              className={`inv-chevron-item chev-paid ${activeChevron === 'PAID' ? 'active' : ''}`}
-              onClick={() => { setActiveChevron('PAID'); setPage(1); }}
-            >
-              PAID ({chevronCounts.paid})
-            </div>
-            <div
-              className={`inv-chevron-item chev-cancelled ${activeChevron === 'CANCELLED' ? 'active' : ''}`}
-              onClick={() => { setActiveChevron('CANCELLED'); setPage(1); }}
-            >
-              CANCELLED ({chevronCounts.cancelled})
-            </div>
-          </div>
+          <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
 
-          {/* Distinctive Mint Green Accent Line */}
-          <div className="inv-mint-accent-line" />
-
-          {/* Controls Row: Search Bar & Unified Filters Button & Show Entries */}
-          <div className="inv-table-controls" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-            <div className="inv-search-control" style={{ flex: '1 1 240px', maxWidth: 360 }}>
-              <Input
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
+          {/* Single Unified "Filters" Button */}
+          <Button
+            icon={<FilterOutlined />}
+            onClick={() => setShowFilters((prev) => !prev)}
+            type={showFilters ? 'primary' : 'default'}
+            style={{ fontWeight: 600 }}
+          >
+            Filters
+            {activeFilterCount > 0 && (
+              <Badge
+                count={activeFilterCount}
+                style={{
+                  marginLeft: 6,
+                  backgroundColor: showFilters ? token.colorBgContainer : token.colorPrimary,
+                  color: showFilters ? token.colorPrimary : token.colorTextLightSolid,
                 }}
-                placeholder="Search invoices, customer..."
-                className="inv-search-input"
-                prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-                allowClear
               />
-            </div>
+            )}
+          </Button>
 
-            <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
+          <div style={{ flex: 1 }} />
 
-            {/* Single Unified "Filters" Button */}
-            <Button
-              icon={<FilterOutlined />}
-              onClick={() => setShowFilters((prev) => !prev)}
-              type={showFilters ? 'primary' : 'default'}
-              style={{ fontWeight: 600 }}
+          <TableColumnSelector {...selectorProps} />
+
+          <div className="inv-entries-control">
+            <span>Show</span>
+            <Select
+              value={pageSize}
+              onChange={(val) => {
+                setPageSize(val);
+                setPage(1);
+              }}
+              className="inv-entries-select"
             >
-              Filters
-              {activeFilterCount > 0 && (
-                <Badge
-                  count={activeFilterCount}
-                  style={{
-                    marginLeft: 6,
-                    backgroundColor: showFilters ? token.colorBgContainer : token.colorPrimary,
-                    color: showFilters ? token.colorPrimary : token.colorTextLightSolid,
-                  }}
-                />
-              )}
-            </Button>
-
-            <div style={{ flex: 1 }} />
-
-            <TableColumnSelector {...selectorProps} />
-
-            <div className="inv-entries-control">
-              <span>Show</span>
-              <Select
-                value={pageSize}
-                onChange={(val) => {
-                  setPageSize(val);
-                  setPage(1);
-                }}
-                className="inv-entries-select"
-              >
-                <Select.Option value={10}>10</Select.Option>
-                <Select.Option value={25}>25</Select.Option>
-                <Select.Option value={50}>50</Select.Option>
-                <Select.Option value={100}>100</Select.Option>
-              </Select>
-              <span>entries</span>
-            </div>
+              <Select.Option value={10}>10</Select.Option>
+              <Select.Option value={25}>25</Select.Option>
+              <Select.Option value={50}>50</Select.Option>
+              <Select.Option value={100}>100</Select.Option>
+            </Select>
+            <span>entries</span>
           </div>
+        </div>
 
-          {/* Collapsible Panel with ALL Filters */}
-          {showFilters && (
+        {/* Collapsible Panel with ALL Filters */}
+        {showFilters && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              padding: '12px 14px',
+              background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
+              border: '1px solid var(--theme-border, #e2e8f0)',
+              borderRadius: 8,
+              marginBottom: 14,
+            }}
+          >
+            {/* Header: Title + Active Count + Close */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
+                <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
+                  Filter Invoices
+                </span>
+                {activeFilterCount > 0 && (
+                  <Tag color="blue" style={{ margin: 0, borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
+                    {activeFilterCount} Active
+                  </Tag>
+                )}
+              </div>
+              <Button
+                type="text"
+                size="small"
+                icon={<CloseOutlined />}
+                onClick={() => setShowFilters(false)}
+                style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 12 }}
+                title="Close Filters"
+              >
+                Close
+              </Button>
+            </div>
+
+            {/* Grid of the 5 Filter Boxes */}
+            <div className="inv-filter-boxes-grid">
+              {/* Box 1: DOCUMENT TYPE */}
+              <div className="inv-filter-box-item">
+                <div className="inv-filter-box-label">
+                  <FileTextOutlined /> DOCUMENT TYPE
+                </div>
+                <Select
+                  placeholder="All types"
+                  allowClear
+                  className="inv-filter-box-select"
+                  value={filterDocType}
+                  onChange={(val) => setFilterDocType(val)}
+                >
+                  {DOCUMENT_TYPES.map(t => (
+                    <Select.Option key={t} value={t}>{t}</Select.Option>
+                  ))}
+                </Select>
+              </div>
+
+              {/* Box 2: CUSTOMER */}
+              <div className="inv-filter-box-item">
+                <div className="inv-filter-box-label">
+                  <UserOutlined /> CUSTOMER
+                </div>
+                <Select
+                  placeholder="All customers"
+                  allowClear
+                  showSearch
+                  optionFilterProp="children"
+                  className="inv-filter-box-select"
+                  value={filterCustomer}
+                  onChange={(val) => setFilterCustomer(val)}
+                >
+                  {customers.map(c => (
+                    <Select.Option key={c.id} value={c.id}>
+                      {c.customerCode ? `[${c.customerCode}] ` : ''}{c.name}
+                    </Select.Option>
+                  ))}
+                </Select>
+              </div>
+
+              {/* Box 3: OVERDUE */}
+              <div className="inv-filter-box-item">
+                <div className="inv-filter-box-label">
+                  <ClockCircleOutlined /> OVERDUE
+                </div>
+                <Select
+                  placeholder="Any"
+                  allowClear
+                  className="inv-filter-box-select"
+                  value={filterOverdue}
+                  onChange={(val) => setFilterOverdue(val)}
+                >
+                  <Select.Option value="OVERDUE">Overdue Only (▲)</Select.Option>
+                  <Select.Option value="NOT_OVERDUE">Current / On Time</Select.Option>
+                </Select>
+              </div>
+
+              {/* Box 4: DATE FROM */}
+              <div className="inv-filter-box-item">
+                <div className="inv-filter-box-label">
+                  <CalendarOutlined /> DATE FROM
+                </div>
+                <DatePicker
+                  placeholder="mm/dd/yyyy"
+                  className="inv-filter-box-date"
+                  value={filterDateFrom ? dayjs(filterDateFrom) : null}
+                  onChange={(d) => setFilterDateFrom(d ? d.format('YYYY-MM-DD') : undefined)}
+                />
+              </div>
+
+              {/* Box 5: DATE TO */}
+              <div className="inv-filter-box-item">
+                <div className="inv-filter-box-label">
+                  <CalendarOutlined /> DATE TO
+                </div>
+                <DatePicker
+                  placeholder="mm/dd/yyyy"
+                  className="inv-filter-box-date"
+                  value={filterDateTo ? dayjs(filterDateTo) : null}
+                  onChange={(d) => setFilterDateTo(d ? d.format('YYYY-MM-DD') : undefined)}
+                />
+              </div>
+            </div>
+
+            {/* Footer with Clear Filters and Close inside */}
             <div
               style={{
                 display: 'flex',
-                flexDirection: 'column',
-                gap: 12,
-                padding: '12px 14px',
-                background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
-                border: '1px solid var(--theme-border, #e2e8f0)',
-                borderRadius: 8,
-                marginBottom: 14,
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                paddingTop: 8,
+                borderTop: '1px solid var(--theme-border, #e2e8f0)',
               }}
             >
-              {/* Header: Title + Active Count + Close */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
-                  <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
-                    Filter Invoices
-                  </span>
-                  {activeFilterCount > 0 && (
-                    <Tag color="blue" style={{ margin: 0, borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
-                      {activeFilterCount} Active
-                    </Tag>
-                  )}
-                </div>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<CloseOutlined />}
-                  onClick={() => setShowFilters(false)}
-                  style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 12 }}
-                  title="Close Filters"
-                >
+              <Button
+                icon={<ClearOutlined />}
+                onClick={handleClearAll}
+                danger={activeFilterCount > 0}
+              >
+                Clear Filters
+              </Button>
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button onClick={() => setShowFilters(false)}>
                   Close
                 </Button>
               </div>
-
-              {/* Grid of the 5 Filter Boxes */}
-              <div className="inv-filter-boxes-grid">
-                {/* Box 1: DOCUMENT TYPE */}
-                <div className="inv-filter-box-item">
-                  <div className="inv-filter-box-label">
-                    <FileTextOutlined /> DOCUMENT TYPE
-                  </div>
-                  <Select
-                    placeholder="All types"
-                    allowClear
-                    className="inv-filter-box-select"
-                    value={filterDocType}
-                    onChange={(val) => setFilterDocType(val)}
-                  >
-                    {DOCUMENT_TYPES.map(t => (
-                      <Select.Option key={t} value={t}>{t}</Select.Option>
-                    ))}
-                  </Select>
-                </div>
-
-                {/* Box 2: CUSTOMER */}
-                <div className="inv-filter-box-item">
-                  <div className="inv-filter-box-label">
-                    <UserOutlined /> CUSTOMER
-                  </div>
-                  <Select
-                    placeholder="All customers"
-                    allowClear
-                    showSearch
-                    optionFilterProp="children"
-                    className="inv-filter-box-select"
-                    value={filterCustomer}
-                    onChange={(val) => setFilterCustomer(val)}
-                  >
-                    {customers.map(c => (
-                      <Select.Option key={c.id} value={c.id}>
-                        {c.customerCode ? `[${c.customerCode}] ` : ''}{c.name}
-                      </Select.Option>
-                    ))}
-                  </Select>
-                </div>
-
-                {/* Box 3: OVERDUE */}
-                <div className="inv-filter-box-item">
-                  <div className="inv-filter-box-label">
-                    <ClockCircleOutlined /> OVERDUE
-                  </div>
-                  <Select
-                    placeholder="Any"
-                    allowClear
-                    className="inv-filter-box-select"
-                    value={filterOverdue}
-                    onChange={(val) => setFilterOverdue(val)}
-                  >
-                    <Select.Option value="OVERDUE">Overdue Only (▲)</Select.Option>
-                    <Select.Option value="NOT_OVERDUE">Current / On Time</Select.Option>
-                  </Select>
-                </div>
-
-                {/* Box 4: DATE FROM */}
-                <div className="inv-filter-box-item">
-                  <div className="inv-filter-box-label">
-                    <CalendarOutlined /> DATE FROM
-                  </div>
-                  <DatePicker
-                    placeholder="mm/dd/yyyy"
-                    className="inv-filter-box-date"
-                    value={filterDateFrom ? dayjs(filterDateFrom) : null}
-                    onChange={(d) => setFilterDateFrom(d ? d.format('YYYY-MM-DD') : undefined)}
-                  />
-                </div>
-
-                {/* Box 5: DATE TO */}
-                <div className="inv-filter-box-item">
-                  <div className="inv-filter-box-label">
-                    <CalendarOutlined /> DATE TO
-                  </div>
-                  <DatePicker
-                    placeholder="mm/dd/yyyy"
-                    className="inv-filter-box-date"
-                    value={filterDateTo ? dayjs(filterDateTo) : null}
-                    onChange={(d) => setFilterDateTo(d ? d.format('YYYY-MM-DD') : undefined)}
-                  />
-                </div>
-              </div>
-
-              {/* Footer with Clear Filters and Close inside */}
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                  paddingTop: 8,
-                  borderTop: '1px solid var(--theme-border, #e2e8f0)',
-                }}
-              >
-                <Button
-                  icon={<ClearOutlined />}
-                  onClick={handleClearAll}
-                  danger={activeFilterCount > 0}
-                >
-                  Clear Filters
-                </Button>
-
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Button onClick={() => setShowFilters(false)}>
-                    Close
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Pixel-Perfect Table */}
-          {loading && data.length === 0 ? (
-            <GlobalLoading
-              title="Loading Sales Invoices..."
-              subtitle="Fetching invoice billing registers, tax amounts, and payment statuses..."
-              badgeText="SALES MODULE"
-              minHeight={350}
-            />
-          ) : (
-            <Table
-              className="inv-pixel-table"
-              columns={visibleColumns}
-              dataSource={displayedInvoices}
-              rowKey="id"
-              loading={loading}
-              pagination={false}
-              scroll={{ x: 'max-content' }}
-            />
-          )}
-
-          {/* Custom Table Footer / Pagination */}
-          <div className="inv-table-footer">
-            <div className="inv-showing-entries">
-              Showing {startEntry} to {endEntry} of {totalEntries} entries
-            </div>
-
-            <div className="inv-custom-pagination">
-              <button
-                className="inv-page-btn"
-                disabled={page <= 1}
-                onClick={() => setPage(p => Math.max(p - 1, 1))}
-              >
-                Previous
-              </button>
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
-                <button
-                  key={p}
-                  className={`inv-page-btn ${page === p ? 'active' : ''}`}
-                  onClick={() => setPage(p)}
-                >
-                  {p}
-                </button>
-              ))}
-              <button
-                className="inv-page-btn"
-                disabled={page >= totalPages}
-                onClick={() => setPage(p => Math.min(p + 1, totalPages))}
-              >
-                Next
-              </button>
             </div>
           </div>
+        )}
+
+        {/* Pixel-Perfect Table */}
+        {loading && data.length === 0 ? (
+          <GlobalLoading
+            title="Loading Sales Invoices..."
+            subtitle="Fetching invoice billing registers, tax amounts, and payment statuses..."
+            badgeText="SALES MODULE"
+            minHeight={350}
+          />
+        ) : (
+          <Table
+            className="inv-pixel-table"
+            columns={visibleColumns}
+            dataSource={displayedInvoices}
+            rowKey="id"
+            loading={loading}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+          />
+        )}
+
+        {/* Custom Table Footer / Pagination */}
+        <div className="inv-table-footer">
+          <div className="inv-showing-entries">
+            Showing {startEntry} to {endEntry} of {totalEntries} entries
+          </div>
+
+          <div className="inv-custom-pagination">
+            <button
+              className="inv-page-btn"
+              disabled={page <= 1}
+              onClick={() => setPage(p => Math.max(p - 1, 1))}
+            >
+              Previous
+            </button>
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
+              <button
+                key={p}
+                className={`inv-page-btn ${page === p ? 'active' : ''}`}
+                onClick={() => setPage(p)}
+              >
+                {p}
+              </button>
+            ))}
+            <button
+              className="inv-page-btn"
+              disabled={page >= totalPages}
+              onClick={() => setPage(p => Math.min(p + 1, totalPages))}
+            >
+              Next
+            </button>
+          </div>
         </div>
-      )}
+      </div>
 
       {/* 2027 NEXT-GEN SPLIT INVOICE DETAIL MODAL (Matching User Reference Image 3) */}
       <Modal

@@ -1,0 +1,14 @@
+/* Sales additions to ../procurement/EngineeringSheetForm.css. */
+
+/* A sales document can be in any currency, so the labels come from the form. */
+.sales-sheet .sheet-lines .ant-table-row > td:nth-child(5)::before { content: var(--sales-rate-label); }
+.sales-sheet .sheet-lines .ant-table-row > td:nth-last-child(2)::before { content: var(--sales-amount-label); }
+
+/* Coils and cartons cannot be added together either: hide the package total with the quantity total. */
+.sales-sheet .sheet-mixed .ant-table-wrapper + div > div:last-child > div:nth-child(3):nth-last-child(4) { display: none !important; }
+
+.sales-sheet .sheet-note { margin: -8px 0 24px; }
+.sales-sheet .sheet-wide { grid-column: 1 / -1; }
+.sales-sheet .sheet-tags { display: flex; flex-wrap: wrap; gap: 8px; margin: -8px 0 24px; }
+.sales-sheet .sheet-tags .ant-tag { margin: 0; font-variant-numeric: tabular-nums; }
+.sales-sheet .sheet-fields .sheet-total .ant-input-number-input { font-weight: 700; }

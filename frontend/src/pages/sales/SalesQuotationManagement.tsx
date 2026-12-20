@@ -1,26 +1,27 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { getCompanyAddressLine, getCompanyName, getCompanyProfile, getCompanyTaxLine } from '../../utils/companyProfile';
 import {
-  Table, Button, Form, Input, Select, App,
-  InputNumber, Row, Col, Descriptions, Divider, Tooltip,
-  Tag, Card, Statistic, Space, Alert, Modal, Badge,
+  Table, Button, Form, Input, Select, App, Row, Col, Descriptions, Divider, Tooltip, Tag,
+  Card, Statistic, Space, Alert, Modal, Badge,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, SearchOutlined, EyeOutlined, SendOutlined,
-  CheckOutlined, StopOutlined, CloseOutlined, ReloadOutlined, FileExcelOutlined,
-  PrinterOutlined, FilterOutlined, CloseCircleOutlined, UserOutlined,
-  CalendarOutlined, FileTextOutlined, DollarOutlined,
+  PlusOutlined, EditOutlined, SearchOutlined, EyeOutlined, SendOutlined, CheckOutlined,
+  StopOutlined, CloseOutlined, ReloadOutlined, FileExcelOutlined, PrinterOutlined,
+  FilterOutlined, UserOutlined, CalendarOutlined, FileTextOutlined, DollarOutlined,
   HistoryOutlined, ShoppingCartOutlined, SaveOutlined, ClearOutlined, WhatsAppOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
 import { formatDecimal } from '../../utils/numberFormat';
-import { ERPLineItems, ERPLine, DraggableResizableModal, SaveResultDialog } from '../../components/shared';
+import { ERPLine, DraggableResizableModal, SaveResultDialog } from '../../components/shared';
 import type { SaveResultData, SaveResultPhase } from '../../components/shared/SaveResultDialog';
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { usePermission } from '../../hooks/usePermission';
-import { AdminOverrideBanner } from '../../components/shared/AdminOverrideNotice';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SalesQuotationSheetForm } from '../../components/sales/SalesQuotationSheetForm';
+import { SalesSheetTitle } from '../../components/sales/SalesSheet';
+import { summarizeLinesTaxVerification } from '../../utils/salesTaxVerification';
 import dayjs from 'dayjs';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
@@ -499,7 +500,7 @@ const SalesQuotationManagement: React.FC = () => {
         key: 'new-quotation',
         node: canCreate ? (
           <Button className="btn-new-invoice" icon={<PlusOutlined />} onClick={handleCreate}>
-            + New Quotation
+            Create Sales Quotation
           </Button>
         ) : null,
       },
@@ -538,6 +539,23 @@ const SalesQuotationManagement: React.FC = () => {
     };
   }, [page, pageSize, canCreate, canExport, canPrint, handleCreate, handleExportCsv, handleOpenPrintPreview, detailItem, fetchData]);
 
+  const recalculateTotals = (items: ERPLine[], editing = Boolean(editingItem)) => {
+    const discount = Number(form.getFieldValue('discountAmount') || 0);
+    if (editing) {
+      // Saving an edit takes the tax from the lines, so show the same figures here.
+      const { subtotal, taxAmount } = summarizeLinesTaxVerification(items, 18);
+      form.setFieldsValue({
+        subtotal,
+        taxAmount,
+        totalAmount: Math.max(0, Math.round((subtotal - discount + taxAmount) * 100) / 100),
+      });
+      return;
+    }
+    const subtotal = items.reduce((acc, line) => acc + (line.lineTotal || 0), 0);
+    const tax = Number(form.getFieldValue('taxAmount') || 0);
+    form.setFieldsValue({ subtotal, totalAmount: Math.max(0, subtotal - discount + tax) });
+  };
+
   const handleCustomerChange = (custId: string) => {
     const cust = customers.find((c) => c.id === custId);
     if (cust) {
@@ -560,8 +578,7 @@ const SalesQuotationManagement: React.FC = () => {
       record = listRecord;
     }
     const savedItems: any[] = Array.isArray((record as any).items) ? (record as any).items : [];
-    setLineItems(
-      savedItems.map((it: any, idx: number) => {
+    const loadedLines: ERPLine[] = savedItems.map((it: any, idx: number) => {
         const itemObj = it.item || {};
         const qty = Number(it.quantity || 0);
         const rate = Number(it.unitPrice ?? 0);
@@ -583,8 +600,8 @@ const SalesQuotationManagement: React.FC = () => {
           taxPercent: taxPct,
           lineTotal: Number(it.lineTotal ?? base),
         } as ERPLine;
-      }),
-    );
+      });
+    setLineItems(loadedLines);
     setEditingItem(record);
     const cust = customers.find((c) => c.id === record.customerId);
     setSelectedCustomerMeta(cust || null);
@@ -599,6 +616,7 @@ const SalesQuotationManagement: React.FC = () => {
       taxAmount: record.taxAmount,
       totalAmount: record.totalAmount,
     });
+    if (loadedLines.length > 0) recalculateTotals(loadedLines, true);
     setModalVisible(true);
   };
 
@@ -619,6 +637,10 @@ const SalesQuotationManagement: React.FC = () => {
       const values = await form.validateFields();
       if (lineItems.length === 0) {
         message.warning('Add at least one line item to the quotation');
+        return;
+      }
+      if (lineItems.some((l) => !l.itemId)) {
+        message.warning('Select an item on every line, or remove the empty lines');
         return;
       }
       setPendingQuotationValues(values);
@@ -1379,179 +1401,39 @@ const SalesQuotationManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Create / Edit Quotation Modal */}
-      <DraggableResizableModal
-        title={editingItem ? `Edit Quotation: ${editingItem.quotationNumber}` : 'Create Commercial Sales Quotation'}
+      {/* Create / Edit Quotation sheet */}
+      <EngineeringSheetModal
+        title={<SalesSheetTitle document="Sales Quotation" code={editingItem?.quotationNumber} editing={Boolean(editingItem)} />}
+        minimizedTitle="Sales Quotation"
         open={modalVisible}
-        onOk={handleSubmitForm}
         onCancel={() => setModalVisible(false)}
-        width={1040}
+        width={1160}
+        height={800}
+        footer={[
+          <Button key="cancel" onClick={() => setModalVisible(false)}>Cancel</Button>,
+          <Button key="save" type="primary" style={{ fontWeight: 600 }} onClick={handleSubmitForm}>
+            {editingItem ? 'Update Sales Quotation' : 'Create Sales Quotation'}
+          </Button>,
+        ]}
       >
-        <AdminOverrideBanner
-          show={Boolean(editingItem) && String(editingItem?.status || 'Draft').toUpperCase() !== 'DRAFT'}
+        <SalesQuotationSheetForm
+          form={form}
+          companyId={companyId}
+          editing={Boolean(editingItem)}
           status={editingItem?.status}
-          restriction="A quotation does not move stock or post to the customer ledger. A sales order already converted from it is not changed; edit that order separately if needed."
+          customers={customers}
+          customer={selectedCustomerMeta}
+          onCustomer={handleCustomerChange}
+          divisions={divisionFilter.divisions}
+          initialDivisionId={editingItem ? editingItem.items?.[0]?.item?.divisionId || undefined : divisionParam}
+          lines={lineItems}
+          onLines={(items) => {
+            setLineItems(items);
+            recalculateTotals(items);
+          }}
+          onAdjustment={() => recalculateTotals(lineItems)}
         />
-        <Form form={form} layout="vertical">
-          <Alert
-            message="Commercial Transaction Policy"
-            description="Sales Quotation is an authoritative commercial offer. It connects to Finished Goods availability but does NOT deduct stock or post accounting receivables until converted to a Sales Order."
-            type="info"
-            showIcon
-            style={{ marginBottom: 16 }}
-          />
-
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item
-                name="customerId"
-                label="Customer (Master Data)"
-                rules={[{ required: true, message: 'Please select customer' }]}
-              >
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="Select customer from Master"
-                  onChange={handleCustomerChange}
-                  options={customers.map((c) => ({
-                    value: c.id,
-                    label: `${c.customerCode ? `[${c.customerCode}] ` : ''}${c.companyName || c.name}${c.phone ? ` (${c.phone})` : ''}`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="currency" label="Currency">
-                <Select
-                  options={[
-                    { value: 'PKR', label: 'PKR — Pakistani Rupee' },
-                    { value: 'USD', label: 'USD — US Dollar' },
-                    { value: 'EUR', label: 'EUR — Euro' },
-                    { value: 'GBP', label: 'GBP — British Pound' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          {/* Customer Master Details Box */}
-          {selectedCustomerMeta && (
-            <div
-              style={{
-                backgroundColor: 'rgba(37, 99, 235, 0.04)',
-                border: '1px solid rgba(37, 99, 235, 0.15)',
-                padding: '10px 14px',
-                borderRadius: 6,
-                marginBottom: 16,
-                fontSize: 12,
-              }}
-            >
-              <Row gutter={16}>
-                <Col span={6}>
-                  <span style={{ color: '#64748b' }}>Customer Code:</span>{' '}
-                  <strong style={{ color: '#2563eb' }}>{selectedCustomerMeta.customerCode || 'N/A'}</strong>
-                </Col>
-                <Col span={6}>
-                  <span style={{ color: '#64748b' }}>Contact Person:</span>{' '}
-                  <strong>{selectedCustomerMeta.contactPerson || '-'}</strong>
-                </Col>
-                <Col span={6}>
-                  <span style={{ color: '#64748b' }}>Phone:</span>{' '}
-                  <strong>{selectedCustomerMeta.phone || '-'}</strong>
-                </Col>
-                <Col span={6}>
-                  <span style={{ color: '#64748b' }}>Payment Terms:</span>{' '}
-                  <Tag color="blue">{selectedCustomerMeta.paymentTerms || 'Standard'}</Tag>
-                </Col>
-              </Row>
-              {(selectedCustomerMeta.addressLine1 || selectedCustomerMeta.city) && (
-                <div style={{ marginTop: 4, color: '#64748b' }}>
-                  <span>Address: </span>
-                  <span style={{ color: '#334155' }}>
-                    {[selectedCustomerMeta.addressLine1, selectedCustomerMeta.addressLine2, selectedCustomerMeta.city]
-                      .filter(Boolean)
-                      .join(', ')}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item name="quotationDate" label="Quotation Date" rules={[{ required: true }]}>
-                <Input type="date" />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="validUntil" label="Valid Until Date">
-                <Input type="date" />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <ERPLineItems
-            companyId={companyId}
-            value={lineItems}
-            context="sales"
-            onChange={(items) => {
-              setLineItems(items);
-              const sub = items.reduce((acc, curr) => acc + (curr.lineTotal || 0), 0);
-              const disc = form.getFieldValue('discountAmount') || 0;
-              const tax = form.getFieldValue('taxAmount') || 0;
-              form.setFieldsValue({
-                subtotal: sub,
-                totalAmount: Math.max(0, sub - disc + tax),
-              });
-            }}
-            label="Quotation Line Items (Finished Goods / Products)"
-            currency={form.getFieldValue('currency') || 'PKR'}
-          />
-
-          <Row gutter={16} style={{ marginTop: 12 }}>
-            <Col span={8}>
-              <Form.Item name="discountAmount" label="Discount Amount">
-                <InputNumber
-                  style={{ width: '100%' }}
-                  min={0}
-                  precision={2}
-                  onChange={(val) => {
-                    const sub = form.getFieldValue('subtotal') || 0;
-                    const tax = form.getFieldValue('taxAmount') || 0;
-                    form.setFieldsValue({ totalAmount: Math.max(0, sub - (val || 0) + tax) });
-                  }}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="taxAmount" label="Tax Amount">
-                <InputNumber
-                  style={{ width: '100%' }}
-                  min={0}
-                  precision={2}
-                  onChange={(val) => {
-                    const sub = form.getFieldValue('subtotal') || 0;
-                    const disc = form.getFieldValue('discountAmount') || 0;
-                    form.setFieldsValue({ totalAmount: Math.max(0, sub - disc + (val || 0)) });
-                  }}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="totalAmount" label="Total Amount (Authoritative)">
-                <InputNumber style={{ width: '100%' }} min={0} precision={2} disabled />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Form.Item name="notes" label="Commercial Terms & Notes">
-            <Input.TextArea
-              rows={3}
-              placeholder="Commercial payment terms, delivery schedule, validity clause, warranty terms..."
-            />
-          </Form.Item>
-        </Form>
-      </DraggableResizableModal>
+      </EngineeringSheetModal>
 
       {/* Detail Modal */}
       <DraggableResizableModal
