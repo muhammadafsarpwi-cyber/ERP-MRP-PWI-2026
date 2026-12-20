@@ -93,7 +93,7 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters, depar
     stages: Array.from(new Set(g.rows.map(r => r.stage))).join(' · '), reasons: reasons(g.rows), count: g.rows.length,
   }));
   return {
-    pending: false, total: sum(all), scheduled, fallback: result.fallback, reasons: reasons(all, true),
+    times, pending: false, total: sum(all), scheduled, fallback: result.fallback, reasons: reasons(all, true),
     worst: ranked(all.filter(r => r.machine !== 'Unassigned' && r.machine !== '—'), machineKey)[0],
     stages: Array.from(stages.values()).sort((a, b) => b.hours - a.hours || a.stage.localeCompare(b.stage)),
     stageHours: sum(byStage), stageReasons: reasons(byStage, true),

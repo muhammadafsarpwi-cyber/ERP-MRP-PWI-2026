@@ -2,6 +2,7 @@ import React from 'react';
 import { Button, Card, Select, Table, theme } from 'antd';
 import { ClockCircleOutlined, SettingOutlined, ToolOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, type TimeRecord } from './model';
+import { DateWiseSummary } from './DateWiseSummary';
 import { DowntimeCharts } from './DowntimeCharts';
 import { duration, stageKey, type Analysis, type LogFilters } from './downtime';
 
@@ -168,5 +169,6 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
     <DowntimeCharts data={data} allDivisions={allDivisions} selected={filters.machine}
       select={machine => change({ ...filters, machine })} />
     </div>}
+    <DateWiseSummary key={filters.stage ?? 'all'} times={data.times} stage={filters.stage} />
   </>;
 }

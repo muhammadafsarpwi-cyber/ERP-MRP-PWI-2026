@@ -1,3 +1,4 @@
+import type { ProductionEntryRow } from '../../pages/production/entries/EntryList';
 import api from '../../services/api';
 import { computeLockedPackingTarget } from '../../pages/production/packing/packingTargetConfig';
 import { classifyShift, masterRateOf, STANDARD_SHIFT_HOURS, type ReportRowSource } from '../../pages/production/entries/dailyProductionReport';
@@ -36,6 +37,8 @@ export interface StopDetail {
   remarks?: string | null;
 }
 export interface TimeRecord extends StopDetail {
+  // Keep the original list row for the register's date tree, once per entry.
+  source: ProductionEntryRow;
   range: Pick<Filters, 'from' | 'to'>;
   id: string; division: Division; stage: string; machine: string; machineKey: string;
   shift: string; shiftKey: string; date: string; operator: string; overtime: number;
@@ -121,7 +124,7 @@ export async function pages<T extends { id: string }>(url: string, params: { lim
 export async function loadProduction(filters: Filters, signal: AbortSignal) {
   const [machines, entries] = await Promise.all([
     pages<Machine>('/machines', { limit: 100 }, signal).catch(() => null),
-    pages<Entry>('/production/entries', { dateFrom: filters.from, dateTo: filters.to,
+    pages<Entry & ProductionEntryRow>('/production/entries', { dateFrom: filters.from, dateTo: filters.to,
       status: 'COMPLETED', limit: 2000 }, signal),
   ]);
   const codes = new Map<string, string>();
@@ -149,6 +152,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     const station = !row.machineId && (machineCode === '—' || /^HAND-PACK/i.test(machineCode))
       ? 'Unassigned' : machineCode;
     times.push({
+      source: row,
       range: filters, id: row.id, division: code, stage, date, shift, shiftKey, overtime, operator: row.operatorName || '—',
       machine: station, machineKey: code + '|' + (station === 'Unassigned' ? stage + '|unassigned'
         : station === '—' ? row.machineId : station.trim().toUpperCase()),
