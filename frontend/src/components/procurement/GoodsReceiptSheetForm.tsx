@@ -1,0 +1,73 @@
+import React from 'react';
+import { DatePicker, Form, Input, Segmented, Select } from 'antd';
+import type { FormInstance } from 'antd';
+import type { Dayjs } from 'dayjs';
+import type { ERPLine } from '../shared';
+import { DivisionStoreFields, ProcurementSheetFrame, ProcurementSheetItems } from './ProcurementSheet';
+import type { SheetDivision, SheetOption, SheetStore } from './ProcurementSheet';
+
+interface Props {
+  form: FormInstance;
+  active: boolean;
+  companyId: string;
+  currency: string;
+  references: { label: React.ReactNode; options: SheetOption[] }[];
+  onReferencesOpen: () => void;
+  onReference: (key?: string) => void;
+  suppliers: SheetOption[];
+  divisions: SheetDivision[];
+  stores: SheetStore[];
+  /** Posted receipts keep their store: the server refuses a different one. */
+  posted: boolean;
+  savedDivision?: string;
+  savedStore?: string;
+  lines: ERPLine[];
+  onLines: (lines: ERPLine[]) => void;
+  itemLabel: (line: ERPLine, lookupName?: string) => React.ReactNode;
+}
+
+export function GoodsReceiptSheetForm(props: Props) {
+  const { form, divisions, stores, lines } = props;
+  const date: Dayjs | undefined = Form.useWatch('receiptDate', form);
+  return <ProcurementSheetFrame form={form} currency={props.currency}>
+    <Form.Item name="poId" hidden><Input /></Form.Item>
+    <h3>Receipt details</h3>
+    <div className="sheet-fields">
+      <Form.Item name="receiptCode" label="Receipt code"
+        rules={[{ required: true, whitespace: true, message: 'Enter a receipt code.' }]}>
+        <Input placeholder="e.g. CGR-2026-0001" style={{ fontWeight: 700 }} />
+      </Form.Item>
+      <Form.Item name="referenceKey" label="Purchase order / Requisition">
+        <Select showSearch allowClear placeholder="Select a PO or PR to load its items" options={props.references}
+          onDropdownVisibleChange={open => { if (open) props.onReferencesOpen(); }}
+          filterOption={(input, option) => String(option?.label || '').toLowerCase().includes(input.toLowerCase())}
+          onChange={props.onReference} />
+      </Form.Item>
+      <Form.Item name="supplierId" label="Supplier" rules={[{ required: true, message: 'Select a supplier.' }]}>
+        <Select showSearch optionFilterProp="label" placeholder="Select a supplier" options={props.suppliers}
+          labelRender={({ label }) => label ?? 'Supplier from the linked document'} />
+      </Form.Item>
+      <Form.Item name="purchaseType" label="Origin" initialValue="LOCAL">
+        <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />
+      </Form.Item>
+      <DivisionStoreFields form={form} divisions={divisions} stores={stores} divisionRequired storeRequired
+        storeLocked={props.posted} storeNote={props.posted ? 'The warehouse of a posted receipt cannot be changed.' : undefined}
+        savedDivision={props.savedDivision} savedStore={props.savedStore} />
+      <Form.Item name="grnNumber" label="GRN number"><Input placeholder="e.g. GRN-001" /></Form.Item>
+      <Form.Item name="deliveryNoteNumber" label="Delivery note / Challan number"
+        rules={[{ max: 100, message: 'Use at most 100 characters.' }]}>
+        <Input placeholder="Supplier challan number" />
+      </Form.Item>
+      <Form.Item className="sheet-deadline" name="receiptDate" label="Receipt date"><DatePicker format="DD/MM/YYYY" /></Form.Item>
+    </div>
+
+    <h3>Received items · {String(lines.length).padStart(2, '0')}</h3>
+    <ProcurementSheetItems form={form} active={props.active} companyId={props.companyId} currency={props.currency} stores={stores}
+      lines={lines} onChange={props.onLines} itemLabel={props.itemLabel} stockVerb="arriving"
+      hint={date ? 'Receiving ' + date.format('DD MMM YYYY') : 'Receipt date not specified'} />
+
+    <Form.Item name="notes" label="Inspection & receiving notes">
+      <Input.TextArea rows={2} placeholder="Inspection observations, vehicle number or gate pass reference" />
+    </Form.Item>
+  </ProcurementSheetFrame>;
+}

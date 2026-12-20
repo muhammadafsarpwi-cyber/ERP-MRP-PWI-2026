@@ -17,6 +17,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { triggerTabRefresh } from '../../services/tabSessionCache';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
@@ -1564,7 +1565,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         width={1120}
         height={800}
         footer={[
-          <Button key="cancel" onClick={() => setModalVisible(false)}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="submit" type="primary" loading={submitting} onClick={handleSubmit} style={{ fontWeight: 600 }}>
             {editingItem ? 'Update Purchase Requisition' : 'Create Purchase Requisition'}
           </Button>,

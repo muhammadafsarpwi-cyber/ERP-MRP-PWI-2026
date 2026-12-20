@@ -1,34 +1,26 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Table, Button, Space, Tag, Modal, Form, Input, Select, App, Card,
-  InputNumber, Row, Col, Segmented, theme,
+  InputNumber, Row, Col, theme,
 } from 'antd';
 import {
   PlusOutlined, SearchOutlined, CheckOutlined, ReloadOutlined,
-  ApartmentOutlined, GlobalOutlined, FileTextOutlined, DeleteOutlined,
+  FileTextOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
-import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { apiErrorMessage, ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { ProcurementSheetTitle, alignStore } from '../../components/procurement/ProcurementSheet';
+import { PurchaseInvoiceSheetForm } from '../../components/procurement/PurchaseInvoiceSheetForm';
+import type { InvoiceLineRow } from '../../components/procurement/PurchaseInvoiceSheetForm';
+import PageHeader from '../../components/shared/PageHeader';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { formatDecimal } from '../../utils/numberFormat';
-import { DraggableResizableModal } from '../../components/shared';
+import { receiptCurrency } from '../../utils/goodsReceiptPrint';
 import './procurementResponsive.css';
 import { getDefaultPurchaseTaxRate } from '../../utils/businessSettings';
-
-interface InvoiceLineRow {
-  key: string;
-  poLineId?: string;
-  grnLineId?: string;
-  itemId: string;
-  itemName: string;
-  uomId: string;
-  uomCode: string;
-  invoicedQty: number;
-  unitPrice: number;
-  taxPercent: number;
-  lineTotal: number;
-}
 
 interface PurchaseInvoice {
   id: string;
@@ -109,6 +101,9 @@ const PurchaseInvoiceManagement: React.FC = () => {
   const [goodsReceipts, setGoodsReceipts] = useState<any[]>([]);
   const [bankCashAccounts, setBankCashAccounts] = useState<Array<{ id: string; accountCode: string; accountName: string; balance?: number }>>([]);
   const [invoiceLines, setInvoiceLines] = useState<InvoiceLineRow[]>([]);
+  // Everything on the linked order or receipt, so a scan can bring back a removed line.
+  const [sourceLines, setSourceLines] = useState<InvoiceLineRow[]>([]);
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string | null }>>([]);
 
   useEffect(() => {
     const erpUser = localStorage.getItem('erp_user');
@@ -131,6 +126,10 @@ const PurchaseInvoiceManagement: React.FC = () => {
           setDivisions(divItems.map((x: any) => ({ id: x.id, code: x.divisionCode, name: x.name })));
         }
       } catch { /* keep defaults */ }
+      try {
+        const w = await apiService.get<any>('/warehouses', { limit: 100 });
+        setWarehouses(Array.isArray(w) ? w : w?.data?.items || w?.items || w?.data || []);
+      } catch { /* The stock check then covers all warehouses. */ }
       try {
         const poRes = await apiService.get<any>('/procurement/orders', { limit: 100 });
         setPurchaseOrders(poRes?.data || (Array.isArray(poRes) ? poRes : []));
@@ -171,7 +170,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
     form.setFieldsValue({ subtotal: Number(sum.toFixed(2)) });
   };
 
-  const handleSelectPo = async (poId: string | null) => {
+  const handleSelectPo = async (poId?: string) => {
     if (!poId) return;
     try {
       const res = await apiService.get<any>(`/procurement/orders/${poId}`);
@@ -180,10 +179,12 @@ const PurchaseInvoiceManagement: React.FC = () => {
       form.setFieldsValue({
         supplierId: po.supplierId,
         divisionId: po.divisionId,
+        warehouseId: po.warehouseId || undefined,
         purchaseType: po.purchaseType || 'LOCAL',
         currencyCode: po.currencyCode || 'PKR',
         grnId: undefined,
       });
+      if (!po.warehouseId) alignStore(form, warehouses, divisions, po.divisionId);
       if (Array.isArray(po.lines) && po.lines.length > 0) {
         const mapped: InvoiceLineRow[] = po.lines.map((l: any, idx: number) => {
           const qty = Number(l.receivedQty || l.quantity || 0);
@@ -193,6 +194,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
             key: `inv_po_${idx}_${Date.now()}`,
             poLineId: l.id,
             itemId: l.itemId,
+            itemCode: l.item?.itemCode,
             itemName: l.item?.name || l.notes || l.item?.itemCode || 'Item',
             uomId: l.uomId,
             uomCode: l.uom?.code || 'KG',
@@ -203,6 +205,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
           };
         });
         setInvoiceLines(mapped);
+        setSourceLines(mapped);
         syncSubtotalFromLines(mapped);
         message.success(`Loaded ${mapped.length} line(s) from PO ${po.poCode}`);
       }
@@ -211,7 +214,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
     }
   };
 
-  const handleSelectGrn = async (grnId: string | null) => {
+  const handleSelectGrn = async (grnId?: string) => {
     if (!grnId) return;
     try {
       const res = await apiService.get<any>(`/procurement/receipts/${grnId}`);
@@ -221,11 +224,13 @@ const PurchaseInvoiceManagement: React.FC = () => {
         poId: grn.poId,
         supplierId: grn.supplierId,
         divisionId: grn.divisionId,
+        warehouseId: grn.warehouseId || undefined,
         purchaseType: grn.purchaseType || 'LOCAL',
+        currencyCode: receiptCurrency(grn),
       });
       if (Array.isArray(grn.lines) && grn.lines.length > 0) {
         const mapped: InvoiceLineRow[] = grn.lines.map((l: any, idx: number) => {
-          const qty = Number(l.acceptedQty ?? l.receivedQty ?? l.quantity ?? 0);
+          const qty = Number(l.quantityAccepted ?? l.quantityReceived ?? 0);
           const price = Number(l.unitPrice ?? l.poLine?.unitPrice ?? 0);
           const tax = Number(l.poLine?.taxPercent ?? 18);
           return {
@@ -233,6 +238,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
             grnLineId: l.id,
             poLineId: l.poLineId,
             itemId: l.itemId,
+            itemCode: l.item?.itemCode,
             itemName: l.item?.name || l.notes || l.item?.itemCode || 'Item',
             uomId: l.uomId,
             uomCode: l.uom?.code || 'KG',
@@ -243,6 +249,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
           };
         });
         setInvoiceLines(mapped);
+        setSourceLines(mapped);
         syncSubtotalFromLines(mapped);
         message.success(`Loaded ${mapped.length} line(s) from GRN ${grn.receiptCode}`);
       }
@@ -268,9 +275,16 @@ const PurchaseInvoiceManagement: React.FC = () => {
     syncSubtotalFromLines(updated);
   };
 
+  const handleRestoreLines = (restored: InvoiceLineRow[]) => {
+    const updated = [...invoiceLines, ...restored];
+    setInvoiceLines(updated);
+    syncSubtotalFromLines(updated);
+  };
+
   const handleCreate = () => {
     form.resetFields();
     setInvoiceLines([]);
+    setSourceLines([]);
     form.setFieldsValue({
       invoiceCode: generateInvoiceCode(),
       companyId,
@@ -289,6 +303,9 @@ const PurchaseInvoiceManagement: React.FC = () => {
       setSubmitting(true);
       await apiService.post('/procurement/invoices', {
         ...values,
+        warehouseId: undefined, // Stock check only; an invoice has no warehouse.
+        invoiceDate: values.invoiceDate?.format('YYYY-MM-DD'),
+        dueDate: values.dueDate?.format('YYYY-MM-DD'),
         companyId: companyId || values.companyId,
         lines: invoiceLines.length > 0
           ? invoiceLines.map((l) => ({
@@ -308,8 +325,11 @@ const PurchaseInvoiceManagement: React.FC = () => {
       setModalVisible(false);
       fetchData(page);
     } catch (error: any) {
-      const msg = error?.response?.data?.message;
-      message.error(Array.isArray(msg) ? msg[0] : 'Failed to create purchase invoice');
+      if (error?.errorFields) {
+        message.warning('Complete the required fields before saving');
+        return;
+      }
+      message.error(apiErrorMessage(error, 'Failed to create purchase invoice'));
     } finally {
       setSubmitting(false);
     }
@@ -377,7 +397,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
       dataIndex: 'invoiceCode',
       key: 'invoiceCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', whiteSpace: 'nowrap' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: token.colorPrimaryText, whiteSpace: 'nowrap' }}>{code}</span>,
     },
     { title: 'Supplier Inv #', dataIndex: 'supplierInvoiceNumber', key: 'supplierInvoiceNumber', width: 140 },
     { title: 'PO', dataIndex: 'poCode', key: 'poCode', width: 120 },
@@ -410,7 +430,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
         <Space size={0} direction="vertical">
           <Tag color={matchingStatusColorMap[s] || 'default'}>{s}</Tag>
           {record.varianceAmount != null && Number(record.varianceAmount) !== 0 && (
-            <span style={{ fontSize: 11, color: '#888' }}>var {formatDecimal(record.varianceAmount)}</span>
+            <span style={{ fontSize: 11, color: token.colorTextSecondary }}>var {formatDecimal(record.varianceAmount)}</span>
           )}
         </Space>
       ),
@@ -441,20 +461,18 @@ const PurchaseInvoiceManagement: React.FC = () => {
   ];
 
   return (
-    <Card
-      title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <FileTextOutlined style={{ fontSize: 20, color: '#38bdf8' }} />
-          <span>Purchase Invoices</span>
-        </div>
-      }
+    <>
+    <PageHeader
+      icon={<FileTextOutlined />}
+      title="Purchase Invoices"
       extra={
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => fetchData(page)}>Refresh</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>Create Invoice</Button>
+        <Space wrap>
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>Create Purchase Invoice</Button>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => fetchData(page)}>Refresh</Button>
         </Space>
       }
-    >
+    />
+    <Card>
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
         <Col xs={24} sm={12} md={8}>
           <Input placeholder="Search invoices, PO, supplier..." prefix={<SearchOutlined />} value={search} onChange={(e) => setSearch(e.target.value)} onPressEnter={() => fetchData(1)} allowClear />
@@ -473,190 +491,44 @@ const PurchaseInvoiceManagement: React.FC = () => {
         scroll={{ x: 'max-content' }}
         pagination={{ current: page, total, pageSize, onChange: setPage, showSizeChanger: false }} />
 
-      <DraggableResizableModal
-        title="Create Purchase Invoice"
-        subtitle="🧾 Enter vendor bill details with 3-way matching, PO/GRN link & itemized invoice lines"
+      <EngineeringSheetModal
+        title={<ProcurementSheetTitle form={form} document="Purchase Invoice" codeField="invoiceCode" />}
+        minimizedTitle="Purchase Invoice"
         open={modalVisible}
         onCancel={() => setModalVisible(false)}
-        width={1100}
-        height={720}
+        width={1160}
+        height={800}
         footer={[
-          <Button key="cancel" onClick={() => setModalVisible(false)}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="submit" type="primary" loading={submitting} onClick={handleSubmit} style={{ fontWeight: 600 }}>
-            Create & Save Invoice
+            Create Purchase Invoice
           </Button>,
         ]}
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="companyId" hidden><Input /></Form.Item>
-
-          <Card size="small" style={{ marginBottom: 14, borderColor: token.colorBorderSecondary }}>
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="invoiceCode" label={<span style={{ fontWeight: 600 }}>Invoice Code <Tag color="blue">Auto PINV</Tag></span>} rules={[{ required: true }]}>
-                  <Input style={{ fontWeight: 700, fontFamily: 'monospace' }} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="supplierInvoiceNumber" label={<span style={{ fontWeight: 600 }}>Supplier Bill #</span>} rules={[{ required: true }]}>
-                  <Input placeholder="Vendor physical invoice #" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="poId" label={<span style={{ fontWeight: 600 }}>Purchase Order (Auto-fill)</span>} rules={[{ required: true, message: 'Select a Purchase Order' }]}>
-                  <Select
-                    showSearch
-                    allowClear
-                    optionFilterProp="label"
-                    placeholder="Select PO..."
-                    onChange={handleSelectPo}
-                    options={purchaseOrders.map((po) => ({
-                      value: po.id,
-                      label: `${po.poCode} — ${po.supplierName || po.supplier?.name || ''} [${po.status}]`,
-                    }))}
-                  />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="grnId" label={<span style={{ fontWeight: 600 }}>Goods Receipt (GRN — 3-Way Match)</span>}>
-                  <Select
-                    showSearch
-                    allowClear
-                    optionFilterProp="label"
-                    placeholder="Select GRN (recommended)..."
-                    onChange={handleSelectGrn}
-                    options={goodsReceipts.map((grn) => ({
-                      value: grn.id,
-                      label: `${grn.receiptCode}${grn.poCode ? ` (${grn.poCode})` : ''} — ${grn.supplierName || grn.supplier?.name || ''}`,
-                    }))}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="supplierId" label={<span style={{ fontWeight: 600 }}>Supplier</span>} rules={[{ required: true }]}>
-                  <Select showSearch optionFilterProp="label" placeholder="Select supplier..." options={suppliers.map((s) => ({ value: s.id, label: s.name }))} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="divisionId" label={<span style={{ fontWeight: 600 }}><ApartmentOutlined style={{ marginRight: 4, color: '#10b981' }} />Division</span>}>
-                  <Select placeholder="Select division..." allowClear options={divisions.map((d) => ({ value: d.id, label: `${d.code ? `[${d.code}] ` : ''}${d.name}` }))} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={4}>
-                <Form.Item name="currencyCode" label={<span style={{ fontWeight: 600 }}>Currency</span>} initialValue="PKR">
-                  <Input />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={4}>
-                <Form.Item name="subtotal" label={<span style={{ fontWeight: 600 }}>Subtotal</span>} rules={[{ required: true }]}>
-                  <InputNumber style={{ width: '100%' }} min={0} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={24} md={4}>
-                <Form.Item name="purchaseType" label={<span style={{ fontWeight: 600 }}><GlobalOutlined style={{ marginRight: 4 }} />Origin</span>} initialValue="LOCAL">
-                  <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="taxPercent" label={<span style={{ fontWeight: 600 }}>Tax %</span>} initialValue={getDefaultPurchaseTaxRate()}>
-                  <InputNumber style={{ width: '100%' }} min={0} max={100} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="discountAmount" label={<span style={{ fontWeight: 600 }}>Discount Amount</span>} initialValue={0}>
-                  <InputNumber style={{ width: '100%' }} min={0} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={24} md={12}>
-                <Form.Item name="notes" label={<span style={{ fontWeight: 600 }}>Notes / Remarks</span>}>
-                  <Input placeholder="Additional invoice notes..." />
-                </Form.Item>
-              </Col>
-            </Row>
-          </Card>
-
-          <Card
-            size="small"
-            title={<span style={{ fontWeight: 600 }}>Itemized Invoice Lines (3-Way PO / GRN Match)</span>}
-            style={{ borderColor: token.colorBorderSecondary }}
-          >
-            <Table
-              size="small"
-              rowKey="key"
-              dataSource={invoiceLines}
-              pagination={false}
-              scroll={{ x: 'max-content' }}
-              locale={{ emptyText: 'Select a Purchase Order or GRN above to auto-populate invoice line items' }}
-              columns={[
-                { title: 'Item', dataIndex: 'itemName', key: 'itemName', width: 220 },
-                { title: 'UOM', dataIndex: 'uomCode', key: 'uomCode', width: 70 },
-                {
-                  title: 'Invoiced Qty',
-                  key: 'invoicedQty',
-                  width: 120,
-                  render: (_, row) => (
-                    <InputNumber
-                      min={0}
-                      value={row.invoicedQty}
-                      onChange={(val) => handleLineChange(row.key, 'invoicedQty', Number(val || 0))}
-                      style={{ width: '100%' }}
-                    />
-                  ),
-                },
-                {
-                  title: 'Unit Price',
-                  key: 'unitPrice',
-                  width: 130,
-                  render: (_, row) => (
-                    <InputNumber
-                      min={0}
-                      value={row.unitPrice}
-                      onChange={(val) => handleLineChange(row.key, 'unitPrice', Number(val || 0))}
-                      style={{ width: '100%' }}
-                    />
-                  ),
-                },
-                {
-                  title: 'GST %',
-                  key: 'taxPercent',
-                  width: 90,
-                  render: (_, row) => (
-                    <InputNumber
-                      min={0}
-                      max={100}
-                      value={row.taxPercent}
-                      onChange={(val) => handleLineChange(row.key, 'taxPercent', Number(val || 0))}
-                      style={{ width: '100%' }}
-                    />
-                  ),
-                },
-                {
-                  title: 'Line Total',
-                  dataIndex: 'lineTotal',
-                  key: 'lineTotal',
-                  width: 120,
-                  align: 'right',
-                  render: (val) => <span style={{ fontWeight: 700 }}>{formatDecimal(val || 0)}</span>,
-                },
-                {
-                  title: '',
-                  key: 'remove',
-                  width: 50,
-                  render: (_, row) => (
-                    <Button type="text" danger icon={<DeleteOutlined />} onClick={() => handleRemoveLine(row.key)} />
-                  ),
-                },
-              ]}
-            />
-          </Card>
-        </Form>
-      </DraggableResizableModal>
+        <PurchaseInvoiceSheetForm
+          form={form}
+          active={modalVisible}
+          companyId={companyId}
+          orders={purchaseOrders.map((po) => ({
+            value: po.id,
+            label: [po.poCode, po.supplierName || po.supplier?.name, po.status].filter(Boolean).join(' · '),
+          }))}
+          onOrder={handleSelectPo}
+          receipts={goodsReceipts.map((grn) => ({
+            value: grn.id,
+            label: [grn.receiptCode, grn.poCode, grn.supplierName || grn.supplier?.name].filter(Boolean).join(' · '),
+          }))}
+          onReceipt={handleSelectGrn}
+          suppliers={suppliers.map((s) => ({ value: s.id, label: s.name }))}
+          divisions={divisions}
+          stores={warehouses}
+          lines={invoiceLines}
+          sourceLines={sourceLines}
+          onLine={handleLineChange}
+          onRestore={handleRestoreLines}
+          onRemove={handleRemoveLine}
+        />
+      </EngineeringSheetModal>
 
       <Modal title="Record Supplier Payment" open={paymentVisible}
         onOk={handlePaymentSubmit} onCancel={() => setPaymentVisible(false)} width={560} okText="Post Payment Voucher">
@@ -712,6 +584,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
         )}
       </Modal>
     </Card>
+    </>
   );
 };
 

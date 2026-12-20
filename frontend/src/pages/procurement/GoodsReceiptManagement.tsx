@@ -2,17 +2,21 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card,
-  Row, Col, DatePicker, Segmented, Tooltip, Popconfirm, Modal, Badge, Grid, theme,
+  DatePicker, Tooltip, Popconfirm, Modal, Badge, Grid, theme,
 } from 'antd';
 import {
   PlusOutlined, SearchOutlined, CheckOutlined, ReloadOutlined,
-  InboxOutlined, ApartmentOutlined, ShopOutlined, GlobalOutlined,
+  InboxOutlined, ApartmentOutlined, ShopOutlined,
   FileDoneOutlined, InfoCircleOutlined, CheckCircleOutlined, DeleteOutlined,
   ExclamationCircleOutlined, EyeOutlined, FileExcelOutlined, FilePdfOutlined, EditOutlined, PrinterOutlined,
   SafetyCertificateOutlined, RollbackOutlined, FilterOutlined, ClearOutlined, CalendarOutlined, ClockCircleOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { GoodsReceiptSheetForm } from '../../components/procurement/GoodsReceiptSheetForm';
+import { ProcurementSheetTitle, alignStore } from '../../components/procurement/ProcurementSheet';
 import apiService from '../../services/api';
 import { ProcurementAdminActions, ProcurementDocActions } from '../../components/procurement/procurementActions';
 import { buildGoodsReceiptDoc } from '../../utils/procurementDocBuilders';
@@ -22,7 +26,7 @@ import { DATE_RANGE_PRESET_OPTIONS, dateRangePresetToFilters, type DateRangePres
 import PageHeader from '../../components/shared/PageHeader';
 import StoreVoucherRegister from '../store/components/StoreVoucherRegister';
 import { useUserStore } from '../../store/userStore';
-import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
+import { ERPLine, DraggableResizableModal } from '../../components/shared';
 import {
   printGoodsReceiptSlip, printInwardGatePass, receiptCurrency, receiptDivision, receiptPurchaseType, receiptReference, stripReceiptTags,
 } from '../../utils/goodsReceiptPrint';
@@ -228,6 +232,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const [companyId, setCompanyId] = useState('');
   const [editingItem, setEditingItem] = useState<GoodsReceipt | null>(null);
+  // Receipt rates are in the purchase order's currency.
+  const [sheetCurrency, setSheetCurrency] = useState('PKR');
   const [viewModalVisible, setViewModalVisible] = useState(false);
   const [viewingItem, setViewingItem] = useState<any>(null);
   const [viewLoading, setViewLoading] = useState(false);
@@ -238,11 +244,6 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
   const [purchaseRequisitions, setPurchaseRequisitions] = useState<any[]>([]);
-
-  // Watched form values
-  const watchedDivisionId = Form.useWatch('divisionId', form);
-  const watchedWarehouseId = Form.useWatch('warehouseId', form);
-  const selectedWarehouse = warehouses.find((w) => w.id === watchedWarehouseId);
 
   const loadReferences = useCallback(async () => {
     try {
@@ -503,6 +504,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
 
   const handleCreate = () => {
     setEditingItem(null);
+    setSheetCurrency('PKR');
     form.resetFields();
     loadReferences();
     const autoCode = generateReceiptCode();
@@ -519,6 +521,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     const poId = searchParams.get('poId');
     if (poId && canCreateReceipt) {
       setEditingItem(null);
+      setSheetCurrency('PKR');
       form.resetFields();
       loadReferences();
       form.setFieldsValue({
@@ -568,6 +571,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       const res = await apiService.get<any>(`${receiptEndpoint}/${record.id}`);
       const detailed = res?.data || res;
       setEditingItem(detailed);
+      setSheetCurrency(receiptCurrency(detailed));
       form.resetFields();
       await loadReferences();
 
@@ -722,6 +726,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const handleReferenceSelect = async (refKey?: string) => {
     if (!refKey) {
       form.setFieldsValue({ poId: undefined });
+      setSheetCurrency('PKR');
       return;
     }
     const [type, id] = refKey.split(':');
@@ -746,6 +751,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           purchaseType: poData.purchaseOrigin === 'IMPORT' || (poData.currencyCode || 'PKR') !== 'PKR' ? 'IMPORT' : 'LOCAL',
           notes: `Goods received against PO #${poData.poCode}`,
         });
+        setSheetCurrency(poData.currencyCode || 'PKR');
+        if (!poData.warehouseId) alignStore(form, warehouses, divisions, form.getFieldValue('divisionId'));
 
         // Auto-populate line items from PO
         const linesSource = poData.lines || poData.items || [];
@@ -799,6 +806,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           purchaseType: prData.purchaseOrigin === 'IMPORT' ? 'IMPORT' : 'LOCAL',
           notes: `Goods received against PR #${prData.requisitionCode}`,
         });
+        setSheetCurrency('PKR');
+        if (!prData.warehouseId) alignStore(form, warehouses, divisions, form.getFieldValue('divisionId'));
 
         const linesSource = prData.lines || [];
         const mappedLines: ERPLine[] = linesSource.map((prl: any, idx: number) => {
@@ -1294,17 +1303,17 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         title="Goods Receipts"
         extra={
           <Space wrap>
+            {canCreateReceipt && (
+              <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+                Create Goods Receipt
+              </Button>
+            )}
             <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchData()}>
               Refresh
             </Button>
             <Button icon={<FileExcelOutlined />} disabled={exportDisabled} onClick={() => void exportRegister('excel')}>Excel</Button>
             <Button icon={<FilePdfOutlined />} disabled={exportDisabled} onClick={() => void exportRegister('pdf')}>PDF</Button>
             <Button icon={<PrinterOutlined />} disabled={exportDisabled} onClick={() => void exportRegister('print')}>Print View</Button>
-            {canCreateReceipt && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
-                Create Goods Receipt
-              </Button>
-            )}
           </Space>
         }
       />
@@ -1443,208 +1452,46 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       </Card>
 
       </>}
-      {/* Upgraded Desktop Draggable & Resizable Modal */}
-      <DraggableResizableModal
-        title={editingItem ? `Edit Goods Receipt: ${editingItem.receiptCode}` : "Create Goods Receipt (CGR)"}
-        subtitle={editingItem ? "Update goods receipt details, header references, or line items" : "Inbound stock reception with PO/PR verification, store stock balance & live order calculation"}
+      {/* Create / Edit Goods Receipt sheet */}
+      <EngineeringSheetModal
+        title={<ProcurementSheetTitle form={form} document="Goods Receipt" codeField="receiptCode" editing={Boolean(editingItem)} />}
+        minimizedTitle="Goods Receipt"
         open={modalVisible}
         onCancel={() => {
           setModalVisible(false);
           setEditingItem(null);
         }}
-        width={1120}
-        height={760}
+        width={1160}
+        height={800}
         footer={[
-          <Button key="cancel" onClick={() => {
-            setModalVisible(false);
-            setEditingItem(null);
-          }}>
-            Cancel
-          </Button>,
-          <Button
-            key="submit"
-            type="primary"
-            loading={submitting}
-            onClick={handleSubmit}
-            style={{ fontWeight: 600 }}
-          >
-            {editingItem ? 'Update Goods Receipt' : 'Create & Save Goods Receipt'}
+          <SheetCancelButton key="cancel" />,
+          <Button key="submit" type="primary" loading={submitting} onClick={handleSubmit} style={{ fontWeight: 600 }}>
+            {editingItem ? 'Update Goods Receipt' : 'Create Goods Receipt'}
           </Button>,
         ]}
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="companyId" hidden><Input /></Form.Item>
-          <Form.Item name="poId" hidden><Input /></Form.Item>
-
-          {/* Top Form Controls: Reference PO/PR, Code, Supplier, Origin */}
-          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter, borderColor: token.colorBorderSecondary }}>
-            <Row gutter={16}>
-              <Col span={6}>
-                <Form.Item
-                  name="receiptCode"
-                  label={
-                    <span style={{ fontWeight: 600 }}>
-                      Receipt Code <Tag color="blue" style={{ marginLeft: 4 }}>Auto CGR</Tag>
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Receipt code is required' }]}
-                >
-                  <Input placeholder="e.g. CGR-2026-0001" style={{ fontWeight: 700, fontFamily: 'monospace' }} />
-                </Form.Item>
-              </Col>
-
-              <Col span={8}>
-                <Form.Item
-                  name="referenceKey"
-                  label={
-                    <span style={{ fontWeight: 600, color: token.colorPrimaryText }}>
-                      Link PO / PR Reference
-                      <Tooltip title="Select an existing Purchase Order or Purchase Requisition to automatically load ordered items, supplier, division, and track remaining balance.">
-                        <InfoCircleOutlined style={{ marginLeft: 6 }} />
-                      </Tooltip>
-                    </span>
-                  }
-                >
-                  <Select
-                    showSearch
-                    allowClear
-                    placeholder="Search approved PO or PR..."
-                    options={editReferenceOptions}
-                    onDropdownVisibleChange={(open) => {
-                      if (open) loadReferences();
-                    }}
-                    filterOption={(input, option) =>
-                      String(option?.label || '').toLowerCase().includes(input.toLowerCase())
-                    }
-                    onChange={handleReferenceSelect}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item
-                  name="supplierId"
-                  label={<span style={{ fontWeight: 600 }}>Supplier</span>}
-                  rules={[{ required: true, message: 'Supplier is required' }]}
-                >
-                  <Select
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select supplier..."
-                    options={withCurrent(
-                      suppliers.map((s) => ({ value: s.id, label: s.name })),
-                      editingItem?.supplierId, editingItem?.supplier?.name || editingItem?.supplierName,
-                    )}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item
-                  name="purchaseType"
-                  label={<span style={{ fontWeight: 600 }}><GlobalOutlined style={{ marginRight: 4 }} />Origin</span>}
-                  initialValue="LOCAL"
-                >
-                  <Segmented
-                    block
-                    options={[
-                      { label: 'Local', value: 'LOCAL' },
-                      { label: 'Import', value: 'IMPORT' },
-                    ]}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* Row 2: Division, Target Warehouse, GRN Number, Receipt Date */}
-            <Row gutter={16}>
-              <Col span={6}>
-                <Form.Item
-                  name="divisionId"
-                  label={
-                    <span style={{ fontWeight: 600 }}>
-                      <ApartmentOutlined style={{ marginRight: 4, color: token.colorSuccessText }} />
-                      Division
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Please select division' }]}
-                >
-                  <Select
-                    placeholder="Select division..."
-                    options={withCurrent(
-                      divisions.map((d) => ({ value: d.id, label: `${d.code ? `[${d.code}] ` : ''}${d.name}` })),
-                      editingItem?.divisionId, editingItem?.divisionName,
-                    )}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item
-                  name="warehouseId"
-                  label={
-                    <span style={{ fontWeight: 600 }}>
-                      <ShopOutlined style={{ marginRight: 4, color: token.colorWarning }} />
-                      Target Warehouse / Store
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Please select warehouse' }]}
-                >
-                  <Select
-                    placeholder="Select warehouse..."
-                    options={withCurrent(
-                      warehouses.map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` })),
-                      editingItem?.warehouseId, editingItem?.warehouseName,
-                    )}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item name="grnNumber" label={<span style={{ fontWeight: 600 }}>GRN Number</span>}>
-                  <Input placeholder="e.g. GRN-001" />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item name="receiptDate" label={<span style={{ fontWeight: 600 }}>Receipt Date</span>}>
-                  <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                </Form.Item>
-              </Col>
-            </Row>
-          </Card>
-
-          {/* Receipt Line Items Table with Live Inbound Calculation */}
-          <ERPLineItems
-            companyId={companyId}
-            value={lineItems}
-            onChange={setLineItems}
-            context="purchase"
-            isPurchasable={true}
-            showWarehouse={false}
-            divisionId={watchedDivisionId}
-            warehouseId={watchedWarehouseId}
-            warehouseType={selectedWarehouse?.warehouseType}
-            label="Receipt Items"
-            renderSelectedItemLabel={(line, lookupName) => [line.itemName, lookupName].find(isItemName) || "Item name unavailable"}
-            showAvailability={true}
-          />
-
-          <Row gutter={16} style={{ marginTop: 12 }}>
-            <Col span={6}>
-              <Form.Item name="deliveryNoteNumber" label={<span style={{ fontWeight: 600 }}>Delivery Note / Challan #</span>}
-                rules={[{ max: 100, message: 'Use at most 100 characters' }]}>
-                <Input placeholder="Supplier challan number" />
-              </Form.Item>
-            </Col>
-            <Col span={18}>
-              <Form.Item name="notes" label={<span style={{ fontWeight: 600 }}>Inspection & Receiving Notes</span>}>
-                <Input.TextArea rows={2} placeholder="Add inspection observations, vehicle plate number, gate pass ref, or remarks..." />
-              </Form.Item>
-            </Col>
-          </Row>
-        </Form>
-      </DraggableResizableModal>
+        <GoodsReceiptSheetForm
+          form={form}
+          active={modalVisible}
+          companyId={companyId}
+          currency={sheetCurrency}
+          references={editReferenceOptions}
+          onReferencesOpen={loadReferences}
+          onReference={handleReferenceSelect}
+          suppliers={withCurrent(
+            suppliers.map((s) => ({ value: s.id, label: s.name })),
+            editingItem?.supplierId, editingItem?.supplier?.name || editingItem?.supplierName,
+          )}
+          divisions={divisions}
+          stores={warehouses}
+          posted={editingItem?.status === 'POSTED'}
+          savedDivision={editingItem?.divisionName}
+          savedStore={editingItem?.warehouseName}
+          lines={lineItems}
+          onLines={setLineItems}
+          itemLabel={(line, lookupName) => [line.itemName, lookupName].find(isItemName) || 'Item name unavailable'}
+        />
+      </EngineeringSheetModal>
 
       {/* View Goods Receipt Details Modal */}
       <DraggableResizableModal

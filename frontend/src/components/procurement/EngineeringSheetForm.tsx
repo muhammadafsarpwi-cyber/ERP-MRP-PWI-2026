@@ -4,12 +4,16 @@ import type { FormInstance } from 'antd';
 import type { Dayjs } from 'dayjs';
 import apiService from '../../services/api';
 import { DraggableResizableModal, ERPLineItems, ERPLine } from '../shared';
+import { SheetCloseGuard } from './SheetCloseGuard';
 import './EngineeringSheetForm.css';
 
-export function EngineeringSheetModal(props: React.ComponentProps<typeof DraggableResizableModal>) {
+export function EngineeringSheetModal({ onCancel, ...props }: Omit<React.ComponentProps<typeof DraggableResizableModal>, 'onCancel'> & {
+  onCancel: () => void;
+}) {
   const { token } = theme.useToken();
-  return <DraggableResizableModal
+  return <SheetCloseGuard open={Boolean(props.open)} onClose={onCancel}>{requestClose => <DraggableResizableModal
     {...props}
+    onCancel={requestClose}
     wrapClassName="engineering-sheet-window"
     closable={false}
     closeIcon={null}
@@ -22,7 +26,7 @@ export function EngineeringSheetModal(props: React.ComponentProps<typeof Draggab
       '--sheet-frame-shadow': token.boxShadow,
       '--sheet-inner-shadow': token.boxShadowSecondary,
     } as React.CSSProperties }}
-  />;
+  />}</SheetCloseGuard>;
 }
 
 type DocumentProps = { form: FormInstance; rfq?: boolean; editing?: boolean };
@@ -80,8 +84,9 @@ async function readStock(itemId: string, warehouseId: string | undefined, signal
   return uomCode ? { physicalStock: Number(physicalStock.toFixed(6)), uomCode } : null;
 }
 
-export function StockHint({ line, warehouse, date }: {
-  line: Pick<ERPLine, 'itemId' | 'itemCode' | 'uomCode' | 'quantity'>; warehouse?: string; date: string;
+/** Pass a verb for goods that are not taken from stock. The quantity is then not compared with what is on hand. */
+export function StockHint({ line, warehouse, date, verb }: {
+  line: Pick<ERPLine, 'itemId' | 'itemCode' | 'uomCode' | 'quantity'>; warehouse?: string; date: string; verb?: string;
 }) {
   const { token } = theme.useToken();
   const [stock, setStock] = useState<Stock | null>();
@@ -100,14 +105,14 @@ export function StockHint({ line, warehouse, date }: {
   const unit = stock?.uomCode?.trim();
   const matches = known && !!unit && unit.toUpperCase() === line.uomCode?.trim().toUpperCase();
   const low = qty < line.quantity;
-  const status = !matches || line.quantity <= 0 ? null : low ? 'LOW STOCK' : 'IN STOCK';
+  const status = verb || !matches || line.quantity <= 0 ? null : low ? 'LOW STOCK' : 'IN STOCK';
   return <div className="sheet-stock">
     <span>
       <strong style={{ color: token.colorText }}>{line.itemCode}</strong>
-      {' · '}{format.format(line.quantity)} {line.uomCode} needed · {known
+      {' · '}{format.format(line.quantity)} {line.uomCode} {verb || 'needed'} · {known
         ? format.format(qty) + (unit ? ' ' + unit : '') + (warehouse ? ' in stock' : ' in stock across warehouses')
         : stock === undefined ? 'Checking stock…' : 'Stock unavailable'}
-      {known && !matches && ' · Check units'}
+      {known && !matches && !verb && ' · Check units'}
     </span>
     <span>{date}</span>
     {status && <strong className="sheet-pill" style={{

@@ -20,6 +20,7 @@ import {
   ApartmentOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { formatDecimal } from '../../utils/numberFormat';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
@@ -1241,7 +1242,7 @@ const SupplierManagement: React.FC = () => {
         title={<SupplierSheetTitle form={form} editing={!!editingItem} />}
         minimizedTitle="Supplier Master"
         footer={[
-          <Button key="cancel" onClick={closeSupplierForm}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="submit" type="primary" htmlType="submit" form={SUPPLIER_FORM_ID} loading={preparingSave} style={{ fontWeight: 600 }}>
             {editingItem ? 'Update Supplier' : 'Create Supplier'}
           </Button>,

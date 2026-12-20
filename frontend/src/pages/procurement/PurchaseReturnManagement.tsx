@@ -1,19 +1,24 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card,
-  Row, Col, DatePicker, Segmented,
+  Row, Col, theme,
 } from 'antd';
 import {
   PlusOutlined, SearchOutlined, CheckOutlined, SendOutlined,
-  ReloadOutlined, ApartmentOutlined, ShopOutlined, GlobalOutlined,
-  RollbackOutlined,
+  ReloadOutlined, RollbackOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
-import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { apiErrorMessage, ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { ProcurementSheetTitle, alignStore } from '../../components/procurement/ProcurementSheet';
+import { PurchaseReturnSheetForm } from '../../components/procurement/PurchaseReturnSheetForm';
+import PageHeader from '../../components/shared/PageHeader';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
-import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
+import { receiptCurrency } from '../../utils/goodsReceiptPrint';
+import type { ERPLine } from '../../components/shared';
 import './procurementResponsive.css';
 
 interface PurchaseReturn {
@@ -53,6 +58,7 @@ const statusColorMap: Record<string, string> = {
 
 const PurchaseReturnManagement: React.FC = () => {
   const { message } = App.useApp();
+  const { token } = theme.useToken();
   const confirmAction = useConfirmedAction();
   const [data, setData] = useState<PurchaseReturn[]>([]);
   const [loading, setLoading] = useState(false);
@@ -68,13 +74,12 @@ const PurchaseReturnManagement: React.FC = () => {
   const [companyId, setCompanyId] = useState('');
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
-  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string }>>([]);
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string | null }>>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
   const [goodsReceipts, setGoodsReceipts] = useState<any[]>([]);
 
-  const watchedDivisionId = Form.useWatch('divisionId', form);
-  const watchedWarehouseId = Form.useWatch('warehouseId', form);
-  const selectedWarehouse = warehouses.find((w) => w.id === watchedWarehouseId);
+  // Return rates are in the currency of the linked order or receipt.
+  const [sheetCurrency, setSheetCurrency] = useState('PKR');
 
   useEffect(() => {
     const erpUser = localStorage.getItem('erp_user');
@@ -147,10 +152,11 @@ const PurchaseReturnManagement: React.FC = () => {
       returnDate: dayjs(),
     });
     setLineItems([]);
+    setSheetCurrency('PKR');
     setModalVisible(true);
   };
 
-  const handleSelectPo = async (poId: string | null) => {
+  const handleSelectPo = async (poId?: string) => {
     if (!poId) return;
     try {
       const res = await apiService.get<any>(`/procurement/orders/${poId}`);
@@ -163,6 +169,8 @@ const PurchaseReturnManagement: React.FC = () => {
         purchaseType: po.purchaseType || 'LOCAL',
         grnId: undefined,
       });
+      setSheetCurrency(po.currencyCode || 'PKR');
+      if (!po.warehouseId) alignStore(form, warehouses, divisions, po.divisionId);
       if (Array.isArray(po.lines) && po.lines.length > 0) {
         // Returnable quantity = quantity still received on the PO line (net of earlier returns).
         const returnable = po.lines.filter((l: any) => Number(l.receivedQuantity || 0) > 0);
@@ -194,7 +202,7 @@ const PurchaseReturnManagement: React.FC = () => {
     }
   };
 
-  const handleSelectGrn = async (grnId: string | null) => {
+  const handleSelectGrn = async (grnId?: string) => {
     if (!grnId) return;
     try {
       const res = await apiService.get<any>(`/procurement/receipts/${grnId}`);
@@ -207,6 +215,7 @@ const PurchaseReturnManagement: React.FC = () => {
         divisionId: grn.divisionId,
         purchaseType: grn.purchaseType || 'LOCAL',
       });
+      setSheetCurrency(receiptCurrency(grn));
       if (Array.isArray(grn.lines) && grn.lines.length > 0) {
         const mapped: any[] = grn.lines.map((l: any, idx: number) => {
           // Default to the quantity accepted into stock on this GRN, capped by what is still
@@ -267,8 +276,11 @@ const PurchaseReturnManagement: React.FC = () => {
       setModalVisible(false);
       fetchData(page);
     } catch (error: any) {
-      const msg = error?.response?.data?.message;
-      message.error(Array.isArray(msg) ? msg[0] : 'Failed to create purchase return');
+      if (error?.errorFields) {
+        message.warning('Complete the required fields before saving');
+        return;
+      }
+      message.error(apiErrorMessage(error, 'Failed to create purchase return'));
     } finally {
       setSubmitting(false);
     }
@@ -304,7 +316,7 @@ const PurchaseReturnManagement: React.FC = () => {
       dataIndex: 'returnCode',
       key: 'returnCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#ef4444', whiteSpace: 'nowrap' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: token.colorErrorText, whiteSpace: 'nowrap' }}>{code}</span>,
     },
     { title: 'PO', dataIndex: 'poCode', key: 'poCode', width: 130 },
     { title: 'Supplier', dataIndex: 'supplierName', key: 'supplierName', width: 180 },
@@ -331,7 +343,7 @@ const PurchaseReturnManagement: React.FC = () => {
           {record.status === 'DRAFT' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'approve', record.returnCode)}>Approve</Button>}
           {record.status === 'APPROVED' && <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'ship', record.returnCode)}>Ship</Button>}
           {(record.status === 'SHIPPED' || record.status === 'RECEIVED_BY_SUPPLIER') && (
-            <Button size="small" type="primary" style={{ background: '#10b981', borderColor: '#10b981' }} icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'complete', record.returnCode)}>
+            <Button size="small" type="primary" style={{ background: token.colorSuccess, borderColor: token.colorSuccess }} icon={<CheckOutlined />} onClick={() => handleAction(record.id, 'complete', record.returnCode)}>
               Complete & Post Debit
             </Button>
           )}
@@ -352,20 +364,18 @@ const PurchaseReturnManagement: React.FC = () => {
   ];
 
   return (
-    <Card
-      title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <RollbackOutlined style={{ fontSize: 20, color: '#ef4444' }} />
-          <span>Purchase Returns</span>
-        </div>
-      }
+    <>
+    <PageHeader
+      icon={<RollbackOutlined />}
+      title="Purchase Returns"
       extra={
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => fetchData(page)}>Refresh</Button>
+        <Space wrap>
           <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>Create Purchase Return</Button>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => fetchData(page)}>Refresh</Button>
         </Space>
       }
-    >
+    />
+    <Card>
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
         <Col xs={24} sm={12} md={8}>
           <Input placeholder="Search returns, PO..." prefix={<SearchOutlined />} value={search} onChange={(e) => setSearch(e.target.value)} onPressEnter={() => fetchData(1)} allowClear />
@@ -384,119 +394,44 @@ const PurchaseReturnManagement: React.FC = () => {
         scroll={{ x: 'max-content' }}
         pagination={{ current: page, total, pageSize, onChange: setPage, showSizeChanger: false }} />
 
-      <DraggableResizableModal
-        title="Create Purchase Return"
-        subtitle="↩️ Process vendor material returns with store inventory tracking, division scoping and supplier debit adjustments"
+      <EngineeringSheetModal
+        title={<ProcurementSheetTitle form={form} document="Purchase Return" codeField="returnCode" />}
+        minimizedTitle="Purchase Return"
         open={modalVisible}
         onCancel={() => setModalVisible(false)}
-        width={1120}
-        height={760}
+        width={1160}
+        height={800}
         footer={[
-          <Button key="cancel" onClick={() => setModalVisible(false)}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="submit" type="primary" loading={submitting} onClick={handleSubmit} style={{ fontWeight: 600 }}>
-            Create & Save Return
+            Create Purchase Return
           </Button>,
         ]}
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="companyId" hidden><Input /></Form.Item>
-
-          <Card size="small" style={{ marginBottom: 14, background: 'rgba(255, 255, 255, 0.02)', borderColor: 'rgba(255, 255, 255, 0.1)' }}>
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="returnCode" label={<span style={{ fontWeight: 600 }}>Return Code <Tag color="blue">Auto PRT</Tag></span>} rules={[{ required: true }]}>
-                  <Input style={{ fontWeight: 700, fontFamily: 'monospace' }} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="poId" label={<span style={{ fontWeight: 600 }}>Purchase Order (Auto-fill)</span>}>
-                  <Select
-                    showSearch
-                    allowClear
-                    optionFilterProp="label"
-                    placeholder="Select PO to load items..."
-                    onChange={handleSelectPo}
-                    options={purchaseOrders.map((po) => ({
-                      value: po.id,
-                      label: `${po.poCode} — ${po.supplierName || po.supplier?.name || ''} [${po.status}]`,
-                    }))}
-                  />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="grnId" label={<span style={{ fontWeight: 600 }}>Goods Receipt (GRN)</span>}>
-                  <Select
-                    showSearch
-                    allowClear
-                    optionFilterProp="label"
-                    placeholder="Select GRN to load accepted qty..."
-                    onChange={handleSelectGrn}
-                    options={goodsReceipts.map((grn) => ({
-                      value: grn.id,
-                      label: `${grn.receiptCode}${grn.poCode ? ` (${grn.poCode})` : ''} — ${grn.supplierName || grn.supplier?.name || ''}`,
-                    }))}
-                  />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="supplierId" label={<span style={{ fontWeight: 600 }}>Supplier</span>} rules={[{ required: true }]}>
-                  <Select showSearch optionFilterProp="label" placeholder="Select supplier..." options={suppliers.map((s) => ({ value: s.id, label: s.name }))} />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={5}>
-                <Form.Item name="divisionId" label={<span style={{ fontWeight: 600 }}><ApartmentOutlined style={{ marginRight: 4, color: '#10b981' }} />Division</span>}>
-                  <Select placeholder="Select division..." allowClear options={divisions.map((d) => ({ value: d.id, label: `${d.code ? `[${d.code}] ` : ''}${d.name}` }))} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={5}>
-                <Form.Item name="warehouseId" label={<span style={{ fontWeight: 600 }}><ShopOutlined style={{ marginRight: 4, color: '#f59e0b' }} />Dispatch Store</span>}>
-                  <Select placeholder="Select warehouse..." allowClear options={warehouses.map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={4}>
-                <Form.Item name="returnDate" label={<span style={{ fontWeight: 600 }}>Return Date</span>}>
-                  <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Form.Item name="reason" label={<span style={{ fontWeight: 600 }}>Return Reason</span>}>
-                  <Input placeholder="e.g. Quality defect, wrong specification" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={24} md={4}>
-                <Form.Item name="purchaseType" label={<span style={{ fontWeight: 600 }}><GlobalOutlined style={{ marginRight: 4 }} />Origin</span>} initialValue="LOCAL">
-                  <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />
-                </Form.Item>
-              </Col>
-            </Row>
-          </Card>
-
-          <ERPLineItems
-            companyId={companyId}
-            value={lineItems}
-            onChange={setLineItems}
-            context="purchase"
-            isPurchasable={true}
-            divisionId={watchedDivisionId}
-            warehouseId={watchedWarehouseId}
-            warehouseType={selectedWarehouse?.warehouseType}
-            label="Return Items"
-            showAvailability={true}
-          />
-
-          <Row gutter={16} style={{ marginTop: 12 }}>
-            <Col span={24}>
-              <Form.Item name="notes" label={<span style={{ fontWeight: 600 }}>Return Notes</span>}>
-                <Input.TextArea rows={2} placeholder="Gate pass ref, return authorization number, carrier details..." />
-              </Form.Item>
-            </Col>
-          </Row>
-        </Form>
-      </DraggableResizableModal>
+        <PurchaseReturnSheetForm
+          form={form}
+          active={modalVisible}
+          companyId={companyId}
+          currency={sheetCurrency}
+          orders={purchaseOrders.map((po) => ({
+            value: po.id,
+            label: [po.poCode, po.supplierName || po.supplier?.name, po.status].filter(Boolean).join(' · '),
+          }))}
+          onOrder={handleSelectPo}
+          receipts={goodsReceipts.map((grn) => ({
+            value: grn.id,
+            label: [grn.receiptCode, grn.poCode, grn.supplierName || grn.supplier?.name].filter(Boolean).join(' · '),
+          }))}
+          onReceipt={handleSelectGrn}
+          suppliers={suppliers.map((s) => ({ value: s.id, label: s.name }))}
+          divisions={divisions}
+          stores={warehouses}
+          lines={lineItems}
+          onLines={setLineItems}
+        />
+      </EngineeringSheetModal>
     </Card>
+    </>
   );
 };
 

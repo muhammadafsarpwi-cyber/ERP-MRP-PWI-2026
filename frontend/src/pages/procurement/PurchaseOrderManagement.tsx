@@ -18,6 +18,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { useItemScan } from '../../components/shared/itemScan';
 import { ProcurementAdminActions, ProcurementDocActions, useProcurementErrorDialog } from '../../components/procurement/procurementActions';
@@ -1676,22 +1677,6 @@ const PurchaseOrderManagement: React.FC = () => {
   }, [subtotal, gstAmount, discountAmount]);
 
   // ACTION CONFIRMATION WRAPPERS (User explicitly requested confirmation on EVERY button!)
-  // 1. Cross / Close Button Confirmation
-  const handleCrossCloseClick = () => {
-    setConfirmModal({
-      open: true,
-      title: 'Close Purchase Order Form',
-      message: 'Are you sure you want to close this form? Any unsaved changes will be lost.',
-      confirmText: 'Discard & Close',
-      cancelText: 'Keep Editing',
-      isDanger: true,
-      onConfirm: () => {
-        setConfirmModal((prev) => ({ ...prev, open: false }));
-        setModalVisible(false);
-      },
-    });
-  };
-
   // 2. Clear Button Confirmation
   const handleClearFormClick = () => {
     setConfirmModal({
@@ -2837,14 +2822,14 @@ const PurchaseOrderManagement: React.FC = () => {
       {/* 5. Create / Edit Purchase Order sheet */}
       <EngineeringSheetModal
         open={modalVisible}
-        onCancel={handleCrossCloseClick}
+        onCancel={() => setModalVisible(false)}
         width={1160}
         height={800}
         title={<PurchaseOrderSheetTitle form={form} editing={Boolean(editingItem)} />}
         minimizedTitle="Purchase Order"
         footer={[
           <Button key="clear" type="text" onClick={handleClearFormClick}>Clear Form</Button>,
-          <Button key="cancel" onClick={handleCrossCloseClick}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="save" type="primary" onClick={handleSaveClick} style={{ fontWeight: 600 }}>
             {editingItem ? 'Update Purchase Order' : 'Save Purchase Order'}
           </Button>,

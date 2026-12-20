@@ -14,6 +14,7 @@ import {
   RightCircleOutlined, WhatsAppOutlined, RollbackOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { SalesOrderSheetForm } from '../../components/sales/SalesOrderSheetForm';
@@ -2804,7 +2805,7 @@ const SalesOrderManagement: React.FC = () => {
               {[`${lineItems.filter((l) => l.itemId).length} items`, ...unitTotals(lineItems)].join(' · ')}
             </span>
             <span style={{ display: 'flex', gap: 8 }}>
-              <Button onClick={closeOrderSheet}>Cancel</Button>
+              <SheetCancelButton />
               <Button type="primary" style={{ fontWeight: 600 }} onClick={handleSubmitForm}>
                 {editingItem ? 'Update Sales Order' : 'Create Sales Order'}
               </Button>

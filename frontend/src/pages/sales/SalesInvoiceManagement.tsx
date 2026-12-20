@@ -15,6 +15,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { useItemScan } from '../../components/shared/itemScan';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
@@ -1539,13 +1540,13 @@ const SalesInvoiceManagement: React.FC = () => {
         width={1160}
         height={800}
         footer={viewMode === 'edit' ? [
-          <Button key="cancel" onClick={() => setViewMode('list')}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="save" type="primary" style={{ fontWeight: 600 }} onClick={() => handleSubmitForm(false)}>
             Update Sales Invoice
           </Button>,
         ] : [
           <Button key="clear" type="text" onClick={handleClearForm}>Clear Form</Button>,
-          <Button key="cancel" onClick={() => setViewMode('list')}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="draft" onClick={() => handleSubmitForm(false)}>Save as Draft</Button>,
           <Button key="post" type="primary" style={{ fontWeight: 600 }} onClick={() => handleSubmitForm(true)}>
             Save Invoice & Post to Ledger

@@ -122,6 +122,8 @@
 }
 /* Replace the shared editor's single quantity total when units differ. */
 .sheet-mixed .ant-table-wrapper + div > div:last-child > div:nth-last-child(3) { display: none !important; }
+/* Coils and cartons cannot be added together either. */
+.sheet-mixed .ant-table-wrapper + div > div:last-child > div:nth-child(3):nth-last-child(4) { display: none !important; }
 .sheet-quantities { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 20px; margin-top: 12px; }
 .sheet-lines .ant-table-wrapper + div .ant-btn-primary {
   background: var(--sheet-accent) !important;
@@ -188,13 +190,13 @@
 .sheet-lines .ant-table-row > td:nth-child(4) { grid-area: 1 / 3; }
 .sheet-lines .ant-table-row > td:nth-child(4)::before { content: 'Quantity'; }
 .sheet-lines .ant-table-row > td:nth-child(5) { grid-area: 1 / 4; }
-.sheet-lines .ant-table-row > td:nth-child(5)::before { content: 'Rate (PKR)'; }
+.sheet-lines .ant-table-row > td:nth-child(5)::before { content: var(--sheet-rate-label, 'Rate (PKR)'); }
 .sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(6) { grid-area: 2 / 3; }
 .sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(6)::before { content: 'Discount %'; }
 .sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(7) { grid-area: 2 / 4; }
 .sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(7)::before { content: 'Tax %'; }
 .sheet-lines .ant-table-row > td:nth-last-child(2) { grid-area: 1 / 5; overflow-wrap: anywhere; }
-.sheet-lines .ant-table-row > td:nth-last-child(2)::before { content: 'Amount (PKR)'; }
+.sheet-lines .ant-table-row > td:nth-last-child(2)::before { content: var(--sheet-amount-label, 'Amount (PKR)'); }
 .sheet-lines .ant-table-row > td:nth-last-child(2) > span {
   display: block;
   padding-top: 10px;

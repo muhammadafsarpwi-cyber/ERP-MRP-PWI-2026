@@ -11,6 +11,7 @@ import {
   HistoryOutlined, ShoppingCartOutlined, SaveOutlined, ClearOutlined, WhatsAppOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { formatDecimal } from '../../utils/numberFormat';
 import { ERPLine, DraggableResizableModal, SaveResultDialog } from '../../components/shared';
@@ -1410,7 +1411,7 @@ const SalesQuotationManagement: React.FC = () => {
         width={1160}
         height={800}
         footer={[
-          <Button key="cancel" onClick={() => setModalVisible(false)}>Cancel</Button>,
+          <SheetCancelButton key="cancel" />,
           <Button key="save" type="primary" style={{ fontWeight: 600 }} onClick={handleSubmitForm}>
             {editingItem ? 'Update Sales Quotation' : 'Create Sales Quotation'}
           </Button>,
