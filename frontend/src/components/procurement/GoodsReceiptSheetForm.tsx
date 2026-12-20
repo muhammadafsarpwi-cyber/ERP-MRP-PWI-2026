@@ -1,3 +1,5 @@
+import { ReceiptStock } from '../../pages/store/components/StoreEntrySheet';
+import { ERPLineItems } from '../shared';
 import React from 'react';
 import { DatePicker, Form, Input, Segmented, Select } from 'antd';
 import type { FormInstance } from 'antd';
@@ -7,6 +9,7 @@ import { DivisionStoreFields, ProcurementSheetFrame, ProcurementSheetItems } fro
 import type { SheetDivision, SheetOption, SheetStore } from './ProcurementSheet';
 
 interface Props {
+  storeMode?: boolean;
   form: FormInstance;
   active: boolean;
   companyId: string;
@@ -29,6 +32,8 @@ interface Props {
 
 export function GoodsReceiptSheetForm(props: Props) {
   const { form, divisions, stores, lines } = props;
+  const division = Form.useWatch('divisionId', form);
+  const warehouse = Form.useWatch('warehouseId', form);
   const date: Dayjs | undefined = Form.useWatch('receiptDate', form);
   const locationFields = <DivisionStoreFields form={form} onDivision={props.onDivision} divisions={divisions} stores={stores} divisionRequired storeRequired
         storeLocked={props.posted} storeNote={props.posted ? 'The warehouse of a posted receipt cannot be changed.' : undefined}
@@ -65,9 +70,19 @@ export function GoodsReceiptSheetForm(props: Props) {
     </div>
 
     <h3>Received items · {String(lines.length).padStart(2, '0')}</h3>
-    <ProcurementSheetItems form={form} active={props.active} companyId={props.companyId} currency={props.currency} stores={stores}
+    {props.storeMode ? <div className="sheet-lines">
+      <ERPLineItems key={division} companyId={props.companyId} value={lines} onChange={props.onLines}
+        context="purchase" isPurchasable showWarehouse={false} showAvailability={false} label=""
+        currency={props.currency} divisionId={division} warehouseId={warehouse} disabled={!division}
+        warehouseType={stores.find(w => w.id === warehouse)?.warehouseType}
+        renderSelectedItemLabel={props.itemLabel}
+        renderLineExtra={line => props.active && line.itemId ? <div className="sheet-stock">
+          <span>{line.itemCode} · {line.quantity} {line.uomCode} arriving</span>
+          <ReceiptStock itemId={line.itemId} warehouseId={warehouse} />
+        </div> : null} />
+    </div> : <ProcurementSheetItems form={form} active={props.active} companyId={props.companyId} currency={props.currency} stores={stores}
       resetOnDivision={!!props.onDivision} lines={lines} onChange={props.onLines} itemLabel={props.itemLabel} stockVerb="arriving"
-      hint={date ? 'Receiving ' + date.format('DD MMM YYYY') : 'Receipt date not specified'} />
+      hint={date ? 'Receiving ' + date.format('DD MMM YYYY') : 'Receipt date not specified'} />}
 
     <Form.Item name="notes" label="Inspection & receiving notes">
       <Input.TextArea rows={2} placeholder="Inspection observations, vehicle number or gate pass reference" />

@@ -1,5 +1,10 @@
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { ProcurementSheetFrame } from '../../components/procurement/ProcurementSheet';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { useDivisionFilter, ALL_DIVISIONS } from '../../hooks/useDivisionFilter';
+import { StoreSheetTitle } from './components/StoreEntrySheet';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Button, App, Modal, Form, Input, Select, DatePicker, Row, Col, Space } from 'antd';
+import { Button, App, Form, Input, Select, DatePicker, Space } from 'antd';
 import { PlusOutlined, CheckOutlined, RollbackOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
@@ -48,6 +53,9 @@ const StoreReturns: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
+  const { divisions, divisionOptions, ready } = useDivisionFilter();
+  const [entryDivision, setEntryDivision] = useState<string>();
+
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [storeMap, setStoreMap] = useState<Record<string, string>>({});
@@ -88,6 +96,7 @@ const StoreReturns: React.FC = () => {
   }, [fetchData]);
 
   const handleCreate = () => {
+    setEntryDivision(undefined);
     form.resetFields();
     form.setFieldsValue({ returnDate: dayjs(), conditionCode: 'GOOD' });
     setSelectedReturnStoreId(undefined);
@@ -104,14 +113,14 @@ const StoreReturns: React.FC = () => {
     const selectedStore = stores.find((s) => s.id === selectedReturnStoreId);
     const storeDeptIds = new Set(stores.map((st) => st.departmentId).filter(Boolean));
     return departments.filter((d) => {
-      if (selectedStore?.divisionId && d.divisionId !== selectedStore.divisionId) return false;
+      if ((selectedStore?.divisionId || entryDivision) && d.divisionId !== (selectedStore?.divisionId || entryDivision)) return false;
       const dName = String(d.name || '').toLowerCase();
       if (storeDeptIds.has(d.id) || dName.includes('store') || dName.includes('raw material')) {
         return false;
       }
       return true;
     });
-  }, [departments, stores, selectedReturnStoreId]);
+  }, [departments, stores, selectedReturnStoreId, entryDivision]);
 
   const [returnConfirmPhase, setReturnConfirmPhase] = useState<ConfirmAndSuccessPhase>('idle');
   const [pendingReturnPayload, setPendingReturnPayload] = useState<any>(null);
@@ -301,76 +310,76 @@ const StoreReturns: React.FC = () => {
       <StoreVoucherRegister kind="return" endpoint="/store/material-returns" headers={data}
         stores={stores} departments={departments} loading={loading} refresh={fetchData} actions={actions}
         create={<Space wrap>
+          {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>Create Material Return</Button>}
           {canViewReceipts && <Button onClick={() => setShowReceipts(true)}>Goods Receipts</Button>}
-          {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>New Return</Button>}
         </Space>} />
 
-      <Modal
-        title="Create Material Return"
-        open={modalOpen}
-        onOk={handleSave}
-        onCancel={() => setModalOpen(false)}
-        width={900}
-        destroyOnHidden
+      <EngineeringSheetModal
+        title={<StoreSheetTitle form={form} field="returnNumber" name="Material Return" />}
+        minimizedTitle="Material Return" open={modalOpen}
+        onCancel={() => setModalOpen(false)} width={1120} height={800} destroyOnHidden
+        footer={[
+          <SheetCancelButton key="cancel" />,
+          <Button key="save" type="primary" onClick={handleSave}>Create Material Return</Button>,
+        ]}
       >
-        <Form form={form} layout="vertical">
-          <Row gutter={16}>
-            <Col span={8}>
-              <Form.Item name="returnNumber" label="Return Number" rules={[{ required: true }]}>
-                <Input placeholder="MRT-2026-0001" />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="returnDate" label="Return Date" rules={[{ required: true }]}>
-                <DatePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="storeId" label="Store" rules={[{ required: true }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="Select store"
-                  onChange={handleStoreChange}
-                  options={stores.map((s) => ({ value: s.id, label: `${s.storeCode} — ${s.storeName}` }))}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Row gutter={16}>
-            <Col span={8}>
-              <Form.Item name="conditionCode" label="Condition">
-                <Select
-                  options={['GOOD', 'DAMAGED', 'DEFECTIVE', 'EXPIRED'].map((c) => ({ value: c, label: c }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="departmentId" label="From Department">
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  allowClear
-                  placeholder="Select production department"
-                  options={filteredReturnDepartments.map((d) => ({
-                    value: d.id,
-                    label: `${d.departmentCode ? `${d.departmentCode} — ` : ''}${d.name}`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="reason" label="Reason">
-                <Input placeholder="Reason for return" />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="remarks" label="Remarks">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-          <StoreLineItemsEditor mode="return" value={lineItems} onChange={setLineItems} label="Returned Items" />
-        </Form>
-      </Modal>
+        <ProcurementSheetFrame form={form}>
+          <h3>Material Return details</h3>
+          <div className="sheet-fields">
+            <Form.Item label="Division" required>
+              <Select showSearch optionFilterProp="label" placeholder="Select a division" loading={!ready}
+                value={entryDivision} options={divisionOptions.filter(d => d.value !== ALL_DIVISIONS)}
+                onChange={id => {
+                  setEntryDivision(id);
+                  form.setFieldValue('storeId', undefined);
+                  handleStoreChange(undefined);
+                  setLineItems([]);
+                }} />
+            </Form.Item>
+            <Form.Item name="storeId" label="Store" rules={[{ required: true }]}>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="Select store"
+                onChange={handleStoreChange}
+                disabled={!entryDivision} options={stores.filter(s => !s.divisionId || s.divisionId === entryDivision).map((s) => ({ value: s.id, label: `${s.storeCode} — ${s.storeName}` }))}
+              />
+            </Form.Item>
+            <Form.Item name="returnNumber" label="Return Number" rules={[{ required: true }]}>
+              <Input placeholder="MRT-2026-0001" />
+            </Form.Item>
+            <Form.Item name="returnDate" label="Return Date" rules={[{ required: true }]}>
+              <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} />
+            </Form.Item>
+            <Form.Item name="conditionCode" label="Condition">
+              <Select
+                options={['GOOD', 'DAMAGED', 'DEFECTIVE', 'EXPIRED'].map((c) => ({ value: c, label: c }))}
+              />
+            </Form.Item>
+            <Form.Item name="departmentId" label="From Department">
+              <Select
+                showSearch
+                optionFilterProp="label"
+                allowClear
+                placeholder="Select production department"
+                options={filteredReturnDepartments.map((d) => ({
+                  value: d.id,
+                  label: `${d.departmentCode ? `${d.departmentCode} — ` : ''}${d.name}`,
+                }))}
+              />
+            </Form.Item>
+            <Form.Item name="reason" label="Reason">
+              <Input placeholder="Reason for return" />
+            </Form.Item>
+            <Form.Item name="remarks" label="Remarks">
+          <Input.TextArea style={{ minHeight: 42 }} autoSize={{ minRows: 1, maxRows: 4 }} />
+        </Form.Item>
+          </div>
+          <StoreLineItemsEditor mode="return" key={selectedReturnStoreId || entryDivision}
+            divisionName={divisions.find(d => d.id === entryDivision)?.name} storeId={selectedReturnStoreId} divisionId={entryDivision} disabled={!selectedReturnStoreId}
+            value={lineItems} onChange={setLineItems} label="Returned Items" />
+        </ProcurementSheetFrame>
+      </EngineeringSheetModal>
 
       <ConfirmAndSuccessModal
         open={returnConfirmPhase !== 'idle'}

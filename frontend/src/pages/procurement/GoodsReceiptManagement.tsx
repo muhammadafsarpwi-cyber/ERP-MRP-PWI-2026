@@ -1,3 +1,4 @@
+import { StoreSheetTitle } from '../store/components/StoreEntrySheet';
 import { inDivision } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -222,8 +223,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const [modalVisible, setModalVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm();
-  const currentDivision = Form.useWatch('divisionId', form);
-  const sheetDivision = store ? undefined : currentDivision;
+  const sheetDivision = Form.useWatch('divisionId', form);
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterSupplier, setFilterSupplier] = useState('');
@@ -738,8 +738,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       try {
         const po = await apiService.get<any>(`/procurement/orders/${id}`);
         const poData = po?.data || po;
-        if (!poData || (!store && form.getFieldValue('referenceKey') !== refKey)) return;
-        if (!store && !inDivision(poData, form.getFieldValue('divisionId'), divisions, warehouses)) {
+        if (!poData || form.getFieldValue('referenceKey') !== refKey) return;
+        if (!inDivision(poData, form.getFieldValue('divisionId'), divisions, warehouses)) {
           form.setFieldsValue({ referenceKey: undefined, poId: undefined });
           message.warning('Select a reference from the current division.');
           return;
@@ -796,7 +796,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         });
 
         const resolved = await resolveReceiptItemNames(mappedLines);
-        if (store || form.getFieldValue('referenceKey') === refKey) setLineItems(resolved);
+        if (form.getFieldValue('referenceKey') === refKey) setLineItems(resolved);
         message.success(`PO #${poData.poCode} loaded with ${mappedLines.length} item(s)`);
       } catch {
         message.error('Failed to load PO details');
@@ -805,8 +805,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       try {
         const pr = await apiService.get<any>(`/procurement/requisitions/${id}`);
         const prData = pr?.data || pr;
-        if (!prData || (!store && form.getFieldValue('referenceKey') !== refKey)) return;
-        if (!store && !inDivision(prData, form.getFieldValue('divisionId'), divisions, warehouses)) {
+        if (!prData || form.getFieldValue('referenceKey') !== refKey) return;
+        if (!inDivision(prData, form.getFieldValue('divisionId'), divisions, warehouses)) {
           form.setFieldsValue({ referenceKey: undefined, poId: undefined });
           message.warning('Select a reference from the current division.');
           return;
@@ -844,7 +844,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         });
 
         const resolved = await resolveReceiptItemNames(mappedLines);
-        if (store || form.getFieldValue('referenceKey') === refKey) setLineItems(resolved);
+        if (form.getFieldValue('referenceKey') === refKey) setLineItems(resolved);
         message.success(`PR #${prData.requisitionCode} loaded with ${mappedLines.length} item(s)`);
       } catch {
         message.error('Failed to load PR details');
@@ -1469,7 +1469,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       </>}
       {/* Create / Edit Goods Receipt sheet */}
       <EngineeringSheetModal
-        title={<ProcurementSheetTitle form={form} document="Goods Receipt" codeField="receiptCode" editing={Boolean(editingItem)} />}
+        title={store ? <StoreSheetTitle form={form} name="Goods Receipt" field="receiptCode" editing={Boolean(editingItem)} />
+          : <ProcurementSheetTitle form={form} document="Goods Receipt" codeField="receiptCode" editing={Boolean(editingItem)} />}
         minimizedTitle="Goods Receipt"
         open={modalVisible}
         onCancel={() => {
@@ -1486,6 +1487,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         ]}
       >
         <GoodsReceiptSheetForm
+          storeMode={store}
           form={form}
           active={modalVisible}
           companyId={companyId}
@@ -1499,7 +1501,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
               ? editingItem?.supplierId : undefined, editingItem?.supplier?.name || editingItem?.supplierName,
           )}
           divisions={divisions}
-          onDivision={store ? undefined : next => {
+          onDivision={next => {
             const supplier = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
             if (!inDivision(supplier, next, divisions)) form.setFieldValue('supplierId', undefined);
             form.setFieldsValue({ referenceKey: undefined, poId: undefined });

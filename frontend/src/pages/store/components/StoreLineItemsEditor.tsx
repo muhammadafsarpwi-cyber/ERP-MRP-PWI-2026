@@ -1,3 +1,4 @@
+import { ReceiptStock, StockBadge } from './StoreEntrySheet';
 import { formatOldReturnedSplit, returnQuantities } from '../../../utils/storeIssueExport';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { App, Input, Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, theme } from 'antd';
@@ -114,6 +115,7 @@ interface UomOption {
 }
 
 export interface StoreLineItemsEditorProps {
+  warehouseId?: string;
   mode: 'request' | 'issue' | 'return' | 'receipt';
   value: StoreLineItem[];
   onChange: (lines: StoreLineItem[]) => void;
@@ -252,6 +254,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   disabled = false,
   label = 'Line Items',
   storeId,
+  warehouseId,
   divisionId,
   divisionName,
   excludeFinishedGoods = true,
@@ -263,6 +266,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   priorIssuedQtyByItem,
 }) => {
   const { token } = theme.useToken();
+  const incoming = mode === 'return' || mode === 'receipt';
   const enterNav = mode === 'issue' && quickEntry;
 
   // Focus targets for the Enter-key flow, keyed by `${lineKey}:${field}`.
@@ -387,7 +391,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       }
 
       // Only enforce store/division pre-selection when issuing stock
-      if (mode === 'issue' && !divisionId && !storeId) {
+      if ((mode === 'issue' || mode === 'return' || mode === 'receipt') && !divisionId && !storeId) {
         if (active) {
           setItemOptions([]);
           setLoadingItems(false);
@@ -603,7 +607,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   const [cameraOpen, setCameraOpen] = useState(false);
   const scanDisabled = disabled || loadingItems || (mode === 'issue' && !storeId && !divisionId);
   const scanItem = useItemScan({
-    scope: [mode, storeId, divisionId, scanDisabled].join(':'),
+    scope: [mode, storeId, warehouseId, divisionId, scanDisabled].join(':'),
     catalog: itemOptions,
     catalogOnly: true,
     warn: text => message.warning(text),
@@ -735,6 +739,15 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     const qty = Number(l.quantity || 0);
     return avail <= 0 || qty > avail;
   });
+
+  const incomingStock = (line: StoreLineItem) => {
+    if (!line.itemId) return null;
+    if (mode === 'receipt') return <ReceiptStock itemId={line.itemId} warehouseId={warehouseId} />;
+    const item = itemOptions.find(option => option.id === line.itemId);
+    if (loadingItems) return 'Checking stock...';
+    return item?.availableStock == null ? 'Stock unavailable'
+      : <StockBadge quantity={item.availableStock} unit={item.uomCode} />;
+  };
 
   // Desktop Table Columns
   const itemColumn = {
@@ -890,14 +903,14 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   };
 
   const qtyColumn = {
-    title: mode === 'request' ? 'Req Qty' : 'Issue Qty',
+    title: incoming ? (mode === 'return' ? 'Return Qty' : 'Received Qty') : mode === 'request' ? 'Req Qty' : 'Issue Qty',
     key: 'qty',
     width: 120,
     render: (_: unknown, record: StoreLineItem) => {
       const avail = availFor(record);
       const qty = Number(record.quantity || 0);
-      const isExceeded = record.itemId && avail > 0 && qty > avail;
-      const isZero = record.itemId && avail <= 0;
+      const isExceeded = !incoming && record.itemId && avail > 0 && qty > avail;
+      const isZero = !incoming && record.itemId && avail <= 0;
       return (
         <div>
           <InputNumber
@@ -1091,10 +1104,16 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   };
 
   const desktopColumns: ColumnsType<StoreLineItem> = [
+    ...(incoming ? [{
+      key: 'rowNumber', title: '#', width: 52,
+      render: (_: unknown, _line: StoreLineItem, index: number) =>
+        <strong style={{ color: token.colorTextSecondary }}>{String(index + 1).padStart(2, '0')}</strong>,
+    }] : []),
     itemColumn,
-    stockColumn,
+    incoming ? { title: 'Current Stock', key: 'onHand', width: 200,
+      render: (_: unknown, line: StoreLineItem) => incomingStock(line) } : stockColumn,
     qtyColumn,
-    remainingColumn,
+    ...(!incoming ? [remainingColumn] : []),
     uomColumn,
     ...(hasMachine ? [slotColumn] : []),
     ...(mode === 'issue' ? [oldReturnColumn] : []),
@@ -1137,7 +1156,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         </Button>
       </div>
 
-      {(mode === 'issue' || mode === 'receipt') && !disabled && (
+      {(mode === 'issue' || incoming) && !disabled && (
         <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
           <Input aria-label="Scan item" placeholder="Scan item QR code, barcode or SKU"
             prefix={<BarcodeOutlined style={{ color: token.colorPrimary }} />}
@@ -1195,8 +1214,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
               const avail = availFor(record);
               const qty = Number(record.quantity || 0);
               const rem = avail - qty;
-              const isOut = record.itemId && avail <= 0;
-              const isExceeded = record.itemId && avail > 0 && qty > avail;
+              const isOut = !incoming && record.itemId && avail <= 0;
+              const isExceeded = !incoming && record.itemId && avail > 0 && qty > avail;
 
               return (
                 <Card
@@ -1211,7 +1230,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                     <Typography.Text strong style={{ fontSize: '13px', color: token.colorPrimary }}>
-                      Line #{index + 1}
+                      Line #{incoming ? String(index + 1).padStart(2, '0') : index + 1}
                     </Typography.Text>
                     <Button
                       type="text"
@@ -1291,8 +1310,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                     />
                   </div>
 
-                  {/* Stock Metrics Card */}
-                  {record.itemId && (
+                  {incoming && <div style={{ marginBottom: token.marginSM }}>{incomingStock(record)}</div>}
+                  {!incoming && record.itemId && (
                     <div
                       style={{
                         padding: '8px 10px',
@@ -1332,7 +1351,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                   <Row gutter={8} style={{ marginBottom: 8 }}>
                     <Col span={12}>
                       <Typography.Text type="secondary" style={{ fontSize: '11px', display: 'block', marginBottom: 2 }}>
-                        Issue Quantity
+                        {incoming ? (mode === 'return' ? 'Return Quantity' : 'Received Quantity') : 'Issue Quantity'}
                       </Typography.Text>
                       <InputNumber
                         min={0.01}

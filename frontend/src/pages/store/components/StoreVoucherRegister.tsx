@@ -194,8 +194,8 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
   );
   return <>
     <PageHeader icon={receipt ? <InboxOutlined /> : <RollbackOutlined />} title={title}
-      extra={<Space wrap><Button icon={<ReloadOutlined />} loading={busy} onClick={refresh}>Refresh</Button>
-        <ReportButtons report={report} disabled={busy || missing || !report.body.length} />{create}</Space>} />
+      extra={<Space wrap>{create}<Button icon={<ReloadOutlined />} loading={busy} onClick={refresh}>Refresh</Button>
+        <ReportButtons report={report} disabled={busy || missing || !report.body.length} /></Space>} />
     <div style={{ paddingInline: token.paddingLG, display: 'grid', gridTemplateColumns: 'minmax(0,1fr)',
       gap: token.marginLG, fontVariantNumeric: 'tabular-nums' }}>
       {receipt && <GrnSpotlights rows={base} busy={busy} />}

@@ -1,3 +1,7 @@
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { ProcurementSheetFrame } from '../../components/procurement/ProcurementSheet';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { OpeningScanner, StockBadge, StoreSheetTitle } from '../store/components/StoreEntrySheet';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { getCompanyName, getCompanyNameHtml } from '../../utils/companyProfile';
 import { useNavigate } from 'react-router-dom';
@@ -23,6 +27,7 @@ import {
 } from 'antd';
 import {
   PlusOutlined,
+  ReloadOutlined,
   DeleteOutlined,
   SendOutlined,
   DownloadOutlined,
@@ -161,6 +166,8 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
     { key: 'line-init-1', itemId: '', uomId: '', quantity: 1, unitCost: 0 },
   ]);
   const [submitting, setSubmitting] = useState(false);
+  const [storeEntryOpen, setStoreEntryOpen] = useState(false);
+  const [balanceStatus, setBalanceStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [activeModal, setActiveModal] = useState<'none' | 'template' | 'import' | 'history'>('none');
   const historyOpen = activeModal === 'history';
@@ -291,6 +298,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       return;
     }
     let cancelled = false;
+    if (storeItemsOnly) setBalanceStatus('loading');
     (async () => {
       try {
         const url = selectedWarehouseId
@@ -309,14 +317,16 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
           map.set(itemId, prev + Number(b.onHand ?? b.on_hand ?? 0));
         });
         if (!cancelled) setWarehouseBalances(map);
+        if (!cancelled && storeItemsOnly) setBalanceStatus('ready');
       } catch {
         if (!cancelled) setWarehouseBalances(new Map());
+        if (!cancelled && storeItemsOnly) setBalanceStatus('error');
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedWarehouseId, selectedDivisionId, filteredWarehouses, balanceRefreshTick]);
+  }, [selectedWarehouseId, selectedDivisionId, filteredWarehouses, balanceRefreshTick, storeItemsOnly]);
 
   const duplicateStockLines = useMemo(() => {
     return lines.filter((l) => l.itemId && (warehouseBalances.get(l.itemId) || 0) > 0);
@@ -862,7 +872,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       width: 44,
       align: 'center',
       render: (_: unknown, __, idx) => (
-        <Text type="secondary" style={{ fontVariantNumeric: 'tabular-nums' }}>{idx + 1}</Text>
+        <Text type="secondary" style={{ fontVariantNumeric: 'tabular-nums' }}>{storeItemsOnly ? String(idx + 1).padStart(2, '0') : idx + 1}</Text>
       ),
     },
     {
@@ -873,7 +883,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       render: (_: unknown, record) => (
         <Tooltip title={record.itemName ? `${record.itemCode || ''} — ${record.itemName}` : undefined}>
           <Select
-            size="small"
+            size={storeItemsOnly ? 'middle' : 'small'}
             showSearch
             optionFilterProp="searchValue"
             popupMatchSelectWidth={false}
@@ -921,7 +931,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       width: 105,
       render: (_: unknown, record) => (
         <Select
-          size="small"
+          size={storeItemsOnly ? 'middle' : 'small'}
           placeholder="UOM"
           value={record.uomId || undefined}
           onChange={(v) => updateLine(record.key, 'uomId', v)}
@@ -940,6 +950,11 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
           return <Text type="secondary" style={{ fontSize: 12 }}>—</Text>;
         }
         const currentStock = warehouseBalances.get(record.itemId) || 0;
+        if (storeItemsOnly) {
+          if (!selectedWarehouseId) return 'Select a warehouse';
+          if (balanceStatus !== 'ready') return balanceStatus === 'loading' ? 'Checking stock...' : 'Stock unavailable';
+          return <StockBadge quantity={currentStock} />;
+        }
         return (
           <Space size={6} style={{ whiteSpace: 'nowrap' }}>
             <Text
@@ -967,7 +982,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       width: 120,
       render: (_: unknown, record) => (
         <InputNumber
-          size="small"
+          size={storeItemsOnly ? 'middle' : 'small'}
           controls={false}
           min={0}
           value={record.quantity === 0 ? null : record.quantity}
@@ -987,7 +1002,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       width: 135,
       render: (_: unknown, record) => (
         <InputNumber
-          size="small"
+          size={storeItemsOnly ? 'middle' : 'small'}
           controls={false}
           min={0}
           value={record.unitCost === 0 ? null : record.unitCost}
@@ -1018,7 +1033,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       width: 120,
       render: (_: unknown, record) => (
         <Input
-          size="small"
+          size={storeItemsOnly ? 'middle' : 'small'}
           placeholder="Optional"
           value={record.batchNumber}
           onChange={(e) => updateLine(record.key, 'batchNumber', e.target.value)}
@@ -1032,7 +1047,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       width: 120,
       render: (_: unknown, record) => (
         <Input
-          size="small"
+          size={storeItemsOnly ? 'middle' : 'small'}
           placeholder="Optional"
           value={record.serialNumber}
           onChange={(e) => updateLine(record.key, 'serialNumber', e.target.value)}
@@ -1046,7 +1061,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       width: 150,
       render: (_: unknown, record) => (
         <Input
-          size="small"
+          size={storeItemsOnly ? 'middle' : 'small'}
           placeholder="Notes / Remarks"
           value={record.notes}
           onChange={(e) => updateLine(record.key, 'notes', e.target.value)}
@@ -1065,12 +1080,95 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
             danger
             icon={<DeleteOutlined />}
             onClick={() => removeLine(record.key)}
-            size="small"
+            size={storeItemsOnly ? 'middle' : 'small'}
           />
         </Tooltip>
       ),
     },
   ];
+
+  const linesCard = (
+      <Card
+        style={{
+          borderRadius: 12,
+          boxShadow: token.boxShadowTertiary,
+        }}
+        styles={{ header: { ...(storeItemsOnly && { flexWrap: 'wrap', gap: 12, paddingBlock: 12 }), borderBottom: `1px solid ${token.colorBorderSecondary}` } }}
+        title={
+          <Space size={10}>
+            <FileTextOutlined style={{ color: token.colorPrimary }} />
+            <span style={{ fontWeight: 600, fontSize: 14 }}>Opening Stock Lines</span>
+            <Tag color={lines.length > 0 ? 'blue' : 'default'} style={{ margin: 0, borderRadius: 10, fontWeight: 600 }}>
+              {lines.length} {lines.length === 1 ? 'item' : 'items'}
+            </Tag>
+          </Space>
+        }
+        extra={
+          <Space size={8} wrap>
+            <Button
+              size="small"
+              icon={<HistoryOutlined />}
+              onClick={openHistoryModal}
+            >
+              Opening Stock History
+            </Button>
+            {lines.length > 0 && (
+              <Button size="small" danger icon={<ClearOutlined />} onClick={() => setClearConfirmOpen(true)}>
+                Clear All
+              </Button>
+            )}
+            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={addLine}>
+              Add Line
+            </Button>
+          </Space>
+        }
+      >
+        <Table
+          className="opening-stock-compact-table"
+          dataSource={lines}
+          columns={lineColumns}
+          rowKey="key"
+          pagination={false}
+          size="small"
+          locale={{ emptyText: 'No opening stock lines added. Click "Add Line" or "Import Excel / CSV" to begin.' }}
+          scroll={{ x: 'max-content' }}
+        />
+
+        {lines.length > 0 && (
+          <div style={{
+            marginTop: 16,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '12px 16px',
+            background: token.colorFillAlter,
+            borderRadius: 8,
+            border: `1px solid ${token.colorBorderSecondary}`,
+          }}>
+            <Text type="secondary" style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
+              Items: <strong>{lines.length}</strong> &nbsp;|&nbsp; Total Qty: <strong>{fmt(totalQuantity, 2)}</strong> &nbsp;|&nbsp; Total Value: <strong>PKR {fmt(totalValue, 2)}</strong>
+            </Text>
+            {canCreateOpening && !storeItemsOnly && (
+            <Button
+              type="primary"
+              icon={<SendOutlined />}
+              loading={submitting}
+              onClick={handleOpenPostConfirm}
+              size="large"
+              style={{
+                borderRadius: 8,
+                fontWeight: 600,
+              }}
+            >
+              Post Opening Stock
+            </Button>
+            )}
+          </div>
+        )}
+      </Card>
+  );
 
   return (
     <div style={{ padding: '16px 24px 32px' }}>
@@ -1082,7 +1180,9 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
       `}</style>
 
       {/* Page Header */}
-      <div style={{ marginBottom: 20 }}>
+      <div style={{ marginBottom: 20, ...(storeItemsOnly && {
+        display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' as const, gap: 20,
+      }) }}>
         <Space align="center" size={12}>
           <div style={{
             width: 40, height: 40, borderRadius: 10,
@@ -1101,8 +1201,79 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
             </div>
           </div>
         </Space>
+        {storeItemsOnly && <Space wrap>
+          {canCreateOpening && <Button type="primary" icon={<PlusOutlined />} onClick={() => setStoreEntryOpen(true)}>
+            Create Opening Stock
+          </Button>}
+          <Button icon={<ReloadOutlined />} loading={loadingDropdowns} onClick={() => {
+            void fetchDropdowns(true);
+            setBalanceRefreshTick(tick => tick + 1);
+          }}>Refresh</Button>
+        </Space>}
       </div>
 
+      {storeItemsOnly ? <>
+        <Card title="Opening Stock History" style={{ borderColor: token.colorBorderSecondary }}>
+          <Space wrap size={20}>
+            <Button icon={<HistoryOutlined />} onClick={openHistoryModal}>View Batch History</Button>
+            {canCreateOpening && <>
+              <Button icon={<DownloadOutlined />} onClick={openTemplateModal}>Download Template</Button>
+              <Button icon={<UploadOutlined />} onClick={openImportWizard}>Import Excel / CSV</Button>
+            </>}
+          </Space>
+        </Card>
+        <EngineeringSheetModal open={storeEntryOpen} forceRender width={1240} height={820}
+          title={<StoreSheetTitle form={form} name="Opening Stock" field="referenceNumber" />}
+          minimizedTitle="Opening Stock"
+          onCancel={() => {
+            setStoreEntryOpen(false);
+            setSelectedDivisionId(undefined);
+            form.resetFields();
+            form.setFieldsValue({
+              referenceNumber: 'OPN-' + dayjs().format('YYYYMMDD') + '-' + Math.floor(100 + Math.random() * 900),
+              transactionDate: dayjs(),
+            });
+            setLines([{ key: 'line-init-1', itemId: '', uomId: '', quantity: 1, unitCost: 0 }]);
+          }}
+          footer={<Space wrap>
+            <SheetCancelButton />
+            {canCreateOpening && <Button type="primary" icon={<SendOutlined />} loading={submitting}
+              disabled={!lines.length} onClick={handleOpenPostConfirm}>Post Opening Stock</Button>}
+          </Space>}>
+          <ProcurementSheetFrame form={form}>
+            <h3>Opening balance details</h3>
+            <div className="sheet-fields">
+              <Form.Item label="Division" required>
+                <Select showSearch optionFilterProp="label" placeholder="Select a division" value={selectedDivisionId}
+                  options={divisions.map(d => ({ value: d.id, label: d.name }))}
+                  onChange={id => {
+                    setSelectedDivisionId(id);
+                    form.setFieldValue('warehouseId', undefined);
+                    setLines([{ key: 'line-init-1', itemId: '', uomId: '', quantity: 1, unitCost: 0 }]);
+                  }} />
+              </Form.Item>
+              <Form.Item name="warehouseId" label="Warehouse" rules={[{ required: true, message: 'Select a warehouse' }]}>
+                <Select showSearch optionFilterProp="label" disabled={!selectedDivisionId} placeholder="Select a warehouse"
+                  options={filteredWarehouses.map(w => ({ value: w.id,
+                    label: [w.warehouseCode || w.code || w.warehouse_code, w.name].filter(Boolean).join(' / ') }))} />
+              </Form.Item>
+              <Form.Item name="referenceNumber" label="Reference number" rules={[{ required: true, message: 'Reference required' }]}>
+                <Input />
+              </Form.Item>
+              <Form.Item name="transactionDate" label="Posting date"><DatePicker format="DD/MM/YYYY" /></Form.Item>
+            </div>
+            <OpeningScanner key={selectedWarehouseId} items={visibleItems} scope={[storeEntryOpen, selectedDivisionId, selectedWarehouseId].join(':')}
+              disabled={!storeEntryOpen || !selectedWarehouseId || loadingItems}
+              onItem={id => {
+                const blank = lines.find(l => !l.itemId);
+                const key = blank?.key || 'scan-' + Date.now() + '-' + lines.length;
+                if (!blank) setLines(prev => [...prev, { key, itemId: '', uomId: '', quantity: 1, unitCost: 0 }]);
+                updateLine(key, 'itemId', id);
+              }} />
+            {linesCard}
+          </ProcurementSheetFrame>
+        </EngineeringSheetModal>
+      </> : <>
       {/* Dashboard-Style Filter / Parameters Panel */}
       <div style={{
         background: `var(--theme-surface, ${token.colorBgContainer})`,
@@ -1279,90 +1450,12 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
         </Col>
       </Row>
 
-      {/* Table Card */}
-      <Card
-        style={{
-          borderRadius: 12,
-          boxShadow: token.boxShadowTertiary,
-        }}
-        styles={{ header: { borderBottom: `1px solid ${token.colorBorderSecondary}` } }}
-        title={
-          <Space size={10}>
-            <FileTextOutlined style={{ color: token.colorPrimary }} />
-            <span style={{ fontWeight: 600, fontSize: 14 }}>Opening Stock Lines</span>
-            <Tag color={lines.length > 0 ? 'blue' : 'default'} style={{ margin: 0, borderRadius: 10, fontWeight: 600 }}>
-              {lines.length} {lines.length === 1 ? 'item' : 'items'}
-            </Tag>
-          </Space>
-        }
-        extra={
-          <Space size={8} wrap>
-            <Button
-              size="small"
-              icon={<HistoryOutlined />}
-              onClick={openHistoryModal}
-            >
-              Opening Stock History
-            </Button>
-            {lines.length > 0 && (
-              <Button size="small" danger icon={<ClearOutlined />} onClick={() => setClearConfirmOpen(true)}>
-                Clear All
-              </Button>
-            )}
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={addLine}>
-              Add Line
-            </Button>
-          </Space>
-        }
-      >
-        <Table
-          className="opening-stock-compact-table"
-          dataSource={lines}
-          columns={lineColumns}
-          rowKey="key"
-          pagination={false}
-          size="small"
-          locale={{ emptyText: 'No opening stock lines added. Click "Add Line" or "Import Excel / CSV" to begin.' }}
-          scroll={{ x: 'max-content' }}
-        />
-
-        {lines.length > 0 && (
-          <div style={{
-            marginTop: 16,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 10,
-            padding: '12px 16px',
-            background: token.colorFillAlter,
-            borderRadius: 8,
-            border: `1px solid ${token.colorBorderSecondary}`,
-          }}>
-            <Text type="secondary" style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
-              Items: <strong>{lines.length}</strong> &nbsp;|&nbsp; Total Qty: <strong>{fmt(totalQuantity, 2)}</strong> &nbsp;|&nbsp; Total Value: <strong>PKR {fmt(totalValue, 2)}</strong>
-            </Text>
-            {canCreateOpening && (
-            <Button
-              type="primary"
-              icon={<SendOutlined />}
-              loading={submitting}
-              onClick={handleOpenPostConfirm}
-              size="large"
-              style={{
-                borderRadius: 8,
-                fontWeight: 600,
-              }}
-            >
-              Post Opening Stock
-            </Button>
-            )}
-          </div>
-        )}
-      </Card>
+      {linesCard}
+      </>}
 
       <Modal
         open={clearConfirmOpen}
+        zIndex={storeItemsOnly ? 2600 : undefined}
         centered
         title="Clear All Lines?"
         onCancel={() => setClearConfirmOpen(false)}
@@ -1415,7 +1508,10 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
         }
         onConfirm={handleSubmit}
         onCancel={() => setFeedbackPhase('idle')}
-        onOk={() => setFeedbackPhase('idle')}
+        onOk={() => {
+          if (storeItemsOnly && feedbackPhase === 'success') setStoreEntryOpen(false);
+          setFeedbackPhase('idle');
+        }}
       />
 
       <OpeningStockTemplateModal
@@ -1452,6 +1548,7 @@ const OpeningStock: React.FC<OpeningStockProps> = ({ storeItemsOnly = false }) =
         initialReference={selectedReferenceValue}
         onOpenTemplateModal={openTemplateModal}
         onCopyToLinesGrid={(importedLines, divId, whId) => {
+          if (storeItemsOnly) setStoreEntryOpen(true);
           if (divId && divId !== selectedDivisionId) {
             setSelectedDivisionId(divId);
           }

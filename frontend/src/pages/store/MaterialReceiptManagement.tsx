@@ -1,6 +1,12 @@
+import { inDivision } from '../../components/procurement/sheetDivision';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { ProcurementSheetFrame } from '../../components/procurement/ProcurementSheet';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { useDivisionFilter, ALL_DIVISIONS } from '../../hooks/useDivisionFilter';
+import { StoreSheetTitle } from './components/StoreEntrySheet';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Button, Space, Modal, Form, Input, Select, App, DatePicker, Row, Col,
+  Button, Space, Form, Input, Select, App, DatePicker,
 } from 'antd';
 import { LoadingState } from '../../components/shared/LoadingState';
 import { PlusOutlined, CheckOutlined, DeleteOutlined, PrinterOutlined } from '@ant-design/icons';
@@ -66,6 +72,10 @@ const MaterialReceiptManagement: React.FC<{ onBack?: () => void }> = ({ onBack }
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [form] = Form.useForm();
+  const { divisions, divisionOptions, ready } = useDivisionFilter();
+  const [entryDivision, setEntryDivision] = useState<string>();
+  const warehouseId = Form.useWatch('warehouseId', form);
+  const scope = divisions.map(d => ({ ...d, code: d.divisionCode }));
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
   const [companyId, setCompanyId] = useState('');
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
@@ -91,8 +101,7 @@ const MaterialReceiptManagement: React.FC<{ onBack?: () => void }> = ({ onBack }
       try {
         const o = await apiService.get<{ data: Array<{ id: string; poCode: string; supplier?: { name: string } }> }>('/procurement/orders', { limit: 200 });
         setPurchaseOrders((o.data || []).map((po) => ({
-          id: po.id,
-          poCode: po.poCode,
+          ...po,
           supplierName: po.supplier?.name,
         })));
       } catch { /* ignore */ }
@@ -117,6 +126,7 @@ const MaterialReceiptManagement: React.FC<{ onBack?: () => void }> = ({ onBack }
   }, [data, allowedDivisions, divisionsUnrestricted]);
 
   const handleCreate = () => {
+    setEntryDivision(undefined);
     form.resetFields();
     form.setFieldsValue({
       companyId,
@@ -132,6 +142,7 @@ const MaterialReceiptManagement: React.FC<{ onBack?: () => void }> = ({ onBack }
     setPoLinesLoading(true);
     try {
       const po = await apiService.get<any>(`/procurement/orders/${poId}`);
+      if (form.getFieldValue('poId') !== poId) return;
       const lines: any[] = po?.lines || [];
       if (lines.length === 0) {
         message.warning('Selected PO has no lines');
@@ -322,68 +333,70 @@ const MaterialReceiptManagement: React.FC<{ onBack?: () => void }> = ({ onBack }
       <StoreVoucherRegister kind="receipt" endpoint="/store/receipts" headers={allowed}
         loading={loading} refresh={fetchData} actions={actions}
         create={<Space wrap>
+          {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>Create Goods Receipt</Button>}
           {onBack && <Button onClick={onBack}>Back to Returns</Button>}
-          {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>New Receipt</Button>}
         </Space>} />
 
-      <Modal title="New Material Receipt" open={modalVisible}
-        onOk={handleSubmit} onCancel={() => setModalVisible(false)} width={900} destroyOnHidden>
-        <Form form={form} layout="vertical">
+      <EngineeringSheetModal
+        title={<StoreSheetTitle form={form} field="receiptCode" name="Goods Receipt" />}
+        minimizedTitle="Goods Receipt" open={modalVisible}
+        onCancel={() => setModalVisible(false)} width={1120} height={800} destroyOnHidden
+        footer={[
+          <SheetCancelButton key="cancel" />,
+          <Button key="save" type="primary" onClick={handleSubmit}>Create Goods Receipt</Button>,
+        ]}
+      >
+        <ProcurementSheetFrame form={form}>
           <Form.Item name="companyId" hidden><Input /></Form.Item>
-          <Row gutter={[16, 8]}>
-            <Col xs={24} sm={8}>
-              <Form.Item name="receiptCode" label="Receipt Code" rules={[{ required: true }]}>
-                <Input />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="receiptDate" label="Receipt Date" rules={[{ required: true }]}>
-                <DatePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="supplierId" label="Supplier" rules={[{ required: true }]}>
-                <Select showSearch optionFilterProp="label"
-                  options={suppliers.map((s) => ({ value: s.id, label: s.name }))} />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Row gutter={16}>
-            <Col span={8}>
-              <Form.Item name="poId" label="Purchase Order (GRN reference)" rules={[{ required: true }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="Select PO to load its lines"
-                  onChange={handlePoChange}
-                  options={purchaseOrders.map((o) => ({
-                    value: o.id,
-                    label: `${o.poCode}${o.supplierName ? ` — ${o.supplierName}` : ''}`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="warehouseId" label="Warehouse" rules={[{ required: true }]}>
-                <Select options={warehouses.map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="grnNumber" label="GRN Number">
-                <Input />
-              </Form.Item>
-            </Col>
-          </Row>
-          {poLinesLoading ? (
-            <LoadingState size="small" title="Loading PO lines..." />
-          ) : (
-            <StoreLineItemsEditor mode="receipt" value={lineItems} onChange={setLineItems} label="Receipt Items" />
+          <h3>Goods Receipt details</h3>
+          <div className="sheet-fields">
+            <Form.Item label="Division" required>
+              <Select showSearch optionFilterProp="label" placeholder="Select a division" loading={!ready}
+                value={entryDivision} options={divisionOptions.filter(d => d.value !== ALL_DIVISIONS)}
+                onChange={id => {
+                  setEntryDivision(id);
+                  form.setFieldsValue({ warehouseId: undefined, poId: undefined, supplierId: undefined });
+                  setLineItems([]);
+                }} />
+            </Form.Item>
+            <Form.Item name="warehouseId" label="Warehouse" rules={[{ required: true }]}>
+              <Select disabled={!entryDivision} options={warehouses.filter(w => inDivision(w, entryDivision, scope)).map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
+            </Form.Item>
+            <Form.Item name="poId" label="Purchase Order (GRN reference)" rules={[{ required: true }]}>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="Select PO to load its lines"
+                onChange={handlePoChange}
+                disabled={!entryDivision} options={purchaseOrders.filter(o => inDivision(o, entryDivision, scope, warehouses)).map((o) => ({
+                  value: o.id,
+                  label: `${o.poCode}${o.supplierName ? ` — ${o.supplierName}` : ''}`,
+                }))}
+              />
+            </Form.Item>
+            <Form.Item name="supplierId" label="Supplier" rules={[{ required: true }]}>
+              <Select showSearch optionFilterProp="label"
+                disabled={!entryDivision} options={suppliers.filter(s => inDivision(s, entryDivision, scope)).map((s) => ({ value: s.id, label: s.name }))} />
+            </Form.Item>
+            <Form.Item name="receiptCode" label="Receipt Code" rules={[{ required: true }]}>
+              <Input />
+            </Form.Item>
+            <Form.Item name="receiptDate" label="Receipt Date" rules={[{ required: true }]}>
+              <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} />
+            </Form.Item>
+            <Form.Item name="grnNumber" label="GRN Number">
+              <Input />
+            </Form.Item>
+            <Form.Item name="notes" label="Notes">
+          <Input.TextArea style={{ minHeight: 42 }} autoSize={{ minRows: 1, maxRows: 4 }} />
+        </Form.Item>
+          </div>
+          {poLinesLoading ? <LoadingState size="small" title="Loading PO lines..." /> : (
+            <StoreLineItemsEditor mode="receipt" divisionName={divisions.find(d => d.id === entryDivision)?.name} key={entryDivision} divisionId={entryDivision} warehouseId={warehouseId}
+              disabled={!entryDivision} value={lineItems} onChange={setLineItems} label="Receipt Items" />
           )}
-          <Form.Item name="notes" label="Notes">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-        </Form>
-      </Modal>
+        </ProcurementSheetFrame>
+      </EngineeringSheetModal>
 
 
       <StoreVoucherPrintModal
