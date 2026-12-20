@@ -150,8 +150,8 @@ const QuotationManagement: React.FC = () => {
       const rfq = res?.data || res;
       if (!rfq || form.getFieldValue('rfqId') !== rfqId) return;
 
+      // Preserve the bidder selected on the quotation when loading an RFQ.
       form.setFieldsValue({
-        supplierId: rfq.supplierId,
         divisionId: rfq.divisionId,
         warehouseId: rfq.warehouseId,
         purchaseType: rfq.purchaseType || 'LOCAL',
@@ -219,6 +219,7 @@ const QuotationManagement: React.FC = () => {
     setEditingItem(record);
     form.setFieldsValue({
       ...record,
+      supplierId: record.supplierId || record.supplier?.id,
       quotationDate: record.quotationDate ? dayjs(record.quotationDate) : undefined,
       validUntil: record.validUntil ? dayjs(record.validUntil) : undefined,
       purchaseType: record.purchaseType || 'LOCAL',
@@ -454,7 +455,7 @@ const QuotationManagement: React.FC = () => {
         ]}
       >
         <EngineeringSheetForm form={form} editing={!!editingItem} active={modalVisible} companyId={companyId}
-          suppliers={suppliers} divisions={divisions} warehouses={warehouses} lines={lineItems} onChange={setLineItems}>
+          suppliers={suppliers} selectedSupplier={editingItem?.supplier} divisions={divisions} warehouses={warehouses} lines={lineItems} onChange={setLineItems}>
           <Form.Item name="rfqId" label="Request for quotation" rules={[{ required: true, message: 'Select an RFQ.' }]}>
             <Select showSearch disabled={!!editingItem} placeholder="Select an RFQ to load items" optionFilterProp="label"
               onChange={handleRfqChange} options={rfqs.filter(r => editingItem || !['CANCELLED', 'CLOSED', 'AWARDED'].includes(r.status))

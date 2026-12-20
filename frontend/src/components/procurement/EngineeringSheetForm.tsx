@@ -48,6 +48,7 @@ interface SheetProps extends DocumentProps {
   active: boolean;
   companyId: string;
   suppliers: { id: string; name: string }[];
+  selectedSupplier?: { id: string; name: string };
   divisions: { id: string; code?: string; name: string }[];
   warehouses: { id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string | null }[];
   lines: ERPLine[];
@@ -123,6 +124,41 @@ export function StockHint({ line, warehouse, date, verb }: {
   </div>;
 }
 
+function QuotationSupplier({ form, suppliers, editing, selectedSupplier }: Pick<SheetProps,
+  'form' | 'suppliers' | 'editing' | 'selectedSupplier'>) {
+  const { token } = theme.useToken();
+  const selectedId = Form.useWatch('supplierId', form);
+  const [extra, setExtra] = useState<SheetProps['suppliers'][number]>();
+  const options = suppliers.filter(s => s.id && s.name?.trim()).map(s => ({ value: s.id, label: s.name.trim() }));
+  if (selectedSupplier?.name?.trim() && !options.some(s => s.value === selectedSupplier.id)) {
+    options.unshift({ value: selectedSupplier.id, label: selectedSupplier.name.trim() });
+  }
+  const missingId = selectedId && !options.some(s => s.value === selectedId) ? selectedId : undefined;
+
+  // An existing bid or an invited supplier can fall outside the first catalog page.
+  useEffect(() => {
+    if (!missingId) return;
+    const controller = new AbortController();
+    apiService.get<{ data: { id: string; name: string } }>('/procurement/suppliers/' + encodeURIComponent(missingId),
+      undefined, { signal: controller.signal, silent: true }).then(({ data }) => {
+      if (!controller.signal.aborted && data?.id === missingId && data.name?.trim()) setExtra(data);
+    }).catch(() => { /* An unresolved ID cannot pass validation. */ });
+    return () => controller.abort();
+  }, [missingId]);
+  if (extra && extra.id === missingId) options.unshift({ value: extra.id, label: extra.name });
+
+  return <Form.Item name="supplierId" label="Supplier" style={{ gridColumn: '1 / -1' }} validateFirst
+    rules={[
+      { required: true, message: 'Select a supplier.' },
+      { validator: (_, id) => options.some(option => option.value === id)
+        ? Promise.resolve() : Promise.reject(new Error('The supplier could not be verified. Reload the quotation.')) },
+    ]}>
+    <Select disabled={editing} showSearch optionFilterProp="label" placeholder="Select the bidding supplier"
+      options={options} style={{ fontWeight: 600 }}
+      labelRender={({ label }) => <span style={{ color: token.colorText }}>{label || 'Supplier unavailable'}</span>} />
+  </Form.Item>;
+}
+
 // The warehouse's own division decides. Its code prefix (DIV-001-SPI -> SPI-) is used only when no division is recorded.
 export function divisionWarehouses<W extends SheetProps['warehouses'][number]>(
   warehouses: W[], divisions: SheetProps['divisions'], divisionId?: string,
@@ -134,7 +170,7 @@ export function divisionWarehouses<W extends SheetProps['warehouses'][number]>(
 }
 
 export function EngineeringSheetForm({ form, active, companyId, rfq, quick, editing, suppliers, divisions,
-  warehouses, lines, onChange, children }: SheetProps) {
+  warehouses, lines, onChange, children, selectedSupplier }: SheetProps) {
   const { token } = theme.useToken();
   const divisionId = Form.useWatch('divisionId', form);
   const warehouseId = Form.useWatch('warehouseId', form);
@@ -176,22 +212,20 @@ export function EngineeringSheetForm({ form, active, companyId, rfq, quick, edit
       <Form.Item name="companyId" hidden><Input /></Form.Item>
       <div className="sheet-section">
         <h3>{rfq ? 'Requisition details' : 'Supplier & quotation terms'}</h3>
-        {origin}
+        {rfq && origin}
       </div>
       <div className="sheet-fields">
+        {!rfq && <QuotationSupplier form={form} suppliers={suppliers} editing={editing} selectedSupplier={selectedSupplier} />}
         {children}
         <Form.Item name={rfq ? 'rfqCode' : 'quotationCode'} label={rfq ? 'RFQ number' : 'Quotation number'}
           rules={[{ required: true, whitespace: true, message: 'Enter a document number.' }]}>
           <Input style={{ fontWeight: 700 }} />
         </Form.Item>
         {rfq && <Form.Item name="title" label="Title / Subject"><Input placeholder="Describe the request" /></Form.Item>}
-        {rfq ? <Form.Item name="supplierIds" label="Invited suppliers"
+        {rfq && <Form.Item name="supplierIds" label="Invited suppliers"
           rules={[{ required: true, type: 'array', min: 1, message: 'Select at least one supplier.' }]}>
           <Select mode="multiple" showSearch allowClear maxTagCount="responsive" optionFilterProp="label"
             placeholder="Select suppliers" options={suppliers.map(s => ({ value: s.id, label: s.name }))} />
-        </Form.Item> : <Form.Item name="supplierId" label="Supplier" rules={[{ required: true, message: 'Select a supplier.' }]}>
-          <Select disabled={editing} showSearch optionFilterProp="label" placeholder="Select a supplier"
-            options={suppliers.map(s => ({ value: s.id, label: s.name }))} />
         </Form.Item>}
         <Form.Item name={rfq ? 'issueDate' : 'quotationDate'} label={rfq ? 'Issue date' : 'Quotation date'}>
           <DatePicker format="DD/MM/YYYY" />
@@ -211,6 +245,7 @@ export function EngineeringSheetForm({ form, active, companyId, rfq, quick, edit
           }))} />
         </Form.Item>
         {!rfq && <>
+          {origin}
           <Form.Item name="paymentTerms" label="Payment terms"><Input maxLength={100} placeholder="e.g. Net 30" /></Form.Item>
           <Form.Item name="deliveryLeadTimeDays" label="Delivery lead time (days)">
             <InputNumber min={0} precision={0} placeholder="Enter days" />
