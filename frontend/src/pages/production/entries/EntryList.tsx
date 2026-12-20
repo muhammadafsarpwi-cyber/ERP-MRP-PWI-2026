@@ -3981,7 +3981,11 @@ const EntryList: React.FC = () => {
                               const prorata = proRataTarget(r.targetQuantity, run, masterRateOf(r));
                               const actual = toNum(r.actualQuantity);
                               const ach = prorata.target > 0 ? Math.round((actual / prorata.target) * 10000) / 100 : null;
-                              const barColor = ach != null && ach >= 100 ? token.colorSuccess : token.colorWarning;
+                              const [achievementColor, barColor] =
+                                status === 'DRAFT' || ach == null ? [token.colorTextTertiary, token.colorTextTertiary] :
+                                ach < 70 ? [token.colorErrorText, token.colorError] :
+                                ach < 85 ? [token.colorWarningText, token.colorWarning] :
+                                [token.colorSuccessText, token.colorSuccess];
                               const kg = calcActualKg(uom, actual, r.item?.weightPerPiece, r.item?.weightPerMeter)
                                 ?? parseWeightKgFromRemarks(r.remarks);
                               const scrap = toNum(r.scrapQuantity);
@@ -4039,7 +4043,7 @@ const EntryList: React.FC = () => {
                                         {kg != null && !KG_UOMS.has(uom.toUpperCase()) && <span>{formatNumber(kg)} KG</span>}
                                       </div>
                                       <div style={{ textAlign: 'right' }}>
-                                        <dt>Achievement</dt><dd>{ach == null ? '—' : formatNumber(ach) + '%'}</dd>
+                                        <dt>Achievement</dt><dd style={{ color: achievementColor }}>{ach == null ? '—' : formatNumber(ach) + '%'}</dd>
                                       </div>
                                     </dl>
                                     <div aria-hidden="true" style={{ background: token.colorFillSecondary, marginTop: 8, borderRadius: 8 }}>
