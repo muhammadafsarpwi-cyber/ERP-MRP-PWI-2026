@@ -3,6 +3,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsNumber,
+  IsPositive,
   IsIn,
   IsArray,
   ValidateNested,
@@ -12,6 +13,71 @@ import {
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsUUID } from '../../../common/uuid-loose.validator';
+
+export class SalesInvoiceLineDto {
+  @ApiPropertyOptional({ description: 'Item ID' })
+  @IsUUID()
+  @IsOptional()
+  itemId?: string;
+
+  @ApiPropertyOptional({ description: 'Item code' })
+  @IsString()
+  @MaxLength(60)
+  @IsOptional()
+  itemCode?: string;
+
+  @ApiPropertyOptional({ description: 'Description' })
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @ApiPropertyOptional({ description: 'SOC number' })
+  @IsString()
+  @MaxLength(60)
+  @IsOptional()
+  socNumber?: string;
+
+  @ApiProperty({ description: 'Quantity' })
+  @IsNumber()
+  @IsPositive()
+  quantity: number;
+
+  @ApiPropertyOptional({ description: 'Unit ID' })
+  @IsUUID()
+  @IsOptional()
+  uomId?: string;
+
+  @ApiPropertyOptional({ description: 'Unit code' })
+  @IsString()
+  @MaxLength(30)
+  @IsOptional()
+  uomCode?: string;
+
+  @ApiPropertyOptional({ description: 'Unit price' })
+  @IsNumber()
+  @IsOptional()
+  unitPrice?: number;
+
+  @ApiPropertyOptional({ description: 'Discount amount' })
+  @IsNumber()
+  @IsOptional()
+  discountAmount?: number;
+
+  @ApiPropertyOptional({ description: 'Tax rate (%)' })
+  @IsNumber()
+  @IsOptional()
+  taxRate?: number;
+
+  @ApiPropertyOptional({ description: 'Tax amount' })
+  @IsNumber()
+  @IsOptional()
+  taxAmount?: number;
+
+  @ApiPropertyOptional({ description: 'Line total including tax' })
+  @IsNumber()
+  @IsOptional()
+  lineTotal?: number;
+}
 
 export class CreateSalesInvoiceDto {
   @ApiPropertyOptional({ description: 'Company ID (set from JWT if omitted)' })
@@ -93,6 +159,14 @@ export class CreateSalesInvoiceDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  // Undeclared fields are dropped by the global ValidationPipe, so the lines must be listed here.
+  @ApiPropertyOptional({ description: 'Invoice lines', type: () => [SalesInvoiceLineDto] })
+  @IsArray()
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => SalesInvoiceLineDto)
+  lines?: SalesInvoiceLineDto[];
 }
 
 export class SalesInvoiceFilterDto {

@@ -124,10 +124,11 @@ export class SalesInvoiceService implements OnModuleInit {
       notes: dto.notes || null,
       createdBy: isUuid(userId) ? userId : null,
     });
-    const saved = (await this.repo.save(invoice)) as SalesInvoice;
-
-    if (Array.isArray(dto.lines) && dto.lines.length > 0 && this.lineRepo && saved?.id) {
-      try {
+    // The invoice and its lines are saved together: a failed line must not leave an invoice with totals only.
+    const work = async (manager?: EntityManager): Promise<SalesInvoice> => {
+      const savedInvoice = (await (manager ? manager.getRepository(SalesInvoice) : this.repo).save(invoice)) as SalesInvoice;
+      const lineRepo = manager ? manager.getRepository(SalesInvoiceLine) : this.lineRepo;
+      if (Array.isArray(dto.lines) && dto.lines.length > 0 && lineRepo) {
         const lineEntities = dto.lines.map((l: any, idx: number) => {
           const qty = Number(l.quantity || 1);
           const rate = Number(l.unitPrice ?? l.rate ?? 0);
@@ -136,8 +137,8 @@ export class SalesInvoiceService implements OnModuleInit {
           const taxRate = Number(l.taxRate ?? l.gstRate ?? 0);
           const lineTax = Number(l.taxAmount ?? ((taxable * taxRate) / 100));
           const lineTotal = Number(l.lineTotal ?? (taxable + lineTax));
-          return this.lineRepo!.create({
-            invoiceId: saved.id,
+          return lineRepo.create({
+            invoiceId: savedInvoice.id,
             lineNumber: idx + 1,
             itemId: isUuid(l.itemId) ? l.itemId : null,
             itemCode: l.itemCode || null,
@@ -153,11 +154,13 @@ export class SalesInvoiceService implements OnModuleInit {
             lineTotal,
           });
         });
-        await this.lineRepo.save(lineEntities);
-      } catch (err: any) {
-        this.logger.warn(`Failed saving sales invoice lines for ${saved.invoiceNo}: ${err?.message || err}`);
+        await lineRepo.save(lineEntities);
       }
-    }
+      return savedInvoice;
+    };
+    const saved = typeof (this.dataSource as any)?.createQueryRunner === 'function'
+      ? await withTransaction(this.dataSource!, (manager) => work(manager))
+      : await work();
 
     return this.findOne(saved.id);
   }
