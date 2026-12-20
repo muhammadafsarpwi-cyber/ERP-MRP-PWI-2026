@@ -369,4 +369,35 @@ html, body {
   100% { transform: translateX(100%); }
 }
 
+/* Ant renders the mask before the dialog. Raise both siblings together. */
+.ant-modal-confirm-wrap,
+.ant-modal-root > .ant-modal-wrap:is(.erp-sheet-confirm-wrap, .po-confirm-dialog-wrap),
+.ant-modal-root:has(> :is(.ant-modal-confirm-wrap, .erp-sheet-confirm-wrap, .po-confirm-dialog-wrap)) > .ant-modal-mask {
+  z-index: 2600 !important;
+}
 
+/* Procurement uses plain centered dialogs for save summaries and PO awards.
+   Limit this fallback to secondary dialogs above an open Engineering Sheet. */
+body:has(
+  .engineering-sheet-window:not([style*="display: none"]) .engineering-sheet:not(.sales-sheet),
+  .director-statement-window:not([style*="display: none"])
+)
+  .ant-modal-root:has(> .ant-modal-wrap.ant-modal-centered:not(.erp-draggable-modal-wrap)):not(:has(.ant-modal-confirm))
+  > :is(.ant-modal-mask, .ant-modal-wrap) {
+  z-index: 2600 !important;
+}
+
+/* Keep built-in confirmations above even the highest ERP windows when
+   lazy-loaded route styles disagree about the mask and dialog layers. */
+body .ant-modal-root:has(> .ant-modal-wrap .ant-modal-confirm) > .ant-modal-mask {
+  z-index: 69999 !important;
+}
+
+body .ant-modal-root > .ant-modal-wrap:has(.ant-modal-confirm) {
+  z-index: 70000 !important;
+}
+
+/* Keep Ant's own close button on the small confirmation dialog. */
+.erp-sheet-confirm-wrap:not(.erp-draggable-modal-wrap) .ant-modal-header div:has(> button[aria-label="Minimize"]) {
+  display: none !important;
+}

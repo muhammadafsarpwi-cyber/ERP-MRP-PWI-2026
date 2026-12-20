@@ -5767,7 +5767,7 @@ const SalesDeliveryManagement: React.FC = () => {
       <Modal
         open={warningModalVisible}
         onCancel={() => setWarningModalVisible(false)}
-        zIndex={2400}
+        zIndex={2600}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#ef4444' }}>
             <WarningFilled style={{ fontSize: 24, color: '#ef4444' }} />
@@ -5887,7 +5887,7 @@ const SalesDeliveryManagement: React.FC = () => {
         onCancel={() => setPreSaveConfirmVisible(false)}
         width={820}
         centered
-        zIndex={2500}
+        zIndex={2600}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div
@@ -6504,6 +6504,7 @@ const SalesDeliveryManagement: React.FC = () => {
       {/* 2-Step Action Confirmation Modal */}
       <Modal
         open={confirmModal.visible}
+        zIndex={2600}
         onCancel={() => {
           if (!confirmModal.loading) {
             setConfirmModal(prev => ({ ...prev, visible: false, errorMessage: null }));

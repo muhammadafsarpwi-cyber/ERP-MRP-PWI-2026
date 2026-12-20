@@ -2558,7 +2558,7 @@ const SalesInvoiceManagement: React.FC = () => {
       {/* Enterprise Pre-Save Invoice Confirmation Dialog */}
       <Modal
         open={confirmInvoiceVisible}
-        zIndex={2500}
+        zIndex={2600}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 16, fontWeight: 700, color: '#3b82f6' }}>
             <SaveOutlined style={{ fontSize: 18 }} />

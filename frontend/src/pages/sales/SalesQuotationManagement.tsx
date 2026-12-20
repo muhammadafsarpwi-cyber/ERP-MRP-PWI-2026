@@ -734,6 +734,7 @@ const SalesQuotationManagement: React.FC = () => {
     const custName = cust?.companyName || cust?.name || record.companyName || record.customerName || 'Customer';
 
     modal.confirm({
+      zIndex: 2600,
       title: 'Convert Quotation to Sales Order?',
       icon: <ShoppingCartOutlined style={{ color: '#10b981' }} />,
       content: (
@@ -1917,6 +1918,9 @@ const SalesQuotationManagement: React.FC = () => {
       {/* Enterprise Pre-Save Quotation Confirmation Dialog */}
       <Modal
         open={confirmQuotationVisible}
+        zIndex={2600}
+        wrapClassName="erp-sheet-confirm-wrap"
+        closable
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 16, fontWeight: 700, color: '#3b82f6' }}>
             <SaveOutlined style={{ fontSize: 18 }} />

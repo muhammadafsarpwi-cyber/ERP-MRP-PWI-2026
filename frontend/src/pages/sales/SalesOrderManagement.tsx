@@ -3541,6 +3541,8 @@ const SalesOrderManagement: React.FC = () => {
           </div>
         }
         open={confirmModalVisible}
+        zIndex={2600}
+        wrapClassName="erp-sheet-confirm-wrap"
         onCancel={() => {
           if (!confirmActionLoading) {
             setConfirmModalVisible(false);
