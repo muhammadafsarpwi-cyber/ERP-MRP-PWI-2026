@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, ForbiddenException, NotFoundException, ConflictException, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { isLooseUuid } from '../../../common/uuid-loose.validator';
+import { EntityManager, Repository, In, Not } from 'typeorm';
 import {
   Quotation,
   QuotationLine,
@@ -137,46 +138,100 @@ export class QuotationService {
     return this.repo.save(quotation);
   }
 
-  async select(id: string, userId?: string): Promise<Quotation> {
-    const quotation = await this.findOne(id);
-    if (quotation.status !== 'EVALUATED' && quotation.status !== 'RECEIVED') {
-      throw new BadRequestException('Can only select quotations in RECEIVED or EVALUATED status');
+  async statementSummary(companyId: string) {
+    const [counts] = await this.repo.query(`
+      SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE r.status IN ('SENT', 'PARTIAL_RESPONSE') AND NOT EXISTS (
+          SELECT 1 FROM quotations q WHERE q.company_id = $1 AND q.rfq_id = r.id AND q.status <> 'CANCELLED'
+        ))::int AS awaiting,
+        count(*) FILTER (WHERE r.status = 'AWARDED')::int AS awarded,
+        (SELECT count(*)::int FROM quotations WHERE company_id = $1 AND status <> 'CANCELLED') AS received,
+        (SELECT count(DISTINCT quotation_id)::int FROM purchase_orders
+          WHERE company_id = $1 AND status <> 'CANCELLED') AS converted
+      FROM request_for_quotations r WHERE r.company_id = $1
+    `, [companyId]);
+    return counts;
+  }
+
+  async statement(companyId: string, rfqId?: string, ids?: string) {
+    const keys = typeof ids === 'string' ? ids.toLowerCase().split(',') : [];
+    if (rfqId ? !isLooseUuid(rfqId) || ids !== undefined :
+      keys.length < 2 || keys.length > 4 || new Set(keys).size !== keys.length || keys.some(id => !isLooseUuid(id))) {
+      throw new BadRequestException('Choose one RFQ or two to four distinct quotations.');
     }
-
-    await this.repo.manager.transaction(async (manager) => {
-      await manager.update(
-        Quotation,
-        { id: quotation.id },
-        { status: 'SELECTED', updatedBy: userId || null },
-      );
-
-      // Auto-reject competing quotations for the same RFQ
-      if (quotation.rfqId) {
-        await manager
-          .createQueryBuilder()
-          .update(Quotation)
-          .set({ status: 'REJECTED', updatedBy: userId || null })
-          .where('rfq_id = :rfqId AND id != :id AND status NOT IN (:...excluded)', {
-            rfqId: quotation.rfqId,
-            id: quotation.id,
-            excluded: ['CANCELLED', 'REJECTED'],
-          })
-          .execute();
-
-        // Mark parent RFQ as AWARDED
-        await manager.update(
-          RequestForQuotation,
-          { id: quotation.rfqId },
-          {
-            status: 'AWARDED',
-            evaluatedBy: userId || null,
-            evaluatedAt: new Date(),
-            updatedBy: userId || null,
-          },
-        );
-      }
+    const bids = await this.repo.find({
+      where: rfqId ? { companyId, rfqId, status: Not('CANCELLED') } : { companyId, id: In(keys) },
+      relations: ['supplier', 'rfq', 'lines', 'lines.item', 'lines.uom'],
+      order: { quotationCode: 'ASC' },
     });
+    if (!rfqId && bids.length !== keys.length) throw new NotFoundException('A selected quotation is unavailable.');
+    const commonId = rfqId || (bids.every(q => q.rfqId === bids[0].rfqId) ? bids[0]?.rfqId : null);
+    const rfq = commonId ? await this.rfqRepo.findOne({
+      where: { id: commonId, companyId }, relations: ['lines', 'lines.item', 'lines.uom'],
+    }) : null;
+    if ((commonId && !rfq) || bids.some(q => q.rfqId && q.rfq?.companyId !== companyId)) {
+      throw new NotFoundException('RFQ unavailable.');
+    }
+    const orders = bids.length ? await this.poRepo.find({
+      where: { companyId, quotationId: In(bids.map(q => q.id)), status: Not('CANCELLED') },
+      select: ['quotationId', 'poCode'],
+    }) : [];
+    const item = (line: RequestForQuotation['lines'][number] | QuotationLine) => ({
+      itemId: line.itemId, itemCode: line.item?.itemCode, itemName: line.item?.name,
+      uomId: line.uomId, uom: line.uom?.code, quantity: Number(line.quantity),
+    });
+    return {
+      rfq: rfq && { code: rfq.rfqCode, title: rfq.title, lines: rfq.lines.map(item) },
+      quotes: bids.map(q => ({
+        id: q.id, updatedAt: q.updatedAt, code: q.quotationCode, supplier: q.supplier?.name, status: q.status,
+        rfqCode: q.rfq?.rfqCode, rfqStatus: q.rfq?.status, validUntil: q.validUntil,
+        poCode: orders.find(po => po.quotationId === q.id)?.poCode,
+        terms: q.paymentTerms, days: q.deliveryLeadTimeDays, delivery: q.deliveryTerms,
+        discount: Number(q.discountPercent), tax: Number(q.taxPercent), amount: Number(q.totalAmount),
+        lines: q.lines.map(l => ({ ...item(l), rate: Number(l.unitPrice),
+          discount: Number(l.discountPercent), days: l.leadTimeDays || q.deliveryLeadTimeDays })),
+      })),
+    };
+  }
 
+  // Serialize all awards for the same RFQ before checking status or existing orders.
+  private async lockBid(manager: EntityManager, id: string, companyId?: string) {
+    const source = await manager.findOneBy(Quotation, { id, companyId });
+    if (!source) throw new NotFoundException('Quotation unavailable.');
+    const rfq = source.rfqId ? await manager.findOne(RequestForQuotation, {
+      where: { id: source.rfqId, companyId: source.companyId }, lock: { mode: 'pessimistic_write' },
+    }) : null;
+    const bid = await manager.findOne(Quotation, {
+      where: { id, companyId: source.companyId }, lock: { mode: 'pessimistic_write' },
+    });
+    if (!bid || source.rfqId !== bid.rfqId || (bid.rfqId && !rfq)) throw new ConflictException('Reload the quotation.');
+    if (rfq && (['CANCELLED', 'CLOSED'].includes(rfq.status) ||
+        (rfq.status === 'AWARDED' && bid.status !== 'SELECTED'))) {
+      throw new ConflictException('This RFQ is no longer open for award.');
+    }
+    if (bid.validUntil && bid.validUntil < new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Karachi' })) {
+      throw new BadRequestException('This quotation has expired.');
+    }
+    if (rfq) bid.rfq = rfq;
+    return bid;
+  }
+
+  private async awardBid(manager: EntityManager, bid: Quotation, userId?: string) {
+    if (!QUOTATION_OPEN.includes(bid.status)) throw new BadRequestException('Only received or evaluated bids can be awarded.');
+    const audit = { evaluatedBy: userId || null, evaluatedAt: new Date(), updatedBy: userId || null };
+    await manager.update(Quotation, bid.id, { status: 'SELECTED', ...audit });
+    if (bid.rfqId) {
+      await manager.update(Quotation, {
+        companyId: bid.companyId, rfqId: bid.rfqId, id: Not(bid.id), status: Not(In(['CANCELLED', 'REJECTED'])),
+      }, { status: 'REJECTED', updatedBy: userId || null });
+      await manager.update(RequestForQuotation, bid.rfqId, { status: 'AWARDED', ...audit });
+    }
+  }
+
+  async select(id: string, userId?: string, companyId?: string): Promise<Quotation> {
+    await this.repo.manager.transaction(async manager => {
+      await this.awardBid(manager, await this.lockBid(manager, id, companyId), userId);
+    });
     return this.findOne(id);
   }
 
@@ -349,40 +404,26 @@ export class QuotationService {
 
   async convertToPo(
     id: string,
-    options?: { warehouseId?: string; expectedDeliveryDate?: string; notes?: string },
+    options?: { warehouseId?: string; expectedDeliveryDate?: string; notes?: string; expectedUpdatedAt?: string },
     userId?: string,
+    companyId?: string,
+    canAward = false,
   ): Promise<PurchaseOrder> {
-    const quotation = await this.findOne(id);
-    if (quotation.status !== 'SELECTED' && quotation.status !== 'EVALUATED' && quotation.status !== 'RECEIVED') {
-      throw new BadRequestException(`Cannot convert quotation in '${quotation.status}' status to a PO`);
-    }
-    const existingPos = await this.linkedPos(id, true);
-    if (existingPos.length) {
-      throw new BadRequestException(`Quotation ${quotation.quotationCode} was already converted to ${existingPos.join(', ')}.`);
-    }
-
     return this.repo.manager.transaction(async (manager) => {
-      // Ensure winning quotation & RFQ status are marked awarded if not already
-      if (quotation.status !== 'SELECTED') {
-        await manager.update(Quotation, { id: quotation.id }, { status: 'SELECTED', updatedBy: userId || null });
-        if (quotation.rfqId) {
-          await manager
-            .createQueryBuilder()
-            .update(Quotation)
-            .set({ status: 'REJECTED', updatedBy: userId || null })
-            .where('rfq_id = :rfqId AND id != :id AND status NOT IN (:...excluded)', {
-              rfqId: quotation.rfqId,
-              id: quotation.id,
-              excluded: ['CANCELLED', 'REJECTED'],
-            })
-            .execute();
-          await manager.update(
-            RequestForQuotation,
-            { id: quotation.rfqId },
-            { status: 'AWARDED', updatedBy: userId || null },
-          );
-        }
+      const quotation = await this.lockBid(manager, id, companyId);
+      if (quotation.status !== 'SELECTED' && !canAward) {
+        throw new ForbiddenException('Quotation selection permission is required to award a bid.');
       }
+      if (options?.expectedUpdatedAt && quotation.updatedAt.toISOString() !== options.expectedUpdatedAt) {
+        throw new ConflictException('The quotation changed. Reopen the comparison before awarding.');
+      }
+      const existing = await manager.findOneBy(PurchaseOrder, { quotationId: id, status: Not('CANCELLED') });
+      if (existing) throw new ConflictException('Already converted to ' + existing.poCode);
+      quotation.lines = await manager.find(QuotationLine, { where: { quotationId: id }, order: { lineNumber: 'ASC' } });
+      if (!quotation.lines.length || quotation.lines.some(l => Number(l.quantity) <= 0 || Number(l.unitPrice) < 0)) {
+        throw new BadRequestException('Check the quoted quantities and rates before ordering.');
+      }
+      if (quotation.status !== 'SELECTED') await this.awardBid(manager, quotation, userId);
 
       // Same PO-<DIV>-YYYY-XXXX numbering as a manually created PO.
       const divisionId = await resolvePoDivisionId(manager, { warehouseId: options?.warehouseId });

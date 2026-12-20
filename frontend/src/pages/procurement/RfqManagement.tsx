@@ -1,19 +1,17 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import './procurementResponsive.css';
+import { SourcingHeader, StatusTag, useSourcingSummary } from './SourcingRegister';
 import QuotationComparisonModal from './QuotationComparisonModal';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card,
-  Row, Col, DatePicker, Segmented, Badge, Modal, Empty, Spin,
-  Descriptions, Divider,
+  Row, Col, DatePicker, theme, Segmented, InputNumber,
   Tooltip,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, SearchOutlined, SendOutlined, StopOutlined,
-  ReloadOutlined, ApartmentOutlined, ShopOutlined, GlobalOutlined,
-  FileSearchOutlined, FileDoneOutlined, TrophyOutlined,
-  DollarCircleOutlined, CheckCircleOutlined, ShoppingCartOutlined,
-  EyeOutlined,
+  PlusOutlined, EditOutlined, SendOutlined,
+  ApartmentOutlined, ShopOutlined, GlobalOutlined,
+  FileDoneOutlined, TrophyOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -21,7 +19,6 @@ import apiService from '../../services/api';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
-import { formatDecimal } from '../../utils/numberFormat';
 import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
 
 interface Rfq {
@@ -59,18 +56,13 @@ const DEFAULT_DIVISIONS: DivisionOption[] = [
   { id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec', code: 'DIV-004-MDE51', name: 'Main Division E-51' },
 ];
 
-const STATUS_OPTIONS = ['DRAFT', 'SENT', 'PARTIAL_RESPONSE', 'RESPONSE_RECEIVED', 'EVALUATED', 'CANCELLED'];
-
-const statusColorMap: Record<string, string> = {
-  DRAFT: 'default', SENT: 'blue', PARTIAL_RESPONSE: 'orange',
-  RESPONSE_RECEIVED: 'cyan', EVALUATED: 'green', CANCELLED: 'red',
-};
+const STATUS_OPTIONS = ['DRAFT', 'SENT', 'PARTIAL_RESPONSE', 'RESPONSE_RECEIVED', 'EVALUATED', 'AWARDED', 'CLOSED', 'CANCELLED'];
 
 const RfqManagement: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const confirmAction = useConfirmedAction();
   const { isAdmin } = usePermission();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [compareModalOpen, setCompareModalOpen] = useState(false);
   const [compareRfqId, setCompareRfqId] = useState<string | null>(null);
@@ -83,8 +75,8 @@ const RfqManagement: React.FC = () => {
   const [editingItem, setEditingItem] = useState<Rfq | null>(null);
   const [form] = Form.useForm();
   const [search, setSearch] = useState('');
-  const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
-  const [activeTab, setActiveTab] = useState<'ALL' | 'DRAFT' | 'SENT' | 'EVALUATED'>('ALL');
+  const [activeTab, setActiveTab] = useState('ALL');
+  const request = useRef(0);
   const [pageSize] = useState(20);
   const [suppliers, setSuppliers] = useState<DropdownOption[]>([]);
   const [requisitions, setRequisitions] = useState<RequisitionOption[]>([]);
@@ -112,47 +104,24 @@ const RfqManagement: React.FC = () => {
   }, []);
 
   const fetchData = useCallback(async (pageNum: number = 1) => {
+    const current = ++request.current;
     setLoading(true);
     try {
       const params: any = { page: pageNum, limit: pageSize };
       if (search) params.search = search;
-      if (activeTab === 'DRAFT') {
-        params.status = 'DRAFT';
-      } else if (activeTab === 'SENT') {
-        params.status = 'SENT';
-      } else if (activeTab === 'EVALUATED') {
-        params.status = 'EVALUATED';
-      } else if (filterStatus) {
-        params.status = filterStatus;
-      }
+      if (activeTab !== 'ALL') params.status = activeTab;
       const response = await apiService.get<{ data: Rfq[]; total: number }>('/procurement/rfqs', params);
+      if (current !== request.current) return;
       setData(response.data || []);
       setTotal(response.total || 0);
     } catch {
-      message.error('Failed to fetch RFQs');
+      if (current === request.current) message.error('Failed to fetch RFQs');
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
-  }, [search, activeTab, filterStatus, pageSize, message]);
+  }, [search, activeTab, pageSize, message]);
 
-  // Stage counts for badges
-  const [allRfqsForCounts, setAllRfqsForCounts] = useState<Rfq[]>([]);
-  const fetchCounts = useCallback(async () => {
-    try {
-      const res = await apiService.get<{ data: Rfq[] }>('/procurement/rfqs', { limit: 100 });
-      setAllRfqsForCounts(res.data || []);
-    } catch { /* ignore */ }
-  }, []);
-
-  const statusCounts = useMemo(() => {
-    const list = allRfqsForCounts.length > 0 ? allRfqsForCounts : data;
-    return {
-      ALL: list.length,
-      DRAFT: list.filter(r => r.status === 'DRAFT').length,
-      SENT: list.filter(r => r.status === 'SENT').length,
-      EVALUATED: list.filter(r => ['EVALUATED', 'RESPONSE_RECEIVED', 'PARTIAL_RESPONSE'].includes(r.status)).length,
-    };
-  }, [allRfqsForCounts, data]);
+  const { summary, fetchCounts } = useSourcingSummary();
 
   const fetchMasters = useCallback(async () => {
     try {
@@ -442,7 +411,7 @@ const RfqManagement: React.FC = () => {
         const qty = Number(l.quantity || 0);
         const rate = Number(l.rate || (l as any).unitPrice || 0);
         const disc = Number(l.discountPercent || 0);
-        const tax = Number(l.taxPercent || 18);
+        const tax = Number(l.taxPercent ?? 18);
         const lineBase = qty * rate * (1 - disc / 100);
         const lineWithTax = lineBase * (1 + tax / 100);
         grandTotal += lineWithTax;
@@ -467,7 +436,7 @@ const RfqManagement: React.FC = () => {
         lines: formattedLines,
       };
       await apiService.post('/procurement/quotations', payload);
-      message.success(`Vendor quotation ${values.quotationCode} saved successfully!`);
+      message.success(`Supplier quotation ${values.quotationCode} saved successfully!`);
       setQuoteModalVisible(false);
       fetchData(page);
       fetchCounts();
@@ -485,7 +454,7 @@ const RfqManagement: React.FC = () => {
       dataIndex: 'rfqCode',
       key: 'rfqCode',
       width: 140,
-      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8', whiteSpace: 'nowrap' }}>{code}</span>,
+      render: (code) => <span style={{ fontWeight: 700, fontFamily: 'monospace', color: token.colorPrimaryText, whiteSpace: 'nowrap' }}>{code}</span>,
     },
     {
       title: 'Title',
@@ -505,13 +474,12 @@ const RfqManagement: React.FC = () => {
             <Space direction="vertical" size={4} style={{ width: '100%' }}>
               {invited.map((rs) => {
                 const sName = rs.supplier?.name || suppliers.find(s => s.id === rs.supplierId)?.name || 'Supplier';
-                const tagColor = rs.status === 'QUOTED' ? 'success' : rs.status === 'DECLINED' ? 'error' : 'processing';
                 return (
                   <div key={rs.id || rs.supplierId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 600, fontSize: 12 }}>{sName}</span>
                     <Space size={4}>
-                      <Tag color={tagColor} style={{ margin: 0, fontSize: 10 }}>{rs.status}</Tag>
-                      {record.status !== 'CANCELLED' && record.status !== 'DRAFT' && rs.status !== 'QUOTED' && (
+                      <StatusTag status={rs.status} />
+                      {!['AWARDED', 'CLOSED', 'CANCELLED', 'DRAFT'].includes(record.status) && rs.status !== 'QUOTED' && (
                         <Button
                           size="small"
                           type="link"
@@ -551,7 +519,7 @@ const RfqManagement: React.FC = () => {
       dataIndex: 'status',
       key: 'status',
       width: 130,
-      render: (status: string) => <Tag color={statusColorMap[status] || 'default'} style={{ fontWeight: 700 }}>{status}</Tag>,
+      render: (status: string) => <StatusTag status={status} />,
     },
     {
       title: 'Actions',
@@ -568,39 +536,12 @@ const RfqManagement: React.FC = () => {
             </>
           )}
 
-          {record.status === 'SENT' && (
-            <>
-              <Button
-                size="small"
-                style={{ borderColor: '#38bdf8', color: '#38bdf8', fontWeight: 600 }}
-                icon={<PlusOutlined />}
-                onClick={() => handleOpenAddQuotation(record)}
-              >
-                + Add Quotation
-              </Button>
-              <Button
-                size="small"
-                type="primary"
-                style={{ background: '#10b981', borderColor: '#10b981', fontWeight: 600 }}
-                icon={<TrophyOutlined />}
-                onClick={() => handleOpenComparison(record)}
-              >
-                Compare Quotes
-              </Button>
-            </>
+          {['SENT', 'PARTIAL_RESPONSE', 'RESPONSE_RECEIVED'].includes(record.status) && (
+            <Button size="small" icon={<PlusOutlined />} onClick={() => handleOpenAddQuotation(record)}>Add Quotation</Button>
           )}
-
-          {record.status !== 'CANCELLED' && record.status !== 'SENT' && record.status !== 'DRAFT' && (
-            <Button
-              size="small"
-              type="primary"
-              style={{ background: '#10b981', borderColor: '#10b981', fontWeight: 600 }}
-              icon={<TrophyOutlined />}
-              onClick={() => handleOpenComparison(record)}
-            >
-              Compare Quotes
-            </Button>
-          )}
+          <Button size="small" type="primary" icon={<TrophyOutlined />} onClick={() => handleOpenComparison(record)}>
+            Compare Quotes
+          </Button>
 
           {isAdmin && !['DRAFT', 'CANCELLED'].includes(record.status) && (
             <Tooltip title="Edit (Administrator)">
@@ -627,92 +568,21 @@ const RfqManagement: React.FC = () => {
   ];
 
   return (
-    <Card
-      title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <FileSearchOutlined style={{ fontSize: 20, color: '#f59e0b' }} />
-          <span>Request for Quotations (RFQ)</span>
-        </div>
-      }
-      extra={
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => { fetchData(page); fetchCounts(); }}>Refresh</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>Create RFQ</Button>
-        </Space>
-      }
-    >
-      {/* Workflow Stage Tabs / Chevrons */}
-      <div style={{ display: 'flex', gap: 10, marginBottom: 18, flexWrap: 'wrap' }}>
-        <Button
-          type={activeTab === 'ALL' ? 'primary' : 'default'}
-          onClick={() => { setActiveTab('ALL'); setPage(1); }}
-          style={{ borderRadius: 6, fontWeight: 600 }}
-        >
-          All RFQs <Badge count={statusCounts.ALL} style={{ marginLeft: 6, backgroundColor: activeTab === 'ALL' ? '#ffffff' : '#64748b', color: activeTab === 'ALL' ? '#0f172a' : '#ffffff' }} />
-        </Button>
-        <Button
-          type={activeTab === 'DRAFT' ? 'primary' : 'default'}
-          onClick={() => { setActiveTab('DRAFT'); setPage(1); }}
-          style={{
-            borderRadius: 6,
-            fontWeight: 600,
-            borderColor: activeTab === 'DRAFT' ? '#eab308' : undefined,
-            backgroundColor: activeTab === 'DRAFT' ? '#ca8a04' : undefined,
-            color: activeTab === 'DRAFT' ? '#ffffff' : undefined,
-          }}
-        >
-          Draft (Needs Sending) <Badge count={statusCounts.DRAFT} style={{ marginLeft: 6, backgroundColor: '#eab308' }} />
-        </Button>
-        <Button
-          type={activeTab === 'SENT' ? 'primary' : 'default'}
-          onClick={() => { setActiveTab('SENT'); setPage(1); }}
-          style={{
-            borderRadius: 6,
-            fontWeight: 600,
-            borderColor: activeTab === 'SENT' ? '#38bdf8' : undefined,
-            backgroundColor: activeTab === 'SENT' ? '#0284c7' : undefined,
-            color: activeTab === 'SENT' ? '#ffffff' : undefined,
-          }}
-        >
-          Sent (Awaiting Quotations) <Badge count={statusCounts.SENT} style={{ marginLeft: 6, backgroundColor: '#38bdf8' }} />
-        </Button>
-        <Button
-          type={activeTab === 'EVALUATED' ? 'primary' : 'default'}
-          onClick={() => { setActiveTab('EVALUATED'); setPage(1); }}
-          style={{
-            borderRadius: 6,
-            fontWeight: 600,
-            borderColor: activeTab === 'EVALUATED' ? '#10b981' : undefined,
-            backgroundColor: activeTab === 'EVALUATED' ? '#059669' : undefined,
-            color: activeTab === 'EVALUATED' ? '#ffffff' : undefined,
-          }}
-        >
-          Evaluated / Winner <Badge count={statusCounts.EVALUATED} style={{ marginLeft: 6, backgroundColor: '#10b981' }} />
-        </Button>
-      </div>
-
-      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-        <Col xs={24} sm={12} md={8}>
-          <Input placeholder="Search RFQs..." prefix={<SearchOutlined />} value={search} onChange={(e) => setSearch(e.target.value)} onPressEnter={() => fetchData(1)} allowClear />
-        </Col>
-        <Col xs={24} sm={12} md={6}>
-          <Select placeholder="Filter by status" allowClear style={{ width: '100%' }} value={filterStatus} onChange={setFilterStatus}>
-            {STATUS_OPTIONS.map(s => <Select.Option key={s} value={s}>{s}</Select.Option>)}
-          </Select>
-        </Col>
-        <Col xs={24} sm={24} md={4}>
-          <Button type="primary" onClick={() => fetchData(1)} block>Search</Button>
-        </Col>
-      </Row>
-
-      <Table columns={columns} dataSource={data} rowKey="id" loading={loading}
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20, fontVariantNumeric: 'tabular-nums' }}>
+      <SourcingHeader rfq={true} summary={summary} statuses={STATUS_OPTIONS} active={activeTab}
+        onStatus={value => { setPage(1); setActiveTab(value); }}
+        onSearch={value => { setPage(1); setSearch(value); }}
+        onRefresh={() => { fetchData(page); fetchCounts(); }} onCreate={handleCreate} />
+      <Card styles={{ body: { padding: 0 } }}>
+        <Table columns={columns} dataSource={data} rowKey="id" loading={loading}
         scroll={{ x: 'max-content' }}
         pagination={{ current: page, total, pageSize, onChange: setPage, showSizeChanger: false }} />
+      </Card>
 
       {/* 1. Create/Edit RFQ Modal */}
       <DraggableResizableModal
         title={editingItem ? `Edit RFQ (${editingItem.rfqCode})` : 'Create Request for Quotation (RFQ)'}
-        subtitle="📑 Solicit competitive quotations from vendors with division routing, live stock inspection & delivery dates"
+        subtitle="📑 Solicit competitive quotations from suppliers with division routing, live stock inspection & delivery dates"
         open={modalVisible}
         onCancel={() => setModalVisible(false)}
         width={1120}
@@ -727,13 +597,13 @@ const RfqManagement: React.FC = () => {
         <Form form={form} layout="vertical">
           <Form.Item name="companyId" hidden><Input /></Form.Item>
 
-          <Card size="small" style={{ marginBottom: 14, background: 'rgba(255, 255, 255, 0.02)', borderColor: 'rgba(255, 255, 255, 0.1)' }}>
-            <Row gutter={16} style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px dashed rgba(255, 255, 255, 0.1)' }}>
+          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter, borderColor: token.colorBorderSecondary }}>
+            <Row gutter={16} style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px dashed ' + token.colorBorderSecondary }}>
               <Col span={14}>
                 <Form.Item
                   name="requisitionId"
                   label={
-                    <span style={{ fontWeight: 700, color: '#38bdf8' }}>
+                    <span style={{ fontWeight: 700, color: token.colorPrimaryText }}>
                       <FileDoneOutlined style={{ marginRight: 6 }} />
                       Link Purchase Requisition (PR)
                     </span>
@@ -754,7 +624,7 @@ const RfqManagement: React.FC = () => {
                 </Form.Item>
               </Col>
               <Col span={10}>
-                <div style={{ marginTop: 28, fontSize: 12, color: '#94a3b8', lineHeight: '1.4' }}>
+                <div style={{ marginTop: 28, fontSize: 12, color: token.colorTextSecondary, lineHeight: '1.4' }}>
                   ⚡ Selecting a PR will automatically populate all requisitioned items, quantities & details.
                 </div>
               </Col>
@@ -762,7 +632,7 @@ const RfqManagement: React.FC = () => {
 
             <Row gutter={[16, 12]}>
               <Col xs={24} sm={12} md={5}>
-                <Form.Item name="rfqCode" label={<span style={{ fontWeight: 600 }}>RFQ Code <Tag color="blue">Auto RFQ</Tag></span>} rules={[{ required: true }]}>
+                <Form.Item name="rfqCode" label={<span style={{ fontWeight: 600 }}>RFQ Code <Tag color={token.colorPrimary}>Auto RFQ</Tag></span>} rules={[{ required: true }]}>
                   <Input style={{ fontWeight: 700, fontFamily: 'monospace' }} />
                 </Form.Item>
               </Col>
@@ -783,7 +653,7 @@ const RfqManagement: React.FC = () => {
                     allowClear
                     maxTagCount="responsive"
                     optionFilterProp="label"
-                    placeholder="Select 1 or more suppliers (e.g. 4+ vendors)..."
+                    placeholder="Select 1 or more suppliers (e.g. 4+ suppliers)..."
                     options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
                   />
                 </Form.Item>
@@ -797,12 +667,12 @@ const RfqManagement: React.FC = () => {
 
             <Row gutter={16}>
               <Col span={6}>
-                <Form.Item name="divisionId" label={<span style={{ fontWeight: 600 }}><ApartmentOutlined style={{ marginRight: 4, color: '#10b981' }} />Division</span>}>
+                <Form.Item name="divisionId" label={<span style={{ fontWeight: 600 }}><ApartmentOutlined style={{ marginRight: 4, color: token.colorSuccessText }} />Division</span>}>
                   <Select placeholder="Select division..." allowClear options={divisions.map((d) => ({ value: d.id, label: `${d.code ? `[${d.code}] ` : ''}${d.name}` }))} />
                 </Form.Item>
               </Col>
               <Col span={6}>
-                <Form.Item name="warehouseId" label={<span style={{ fontWeight: 600 }}><ShopOutlined style={{ marginRight: 4, color: '#f59e0b' }} />Target Warehouse / Store</span>}>
+                <Form.Item name="warehouseId" label={<span style={{ fontWeight: 600 }}><ShopOutlined style={{ marginRight: 4, color: token.colorPrimary }} />Target Warehouse / Store</span>}>
                   <Select placeholder="Select warehouse..." allowClear options={warehouses.map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
                 </Form.Item>
               </Col>
@@ -851,9 +721,9 @@ const RfqManagement: React.FC = () => {
         }}
       />
 
-      {/* 3. Quick Enter Vendor Quotation Modal */}
+      {/* 3. Quick Enter Supplier Quotation Modal */}
       <DraggableResizableModal
-        title={`Enter Vendor Quotation for ${targetRfqForQuote?.rfqCode || ''}`}
+        title={`Enter Supplier Quotation for ${targetRfqForQuote?.rfqCode || ''}`}
         subtitle="📝 Record quoted unit rates, delivery validity and terms submitted by supplier"
         open={quoteModalVisible}
         onCancel={() => setQuoteModalVisible(false)}
@@ -862,7 +732,7 @@ const RfqManagement: React.FC = () => {
         footer={[
           <Button key="cancel" onClick={() => setQuoteModalVisible(false)}>Cancel</Button>,
           <Button key="submit" type="primary" loading={quoteSubmitting} onClick={handleSaveQuotation} style={{ fontWeight: 600 }}>
-            Save Vendor Quotation
+            Save Supplier Quotation
           </Button>,
         ]}
       >
@@ -870,10 +740,10 @@ const RfqManagement: React.FC = () => {
           <Form.Item name="companyId" hidden><Input /></Form.Item>
           <Form.Item name="rfqId" hidden><Input /></Form.Item>
 
-          <Card size="small" style={{ marginBottom: 14, background: 'rgba(255, 255, 255, 0.02)' }}>
+          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter }}>
             <Row gutter={16}>
               <Col span={6}>
-                <Form.Item name="quotationCode" label={<span style={{ fontWeight: 600 }}>Quotation Code <Tag color="blue">Auto QT</Tag></span>} rules={[{ required: true }]}>
+                <Form.Item name="quotationCode" label={<span style={{ fontWeight: 600 }}>Quotation Code <Tag color={token.colorPrimary}>Auto QT</Tag></span>} rules={[{ required: true }]}>
                   <Input style={{ fontWeight: 700, fontFamily: 'monospace' }} />
                 </Form.Item>
               </Col>
@@ -911,6 +781,18 @@ const RfqManagement: React.FC = () => {
                 </Form.Item>
               </Col>
             </Row>
+            <Row gutter={20}>
+              <Col xs={24} md={8}>
+                <Form.Item name="deliveryLeadTimeDays" label="Lead Time (Days)">
+                  <InputNumber min={0} precision={0} style={{ width: '100%' }} />
+                </Form.Item>
+              </Col>
+              <Col xs={24} md={16}>
+                <Form.Item name="paymentTerms" label="Payment Terms">
+                  <Input maxLength={100} placeholder="Enter supplier payment terms" />
+                </Form.Item>
+              </Col>
+            </Row>
           </Card>
 
           <ERPLineItems
@@ -926,7 +808,7 @@ const RfqManagement: React.FC = () => {
           />
         </Form>
       </DraggableResizableModal>
-    </Card>
+    </div>
   );
 };
 

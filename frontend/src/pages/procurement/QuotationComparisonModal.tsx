@@ -1,408 +1,158 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Alert,
-  App,
-  Badge,
-  Button,
-  Card,
-  Col,
-  Empty,
-  Row,
-  Space,
-  Table,
-  Tag,
-  Typography,
-  theme,
-} from 'antd';
-import { LoadingState } from '../../components/shared/LoadingState';
-import {
-  CheckCircleOutlined,
-  ClockCircleOutlined,
-  DollarCircleOutlined,
-  ShoppingCartOutlined,
-  TrophyOutlined,
-} from '@ant-design/icons';
-import type { ColumnsType } from 'antd/es/table';
-import apiService from '../../services/api';
+import { Alert, App, Button, Empty, Grid, Space, Table, Tag, Typography, theme } from 'antd';
+import { FileExcelOutlined, FilePdfOutlined, PrinterOutlined, WhatsAppOutlined } from '@ant-design/icons';
 import { DraggableResizableModal } from '../../components/shared';
-import { formatDecimal } from '../../utils/numberFormat';
+import { LoadingState } from '../../components/shared/LoadingState';
+import { apiErrorMessage, useProcurementConfirm } from '../../components/procurement/procurementActions';
+import { usePermission } from '../../hooks/usePermission';
+import apiService from '../../services/api';
+import { compare, Comparison, fmt, lead, MatrixRow, Statement } from './comparison';
+import { directorExcel, directorPdf, shareStatement } from './statementExports';
 
-const { Text } = Typography;
-
-export interface ComparisonSupplierQuote {
-  quotationId: string;
-  quotationCode: string;
-  supplierId: string;
-  supplierName: string;
-  status: string;
-  subtotal: number;
-  discountPercent: number;
-  taxPercent: number;
-  taxAmount: number;
-  grandTotal: number;
-  deliveryLeadTimeDays: number | null;
-  paymentTerms: string | null;
-  deliveryTerms: string | null;
-  validUntil: string | null;
-  isLowestOverall: boolean;
-}
-
-export interface ComparisonItemRow {
-  itemId: string;
-  itemCode: string;
-  itemName: string;
-  uomCode: string;
-  requestedQty: number;
-  lowestUnitPrice: number | null;
-  lowestSupplierId: string | null;
-  quotesBySupplier: Record<
-    string,
-    {
-      quotationId: string;
-      unitPrice: number;
-      discountPercent: number;
-      lineTotal: number;
-      leadTimeDays: number | null;
-      isLowestUnitPrice: boolean;
-    }
-  >;
-}
-
-export interface ComparisonResponse {
-  rfq: {
-    id: string;
-    rfqCode: string;
-    title?: string | null;
-    status: string;
-    dueDate?: string | null;
-    suppliers: Array<{
-      supplierId: string;
-      supplierName: string;
-      status: string;
-      sentAt?: string | null;
-      quotedAt?: string | null;
-    }>;
-  };
-  quotations: ComparisonSupplierQuote[];
-  items: ComparisonItemRow[];
-  lowestOverallQuotationId: string | null;
-  lowestOverallSupplierId: string | null;
-  lowestOverallAmount: number;
-}
-
-export interface QuotationComparisonModalProps {
+interface Props {
   rfqId: string | null;
+  quotationIds?: string[];
   open: boolean;
   onClose: () => void;
   onAwardSuccess?: () => void;
 }
 
-const QuotationComparisonModal: React.FC<QuotationComparisonModalProps> = ({
-  rfqId,
-  open,
-  onClose,
-  onAwardSuccess,
-}) => {
+export function useAwardOrder(onSuccess: () => void) {
   const { message } = App.useApp();
-  const { token } = theme.useToken();
+  const confirm = useProcurementConfirm();
   const navigate = useNavigate();
-
-  const [loading, setLoading] = useState(false);
+  const { can, isAdmin } = usePermission();
   const [awardingId, setAwardingId] = useState<string | null>(null);
-  const [data, setData] = useState<ComparisonResponse | null>(null);
+  const allowed = (status: string) => isAdmin || (can('procurement.order.create')
+    && (status === 'SELECTED' || can('procurement.quotation.select')));
 
-  useEffect(() => {
-    if (!open || !rfqId) {
-      setData(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      try {
-        const res = await apiService.get<{ success?: boolean; data?: ComparisonResponse }>(
-          `/procurement/quotations/compare/${rfqId}`,
-        );
-        const payload = (res as any)?.data ?? res;
-        if (!cancelled) {
-          setData(payload);
-        }
-      } catch (err: any) {
-        if (!cancelled) {
-          message.error(err?.response?.data?.message || 'Failed to load quotation comparison');
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [open, rfqId, message]);
-
-  const handleAwardAndConvertToPo = async (quote: ComparisonSupplierQuote) => {
-    setAwardingId(quote.quotationId);
+  async function award(id: string, code: string, detail: string, expectedUpdatedAt?: string) {
+    if (awardingId || !await confirm({
+      title: 'Create a draft purchase order from ' + code + '?',
+      content: <Space direction="vertical"><strong>{detail}</strong>
+        This orders the entire quotation. Competing quotes for its RFQ will be rejected. Other RFQs are unchanged.
+      </Space>,
+      okText: 'Award & Create Draft PO',
+    })) return;
+    setAwardingId(id);
     try {
-      await apiService.post(`/procurement/quotations/${quote.quotationId}/award`, {});
-      const poRes = await apiService.post<{ data?: { id?: string; poCode?: string } }>(
-        `/procurement/quotations/${quote.quotationId}/convert-to-po`,
-        {},
-      );
-      const po = (poRes as any)?.data ?? poRes;
-      message.success(
-        `Awarded ${quote.supplierName} and created Draft PO ${po?.poCode || ''}`.trim(),
-      );
-      onAwardSuccess?.();
-      onClose();
-      if (po?.id) {
-        navigate(`/procurement/orders?poId=${po.id}`);
-      } else {
-        navigate('/procurement/orders');
-      }
-    } catch (err: any) {
-      message.error(err?.response?.data?.message || 'Failed to award & convert quotation to PO');
+      const res = await apiService.post<{ data: { id: string; poCode: string } }>(
+        '/procurement/quotations/' + id + '/convert-to-po', { expectedUpdatedAt });
+      message.success('Draft purchase order created · ' + res.data.poCode);
+      onSuccess();
+      navigate('/procurement/orders?poId=' + res.data.id);
+    } catch (err) {
+      message.error(apiErrorMessage(err, 'Could not create the purchase order.'));
     } finally {
       setAwardingId(null);
     }
+  }
+  return { award, awardingId, allowed };
+}
+
+export default function QuotationComparisonModal({ rfqId, quotationIds, open, onClose, onAwardSuccess }: Props) {
+  const { token } = theme.useToken();
+  const screens = Grid.useBreakpoint();
+  const { message } = App.useApp();
+  const [data, setData] = useState<Comparison>();
+  const [error, setError] = useState('');
+  const { award, awardingId, allowed } = useAwardOrder(() => { onClose(); onAwardSuccess?.(); });
+  const ids = quotationIds?.join(',');
+  useEffect(() => {
+    setData(undefined);
+    setError('');
+    if (!open || (!rfqId && !ids)) return;
+    const controller = new AbortController();
+    apiService.get<{ data: Statement }>('/procurement/quotations/statement', rfqId ? { rfqId } : { ids },
+      { signal: controller.signal }).then(res => {
+        if (!controller.signal.aborted) setData(compare(res.data));
+      }).catch(err => {
+        if (!controller.signal.aborted) setError(apiErrorMessage(err, 'Could not load the selected quotations.'));
+      });
+    return () => controller.abort();
+  }, [open, rfqId, ids]);
+
+  const muted = { color: token.colorTextSecondary, fontSize: token.fontSizeSM };
+  const exportSheet = (action: () => void) => {
+    try { action(); } catch (err) { message.error(err instanceof Error ? err.message : 'Could not prepare the statement.'); }
   };
-
-  const matrixColumns: ColumnsType<ComparisonItemRow> = [
-    {
-      title: 'Item / Specification',
-      key: 'item',
-      fixed: 'left',
-      width: 220,
-      render: (_, row) => (
-        <div>
-          <div style={{ fontWeight: 600 }}>{row.itemName}</div>
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            {row.itemCode} {row.uomCode ? `· ${row.uomCode}` : ''}
-          </Text>
-        </div>
-      ),
-    },
-    {
-      title: 'Req. Qty',
-      dataIndex: 'requestedQty',
-      key: 'requestedQty',
-      width: 95,
-      align: 'right',
-      render: (val: number, row) => (
-        <span style={{ fontWeight: 600 }}>
-          {formatDecimal(val, 2)} {row.uomCode}
-        </span>
-      ),
-    },
-    ...(data?.quotations ?? []).map((q) => ({
-      title: (
-        <div style={{ minWidth: 150 }}>
-          <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>{q.supplierName}</span>
-            {q.isLowestOverall && (
-              <Tag color="success" style={{ marginInlineEnd: 0 }}>
-                Lowest
-              </Tag>
-            )}
-          </div>
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            {q.quotationCode}
-          </Text>
-        </div>
-      ),
-      key: `sup_${q.supplierId}`,
-      width: 175,
-      align: 'right' as const,
-      render: (_: unknown, row: ComparisonItemRow) => {
-        const cell = row.quotesBySupplier?.[q.supplierId];
-        if (!cell) {
-          return <Text type="secondary">Not quoted</Text>;
-        }
-        return (
-          <div
-            style={{
-              padding: '4px 8px',
-              borderRadius: 6,
-              background: cell.isLowestUnitPrice ? token.colorSuccessBg : 'transparent',
-              border: cell.isLowestUnitPrice
-                ? `1px solid ${token.colorSuccessBorder}`
-                : '1px solid transparent',
-            }}
-          >
-            <div
-              style={{
-                fontWeight: 700,
-                color: cell.isLowestUnitPrice ? token.colorSuccess : token.colorText,
-              }}
-            >
-              Rs {formatDecimal(cell.unitPrice, 2)}
-              {cell.isLowestUnitPrice ? ' ★' : ''}
-            </div>
-            <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
-              Total: Rs {formatDecimal(cell.lineTotal, 2)}
-            </div>
-          </div>
-        );
-      },
-    })),
-  ];
-
   return (
-    <DraggableResizableModal
-      open={open}
-      onCancel={onClose}
-      title={
-        <Space>
-          <TrophyOutlined style={{ color: token.colorWarning }} />
-          <span>
-            Comparative Quotation Matrix{' '}
-            {data?.rfq?.rfqCode ? `— ${data.rfq.rfqCode}` : ''}
-          </span>
-        </Space>
-      }
-      width={1140}
-      height={680}
-      footer={
-        <Button onClick={onClose}>Close</Button>
-      }
-    >
-      {loading ? (
-        <LoadingState title="Loading quotation comparison..." />
-      ) : !data || data.quotations.length === 0 ? (
-        <Empty
-          description="No supplier quotations submitted for this RFQ yet."
-          style={{ padding: 36 }}
-        />
-      ) : (
-        <Space direction="vertical" size={16} style={{ width: '100%' }}>
-          {data.rfq.suppliers.length > 0 && (
-            <Alert
-              type="info"
-              showIcon
-              message={
-                <Space wrap size={8}>
-                  <span style={{ fontWeight: 600 }}>Invited Suppliers ({data.rfq.suppliers.length}):</span>
-                  {data.rfq.suppliers.map((s) => (
-                    <Tag
-                      key={s.supplierId}
-                      color={
-                        s.status === 'QUOTED'
-                          ? 'success'
-                          : s.status === 'DECLINED'
-                          ? 'error'
-                          : 'default'
-                      }
-                    >
-                      {s.supplierName}: {s.status}
-                    </Tag>
-                  ))}
-                </Space>
-              }
+    <DraggableResizableModal title="Director Comparative Statement" open={open} onCancel={onClose}
+      width={1320} height={760} footer={null}>
+      {error ? <Alert type="error" showIcon message={error} /> : !data ?
+        <LoadingState title="Loading supplier quotations" /> : !data.columns.length ?
+          <Empty description={'No supplier quotations received for ' + data.title} /> :
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20, fontVariantNumeric: 'tabular-nums' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 20, alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <div style={muted}>{data.title} · {data.rows.length} items · PKR</div>
+                <strong style={{ fontSize: token.fontSizeLG, color: data.savings == null ? token.colorText : token.colorSuccessText }}>
+                  {data.summary}
+                </strong>
+              </div>
+              <Space wrap>
+                <Button icon={<PrinterOutlined />} onClick={() => exportSheet(() => directorPdf(data, true))}>Print Director Sheet</Button>
+                <Button icon={<FilePdfOutlined />} onClick={() => exportSheet(() => directorPdf(data))}>Export PDF</Button>
+                <Button icon={<FileExcelOutlined />} onClick={() => exportSheet(() => directorExcel(data))}>Export Excel</Button>
+                <Button icon={<WhatsAppOutlined />} onClick={() => shareStatement(data)}>Share via WhatsApp</Button>
+              </Space>
+            </div>
+            <Table<MatrixRow> rowKey="key" dataSource={data.rows} pagination={false} bordered
+              scroll={{ x: 220 + data.columns.length * 270 }}
+              columns={[{
+                title: 'Item / Required Qty', width: 220, fixed: screens.md ? 'left' : undefined,
+                render: (_, r) => <div><div style={muted}>{r.itemCode}</div><strong>{r.itemName}</strong>
+                  <div>{r.required == null ? 'Varies' : fmt(r.required)} {r.uom}</div></div>,
+              }, ...data.columns.map(({ bid, expired }) => ({
+                key: bid.id, width: 270,
+                title: <div style={{ overflowWrap: 'anywhere' }}>
+                  <div style={{ fontSize: token.fontSizeLG }}>{bid.supplier}</div>
+                  <div style={muted}>{bid.code} · {bid.rfqCode || 'Independent'} · {expired ? 'Expired' : bid.status}</div>
+                  <div>Payment · {bid.terms || 'Not specified'}</div>
+                  {bid.delivery && <div>Delivery · {bid.delivery}</div>}
+                  {bid.validUntil && <div style={muted}>Valid until {bid.validUntil}</div>}
+                </div>,
+                render: (_: unknown, r: MatrixRow) => {
+                  const c = r.cells[bid.id];
+                  if (!c) return <Typography.Text type="secondary">Not quoted</Typography.Text>;
+                  return <div style={{ padding: 10, borderRadius: token.borderRadiusLG,
+                    background: c.best ? token.colorSuccessBg : token.colorFillAlter }}>
+                    <div style={{ color: c.best ? token.colorSuccessText : token.colorText }}>
+                      Unit rate <strong>{fmt(c.rate)}</strong> {c.best && <Tag bordered={false}
+                        style={{ background: token.colorSuccess, color: token.colorTextLightSolid, margin: 0 }}>L1 Best Rate</Tag>}
+                    </div>
+                    <div>Line total <strong>{fmt(c.total)}</strong></div>
+                    <div style={muted}>{fmt(c.quantity)} {r.uom} · Lead time {lead(c.days)}</div>
+                  </div>;
+                },
+              }))]}
+              summary={() => <Table.Summary.Row>
+                <Table.Summary.Cell index={0}><strong>Draft PO total · PKR</strong>
+                  <div style={muted}>After discounts and tax</div></Table.Summary.Cell>
+                {data.columns.map(({ bid, complete, total, quoted, eligible }, index) => {
+                  const best = eligible && complete && quoted === data.lowest && data.savings != null;
+                  return <Table.Summary.Cell index={index + 1} key={bid.id}>
+                    <div style={muted}>Discount {fmt(bid.discount)}% · Tax {fmt(bid.tax)}%</div>
+                    <strong style={{ fontSize: token.fontSizeXL, color: best ? token.colorSuccessText : token.colorText }}>{fmt(total)}</strong>
+                    {quoted !== total && <div style={{ color: token.colorWarningText }}>Quoted amount · {fmt(bid.amount)}</div>}
+                    <div style={{ ...muted, marginBottom: 8 }}>{!eligible ? 'Excluded from ranking' : !complete ?
+                      'Items or quantities differ' : best ? 'Lowest complete package' : 'Complete package'}</div>
+                    {bid.poCode ? <Tag>{bid.poCode}</Tag> :
+                      <Button block type={best ? 'primary' : 'default'} style={{ height: 'auto', whiteSpace: 'normal' }}
+                        disabled={!eligible || !allowed(bid.status) || !!awardingId} loading={awardingId === bid.id}
+                        onClick={() => award(bid.id, bid.code, [bid.supplier, bid.rfqCode, 'PKR ' + fmt(total),
+                          !complete && 'Items or quantities differ', quoted !== total && 'Quoted amount differs'].filter(Boolean).join(' · '), bid.updatedAt)}>
+                        Award &amp; Convert to Purchase Order (PO)
+                      </Button>}
+                  </Table.Summary.Cell>;
+                })}
+              </Table.Summary.Row>}
             />
-          )}
-
-          {/* Supplier Bid Summary Cards */}
-          <Row gutter={[12, 12]}>
-            {data.quotations.map((q) => {
-              const isSelected = q.status === 'SELECTED';
-              const isRejected = q.status === 'REJECTED';
-              return (
-                <Col xs={24} sm={12} lg={Math.max(6, Math.floor(24 / Math.min(data.quotations.length, 4)))} key={q.quotationId}>
-                  <Badge.Ribbon
-                    text={
-                      isSelected
-                        ? 'AWARDED'
-                        : q.isLowestOverall
-                        ? 'LOWEST OVERALL BID'
-                        : q.status
-                    }
-                    color={
-                      isSelected
-                        ? 'green'
-                        : q.isLowestOverall
-                        ? 'cyan'
-                        : isRejected
-                        ? 'red'
-                        : 'blue'
-                    }
-                  >
-                    <Card
-                      size="small"
-                      style={{
-                        borderColor: q.isLowestOverall
-                          ? token.colorSuccess
-                          : isSelected
-                          ? token.colorPrimary
-                          : token.colorBorderSecondary,
-                      }}
-                    >
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        <div style={{ fontWeight: 700, fontSize: 14, paddingRight: 64 }}>
-                          {q.supplierName}
-                        </div>
-                        <Text type="secondary" style={{ fontSize: 12 }}>
-                          {q.quotationCode}
-                        </Text>
-
-                        <div
-                          style={{
-                            fontSize: 18,
-                            fontWeight: 800,
-                            color: q.isLowestOverall ? token.colorSuccess : token.colorPrimary,
-                          }}
-                        >
-                          <DollarCircleOutlined /> Rs {formatDecimal(q.grandTotal, 2)}
-                        </div>
-
-                        <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
-                          Subtotal: Rs {formatDecimal(q.subtotal, 2)} · GST: {q.taxPercent}% (Rs{' '}
-                          {formatDecimal(q.taxAmount, 2)})
-                        </div>
-
-                        <div style={{ fontSize: 12 }}>
-                          <ClockCircleOutlined /> Lead Time:{' '}
-                          <b>
-                            {q.deliveryLeadTimeDays !== null
-                              ? `${q.deliveryLeadTimeDays} days`
-                              : 'N/A'}
-                          </b>{' '}
-                          · Terms: <b>{q.paymentTerms || 'N/A'}</b>
-                        </div>
-
-                        <Button
-                          type={q.isLowestOverall || isSelected ? 'primary' : 'default'}
-                          icon={isSelected ? <CheckCircleOutlined /> : <ShoppingCartOutlined />}
-                          block
-                          loading={awardingId === q.quotationId}
-                          disabled={isRejected || awardingId !== null}
-                          onClick={() => handleAwardAndConvertToPo(q)}
-                        >
-                          {isSelected ? 'Generate Draft PO' : 'Award & Generate PO'}
-                        </Button>
-                      </Space>
-                    </Card>
-                  </Badge.Ribbon>
-                </Col>
-              );
-            })}
-          </Row>
-
-          {/* Item-by-Item Side-by-Side Matrix */}
-          <div className="proc-matrix-wrap">
-            <Table
-              size="small"
-              bordered
-              pagination={false}
-              rowKey="itemId"
-              columns={matrixColumns}
-              dataSource={data.items}
-              scroll={{ x: 'max-content' }}
-            />
-          </div>
-        </Space>
-      )}
+            <div style={muted}>L1 compares quoted unit rates before discounts. Repeated lines use quantity-weighted rates and the longest lead time.
+              Line totals include line discounts. Without a common RFQ quantity, matching offered quantities are used.
+              Savings compare the highest and lowest eligible complete quoted totals.</div>
+          </div>}
     </DraggableResizableModal>
   );
-};
-
-export default QuotationComparisonModal;
+}

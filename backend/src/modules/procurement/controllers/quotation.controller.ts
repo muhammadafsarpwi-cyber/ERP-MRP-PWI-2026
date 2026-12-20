@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, HttpCode, HttpStatus, UseGuards, Req, UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { PermissionService } from '../../permission/services/permission.service';
 import { QuotationService } from '../services/quotation.service';
 import { CreateQuotationDto } from '../dto';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
@@ -18,7 +19,10 @@ import { buildActorContext } from '../utils/procurement-actor.util';
 @UseInterceptors(ProcurementAuditInterceptor)
 @ApiBearerAuth()
 export class QuotationController {
-  constructor(private readonly service: QuotationService) {}
+  constructor(
+    private readonly service: QuotationService,
+    private readonly permissions: PermissionService,
+  ) {}
 
   @Post()
   @UseGuards(PermissionGuard)
@@ -44,6 +48,21 @@ export class QuotationController {
       page: Number(page) || 1, limit: Number(limit) || 20, search, companyId: resolveScopedCompanyId(req, companyId), supplierId, rfqId, status, sortField, sortOrder,
     });
     return { success: true, ...result };
+  }
+
+  @Get('statement')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('procurement.quotation.view')
+  async statement(@Req() req: any, @Query('rfqId') rfqId?: string, @Query('ids') ids?: string) {
+    const data = await this.service.statement(resolveScopedCompanyId(req, req.query.companyId), rfqId, ids);
+    return { success: true, data };
+  }
+
+  @Get('statement-summary')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('procurement.quotation.view')
+  async summary(@Req() req: any) {
+    return { success: true, data: await this.service.statementSummary(resolveScopedCompanyId(req, req.query.companyId)) };
   }
 
   @Get('compare/:rfqId')
@@ -80,7 +99,7 @@ export class QuotationController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Select quotation as winning and reject competing bids' })
   async select(@Param('id') id: string, @Req() req: any) {
-    const quotation = await this.service.select(id, req?.erpUser?.id);
+    const quotation = await this.service.select(id, req?.erpUser?.id, resolveScopedCompanyId(req, req.query.companyId));
     return { success: true, data: quotation, message: 'Quotation selected and competing bids rejected' };
   }
 
@@ -90,7 +109,7 @@ export class QuotationController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Select/award quotation as winning (POST alias)' })
   async selectPost(@Param('id') id: string, @Req() req: any) {
-    const quotation = await this.service.select(id, req?.erpUser?.id);
+    const quotation = await this.service.select(id, req?.erpUser?.id, resolveScopedCompanyId(req, req.query.companyId));
     return { success: true, data: quotation, message: 'Quotation awarded and competing bids rejected' };
   }
 
@@ -100,7 +119,7 @@ export class QuotationController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Award quotation as winning' })
   async award(@Param('id') id: string, @Req() req: any) {
-    const quotation = await this.service.select(id, req?.erpUser?.id);
+    const quotation = await this.service.select(id, req?.erpUser?.id, resolveScopedCompanyId(req, req.query.companyId));
     return { success: true, data: quotation, message: 'Quotation awarded and competing bids rejected' };
   }
 
@@ -110,10 +129,12 @@ export class QuotationController {
   @ApiOperation({ summary: 'Convert winning quotation directly into a Draft Purchase Order' })
   async convertToPo(
     @Param('id') id: string,
-    @Body() body?: { warehouseId?: string; expectedDeliveryDate?: string; notes?: string },
+    @Body() body?: { warehouseId?: string; expectedDeliveryDate?: string; notes?: string; expectedUpdatedAt?: string },
     @Req() req?: any,
   ) {
-    const po = await this.service.convertToPo(id, body, req?.erpUser?.id);
+    const userId = req.erpUser.id;
+    const canAward = await this.permissions.checkUserPermission(userId, 'procurement.quotation.select');
+    const po = await this.service.convertToPo(id, body, userId, resolveScopedCompanyId(req, req.query.companyId), canAward);
     return { success: true, data: po, message: 'Draft Purchase Order created from quotation' };
   }
 
