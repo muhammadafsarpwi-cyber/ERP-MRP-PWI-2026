@@ -3,8 +3,21 @@ import { ConfigProvider, DatePicker, Form, Input, InputNumber, Segmented, Select
 import type { FormInstance } from 'antd';
 import type { Dayjs } from 'dayjs';
 import apiService from '../../services/api';
-import { ERPLineItems, ERPLine } from '../shared';
+import { DraggableResizableModal, ERPLineItems, ERPLine } from '../shared';
 import './EngineeringSheetForm.css';
+
+export function EngineeringSheetModal(props: React.ComponentProps<typeof DraggableResizableModal>) {
+  const { token } = theme.useToken();
+  return <DraggableResizableModal
+    {...props}
+    wrapClassName="engineering-sheet-window"
+    closable={false}
+    closeIcon={null}
+    allowMinimize
+    allowMaximize
+    styles={{ content: { '--sheet-frame': token.colorPrimary } as React.CSSProperties }}
+  />;
+}
 
 type DocumentProps = { form: FormInstance; rfq?: boolean; editing?: boolean };
 

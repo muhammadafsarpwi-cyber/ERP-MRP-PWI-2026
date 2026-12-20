@@ -17,8 +17,8 @@ import apiService from '../../services/api';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
-import { EngineeringSheetForm, SheetTitle } from '../../components/procurement/EngineeringSheetForm';
-import { ERPLine, DraggableResizableModal } from '../../components/shared';
+import { EngineeringSheetForm, EngineeringSheetModal, SheetTitle } from '../../components/procurement/EngineeringSheetForm';
+import { ERPLine } from '../../components/shared';
 
 interface Rfq {
   id: string;
@@ -606,7 +606,7 @@ const RfqManagement: React.FC = () => {
       </Card>
 
       {/* 1. Create/Edit RFQ Modal */}
-      <DraggableResizableModal
+      <EngineeringSheetModal
         title={<SheetTitle form={form} rfq editing={!!editingItem} />}
         minimizedTitle="Request for Quotation"
         open={modalVisible}
@@ -629,7 +629,7 @@ const RfqManagement: React.FC = () => {
               }))} />
           </Form.Item>
         </EngineeringSheetForm>
-      </DraggableResizableModal>
+      </EngineeringSheetModal>
 
       {/* 2. Enterprise Side-by-Side Quotation Comparison Matrix */}
       <QuotationComparisonModal
@@ -643,7 +643,7 @@ const RfqManagement: React.FC = () => {
       />
 
       {/* 3. Quick Enter Supplier Quotation Modal */}
-      <DraggableResizableModal
+      <EngineeringSheetModal
         title={<SheetTitle form={quoteForm} />}
         minimizedTitle="Supplier Quotation"
         open={quoteModalVisible}
@@ -662,7 +662,7 @@ const RfqManagement: React.FC = () => {
           <Form.Item name="rfqId" hidden><Input /></Form.Item>
           <Form.Item label="Request for quotation"><Input readOnly value={targetRfqForQuote?.rfqCode} /></Form.Item>
         </EngineeringSheetForm>
-      </DraggableResizableModal>
+      </EngineeringSheetModal>
     </div>
   );
 };

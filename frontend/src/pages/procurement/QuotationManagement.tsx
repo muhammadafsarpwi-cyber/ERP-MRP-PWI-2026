@@ -14,8 +14,8 @@ import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } fr
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
 import { formatDecimal } from '../../utils/numberFormat';
-import { EngineeringSheetForm, SheetTitle } from '../../components/procurement/EngineeringSheetForm';
-import { ERPLine, DraggableResizableModal } from '../../components/shared';
+import { EngineeringSheetForm, EngineeringSheetModal, SheetTitle } from '../../components/procurement/EngineeringSheetForm';
+import { ERPLine } from '../../components/shared';
 import { SourcingHeader, StatusTag, useSourcingSummary } from './SourcingRegister';
 import QuotationComparisonModal, { useAwardOrder } from './QuotationComparisonModal';
 import './procurementResponsive.css';
@@ -444,7 +444,7 @@ const QuotationManagement: React.FC = () => {
         pagination={{ current: page, total, pageSize, onChange: setPage, showSizeChanger: false }} />
       </Card>
 
-      <DraggableResizableModal
+      <EngineeringSheetModal
         title={<SheetTitle form={form} editing={!!editingItem} />}
         minimizedTitle="Supplier Quotation"
         open={modalVisible}
@@ -466,7 +466,7 @@ const QuotationManagement: React.FC = () => {
                 .map(r => ({ value: r.id, label: [r.rfqCode, r.title, r.status].filter(Boolean).join(' / ') }))} />
           </Form.Item>
         </EngineeringSheetForm>
-      </DraggableResizableModal>
+      </EngineeringSheetModal>
 
       <QuotationComparisonModal
         rfqId={compareRfqId}

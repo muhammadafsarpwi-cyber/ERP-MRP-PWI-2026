@@ -1,3 +1,19 @@
+/* The shared draggable window supplies the three controls and owns resizing. */
+.engineering-sheet-window .erp-draggable-modal .erp-draggable-modal-inner > .ant-modal-content {
+  box-sizing: border-box;
+  border: 3px solid var(--sheet-frame) !important;
+  border-radius: 14px !important;
+  overflow: hidden;
+}
+.engineering-sheet-window .ant-modal-content > .ant-modal-close { display: none !important; }
+.engineering-sheet-window .erp-btn-maximize > .anticon { display: none; }
+.engineering-sheet-window .erp-btn-maximize::before {
+  content: '\2922';
+  font-size: 18px;
+  line-height: 1;
+}
+.engineering-sheet-window .erp-btn-maximize[aria-label="Restore"]::before { content: '\2921'; }
+
 .erp-draggable-modal-title-text > div:has(.sheet-title) { flex-shrink: 1 !important; min-width: 0; }
 .sheet-title { min-width: 0; }
 .sheet-title > div { overflow: hidden; text-overflow: ellipsis; }

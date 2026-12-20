@@ -1,6 +1,7 @@
-import React, { useCallback, useState } from 'react';
-import { Button, Card, Col, Input, Row, Space, Tag, theme } from 'antd';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { Button, Card, Col, Input, Row, Tag, theme } from 'antd';
 import { ClockCircleOutlined, FileDoneOutlined, FileSearchOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, TrophyOutlined } from '@ant-design/icons';
+import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import apiService from '../../services/api';
 
 interface Summary { total: number; awaiting: number; received: number; awarded: number; converted: number }
@@ -42,6 +43,36 @@ interface Props {
 export function SourcingHeader({ rfq, summary, statuses, active, onStatus, onSearch, onRefresh, onCreate, children }: Props) {
   const { token } = theme.useToken();
   const [draft, setDraft] = useState('');
+  // The workspace keeps inactive registers mounted. Each owns only its own header.
+  const callbacks = useRef({ onCreate, onRefresh });
+  useLayoutEffect(() => {
+    callbacks.current = { onCreate, onRefresh };
+  }, [onCreate, onRefresh]);
+
+  useLayoutEffect(() => {
+    const tab = rfq ? '/procurement/rfqs' : '/procurement/quotations';
+    const header = useHeaderActions.getState();
+    header.claimActionsSlot(tab);
+    header.setHeaderTitle(rfq ? 'Request for Quotations' : 'Supplier Quotations', undefined, tab);
+    header.setHeaderActions([
+      {
+        key: 'create',
+        node: <Button type="primary" icon={<PlusOutlined />} onClick={() => callbacks.current.onCreate()}>
+          {rfq ? 'Create Request for Quotation' : 'Create Supplier Quotation'}
+        </Button>,
+      },
+      {
+        key: 'refresh',
+        node: <Button icon={<ReloadOutlined />} onClick={() => callbacks.current.onRefresh()}>Refresh</Button>,
+      },
+    ], tab);
+    return () => {
+      header.clearHeaderActions(tab);
+      header.clearHeaderTitle(tab);
+      header.releaseActionsSlot(tab);
+    };
+  }, [rfq]);
+
   const number = (n?: number) => n?.toLocaleString('en-PK') ?? '—';
   const metrics = [
     { name: 'Total RFQs', value: number(summary?.total), icon: <FileSearchOutlined /> },
@@ -51,16 +82,6 @@ export function SourcingHeader({ rfq, summary, statuses, active, onStatus, onSea
   ];
   const flex: React.CSSProperties = { display: 'flex', flexWrap: 'wrap', gap: 20, alignItems: 'center', justifyContent: 'space-between' };
   return <>
-    <div style={flex}>
-      <div>
-        <strong style={{ fontSize: token.fontSizeSM, letterSpacing: 1.4, color: token.colorPrimaryText }}>PROCUREMENT</strong>
-        <h2 style={{ margin: 0, color: token.colorText }}>{rfq ? 'Request for Quotations' : 'Supplier Quotations'}</h2>
-      </div>
-      <Space wrap>
-        <Button icon={<ReloadOutlined />} onClick={onRefresh}>Refresh</Button>
-        <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>{rfq ? 'Create RFQ' : 'Create Quotation'}</Button>
-      </Space>
-    </div>
     <Row gutter={[20, 20]}>
       {metrics.map(({ name, value, icon }, i) => <Col xs={12} lg={6} key={name}>
         <Card style={{ height: '100%', borderRadius: token.borderRadiusLG, boxShadow: token.boxShadowTertiary,
