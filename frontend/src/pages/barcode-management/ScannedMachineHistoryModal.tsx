@@ -1,5 +1,6 @@
+import LoadingState from '../../components/shared/LoadingState';
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Spin, Statistic, Table, Tabs, Tag, Typography, theme } from 'antd';
+import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Statistic, Table, Tabs, Tag, Typography, theme } from 'antd';
 import type { TableColumnsType, TableProps } from 'antd';
 import { PrinterOutlined, ToolOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
@@ -151,6 +152,7 @@ function HistoryTable<T extends { id: string }>({
     return <Alert type="error" showIcon message={error} action={<Button onClick={() => setAttempt(attempt + 1)}>Retry</Button>} />;
   }
 
+  if (loading) return <LoadingState size="large" title="Loading Machine History" />;
   return (
     <Table<T>
       rowKey="id"
@@ -158,9 +160,8 @@ function HistoryTable<T extends { id: string }>({
       scroll={{ x: 'max-content' }}
       columns={columns}
       dataSource={data.rows}
-      loading={loading}
       expandable={expandable}
-      locale={{ emptyText: loading ? null : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={empty} /> }}
+      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={empty} /> }}
       pagination={{
         current: paging.page,
         pageSize: paging.pageSize,
@@ -308,7 +309,7 @@ export function MachineLifecycleContent({ machineId, barcodeValue }: MachineLife
     return <Alert type="error" showIcon message={error} action={<Button onClick={() => setAttempt(attempt + 1)}>Retry</Button>} />;
   }
   if (!overview || overview.machine.id !== machineId) {
-    return <div role="status" style={{ textAlign: 'center', padding: token.paddingLG }}><Spin /> Loading machine history</div>;
+    return <LoadingState size="large" title="Loading Machine History" />;
   }
 
   const { machine, summary, access } = overview;

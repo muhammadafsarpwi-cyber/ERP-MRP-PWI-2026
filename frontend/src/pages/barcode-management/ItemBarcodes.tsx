@@ -1,11 +1,12 @@
 import React from 'react';
-import { Descriptions, Tag } from 'antd';
+import { Descriptions, Tag, theme } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
 import { formatBarcodeNumber } from './formatBarcodeNumber';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
 const ItemBarcodes: React.FC = () => {
+  const { token } = theme.useToken();
   const loadItemDetail = async (entityId: string) => {
     const res = await apiService.get<{ success: boolean; data: any }>(`/master-data/items/${entityId}`);
     return res.data;
@@ -16,9 +17,9 @@ const ItemBarcodes: React.FC = () => {
       <Descriptions.Item label="Item Code">{data.itemCode || '-'}</Descriptions.Item>
       <Descriptions.Item label="Item Name" span={2}>{data.name || '-'}</Descriptions.Item>
       <Descriptions.Item label="SKU">{data.sku || '-'}</Descriptions.Item>
-      <Descriptions.Item label="Type"><Tag color="blue">{data.itemType || '-'}</Tag></Descriptions.Item>
+      <Descriptions.Item label="Type"><Tag color={token.colorPrimary}>{data.itemType || '-'}</Tag></Descriptions.Item>
       <Descriptions.Item label="Status">
-        <Tag color={data.status === 'ACTIVE' ? 'green' : data.status === 'INACTIVE' ? 'red' : 'default'}>
+        <Tag color={data.status === 'ACTIVE' ? token.colorSuccess : data.status === 'INACTIVE' ? token.colorError : undefined}>
           {data.status || '-'}
         </Tag>
       </Descriptions.Item>

@@ -1,11 +1,12 @@
 import React from 'react';
-import { Descriptions, Tag } from 'antd';
+import { Descriptions, Tag, theme } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
 import { formatBarcodeNumber } from './formatBarcodeNumber';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
 const GatePassBarcodes: React.FC = () => {
+  const { token } = theme.useToken();
   const loadGatePassDetail = async (entityId: string) => {
     const res = await apiService.get<any>(`/sales/deliveries/${entityId}`);
     return res?.data || res;
@@ -21,12 +22,12 @@ const GatePassBarcodes: React.FC = () => {
         <Tag
           color={
             data.status === 'DELIVERED'
-              ? 'green'
+              ? token.colorSuccess
               : data.status === 'SHIPPED'
-              ? 'blue'
+              ? token.colorPrimary
               : data.status === 'DRAFT'
-              ? 'default'
-              : 'orange'
+              ? undefined
+              : token.colorWarning
           }
         >
           {data.status || '-'}

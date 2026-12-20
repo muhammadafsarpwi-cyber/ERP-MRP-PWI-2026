@@ -1,10 +1,11 @@
 import React from 'react';
-import { Descriptions, Tag } from 'antd';
+import { Descriptions, Tag, theme } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
 const JobCardBarcodes: React.FC = () => {
+  const { token } = theme.useToken();
   const loadJobCardDetail = async (entityId: string) => {
     const res = await apiService.get<{ success: boolean; data: any }>(`/master-data/maintenance/job-cards/${entityId}`);
     return res.data;
@@ -16,12 +17,12 @@ const JobCardBarcodes: React.FC = () => {
       <Descriptions.Item label="Machine">{data.machine?.name || '-'}</Descriptions.Item>
       <Descriptions.Item label="Type"><Tag>{data.maintenanceType || '-'}</Tag></Descriptions.Item>
       <Descriptions.Item label="Priority">
-        <Tag color={data.priority === 'HIGH' ? 'red' : data.priority === 'MEDIUM' ? 'orange' : 'blue'}>
+        <Tag color={data.priority === 'HIGH' ? token.colorError : data.priority === 'MEDIUM' ? token.colorWarning : token.colorPrimary}>
           {data.priority || '-'}
         </Tag>
       </Descriptions.Item>
       <Descriptions.Item label="Status">
-        <Tag color={data.currentStatus === 'COMPLETED' ? 'green' : data.currentStatus === 'IN_PROGRESS' ? 'blue' : 'default'}>
+        <Tag color={data.currentStatus === 'COMPLETED' ? token.colorSuccess : data.currentStatus === 'IN_PROGRESS' ? token.colorPrimary : undefined}>
           {data.currentStatus || '-'}
         </Tag>
       </Descriptions.Item>

@@ -1,10 +1,11 @@
 import React from 'react';
-import { Descriptions, Tag } from 'antd';
+import { Descriptions, Tag, theme } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
 const WarehouseBarcodes: React.FC = () => {
+  const { token } = theme.useToken();
   const loadWarehouseDetail = async (entityId: string) => {
     const res = await apiService.get<{ success: boolean; data: any }>(`/warehouses/${entityId}`);
     return res.data;
@@ -16,7 +17,7 @@ const WarehouseBarcodes: React.FC = () => {
       <Descriptions.Item label="Warehouse Name" span={2}>{data.name || '-'}</Descriptions.Item>
       <Descriptions.Item label="Type"><Tag>{data.warehouseType || '-'}</Tag></Descriptions.Item>
       <Descriptions.Item label="Status">
-        <Tag color={data.status === 'ACTIVE' ? 'green' : 'red'}>{data.status || '-'}</Tag>
+        <Tag color={data.status === 'ACTIVE' ? token.colorSuccess : token.colorError}>{data.status || '-'}</Tag>
       </Descriptions.Item>
       <Descriptions.Item label="Address" span={2}>{data.address || '-'}</Descriptions.Item>
       <Descriptions.Item label="City">{data.city || '-'}</Descriptions.Item>

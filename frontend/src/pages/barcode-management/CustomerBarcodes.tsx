@@ -1,10 +1,11 @@
 import React from 'react';
-import { Descriptions, Tag } from 'antd';
+import { Descriptions, Tag, theme } from 'antd';
 import EntityBarcodeList from './EntityBarcodeList';
 import { BarcodeEntityType } from './types';
 import { apiService } from '../../services/api';
 
 const CustomerBarcodes: React.FC = () => {
+  const { token } = theme.useToken();
   const loadCustomerDetail = async (entityId: string) => {
     const res = await apiService.get<{ success: boolean; data: any }>(`/customer/customers/${entityId}`);
     return res.data;
@@ -20,7 +21,7 @@ const CustomerBarcodes: React.FC = () => {
       <Descriptions.Item label="Address" span={2}>{data.addressLine1 || '-'}</Descriptions.Item>
       <Descriptions.Item label="City">{data.city || '-'}</Descriptions.Item>
       <Descriptions.Item label="Status">
-        <Tag color={data.status === 'ACTIVE' ? 'green' : 'red'}>{data.status || '-'}</Tag>
+        <Tag color={data.status === 'ACTIVE' ? token.colorSuccess : token.colorError}>{data.status || '-'}</Tag>
       </Descriptions.Item>
     </Descriptions>
   );
