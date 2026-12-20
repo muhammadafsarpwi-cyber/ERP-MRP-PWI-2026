@@ -13,7 +13,6 @@ import {
   Tooltip,
   Alert,
   Spin,
-  QRCode,
   Popover,
   theme,
 } from 'antd';
@@ -29,7 +28,8 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 import { apiService } from '../../services/api';
-import BarcodePrint from '../../components/shared/BarcodePrint';
+import EntityLabel, { EntityQr } from './EntityLabel';
+import { parseBarcodeInput } from '../../utils/barcodeUrl';
 import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import ScannedMachineHistoryModal from './ScannedMachineHistoryModal';
 import { BarcodeLookup, BarcodeRecord, BarcodeEntityType, ENTITY_TYPE_LABELS } from './types';
@@ -103,7 +103,12 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
     loadBarcodes();
   }, [loadBarcodes]);
 
-  const handleScanResult = async (barcodeValue: string) => {
+  const handleScanResult = async (input: string) => {
+    const barcodeValue = parseBarcodeInput(input)?.code;
+    if (!barcodeValue) {
+      message.warning('Scan a valid barcode or ERP link.');
+      return;
+    }
     try {
       const res = await apiService.get<{ success: boolean; data: BarcodeLookup }>(
         `/barcode-management/lookup/${encodeURIComponent(barcodeValue)}`
@@ -182,17 +187,17 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
         <Popover
           content={
             <div style={{ textAlign: 'center', padding: 8 }}>
-              <QRCode value={val} size={150} />
+              <EntityQr code={val} entityType={entityType} size={180} />
               <div style={{ marginTop: 8 }}>
                 <Text code style={{ fontSize: 11 }}>{val}</Text>
               </div>
             </div>
           }
           title="QR Code (Hover / Click)"
-          trigger="hover"
+          trigger={['hover', 'click']}
         >
           <div style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}>
-            <QRCode value={val} size={36} bordered={false} />
+            <EntityQr code={val} entityType={entityType} size={62} />
           </div>
         </Popover>
       ),
@@ -372,14 +377,13 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
       />
 
       {printData && (
-        <BarcodePrint
+        <EntityLabel entityType={entityType}
           open={printOpen}
           onClose={() => { setPrintOpen(false); setPrintData(null); }}
           itemCode={printData.code}
           itemName={printData.name}
           sku={printData.sku}
           barcode={printData.barcode}
-          initialFormat="BOTH"
         />
       )}
 

@@ -4,7 +4,7 @@ import type { TableColumnsType, TableProps } from 'antd';
 import { PrinterOutlined, ToolOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import { apiService } from '../../services/api';
-import BarcodePrint from '../../components/shared/BarcodePrint';
+import EntityLabel from './EntityLabel';
 import { DraggableResizableModal } from '../../components/shared';
 import { formatBarcodeNumber as quantity } from './formatBarcodeNumber';
 
@@ -412,7 +412,7 @@ export function MachineLifecycleContent({ machineId, barcodeValue }: MachineLife
         />
       </Card>
 
-      <BarcodePrint
+      <EntityLabel entityType="MACHINE"
         open={printOpen}
         onClose={() => setPrintOpen(false)}
         itemCode={machine.machineCode}

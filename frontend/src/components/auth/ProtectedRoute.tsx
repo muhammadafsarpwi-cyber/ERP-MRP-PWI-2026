@@ -1,4 +1,5 @@
 import React from 'react';
+import { BARCODE_SCAN_PATH } from '../../utils/barcodeUrl';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Result, Button, Spin } from 'antd';
 import { usePermission } from '../../hooks/usePermission';
@@ -32,7 +33,10 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
 
   if (!token) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    const login = location.pathname === BARCODE_SCAN_PATH
+      ? '/login?' + new URLSearchParams({ redirect: location.pathname + location.search + location.hash })
+      : '/login';
+    return <Navigate to={login} state={{ from: location }} replace />;
   }
 
   if (!isLoaded) {

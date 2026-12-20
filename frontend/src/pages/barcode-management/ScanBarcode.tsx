@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Card, Typography, Input, Button, Space, Alert, Result, Tag, Divider, QRCode, Row, Col, Table, theme } from 'antd';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Card, Typography, Input, Button, Space, Alert, type InputRef, Tag, Divider, Row, Col, Table, theme } from 'antd';
 import {
   ScanOutlined,
   SearchOutlined,
   ArrowRightOutlined,
   PrinterOutlined,
-  QrcodeOutlined,
   FileTextOutlined,
   CarOutlined,
   CheckCircleOutlined,
@@ -16,7 +15,9 @@ import {
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import BarcodeScanner from '../../components/shared/BarcodeScanner';
-import BarcodePrint from '../../components/shared/BarcodePrint';
+import EntityLabel, { EntityQr } from './EntityLabel';
+import { buildEntityQrUrl, parseBarcodeInput } from '../../utils/barcodeUrl';
+import { ItemProfile, MachineProfile, DocumentProfile, InvoiceAmounts } from './ScanProfiles';
 import { MachineLifecycleContent } from './ScannedMachineHistoryModal';
 import { apiService } from '../../services/api';
 import { productionUnitService } from '../../services/productionUnitService';
@@ -49,23 +50,9 @@ const ScanBarcode: React.FC = () => {
   const [printOpen, setPrintOpen] = useState(false);
   const scanRequest = useRef(0);
 
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const state = location.state as { barcode?: string; entityId?: string; entityType?: BarcodeEntityType } | null;
-    const code = params.get('code') || params.get('gatePass') || params.get('barcode') ||
-      params.get('entityId') || params.get('id') || state?.barcode || state?.entityId;
-    if (code) {
-      setSearchValue(code);
-      lookupBarcode(!location.search && !state?.barcode && state?.entityType === BarcodeEntityType.MACHINE
-        ? '/production/machines/' + code : code);
-    }
-  }, [location.search, location.state]);
-
-  const lookupBarcode = async (barcodeValue: string) => {
-    const code = barcodeValue.trim();
-    if (!code) return;
-    const request = ++scanRequest.current;
-    setLoading(true);
+  const input = useRef<InputRef>(null);
+  const closeScanner = useCallback(() => setScannerOpen(false), []);
+  const clearProfile = useCallback(() => {
     setError(null);
     setResult(null);
     setItemRecord(null);
@@ -75,6 +62,21 @@ const ScanBarcode: React.FC = () => {
     setProductionUnitRecord(null);
     setDispatchPackageRecord(null);
     setPrintOpen(false);
+  }, []);
+
+  const lookupBarcode = useCallback(async (barcodeValue: string) => {
+    const scan = parseBarcodeInput(barcodeValue);
+    const request = ++scanRequest.current;
+    clearProfile();
+    setLoading(true);
+    setSearchValue(scan?.code ?? '');
+    if (!scan) {
+      setLoading(false);
+      setError('Enter a barcode or a valid ERP scan link.');
+      return;
+    }
+    const { code, entityType } = scan;
+    requestAnimationFrame(() => input.current?.select());
 
     try {
       const response = await apiService.get<{ success: boolean; data: BarcodeLookup }>(
@@ -82,6 +84,10 @@ const ScanBarcode: React.FC = () => {
       );
       if (request !== scanRequest.current) return;
       const data = response.data;
+      if (entityType && Object.values(BarcodeEntityType).some(type => type === entityType) && data.entityType !== entityType) {
+        setError('The scanned type does not match the registered barcode.');
+        return;
+      }
       setResult(data);
 
       try {
@@ -106,8 +112,8 @@ const ScanBarcode: React.FC = () => {
           if (request === scanRequest.current && pkg?.id === data.entityId) setDispatchPackageRecord(pkg);
         }
       } catch {
-        if (request === scanRequest.current && data.entityType === BarcodeEntityType.GATE_PASS) {
-          setError('The gate pass was found, but its delivery details could not be loaded.');
+        if (request === scanRequest.current) {
+          setError('The record was found, but some details could not be loaded.');
         }
       }
     } catch (err: any) {
@@ -120,23 +126,64 @@ const ScanBarcode: React.FC = () => {
     } finally {
       if (request === scanRequest.current) setLoading(false);
     }
-  };
+  }, [clearProfile]);
 
-  const handleScan = (barcode: string) => {
-    setSearchValue(barcode);
-    lookupBarcode(barcode);
-  };
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const state = location.state as { barcode?: string; entityId?: string; entityType?: BarcodeEntityType } | null;
+    if (['code', 'gatePass', 'barcode', 'entityId', 'id'].some(key => params.has(key))) {
+      lookupBarcode(location.search);
+    } else if (state?.barcode) {
+      lookupBarcode(state.barcode);
+    } else if (state?.entityId) {
+      lookupBarcode(state.entityType ? buildEntityQrUrl(state.entityType, state.entityId) : state.entityId);
+    } else {
+      clearProfile();
+      setSearchValue('');
+      setLoading(false);
+    }
+    return () => { ++scanRequest.current; };
+  }, [location.search, location.state, lookupBarcode, clearProfile]);
 
-  const handleSearch = () => {
-    lookupBarcode(searchValue);
+  // Keyboard-wedge scanners send a short burst ending in Enter.
+  useEffect(() => {
+    if (scannerOpen || printOpen) return;
+    let buffer = '';
+    let last = 0;
+    const capture = (event: KeyboardEvent) => {
+      if (!input.current?.input?.getClientRects().length || document.hidden) return;
+      if (event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented ||
+          (event.target as HTMLElement)?.closest?.('input, textarea, [contenteditable], [role="dialog"]')) return;
+      if (event.timeStamp - last > 90) buffer = '';
+      last = event.timeStamp;
+      if (event.key === 'Enter' && buffer.length >= 3) {
+        event.preventDefault();
+        lookupBarcode(buffer);
+        buffer = '';
+      } else if (event.key.length === 1) buffer += event.key;
+    };
+    window.addEventListener('keydown', capture);
+    return () => window.removeEventListener('keydown', capture);
+  }, [lookupBarcode, scannerOpen, printOpen]);
+
+  const resetScan = () => {
+    ++scanRequest.current;
+    clearProfile();
+    setLoading(false);
+    setSearchValue('');
+    navigate(location.pathname, { replace: true });
+    input.current?.focus();
   };
 
   const handleNavigateToEntity = (openHistoryMode = true) => {
     if (!result) return;
-    const route = ENTITY_TYPE_ROUTES[result.entityType];
+    const route = result.entityType === BarcodeEntityType.JOB_CARD
+      ? ENTITY_TYPE_ROUTES[result.entityType] + '/' + result.entityId
+      : ENTITY_TYPE_ROUTES[result.entityType];
     if (route) {
       navigate(route, {
         state: {
+          productionEntryId: result.entityId,
           entityId: result.entityId,
           machineId: result.entityId,
           customerId: result.entityId,
@@ -188,7 +235,7 @@ const ScanBarcode: React.FC = () => {
       socNumber: socDisplay,
       dispatchSequence: record.dispatchSequence || '1st Dispatch (First Time)',
       date: record.deliveryDate ? new Date(record.deliveryDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Karachi' }) + ' PKT',
       partyName: record.companyName || record.customer?.companyName || record.customer?.name || 'Valued Customer',
       vehicleNumber: record.vehicleNo || record.vehicleNumber || record.trackingNumber || 'Company Vehicle Fleet',
       driverName: record.driverName || record.driver || 'Driver on Duty',
@@ -227,59 +274,72 @@ const ScanBarcode: React.FC = () => {
   const isCustomer = result?.entityType === BarcodeEntityType.CUSTOMER || (result?.entityType as any) === 'CUSTOMER';
 
   return (
-    <div>
-      <div style={{ marginBottom: 16 }}>
-        <Title level={4} style={{ margin: 0 }}>
-          <ScanOutlined style={{ marginRight: 8 }} />
-          Scan Barcode & QR Code
-        </Title>
-        <Text type="secondary">
-          Scan or enter any Barcode / QR Code to verify Outward Gate Passes, Machines, Items, or ERP records
-        </Text>
-      </div>
-
-      <Card style={{ marginBottom: 16 }}>
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Input
-              size="large"
-              placeholder="Enter or paste Barcode / QR code value (or scan Gate Pass QR)..."
-              value={searchValue}
-              onChange={(e) => setSearchValue(e.target.value)}
-              onPressEnter={handleSearch}
-              prefix={<SearchOutlined />}
-              style={{ flex: 1 }}
-            />
-            <Button
-              type="primary"
-              size="large"
-              onClick={handleSearch}
-              loading={loading}
-              icon={<SearchOutlined />}
-            >
-              Lookup
-            </Button>
-            <Button
-              size="large"
-              onClick={() => setScannerOpen(true)}
-              icon={<ScanOutlined />}
-            >
-              Scan with Camera
-            </Button>
-          </div>
-        </Space>
+    <div className="scan-hub">
+      <style>{`
+        .scan-hub { display:grid; gap:20px; grid-template-columns:minmax(0,1fr); font-variant-numeric:tabular-nums; }
+        .scan-hub .scan-panel { border-color:${token.colorBorderSecondary}; border-radius:18px; box-shadow:${token.boxShadowTertiary}; min-width:0; }
+        .scan-hub .scan-facts, .scan-hub .scan-head { display:flex; align-items:center; flex-wrap:wrap; gap:20px; }
+        .scan-hub .scan-facts { background:${token.colorFillAlter}; padding:16px 20px; border-radius:12px; }
+        .scan-hub .scan-facts b { margin-inline-start:6px; }
+        .scan-hub .scan-pair { display:grid; gap:20px; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); }
+        .scan-hub .scan-line { display:flex; justify-content:space-between; gap:16px; padding:12px 0; border-bottom:1px solid ${token.colorBorderSecondary}; }
+        .scan-hub .scan-line b { white-space:nowrap; }
+        .scan-hub .ant-table { font-variant-numeric:tabular-nums; }
+      `}</style>
+      <Card className="scan-panel" style={{ background: token.colorPrimaryBg }}>
+        <div className="scan-head">
+          <Title level={4} style={{ margin: 0 }}>Scan Barcode & QR Code</Title>
+          <Input ref={input} size="large" autoFocus allowClear value={searchValue}
+            style={{ flex: '1 1 280px', minWidth: 0 }} aria-label="Barcode or QR link"
+            placeholder="Scan or paste a code or link" onChange={e => setSearchValue(e.target.value)}
+            onPressEnter={() => lookupBarcode(searchValue)} />
+          <Space wrap>
+            <Button size="large" icon={<SearchOutlined />} loading={loading} onClick={() => lookupBarcode(searchValue)}>Look Up</Button>
+            <Button size="large" type="primary" icon={<ScanOutlined />} onClick={() => setScannerOpen(true)}>Scan with Camera</Button>
+          </Space>
+        </div>
       </Card>
 
+      {loading && !result && <Card className="scan-panel" loading />}
       {error && (
         <Alert
           type="warning"
           showIcon
-          message="Code Not Found"
+          message={result ? 'Partial Details' : 'Scan Unavailable'}
           description={error}
           style={{ marginBottom: 16 }}
           closable
           onClose={() => setError(null)}
         />
+      )}
+
+      {result && (
+        <Card className="scan-panel" style={{ borderTop: '4px solid ' + token.colorPrimary }}>
+          <div className="scan-head">
+            <EntityQr entityType={result.entityType} code={result.barcodeValue || result.entityId} size={140} />
+            <div style={{ flex: '1 1 280px', minWidth: 0, overflowWrap: 'anywhere' }}>
+              <Space wrap>
+                <Text strong style={{ color: token.colorPrimaryText, textTransform: 'uppercase', letterSpacing: 1 }}>
+                  {ENTITY_TYPE_LABELS[result.entityType]}
+                </Text>
+                {result.status && <Tag>Barcode · {result.status}</Tag>}
+                {isItem && itemRecord?.status && <Tag>{itemRecord.status}</Tag>}
+              </Space>
+              <Title level={3} style={{ margin: '6px 0' }}>{result.entityLabel || result.entityCode || result.barcodeValue}</Title>
+              <Text type="secondary">{Array.from(new Set([result.entityCode, result.barcodeValue].filter(Boolean))).join(' · ')}</Text>
+              <div style={{ marginTop: 16 }}>
+                <Space wrap>
+                  {(isItem || isCustomer) && <Button type="primary" icon={<HistoryOutlined />} onClick={() => handleNavigateToEntity(true)}>
+                    {isItem ? 'View Complete Item History' : 'View Customer History'}
+                  </Button>}
+                  <Button icon={<ArrowRightOutlined />} onClick={() => handleNavigateToEntity(false)}>Open {ENTITY_TYPE_LABELS[result.entityType]}</Button>
+                  <Button icon={<PrinterOutlined />} onClick={() => setPrintOpen(true)}>Print Label</Button>
+                  {!gatePassRecord && !isProdUnit && !isPackage && <Button onClick={resetScan}>Scan Another</Button>}
+                </Space>
+              </div>
+            </div>
+          </div>
+        </Card>
       )}
 
       {/* Special Outward Gate Pass Scanned Details Card */}
@@ -310,8 +370,8 @@ const ScanBarcode: React.FC = () => {
                 <Tag color={token.colorWarning} style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
                   OUTWARD GATE PASS
                 </Tag>
-                <Tag color="green" icon={<CheckCircleOutlined />}>
-                  OFFICIAL SECURITY PERMIT VERIFIED
+                <Tag color={token.colorPrimary}>
+                  {gatePassRecord.status || "Delivery record"}
                 </Tag>
               </Space>
               <div style={{ fontSize: 18, fontWeight: 800, color: token.colorTextHeading, marginTop: 4 }}>
@@ -339,11 +399,7 @@ const ScanBarcode: React.FC = () => {
               </Button>
               <Button
                 size="large"
-                onClick={() => {
-                  setResult(null);
-                  setGatePassRecord(null);
-                  setSearchValue('');
-                }}
+                onClick={resetScan}
               >
                 Scan Another
               </Button>
@@ -359,9 +415,9 @@ const ScanBarcode: React.FC = () => {
                 </Text>
                 <Space direction="vertical" size={4} style={{ width: '100%' }}>
                   <div><Text strong>Delivery Note #:</Text> <Text strong>{gatePassRecord.deliveryNumber || '-'}</Text></div>
-                  <div><Text strong>Customer PO #:</Text> <Tag color="gold" style={{ fontWeight: 700 }}>{gatePassRecord.customerPo || gatePassRecord.poNumber || '-'}</Tag></div>
-                  <div><Text strong>Primary SOC #:</Text> <Tag color="blue" style={{ fontWeight: 700 }}>{gatePassRecord.salesOrderNumber || gatePassRecord.salesOrder?.orderNumber || (gatePassRecord.salesOrderId ? `SOC-${gatePassRecord.salesOrderId.slice(0, 8)}` : '-')}</Tag></div>
-                  <div><Text strong>Dispatch Sequence:</Text> <Tag color="purple">{gatePassRecord.dispatchSequence || '1st Dispatch (First Time)'}</Tag></div>
+                  <div><Text strong>Customer PO #:</Text> <Tag color={token.colorWarning} style={{ fontWeight: 700 }}>{gatePassRecord.customerPo || gatePassRecord.poNumber || '-'}</Tag></div>
+                  <div><Text strong>Primary SOC #:</Text> <Tag color={token.colorInfo} style={{ fontWeight: 700 }}>{gatePassRecord.salesOrderNumber || gatePassRecord.salesOrder?.orderNumber || (gatePassRecord.salesOrderId ? `SOC-${gatePassRecord.salesOrderId.slice(0, 8)}` : '-')}</Tag></div>
+                  <div><Text strong>Dispatch Sequence:</Text> <Tag color={token.colorPrimary}>{gatePassRecord.dispatchSequence || '1st Dispatch (First Time)'}</Tag></div>
                   <div><Text strong>Date & Time:</Text> <Text>{gatePassRecord.deliveryDate ? new Date(gatePassRecord.deliveryDate).toLocaleDateString() : new Date().toLocaleDateString()}</Text></div>
                 </Space>
               </div>
@@ -477,17 +533,17 @@ const ScanBarcode: React.FC = () => {
                 <Tag color={token.colorInfo} style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
                   PRODUCTION UNIT / COIL
                 </Tag>
-                <Tag color="green" icon={<CheckCircleOutlined />}>
+                <Tag color={token.colorSuccess} icon={<CheckCircleOutlined />}>
                   PHYSICAL COIL VERIFIED
                 </Tag>
                 <Tag
                   color={
                     productionUnitRecord.status === 'PRODUCED' || productionUnitRecord.status === 'GENERATED'
-                      ? 'blue'
+                      ? token.colorInfo
                       : productionUnitRecord.status === 'IN_PACKAGE'
-                      ? 'purple'
+                      ? token.colorPrimary
                       : productionUnitRecord.status === 'DISPATCHED'
-                      ? 'green'
+                      ? token.colorSuccess
                       : 'default'
                   }
                   style={{ fontWeight: 700 }}
@@ -509,7 +565,9 @@ const ScanBarcode: React.FC = () => {
                 style={{ background: token.colorInfo, borderColor: token.colorInfo, fontWeight: 700 }}
                 onClick={() => {
                   printProductionUnitLabels({
-                    units: [productionUnitRecord],
+                    units: [{ ...productionUnitRecord, qrPayload: buildEntityQrUrl(
+                      BarcodeEntityType.PRODUCTION_UNIT, result?.barcodeValue || productionUnitRecord.unitSerialNo,
+                    ) }],
                     template: productionUnitRecord.labelTemplate || 'PVC_COIL',
                     presetKey: 'ROLL_100x50',
                   });
@@ -538,11 +596,7 @@ const ScanBarcode: React.FC = () => {
               </Button>
               <Button
                 size="large"
-                onClick={() => {
-                  setResult(null);
-                  setProductionUnitRecord(null);
-                  setSearchValue('');
-                }}
+                onClick={resetScan}
               >
                 Scan Another
               </Button>
@@ -572,7 +626,7 @@ const ScanBarcode: React.FC = () => {
                   </div>
                   <div>
                     <Text strong>Item Code / SKU:</Text>{' '}
-                    <Tag color="blue">{productionUnitRecord.item?.itemCode || productionUnitRecord.itemCode || '-'}</Tag>
+                    <Tag color={token.colorInfo}>{productionUnitRecord.item?.itemCode || productionUnitRecord.itemCode || '-'}</Tag>
                   </div>
                   <div>
                     <Text strong>Batch / Lot #:</Text> <Text>{productionUnitRecord.batchNo || '-'}</Text>
@@ -687,16 +741,16 @@ const ScanBarcode: React.FC = () => {
                 <Tag color={token.colorSuccess} style={{ fontSize: 13, padding: '3px 8px', fontWeight: 800 }}>
                   DISPATCH PACKAGE
                 </Tag>
-                <Tag color="green" icon={<CheckCircleOutlined />}>
+                <Tag color={token.colorSuccess} icon={<CheckCircleOutlined />}>
                   PACKAGE VERIFIED
                 </Tag>
                 <Tag
                   color={
                     dispatchPackageRecord.status === 'FINALIZED'
-                      ? 'purple'
+                      ? token.colorPrimary
                       : dispatchPackageRecord.status === 'DISPATCHED'
-                      ? 'green'
-                      : 'blue'
+                      ? token.colorSuccess
+                      : token.colorInfo
                   }
                 >
                   {dispatchPackageRecord.status || 'OPEN'}
@@ -719,11 +773,7 @@ const ScanBarcode: React.FC = () => {
               </Button>
               <Button
                 size="large"
-                onClick={() => {
-                  setResult(null);
-                  setDispatchPackageRecord(null);
-                  setSearchValue('');
-                }}
+                onClick={resetScan}
               >
                 Scan Another
               </Button>
@@ -752,7 +802,7 @@ const ScanBarcode: React.FC = () => {
                     <Text strong>Sales Order #:</Text> <Text>{dispatchPackageRecord.salesOrderNo || '-'}</Text>
                   </div>
                   <div>
-                    <Text strong>Gate Pass #:</Text> <Tag color="gold">{dispatchPackageRecord.gatePassNo || '-'}</Tag>
+                    <Text strong>Gate Pass #:</Text> <Tag color={token.colorWarning}>{dispatchPackageRecord.gatePassNo || '-'}</Tag>
                   </div>
                   <div>
                     <Text strong>Total Packed Coils:</Text>{' '}
@@ -812,161 +862,17 @@ const ScanBarcode: React.FC = () => {
         </Card>
       )}
 
-      {/* General Resolved Card (for Items, Machines, Customers, etc.) */}
-      {result && !isMachine && !isGatePass && !isProdUnit && !isPackage && (
-        <Card style={{ background: token.colorBgContainer, borderColor: token.colorBorderSecondary }}>
-          <Result
-            status="success"
-            title="Barcode / QR Code Resolved"
-            subTitle={`Found ${ENTITY_TYPE_LABELS[result.entityType] || result.entityType}: ${result.entityCode || result.entityLabel || result.barcodeValue}`}
-            extra={[
-              isItem && (
-                <Button
-                  type="primary"
-                  key="item-history"
-                  icon={<HistoryOutlined />}
-                  style={{ background: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 700 }}
-                  onClick={() => handleNavigateToEntity(true)}
-                >
-                  View Complete Item History
-                </Button>
-              ),
-              isCustomer && (
-                <Button
-                  type="primary"
-                  key="customer-history"
-                  icon={<HistoryOutlined />}
-                  style={{ background: token.colorPrimary, borderColor: token.colorPrimary, fontWeight: 700 }}
-                  onClick={() => handleNavigateToEntity(true)}
-                >
-                  View Customer 360 & Ledger History
-                </Button>
-              ),
-              <Button type="default" key="print" icon={<PrinterOutlined />} onClick={() => setPrintOpen(true)}>
-                Print Label
-              </Button>,
-              <Button type="default" key="navigate" onClick={() => handleNavigateToEntity(false)}>
-                {result.entityType === BarcodeEntityType.SUPPLIER
-                  ? 'Open Suppliers'
-                  : result.entityType === BarcodeEntityType.INVOICE
-                  ? 'Open Sales Invoices'
-                  : 'Open ' + (ENTITY_TYPE_LABELS[result.entityType] || result.entityType) + ' Master'} <ArrowRightOutlined />
-              </Button>,
-              <Button
-                key="scan-another"
-                onClick={() => {
-                  setResult(null);
-                  setItemRecord(null);
-                  setSearchValue('');
-                }}
-              >
-                Scan Another
-              </Button>,
-            ].filter(Boolean)}
-          >
-            <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
-              <Col xs={24} md={16}>
-                <div
-                  style={{
-                    textAlign: 'left',
-                    background: token.colorFillAlter,
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    padding: 16,
-                    borderRadius: 8,
-                    height: '100%',
-                  }}
-                >
-                  <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                    <div><Text strong>Scanned Code:</Text> <Text code style={{ fontSize: 13 }}>{result.barcodeValue}</Text></div>
-                    <div><Text strong>Entity Type:</Text> <Tag color="blue">{ENTITY_TYPE_LABELS[result.entityType] || result.entityType}</Tag></div>
-                    {result.entityCode && <div><Text strong>Entity Code:</Text> <Text strong>{result.entityCode}</Text></div>}
-                    {result.entityLabel && <div><Text strong>Name / Label:</Text> <Text>{result.entityLabel}</Text></div>}
-                    <div><Text strong>Barcode Status:</Text> <Tag color={result.status === 'ACTIVE' ? 'green' : 'red'}>{result.status}</Tag></div>
-
-                    {invoiceRecord && <InvoiceBarcodeDetails invoice={invoiceRecord} />}
-                    {supplierRecord && <SupplierBarcodeDetails supplier={supplierRecord} />}
-
-                    {isItem && (
-                      <>
-                        {itemRecord?.category && (
-                          <div>
-                            <Text strong>Category:</Text> <Tag color="cyan">{itemRecord.category?.name || itemRecord.category}</Tag>
-                          </div>
-                        )}
-                        {itemRecord?.unitOfMeasure && (
-                          <div>
-                            <Text strong>Unit of Measure:</Text> <Text>{itemRecord.uom?.name || itemRecord.unitOfMeasure}</Text>
-                          </div>
-                        )}
-                        {itemRecord?.currentStock != null && (
-                          <div>
-                            <Text strong>Current Stock:</Text>{' '}
-                            <Tag color={token.colorSuccess} style={{ fontWeight: 700 }}>
-                              {formatBarcodeNumber(itemRecord.currentStock, itemRecord.uom?.code || itemRecord.unitOfMeasure)}
-                            </Tag>
-                          </div>
-                        )}
-                        <Alert
-                          type="success"
-                          showIcon
-                          icon={<HistoryOutlined />}
-                          message="Direct Item History Available"
-                          description="Click 'View Complete Item History' to instantly open this item's full movement history, stock ledger, production consumption, and batch adjustments."
-                          style={{ marginTop: 12 }}
-                        />
-                      </>
-                    )}
-
-                    {isCustomer && (
-                      <Alert
-                        type="info"
-                        showIcon
-                        message="Customer 360 & Statement Available"
-                        description="Click 'View Customer 360 & Ledger History' to inspect outstanding balance, order history, deliveries, and payment ledger."
-                        style={{ marginTop: 12 }}
-                      />
-                    )}
-                  </Space>
-                </div>
-              </Col>
-
-              <Col xs={24} md={8}>
-                <div
-                  style={{
-                    textAlign: 'center',
-                    background: token.colorFillAlter,
-                    padding: 16,
-                    borderRadius: 8,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    height: '100%',
-                  }}
-                >
-                  <Text strong style={{ fontSize: 12 }}>
-                    <QrcodeOutlined style={{ marginRight: 6 }} />
-                    QR Code Preview
-                  </Text>
-                  <div style={{ background: token.colorBgContainer, padding: 10, borderRadius: 8, display: 'inline-flex', justifyContent: 'center', alignItems: 'center', boxShadow: token.boxShadowTertiary }}>
-                    <QRCode
-                      value={result.barcodeValue}
-                      size={120}
-                      type="svg"
-                      color={token.colorText}
-                      bgColor={token.colorBgContainer}
-                      bordered={false}
-                    />
-                  </div>
-                  <Text code style={{ fontSize: 11 }}>{result.barcodeValue}</Text>
-                </div>
-              </Col>
-            </Row>
-          </Result>
-        </Card>
-      )}
-
+      {result && isItem && <ItemProfile id={result.entityId} item={itemRecord} />}
+      {result && [BarcodeEntityType.JOB_CARD, BarcodeEntityType.CUSTOMER, BarcodeEntityType.PRODUCTION_ENTRY].includes(result.entityType)
+        && <DocumentProfile record={result} />}
+      {invoiceRecord && <Card className="scan-panel" title="Invoice Details">
+        <InvoiceBarcodeDetails invoice={invoiceRecord} />
+        <InvoiceAmounts invoice={invoiceRecord} />
+      </Card>}
+      {supplierRecord && <Card className="scan-panel" title="Supplier Profile">
+        <SupplierBarcodeDetails supplier={supplierRecord} />
+      </Card>}
+      {isMachine && result && <MachineProfile id={result.entityId} />}
       {isMachine && result && (
         <MachineLifecycleContent
           key={result.entityId}
@@ -975,7 +881,7 @@ const ScanBarcode: React.FC = () => {
         />
       )}
 
-      {!result && !error && (
+      {!result && !error && !loading && (
         <Card>
           <div style={{ textAlign: 'center', padding: '40px 0' }}>
             <ScanOutlined style={{ fontSize: 48, color: token.colorTextTertiary, marginBottom: 16 }} />
@@ -1000,20 +906,19 @@ const ScanBarcode: React.FC = () => {
       {/* Camera / Photo Scanner */}
       <BarcodeScanner
         open={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onScan={handleScan}
+        onClose={closeScanner}
+        onScan={lookupBarcode}
         title="Scan ERP Barcode / QR Code"
       />
 
       {/* Print Modal */}
-      {result && !isMachine && !isGatePass && (
-        <BarcodePrint
+      {result && (
+        <EntityLabel entityType={result.entityType}
           open={printOpen}
           onClose={() => setPrintOpen(false)}
           itemCode={result.entityCode || result.entityId}
           itemName={result.entityLabel || ENTITY_TYPE_LABELS[result.entityType]}
           barcode={result.barcodeValue}
-          initialFormat="BOTH"
         />
       )}
     </div>

@@ -9,6 +9,7 @@ import {
   GlobalOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
+import { BARCODE_SCAN_PATH } from '../../utils/barcodeUrl';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
 import { prefetchAllLookups } from '../../services/lookupsCache';
@@ -67,6 +68,14 @@ const Login: React.FC = () => {
 
   const navigate = useNavigate();
   const location = useLocation();
+  const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
+  const redirect = new URLSearchParams(location.search).get('redirect');
+  // Allow only the local scanner path. Keep the original encoded query intact.
+  const scanReturn = redirect?.split(/[?#]/, 1)[0] === BARCODE_SCAN_PATH
+    ? redirect
+    : from?.pathname === BARCODE_SCAN_PATH
+      ? BARCODE_SCAN_PATH + (from.search || '') + (from.hash || '')
+      : undefined;
   const [redirecting] = useState(() => {
     const token = localStorage.getItem('token');
     const stored = localStorage.getItem('erp_user');
@@ -112,7 +121,7 @@ const Login: React.FC = () => {
     if (process.env.NODE_ENV !== 'test') {
       try {
         const welcomePassed = sessionStorage.getItem('pwi_welcome_passed');
-        if (!welcomePassed) {
+        if (!welcomePassed && !scanReturn) {
           navigate('/', { replace: true });
           return;
         }
@@ -122,7 +131,7 @@ const Login: React.FC = () => {
     }
 
     if (redirecting) {
-      navigate('/dashboard', { replace: true });
+      navigate(scanReturn ?? '/dashboard', { replace: true });
     } else if (process.env.NODE_ENV !== 'test') {
       // Pre-warm backend container and reflect real health status
       apiService
@@ -130,7 +139,7 @@ const Login: React.FC = () => {
         .then(() => setServerOnline(true))
         .catch(() => setServerOnline(false));
     }
-  }, [redirecting, navigate]);
+  }, [redirecting, navigate, scanReturn]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.getModifierState && e.getModifierState('CapsLock')) {
@@ -170,11 +179,12 @@ const Login: React.FC = () => {
 
     const userPerms: string[] = Array.isArray(activeUser?.permissions) ? activeUser.permissions : [];
     const fallbackRoute = getFirstPermittedRoute((code) => userPerms.includes(code));
-    const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
-    const destination =
-      from && from.startsWith('/') && from !== '/login' && !from.startsWith('/forgot')
-        ? from
-        : fallbackRoute;
+    const path = from?.pathname;
+    const destination = scanReturn ?? (
+      path && path.startsWith('/') && !path.startsWith('//') && path !== '/login' && !path.startsWith('/forgot')
+        ? path
+        : fallbackRoute
+    );
     navigate(destination, { replace: true });
   };
 
