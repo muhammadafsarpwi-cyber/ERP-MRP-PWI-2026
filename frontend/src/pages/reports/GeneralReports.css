@@ -1874,3 +1874,31 @@
     transition: none;
   }
 }
+
+.live-report-header, .live-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.live-report-actions { max-width: 100%; }
+.live-report-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+}
+.live-report-bar strong { text-align: right; }
+.live-report .reports-kpi-card { display: grid; align-content: center; gap: 10px; }
+.live-report .reports-kpi-card:first-child { --kpi-color: var(--report-colorPrimary); }
+.live-report .reports-kpi-value { color: var(--report-colorText); }
+.live-report .reports-data-table { overflow-x: auto; }
+.live-report .ant-table-cell { white-space: nowrap; }
+@media print {
+  .live-report .reports-data-table { overflow: visible; }
+  .live-report .ant-table-cell { white-space: normal; font-size: 9px; }
+  .live-report tr { break-inside: avoid; }
+}

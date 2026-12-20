@@ -1,3 +1,6 @@
+import { LiveReport } from './LiveReport';
+import { LiveId, reportNames } from './liveReportModel';
+import { readPages } from './reportData';
 import { activeDivisions, reportDivisions, rowDivision } from './reportDivisions';
 import { downloadReportWorkbook } from './reportWorkbook';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
@@ -26,7 +29,6 @@ import {
   getFiscalQuarterInfo,
   getPreviousFiscalQuarterInfo,
 } from '../../utils/fiscalYear';
-import apiService from '../../services/api';
 import dashboardService from '../../services/dashboardService';
 import { formatDecimal } from '../../utils/numberFormat';
 import { calcActualKg } from '../../utils/productionWeight';
@@ -41,7 +43,6 @@ import {
 import { usePermission } from '../../hooks/usePermission';
 import { reportText, reportOptions, reportRows, productionRow } from './reportValues';
 import './GeneralReports.css';
-import { hasRawWord } from '../../utils/rawMaterialName';
 
 // ==========================================
 // TYPES & DATA DEFINITIONS
@@ -65,33 +66,7 @@ export type ReportId =
   | 'prod_target_vs_actual'
   | 'prod_scrap'
   | 'prod_item'
-  // Sales
-  | 'sales_overview'
-  | 'sales_product'
-  | 'sales_customer'
-  | 'sales_bill_profit'
-  | 'sales_party_pl'
-  | 'sales_category'
-  | 'sales_hsn'
-  | 'sales_party_groups'
-  // Receivables & Payables
-  | 'rec_aging'
-  | 'pay_aging'
-  | 'supplier_statement'
-  | 'payments_ledger'
-  // Purchases & Expenses
-  | 'purchases'
-  | 'expenses'
-  // Inventory
-  | 'inv_stock'
-  | 'inv_valuation'
-  | 'inv_movement'
-  | 'inv_batches'
-  // Finance
-  | 'fin_pl'
-  | 'fin_balance'
-  | 'fin_cashflow'
-  | 'fin_daybook';
+  | LiveId;
 
 export type TimeframePreset = 'all' | 'today' | 'this_week' | 'this_month' | 'last_month' | 'this_quarter' | 'last_quarter' | 'this_year' | 'custom';
 
@@ -145,26 +120,14 @@ export interface RealProductionEntry {
 
 /**
  * Calculates authoritative actual weight in KG for any production entry row.
- * Respects item master per-piece/per-meter weight or fallback standard conversions.
+ * Use only the recorded weight and item-master conversion factors.
  */
 export const calcEntryActualKg = (r: RealProductionEntry): number => {
-  if (typeof r.actualKg === 'number' && !isNaN(r.actualKg) && r.actualKg > 0) return r.actualKg;
-  const dept = reportText(r.departmentName).toLowerCase();
+  if (r.actualKg != null && Number.isFinite(r.actualKg)) return r.actualKg;
   const uom = reportText(r.uomCode).toUpperCase();
 
-  if (uom === 'KG' || uom === 'KGS' || dept.includes('flatten') || hasRawWord(dept)) {
-    return r.actualQuantity;
-  }
-  if (uom.includes('GROSS') || dept.includes('spoke packing') || dept.includes('pack')) {
-    const w = r.weightPerPiece || 0.01049;
-    return Math.round(r.actualQuantity * 144 * w * 100) / 100;
-  }
-  if (dept.includes('spiral') || dept.includes('pvc')) {
-    const w = r.weightPerMeter || (dept.includes('spiral') ? 0.045 : 0.022);
-    return Math.round(r.actualQuantity * w * 100) / 100;
-  }
-  const w = r.weightPerPiece || 0.01049;
-  return Math.round(r.actualQuantity * w * 100) / 100;
+  if (uom === 'GRS' || uom === 'GROSS') return r.actualQuantity * 144 * Number(r.weightPerPiece ?? 0);
+  return calcActualKg(uom, r.actualQuantity, r.weightPerPiece, r.weightPerMeter) ?? 0;
 };
 
 /**
@@ -215,23 +178,6 @@ export const calcAccurateTargetForList = (
   return totalTarget;
 };
 
-// Real Sales Invoice structure mapped from Supabase `erp_sales.sales_invoices`
-export interface RealSalesInvoice {
-  divisionId?: string;
-  id: string;
-  invoiceNo: string;
-  customerName: string;
-  customerCode?: string;
-  invoiceDate: string;
-  dueDate: string;
-  subtotal: number;
-  taxAmount: number;
-  totalAmount: number;
-  paidAmount: number;
-  dueAmount: number;
-  status: 'Paid' | 'Pending' | 'Partial' | 'Draft';
-}
-
 export interface BarChartItem {
   id: string;
   label: string;
@@ -258,15 +204,6 @@ export const getShortDeptLabel = (dept: string): string => {
   if (d.includes('pvc')) return 'PVC';
   return reportText(dept).split(' ')[0] || reportText(dept);
 };
-
-export interface MasterMachineDef {
-  machineNo: string;
-  machineName: string;
-  department: string;
-  divisionName: string;
-  unit: string;
-  standardCapacityPerShift: number;
-}
 
 // Canonical Process Sequence Step Definition
 export interface PipelineStep {
@@ -315,129 +252,6 @@ export const getDivisionPipelineKey = (divisionIdOrName: string): string => {
   if (s === 'd1000000-0000-0000-0000-000000000001' || s.includes('spoke')) return 'spoke';
   return 'default';
 };
-
-// Canonical Database Departments Registry
-export const SEEDED_DEPARTMENTS: Array<{ id: string; name: string; division_id?: string | null; divisionId?: string | null }> = [
-  // Spoke Division (d1000000-0000-0000-0000-000000000001)
-  { id: 'd3000000-0000-0000-0000-000000000001', name: 'Straightener', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000002', name: 'Swagging', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000003', name: 'Spoke', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000004', name: 'Header', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000005', name: 'Nipple', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000006', name: 'Spoke Plating', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000007', name: 'Nipple Plating', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000008', name: 'Spoke Packing', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'd3000000-0000-0000-0000-000000000009', name: 'Facility Maintenance', division_id: 'd1000000-0000-0000-0000-000000000001' },
-  { id: 'f8312f0c-ba1e-401a-80cd-43d6b5cc8c05', name: 'SPI Stores', division_id: 'd1000000-0000-0000-0000-000000000001' },
-
-  // Control Cable Division (d1000000-0000-0000-0000-000000000002)
-  { id: 'd3000000-0000-0000-0000-000000000010', name: 'Flattening', division_id: 'd1000000-0000-0000-0000-000000000002' },
-  { id: 'd3000000-0000-0000-0000-000000000011', name: 'Spiral', division_id: 'd1000000-0000-0000-0000-000000000002' },
-  { id: 'd3000000-0000-0000-0000-000000000012', name: 'PVC', division_id: 'd1000000-0000-0000-0000-000000000002' },
-  { id: '5676c09a-f334-43a8-8309-f43d99e01320', name: 'Cutting & Packing', division_id: 'd1000000-0000-0000-0000-000000000002' },
-  { id: 'd3000000-0000-0000-0000-000000000013', name: 'Packing', division_id: 'd1000000-0000-0000-0000-000000000002' },
-  { id: '4dec9c7a-daba-42c2-8502-71b2d2ed666c', name: 'CCD Dispatch', division_id: 'd1000000-0000-0000-0000-000000000002' },
-  { id: 'd8cf64a6-ebfc-4a94-a807-4960d3166752', name: 'CCD Stores', division_id: 'd1000000-0000-0000-0000-000000000002' },
-];
-
-// Canonical Master Machines across plant divisions
-export const MASTER_MACHINES: MasterMachineDef[] = [
-  // 1. Flattening Department (Control Cable Division) - Unit: kg
-  { machineNo: 'FL-01', machineName: 'Flattening Machine 01', department: 'Flattening', divisionName: 'Control Cable Division', unit: 'kg', standardCapacityPerShift: 1200 },
-  { machineNo: 'FL-02', machineName: 'Flattening Machine 02', department: 'Flattening', divisionName: 'Control Cable Division', unit: 'kg', standardCapacityPerShift: 1200 },
-  { machineNo: 'FT-01', machineName: 'Flattening Machine FT-01', department: 'Flattening', divisionName: 'Control Cable Division', unit: 'kg', standardCapacityPerShift: 1500 },
-  { machineNo: 'FT-02', machineName: 'Flattening Machine FT-02', department: 'Flattening', divisionName: 'Control Cable Division', unit: 'kg', standardCapacityPerShift: 1500 },
-  { machineNo: 'FT-03', machineName: 'Flattening Machine FT-03', department: 'Flattening', divisionName: 'Control Cable Division', unit: 'kg', standardCapacityPerShift: 1500 },
-  { machineNo: 'FT-04', machineName: 'Flattening Machine FT-04', department: 'Flattening', divisionName: 'Control Cable Division', unit: 'kg', standardCapacityPerShift: 1500 },
-  { machineNo: 'FT-05', machineName: 'Flattening Machine FT-05', department: 'Flattening', divisionName: 'Control Cable Division', unit: 'kg', standardCapacityPerShift: 1500 },
-
-  // 2. Spiral Department (Control Cable Division) - Unit: Mtr (SP-01 to SP-14, SR-01 to SR-03)
-  { machineNo: 'SP-01', machineName: 'Spiral Machine SP-01', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-02', machineName: 'Spiral Machine SP-02', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-03', machineName: 'Spiral Machine SP-03', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-04', machineName: 'Spiral Machine SP-04', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-05', machineName: 'Spiral Machine SP-05', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-06', machineName: 'Spiral Machine SP-06', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-07', machineName: 'Spiral Machine SP-07', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-08', machineName: 'Spiral Machine SP-08', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-09', machineName: 'Spiral Machine SP-09', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-10', machineName: 'Spiral Machine SP-10', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-11', machineName: 'Spiral Machine SP-11', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-12', machineName: 'Spiral Machine SP-12', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-13', machineName: 'Spiral Machine SP-13', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SP-14', machineName: 'Spiral Machine SP-14', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3000 },
-  { machineNo: 'SR-01', machineName: 'Spiral Machine SR-01', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 2500 },
-  { machineNo: 'SR-02', machineName: 'Spiral Machine SR-02', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 2500 },
-  { machineNo: 'SR-03', machineName: 'Spiral Machine SR-03', department: 'Spiral', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 2500 },
-
-  // 3. PVC Extrusion Department (Control Cable Division) - Unit: Mtr
-  { machineNo: 'PV-01', machineName: 'PVC Coating Line 01', department: 'PVC', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3500 },
-  { machineNo: 'PV-02', machineName: 'PVC Coating Line 02', department: 'PVC', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3500 },
-  { machineNo: 'PVC-01', machineName: 'PVC Extrusion Machine 01', department: 'PVC', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 4000 },
-  { machineNo: 'PVC-02', machineName: 'PVC Coating Line 02', department: 'PVC', divisionName: 'Control Cable Division', unit: 'Mtr', standardCapacityPerShift: 3500 },
-
-  // 4. Cutting & Packing Department (Control Cable Division) - Unit: Coils
-  { machineNo: 'CPK-01', machineName: 'CCD Packing Station 01', department: 'Cutting & Packing', divisionName: 'Control Cable Division', unit: 'Coils', standardCapacityPerShift: 1500 },
-  { machineNo: 'PK-01', machineName: 'CCD Packing Station PK-01', department: 'Packing', divisionName: 'Control Cable Division', unit: 'Coils', standardCapacityPerShift: 1500 },
-  { machineNo: 'PK-02', machineName: 'CCD Packing Station PK-02', department: 'Packing', divisionName: 'Control Cable Division', unit: 'Coils', standardCapacityPerShift: 1500 },
-
-  // 5. Spoke Division Lines - Complete Real Plant Fleet
-  // Straightener (ST-01 to ST-05) - Unit: Pcs
-  { machineNo: 'ST-01', machineName: 'Straightener Machine ST-01', department: 'Straightener', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 60000 },
-  { machineNo: 'ST-02', machineName: 'Straightener Machine ST-02', department: 'Straightener', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 74400 },
-  { machineNo: 'ST-03', machineName: 'Straightener Machine ST-03', department: 'Straightener', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 60000 },
-  { machineNo: 'ST-04', machineName: 'Straightener Machine ST-04', department: 'Straightener', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 60000 },
-  { machineNo: 'ST-05', machineName: 'Straightener Machine ST-05', department: 'Straightener', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 60000 },
-
-  // Swagging (SW-01 to SW-06) - Unit: Pcs
-  { machineNo: 'SW-01', machineName: 'Swaging Machine SW-01', department: 'Swagging', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 40000 },
-  { machineNo: 'SW-02', machineName: 'Swaging Machine SW-02', department: 'Swagging', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 40000 },
-  { machineNo: 'SW-03', machineName: 'Swaging Machine SW-03', department: 'Swagging', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 40000 },
-  { machineNo: 'SW-04', machineName: 'Swaging Machine SW-04', department: 'Swagging', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 40000 },
-  { machineNo: 'SW-05', machineName: 'Swaging Machine SW-05', department: 'Swagging', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 40000 },
-  { machineNo: 'SW-06', machineName: 'Swaging Machine SW-06', department: 'Swagging', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 40000 },
-
-  // Spoke Heading & Threading (SPK-01 to SPK-07) - Unit: Pcs
-  { machineNo: 'SPK-01', machineName: 'Spoke Heading & Threading 01', department: 'Spoke', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 35000 },
-  { machineNo: 'SPK-02', machineName: 'Spoke Heading & Threading 02', department: 'Spoke', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 35000 },
-  { machineNo: 'SPK-03', machineName: 'Spoke Machine SPK-03', department: 'Spoke', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 35000 },
-  { machineNo: 'SPK-04', machineName: 'Spoke Machine SPK-04', department: 'Spoke', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 33600 },
-  { machineNo: 'SPK-05', machineName: 'Spoke Machine SPK-05', department: 'Spoke', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 35000 },
-  { machineNo: 'SPK-06', machineName: 'Spoke Machine SPK-06', department: 'Spoke', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 35000 },
-  { machineNo: 'SPK-07', machineName: 'Spoke Machine SPK-07', department: 'Spoke', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 35000 },
-
-  // Header Department (HD-01, HD-02) - Unit: Pcs
-  { machineNo: 'HD-01', machineName: 'Header Machine HD-01', department: 'Header', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 50000 },
-  { machineNo: 'HD-02', machineName: 'Header Machine HD-02', department: 'Header', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 50000 },
-
-  // Nipple Department (NP-01, NP-02) - Unit: Pcs
-  { machineNo: 'NP-01', machineName: 'Nipple Machine NP-01', department: 'Nipple', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 50000 },
-  { machineNo: 'NP-02', machineName: 'Nipple Machine NP-02', department: 'Nipple', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 50000 },
-
-  // Spoke Plating (APS-01, BL-01 to BL-09, SPL-01) - Unit: Pcs
-  { machineNo: 'APS-01', machineName: 'Automatic Plating Line APS-01', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 100000 },
-  { machineNo: 'SPL-01', machineName: 'Spoke Plating Line 01', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 50000 },
-  { machineNo: 'BL-01', machineName: 'Barrel Machine BL-01', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-02', machineName: 'Barrel Machine BL-02', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-03', machineName: 'Barrel Machine BL-03', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-04', machineName: 'Barrel Machine BL-04', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-05', machineName: 'Barrel Machine BL-05', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-06', machineName: 'Barrel Machine BL-06', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-07', machineName: 'Barrel Machine BL-07', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-08', machineName: 'Barrel Machine BL-08', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-  { machineNo: 'BL-09', machineName: 'Barrel Machine BL-09', department: 'Spoke Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 15000 },
-
-  // Nipple Plating (APS-01-NP, BL-10 to BL-12, NPL-01) - Unit: Pcs
-  { machineNo: 'NPL-01', machineName: 'Nipple Plating Line 01', department: 'Nipple Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 40000 },
-  { machineNo: 'BL-10', machineName: 'Barrel Machine BL-10', department: 'Nipple Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 20000 },
-  { machineNo: 'BL-11', machineName: 'Barrel Machine BL-11', department: 'Nipple Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 20000 },
-  { machineNo: 'BL-12', machineName: 'Barrel Machine BL-12', department: 'Nipple Plating', divisionName: 'Spoke Division', unit: 'Pcs', standardCapacityPerShift: 20000 },
-
-  // Spoke Packing (PKS-01, PKS-02, SPK-PK-01) - Unit: Gross (144 Pcs)
-  { machineNo: 'PKS-01', machineName: 'Spoke Packing Station 01', department: 'Spoke Packing', divisionName: 'Spoke Division', unit: 'Gross (144 Pcs)', standardCapacityPerShift: 800 },
-  { machineNo: 'PKS-02', machineName: 'Spoke Packing Station 02', department: 'Spoke Packing', divisionName: 'Spoke Division', unit: 'Gross (144 Pcs)', standardCapacityPerShift: 700 },
-  { machineNo: 'SPK-PK-01', machineName: 'Spoke Boxing & Packing 01', department: 'Spoke Packing', divisionName: 'Spoke Division', unit: 'Gross (144 Pcs)', standardCapacityPerShift: 1500 },
-];
 
 export const naturalSortMachines = (a: string, b: string): number => {
   return reportText(a).localeCompare(reportText(b), undefined, { numeric: true, sensitivity: 'base' });
@@ -624,9 +438,11 @@ function ReportWorkspace({ scope, can }: {
 
   // Live Backend & Supabase Data
   const [loading, setLoading] = useState<boolean>(false);
-  const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string; division_id?: string | null; divisionId?: string | null }>>(SEEDED_DEPARTMENTS);
+  const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string; division_id?: string | null; divisionId?: string | null }>>([]);
   const [productionEntries, setProductionEntries] = useState<RealProductionEntry[]>([]);
-  const [salesInvoices, setSalesInvoices] = useState<RealSalesInvoice[]>([]);
+  const sourceDivisions = useMemo(() => selectedDivision === 'all'
+    ? restricted ? Array.from(authorizedIds) : ['']
+    : [selectedDivision], [selectedDivision, restricted, authorizedIds]);
 
   // Custom Process Sequences per Division (persisted in localStorage)
   const [customSequences, setCustomSequences] = useState<Record<string, PipelineStep[]>>(() => {
@@ -754,7 +570,6 @@ function ReportWorkspace({ scope, can }: {
     return getDepartmentOrder(deptName, activePipeline);
   }, [activePipeline]);
 
-
   // 1b. Fetch Real Departments from Supabase / Backend API
   const loadDepartments = useCallback(async () => {
     try {
@@ -763,8 +578,7 @@ function ReportWorkspace({ scope, can }: {
         setDepartmentsList(reportOptions(res.data));
       }
     } catch {
-      // Graceful fallback to canonical seeded departments
-      setDepartmentsList(SEEDED_DEPARTMENTS);
+      setDepartmentsList([]);
     }
   }, []);
 
@@ -774,14 +588,14 @@ function ReportWorkspace({ scope, can }: {
     const request = ++productionRequest.current;
     setLoading(true);
     try {
-      const params: Record<string, string | number> = { limit: 5000, page: 1 };
+      const params: Record<string, string | number> = { limit: 5000 };
       if (selectedDivision !== 'all') params.divisionId = selectedDivision;
       if (fromDate) params.dateFrom = fromDate.format('YYYY-MM-DD');
       if (toDate) params.dateTo = toDate.format('YYYY-MM-DD');
 
-      const res = await apiService.get<any>('/production/entries', params);
+      const rows = await readPages('/production/entries', params);
       if (request !== productionRequest.current) return;
-      const rawList = reportRows(res?.data?.data ?? res?.data ?? res).filter(inScope);
+      const rawList = rows.filter(inScope);
 
       if (rawList.length > 0) {
         const mapped: RealProductionEntry[] = rawList.map((raw, index) => {
@@ -800,7 +614,7 @@ function ReportWorkspace({ scope, can }: {
             ? r.shift.name
             : (typeof r.shiftName === 'string' ? r.shiftName : (typeof r.shift === 'string' ? r.shift : 'General Shift'));
 
-          const uCode = reportText(r.uom?.code || r.uomCode || r.unit);
+          const uCode = reportText(r.uom?.code || r.uomCode || r.unit).toUpperCase() || 'Unspecified';
           const wPiece = r.item?.weightPerPiece ?? r.item?.weight_per_piece ?? r.weightPerPiece ?? null;
           const wMeter = r.item?.weightPerMeter ?? r.item?.weight_per_meter ?? r.weightPerMeter ?? null;
           const computedKg = calcActualKg(uCode, aQty, wPiece, wMeter);
@@ -813,8 +627,8 @@ function ReportWorkspace({ scope, can }: {
 
           return {
             id: reportText(r.id) || `entry-${index}`,
-            entryNumber: reportText(r.entryNumber || r.entry_number || `PE-${reportText(r.id).slice(0, 6)}`),
-            entryDate: rawDate ? dayjs(rawDate).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
+            entryNumber: reportText(r.entryNumber || r.entry_number || r.id),
+            entryDate: rawDate ? dayjs(rawDate).format('YYYY-MM-DD') : '',
             machineNo: reportText(r.machineNo || r.machine_no || r.machine?.machineNo || r.machine?.machineCode || 'Unassigned Machine'),
             machineName: reportText(r.machine?.name || r.machineName || (r.machineNo ? `Machine ${r.machineNo}` : 'Plant Machine')),
             shiftName: reportText(shiftTitle).replace(/[\r\n]+/g, ' ') || 'General Shift',
@@ -823,22 +637,22 @@ function ReportWorkspace({ scope, can }: {
             departmentName: reportText(r.department?.name || r.departmentName || 'Production'),
             divisionId: rowDivision(r),
             divisionName: reportText(r.division?.name || r.divisionName || divisionsList.find(d => d.id === rowDivision(r))?.name),
-            itemCode: reportText(r.item?.itemCode || r.item?.item_code || r.itemCode || 'WIP-ITEM'),
-            itemName: reportText(r.item?.name || r.itemName || 'Production Item'),
-            coilSize: reportText(r.coilSize || r.coil_size || '1.45 mm'),
+            itemCode: reportText(r.item?.itemCode || r.item?.item_code || r.itemCode || 'Unassigned'),
+            itemName: reportText(r.item?.name || r.itemName || 'Unassigned'),
+            coilSize: reportText(r.coilSize || r.coil_size),
             uomCode: uCode,
             weightPerPiece: wPiece,
             weightPerMeter: wMeter,
             targetQuantity: tQty,
             actualQuantity: aQty,
-            actualKg: computedKg,
+            actualKg: r.actualKg != null ? Number(r.actualKg) : computedKg,
             varianceQuantity: aQty - tQty,
             scrapQuantity: sQty,
             processScrapKg: procScrapKg,
             partRejectionPcs: partRejPcs,
             partRejectionKg: partRejKg,
             efficiencyPercent: eff,
-            runningHours: Number(r.runningHours ?? r.running_hours ?? 8),
+            runningHours: Number(r.runningHours ?? r.running_hours ?? 0),
             downtimeHours: Number(r.downtimeHours ?? r.downtime_hours ?? 0),
             status: eff >= 95 ? 'Completed' : eff >= 75 ? 'On Track' : 'Delayed',
             remarks: reportText(r.remarks || r.notes || r.downtimeReason || r.downtime_reason || ''),
@@ -860,55 +674,8 @@ function ReportWorkspace({ scope, can }: {
     }
   }, [selectedDivision, fromDate, toDate, inScope, divisionsList]);
 
-  // 3. Fetch Real Sales Invoices from Supabase / Backend API
-  const salesRequest = React.useRef(0);
-  const loadSalesData = useCallback(async () => {
-    const request = ++salesRequest.current;
-    try {
-      const res = await apiService.get<any>('/sales/invoices', {
-        limit: 200, ...(selectedDivision === 'all' ? {} : { divisionId: selectedDivision }),
-      });
-      if (request !== salesRequest.current) return;
-      const rawList = reportRows(res?.data?.data ?? res?.data ?? res).filter(inScope);
-
-      if (rawList.length > 0) {
-        const mapped: RealSalesInvoice[] = rawList.map((inv, index) => {
-          const tot = Number(inv.totalAmount ?? inv.total_amount ?? 0);
-          const pd = Number(inv.paidAmount ?? inv.paid_amount ?? 0);
-          const rawInvDate = inv.invoiceDate || inv.invoice_date;
-          const rawDueDate = inv.dueDate || inv.due_date;
-          const custName = inv.customer?.companyName || inv.customer?.company_name || inv.customer?.name || inv.customerName || 'Customer';
-          const custCode = inv.customer?.customerCode || inv.customer?.customer_code || inv.customerCode || '';
-
-          return {
-            divisionId: rowDivision(inv),
-          id: reportText(inv.id) || `invoice-${index}`,
-            invoiceNo: reportText(inv.invoiceNo || inv.invoice_no || `SI-${reportText(inv.id).slice(0, 6)}`),
-            customerName: reportText(custName),
-            customerCode: reportText(custCode),
-            invoiceDate: rawInvDate ? dayjs(rawInvDate).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
-            dueDate: rawDueDate ? dayjs(rawDueDate).format('YYYY-MM-DD') : dayjs().add(30, 'day').format('YYYY-MM-DD'),
-            subtotal: Number(inv.subtotal ?? 0),
-            taxAmount: Number(inv.taxAmount ?? inv.tax_amount ?? 0),
-            totalAmount: tot,
-            paidAmount: pd,
-            dueAmount: Math.max(0, tot - pd),
-            status: (reportText(inv.status) || 'Pending') as RealSalesInvoice['status'],
-          };
-        });
-        setSalesInvoices(mapped);
-      } else {
-        setSalesInvoices([]);
-      }
-    } catch {
-      if (request !== salesRequest.current) return;
-      setSalesInvoices([]);
-      message.error('Unable to load sales invoices. Please refresh.');
-    }
-  }, [selectedDivision, inScope]);
-
   useEffect(() => { void loadDepartments(); }, [loadDepartments]);
-  useEffect(() => { void loadSalesData(); }, [loadSalesData]);
+
   useEffect(() => { void loadProductionData(); }, [loadProductionData]);
 
   // Handle Quick Timeframe Change with Last Quarter support
@@ -962,8 +729,13 @@ function ReportWorkspace({ scope, can }: {
   };
 
   // Filtered Production Records (Filtered by Division, Pipeline Step & Search Text)
+  const [requestedUnit, setRequestedUnit] = useState('');
+  const units = useMemo(() => Array.from(new Set(productionEntries.map(r => r.uomCode || 'Unspecified'))).sort(),
+    [productionEntries]);
+  const outputUnit = units.includes(requestedUnit) ? requestedUnit : units[0] ?? 'Unspecified';
   const filteredProduction = useMemo(() => {
     return productionEntries.filter((row) => {
+      if (row.uomCode !== outputUnit) return false;
       if (selectedDivision !== 'all' && row.divisionId !== selectedDivision) return false;
       if (selectedPipelineStep) {
         const s = reportText(selectedPipelineStep).toLowerCase();
@@ -983,7 +755,7 @@ function ReportWorkspace({ scope, can }: {
       }
       return true;
     });
-  }, [productionEntries, selectedDivision, selectedPipelineStep, tableSearchText]);
+  }, [productionEntries, outputUnit, selectedDivision, selectedPipelineStep, tableSearchText]);
 
   // Production entries reactive to the global department selection
   const deptFilteredProduction = useMemo(() => {
@@ -1001,25 +773,6 @@ function ReportWorkspace({ scope, can }: {
       return d.includes(f);
     });
   }, [filteredProduction, machineDeptFilter]);
-
-  // Filtered Sales Invoices
-  const filteredSales = useMemo(() => {
-    return salesInvoices.filter((row) => {
-      if (selectedDivision !== 'all' && row.divisionId !== selectedDivision) return false;
-      const date = dayjs(row.invoiceDate);
-      if (fromDate && date.isBefore(fromDate, 'day')) return false;
-      if (toDate && date.isAfter(toDate, 'day')) return false;
-      if (tableSearchText) {
-        const q = tableSearchText.toLowerCase();
-        return (
-          row.invoiceNo.toLowerCase().includes(q) ||
-          row.customerName.toLowerCase().includes(q) ||
-          (row.customerCode && row.customerCode.toLowerCase().includes(q))
-        );
-      }
-      return true;
-    });
-  }, [salesInvoices, tableSearchText, selectedDivision, fromDate, toDate]);
 
   // Production Summary KPIs with kg-weight benchmark
   const prodSummary = useMemo(() => {
@@ -1061,7 +814,7 @@ function ReportWorkspace({ scope, can }: {
     const sourceList = machineDeptFilter === 'all' ? filteredProduction : deptFilteredProduction;
 
     sourceList.forEach((r) => {
-      const rawDate = r.entryDate ? r.entryDate.substring(0, 10) : '2026-09-01';
+      const rawDate = r.entryDate || 'Undated';
       const label = dayjs(rawDate).isValid() ? dayjs(rawDate).format('DD MMM') : rawDate;
       const curr = map.get(rawDate) || {
         date: rawDate,
@@ -1113,8 +866,7 @@ function ReportWorkspace({ scope, can }: {
         item.target = dayTotTarget;
       }
 
-      if (item.target <= 0) item.target = Math.round(item.actual * 1.08);
-      item.efficiency = item.target > 0 ? Math.round((item.actual / item.target) * 100) : (item.actual > 0 ? 100 : 0);
+      item.efficiency = item.target > 0 ? Math.round((item.actual / item.target) * 100) : 0;
     });
 
     return list;
@@ -1205,20 +957,6 @@ function ReportWorkspace({ scope, can }: {
       graphWidth,
     };
   }, [dailyTimeSeries]);
-
-  // Sales Summary KPIs
-  const salesSummary = useMemo(() => {
-    const totalBilled = filteredSales.reduce((a, b) => a + b.totalAmount, 0);
-    const totalPaid = filteredSales.reduce((a, b) => a + b.paidAmount, 0);
-    const totalDue = filteredSales.reduce((a, b) => a + b.dueAmount, 0);
-    return {
-      count: filteredSales.length,
-      totalBilled,
-      totalPaid,
-      totalDue,
-      grossProfit: totalBilled * 0.32,
-    };
-  }, [filteredSales]);
 
   // Departments belonging to current division that are currently NOT in editingSteps
   const excludedDivisionDepartments = useMemo(() => {
@@ -1470,7 +1208,7 @@ function ReportWorkspace({ scope, can }: {
 
     return Array.from(map.values()).map((it) => {
       const variance = it.totalActual - it.totalTarget;
-      const efficiency = it.totalTarget > 0 ? (it.totalActual / it.totalTarget) * 100 : (it.totalActual > 0 ? 100 : 0);
+      const efficiency = it.totalTarget > 0 ? (it.totalActual / it.totalTarget) * 100 : 0;
       const scrapRate = it.totalActualKg > 0 ? (it.totalScrap / it.totalActualKg) * 100 : 0;
       return {
         ...it,
@@ -1499,41 +1237,15 @@ function ReportWorkspace({ scope, can }: {
       remarks: string;
     }>();
 
-    // 1. Seed with known machines from master registry matching current division filter
-    MASTER_MACHINES.forEach((m) => {
-      const belongsToSelection = divisionsList.some(d => {
-        if (selectedDivision !== 'all' && selectedDivision !== d.id) return false;
-        return d.name.toLowerCase() === m.divisionName.toLowerCase()
-          || (d.id === 'd1000000-0000-0000-0000-000000000002' && m.divisionName === 'Control Cable Division')
-          || (d.id === 'd1000000-0000-0000-0000-000000000001' && m.divisionName === 'Spoke Division');
-      });
-      if (!belongsToSelection) return;
-      map.set(m.machineNo, {
-        machineNo: m.machineNo,
-        machineName: m.machineName,
-        department: m.department,
-        divisionName: m.divisionName,
-        unit: m.unit,
-        totalTarget: m.standardCapacityPerShift || 0,
-        totalActual: 0,
-        totalActualKg: 0,
-        totalScrap: 0,
-        totalDowntime: 0,
-        totalRunning: 0,
-        count: 0,
-        remarks: '',
-      });
-    });
-
-    // 2. Accumulate live records from production entries
+    // Only include machines with recorded entries in this selection.
     filteredProduction.forEach((r) => {
       const key = r.machineNo || r.machineName;
       const existing = map.get(key) || {
         machineNo: r.machineNo,
         machineName: r.machineName,
         department: r.departmentName || 'Production',
-        divisionName: r.divisionName || 'Control Cable Division',
-        unit: getDepartmentUnit(r.departmentName || ''),
+        divisionName: r.divisionName || activeDivisionObj.name,
+        unit: r.uomCode || 'Unspecified',
         totalTarget: 0,
         totalActual: 0,
         totalActualKg: 0,
@@ -1569,7 +1281,7 @@ function ReportWorkspace({ scope, can }: {
     const all = Array.from(map.values())
       .map((m) => {
         const variance = m.totalActual - m.totalTarget;
-        const efficiency = m.totalTarget > 0 ? (m.totalActual / m.totalTarget) * 100 : (m.totalActual > 0 ? 100 : 0);
+        const efficiency = m.totalTarget > 0 ? (m.totalActual / m.totalTarget) * 100 : 0;
         // Authoritative Scrap Rate: scrap in KG divided by actual output in KG
         const scrapRate = m.totalActualKg > 0 ? (m.totalScrap / m.totalActualKg) * 100 : 0;
         const status: 'Completed' | 'On Track' | 'Delayed' | 'Idle / OFF' = m.count === 0
@@ -1683,7 +1395,7 @@ function ReportWorkspace({ scope, can }: {
       return itemSummary.slice(0, 6);
     }
     const deptItems = itemSummary.filter((it) => isItemInDept(it.departmentName, it.itemCode, machineDeptFilter));
-    return (deptItems.length > 0 ? deptItems : itemSummary.slice(0, 6)).slice(0, 6);
+    return deptItems.slice(0, 6);
   }, [itemSummary, machineDeptFilter]);
 
   // Aggregated summary reactive to the active department
@@ -1697,27 +1409,20 @@ function ReportWorkspace({ scope, can }: {
 
     let target = 0;
     if (machineDeptFilter === 'all') {
-      const depts = ['straightener', 'swagging', 'spoke', 'plating', 'packing'];
-      depts.forEach((deptKey) => {
-        const deptRows = filteredProduction.filter((r) => {
-          const d = reportText(r.departmentName).toLowerCase();
-          if (deptKey === 'packing') return d.includes('pack');
-          if (deptKey === 'plating') return d.includes('plat');
-          if (deptKey === 'spoke') return (d === 'spoke' || d.includes('head')) && !d.includes('plat') && !d.includes('pack');
-          return d.includes(deptKey);
-        });
-        if (deptRows.length > 0) {
-          target += calcAccurateTargetForList(deptRows, deptKey === 'packing');
-        }
-      });
+      const byDepartment = new Map<string, RealProductionEntry[]>();
+      for (const r of list) {
+        const key = r.departmentName.toLowerCase();
+        if (!byDepartment.has(key)) byDepartment.set(key, []);
+        byDepartment.get(key)!.push(r);
+      }
+      byDepartment.forEach((rows, name) => { target += calcAccurateTargetForList(rows, name.includes('pack')); });
     } else {
       target = calcAccurateTargetForList(list, isPack);
     }
 
-    if (target <= 0) target = Math.round(actual * 1.08);
 
-    const eff = target > 0 ? (actual / target) * 100 : (actual > 0 ? 100 : 0);
-    const scrapRate = actualKg > 0 ? (scrap / actualKg) * 100 : 0.85;
+    const eff = target > 0 ? (actual / target) * 100 : 0;
+    const scrapRate = actualKg > 0 ? (scrap / actualKg) * 100 : 0;
 
     return {
       totalTarget: target,
@@ -1996,14 +1701,14 @@ function ReportWorkspace({ scope, can }: {
         .join(', ');
 
       const variance = totalActual - totalTarget;
-      const efficiency = totalTarget > 0 ? (totalActual / totalTarget) * 100 : (totalActual > 0 ? 100 : 0);
+      const efficiency = totalTarget > 0 ? (totalActual / totalTarget) * 100 : 0;
       // Authoritative Scrap Rate: total scrap (KG) divided by total actual output (KG)
       const scrapRate = totalActualKg > 0 ? (totalScrap / totalActualKg) * 100 : 0;
 
       return {
         department: dept,
         divisionName: activeDivisionObj.name,
-        unit: getDepartmentUnit(dept),
+        unit: outputUnit,
         machines: new Set(subMachines.map((sm) => sm.machineNo)),
         totalTarget,
         totalActual,
@@ -2021,7 +1726,7 @@ function ReportWorkspace({ scope, can }: {
       };
     })
       .sort((a, b) => getDeptOrder(a.department) - getDeptOrder(b.department));
-  }, [activePipeline, filteredProduction, selectedDivision, selectedPipelineStep, activeDivisionObj, machineSummary, getDeptOrder]);
+  }, [activePipeline, filteredProduction, outputUnit, selectedDivision, selectedPipelineStep, activeDivisionObj, machineSummary, getDeptOrder]);
 
   // 5 Canonical Plant Departments summary for the Department Comparison Card
   // Uses the exact same calcAccurateTargetForList formula as deptProdSummary so
@@ -2056,9 +1761,8 @@ function ReportWorkspace({ scope, can }: {
 
       const actual = deptRows.reduce((acc, r) => acc + (Number(r.actualQuantity) || 0), 0);
       let target = deptRows.length > 0 ? calcAccurateTargetForList(deptRows, cfg.isPack) : 0;
-      if (target <= 0 && actual > 0) target = Math.round(actual * 1.08);
 
-      const eff = target > 0 ? Number(((actual / target) * 100).toFixed(1)) : (actual > 0 ? 100 : 0);
+      const eff = target > 0 ? Number(((actual / target) * 100).toFixed(1)) : 0;
 
       return {
         name: cfg.name,
@@ -2293,41 +1997,17 @@ function ReportWorkspace({ scope, can }: {
           efficiency: eff,
         };
       });
-    } else {
-      // Group by Customer for Sales
-      const custMap = new Map<string, number>();
-      filteredSales.forEach((r) => {
-        const curr = custMap.get(r.customerName) || 0;
-        custMap.set(r.customerName, curr + r.totalAmount);
-      });
-
-      const maxVal = Math.max(...Array.from(custMap.values()), 1);
-      const colors = ['var(--report-colorPrimary)', 'var(--report-colorSuccess)', 'var(--report-colorWarning)', 'var(--report-magenta)', 'var(--report-cyan)'];
-      let i = 0;
-
-      return Array.from(custMap.entries()).slice(0, 7).map(([label, total]) => ({
-        id: label,
-        label,
-        value: total,
-        displayValue: `Rs ${formatDecimal(total)}`,
-        sublabel: 'Total Billed',
-        color: colors[i++ % colors.length],
-        percentage: Math.min(100, Math.round((total / maxVal) * 100)),
-      }));
     }
+    return [];
+
   }, [
     selectedCategory, selectedReport, groupBy, targetSubView, scrapSubView,
-    shiftSummary, operatorSummary, departmentSummary, machineSummary, itemSummary, filteredSales
+    shiftSummary, operatorSummary, departmentSummary, machineSummary, itemSummary
   ]);
 
   // Dynamic Chart Header Info (Title, Icon, Legend)
   const chartHeaderInfo = useMemo(() => {
-    if (selectedCategory !== 'production') {
-      return {
-        title: 'Customer Sales Volume Breakdown',
-        icon: <LineChartOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
-        };
-    }
+
     switch (selectedReport) {
       case 'prod_shift':
         return {
@@ -2419,44 +2099,15 @@ function ReportWorkspace({ scope, can }: {
           desc: 'Production yield, output weight (kg), target variance & process scrap by product SKU.',
           icon: <AppstoreOutlined />,
         };
-      case 'sales_overview':
-        return {
-          title: 'Sales Overview',
-          desc: 'What you billed, collected and are still owed — by day, customer or product.',
-          icon: <LineChartOutlined />,
-        };
-      case 'sales_product':
-        return {
-          title: 'Product Sales',
-          desc: 'Sales invoice preview only. Product-level details are unavailable here.',
-          icon: <ShoppingOutlined />,
-        };
-      case 'sales_customer':
-        return {
-          title: 'Customer Statement',
-          desc: 'Invoice and payment ledger for individual buyers and registered distributors.',
-          icon: <UserOutlined />,
-        };
       default:
         return {
-          title: ({
-            sales_bill_profit: 'Bill-wise Profit',
-            sales_party_pl: 'Party-wise P&L',
-            sales_category: 'By Category',
-            rec_aging: 'Receivables Aging',
-            pay_aging: 'Payables Aging',
-            supplier_statement: 'Supplier Statement',
-            inv_stock: 'Stock Summary',
-            inv_valuation: 'Stock Valuation',
-            inv_movement: 'Stock Movement',
-            fin_pl: 'Profit & Loss',
-            fin_balance: 'Balance Sheet',
-          } as Partial<Record<ReportId, string>>)[selectedReport] ?? 'Report',
-          desc: 'Sales invoice preview only. A dedicated dataset is unavailable for this report.',
+          title: reportNames[selectedReport],
+          desc: 'Report Library · ' + activeDivisionObj.name,
           icon: <PieChartOutlined />,
         };
+
     }
-  }, [selectedReport]);
+  }, [selectedReport, activeDivisionObj.name]);
 
   // CSV Export
   const handleExportCsv = useCallback((excel = false) => {
@@ -2507,12 +2158,7 @@ function ReportWorkspace({ scope, can }: {
           ];
         });
       }
-    } else {
-      headers = ['Invoice No', 'Customer Name', 'Customer Code', 'Invoice Date', 'Due Date', 'Subtotal', 'Tax (GST)', 'Total', 'Paid', 'Due', 'Status'];
-      rows = filteredSales.map((r) => [
-        r.invoiceNo, `"${r.customerName}"`, r.customerCode || '', r.invoiceDate, r.dueDate,
-        r.subtotal, r.taxAmount, r.totalAmount, r.paidAmount, r.dueAmount, r.status
-      ]);
+
     }
 
     if (excel) return downloadReportWorkbook(filename.replace(/\.csv$/, '.xlsx'), headers, rows);
@@ -2525,7 +2171,7 @@ function ReportWorkspace({ scope, can }: {
     link.click();
     document.body.removeChild(link);
     message.success(`Exported ${rows.length} records to ${filename}`);
-  }, [selectedCategory, selectedReport, detailMode, targetSubView, scrapSubView, shiftSummary, operatorSummary, departmentSummary, machineSummary, itemSummary, filteredProduction, filteredSales]);
+  }, [selectedCategory, selectedReport, detailMode, targetSubView, scrapSubView, shiftSummary, operatorSummary, departmentSummary, machineSummary, itemSummary, filteredProduction]);
 
   // PDF Export using jsPDF + autoTable
   const handleExportPdf = useCallback(async () => {
@@ -2659,21 +2305,7 @@ function ReportWorkspace({ scope, can }: {
             ];
           });
         }
-      } else {
-        head = [['#', 'Invoice No', 'Customer Name', 'Invoice Date', 'Due Date', 'Subtotal', 'Tax', 'Total', 'Paid', 'Due Amount', 'Status']];
-        body = filteredSales.map((r, i) => [
-          i + 1,
-          r.invoiceNo,
-          r.customerName,
-          r.invoiceDate,
-          r.dueDate,
-          formatDecimal(r.subtotal),
-          formatDecimal(r.taxAmount),
-          formatDecimal(r.totalAmount),
-          formatDecimal(r.paidAmount),
-          formatDecimal(r.dueAmount),
-          r.status,
-        ]);
+
       }
 
       autoTable(doc, {
@@ -2698,7 +2330,7 @@ function ReportWorkspace({ scope, can }: {
   }, [
     selectedCategory, selectedReport, detailMode, targetSubView, scrapSubView,
     activeDivisionObj, selectedPipelineStep, fromDate, toDate, reportMeta,
-    departmentSummary, machineSummary, itemSummary, shiftSummary, operatorSummary, filteredProduction, filteredSales
+    departmentSummary, machineSummary, itemSummary, shiftSummary, operatorSummary, filteredProduction
   ]);
 
   // Clean Print View for Current Table
@@ -2961,6 +2593,7 @@ function ReportWorkspace({ scope, can }: {
             </Button>
           )}
 
+          {selectedCategory === 'production' && <>
           {canPrintReports && (
             <Tooltip title="Print A4 Report">
               <Button
@@ -2999,12 +2632,11 @@ function ReportWorkspace({ scope, can }: {
               icon={<ReloadOutlined spin={loading} />}
               onClick={() => {
                 void loadProductionData();
-                void loadSalesData();
-
               }}
               className="reports-icon-btn"
             />
           </Tooltip>
+          </>}
         </div>
       </div>
 
@@ -3066,7 +2698,7 @@ function ReportWorkspace({ scope, can }: {
                       { id: 'prod_department', label: 'Department-wise', icon: <ApartmentOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_department'); setGroupBy('department'); setDetailMode('summary'); } },
                       { id: 'prod_item', label: 'Item-wise', icon: <AppstoreOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_item'); setGroupBy('item'); setDetailMode('summary'); } },
                       { id: 'prod_target_vs_actual', label: 'Target vs Actual', icon: <SafetyCertificateOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_target_vs_actual'); setGroupBy(targetSubView); setDetailMode('summary'); } },
-                      { id: 'prod_scrap', label: 'Scrap & Rejection', icon: <FallOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_scrap'); setDetailMode('summary'); } },
+                      { id: 'prod_scrap', label: 'Scrap & Rejection', icon: <FallOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_scrap'); setGroupBy(scrapSubView); setDetailMode('summary'); } },
                     ],
                   },
                   {
@@ -3074,12 +2706,12 @@ function ReportWorkspace({ scope, can }: {
                     label: 'SALES',
                     icon: <ShoppingOutlined />,
                     items: [
-                      { id: 'sales_overview', label: 'Sales Overview', icon: <LineChartOutlined />, badge: salesInvoices.length, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_overview'); } },
-                      { id: 'sales_product', label: 'Product Sales', icon: <AppstoreOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_product'); } },
-                      { id: 'sales_customer', label: 'Customer Statement', icon: <UserOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_customer'); } },
-                      { id: 'sales_bill_profit', label: 'Bill-wise Profit', icon: <RiseOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_bill_profit'); } },
-                      { id: 'sales_party_pl', label: 'Party-wise P&L', icon: <TeamOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_party_pl'); } },
-                      { id: 'sales_category', label: 'By Category', icon: <ProjectOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_category'); } },
+                      { id: 'sales_overview', label: reportNames.sales_overview, icon: <LineChartOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_overview'); } },
+                      { id: 'sales_product', label: reportNames.sales_product, icon: <AppstoreOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_product'); } },
+                      { id: 'sales_customer', label: reportNames.sales_customer, icon: <UserOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_customer'); } },
+                      { id: 'sales_bill_profit', label: reportNames.sales_bill_profit, icon: <RiseOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_bill_profit'); } },
+                      { id: 'sales_party_pl', label: reportNames.sales_party_pl, icon: <TeamOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_party_pl'); } },
+                      { id: 'sales_category', label: reportNames.sales_category, icon: <ProjectOutlined />, onClick: () => { setSelectedCategory('sales'); setSelectedReport('sales_category'); } },
                     ],
                   },
                   {
@@ -3087,9 +2719,9 @@ function ReportWorkspace({ scope, can }: {
                     label: 'RECEIVABLES & PAYABLES',
                     icon: <DollarOutlined />,
                     items: [
-                      { id: 'rec_aging', label: 'Receivables Aging', icon: <ClockCircleOutlined />, onClick: () => { setSelectedCategory('receivables'); setSelectedReport('rec_aging'); } },
-                      { id: 'pay_aging', label: 'Payables Aging', icon: <ClockCircleOutlined />, onClick: () => { setSelectedCategory('receivables'); setSelectedReport('pay_aging'); } },
-                      { id: 'supplier_statement', label: 'Supplier Statement', icon: <UserOutlined />, onClick: () => { setSelectedCategory('receivables'); setSelectedReport('supplier_statement'); } },
+                      { id: 'rec_aging', label: reportNames.rec_aging, icon: <ClockCircleOutlined />, onClick: () => { setSelectedCategory('receivables'); setSelectedReport('rec_aging'); } },
+                      { id: 'pay_aging', label: reportNames.pay_aging, icon: <ClockCircleOutlined />, onClick: () => { setSelectedCategory('receivables'); setSelectedReport('pay_aging'); } },
+                      { id: 'party_balances', label: reportNames.party_balances, icon: <UserOutlined />, onClick: () => { setSelectedCategory('receivables'); setSelectedReport('party_balances'); } },
                     ],
                   },
                   {
@@ -3097,9 +2729,9 @@ function ReportWorkspace({ scope, can }: {
                     label: 'INVENTORY',
                     icon: <AppstoreOutlined />,
                     items: [
-                      { id: 'inv_stock', label: 'Stock Summary', icon: <AppstoreOutlined />, onClick: () => { setSelectedCategory('inventory'); setSelectedReport('inv_stock'); } },
-                      { id: 'inv_valuation', label: 'Stock Valuation', icon: <DollarOutlined />, onClick: () => { setSelectedCategory('inventory'); setSelectedReport('inv_valuation'); } },
-                      { id: 'inv_movement', label: 'Stock Movement', icon: <SyncOutlined />, onClick: () => { setSelectedCategory('inventory'); setSelectedReport('inv_movement'); } },
+                      { id: 'inv_stock', label: reportNames.inv_stock, icon: <AppstoreOutlined />, onClick: () => { setSelectedCategory('inventory'); setSelectedReport('inv_stock'); } },
+                      { id: 'inv_valuation', label: reportNames.inv_valuation, icon: <DollarOutlined />, onClick: () => { setSelectedCategory('inventory'); setSelectedReport('inv_valuation'); } },
+                      { id: 'inv_movement', label: reportNames.inv_movement, icon: <SyncOutlined />, onClick: () => { setSelectedCategory('inventory'); setSelectedReport('inv_movement'); } },
                     ],
                   },
                   {
@@ -3107,8 +2739,8 @@ function ReportWorkspace({ scope, can }: {
                     label: 'FINANCE',
                     icon: <BankOutlined />,
                     items: [
-                      { id: 'fin_pl', label: 'Profit & Loss', icon: <BarChartOutlined />, onClick: () => { setSelectedCategory('finance'); setSelectedReport('fin_pl'); } },
-                      { id: 'fin_balance', label: 'Balance Sheet', icon: <BankOutlined />, onClick: () => { setSelectedCategory('finance'); setSelectedReport('fin_balance'); } },
+                      { id: 'fin_cash', label: reportNames.fin_cash, icon: <BarChartOutlined />, onClick: () => { setSelectedCategory('finance'); setSelectedReport('fin_cash'); } },
+                      { id: 'fin_vouchers', label: reportNames.fin_vouchers, icon: <BankOutlined />, onClick: () => { setSelectedCategory('finance'); setSelectedReport('fin_vouchers'); } },
                     ],
                   },
                 ];
@@ -3218,7 +2850,6 @@ function ReportWorkspace({ scope, can }: {
                     setSelectedPipelineStep(null);
                     setMachineDeptFilter('all');
                     setProductionEntries([]);
-                    setSalesInvoices([]);
                     setSelectedDivision(draftDivision);
                   }
                   setFromDate(draftFrom);
@@ -3240,7 +2871,20 @@ function ReportWorkspace({ scope, can }: {
               </div>
             </div>
 
-            {!loading && (selectedCategory === 'production' ? !filteredProduction.length : !filteredSales.length) && (
+            {selectedCategory === 'production' && units.length > 0 && (
+              <div className="reports-filter-controls-row">
+                <div className="reports-groupby-group">
+                  <span className="reports-groupby-label">Output unit</span>
+                  {units.map(unit => <button key={unit} type="button" aria-pressed={unit === outputUnit}
+                    className={unit === outputUnit ? 'reports-time-pill active' : 'reports-time-pill'}
+                    onClick={() => { setRequestedUnit(unit); setMachineDeptFilter('all'); setSelectedPipelineStep(null); }}>
+                    {unit}
+                  </button>)}
+                </div>
+                {units.length > 1 && <span>Each unit is reported separately.</span>}
+              </div>
+            )}
+            {!loading && selectedCategory === 'production' && !filteredProduction.length && (
               <div role="status" style={{ padding: token.padding, background: token.colorFillAlter,
                 color: token.colorTextSecondary, borderRadius: token.borderRadiusLG }}>
                 No records match the current filters.
@@ -3300,12 +2944,11 @@ function ReportWorkspace({ scope, can }: {
               </div>
             )}
 
-            {selectedReport !== 'prod_daily' && selectedReport !== 'prod_target_vs_actual' && (
+            {selectedCategory === 'production' && selectedReport !== 'prod_daily' && selectedReport !== 'prod_target_vs_actual' && (
               <div className="reports-filter-controls-row">
                 <div className="reports-groupby-group">
                   <span className="reports-groupby-label">GROUP BY</span>
-                  {selectedCategory === 'production' ? (
-                    <>
+
                       <button
                         type="button"
                         className={`reports-time-pill ${groupBy === 'day' ? 'active' : ''}`}
@@ -3348,25 +2991,7 @@ function ReportWorkspace({ scope, can }: {
                       >
                         Item
                       </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className={`reports-time-pill ${groupBy === 'day' ? 'active' : ''}`}
-                        onClick={() => setGroupBy('day')}
-                      >
-                        Day
-                      </button>
-                      <button
-                        type="button"
-                        className={`reports-time-pill ${groupBy === 'customer' ? 'active' : ''}`}
-                        onClick={() => setGroupBy('customer')}
-                      >
-                        Customer
-                      </button>
-                    </>
-                  )}
+
                 </div>
 
                 {/* Active Division Tag */}
@@ -3384,7 +3009,7 @@ function ReportWorkspace({ scope, can }: {
               DIVISION WORKFLOW ROADMAP PIPELINE (Operational Sequence)
               (Hidden on Executive Daily Production Report to eliminate button clutter)
               =================================================== */}
-          {selectedReport !== 'prod_daily' && (
+          {selectedCategory === 'production' && selectedReport !== 'prod_daily' && (
             <div className="reports-pipeline-roadmap no-print" style={{ marginBottom: 16 }}>
               <div className="reports-pipeline-header">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -3491,7 +3116,19 @@ function ReportWorkspace({ scope, can }: {
           {/* ===================================================
               EXECUTIVE VISUAL PRODUCTION ANALYTICS DASHBOARD
               =================================================== */}
-          {selectedCategory === 'production' && selectedReport === 'prod_daily' ? (
+          {selectedCategory !== 'production' ? (
+            <LiveReport
+              key={[selectedReport, selectedDivision, fromDate?.valueOf(), toDate?.valueOf()].join(':')}
+              id={selectedReport as LiveId}
+              divisions={sourceDivisions}
+              divisionLabel={activeDivisionObj.name}
+              from={fromDate?.format('YYYY-MM-DD') ?? ''}
+              to={toDate?.format('YYYY-MM-DD') ?? ''}
+              search={tableSearchText}
+              canPrint={canPrintReports}
+              canExport={canExportReports}
+            />
+          ) : selectedReport === 'prod_daily' ? (
             <div className="reports-exec-dashboard-wrap">
               {/* GLOBAL DEPARTMENT SELECTOR BAR (CONTROLS ALL DASHBOARD CARDS) */}
               <div className="reports-exec-global-dept-bar no-print">
@@ -3522,6 +3159,7 @@ function ReportWorkspace({ scope, can }: {
                 </div>
               </div>
 
+              {outputUnit === 'PCS' ? <>
               {/* TOP ROW: EXECUTIVE KPI CARDS */}
               <div className="reports-exec-kpi-grid">
                 {/* KPI 1: TARGET */}
@@ -3530,12 +3168,12 @@ function ReportWorkspace({ scope, can }: {
                     <span className="reports-exec-kpi-label">Target Production</span>
                     <div className="reports-exec-kpi-num-row">
                       <span className="reports-exec-kpi-big-num">
-                        {Math.round(deptProdSummary.totalTarget || 2206176).toLocaleString()}
+                        {Math.round(deptProdSummary.totalTarget).toLocaleString()}
                       </span>
                       <span className="reports-exec-kpi-unit">PCS</span>
                     </div>
                     <div className="reports-exec-kpi-subgross">
-                      ≈ {Math.round((deptProdSummary.totalTarget || 2206176) / 144).toLocaleString()} GRS (Gross)
+                      ≈ {Math.round((deptProdSummary.totalTarget) / 144).toLocaleString()} GRS (Gross)
                     </div>
                   </div>
                   <svg width="54" height="28" viewBox="0 0 60 30" fill="none" aria-hidden="true">
@@ -3555,17 +3193,17 @@ function ReportWorkspace({ scope, can }: {
                     <span className="reports-exec-kpi-label">Actual Output (PCS)</span>
                     <div className="reports-exec-kpi-num-row">
                       <span className="reports-exec-kpi-big-num kpi-green">
-                        {Math.round(deptProdSummary.totalActual || 1952531).toLocaleString()}
+                        {Math.round(deptProdSummary.totalActual).toLocaleString()}
                       </span>
                       <span className="reports-exec-kpi-unit">PCS</span>
                     </div>
                     <div className="reports-exec-kpi-subgross">
-                      ≈ {Math.round((deptProdSummary.totalActual || 1952531) / 144).toLocaleString()} GRS (Gross)
+                      ≈ {Math.round((deptProdSummary.totalActual) / 144).toLocaleString()} GRS (Gross)
                     </div>
                   </div>
                   <div className="reports-exec-badge-pill">
                     <span className="reports-exec-badge-val green">
-                      +{deptProdSummary.avgEfficiency > 0 ? deptProdSummary.avgEfficiency.toFixed(1) : '88.5'}%
+                      +{deptProdSummary.avgEfficiency.toFixed(1)}%
                     </span>
                     <span className="reports-exec-badge-sub">Attainment</span>
                   </div>
@@ -3598,7 +3236,7 @@ function ReportWorkspace({ scope, can }: {
                     <span className="reports-exec-kpi-label">Plant Efficiency</span>
                     <div className="reports-exec-kpi-num-row">
                       <span className="reports-exec-kpi-big-num">
-                        {deptProdSummary.avgEfficiency > 0 ? deptProdSummary.avgEfficiency.toFixed(1) : '88.5'}%
+                        {deptProdSummary.avgEfficiency.toFixed(1)}%
                       </span>
                     </div>
                     <div className="reports-exec-kpi-subgross">
@@ -3615,12 +3253,12 @@ function ReportWorkspace({ scope, can }: {
                         fill="none"
                         stroke="var(--report-cyan)"
                         strokeWidth="4.5"
-                        strokeDasharray={`${(deptProdSummary.avgEfficiency > 0 ? Math.min(100, deptProdSummary.avgEfficiency) : 88.5) * 1.382} 138.2`}
+                        strokeDasharray={`${(deptProdSummary.avgEfficiency > 0 ? Math.min(100, deptProdSummary.avgEfficiency) : 0) * 1.382} 138.2`}
                         strokeLinecap="round"
                       />
                     </svg>
                     <span className="reports-exec-ring-text">
-                      {Math.round(deptProdSummary.avgEfficiency || 88.5)}%
+                      {Math.round(deptProdSummary.avgEfficiency)}%
                     </span>
                   </div>
                 </div>
@@ -4151,7 +3789,7 @@ function ReportWorkspace({ scope, can }: {
                         : d.name === 'Spoke Packing'
                           ? 'Packing'
                           : d.name;
-                      const share = totalActualAll > 0 ? (d.actual / totalActualAll) * 100 : 20;
+                      const share = totalActualAll > 0 ? (d.actual / totalActualAll) * 100 : 0;
                       return {
                         name: shortName,
                         color: d.color,
@@ -4196,10 +3834,10 @@ function ReportWorkspace({ scope, can }: {
                               TOTAL YIELD
                             </text>
                             <text x="90" y="95" textAnchor="middle" fontSize="15" fontWeight="900" fill="var(--report-colorText)">
-                              {((totalActualAll || prodSummary.totalActual || 1952531) / 1000000).toFixed(2)}M
+                              {((totalActualAll) / 1000000).toFixed(2)}M
                             </text>
                             <text x="90" y="110" textAnchor="middle" fontSize="9.5" fontWeight="700" fill="var(--report-colorPrimary)">
-                              {Math.round((totalActualAll || prodSummary.totalActual || 1952531) / 144).toLocaleString()} GRS
+                              {Math.round((totalActualAll) / 144).toLocaleString()} GRS
                             </text>
                           </svg>
                         </div>
@@ -4504,6 +4142,31 @@ function ReportWorkspace({ scope, can }: {
                 </div>
               </div>
 
+              </> : (
+                <div className="reports-kpi-grid">
+                  {[
+                    ['Target', formatDecimal(deptProdSummary.totalTarget) + ' ' + outputUnit],
+                    ['Actual output', formatDecimal(deptProdSummary.totalActual) + ' ' + outputUnit],
+                    ['Attainment', deptProdSummary.totalTarget ? formatDecimal(deptProdSummary.avgEfficiency) + '%' : 'No target'],
+                    ['Scrap', formatDecimal(deptProdSummary.totalScrap) + ' KG'],
+                  ].map(([label, value]) => <div className="reports-kpi-card" key={label}>
+                    <div className="reports-kpi-label">{label}</div>
+                    <strong className="reports-kpi-value">{value}</strong>
+                  </div>)}
+                </div>
+              )}
+              <div className="reports-table-card">
+                <Table className="reports-data-table" size="small" pagination={false} rowKey="date"
+                  dataSource={dailyTimeSeries} columns={[
+                    { title: 'Production date', dataIndex: 'date' },
+                    { title: 'Slips', dataIndex: 'count' },
+                    { title: 'Target (' + outputUnit + ')', dataIndex: 'target', render: v => formatDecimal(v) },
+                    { title: 'Actual (' + outputUnit + ')', dataIndex: 'actual', render: v => formatDecimal(v) },
+                    { title: 'Scrap (KG)', dataIndex: 'scrap', render: v => formatDecimal(v) },
+                    { title: 'Attainment', render: (_, row) => row.target ? formatDecimal(100 * row.actual / row.target) + '%' : 'No target' },
+                  ]} />
+              </div>
+
               {/* 5. SLIDE-OUT AUDIT SLIPS DRAWER */}
               <Drawer rootStyle={reportStyle}
                 title={
@@ -4690,8 +4353,7 @@ function ReportWorkspace({ scope, can }: {
                   =================================================== */}
               <Spin spinning={loading}>
                 <div className="reports-kpi-grid">
-                  {selectedCategory === 'production' ? (
-                    <>
+
                       <div className="reports-kpi-card blue">
                         <div className="reports-kpi-title">TARGET PRODUCTION</div>
                         <div className="reports-kpi-value-row">
@@ -4745,46 +4407,7 @@ function ReportWorkspace({ scope, can }: {
                         </div>
                         <div className="reports-kpi-subtext">Recorded process scrap</div>
                       </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="reports-kpi-card blue">
-                        <div className="reports-kpi-title">INVOICES</div>
-                        <div className="reports-kpi-value-row">
-                          <span className="reports-kpi-value">{salesSummary.count}</span>
-                          <span className="reports-kpi-trend positive">Real Bills</span>
-                        </div>
-                        <div className="reports-kpi-subtext">Recorded sales invoices</div>
-                      </div>
 
-                      <div className="reports-kpi-card purple">
-                        <div className="reports-kpi-title">BILLED REVENUE</div>
-                        <div className="reports-kpi-value-row">
-                          <span className="reports-kpi-value">Rs {formatDecimal(salesSummary.totalBilled)}</span>
-                          <span className="reports-kpi-trend positive">Gross</span>
-                        </div>
-                        <div className="reports-kpi-subtext">Total invoiced sales volume</div>
-                      </div>
-
-                      <div className="reports-kpi-card green">
-                        <div className="reports-kpi-title">COLLECTED CASH</div>
-                        <div className="reports-kpi-value-row">
-                          <span className="reports-kpi-value">Rs {formatDecimal(salesSummary.totalPaid)}</span>
-                          <span className="reports-kpi-trend positive">Cleared</span>
-                        </div>
-                        <div className="reports-kpi-subtext">Total payments received</div>
-                      </div>
-
-                      <div className="reports-kpi-card red">
-                        <div className="reports-kpi-title">OUTSTANDING RECEIVABLE</div>
-                        <div className="reports-kpi-value-row">
-                          <span className="reports-kpi-value">Rs {formatDecimal(salesSummary.totalDue)}</span>
-                          <span className="reports-kpi-trend neutral">Balance Due</span>
-                        </div>
-                        <div className="reports-kpi-subtext">Pending client settlement</div>
-                      </div>
-                    </>
-                  )}
                 </div>
               </Spin>
 
@@ -4800,7 +4423,7 @@ function ReportWorkspace({ scope, can }: {
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
                     {/* Chart Type Selector */}
-                    {selectedReport !== 'prod_daily' && (
+                    {selectedCategory === 'production' && (
                       <div className="reports-chart-type-selector no-print">
                         <button
                           type="button"
@@ -5112,8 +4735,8 @@ function ReportWorkspace({ scope, can }: {
                   <div className="reports-table-title">
                     <BarChartOutlined style={{ color: 'var(--report-colorPrimary)' }} />
                     <span>
-                      {selectedCategory === 'production'
-                        ? (detailMode === 'detailed' || selectedReport === 'prod_daily'
+                      {
+                        (detailMode === 'detailed'
                           ? `Detailed Production Slips (${filteredProduction.length} entries)`
                           : `${reportMeta.title} (${selectedReport === 'prod_shift'
                             ? shiftSummary.length
@@ -5124,13 +4747,13 @@ function ReportWorkspace({ scope, can }: {
                                 : selectedReport === 'prod_department' || (selectedReport === 'prod_target_vs_actual' && targetSubView === 'department') || (selectedReport === 'prod_scrap' && scrapSubView === 'department')
                                   ? departmentSummary.length
                                   : machineSummary.length
-                          } rows)`)
-                        : `Sales Records (${filteredSales.length} items)`}
+                          } rows)`)}
+
                     </span>
                   </div>
 
                   <div className="reports-table-actions no-print">
-                    {selectedCategory === 'production' && selectedReport !== 'prod_daily' && (
+                    {selectedCategory === 'production' && (
                       <div style={{ display: 'inline-flex', gap: 4, marginRight: 8 }}>
                         <button
                           type="button"
@@ -5179,8 +4802,24 @@ function ReportWorkspace({ scope, can }: {
                   </div>
                 </div>
 
-                {selectedCategory === 'production' ? (
-                  detailMode === 'summary' && selectedReport === 'prod_shift' ? (
+                {
+                  detailMode === 'summary' && selectedReport === 'prod_target_vs_actual' ? (
+                    <Table<{ label: string; totalTarget: number; totalActual: number; variance: number; efficiency: number }>
+                      className="reports-data-table" size="small" pagination={false} rowKey="label"
+                      dataSource={(targetSubView === 'department'
+                        ? departmentSummary.map(d => ({ ...d, label: d.department }))
+                        : machineSummary.map(m => ({ ...m, label: m.machineNo })))
+                        .sort((a,b) => a.variance - b.variance)}
+                      columns={[
+                        { title: targetSubView === 'department' ? 'Department' : 'Machine code', dataIndex: 'label' },
+                        { title: 'Target (' + outputUnit + ')', dataIndex: 'totalTarget', render: v => formatDecimal(v) },
+                        { title: 'Actual (' + outputUnit + ')', dataIndex: 'totalActual', render: v => formatDecimal(v) },
+                        { title: 'Variance', dataIndex: 'variance', render: v => <strong style={{
+                          color: v < 0 ? token.colorErrorText : token.colorSuccessText }}>{formatDecimal(v)}</strong> },
+                        { title: 'Remaining gap', render: (_,r) => formatDecimal(Math.max(0,-r.variance)) },
+                        { title: 'Achievement', render: (_,r) => r.totalTarget ? formatDecimal(r.efficiency) + '%' : 'No target' },
+                      ]} />
+                  ) : detailMode === 'summary' && selectedReport === 'prod_shift' ? (
                     /* 1. SHIFT-WISE SUMMARY TABLE */
                     <Table
                       className="reports-data-table"
@@ -6002,97 +5641,7 @@ function ReportWorkspace({ scope, can }: {
                         },
                       ]}
                     />
-                  )
-                ) : (
-                  <Table
-                    className="reports-data-table"
-                    dataSource={filteredSales}
-                    rowKey="id"
-                    pagination={{ pageSize: 8, showSizeChanger: false }}
-                    size="small"
-                    summary={() => (
-                      <Table.Summary.Row className="reports-total-summary-row">
-                        <Table.Summary.Cell index={0}>TOTAL</Table.Summary.Cell>
-                        <Table.Summary.Cell index={1}>-</Table.Summary.Cell>
-                        <Table.Summary.Cell index={2}>-</Table.Summary.Cell>
-                        <Table.Summary.Cell index={3}>-</Table.Summary.Cell>
-                        <Table.Summary.Cell index={4}>
-                          <strong>Rs {formatDecimal(salesSummary.totalBilled)}</strong>
-                        </Table.Summary.Cell>
-                        <Table.Summary.Cell index={5}>
-                          <strong style={{ color: 'var(--report-colorSuccess)' }}>Rs {formatDecimal(salesSummary.totalPaid)}</strong>
-                        </Table.Summary.Cell>
-                        <Table.Summary.Cell index={6}>
-                          <strong style={{ color: 'var(--report-colorError)' }}>Rs {formatDecimal(salesSummary.totalDue)}</strong>
-                        </Table.Summary.Cell>
-                        <Table.Summary.Cell index={7}>-</Table.Summary.Cell>
-                      </Table.Summary.Row>
-                    )}
-                    columns={[
-                      {
-                        title: 'Invoice #',
-                        dataIndex: 'invoiceNo',
-                        key: 'invoiceNo',
-                        render: (v) => <strong style={{ color: 'var(--report-colorPrimary)' }}>{v}</strong>,
-                      },
-                      {
-                        title: 'Customer',
-                        dataIndex: 'customerName',
-                        key: 'customerName',
-                        render: (c, row) => (
-                          <div>
-                            <div style={{ fontWeight: 600 }}>{c}</div>
-                            {row.customerCode && <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>{row.customerCode}</div>}
-                          </div>
-                        ),
-                      },
-                      {
-                        title: 'Date',
-                        dataIndex: 'invoiceDate',
-                        key: 'invoiceDate',
-                        render: (d) => dayjs(d).format('DD MMM YYYY'),
-                      },
-                      {
-                        title: 'Due Date',
-                        dataIndex: 'dueDate',
-                        key: 'dueDate',
-                        render: (d) => dayjs(d).format('DD MMM YYYY'),
-                      },
-                      {
-                        title: 'Total (Rs)',
-                        dataIndex: 'totalAmount',
-                        key: 'totalAmount',
-                        render: (v) => `Rs ${formatDecimal(v)}`,
-                      },
-                      {
-                        title: 'Paid (Rs)',
-                        dataIndex: 'paidAmount',
-                        key: 'paidAmount',
-                        render: (v) => <span style={{ color: 'var(--report-colorSuccess)', fontWeight: 600 }}>Rs {formatDecimal(v)}</span>,
-                      },
-                      {
-                        title: 'Due (Rs)',
-                        dataIndex: 'dueAmount',
-                        key: 'dueAmount',
-                        render: (v) => (
-                          <span style={{ color: v > 0 ? 'var(--report-colorError)' : 'var(--report-colorTextSecondary)', fontWeight: v > 0 ? 700 : 400 }}>
-                            Rs {formatDecimal(v)}
-                          </span>
-                        ),
-                      },
-                      {
-                        title: 'Status',
-                        dataIndex: 'status',
-                        key: 'status',
-                        render: (st) => (
-                          <Tag color={st === 'Paid' ? 'green' : st === 'Partial' ? 'orange' : st === 'Draft' ? 'default' : 'red'}>
-                            {st.toUpperCase()}
-                          </Tag>
-                        ),
-                      },
-                    ]}
-                  />
-                )}
+                  )}
               </div>
             </>
           )}
