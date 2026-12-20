@@ -76,6 +76,7 @@ import { scrapTotals } from './analyticsModel';
 import { useAnalysisRows } from './analyticsData';
 import {
   calcActualKg,
+  KG_UOMS,
   formatStandardUnitWeight,
   parsePartRejectionKgFromRemarks,
   parseWeightKgFromRemarks,
@@ -1608,6 +1609,7 @@ const EntryList: React.FC = () => {
   const [filtersCollapsed, setFiltersCollapsed] = useState(false);
   const [importModalVisible, setImportModalVisible] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
+  const [cardReport, setCardReport] = useState<ReturnType<typeof buildDailyProductionReport> | null>(null);
   const [whatsAppModalVisible, setWhatsAppModalVisible] = useState(false);
   const [summaryModalVisible, setSummaryModalVisible] = useState(false);
 
@@ -3859,8 +3861,54 @@ const EntryList: React.FC = () => {
 
       {/* ── Main Production Tabs ─────────────────────────────────────────── */}
       <div id="production-entry-tabs-section">
+        <style>{`
+          .pe-record-tabs > .ant-tabs-nav { margin-bottom: 20px; }
+          .pe-record-tabs > .ant-tabs-nav::before, .pe-record-tabs > .ant-tabs-nav .ant-tabs-ink-bar { display: none; }
+          .pe-record-tabs > .ant-tabs-nav .ant-tabs-nav-list {
+            gap: ${token.marginXXS}px; padding: ${token.paddingXXS}px; border-radius: 22px;
+            border: 1px solid ${token.colorBorder}; background: ${token.colorFillAlter};
+          }
+          .pe-record-tabs > .ant-tabs-nav .ant-tabs-tab {
+            margin: 0; padding: 6px ${token.paddingXS}px; min-height: 34px; border-radius: 999px;
+            border: 1px solid ${token.colorBorder}; background: ${token.colorBgContainer};
+            color: ${token.colorText}; font-size: ${token.fontSizeSM}px; font-weight: 600;
+            transition: background ${token.motionDurationFast}, border-color ${token.motionDurationFast}, box-shadow ${token.motionDurationFast};
+          }
+          .pe-record-tabs > .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover {
+            background: ${token.colorPrimaryBg}; border-color: ${token.colorPrimaryHover}; color: ${token.colorPrimaryText};
+          }
+          .pe-record-tabs > .ant-tabs-nav .ant-tabs-tab-active {
+            background: ${token.colorPrimary}; border-color: ${token.colorPrimary}; color: ${token.colorTextLightSolid};
+            font-weight: 700; box-shadow: ${token.boxShadowSecondary};
+          }
+          .pe-record-tabs > .ant-tabs-nav .ant-tabs-tab .ant-tabs-tab-btn { color: inherit; text-shadow: none; }
+          .pe-record-tabs > .ant-tabs-nav .ant-tabs-tab-btn .anticon { margin-inline-end: 6px; }
+          .pe-record-tabs > .ant-tabs-content-holder { padding: 16px; border-radius: ${token.borderRadiusLG}px;
+            border: 1px solid ${token.colorBorderSecondary}; background: ${token.colorBgContainer}; }
+          .pe-card-grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 365px), 1fr)); }
+          .pe-record { container-type: inline-size; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px;
+            font-variant-numeric: tabular-nums; font-size: ${token.fontSizeSM}px; color: ${token.colorTextSecondary};
+            background: ${token.colorBgContainer}; border: 1px solid ${token.colorBorder}; border-radius: ${token.borderRadiusLG}px;
+            box-shadow: ${token.boxShadowTertiary}; }
+          .pe-record .pe-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+          .pe-record .pe-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+          .pe-record .pe-id, .pe-record .pe-product { font-size: ${token.fontSize}px; font-weight: 700; color: ${token.colorText}; }
+          .pe-record .pe-line + .pe-line { margin-top: 4px; }
+          .pe-record .pe-badge { border-radius: 99px; padding: 2px 8px; font-weight: 700; }
+          .pe-record .pe-kpis { display: grid; grid-template-columns: 1fr 1.15fr 1fr; gap: 8px; margin: 0;
+            border-top: 1px solid ${token.colorBorderSecondary}; padding-top: 10px; overflow-wrap: anywhere; }
+          .pe-record .pe-kpis dt { font-size: 11px; text-transform: uppercase; font-weight: 600; }
+          .pe-record .pe-kpis dd { margin: 2px 0 0; font-weight: 700; font-size: clamp(14px, 1vw, 17px); color: ${token.colorText}; }
+          @container (max-width: 310px) {
+            .pe-record .pe-kpis dt { font-size: 10px; }
+            .pe-record .pe-kpis { grid-template-columns: .9fr 1fr 1.1fr; gap: 4px; }
+          }
+          .pe-record .pe-footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
+          .pe-record .pe-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+          .pe-record .pe-actions button { font-size: ${token.fontSizeSM}px; padding-inline: 8px; height: 30px; gap: 4px; }
+        `}</style>
         <Tabs
-          className="production-connected-tabs"
+          className="pe-record-tabs"
           activeKey={paneKey}
           onChange={(k) => setPaneKey(k)}
           items={[
@@ -3901,6 +3949,7 @@ const EntryList: React.FC = () => {
                     {recordsViewMode === 'card' ? (
                       /* ── Executive Production Records Card View ───────────────── */
                       <div>
+                        {cardReport && <DailyProductionWhatsAppModal open reportModel={cardReport} onClose={() => setCardReport(null)} />}
                         {displayedRows.length === 0 ? (
                           <div
                             style={{
@@ -3913,437 +3962,113 @@ const EntryList: React.FC = () => {
                             <Empty description="No production records match your current filters" />
                           </div>
                         ) : (
-                          <Row gutter={[16, 16]}>
+                          <div className="pe-card-grid">
                             {displayedRows.map((r) => {
-                              const entryStatus = getEntryStatus(r);
-                              const statusUpper = String(entryStatus || 'DRAFT').toUpperCase();
-                              const isCompleted = statusUpper === 'COMPLETED' || statusUpper === 'APPROVED' || statusUpper === 'VERIFIED';
-                              const isInProgress = statusUpper === 'IN_PROGRESS' || statusUpper === 'IN PROGRESS' || statusUpper === 'SUBMITTED';
-                              const accentColor = isCompleted ? '#10b981' : isInProgress ? '#0284c7' : '#f59e0b';
-                              const borderTint = isCompleted
-                                ? 'rgba(16, 185, 129, 0.35)'
-                                : isInProgress
-                                ? 'rgba(2, 132, 199, 0.35)'
-                                : 'rgba(245, 158, 11, 0.35)';
-
-                              const inWh =
-                                r.rawMaterialWarehouse ||
-                                (r.rawMaterialWarehouseId ? warehouses.find((w) => w.id === r.rawMaterialWarehouseId) : null);
-                              const inName = inWh?.name || inWh?.warehouseCode || '—';
-                              const outWh = resolveOutboundWarehouse(r, warehouses);
-                              const outName = outWh?.name || outWh?.warehouseCode || (r.inventoryReferenceId ? 'Receipt Store' : '—');
-
-                              const resolvedShift = resolveRowShift(r, lookups.shifts);
-                              const shiftTimeStr =
-                                resolvedShift?.startTime && resolvedShift?.endTime
-                                  ? `${String(resolvedShift.startTime).slice(0, 5)} – ${String(resolvedShift.endTime).slice(0, 5)}`
-                                  : (resolvedShift as any)?.plannedHours
-                                  ? `${(resolvedShift as any).plannedHours} hrs`
-                                  : '';
-                              const mCode = r.machine?.machineCode || r.machineNo || '—';
-                              const mName = r.machine?.name;
+                              const status = getEntryStatus(r).toUpperCase().replace(/_/g, ' ');
+                              const completed = ['COMPLETED', 'APPROVED', 'VERIFIED'].includes(status);
+                              const active = ['IN PROGRESS', 'SUBMITTED'].includes(status);
+                              const shift = resolveRowShift(r, lookups.shifts);
+                              const shiftLabel = shift && shift.shiftCode && shift.name !== shift.shiftCode && !shift.name?.includes('(' + shift.shiftCode + ')')
+                                ? shift.name + ' (' + shift.shiftCode + ')' : shift?.name;
+                              const department = r.department?.name || lookups.departments.find(d => d.id === r.departmentId)?.name || 'Unassigned';
+                              const employee = lookups.hrEmployees.find(e => e.id === r.operatorName || e.employeeCode === r.operatorName);
+                              const operator = employee ? lookups.employeeFullName(employee) : r.operatorName || '—';
+                              const machine = r.machine?.machineCode || r.machineNo || '—';
+                              const run = displayRunningHours(r);
+                              const down = toNum(r.downtimeHours);
+                              const ot = entryOvertimeHours(r);
                               const uom = r.uom?.code || '';
-                              const prorata = proRataTarget(r.targetQuantity, displayRunningHours(r), masterRateOf(r));
-                              const target = prorata.target;
+                              const prorata = proRataTarget(r.targetQuantity, run, masterRateOf(r));
                               const actual = toNum(r.actualQuantity);
-                              const ach = target > 0 ? Math.round((actual / target) * 10000) / 100 : null;
-                              const diff = actual - target;
-                              const kg =
-                                calcActualKg(uom, actual, r.item?.weightPerPiece, r.item?.weightPerMeter) ??
-                                parseWeightKgFromRemarks(r.remarks);
-                              const unitWeightText = formatStandardUnitWeight(
-                                uom,
-                                actual,
-                                kg,
-                                r.item?.weightPerPiece,
-                                r.item?.weightPerMeter,
-                              );
-
-                              // Strictly calculate card Scrap / Rej. in KG (Part Rejection KG + Process Scrap KG; never display piece count as KG)
+                              const ach = prorata.target > 0 ? Math.round((actual / prorata.target) * 10000) / 100 : null;
+                              const barColor = ach != null && ach >= 100 ? token.colorSuccess : token.colorWarning;
+                              const kg = calcActualKg(uom, actual, r.item?.weightPerPiece, r.item?.weightPerMeter)
+                                ?? parseWeightKgFromRemarks(r.remarks);
                               const scrap = toNum(r.scrapQuantity);
-                              const weightPerPiece = r.item?.weightPerPiece;
-                              const partRejectKg =
-                                calcActualKg(uom, scrap, r.item?.weightPerPiece, r.item?.weightPerMeter) ??
-                                parsePartRejectionKgFromRemarks(r.remarks) ??
-                                0;
-                              const procRejKg = toNum(r.processScrapKg);
-                              const procRejPct = kg != null && Number(kg) > 0 ? (procRejKg / Number(kg)) * 100 : 0;
-                              const hasProcRej = procRejKg > 0;
-                              const scrapKgShown = partRejectKg + procRejKg;
-                              const producedKg = Number(kg || 0) + scrapKgShown;
-                              const rejPct = producedKg > 0 ? (scrapKgShown / producedKg) * 100 : 0;
-                              const hasScrap = scrap > 0 || scrapKgShown > 0;
-                              const scrapPcs =
-                                scrap > 0
-                                  ? scrap
-                                  : partRejectKg > 0 && weightPerPiece != null && weightPerPiece > 0
-                                  ? partRejectKg / weightPerPiece
-                                  : null;
-
-                              // Run / Downtime & OT
-                              const runH = displayRunningHours(r);
-                              const downH = toNum(r.downtimeHours);
-                              const downReason = (r.downtimeReasonText ?? '').trim();
-                              const otH = entryOvertimeHours(r);
-
-                              const isMulti = isMultiItemRow(r);
-                              const isExpanded = expandedRowKeys.includes(r.id);
+                              const partKg = calcActualKg(uom, scrap, r.item?.weightPerPiece, r.item?.weightPerMeter)
+                                ?? parsePartRejectionKgFromRemarks(r.remarks);
+                              const processKg = toNum(r.processScrapKg);
+                              const scrapText = partKg == null && scrap > 0
+                                ? formatNumber(scrap) + ' ' + uom + (processKg ? ' + ' + formatNumber(processKg) + ' KG' : '')
+                                : formatNumber((partKg ?? 0) + processKg) + ' KG';
+                              const expanded = expandedRowKeys.includes(r.id);
+                              const multi = isMultiItemRow(r);
+                              const date = r.entryDate ? dayjs(r.entryDate).format('YYYY-MM-DD') : null;
+                              const share = () => setCardReport(buildDailyProductionReport([r], {
+                                divisionName: r.division?.name ?? null, dateFrom: date, dateTo: date,
+                                shiftName: shift?.name ?? null, operatorName: () => operator, status: () => getEntryStatus(r),
+                                shiftTiming: () => [shift?.startTime, shift?.endTime].filter(Boolean).map(t => t?.slice(0, 5)).join(' – '),
+                              }));
 
                               return (
-                                <Col key={r.id} xs={24} md={12} xl={8}>
-                                  <div
-                                    style={{
-                                      backgroundColor: token.colorBgContainer,
-                                      border: `2px solid ${borderTint}`,
-                                      borderRadius: 16,
-                                      overflow: 'hidden',
-                                      boxShadow: '0 4px 16px rgba(0, 0, 0, 0.05)',
-                                      display: 'flex',
-                                      flexDirection: 'column',
-                                      height: '100%',
-                                      transition: 'transform 0.15s ease, box-shadow 0.15s ease',
-                                    }}
-                                  >
-                                    {/* Top Status Accent Strip */}
-                                    <div style={{ height: 4, backgroundColor: accentColor }} />
-
-                                    <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
-                                      {/* 1. Card Header: Entry #, Date, Status, Division & Dept */}
-                                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                                        <div style={{ minWidth: 0 }}>
-                                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                            <span
-                                              style={{
-                                                fontFamily: 'monospace',
-                                                fontWeight: 800,
-                                                fontSize: 13.5,
-                                                color: token.colorPrimary,
-                                              }}
-                                            >
-                                              {r.entryNumber}
-                                            </span>
-                                            <Tag
-                                              color={isCompleted ? 'success' : isInProgress ? 'processing' : 'warning'}
-                                              style={{ margin: 0, fontWeight: 700, fontSize: 10.5, borderRadius: 6 }}
-                                            >
-                                              {statusUpper.replace(/_/g, ' ')}
-                                            </Tag>
-                                          </div>
-                                          <div style={{ fontSize: 11.5, color: token.colorTextSecondary, marginTop: 3, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                                            <CalendarOutlined />
-                                            <span>{r.entryDate ? dayjs(r.entryDate).format('DD MMM YYYY') : '—'}</span>
-                                            {r.division?.name && (
-                                              <>
-                                                <span>·</span>
-                                                <span style={{ fontWeight: 600 }}>{r.division.name}</span>
-                                              </>
-                                            )}
-                                          </div>
-                                        </div>
-
-                                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
-                                          <DepartmentBadge
-                                            department={r.department}
-                                            fallback={r.departmentId ? r.departmentId.slice(0, 8) : '—'}
-                                          />
-                                          {isCompleted && (runH > 0 || downH > 0) && (
-                                            <span style={{ fontSize: 10.5, fontWeight: 700, color: '#16a34a' }}>
-                                              {formatNumber(runH, 1)}h Running{downH > 0 ? ` · ${formatNumber(downH, 1)}h Down` : ''}
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-
-                                      {/* 2 & 3. Product Highlight + Machine, Operator, Shift & Warehouse Strip */}
-                                      <div
-                                        style={{
-                                          backgroundColor: token.colorFillAlter,
-                                          border: `1px solid ${token.colorBorderSecondary}`,
-                                          borderRadius: 10,
-                                          padding: '10px 12px',
-                                        }}
-                                      >
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                                          <div>
-                                            <div style={{ fontWeight: 700, fontSize: 13, color: token.colorText, lineHeight: 1.35 }}>
-                                              {r.item?.name || 'Production Item'}
-                                            </div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
-                                              {r.item?.itemCode && (
-                                                <span style={{ fontFamily: 'monospace', fontSize: 11.5, color: token.colorTextSecondary, fontWeight: 600 }}>
-                                                  {r.item.itemCode}
-                                                </span>
-                                              )}
-                                              {isMulti && (
-                                                <Tag color="purple" style={{ margin: 0, fontSize: 10, fontWeight: 700 }}>
-                                                  Multi-Item
-                                                </Tag>
-                                              )}
-                                            </div>
-                                          </div>
-                                          {resolvedShift && (
-                                            <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                                              <ShiftBadge shift={resolvedShift} fallback="—" />
-                                              {shiftTimeStr && (
-                                                <div style={{ fontSize: 10, color: token.colorTextTertiary, marginTop: 2 }}>
-                                                  {shiftTimeStr}
-                                                </div>
-                                              )}
-                                            </div>
-                                          )}
-                                        </div>
-
-                                        <div
-                                          style={{
-                                            display: 'grid',
-                                            gridTemplateColumns: '1fr 1fr',
-                                            gap: '6px 10px',
-                                            marginTop: 8,
-                                            paddingTop: 8,
-                                            borderTop: `1px dashed ${token.colorBorderSecondary}`,
-                                            fontSize: 11.5,
-                                          }}
-                                        >
-                                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                            <ToolOutlined style={{ color: token.colorPrimary, flexShrink: 0 }} />
-                                            <span style={{ color: token.colorTextSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                              {mName ? `${mName} · ${mCode}` : mCode}
-                                            </span>
-                                          </div>
-                                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                            <UserOutlined style={{ color: token.colorPrimary, flexShrink: 0 }} />
-                                            <span style={{ color: token.colorTextSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                              {r.operatorName || '—'}
-                                            </span>
-                                          </div>
-                                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                            <Tag color="green" style={{ margin: 0, fontSize: 9.5, lineHeight: '14px', padding: '0 4px', fontWeight: 700 }}>IN</Tag>
-                                            <span style={{ color: token.colorTextSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                              {inName}
-                                            </span>
-                                          </div>
-                                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                            <Tag color="blue" style={{ margin: 0, fontSize: 9.5, lineHeight: '14px', padding: '0 4px', fontWeight: 700 }}>OUT</Tag>
-                                            <span style={{ color: token.colorTextSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                              {outName}
-                                            </span>
-                                          </div>
-                                        </div>
-                                      </div>
-
-                                      {/* 4. 2x3 Metric Grid (All Numeric Columns from Table) */}
-                                      <div
-                                        style={{
-                                          display: 'grid',
-                                          gridTemplateColumns: 'repeat(3, 1fr)',
-                                          gap: '10px 8px',
-                                          padding: '10px 12px',
-                                          borderRadius: 10,
-                                          backgroundColor: token.colorFillAlter,
-                                          border: `1px solid ${token.colorBorderSecondary}`,
-                                        }}
-                                      >
-                                        {/* Row 1 Col 1: Target */}
-                                        <div>
-                                          <div style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                                            Target
-                                          </div>
-                                          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#dc2626', marginTop: 2 }}>
-                                            {targetBottomText(prorata, uom)}
-                                          </div>
-                                          <div style={{ fontSize: 10, color: token.colorTextTertiary }}>
-                                            {targetTopText(prorata)}
-                                          </div>
-                                        </div>
-
-                                        {/* Row 1 Col 2: Good Production */}
-                                        <div>
-                                          <div style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                                            Good Prod.
-                                          </div>
-                                          <div style={{ fontSize: 13, fontWeight: 800, color: token.colorPrimary, marginTop: 2 }}>
-                                            {formatNumber(r.actualQuantity, 2)} {uom}
-                                          </div>
-                                        </div>
-
-                                        {/* Row 1 Col 3: Achievement % */}
-                                        <div style={{ textAlign: 'right' }}>
-                                          <div style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                                            Achievement
-                                          </div>
-                                          <div style={{ marginTop: 2 }}>
-                                            <KpiPercentage value={ach} fontSize={12.5} fontWeight={800} />
-                                          </div>
-                                          {target > 0 && (
-                                            <div
-                                              style={{
-                                                fontSize: 10,
-                                                fontWeight: 700,
-                                                color: diff >= 0 ? '#16a34a' : '#dc2626',
-                                              }}
-                                            >
-                                              {diff > 0 ? `+${formatNumber(diff, 2)}` : diff < 0 ? `-${formatNumber(Math.abs(diff), 2)}` : '0'} {uom}
-                                            </div>
-                                          )}
-                                        </div>
-
-                                        {/* Row 2 Col 1: Weight (KG) */}
-                                        <div style={{ paddingTop: 6, borderTop: `1px dashed ${token.colorBorderSecondary}` }}>
-                                          <div style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                                            Weight (Kg)
-                                          </div>
-                                          <div style={{ fontSize: 12.5, fontWeight: 700, color: token.colorText, marginTop: 2 }}>
-                                            {kg == null ? '—' : `${formatNumber(kg, 2)} KG`}
-                                          </div>
-                                          <div style={{ fontSize: 10, color: token.colorTextTertiary }}>
-                                            {unitWeightText || '—'}
-                                          </div>
-                                        </div>
-
-                                        {/* Row 2 Col 2: Scrap & Rejection */}
-                                        <div style={{ paddingTop: 6, borderTop: `1px dashed ${token.colorBorderSecondary}` }}>
-                                          <div style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                                            Scrap / Rej.
-                                          </div>
-                                          <div style={{ fontSize: 12, fontWeight: 700, color: hasScrap ? '#e11d48' : token.colorTextSecondary, marginTop: 2 }}>
-                                            {`${formatNumber(scrapKgShown, 2)} KG`}
-                                          </div>
-                                          <div style={{ fontSize: 10, color: token.colorTextTertiary }}>
-                                            {scrapPcs == null ? '—' : `${formatNumber(scrapPcs, 0)} Pcs`} · <span style={{ color: '#ff4d4f', fontWeight: 700 }}>{rejPct.toFixed(2)}%</span>
-                                          </div>
-                                        </div>
-
-                                        {/* Row 2 Col 3: Run / Down & OT */}
-                                        <div style={{ paddingTop: 6, borderTop: `1px dashed ${token.colorBorderSecondary}`, textAlign: 'right' }}>
-                                          <div style={{ fontSize: 10, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                                            Run / Down · OT
-                                          </div>
-                                          <Tooltip title={downReason ? `Downtime: ${downReason}` : undefined}>
-                                            <div style={{ fontSize: 12, fontWeight: 700, color: token.colorText, marginTop: 2 }}>
-                                              {formatNumber(runH, 1)}h /{' '}
-                                              <span style={{ color: downH > 0 ? '#d97706' : token.colorTextTertiary }}>
-                                                {formatNumber(downH, 1)}h
-                                              </span>
-                                            </div>
-                                          </Tooltip>
-                                          <div style={{ fontSize: 10.5, fontWeight: 700, color: otH > 0 ? '#8b5cf6' : token.colorTextTertiary }}>
-                                            OT: {otH > 0 ? `${formatNumber(otH, 1)}h` : '—'}
-                                          </div>
-                                        </div>
-
-                                        {/* Row 3 (Full Width Dedicated Strip): Process Rejection */}
-                                        <div
-                                          style={{
-                                            gridColumn: '1 / -1',
-                                            paddingTop: 6,
-                                            borderTop: `1px dashed ${token.colorBorderSecondary}`,
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'space-between',
-                                          }}
-                                        >
-                                          <span style={{ fontSize: 10.5, fontWeight: 700, color: token.colorTextSecondary, textTransform: 'uppercase' }}>
-                                            Process Rejection
-                                          </span>
-                                          <span style={{ fontSize: 12, fontWeight: 700, color: hasProcRej ? '#f97316' : token.colorTextSecondary }}>
-                                            {`${formatNumber(procRejKg, 2)} KG`}{' '}
-                                            <span style={{ fontSize: 11, fontWeight: 700, color: hasProcRej ? '#ea580c' : token.colorTextTertiary }}>
-                                              · {`${procRejPct.toFixed(2)}%`}
-                                            </span>
-                                          </span>
-                                        </div>
-                                      </div>
-
-                                      {/* 5. Full Remarks Box */}
-                                      <div
-                                        style={{
-                                          backgroundColor: token.colorFillAlter,
-                                          border: `1px solid ${token.colorBorderSecondary}`,
-                                          borderRadius: 8,
-                                          padding: '6px 10px',
-                                          fontSize: 11.5,
-                                          color: token.colorTextSecondary,
-                                          lineHeight: 1.4,
-                                        }}
-                                      >
-                                        <span style={{ fontWeight: 700, color: token.colorText, marginRight: 6 }}>Remarks:</span>
-                                        <span>{r.remarks || '—'}</span>
-                                      </div>
-
-                                      {/* Optional Expanded Multi-Item Breakdown */}
-                                      {isMulti && isExpanded && (
-                                        <div
-                                          style={{
-                                            borderTop: `1px solid ${token.colorBorderSecondary}`,
-                                            paddingTop: 8,
-                                          }}
-                                        >
-                                          <NestedItemsPanel row={r} compact />
-                                        </div>
-                                      )}
-
-                                      {/* Audit Trail & Card Footer Actions */}
-                                      <div
-                                        style={{
-                                          marginTop: 'auto',
-                                          paddingTop: 8,
-                                          borderTop: `1px solid ${token.colorBorderSecondary}`,
-                                          display: 'flex',
-                                          alignItems: 'center',
-                                          justifyContent: 'space-between',
-                                          gap: 8,
-                                          flexWrap: 'wrap',
-                                        }}
-                                      >
-                                        <div style={{ fontSize: 10.5, color: token.colorTextTertiary, lineHeight: 1.35 }}>
-                                          <div>
-                                            Created: <strong style={{ color: token.colorTextSecondary }}>{r.createdByName || (r.createdBy ? 'Admin' : '—')}</strong>{' '}
-                                            {r.createdAt ? dayjs(r.createdAt).format('DD-MMM HH:mm') : ''}
-                                          </div>
-                                          <div>
-                                            Updated: <strong style={{ color: token.colorTextSecondary }}>{r.updatedByName || (r.updatedBy ? 'Admin' : '—')}</strong>{' '}
-                                            {r.updatedAt ? dayjs(r.updatedAt).format('DD-MMM HH:mm') : ''}
-                                          </div>
-                                        </div>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                          {isMulti && (
-                                            <Button
-                                              size="small"
-                                              type="text"
-                                              icon={isExpanded ? <UpOutlined /> : <DownOutlined />}
-                                              onClick={() =>
-                                                setExpandedRowKeys((prev) =>
-                                                  prev.includes(r.id) ? prev.filter((k) => k !== r.id) : [...prev, r.id]
-                                                )
-                                              }
-                                            >
-                                              {isExpanded ? 'Hide' : 'Items'}
-                                            </Button>
-                                          )}
-                                          <TableActions
-                                            className="erp-table-actions--bordered"
-                                            onView={() => {
-                                              setDetailTargetId(r.id);
-                                              setDetailModalOpen(true);
-                                            }}
-                                            onEdit={() => {
-                                              setEditTargetId(r.id);
-                                              setEditModalOpen(true);
-                                            }}
-                                            disableConfirm={true}
-                                            onDelete={() => {
-                                              setDeleteTarget(r);
-                                              setDeleteModalOpen(true);
-                                            }}
-                                          />
-                                        </div>
-                                      </div>
+                                <article key={r.id} className="pe-record" aria-label={r.entryNumber || 'Production entry'}>
+                                  <div>
+                                    <div className="pe-line" style={{ flexWrap: 'wrap' }}>
+                                      <span className="pe-id">{r.entryNumber || '—'}</span>
+                                      <span className="pe-badge" style={{
+                                        background: completed ? token.colorSuccessBg : active ? token.colorPrimaryBg : token.colorWarningBg,
+                                        color: completed ? token.colorSuccessText : active ? token.colorPrimaryText : token.colorWarningText,
+                                      }}>{status}</span>
+                                      <span className="pe-badge pe-clip" title={[r.division?.name, department].filter(Boolean).join(" · ")} style={{ marginLeft: 'auto',
+                                        background: token.colorPrimaryBg, color: token.colorPrimaryText }}>
+                                        {department} · {formatNumber(run)}h
+                                      </span>
+                                    </div>
+                                    <div className="pe-line">
+                                      <CalendarOutlined /> {date ? dayjs(date).format('DD MMM YYYY') : '—'} · {shiftLabel || 'Shift not recorded'}
                                     </div>
                                   </div>
-                                </Col>
+                                  <div>
+                                    <div className="pe-line">
+                                      <span className="pe-product pe-clip" title={r.item?.name}>{r.item?.name || 'Production Item'}</span>
+                                      {r.item?.itemCode && <span style={{ flexShrink: 0, maxWidth: '45%' }} className="pe-clip" title={r.item.itemCode}>{r.item.itemCode}</span>}
+                                    </div>
+                                    <div className="pe-line">
+                                      <ToolOutlined /><span className="pe-clip" title={r.machine?.name}>{machine}</span>
+                                      <UserOutlined /><span className="pe-clip" title={operator}>{operator}</span>
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <dl className="pe-kpis">
+                                      <div title={targetTopText(prorata)}>
+                                        <dt>Target</dt><dd>{targetBottomText(prorata, uom)}</dd>
+                                      </div>
+                                      <div>
+                                        <dt>Good Output</dt>
+                                        <dd style={{ color: token.colorPrimaryText }}>{formatNumber(actual)} {uom}</dd>
+                                        {kg != null && !KG_UOMS.has(uom.toUpperCase()) && <span>{formatNumber(kg)} KG</span>}
+                                      </div>
+                                      <div style={{ textAlign: 'right' }}>
+                                        <dt>Achievement</dt><dd>{ach == null ? '—' : formatNumber(ach) + '%'}</dd>
+                                      </div>
+                                    </dl>
+                                    <div aria-hidden="true" style={{ background: token.colorFillSecondary, marginTop: 8, borderRadius: 8 }}>
+                                      <div style={{ height: 5, borderRadius: 8, background: barColor,
+                                        width: Math.max(0, Math.min(100, ach ?? 0)) + '%' }} />
+                                    </div>
+                                  </div>
+                                  {multi && expanded && <NestedItemsPanel row={r} compact />}
+                                  <div className="pe-footer">
+                                    <div style={{ fontWeight: 600 }} title={r.downtimeReasonText || undefined}>
+                                      Run {formatNumber(run)}h · Down {formatNumber(down)}h · Scrap {scrapText}
+                                      {ot > 0 && <> · OT {formatNumber(ot)}h</>}
+                                    </div>
+                                    {r.remarks?.trim() && <div className="pe-clip" title={r.remarks}>{r.remarks}</div>}
+                                    <div className="pe-actions">
+                                      {multi && <Button aria-expanded={expanded} style={{ marginRight: 'auto', borderRadius: 18 }}
+                                        onClick={() => setExpandedRowKeys(prev => prev.includes(r.id) ? prev.filter(k => k !== r.id) : [...prev, r.id])}>
+                                        ↖↘ {expanded ? 'Hide' : 'Items'}
+                                      </Button>}
+                                      <Button type="primary" onClick={() => { setDetailTargetId(r.id); setDetailModalOpen(true); }}>View</Button>
+                                      <Button onClick={() => { setEditTargetId(r.id); setEditModalOpen(true); }}>Edit</Button>
+                                      <Button icon={<WhatsAppOutlined />} onClick={share}>WhatsApp</Button>
+                                      <Button danger onClick={() => { setDeleteTarget(r); setDeleteModalOpen(true); }}>Delete</Button>
+                                    </div>
+                                  </div>
+                                </article>
                               );
                             })}
-                          </Row>
+                          </div>
                         )}
                         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
                           <Pagination
