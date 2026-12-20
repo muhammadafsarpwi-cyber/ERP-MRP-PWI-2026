@@ -1,3 +1,5 @@
+import { theme } from 'antd';
+import { downloadReportWorkbook } from './reportWorkbook';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { getCompanyName, getCompanyNameHtml } from '../../utils/companyProfile';
 import {
@@ -37,6 +39,7 @@ import {
   machineScrapRollup,
 } from '../production/entries/analyticsModel';
 import { usePermission } from '../../hooks/usePermission';
+import { reportText, reportOptions, reportRows, productionRow } from './reportValues';
 import './GeneralReports.css';
 import { hasRawWord } from '../../utils/rawMaterialName';
 
@@ -134,8 +137,8 @@ export interface RealProductionEntry {
  */
 export const calcEntryActualKg = (r: RealProductionEntry): number => {
   if (typeof r.actualKg === 'number' && !isNaN(r.actualKg) && r.actualKg > 0) return r.actualKg;
-  const dept = (r.departmentName || '').toLowerCase();
-  const uom = (r.uomCode || '').toUpperCase();
+  const dept = reportText(r.departmentName).toLowerCase();
+  const uom = reportText(r.uomCode).toUpperCase();
 
   if (uom === 'KG' || uom === 'KGS' || dept.includes('flatten') || hasRawWord(dept)) {
     return r.actualQuantity;
@@ -168,11 +171,12 @@ export const calcAccurateTargetForList = (
   entries: RealProductionEntry[],
   isPackingDept: boolean
 ): number => {
-  if (!entries || entries.length === 0) return 0;
+  if (!Array.isArray(entries) || entries.length === 0) return 0;
 
   const byDate = new Map<string, RealProductionEntry[]>();
   entries.forEach((r) => {
-    const d = r.entryDate ? r.entryDate.substring(0, 10) : 'unknown';
+    if (!r) return;
+    const d = reportText(r.entryDate).slice(0, 10) || 'unknown';
     const arr = byDate.get(d) || [];
     arr.push(r);
     byDate.set(d, arr);
@@ -186,7 +190,7 @@ export const calcAccurateTargetForList = (
     } else {
       const mMaxMap = new Map<string, number>();
       dateRows.forEach((r) => {
-        const mKey = (r.machineNo || r.machineName || 'DEFAULT').trim();
+        const mKey = reportText((r.machineNo || r.machineName || 'DEFAULT'));
         const cur = mMaxMap.get(mKey) || 0;
         mMaxMap.set(mKey, Math.max(cur, Number(r.targetQuantity) || 0));
       });
@@ -201,6 +205,7 @@ export const calcAccurateTargetForList = (
 
 // Real Sales Invoice structure mapped from Supabase `erp_sales.sales_invoices`
 export interface RealSalesInvoice {
+  divisionId?: string;
   id: string;
   invoiceNo: string;
   customerName: string;
@@ -230,7 +235,7 @@ export interface BarChartItem {
 }
 
 export const getShortDeptLabel = (dept: string): string => {
-  const d = (dept || '').toLowerCase();
+  const d = reportText(dept).toLowerCase();
   if (d.includes('straight')) return 'Straightener';
   if (d.includes('swag')) return 'Swagging';
   if (d.includes('plat')) return 'Plating';
@@ -239,7 +244,7 @@ export const getShortDeptLabel = (dept: string): string => {
   if (d.includes('flatten')) return 'Flattening';
   if (d.includes('spiral')) return 'Spiral';
   if (d.includes('pvc')) return 'PVC';
-  return dept.split(' ')[0] || dept;
+  return reportText(dept).split(' ')[0] || reportText(dept);
 };
 
 export interface MasterMachineDef {
@@ -293,7 +298,7 @@ export const DEFAULT_DIVISION_PIPELINES: Record<string, PipelineStep[]> = {
 };
 
 export const getDivisionPipelineKey = (divisionIdOrName: string): string => {
-  const s = (divisionIdOrName || '').toLowerCase();
+  const s = reportText(divisionIdOrName).toLowerCase();
   if (s === 'd1000000-0000-0000-0000-000000000002' || s.includes('control cable')) return 'control_cable';
   if (s === 'd1000000-0000-0000-0000-000000000001' || s.includes('spoke')) return 'spoke';
   return 'default';
@@ -423,14 +428,14 @@ export const MASTER_MACHINES: MasterMachineDef[] = [
 ];
 
 export const naturalSortMachines = (a: string, b: string): number => {
-  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  return reportText(a).localeCompare(reportText(b), undefined, { numeric: true, sensitivity: 'base' });
 };
 
 export const getDepartmentOrder = (name: string, pipeline?: PipelineStep[]): number => {
-  if (pipeline && pipeline.length > 0) {
-    const n = (name || '').toLowerCase().trim();
+  if (Array.isArray(pipeline) && pipeline.length > 0) {
+    const n = reportText((name || '')).toLowerCase();
     const idx = pipeline.findIndex((step) => {
-      const s = (step.departmentKey || step.name).toLowerCase().trim();
+      const s = reportText((step.departmentKey || step.name)).toLowerCase();
       return n.includes(s) || s.includes(n);
     });
     if (idx !== -1) {
@@ -438,7 +443,7 @@ export const getDepartmentOrder = (name: string, pipeline?: PipelineStep[]): num
     }
     return 50;
   }
-  const n = (name || '').toLowerCase();
+  const n = reportText(name).toLowerCase();
   if (n.includes('flatten')) return 1;
   if (n.includes('straight')) return 2;
   if (n.includes('spiral')) return 3;
@@ -452,7 +457,7 @@ export const getDepartmentOrder = (name: string, pipeline?: PipelineStep[]): num
 };
 
 export const getDepartmentUnit = (name: string): string => {
-  const n = (name || '').toLowerCase();
+  const n = reportText(name).toLowerCase();
   if (n.includes('flatten')) return 'kg';
   if (n.includes('spiral') || n.includes('pvc')) return 'Mtr';
   if (n.includes('gross') || n.includes('spoke packing') || n.includes('spk-pk') || n.includes('144')) return 'Gross (144 Pcs)';
@@ -472,393 +477,38 @@ const SEEDED_DIVISIONS: FilterOption[] = [
   { id: '9efc527e-811d-4b45-92ea-4a562ab212cc', name: 'Finance & Administration Division', divisionCode: 'DIV-004' },
 ];
 
-const SEEDED_PRODUCTION_ENTRIES: RealProductionEntry[] = [
-  {
-    id: '530c5403-4c12-4b74-bb77-6d0678a5a312',
-    entryNumber: 'PE-2026-00070',
-    entryDate: '2026-09-22',
-    machineNo: 'FT-01',
-    machineName: 'Flattening Machine FT-01',
-    shiftName: 'Shift A (Morning)',
-    operatorName: 'Hassan bilal',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Production',
-    divisionId: 'd1000000-0000-0000-0000-000000000002',
-    divisionName: 'Control Cable Division',
-    itemCode: 'FLAT-WIRE-002',
-    itemName: 'Flat Strip T 0.50 × W 3.00 mm',
-    coilSize: '1.45 mm',
-    targetQuantity: 78.75,
-    actualQuantity: 60.00,
-    varianceQuantity: -18.75,
-    scrapQuantity: 2.00,
-    efficiencyPercent: 87.50,
-    runningHours: 7.0,
-    downtimeHours: 1.0,
-    status: 'On Track',
-  },
-  {
-    id: '721767d0-d079-4f92-be23-069f7f5d3c9a',
-    entryNumber: 'PE-2026-00069',
-    entryDate: '2026-09-18',
-    machineNo: 'FT-02',
-    machineName: 'Flattening Machine FT-02',
-    shiftName: 'Shift A (Morning)',
-    operatorName: 'Hassan bilal',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Production',
-    divisionId: 'd1000000-0000-0000-0000-000000000002',
-    divisionName: 'Control Cable Division',
-    itemCode: 'FLAT-WIRE-001',
-    itemName: 'Flat Strip T 0.40 × W 2.60 mm',
-    coilSize: '1.20 mm',
-    targetQuantity: 70.00,
-    actualQuantity: 60.00,
-    varianceQuantity: -10.00,
-    scrapQuantity: 2.00,
-    efficiencyPercent: 87.50,
-    runningHours: 7.0,
-    downtimeHours: 1.0,
-    status: 'On Track',
-  },
-  {
-    id: 'f34e0d5e-f0ba-47b8-a5e2-e3df0765fee8',
-    entryNumber: 'PE-2026-00068',
-    entryDate: '2026-09-18',
-    machineNo: 'FT-01',
-    machineName: 'Flattening Machine FT-01',
-    shiftName: 'Shift A (Morning)',
-    operatorName: 'Hassan bilal',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Production',
-    divisionId: 'd1000000-0000-0000-0000-000000000002',
-    divisionName: 'Control Cable Division',
-    itemCode: 'FLAT-WIRE-001',
-    itemName: 'Flat Strip T 0.40 × W 2.60 mm',
-    coilSize: '1.20 mm',
-    targetQuantity: 60.00,
-    actualQuantity: 55.00,
-    varianceQuantity: -5.00,
-    scrapQuantity: 2.00,
-    efficiencyPercent: 75.00,
-    runningHours: 6.0,
-    downtimeHours: 2.0,
-    status: 'On Track',
-  },
-  {
-    id: '9d985738-d2c0-4d6d-b9f4-74ccb9e6711e',
-    entryNumber: 'PE-2026-00067',
-    entryDate: '2026-09-17',
-    machineNo: 'FT-01',
-    machineName: 'Flattening Machine FT-01',
-    shiftName: 'Shift A (Morning)',
-    operatorName: 'Hassan bilal',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Production',
-    divisionId: 'd1000000-0000-0000-0000-000000000002',
-    divisionName: 'Control Cable Division',
-    itemCode: 'FLAT-WIRE-002',
-    itemName: 'Flat Strip T 0.50 × W 3.00 mm',
-    coilSize: '1.45 mm',
-    targetQuantity: 78.75,
-    actualQuantity: 70.00,
-    varianceQuantity: -8.75,
-    scrapQuantity: 1.00,
-    efficiencyPercent: 87.50,
-    runningHours: 7.0,
-    downtimeHours: 1.0,
-    status: 'On Track',
-  },
-  {
-    id: '87d8def9-211d-416b-a74a-adda75039114',
-    entryNumber: 'PE-2026-00066',
-    entryDate: '2026-09-15',
-    machineNo: 'ST-01',
-    machineName: 'Straightener Machine ST-01',
-    shiftName: 'General Shift',
-    operatorName: 'Imran Naveed',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Straightener',
-    divisionId: 'd1000000-0000-0000-0000-000000000001',
-    divisionName: 'Spoke Division',
-    itemCode: 'WIP-ST-011',
-    itemName: '250*17 Outer Straight Wire',
-    coilSize: '3.14 mm',
-    uomCode: 'Pcs',
-    weightPerPiece: 0.01049,
-    actualKg: 524.50,
-    targetQuantity: 63000.00,
-    actualQuantity: 50000.00,
-    varianceQuantity: -13000.00,
-    scrapQuantity: 5.00,
-    efficiencyPercent: 87.50,
-    runningHours: 7.0,
-    downtimeHours: 1.0,
-    status: 'Completed',
-    remarks: 'Roller guide calibration adjusted at start; shift target yield stabilized.',
-  },
-  {
-    id: '2a1b9487-1111-4444-8888-abcdef123456',
-    entryNumber: 'PE-2026-00065',
-    entryDate: '2026-09-14',
-    machineNo: 'ST-02',
-    machineName: 'Straightener Machine ST-02',
-    shiftName: 'Shift B (Afternoon)',
-    operatorName: 'Imran Naveed',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Straightener',
-    divisionId: 'd1000000-0000-0000-0000-000000000001',
-    divisionName: 'Spoke Division',
-    itemCode: 'WIP-ST-012',
-    itemName: '300*18 Inner Spoke Wire',
-    coilSize: '3.20 mm',
-    uomCode: 'Pcs',
-    weightPerPiece: 0.01049,
-    actualKg: 589.54,
-    targetQuantity: 55000.00,
-    actualQuantity: 56200.00,
-    varianceQuantity: 1200.00,
-    scrapQuantity: 3.50,
-    efficiencyPercent: 102.18,
-    runningHours: 8.0,
-    downtimeHours: 0.0,
-    status: 'Completed',
-    remarks: 'Continuous run, high wire precision, target exceeded with zero downtime.',
-  },
-  {
-    id: '3c2d8574-2222-5555-9999-bcdef1234567',
-    entryNumber: 'PE-2026-00064',
-    entryDate: '2026-09-12',
-    machineNo: 'SP-06',
-    machineName: 'Spiral Machine SP-06',
-    shiftName: 'Shift C (Night)',
-    operatorName: 'Muhammad Akram',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Spiral',
-    divisionId: 'd1000000-0000-0000-0000-000000000002',
-    divisionName: 'Control Cable Division',
-    itemCode: 'WIP-SP-004',
-    itemName: 'Galvanized Spiral Cable 4.5mm',
-    coilSize: '2.00 mm',
-    uomCode: 'Mtr',
-    weightPerMeter: 0.045,
-    actualKg: 20.93,
-    targetQuantity: 450.00,
-    actualQuantity: 465.00,
-    varianceQuantity: 15.00,
-    scrapQuantity: 4.20,
-    efficiencyPercent: 103.33,
-    runningHours: 8.0,
-    downtimeHours: 0.0,
-    status: 'Completed',
-    remarks: 'Smooth night run, zero cable jam, spooling neat and uniform.',
-  },
-  {
-    id: '4d3e9685-3333-6666-aaaa-cdef12345678',
-    entryNumber: 'PE-2026-00063',
-    entryDate: '2026-09-10',
-    machineNo: 'SW-01',
-    machineName: 'Swaging Machine SW-01',
-    shiftName: 'Shift A (Morning)',
-    operatorName: 'Tariq Mehmood',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Swagging',
-    divisionId: 'd1000000-0000-0000-0000-000000000001',
-    divisionName: 'Spoke Division',
-    itemCode: 'WIP-SW-001',
-    itemName: 'Swaged Spoke Blank 10G',
-    coilSize: '3.14 mm',
-    uomCode: 'Pcs',
-    weightPerPiece: 0.01049,
-    actualKg: 330.44,
-    targetQuantity: 35000.00,
-    actualQuantity: 31500.00,
-    varianceQuantity: -3500.00,
-    scrapQuantity: 8.00,
-    efficiencyPercent: 90.00,
-    runningHours: 7.0,
-    downtimeHours: 1.0,
-    status: 'On Track',
-    remarks: 'Hammer die replaced after batch #1; 1h minor downtime recorded.',
-  },
-  {
-    id: '5e4f0796-4444-7777-bbbb-def123456789',
-    entryNumber: 'PE-2026-00062',
-    entryDate: '2026-09-11',
-    machineNo: 'SPK-01',
-    machineName: 'Spoke Heading & Threading 01',
-    shiftName: 'Shift A (Morning)',
-    operatorName: 'Tariq Mehmood',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Spoke',
-    divisionId: 'd1000000-0000-0000-0000-000000000001',
-    divisionName: 'Spoke Division',
-    itemCode: 'WIP-SPK-002',
-    itemName: 'Polished Spoke 10G-250mm',
-    coilSize: '3.14 mm',
-    uomCode: 'Pcs',
-    weightPerPiece: 0.01049,
-    actualKg: 308.41,
-    targetQuantity: 30000.00,
-    actualQuantity: 29400.00,
-    varianceQuantity: -600.00,
-    scrapQuantity: 12.00,
-    efficiencyPercent: 98.00,
-    runningHours: 8.0,
-    downtimeHours: 0.0,
-    status: 'Completed',
-    remarks: 'Heading punch inspected; thread pitch gauge test passed at 100%.',
-  },
-  {
-    id: '6f5a1807-5555-8888-cccc-ef1234567890',
-    entryNumber: 'PE-2026-00061',
-    entryDate: '2026-09-12',
-    machineNo: 'PLT-01',
-    machineName: 'Zinc Plating Bath 01',
-    shiftName: 'Shift B (Afternoon)',
-    operatorName: 'Rashid Khan',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Spoke Plating',
-    divisionId: 'd1000000-0000-0000-0000-000000000001',
-    divisionName: 'Spoke Division',
-    itemCode: 'FG-SPK-PLT',
-    itemName: 'Electroplated Spokes Grade A',
-    coilSize: '3.14 mm',
-    uomCode: 'Pcs',
-    weightPerPiece: 0.01049,
-    actualKg: 463.66,
-    targetQuantity: 45000.00,
-    actualQuantity: 44200.00,
-    varianceQuantity: -800.00,
-    scrapQuantity: 15.00,
-    efficiencyPercent: 98.22,
-    runningHours: 7.5,
-    downtimeHours: 0.5,
-    status: 'Completed',
-    remarks: 'Electrolyte zinc bath chemistry balanced; uniform micron coating confirmed.',
-  },
-  {
-    id: '7a6b2918-6666-9999-dddd-f12345678901',
-    entryNumber: 'PE-2026-00060',
-    entryDate: '2026-09-13',
-    machineNo: 'SPK-PK-01',
-    machineName: 'Spoke Boxing & Packing 01',
-    shiftName: 'General Shift',
-    operatorName: 'Muhammad Nasir',
-    supervisorName: 'Muhammad Afsar',
-    departmentName: 'Spoke Packing',
-    divisionId: 'd1000000-0000-0000-0000-000000000001',
-    divisionName: 'Spoke Division',
-    itemCode: 'BOX-SPK-001',
-    itemName: 'Spoke & Nipple Set 144 pcs/Box',
-    coilSize: '1 Box',
-    uomCode: 'Gross (144 Pcs)',
-    weightPerPiece: 0.01049,
-    actualKg: 1888.20,
-    targetQuantity: 1200.00,
-    actualQuantity: 1250.00,
-    varianceQuantity: 50.00,
-    scrapQuantity: 0.00,
-    efficiencyPercent: 104.17,
-    runningHours: 8.0,
-    downtimeHours: 0.0,
-    status: 'Completed',
-    remarks: '1250 boxes packed, barcode stamped and forwarded to SPI dispatch.',
-  },
-];
-
-const SEEDED_SALES_INVOICES: RealSalesInvoice[] = [
-  {
-    id: '5253dbe8-c318-4021-b25a-ef66cb5003c2',
-    invoiceNo: 'SI-2026-00002',
-    customerName: 'National Trading Corporation',
-    customerCode: 'CUST-0002',
-    invoiceDate: '2026-07-25',
-    dueDate: '2026-09-08',
-    subtotal: 225000.00,
-    taxAmount: 40500.00,
-    totalAmount: 254250.00,
-    paidAmount: 0.00,
-    dueAmount: 254250.00,
-    status: 'Pending',
-  },
-  {
-    id: '61159cab-0a16-479c-b339-e0d8f3597009',
-    invoiceNo: 'SI-2026-00003',
-    customerName: 'TechStart Pakistan Pvt Ltd',
-    customerCode: 'CUST-0003',
-    invoiceDate: '2026-07-28',
-    dueDate: '2026-08-27',
-    subtotal: 120000.00,
-    taxAmount: 21600.00,
-    totalAmount: 141600.00,
-    paidAmount: 141600.00,
-    dueAmount: 0.00,
-    status: 'Paid',
-  },
-  {
-    id: '31a47ff6-319c-4145-be1f-e9873b4e692e',
-    invoiceNo: 'SI-2026-00004',
-    customerName: 'Metro Wholesale Market',
-    customerCode: 'CUST-0004',
-    invoiceDate: '2026-08-08',
-    dueDate: '2026-11-06',
-    subtotal: 1500000.00,
-    taxAmount: 256500.00,
-    totalAmount: 1681500.00,
-    paidAmount: 500000.00,
-    dueAmount: 1181500.00,
-    status: 'Partial',
-  },
-  {
-    id: '2aeb8a85-88eb-4b7d-b19a-ba85e35bdac1',
-    invoiceNo: 'SI-2026-00005',
-    customerName: 'Green Valley Industries',
-    customerCode: 'CUST-0005',
-    invoiceDate: '2026-08-12',
-    dueDate: '2026-10-11',
-    subtotal: 15000.00,
-    taxAmount: 0.00,
-    totalAmount: 14250.00,
-    paidAmount: 0.00,
-    dueAmount: 14250.00,
-    status: 'Pending',
-  },
-  {
-    id: 'si-2026-00010',
-    invoiceNo: 'SI-2026-00010',
-    customerName: 'Blue Star Electronics',
-    customerCode: 'CUST-0006',
-    invoiceDate: '2026-08-15',
-    dueDate: '2026-10-14',
-    subtotal: 15000.00,
-    taxAmount: 0.00,
-    totalAmount: 14250.00,
-    paidAmount: 14250.00,
-    dueAmount: 0.00,
-    status: 'Paid',
-  },
-  {
-    id: 'si-2026-00013',
-    invoiceNo: 'SI-2026-00013',
-    customerName: 'Crown Infrastructure Group',
-    customerCode: 'CUST-0007',
-    invoiceDate: '2026-09-26',
-    dueDate: '2026-10-25',
-    subtotal: 250000.00,
-    taxAmount: 45000.00,
-    totalAmount: 295000.00,
-    paidAmount: 0.00,
-    dueAmount: 295000.00,
-    status: 'Pending',
-  },
-];
-
-// ==========================================
 // MAIN COMPONENT
 // ==========================================
 
 export const GeneralReports: React.FC = () => {
+  const { token } = theme.useToken();
+  const reportStyle = React.useMemo(() => ({
+    '--report-boxShadowTertiary': token.boxShadowTertiary,
+    '--report-colorBgContainer': token.colorBgContainer,
+    '--report-colorBgLayout': token.colorBgLayout,
+    '--report-colorBorder': token.colorBorder,
+    '--report-colorBorderSecondary': token.colorBorderSecondary,
+    '--report-colorError': token.colorError,
+    '--report-colorErrorBg': token.colorErrorBg,
+    '--report-colorErrorText': token.colorErrorText,
+    '--report-colorFillAlter': token.colorFillAlter,
+    '--report-colorFillSecondary': token.colorFillSecondary,
+    '--report-colorInfo': token.colorInfo,
+    '--report-colorPrimary': token.colorPrimary,
+    '--report-colorPrimaryBg': token.colorPrimaryBg,
+    '--report-colorPrimaryText': token.colorPrimaryText,
+    '--report-colorSuccess': token.colorSuccess,
+    '--report-colorSuccessBg': token.colorSuccessBg,
+    '--report-colorSuccessText': token.colorSuccessText,
+    '--report-colorText': token.colorText,
+    '--report-colorTextLightSolid': token.colorTextLightSolid,
+    '--report-colorTextSecondary': token.colorTextSecondary,
+    '--report-colorWarning': token.colorWarning,
+    '--report-colorWarningText': token.colorWarningText,
+    '--report-cyan': token.cyan,
+    '--report-magenta': token.magenta,
+    '--report-purple': token.purple,
+  } as React.CSSProperties), [token]);
   const { can } = usePermission();
   const canExportReports = can('workspace.reports.export');
   const canPrintReports = can('workspace.reports.print');
@@ -884,6 +534,7 @@ export const GeneralReports: React.FC = () => {
   // Date & Filter State - Defaults to 'this_week' (Last 7 Days) for fast initial load; user can pick Month / Year / All Records anytime
   const [timeframe, setTimeframe] = useState<TimeframePreset>('this_week');
   const [fromDate, setFromDate] = useState<Dayjs | null>(() => dayjs().subtract(6, 'day').startOf('day'));
+  const [draftDivision, setDraftDivision] = useState(selectedDivision);
   const [toDate, setToDate] = useState<Dayjs | null>(() => dayjs().endOf('day'));
   const [groupBy, setGroupBy] = useState<string>('day');
 
@@ -912,8 +563,8 @@ export const GeneralReports: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(false);
   const [divisionsList, setDivisionsList] = useState<FilterOption[]>(SEEDED_DIVISIONS);
   const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string; division_id?: string | null; divisionId?: string | null }>>(SEEDED_DEPARTMENTS);
-  const [productionEntries, setProductionEntries] = useState<RealProductionEntry[]>(SEEDED_PRODUCTION_ENTRIES);
-  const [salesInvoices, setSalesInvoices] = useState<RealSalesInvoice[]>(SEEDED_SALES_INVOICES);
+  const [productionEntries, setProductionEntries] = useState<RealProductionEntry[]>([]);
+  const [salesInvoices, setSalesInvoices] = useState<RealSalesInvoice[]>([]);
 
   // Custom Process Sequences per Division (persisted in localStorage)
   const [customSequences, setCustomSequences] = useState<Record<string, PipelineStep[]>>(() => {
@@ -923,7 +574,7 @@ export const GeneralReports: React.FC = () => {
       const parsed = JSON.parse(raw);
       // Cleanse any legacy sequences that may contain obsolete placeholder strings
       const cleaned: Record<string, PipelineStep[]> = {};
-      Object.entries(parsed).forEach(([k, steps]) => {
+      Object.entries(parsed ?? {}).forEach(([k, steps]) => {
         if (Array.isArray(steps)) {
           const hasObsolete = steps.some((s: any) =>
             typeof s?.name === 'string' && (
@@ -932,7 +583,9 @@ export const GeneralReports: React.FC = () => {
             )
           );
           if (!hasObsolete) {
-            cleaned[k] = steps;
+            cleaned[k] = steps.filter(step => step && typeof step.name === 'string' && reportText(step.name))
+              .map(step => ({ ...step, name: reportText(step.name), departmentKey: reportText(step.departmentKey),
+                subtext: reportText(step.subtext), unit: reportText(step.unit) }));
           }
         }
       });
@@ -1045,7 +698,7 @@ export const GeneralReports: React.FC = () => {
     try {
       const res = await dashboardService.getFilterDivisions();
       if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
-        setDivisionsList(res.data);
+        setDivisionsList(reportOptions(res.data));
       }
     } catch {
       // Graceful fallback to seeded real divisions
@@ -1058,7 +711,7 @@ export const GeneralReports: React.FC = () => {
     try {
       const res = await dashboardService.getFilterDepartments();
       if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
-        setDepartmentsList(res.data as any);
+        setDepartmentsList(reportOptions(res.data));
       }
     } catch {
       // Graceful fallback to canonical seeded departments
@@ -1067,7 +720,9 @@ export const GeneralReports: React.FC = () => {
   }, []);
 
   // 2. Fetch Real Production Data from Supabase / Backend API
+  const productionRequest = React.useRef(0);
   const loadProductionData = useCallback(async () => {
+    const request = ++productionRequest.current;
     setLoading(true);
     try {
       const params: Record<string, string | number> = { limit: 5000, page: 1 };
@@ -1076,10 +731,13 @@ export const GeneralReports: React.FC = () => {
       if (toDate) params.dateTo = toDate.format('YYYY-MM-DD');
 
       const res = await apiService.get<any>('/production/entries', params);
-      const rawList = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      if (request !== productionRequest.current) return;
+      const rawList = reportRows(res?.data?.data ?? res?.data ?? res);
 
       if (rawList.length > 0) {
-        const mapped: RealProductionEntry[] = rawList.map((r: any) => {
+        const mapped: RealProductionEntry[] = rawList.map((raw, index) => {
+          const r = productionRow(raw);
+          const entry = r as Parameters<typeof entryProcessScrapKg>[0];
           const tQty = Number(r.targetQuantity ?? r.target_quantity ?? 0);
           const aQty = Number(r.actualQuantity ?? r.actual_quantity ?? 0);
           const sQty = Number(r.scrapQuantity ?? r.scrap_quantity ?? 0);
@@ -1093,32 +751,32 @@ export const GeneralReports: React.FC = () => {
             ? r.shift.name
             : (typeof r.shiftName === 'string' ? r.shiftName : (typeof r.shift === 'string' ? r.shift : 'General Shift'));
 
-          const uCode = r.uom?.code || r.uomCode || r.unit || '';
+          const uCode = reportText(r.uom?.code || r.uomCode || r.unit);
           const wPiece = r.item?.weightPerPiece ?? r.item?.weight_per_piece ?? r.weightPerPiece ?? null;
           const wMeter = r.item?.weightPerMeter ?? r.item?.weight_per_meter ?? r.weightPerMeter ?? null;
           const computedKg = calcActualKg(uCode, aQty, wPiece, wMeter);
 
           // Authoritative separation directly via analyticsModel logic
-          const procScrapKg = entryProcessScrapKg(r);
-          const partRejKg = entryPartRejectKg(r);
-          const partRejInfo = entryPartRejectPrimaryQty(r);
+          const procScrapKg = entryProcessScrapKg(entry);
+          const partRejKg = entryPartRejectKg(entry);
+          const partRejInfo = entryPartRejectPrimaryQty(entry);
           const partRejPcs = partRejInfo.qty;
 
           return {
-            id: r.id,
-            entryNumber: r.entryNumber || r.entry_number || `PE-${String(r.id).slice(0, 6)}`,
+            id: reportText(r.id) || `entry-${index}`,
+            entryNumber: reportText(r.entryNumber || r.entry_number || `PE-${reportText(r.id).slice(0, 6)}`),
             entryDate: rawDate ? dayjs(rawDate).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
-            machineNo: r.machineNo || r.machine_no || r.machine?.machineNo || r.machine?.machineCode || 'MCN-01',
-            machineName: r.machine?.name || r.machineName || (r.machineNo ? `Machine ${r.machineNo}` : 'Plant Machine'),
-            shiftName: String(shiftTitle).replace(/[\r\n]+/g, ' ').trim() || 'General Shift',
-            operatorName: r.operatorName || r.operator_name || 'Hassan bilal',
-            supervisorName: r.supervisorName || r.supervisor_name || 'Muhammad Afsar',
-            departmentName: r.department?.name || r.departmentName || 'Production',
-            divisionId: r.divisionId || r.division_id || r.division?.id || '',
-            divisionName: r.division?.name || r.divisionName || (r.divisionId === 'd1000000-0000-0000-0000-000000000002' ? 'Control Cable Division' : 'Spoke Division'),
-            itemCode: r.item?.itemCode || r.item?.item_code || r.itemCode || 'WIP-ITEM',
-            itemName: r.item?.name || r.itemName || 'Production Item',
-            coilSize: r.coilSize || r.coil_size || '1.45 mm',
+            machineNo: reportText(r.machineNo || r.machine_no || r.machine?.machineNo || r.machine?.machineCode || 'Unassigned Machine'),
+            machineName: reportText(r.machine?.name || r.machineName || (r.machineNo ? `Machine ${r.machineNo}` : 'Plant Machine')),
+            shiftName: reportText(shiftTitle).replace(/[\r\n]+/g, ' ') || 'General Shift',
+            operatorName: reportText(r.operatorName || r.operator_name || 'Unassigned'),
+            supervisorName: reportText(r.supervisorName || r.supervisor_name || 'Unassigned'),
+            departmentName: reportText(r.department?.name || r.departmentName || 'Production'),
+            divisionId: reportText(r.divisionId || r.division_id || r.division?.id || ''),
+            divisionName: reportText(r.division?.name || r.divisionName || (r.divisionId === 'd1000000-0000-0000-0000-000000000002' ? 'Control Cable Division' : 'Spoke Division')),
+            itemCode: reportText(r.item?.itemCode || r.item?.item_code || r.itemCode || 'WIP-ITEM'),
+            itemName: reportText(r.item?.name || r.itemName || 'Production Item'),
+            coilSize: reportText(r.coilSize || r.coil_size || '1.45 mm'),
             uomCode: uCode,
             weightPerPiece: wPiece,
             weightPerMeter: wMeter,
@@ -1134,7 +792,7 @@ export const GeneralReports: React.FC = () => {
             runningHours: Number(r.runningHours ?? r.running_hours ?? 8),
             downtimeHours: Number(r.downtimeHours ?? r.downtime_hours ?? 0),
             status: eff >= 95 ? 'Completed' : eff >= 75 ? 'On Track' : 'Delayed',
-            remarks: r.remarks || r.notes || r.downtimeReason || r.downtime_reason || '',
+            remarks: reportText(r.remarks || r.notes || r.downtimeReason || r.downtime_reason || ''),
             uom: r.uom || (uCode ? { code: uCode } : undefined),
             item: r.item || { itemCode: r.itemCode, name: r.itemName, weightPerPiece: wPiece, weightPerMeter: wMeter },
             department: r.department || { name: r.departmentName },
@@ -1142,12 +800,14 @@ export const GeneralReports: React.FC = () => {
         });
         setProductionEntries(mapped);
       } else {
-        setProductionEntries(SEEDED_PRODUCTION_ENTRIES);
+        setProductionEntries([]);
       }
     } catch {
-      setProductionEntries(SEEDED_PRODUCTION_ENTRIES);
+      if (request !== productionRequest.current) return;
+      setProductionEntries([]);
+      message.error('Unable to load production records. Please refresh.');
     } finally {
-      setLoading(false);
+      if (request === productionRequest.current) setLoading(false);
     }
   }, [selectedDivision, fromDate, toDate]);
 
@@ -1155,10 +815,10 @@ export const GeneralReports: React.FC = () => {
   const loadSalesData = useCallback(async () => {
     try {
       const res = await apiService.get<any>('/sales/invoices', { limit: 200 });
-      const rawList = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      const rawList = reportRows(res?.data?.data ?? res?.data ?? res);
 
       if (rawList.length > 0) {
-        const mapped: RealSalesInvoice[] = rawList.map((inv: any) => {
+        const mapped: RealSalesInvoice[] = rawList.map((inv, index) => {
           const tot = Number(inv.totalAmount ?? inv.total_amount ?? 0);
           const pd = Number(inv.paidAmount ?? inv.paid_amount ?? 0);
           const rawInvDate = inv.invoiceDate || inv.invoice_date;
@@ -1167,10 +827,11 @@ export const GeneralReports: React.FC = () => {
           const custCode = inv.customer?.customerCode || inv.customer?.customer_code || inv.customerCode || '';
 
           return {
-            id: inv.id,
-            invoiceNo: inv.invoiceNo || inv.invoice_no || `SI-${String(inv.id).slice(0, 6)}`,
-            customerName: custName,
-            customerCode: custCode,
+            divisionId: reportText(inv.divisionId ?? inv.division_id ?? inv.division?.id),
+          id: reportText(inv.id) || `invoice-${index}`,
+            invoiceNo: reportText(inv.invoiceNo || inv.invoice_no || `SI-${reportText(inv.id).slice(0, 6)}`),
+            customerName: reportText(custName),
+            customerCode: reportText(custCode),
             invoiceDate: rawInvDate ? dayjs(rawInvDate).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
             dueDate: rawDueDate ? dayjs(rawDueDate).format('YYYY-MM-DD') : dayjs().add(30, 'day').format('YYYY-MM-DD'),
             subtotal: Number(inv.subtotal ?? 0),
@@ -1178,15 +839,16 @@ export const GeneralReports: React.FC = () => {
             totalAmount: tot,
             paidAmount: pd,
             dueAmount: Math.max(0, tot - pd),
-            status: (inv.status || 'Pending') as any,
+            status: (reportText(inv.status) || 'Pending') as RealSalesInvoice['status'],
           };
         });
         setSalesInvoices(mapped);
       } else {
-        setSalesInvoices(SEEDED_SALES_INVOICES);
+        setSalesInvoices([]);
       }
     } catch {
-      setSalesInvoices(SEEDED_SALES_INVOICES);
+      setSalesInvoices([]);
+      message.error('Unable to load sales invoices. Please refresh.');
     }
   }, []);
 
@@ -1194,51 +856,54 @@ export const GeneralReports: React.FC = () => {
   useEffect(() => {
     void loadDivisions();
     void loadDepartments();
-    void loadProductionData();
     void loadSalesData();
-  }, [loadDivisions, loadDepartments, loadProductionData, loadSalesData]);
+  }, [loadDivisions, loadDepartments, loadSalesData]);
+
+  useEffect(() => { void loadProductionData(); }, [loadProductionData]);
 
   // Handle Quick Timeframe Change with Last Quarter support
+  const [draftFrom, setDraftFrom] = useState(fromDate);
+  const [draftTo, setDraftTo] = useState(toDate);
   const handleTimeframeChange = (preset: TimeframePreset) => {
     setTimeframe(preset);
     const now = dayjs();
     switch (preset) {
       case 'all':
-        setFromDate(null);
-        setToDate(null);
+        setDraftFrom(null);
+        setDraftTo(null);
         break;
       case 'today':
-        setFromDate(now.startOf('day'));
-        setToDate(now.endOf('day'));
+        setDraftFrom(now.startOf('day'));
+        setDraftTo(now.endOf('day'));
         break;
       case 'this_week':
-        setFromDate(now.subtract(6, 'day').startOf('day'));
-        setToDate(now.endOf('day'));
+        setDraftFrom(now.subtract(6, 'day').startOf('day'));
+        setDraftTo(now.endOf('day'));
         break;
       case 'this_month':
-        setFromDate(now.startOf('month'));
-        setToDate(now.endOf('month'));
+        setDraftFrom(now.startOf('month'));
+        setDraftTo(now.endOf('month'));
         break;
       case 'last_month':
-        setFromDate(now.subtract(1, 'month').startOf('month'));
-        setToDate(now.subtract(1, 'month').endOf('month'));
+        setDraftFrom(now.subtract(1, 'month').startOf('month'));
+        setDraftTo(now.subtract(1, 'month').endOf('month'));
         break;
       case 'this_quarter': {
         const q = getFiscalQuarterInfo(now.toDate());
-        setFromDate(dayjs(q.startDate).startOf('day'));
-        setToDate(dayjs(q.endDate).endOf('day'));
+        setDraftFrom(dayjs(q.startDate).startOf('day'));
+        setDraftTo(dayjs(q.endDate).endOf('day'));
         break;
       }
       case 'last_quarter': {
         const prevQ = getPreviousFiscalQuarterInfo(now.toDate());
-        setFromDate(dayjs(prevQ.startDate).startOf('day'));
-        setToDate(dayjs(prevQ.endDate).endOf('day'));
+        setDraftFrom(dayjs(prevQ.startDate).startOf('day'));
+        setDraftTo(dayjs(prevQ.endDate).endOf('day'));
         break;
       }
       case 'this_year': {
         const fy = getCurrentFiscalYearInfo(now.toDate());
-        setFromDate(dayjs(fy.startDate).startOf('day'));
-        setToDate(dayjs(fy.endDate).endOf('day'));
+        setDraftFrom(dayjs(fy.startDate).startOf('day'));
+        setDraftTo(dayjs(fy.endDate).endOf('day'));
         break;
       }
       case 'custom':
@@ -1254,8 +919,8 @@ export const GeneralReports: React.FC = () => {
         if (!divMatch) return false;
       }
       if (selectedPipelineStep) {
-        const s = selectedPipelineStep.toLowerCase().trim();
-        const d = (row.departmentName || '').toLowerCase().trim();
+        const s = reportText(selectedPipelineStep).toLowerCase();
+        const d = reportText((row.departmentName || '')).toLowerCase();
         if (!d.includes(s) && !s.includes(d)) return false;
       }
       if (tableSearchText) {
@@ -1277,8 +942,8 @@ export const GeneralReports: React.FC = () => {
   const deptFilteredProduction = useMemo(() => {
     if (machineDeptFilter === 'all') return filteredProduction;
     return filteredProduction.filter((r) => {
-      const d = (r.departmentName || '').toLowerCase().trim();
-      const f = machineDeptFilter.toLowerCase().trim();
+      const d = reportText((r.departmentName || '')).toLowerCase();
+      const f = reportText(machineDeptFilter).toLowerCase();
       if (f.includes('pack')) return d.includes('pack');
       if (f.includes('plat')) return d.includes('plat');
       if (f === 'spoke' || f.includes('head')) {
@@ -1293,6 +958,10 @@ export const GeneralReports: React.FC = () => {
   // Filtered Sales Invoices
   const filteredSales = useMemo(() => {
     return salesInvoices.filter((row) => {
+      if (selectedDivision !== 'all' && row.divisionId !== selectedDivision) return false;
+      const date = dayjs(row.invoiceDate);
+      if (fromDate && date.isBefore(fromDate, 'day')) return false;
+      if (toDate && date.isAfter(toDate, 'day')) return false;
       if (tableSearchText) {
         const q = tableSearchText.toLowerCase();
         return (
@@ -1303,7 +972,7 @@ export const GeneralReports: React.FC = () => {
       }
       return true;
     });
-  }, [salesInvoices, tableSearchText]);
+  }, [salesInvoices, tableSearchText, selectedDivision, fromDate, toDate]);
 
   // Production Summary KPIs with kg-weight benchmark
   const prodSummary = useMemo(() => {
@@ -1376,8 +1045,8 @@ export const GeneralReports: React.FC = () => {
       } else if (machineDeptFilter === 'all') {
         const lineMaxMap = new Map<string, number>();
         item.dateRows.forEach((r) => {
-          const d = (r.departmentName || 'General').toLowerCase().trim();
-          const m = (r.machineNo || r.machineName || d).trim();
+          const d = reportText((r.departmentName || 'General')).toLowerCase();
+          const m = reportText((r.machineNo || r.machineName || d));
           const key = `${d}_${m}`;
           const cur = lineMaxMap.get(key) || 0;
           lineMaxMap.set(key, Math.max(cur, Number(r.targetQuantity) || 0));
@@ -1388,7 +1057,7 @@ export const GeneralReports: React.FC = () => {
       } else {
         const mMaxMap = new Map<string, number>();
         item.dateRows.forEach((r) => {
-          const m = (r.machineNo || r.machineName || 'DEFAULT').trim();
+          const m = reportText((r.machineNo || r.machineName || 'DEFAULT'));
           const cur = mMaxMap.get(m) || 0;
           mMaxMap.set(m, Math.max(cur, Number(r.targetQuantity) || 0));
         });
@@ -1404,29 +1073,10 @@ export const GeneralReports: React.FC = () => {
     return list;
   }, [filteredProduction, deptFilteredProduction, machineDeptFilter]);
 
-  // Dynamic Smooth Spline & Benchmark Coordinates for Mockup-Grade Trend Curve
+  // Smooth daily trend and benchmark coordinates
   const trendPoints = useMemo(() => {
     let list = dailyTimeSeries;
-    if (!list || list.length === 0) {
-      list = [
-        { date: '2026-09-01', label: '01-Sep', target: 1400000, actual: 580000, actualKg: 5800, scrap: 10, efficiency: 41, count: 5, dateRows: [] },
-        { date: '2026-09-09', label: '09-Sep', target: 1400000, actual: 950000, actualKg: 9500, scrap: 12, efficiency: 68, count: 6, dateRows: [] },
-        { date: '2026-09-11', label: '11-Sep', target: 1400000, actual: 1250000, actualKg: 12500, scrap: 15, efficiency: 89, count: 7, dateRows: [] },
-        { date: '2026-09-12', label: '12-Sep', target: 1400000, actual: 1100000, actualKg: 11000, scrap: 11, efficiency: 78, count: 6, dateRows: [] },
-        { date: '2026-09-14', label: '14-Sep', target: 1400000, actual: 1600000, actualKg: 16000, scrap: 18, efficiency: 114, count: 8, dateRows: [] },
-        { date: '2026-09-15', label: '15-Sep', target: 1400000, actual: 1350000, actualKg: 13500, scrap: 14, efficiency: 96, count: 7, dateRows: [] },
-        { date: '2026-09-16', label: '16-Sep', target: 1400000, actual: 1180000, actualKg: 11800, scrap: 13, efficiency: 84, count: 6, dateRows: [] },
-        { date: '2026-09-17', label: '17-Sep', target: 1400000, actual: 1420000, actualKg: 14200, scrap: 16, efficiency: 101, count: 8, dateRows: [] },
-        { date: '2026-09-19', label: '19-Sep', target: 1400000, actual: 1550000, actualKg: 15500, scrap: 17, efficiency: 110, count: 8, dateRows: [] },
-        { date: '2026-09-21', label: '21-Sep', target: 1400000, actual: 1380000, actualKg: 13800, scrap: 15, efficiency: 98, count: 7, dateRows: [] },
-        { date: '2026-09-23', label: '23-Sep', target: 1400000, actual: 1300000, actualKg: 13000, scrap: 14, efficiency: 92, count: 7, dateRows: [] },
-        { date: '2026-09-25', label: '25-Sep', target: 1400000, actual: 1480000, actualKg: 14800, scrap: 16, efficiency: 105, count: 8, dateRows: [] },
-        { date: '2026-09-27', label: '27-Sep', target: 1400000, actual: 1850000, actualKg: 18500, scrap: 20, efficiency: 132, count: 9, dateRows: [] },
-        { date: '2026-09-28', label: '28-Sep', target: 1400000, actual: 1600000, actualKg: 16000, scrap: 18, efficiency: 114, count: 8, dateRows: [] },
-        { date: '2026-09-30', label: '30-Sep', target: 1400000, actual: 1680000, actualKg: 16800, scrap: 19, efficiency: 120, count: 8, dateRows: [] },
-        { date: '2026-10-01', label: '1-Oct', target: 1400000, actual: 1520000, actualKg: 15200, scrap: 16, efficiency: 108, count: 7, dateRows: [] },
-      ];
-    } else if (list.length > 16) {
+    if (list.length > 16) {
       const step = (list.length - 1) / 14;
       const sampled = [];
       for (let i = 0; i < 15; i++) {
@@ -1585,17 +1235,17 @@ export const GeneralReports: React.FC = () => {
   };
 
   const handleConfirmAddCustomStage = () => {
-    if (!customStageName.trim()) {
+    if (!reportText(customStageName)) {
       message.warning('Please enter a stage or department name');
       return;
     }
-    const trimmed = customStageName.trim();
+    const trimmed = reportText(customStageName);
     const newOrder = editingSteps.length + 1;
     const newStep: PipelineStep = {
       id: `step-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       order: newOrder,
       name: trimmed,
-      subtext: customStageSubtext.trim() || `Stage #${newOrder} (${customStageUnit})`,
+      subtext: reportText(customStageSubtext) || `Stage #${newOrder} (${customStageUnit})`,
       departmentKey: trimmed,
       unit: customStageUnit,
     };
@@ -1690,10 +1340,10 @@ export const GeneralReports: React.FC = () => {
     }>();
 
     filteredProduction.forEach((r) => {
-      const op = r.operatorName || 'Hassan bilal';
+      const op = r.operatorName || 'Unassigned';
       const curr = map.get(op) || {
         operator: op,
-        supervisor: r.supervisorName || 'Muhammad Afsar',
+        supervisor: r.supervisorName || 'Unassigned',
         machines: new Set<string>(),
         totalTarget: 0,
         totalActual: 0,
@@ -1861,8 +1511,9 @@ export const GeneralReports: React.FC = () => {
       existing.totalDowntime += r.downtimeHours;
       existing.totalRunning += r.runningHours;
       existing.count += 1;
-      if (r.remarks && r.remarks.trim()) {
-        existing.remarks = existing.remarks ? `${existing.remarks}; ${r.remarks.trim()}` : r.remarks.trim();
+      const note = reportText(r.remarks);
+      if (note) {
+        existing.remarks = existing.remarks ? `${existing.remarks}; ${note}` : note;
       }
       map.set(key, existing);
     });
@@ -1903,7 +1554,7 @@ export const GeneralReports: React.FC = () => {
       });
 
     if (selectedPipelineStep) {
-      const s = selectedPipelineStep.toLowerCase().trim();
+      const s = reportText(selectedPipelineStep).toLowerCase();
       const filtered = all.filter(m => m.department.toLowerCase().includes(s) || s.includes(m.department.toLowerCase()));
       return filtered.length > 0 ? filtered : all;
     }
@@ -1929,9 +1580,9 @@ export const GeneralReports: React.FC = () => {
 
   // Helper to strictly match items to departments without cross-contamination (e.g. Spoke vs Spoke Plating)
   const isItemInDept = (itemDeptName: string, itemCode: string, targetDept: string): boolean => {
-    const d = (itemDeptName || '').toLowerCase().trim();
-    const c = (itemCode || '').toUpperCase().trim();
-    const t = targetDept.toLowerCase().trim();
+    const d = reportText((itemDeptName || '')).toLowerCase();
+    const c = reportText((itemCode || '')).toUpperCase();
+    const t = reportText(targetDept).toLowerCase();
 
     if (t === 'all') return true;
 
@@ -1963,8 +1614,8 @@ export const GeneralReports: React.FC = () => {
       if (m.status === 'Idle / OFF') return false;
 
       if (machineDeptFilter === 'all') return true;
-      const mDept = (m.department || '').toLowerCase().trim();
-      const filter = machineDeptFilter.toLowerCase().trim();
+      const mDept = reportText((m.department || '')).toLowerCase();
+      const filter = reportText(machineDeptFilter).toLowerCase();
 
       if (filter.includes('pack')) return mDept.includes('pack');
       if (filter.includes('plat')) return mDept.includes('plat');
@@ -2001,7 +1652,7 @@ export const GeneralReports: React.FC = () => {
       const depts = ['straightener', 'swagging', 'spoke', 'plating', 'packing'];
       depts.forEach((deptKey) => {
         const deptRows = filteredProduction.filter((r) => {
-          const d = (r.departmentName || '').toLowerCase();
+          const d = reportText(r.departmentName).toLowerCase();
           if (deptKey === 'packing') return d.includes('pack');
           if (deptKey === 'plating') return d.includes('plat');
           if (deptKey === 'spoke') return (d === 'spoke' || d.includes('head')) && !d.includes('plat') && !d.includes('pack');
@@ -2043,7 +1694,7 @@ export const GeneralReports: React.FC = () => {
     }>();
 
     sourceList.forEach((r) => {
-      const opName = (r.operatorName || '').trim();
+      const opName = reportText((r.operatorName || ''));
       if (!opName) return;
       const lower = opName.toLowerCase();
       if (excludedNames.some((ex) => lower.includes(ex))) return;
@@ -2091,13 +1742,7 @@ export const GeneralReports: React.FC = () => {
       });
     }
 
-    return [
-      { rank: 1, operator: 'Amjad Ali', department: 'Swagging', totalActual: 195000, gross: Math.round(195000 / 144), sharePct: 26.2, efficiency: 96.4, entries: 12 },
-      { rank: 2, operator: 'Shahbaz uddin', department: 'Spoke Plating', totalActual: 165000, gross: Math.round(165000 / 144), sharePct: 22.1, efficiency: 92.1, entries: 10 },
-      { rank: 3, operator: 'Sheikh Fayyaz', department: 'Swagging', totalActual: 145000, gross: Math.round(145000 / 144), sharePct: 19.5, efficiency: 89.5, entries: 9 },
-      { rank: 4, operator: 'Imran Naveed', department: 'Straightener', totalActual: 130000, gross: Math.round(130000 / 144), sharePct: 17.4, efficiency: 86.2, entries: 8 },
-      { rank: 5, operator: 'Tariq Mehmood', department: 'Spoke', totalActual: 110000, gross: Math.round(110000 / 144), sharePct: 14.8, efficiency: 82.0, entries: 7 },
-    ];
+    return [];
   }, [filteredProduction, deptFilteredProduction, machineDeptFilter]);
 
   // Authoritative Scrap Breakdown: Process Scrap (KG) vs Part Rejection (PCS & KG)
@@ -2130,11 +1775,11 @@ export const GeneralReports: React.FC = () => {
     const list = machineDeptFilter === 'all' ? filteredProduction : deptFilteredProduction;
     const isPacking = machineDeptFilter.toLowerCase().includes('pack');
     const barColors = [
-      'linear-gradient(90deg, #06b6d4, #0284c7)',
-      'linear-gradient(90deg, #10b981, #059669)',
-      'linear-gradient(90deg, #38bdf8, #0ea5e9)',
-      'linear-gradient(90deg, #f59e0b, #d97706)',
-      'linear-gradient(90deg, #f43f5e, #e11d48)',
+      'linear-gradient(90deg, var(--report-cyan), var(--report-colorInfo))',
+      'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
+      'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))',
+      'linear-gradient(90deg, var(--report-colorWarning), var(--report-colorWarning))',
+      'linear-gradient(90deg, var(--report-colorError), var(--report-colorError))',
     ];
 
     if (isPacking) {
@@ -2148,7 +1793,7 @@ export const GeneralReports: React.FC = () => {
       }>();
 
       list.forEach((r) => {
-        const key = (r.itemCode || r.itemName || 'Packed Item').trim();
+        const key = reportText((r.itemCode || r.itemName || 'Packed Item'));
         const pKg = entryProcessScrapKg(r as any);
         const rKg = entryPartRejectKg(r as any);
         const rPcs = entryPartRejectPrimaryQty(r as any).qty;
@@ -2205,13 +1850,7 @@ export const GeneralReports: React.FC = () => {
       }));
     }
 
-    return [
-      { machineNo: 'SPK-06', scrapKg: 260, scrapPcs: 24760, department: 'Spoke', color: barColors[0] },
-      { machineNo: 'SPK-05', scrapKg: 220, scrapPcs: 20950, department: 'Spoke', color: barColors[1] },
-      { machineNo: 'ST-01', scrapKg: 174, scrapPcs: 16570, department: 'Straightener', color: barColors[2] },
-      { machineNo: 'SW-01', scrapKg: 85, scrapPcs: 8090, department: 'Swagging', color: barColors[3] },
-      { machineNo: 'BL-01', scrapKg: 60, scrapPcs: 5710, department: 'Spoke Plating', color: barColors[4] },
-    ];
+    return [];
   }, [filteredProduction, deptFilteredProduction, machineDeptFilter, scrapMetricType]);
 
   // Department-wise Aggregated Data with Chronological Workflow Sorting & Sub-Machines
@@ -2245,22 +1884,22 @@ export const GeneralReports: React.FC = () => {
 
     let allActiveDeptNames = Array.from(deptsInDivision);
     if (selectedPipelineStep) {
-      const s = selectedPipelineStep.toLowerCase().trim();
+      const s = reportText(selectedPipelineStep).toLowerCase();
       const filtered = allActiveDeptNames.filter(d => d.toLowerCase().includes(s) || s.includes(d.toLowerCase()));
       if (filtered.length > 0) allActiveDeptNames = filtered;
     }
 
     // Helper to match a machine to its department
     const isMachineInDept = (machineDept: string, targetDept: string): boolean => {
-      const mDept = (machineDept || '').toLowerCase().trim();
-      const tDept = (targetDept || '').toLowerCase().trim();
+      const mDept = reportText((machineDept || '')).toLowerCase();
+      const tDept = reportText((targetDept || '')).toLowerCase();
 
       if (mDept === tDept) return true;
 
       // Exact substring or includes, but ensure no closer exact match in allActiveDeptNames
       if (mDept.includes(tDept) || tDept.includes(mDept)) {
         const hasMoreSpecificMatch = allActiveDeptNames.some((other) => {
-          const oDept = other.toLowerCase().trim();
+          const oDept = reportText(other).toLowerCase();
           return oDept !== tDept && (mDept === oDept || (mDept.includes(oDept) && oDept.length > tDept.length));
         });
         if (!hasMoreSpecificMatch) return true;
@@ -2280,7 +1919,7 @@ export const GeneralReports: React.FC = () => {
       // Rollup handling for Spoke Plating:
       // If targetDept is 'Spoke Plating' and 'Nipple Plating' is not in table:
       if (tDept.includes('plating') && mDept.includes('plating')) {
-        if (!allActiveDeptNames.some(d => d.toLowerCase().trim() === mDept)) {
+        if (!allActiveDeptNames.some(d => reportText(d).toLowerCase() === mDept)) {
           return true;
         }
       }
@@ -2356,11 +1995,11 @@ export const GeneralReports: React.FC = () => {
         { name: 'Cutting & Packing', matchKey: 'packing', isPack: true },
       ];
 
-    const colors = ['#06b6d4', '#10b981', '#38bdf8', '#8b5cf6', '#ec4899'];
+    const colors = ['var(--report-cyan)', 'var(--report-colorSuccess)', 'var(--report-colorInfo)', 'var(--report-purple)', 'var(--report-magenta)'];
 
     return deptConfigs.map((cfg, idx) => {
       const deptRows = filteredProduction.filter((r) => {
-        const d = (r.departmentName || '').toLowerCase();
+        const d = reportText(r.departmentName).toLowerCase();
         if (cfg.matchKey === 'packing') return d.includes('pack');
         if (cfg.matchKey === 'plating') return d.includes('plat');
         if (cfg.matchKey === 'spoke') return (d === 'spoke' || d.includes('head')) && !d.includes('plat') && !d.includes('pack');
@@ -2389,7 +2028,7 @@ export const GeneralReports: React.FC = () => {
   // Horizontal Bar Chart Items with Target-Relative Attainment Scaling & Units
   const barChartItems: BarChartItem[] = useMemo(() => {
     if (selectedCategory === 'production') {
-      const colors = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#ef4444'];
+      const colors = ['var(--report-colorPrimary)', 'var(--report-colorSuccess)', 'var(--report-colorWarning)', 'var(--report-purple)', 'var(--report-magenta)', 'var(--report-cyan)', 'var(--report-colorError)'];
 
       // 1. Scrap & Rejection (MUST BE FIRST so groupBy does not hijack it)
       if (selectedReport === 'prod_scrap') {
@@ -2404,7 +2043,7 @@ export const GeneralReports: React.FC = () => {
             unit: 'kg',
             displayValue: `${formatDecimal(d.totalScrap)} kg Scrap`,
             sublabel: `Scrap Rate: ${d.scrapRate.toFixed(2)}% | Actual: ${formatDecimal(d.totalActual)} ${d.unit} (${formatDecimal(d.totalActualKg)} kg) | Downtime: ${d.totalDowntime}h`,
-            color: d.scrapRate > 5 ? '#ef4444' : d.scrapRate > 2 ? '#f59e0b' : d.totalScrap > 0 ? '#3b82f6' : '#94a3b8',
+            color: d.scrapRate > 5 ? 'var(--report-colorError)' : d.scrapRate > 2 ? 'var(--report-colorWarning)' : d.totalScrap > 0 ? 'var(--report-colorPrimary)' : 'var(--report-colorTextSecondary)',
             percentage: Number(d.scrapRate.toFixed(2)),
             efficiency: d.scrapRate,
           }));
@@ -2418,7 +2057,7 @@ export const GeneralReports: React.FC = () => {
             unit: 'kg',
             displayValue: `${formatDecimal(s.totalScrap)} kg Scrap`,
             sublabel: `Scrap Rate: ${s.scrapRate.toFixed(2)}% | Produced: ${formatDecimal(s.totalActual)} Qty (${formatDecimal(s.totalActualKg)} kg) | Downtime: ${s.totalDowntime}h`,
-            color: s.scrapRate > 5 ? '#ef4444' : s.scrapRate > 2 ? '#f59e0b' : s.totalScrap > 0 ? '#3b82f6' : '#94a3b8',
+            color: s.scrapRate > 5 ? 'var(--report-colorError)' : s.scrapRate > 2 ? 'var(--report-colorWarning)' : s.totalScrap > 0 ? 'var(--report-colorPrimary)' : 'var(--report-colorTextSecondary)',
             percentage: Number(s.scrapRate.toFixed(2)),
             efficiency: s.scrapRate,
           }));
@@ -2426,13 +2065,13 @@ export const GeneralReports: React.FC = () => {
           return operatorSummary.map((o, idx) => ({
             id: o.operator,
             label: o.operator,
-            shortLabel: o.operator.split(' ')[0],
+            shortLabel: reportText(o.operator).split(' ')[0],
             value: o.totalScrap,
             target: o.totalActualKg,
             unit: 'kg',
             displayValue: `${formatDecimal(o.totalScrap)} kg Scrap`,
             sublabel: `Scrap Rate: ${o.scrapRate.toFixed(2)}% | Supervisor: ${o.supervisor} | Machines: ${o.machineList}`,
-            color: o.scrapRate > 5 ? '#ef4444' : o.scrapRate > 2 ? '#f59e0b' : o.totalScrap > 0 ? '#3b82f6' : '#94a3b8',
+            color: o.scrapRate > 5 ? 'var(--report-colorError)' : o.scrapRate > 2 ? 'var(--report-colorWarning)' : o.totalScrap > 0 ? 'var(--report-colorPrimary)' : 'var(--report-colorTextSecondary)',
             percentage: Number(o.scrapRate.toFixed(2)),
             efficiency: o.scrapRate,
           }));
@@ -2449,7 +2088,7 @@ export const GeneralReports: React.FC = () => {
             unit: 'kg',
             displayValue: `${formatDecimal(it.totalScrap)} kg Scrap`,
             sublabel: `Scrap Rate: ${formatDecimal(it.scrapRate)}% | Actual: ${formatDecimal(it.totalActual)} ${it.uom} (${formatDecimal(it.totalActualKg)} kg) | Downtime: ${it.downtimeHours}h`,
-            color: it.scrapRate > 5 ? '#ef4444' : it.scrapRate > 2 ? '#f59e0b' : it.totalScrap > 0 ? '#3b82f6' : '#94a3b8',
+            color: it.scrapRate > 5 ? 'var(--report-colorError)' : it.scrapRate > 2 ? 'var(--report-colorWarning)' : it.totalScrap > 0 ? 'var(--report-colorPrimary)' : 'var(--report-colorTextSecondary)',
             percentage: Number(formatDecimal(it.scrapRate)),
             efficiency: it.scrapRate,
           }));
@@ -2467,7 +2106,7 @@ export const GeneralReports: React.FC = () => {
             unit: 'kg',
             displayValue: `${formatDecimal(m.totalScrap)} kg Scrap`,
             sublabel: `Scrap Rate: ${formatDecimal(m.scrapRate)}% | Actual: ${formatDecimal(m.totalActual)} ${m.unit} (${formatDecimal(m.totalActualKg)} kg) | Downtime: ${m.totalDowntime}h`,
-            color: m.scrapRate > 5 ? '#ef4444' : m.scrapRate > 2 ? '#f59e0b' : m.totalScrap > 0 ? '#3b82f6' : '#94a3b8',
+            color: m.scrapRate > 5 ? 'var(--report-colorError)' : m.scrapRate > 2 ? 'var(--report-colorWarning)' : m.totalScrap > 0 ? 'var(--report-colorPrimary)' : 'var(--report-colorTextSecondary)',
             percentage: Number(formatDecimal(m.scrapRate)),
             efficiency: m.scrapRate,
           }));
@@ -2615,7 +2254,7 @@ export const GeneralReports: React.FC = () => {
       });
 
       const maxVal = Math.max(...Array.from(custMap.values()), 1);
-      const colors = ['#2563eb', '#10b981', '#f59e0b', '#ec4899', '#06b6d4'];
+      const colors = ['var(--report-colorPrimary)', 'var(--report-colorSuccess)', 'var(--report-colorWarning)', 'var(--report-magenta)', 'var(--report-cyan)'];
       let i = 0;
 
       return Array.from(custMap.entries()).slice(0, 7).map(([label, total]) => ({
@@ -2635,57 +2274,49 @@ export const GeneralReports: React.FC = () => {
 
   // Dynamic Chart Header Info (Title, Icon, Legend)
   const chartHeaderInfo = useMemo(() => {
-    if (selectedCategory === 'sales') {
+    if (selectedCategory !== 'production') {
       return {
         title: 'Customer Sales Volume Breakdown',
-        icon: <LineChartOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />,
-        legend: ['National Trading Corp', 'TechStart Pakistan', 'Metro Wholesale', 'Crown Group'],
-      };
+        icon: <LineChartOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
+        };
     }
     switch (selectedReport) {
       case 'prod_shift':
         return {
           title: 'Shift-wise Production Output & Efficiency Comparison',
-          icon: <ClockCircleOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />,
-          legend: ['Shift A (Morning)', 'Shift B (Afternoon)', 'Shift C (Night)', 'General Shift'],
-        };
+          icon: <ClockCircleOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
+          };
       case 'prod_operator':
         return {
           title: 'Operator Performance & Yield Benchmark',
-          icon: <TeamOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />,
-          legend: ['Hassan bilal', 'Imran Naveed', 'Muhammad Akram', 'Tariq Mehmood'],
-        };
+          icon: <TeamOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
+          };
       case 'prod_department':
         return {
           title: 'Department-wise Production Output & Allocation',
-          icon: <ApartmentOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />,
-          legend: ['Control Cable Division', 'Spoke Division', 'Production Dept'],
-        };
+          icon: <ApartmentOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
+          };
       case 'prod_target_vs_actual':
         return {
           title: `${targetSubView === 'machine' ? 'Machine-wise' : 'Department-wise'} Target vs Actual Variance Analysis`,
-          icon: <SafetyCertificateOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />,
-          legend: ['Achieved Yield', 'Target Baseline', 'Net Variance'],
-        };
+          icon: <SafetyCertificateOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
+          };
       case 'prod_scrap':
         return {
           title: `${scrapSubView === 'machine' ? 'Machine-wise' : scrapSubView === 'department' ? 'Department-wise' : 'Item-wise'} Scrap & Process Rejection Analysis`,
-          icon: <FallOutlined style={{ color: '#ef4444' }} />,
-          legend: ['Process Scrap (kg)', 'Downtime Hours', 'Rejection Rate %'],
-        };
+          icon: <FallOutlined style={{ color: 'var(--report-colorError)' }} />,
+          };
       case 'prod_item':
         return {
           title: 'Item-wise Production Output & Scrap Breakdown',
-          icon: <AppstoreOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />,
-          legend: ['Production Output', 'Target Quantity', 'Rejection Scrap (kg)'],
-        };
+          icon: <AppstoreOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
+          };
       case 'prod_machine':
       default:
         return {
           title: 'Machine-wise Production Output & Efficiency Benchmark',
-          icon: <ToolOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />,
-          legend: ['Flattening Machines', 'Straightener Lines', 'Spiral & Swaging'],
-        };
+          icon: <ToolOutlined style={{ color: 'var(--report-colorPrimary)' }} />,
+          };
     }
   }, [selectedCategory, selectedReport, targetSubView, scrapSubView]);
 
@@ -2749,7 +2380,7 @@ export const GeneralReports: React.FC = () => {
       case 'sales_product':
         return {
           title: 'Product Sales',
-          desc: 'Quantity, revenue, cost and gross profit for every wire and cable product sold.',
+          desc: 'Sales invoice preview only. Product-level details are unavailable here.',
           icon: <ShoppingOutlined />,
         };
       case 'sales_customer':
@@ -2760,15 +2391,27 @@ export const GeneralReports: React.FC = () => {
         };
       default:
         return {
-          title: selectedReport.replace(/_/g, ' ').toUpperCase(),
-          desc: 'Live enterprise report powered by Supabase and PWI database.',
+          title: ({
+            sales_bill_profit: 'Bill-wise Profit',
+            sales_party_pl: 'Party-wise P&L',
+            sales_category: 'By Category',
+            rec_aging: 'Receivables Aging',
+            pay_aging: 'Payables Aging',
+            supplier_statement: 'Supplier Statement',
+            inv_stock: 'Stock Summary',
+            inv_valuation: 'Stock Valuation',
+            inv_movement: 'Stock Movement',
+            fin_pl: 'Profit & Loss',
+            fin_balance: 'Balance Sheet',
+          } as Partial<Record<ReportId, string>>)[selectedReport] ?? 'Report',
+          desc: 'Sales invoice preview only. A dedicated dataset is unavailable for this report.',
           icon: <PieChartOutlined />,
         };
     }
   }, [selectedReport]);
 
   // CSV Export
-  const handleExportCsv = useCallback(() => {
+  const handleExportCsv = useCallback((excel = false) => {
     let headers: string[] = [];
     let rows: (string | number)[][] = [];
     const filename = `${selectedReport}_${detailMode}_${dayjs().format('YYYYMMDD_HHmm')}.csv`;
@@ -2824,8 +2467,9 @@ export const GeneralReports: React.FC = () => {
       ]);
     }
 
+    if (excel) return downloadReportWorkbook(filename.replace(/\.csv$/, '.xlsx'), headers, rows);
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const encodedUri = encodeURI(csvContent).replace(/#/g, '%23');
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
     link.setAttribute('download', filename);
@@ -2862,7 +2506,7 @@ export const GeneralReports: React.FC = () => {
       const dateText = fromDate && toDate
         ? `Period: ${fromDate.format('DD-MMM-YYYY')} to ${toDate.format('DD-MMM-YYYY')}`
         : 'Period: All Available Records';
-      const metaLine = `${dateText} | Generated: ${dayjs().format('DD-MMM-YYYY hh:mm A')} | Mode: ${detailMode === 'summary' ? 'Summary' : 'Detailed'}`;
+      const metaLine = `${dateText} | Generated: ${new Date().toLocaleString('en-GB', { timeZone: 'Asia/Karachi' }) + ' PKT'} | Mode: ${detailMode === 'summary' ? 'Summary' : 'Detailed'}`;
       doc.text(metaLine, 14, 23);
 
       let head: string[][] = [];
@@ -3011,13 +2655,15 @@ export const GeneralReports: React.FC = () => {
 
   // Clean Print View for Current Table
   const handlePrintCurrentTable = useCallback(() => {
+    const printText = (value: unknown) => reportText(value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const printWindow = window.open('', '_blank', 'width=1150,height=800');
     if (!printWindow) {
       window.print();
       return;
     }
 
-    const title = `${reportMeta.title} — ${activeDivisionObj.name}${selectedPipelineStep ? ` (${selectedPipelineStep})` : ''}`;
+    const title = `${reportMeta.title} — ${printText(activeDivisionObj.name)}${selectedPipelineStep ? ` (${printText(selectedPipelineStep)})` : ''}`;
     const dateText = fromDate && toDate
       ? `Period: ${fromDate.format('DD-MMM-YYYY')} to ${toDate.format('DD-MMM-YYYY')}`
       : 'Period: All Available Records';
@@ -3029,16 +2675,16 @@ export const GeneralReports: React.FC = () => {
         const rows = itemSummary.map((it, i) => `
           <tr>
             <td>${i + 1}</td>
-            <td><strong>${it.itemName}</strong><br><small style="color:#64748b">${it.itemCode} • ${it.departmentName}</small></td>
-            <td>${it.divisionName}</td>
-            <td style="text-align:right">${formatDecimal(it.totalTarget)} ${it.uom}</td>
-            <td style="text-align:right"><strong>${formatDecimal(it.totalActual)} ${it.uom}</strong><br><span style="color:#059669;font-weight:600">${formatDecimal(it.totalActualKg)} kg</span></td>
-            <td style="text-align:right;color:${it.variance >= 0 ? '#059669' : '#dc2626'}">${it.variance >= 0 ? '+' : ''}${formatDecimal(it.variance)} ${it.uom}</td>
-            <td style="text-align:right;color:#dc2626;font-weight:700">${formatDecimal(it.totalScrap)} kg</td>
-            <td style="text-align:center"><span style="background:${it.scrapRate > 2 ? '#fee2e2;color:#991b1b' : '#dcfce7;color:#166534'};padding:2px 6px;border-radius:4px;font-weight:700">${it.scrapRate.toFixed(2)}%</span></td>
+            <td><strong>${printText(it.itemName)}</strong><br><small style="color:var(--report-colorTextSecondary)">${printText(it.itemCode)} • ${printText(it.departmentName)}</small></td>
+            <td>${printText(it.divisionName)}</td>
+            <td style="text-align:right">${formatDecimal(it.totalTarget)} ${printText(it.uom)}</td>
+            <td style="text-align:right"><strong>${formatDecimal(it.totalActual)} ${printText(it.uom)}</strong><br><span style="color:var(--report-colorSuccess);font-weight:600">${formatDecimal(it.totalActualKg)} kg</span></td>
+            <td style="text-align:right;color:${it.variance >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)'}">${it.variance >= 0 ? '+' : ''}${formatDecimal(it.variance)} ${printText(it.uom)}</td>
+            <td style="text-align:right;color:var(--report-colorError);font-weight:700">${formatDecimal(it.totalScrap)} kg</td>
+            <td style="text-align:center"><span style="background:${it.scrapRate > 2 ? 'var(--report-colorErrorBg);color:var(--report-colorErrorText)' : 'var(--report-colorSuccessBg);color:var(--report-colorSuccessText)'};padding:2px 6px;border-radius:4px;font-weight:700">${it.scrapRate.toFixed(2)}%</span></td>
             <td style="text-align:center">${it.efficiency.toFixed(1)}%</td>
-            <td style="text-align:center">${it.downtimeHours}h</td>
-            <td style="text-align:center">${it.count}</td>
+            <td style="text-align:center">${printText(it.downtimeHours)}h</td>
+            <td style="text-align:center">${printText(it.count)}</td>
           </tr>
         `).join('');
 
@@ -3066,15 +2712,15 @@ export const GeneralReports: React.FC = () => {
         const rows = departmentSummary.map((d, i) => `
           <tr>
             <td>${i + 1}</td>
-            <td><strong>${d.department}</strong><br><small style="color:#64748b">${d.divisionName}</small></td>
-            <td>${d.activeMachines}/${d.totalRegisteredMachines} lines<br><small style="color:#64748b">(${d.machineList || 'None'})</small></td>
-            <td style="text-align:right">${formatDecimal(d.totalTarget)} ${d.unit}</td>
-            <td style="text-align:right"><strong>${formatDecimal(d.totalActual)} ${d.unit}</strong><br><span style="color:#059669;font-weight:600">${formatDecimal(d.totalActualKg)} kg</span></td>
-            <td style="text-align:right;color:${d.variance >= 0 ? '#059669' : '#dc2626'}">${d.variance >= 0 ? '+' : ''}${formatDecimal(d.variance)} ${d.unit}</td>
-            <td style="text-align:right;color:#dc2626;font-weight:700">${formatDecimal(d.totalScrap)} kg</td>
-            <td style="text-align:center"><span style="background:${d.scrapRate > 2 ? '#fee2e2;color:#991b1b' : '#dcfce7;color:#166534'};padding:2px 6px;border-radius:4px;font-weight:700">${d.scrapRate.toFixed(2)}%</span></td>
+            <td><strong>${printText(d.department)}</strong><br><small style="color:var(--report-colorTextSecondary)">${printText(d.divisionName)}</small></td>
+            <td>${printText(d.activeMachines)}/${printText(d.totalRegisteredMachines)} lines<br><small style="color:var(--report-colorTextSecondary)">(${printText(d.machineList || 'None')})</small></td>
+            <td style="text-align:right">${formatDecimal(d.totalTarget)} ${printText(d.unit)}</td>
+            <td style="text-align:right"><strong>${formatDecimal(d.totalActual)} ${printText(d.unit)}</strong><br><span style="color:var(--report-colorSuccess);font-weight:600">${formatDecimal(d.totalActualKg)} kg</span></td>
+            <td style="text-align:right;color:${d.variance >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)'}">${d.variance >= 0 ? '+' : ''}${formatDecimal(d.variance)} ${printText(d.unit)}</td>
+            <td style="text-align:right;color:var(--report-colorError);font-weight:700">${formatDecimal(d.totalScrap)} kg</td>
+            <td style="text-align:center"><span style="background:${d.scrapRate > 2 ? 'var(--report-colorErrorBg);color:var(--report-colorErrorText)' : 'var(--report-colorSuccessBg);color:var(--report-colorSuccessText)'};padding:2px 6px;border-radius:4px;font-weight:700">${d.scrapRate.toFixed(2)}%</span></td>
             <td style="text-align:center">${d.efficiency.toFixed(1)}%</td>
-            <td style="text-align:center">${d.totalDowntime}h</td>
+            <td style="text-align:center">${printText(d.totalDowntime)}h</td>
           </tr>
         `).join('');
 
@@ -3101,17 +2747,17 @@ export const GeneralReports: React.FC = () => {
         const rows = machineSummary.map((m, i) => `
           <tr>
             <td>${i + 1}</td>
-            <td><strong>${m.machineNo}</strong></td>
-            <td>${m.machineName}</td>
-            <td>${m.department}</td>
-            <td style="text-align:right">${formatDecimal(m.totalTarget)} ${m.unit}</td>
-            <td style="text-align:right"><strong>${formatDecimal(m.totalActual)} ${m.unit}</strong><br><span style="color:#059669;font-weight:600">${formatDecimal(m.totalActualKg)} kg</span></td>
-            <td style="text-align:right;color:${m.variance >= 0 ? '#059669' : '#dc2626'}">${m.variance >= 0 ? '+' : ''}${formatDecimal(m.variance)}</td>
-            <td style="text-align:right;color:#dc2626;font-weight:700">${formatDecimal(m.totalScrap)} kg</td>
-            <td style="text-align:center"><span style="background:${m.scrapRate > 2 ? '#fee2e2;color:#991b1b' : '#dcfce7;color:#166534'};padding:2px 6px;border-radius:4px;font-weight:700">${m.scrapRate.toFixed(2)}%</span></td>
+            <td><strong>${printText(m.machineNo)}</strong></td>
+            <td>${printText(m.machineName)}</td>
+            <td>${printText(m.department)}</td>
+            <td style="text-align:right">${formatDecimal(m.totalTarget)} ${printText(m.unit)}</td>
+            <td style="text-align:right"><strong>${formatDecimal(m.totalActual)} ${printText(m.unit)}</strong><br><span style="color:var(--report-colorSuccess);font-weight:600">${formatDecimal(m.totalActualKg)} kg</span></td>
+            <td style="text-align:right;color:${m.variance >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)'}">${m.variance >= 0 ? '+' : ''}${formatDecimal(m.variance)}</td>
+            <td style="text-align:right;color:var(--report-colorError);font-weight:700">${formatDecimal(m.totalScrap)} kg</td>
+            <td style="text-align:center"><span style="background:${m.scrapRate > 2 ? 'var(--report-colorErrorBg);color:var(--report-colorErrorText)' : 'var(--report-colorSuccessBg);color:var(--report-colorSuccessText)'};padding:2px 6px;border-radius:4px;font-weight:700">${m.scrapRate.toFixed(2)}%</span></td>
             <td style="text-align:center">${m.efficiency.toFixed(1)}%</td>
-            <td style="text-align:center">${m.totalDowntime}h</td>
-            <td style="text-align:center">${m.status}</td>
+            <td style="text-align:center">${printText(m.totalDowntime)}h</td>
+            <td style="text-align:center">${printText(m.status)}</td>
           </tr>
         `).join('');
 
@@ -3143,18 +2789,18 @@ export const GeneralReports: React.FC = () => {
           return `
             <tr>
               <td>${i + 1}</td>
-              <td><strong>${r.entryNumber}</strong></td>
-              <td>${r.entryDate}</td>
-              <td>${r.machineNo}</td>
-              <td>${r.shiftName}</td>
-              <td>${r.operatorName}</td>
-              <td>${r.itemName}</td>
+              <td><strong>${printText(r.entryNumber)}</strong></td>
+              <td>${printText(r.entryDate)}</td>
+              <td>${printText(r.machineNo)}</td>
+              <td>${printText(r.shiftName)}</td>
+              <td>${printText(r.operatorName)}</td>
+              <td>${printText(r.itemName)}</td>
               <td style="text-align:right">${formatDecimal(r.targetQuantity)}</td>
               <td style="text-align:right"><strong>${formatDecimal(r.actualQuantity)}</strong></td>
-              <td style="text-align:right;color:#059669;font-weight:600">${formatDecimal(actKg)} kg</td>
-              <td style="text-align:right;color:#dc2626;font-weight:700">${formatDecimal(r.scrapQuantity)} kg (${sRate.toFixed(2)}%)</td>
+              <td style="text-align:right;color:var(--report-colorSuccess);font-weight:600">${formatDecimal(actKg)} kg</td>
+              <td style="text-align:right;color:var(--report-colorError);font-weight:700">${formatDecimal(r.scrapQuantity)} kg (${sRate.toFixed(2)}%)</td>
               <td style="text-align:center">${formatDecimal(r.efficiencyPercent)}%</td>
-              <td style="text-align:center">${r.status}</td>
+              <td style="text-align:center">${printText(r.status)}</td>
             </tr>
           `;
         }).join('');
@@ -3185,19 +2831,19 @@ export const GeneralReports: React.FC = () => {
     }
 
     const fullHtml = `<!doctype html>
-<html>
+<html style="${Object.entries(reportStyle).map(([key, value]) => key + ':' + value).join(';')}">
 <head>
   <title>${title}</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; margin: 20px; color: #0f172a; }
-    .header { border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; margin: 20px; color: var(--report-colorText); }
+    .header { border-bottom: 2px solid var(--report-colorText); padding-bottom: 12px; margin-bottom: 16px; }
     h1 { font-size: 18px; margin: 0 0 4px 0; text-transform: uppercase; letter-spacing: 0.5px; }
-    h2 { font-size: 14px; margin: 0 0 6px 0; color: #334155; }
-    .meta { font-size: 11px; color: #64748b; }
+    h2 { font-size: 14px; margin: 0 0 6px 0; color: var(--report-colorText); }
+    .meta { font-size: 11px; color: var(--report-colorTextSecondary); }
     table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 10px; }
-    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; }
-    th { background: #0f172a; color: #ffffff; text-align: left; font-weight: 700; text-transform: uppercase; font-size: 10px; letter-spacing: 0.3px; }
-    tr:nth-child(even) { background-color: #f8fafc; }
+    th, td { border: 1px solid var(--report-colorBorder); padding: 6px 8px; vertical-align: top; }
+    th { background: var(--report-colorText); color: var(--report-colorTextLightSolid); text-align: left; font-weight: 700; text-transform: uppercase; font-size: 10px; letter-spacing: 0.3px; }
+    tr:nth-child(even) { background-color: var(--report-colorFillAlter); }
     @media print {
       @page { size: landscape; margin: 10mm; }
       body { margin: 0; }
@@ -3208,7 +2854,7 @@ export const GeneralReports: React.FC = () => {
   <div class="header">
     <h1>${getCompanyNameHtml()}</h1>
     <h2>${title}</h2>
-    <div class="meta">${dateText} · Generated: ${dayjs().format('DD-MMM-YYYY, hh:mm A')} · ${detailMode === 'summary' ? 'Summary Table' : 'Detailed Records'}</div>
+    <div class="meta">${dateText} · Generated: ${new Date().toLocaleString('en-GB', { timeZone: 'Asia/Karachi' }) + ' PKT'} · ${detailMode === 'summary' ? 'Summary Table' : 'Detailed Records'}</div>
   </div>
   ${tableHtml}
   <script>
@@ -3222,13 +2868,13 @@ export const GeneralReports: React.FC = () => {
     printWindow.document.write(fullHtml);
     printWindow.document.close();
   }, [
-    reportMeta, activeDivisionObj, selectedPipelineStep, fromDate, toDate,
+    reportStyle, reportMeta, activeDivisionObj, selectedPipelineStep, fromDate, toDate,
     selectedCategory, detailMode, selectedReport, targetSubView, scrapSubView,
     departmentSummary, machineSummary, itemSummary, filteredProduction
   ]);
 
   return (
-    <div className="reports-page-container">
+    <div className="reports-page-container" style={reportStyle}>
       {/* ===================================================
           UNIFIED EXECUTIVE COMMAND TOP BAR
           =================================================== */}
@@ -3254,29 +2900,10 @@ export const GeneralReports: React.FC = () => {
         </div>
 
         <div className="reports-topbar-right">
-          {/* REAL DIVISIONS FROM SUPABASE */}
-          <Select
-            value={selectedDivision}
-            onChange={(val) => {
-              setSelectedDivision(val);
-              const found = divisionsList.find((d) => d.id === val);
-              message.info(`Filtered for: ${val === 'all' ? 'All Divisions' : found?.name || val}`);
-            }}
-            className="reports-division-select"
-            suffixIcon={<BranchesOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />}
-          >
-            <Select.Option value="all">All Divisions</Select.Option>
-            {divisionsList.map((div) => (
-              <Select.Option key={div.id} value={div.id}>
-                {div.divisionCode ? `${div.divisionCode} - ` : ''}{div.name}
-              </Select.Option>
-            ))}
-          </Select>
-
           {/* Search Box */}
           <Input
             placeholder="Search records..."
-            prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted, #94a3b8)' }} />}
+            prefix={<SearchOutlined style={{ color: 'var(--report-colorTextSecondary)' }} />}
             allowClear
             style={{ width: 175 }}
             value={tableSearchText}
@@ -3309,21 +2936,21 @@ export const GeneralReports: React.FC = () => {
           {canExportReports && (
             <Tooltip title="Export PDF Report">
               <Button
-                icon={<FilePdfOutlined style={{ color: '#ef4444' }} />}
+                icon={<FilePdfOutlined style={{ color: 'var(--report-colorError)' }} />}
                 onClick={handleExportPdf}
                 loading={pdfLoading}
                 className="reports-icon-btn"
-              />
+              >PDF</Button>
             </Tooltip>
           )}
 
           {canExportReports && (
-            <Tooltip title="Export CSV Spreadsheet">
+            <Tooltip title="Export Excel Workbook">
               <Button
-                icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
-                onClick={handleExportCsv}
+                icon={<FileExcelOutlined style={{ color: 'var(--report-colorSuccess)' }} />}
+                onClick={() => handleExportCsv(true)}
                 className="reports-icon-btn"
-              />
+              >Excel</Button>
             </Tooltip>
           )}
 
@@ -3333,7 +2960,7 @@ export const GeneralReports: React.FC = () => {
               onClick={() => {
                 void loadProductionData();
                 void loadSalesData();
-                message.success('Data synced with Supabase');
+
               }}
               className="reports-icon-btn"
             />
@@ -3352,7 +2979,7 @@ export const GeneralReports: React.FC = () => {
               <Input
                 size="small"
                 placeholder="Search reports..."
-                prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted, #94a3b8)' }} />}
+                prefix={<SearchOutlined style={{ color: 'var(--report-colorTextSecondary)' }} />}
                 value={searchNavText}
                 onChange={(e) => setSearchNavText(e.target.value)}
                 allowClear
@@ -3360,7 +2987,7 @@ export const GeneralReports: React.FC = () => {
             </div>
 
             {(() => {
-              const q = searchNavText.trim().toLowerCase();
+              const q = reportText(searchNavText).toLowerCase();
               const navGroups: Array<{
                 key: ReportCategoryKey;
                 label: string;
@@ -3439,14 +3066,15 @@ export const GeneralReports: React.FC = () => {
                   ? group.items.filter((it) => it.label.toLowerCase().includes(q))
                   : group.items;
                 if (q && visibleItems.length === 0) return null;
-                const isOpen = Boolean(q) || expandedNavGroups[group.key] || selectedCategory === group.key;
+                const isOpen = Boolean(q) || expandedNavGroups[group.key];
 
                 return (
                   <div key={group.key} className="reports-nav-group">
                     <button
                       type="button"
                       className={`reports-nav-group-header ${group.highlight ? 'prod-highlight' : ''}`}
-                      onClick={() => toggleNavGroup(group.key)}
+                      aria-expanded={isOpen}
+                        onClick={() => toggleNavGroup(group.key)}
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         {group.icon} {group.label}
@@ -3454,7 +3082,8 @@ export const GeneralReports: React.FC = () => {
                       {isOpen ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
                     </button>
                     {isOpen && visibleItems.map((item) => (
-                      <div
+                      <button type="button" data-report-id={item.id}
+                          aria-current={selectedReport === item.id ? 'page' : undefined}
                         key={item.id}
                         className={`reports-nav-item ${selectedReport === item.id ? 'active' : ''}`}
                         onClick={item.onClick}
@@ -3465,7 +3094,7 @@ export const GeneralReports: React.FC = () => {
                         {item.badge !== undefined && (
                           <span className="reports-nav-badge">{item.badge}</span>
                         )}
-                      </div>
+                      </button>
                     ))}
                   </div>
                 );
@@ -3546,27 +3175,49 @@ export const GeneralReports: React.FC = () => {
               </div>
 
               <div className="reports-filter-meta-right">
+                <Select
+                  aria-label="Division"
+                  value={draftDivision}
+                  onChange={setDraftDivision}
+                  className="reports-division-select"
+                  suffixIcon={<BranchesOutlined style={{ color: 'var(--report-colorPrimary)' }} />}
+                >
+                  <Select.Option value="all">All Divisions</Select.Option>
+                  {divisionsList.map((div) => (
+                    <Select.Option key={div.id} value={div.id}>
+                      {div.divisionCode ? `${div.divisionCode} - ` : ''}{div.name}
+                    </Select.Option>
+                  ))}
+                </Select>
                 <div className="reports-date-inputs-group">
-                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-text-muted, #64748b)' }}>From</span>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--report-colorTextSecondary)' }}>From</span>
                   <DatePicker
-                    value={fromDate}
-                    onChange={(d) => { setFromDate(d); setTimeframe('custom'); }}
+                    value={draftFrom}
+                    onChange={(d) => { setDraftFrom(d); setTimeframe('custom'); }}
                     format="DD/MM/YYYY"
                     size="small"
                     style={{ width: 120 }}
                   />
-                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-text-muted, #64748b)' }}>To</span>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--report-colorTextSecondary)' }}>To</span>
                   <DatePicker
-                    value={toDate}
-                    onChange={(d) => { setToDate(d); setTimeframe('custom'); }}
+                    value={draftTo}
+                    onChange={(d) => { setDraftTo(d); setTimeframe('custom'); }}
                     format="DD/MM/YYYY"
                     size="small"
                     style={{ width: 120 }}
                   />
                 </div>
 
+                <Button type="primary" disabled={!!draftFrom && !!draftTo && draftFrom.isAfter(draftTo, 'day')}
+                  onClick={() => {
+                    setSelectedDivision(draftDivision);
+                    setFromDate(draftFrom);
+                    setToDate(draftTo);
+                  }}>
+                  Apply Filters
+                </Button>
                 <div className="reports-banner-date-badge">
-                  <CalendarOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />
+                  <CalendarOutlined style={{ color: 'var(--report-colorPrimary)' }} />
                   <span>
                     {fromDate && toDate
                       ? `${fromDate.format('DD MMM YYYY')} — ${toDate.format('DD MMM YYYY')}`
@@ -3580,10 +3231,17 @@ export const GeneralReports: React.FC = () => {
               </div>
             </div>
 
+            {!loading && (selectedCategory === 'production' ? !filteredProduction.length : !filteredSales.length) && (
+              <div role="status" style={{ padding: token.padding, background: token.colorFillAlter,
+                color: token.colorTextSecondary, borderRadius: token.borderRadiusLG }}>
+                No records match the current filters.
+              </div>
+            )}
+
             {/* Sub-view switcher for Target vs Actual & Scrap / Rejection */}
             {(selectedReport === 'prod_target_vs_actual' || selectedReport === 'prod_scrap') && (
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '6px 12px', background: 'var(--theme-surface-alt, #f8fafc)', borderRadius: 6, border: '1px dashed var(--theme-border, #cbd5e1)' }}>
-                <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--theme-text-muted, #64748b)', letterSpacing: '0.5px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '6px 12px', background: 'var(--report-colorFillAlter)', borderRadius: 6, border: '1px dashed var(--report-colorBorderSecondary)' }}>
+                <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--report-colorTextSecondary)', letterSpacing: '0.5px' }}>
                   {selectedReport === 'prod_target_vs_actual' ? 'TARGET VIEW:' : 'REJECTION VIEW:'}
                 </span>
                 {selectedReport === 'prod_target_vs_actual' ? (
@@ -3720,7 +3378,7 @@ export const GeneralReports: React.FC = () => {
             <div className="reports-pipeline-roadmap no-print" style={{ marginBottom: 16 }}>
               <div className="reports-pipeline-header">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <BranchesOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />
+                  <BranchesOutlined style={{ color: 'var(--report-colorPrimary)' }} />
                   <span>
                     {activeDivisionObj.name} — Sequential Process Pipeline
                   </span>
@@ -3773,7 +3431,7 @@ export const GeneralReports: React.FC = () => {
                       {idx > 0 && <span className="reports-pipeline-arrow">➔</span>}
                       <div
                         className={`reports-pipeline-step ${isStepActive ? 'active' : ''}`}
-                        style={isStepActive ? { borderColor: 'var(--theme-accent, #10b981)', boxShadow: '0 0 10px rgba(16,185,129,0.3)', background: 'rgba(16,185,129,0.08)' } : {}}
+                        style={isStepActive ? { borderColor: 'var(--report-colorPrimary)', boxShadow: '0 0 10px color-mix(in srgb, var(--report-colorSuccess) 30%, transparent)', background: 'color-mix(in srgb, var(--report-colorSuccess) 8%, transparent)' } : {}}
                         title={step.subtext ? `${step.name}: ${step.subtext} (Click to filter)` : `${step.name} (Click to filter)`}
                         onClick={() => {
                           if (isStepActive) {
@@ -3797,8 +3455,8 @@ export const GeneralReports: React.FC = () => {
               </div>
 
               {selectedPipelineStep && (
-                <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', background: 'rgba(16,185,129,0.06)', borderRadius: 6, border: '1px solid rgba(16,185,129,0.2)' }}>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-text, #0f172a)' }}>Filtered Pipeline Stage:</span>
+                <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', background: 'color-mix(in srgb, var(--report-colorSuccess) 6%, transparent)', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--report-colorSuccess) 20%, transparent)' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--report-colorText)' }}>Filtered Pipeline Stage:</span>
                   <Tag
                     color="green"
                     closable
@@ -3828,7 +3486,7 @@ export const GeneralReports: React.FC = () => {
               {/* GLOBAL DEPARTMENT SELECTOR BAR (CONTROLS ALL DASHBOARD CARDS) */}
               <div className="reports-exec-global-dept-bar no-print">
                 <div className="reports-exec-global-dept-label">
-                  <ApartmentOutlined style={{ color: 'var(--theme-accent, #10b981)', fontSize: 15 }} />
+                  <ApartmentOutlined style={{ color: 'var(--report-colorPrimary)', fontSize: 15 }} />
                   <span>Department:</span>
                 </div>
                 <div className="reports-exec-pills-row">
@@ -3871,11 +3529,11 @@ export const GeneralReports: React.FC = () => {
                   <svg width="54" height="28" viewBox="0 0 60 30" fill="none" aria-hidden="true">
                     <path
                       d="M 2 24 Q 14 26 22 18 T 40 8 T 58 4"
-                      stroke="#0284c7"
+                      stroke="var(--report-colorInfo)"
                       strokeWidth="2.5"
                       strokeLinecap="round"
                     />
-                    <circle cx="58" cy="4" r="3" fill="#0284c7" />
+                    <circle cx="58" cy="4" r="3" fill="var(--report-colorInfo)" />
                   </svg>
                 </div>
 
@@ -3937,13 +3595,13 @@ export const GeneralReports: React.FC = () => {
                   </div>
                   <div className="reports-exec-ring-gauge">
                     <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="rgba(148, 163, 184, 0.22)" strokeWidth="4.5" />
+                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
                       <circle
                         cx="29"
                         cy="29"
                         r="22"
                         fill="none"
-                        stroke="#0891b2"
+                        stroke="var(--report-cyan)"
                         strokeWidth="4.5"
                         strokeDasharray={`${(deptProdSummary.avgEfficiency > 0 ? Math.min(100, deptProdSummary.avgEfficiency) : 88.5) * 1.382} 138.2`}
                         strokeLinecap="round"
@@ -3971,13 +3629,13 @@ export const GeneralReports: React.FC = () => {
                   </div>
                   <div className="reports-exec-ring-gauge">
                     <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="rgba(148, 163, 184, 0.22)" strokeWidth="4.5" />
+                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
                       <circle
                         cx="29"
                         cy="29"
                         r="22"
                         fill="none"
-                        stroke="#0284c7"
+                        stroke="var(--report-colorInfo)"
                         strokeWidth="4.5"
                         strokeDasharray={`${Math.max(2, Math.min(100, scrapBreakdown.processRate * 20)) * 1.382} 138.2`}
                         strokeLinecap="round"
@@ -4005,13 +3663,13 @@ export const GeneralReports: React.FC = () => {
                   </div>
                   <div className="reports-exec-ring-gauge">
                     <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="rgba(148, 163, 184, 0.22)" strokeWidth="4.5" />
+                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
                       <circle
                         cx="29"
                         cy="29"
                         r="22"
                         fill="none"
-                        stroke="#e11d48"
+                        stroke="var(--report-colorError)"
                         strokeWidth="4.5"
                         strokeDasharray={`${Math.max(2, Math.min(100, scrapBreakdown.partRejectKgRate * 20)) * 1.382} 138.2`}
                         strokeLinecap="round"
@@ -4039,13 +3697,13 @@ export const GeneralReports: React.FC = () => {
                   </div>
                   <div className="reports-exec-ring-gauge">
                     <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="rgba(148, 163, 184, 0.22)" strokeWidth="4.5" />
+                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
                       <circle
                         cx="29"
                         cy="29"
                         r="22"
                         fill="none"
-                        stroke="#d97706"
+                        stroke="var(--report-colorWarning)"
                         strokeWidth="4.5"
                         strokeDasharray={`${Math.min(100, scrapBreakdown.partRejectPcsRate) * 1.382} 138.2`}
                         strokeLinecap="round"
@@ -4066,22 +3724,22 @@ export const GeneralReports: React.FC = () => {
                     <span className="reports-exec-card-title">
                       Production Output Trend vs Target Curve
                       {machineDeptFilter !== 'all' && (
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-accent, #06b6d4)', marginLeft: 8 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--report-colorPrimary)', marginLeft: 8 }}>
                           ({machineDeptFilter})
                         </span>
                       )}
                     </span>
                     <div className="reports-exec-card-legend">
                       <div className="reports-exec-legend-item">
-                        <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#06b6d4', boxShadow: '0 0 6px #06b6d4' }} />
+                        <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: 'var(--report-cyan)', boxShadow: '0 0 6px var(--report-cyan)' }} />
                         <span>Actual Output</span>
                       </div>
                       <div className="reports-exec-legend-item">
-                        <span style={{ width: 14, height: 2, backgroundColor: '#f59e0b', borderTop: '2px dashed #f59e0b' }} />
+                        <span style={{ width: 14, height: 2, backgroundColor: 'var(--report-colorWarning)', borderTop: '2px dashed var(--report-colorWarning)' }} />
                         <span>Target Benchmark ({trendPoints.avgTarget.toLocaleString()})</span>
                       </div>
                       <div className="reports-exec-legend-item">
-                        <span style={{ width: 14, height: 2, backgroundColor: '#10b981', borderTop: '2px dotted #10b981' }} />
+                        <span style={{ width: 14, height: 2, backgroundColor: 'var(--report-colorSuccess)', borderTop: '2px dotted var(--report-colorSuccess)' }} />
                         <span>Daily Average ({trendPoints.avgActual.toLocaleString()})</span>
                       </div>
                     </div>
@@ -4091,9 +3749,9 @@ export const GeneralReports: React.FC = () => {
                     <svg width="100%" height="100%" viewBox="0 0 720 220" preserveAspectRatio="none">
                       <defs>
                         <linearGradient id="mockupWaveGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.45" />
-                          <stop offset="60%" stopColor="#06b6d4" stopOpacity="0.15" />
-                          <stop offset="100%" stopColor="#06b6d4" stopOpacity="0.0" />
+                          <stop offset="0%" stopColor="var(--report-cyan)" stopOpacity="0.45" />
+                          <stop offset="60%" stopColor="var(--report-cyan)" stopOpacity="0.15" />
+                          <stop offset="100%" stopColor="var(--report-cyan)" stopOpacity="0.0" />
                         </linearGradient>
                       </defs>
 
@@ -4108,7 +3766,7 @@ export const GeneralReports: React.FC = () => {
                               y1={y}
                               x2={trendPoints.padX + trendPoints.graphWidth}
                               y2={y}
-                              stroke="rgba(148, 163, 184, 0.12)"
+                              stroke="color-mix(in srgb, var(--report-colorTextSecondary) 12%, transparent)"
                               strokeDasharray="2 3"
                             />
                             <text
@@ -4116,7 +3774,7 @@ export const GeneralReports: React.FC = () => {
                               y={y + 4}
                               textAnchor="end"
                               fontSize="10"
-                              fill="var(--theme-text-muted, #64748b)"
+                              fill="var(--report-colorTextSecondary)"
                             >
                               {val.toLocaleString()}
                             </text>
@@ -4128,7 +3786,7 @@ export const GeneralReports: React.FC = () => {
                       <path
                         d={trendPoints.targetLinePath}
                         fill="none"
-                        stroke="#f59e0b"
+                        stroke="var(--report-colorWarning)"
                         strokeWidth="1.8"
                         strokeDasharray="5 4"
                       />
@@ -4138,7 +3796,7 @@ export const GeneralReports: React.FC = () => {
                         <path
                           d={trendPoints.avgLinePath}
                           fill="none"
-                          stroke="#10b981"
+                          stroke="var(--report-colorSuccess)"
                           strokeWidth="1.8"
                           strokeDasharray="4 4"
                         />
@@ -4154,9 +3812,9 @@ export const GeneralReports: React.FC = () => {
                         <path
                           d={trendPoints.actualCurve}
                           fill="none"
-                          stroke="#06b6d4"
+                          stroke="var(--report-cyan)"
                           strokeWidth="3"
-                          style={{ filter: 'drop-shadow(0 0 6px rgba(6, 182, 212, 0.6))' }}
+                          style={{ filter: 'drop-shadow(0 0 6px color-mix(in srgb, var(--report-cyan) 60%, transparent))' }}
                         />
                       )}
 
@@ -4178,8 +3836,8 @@ export const GeneralReports: React.FC = () => {
                               cx={pt.x}
                               cy={pt.actualY}
                               r="3.5"
-                              fill="#06b6d4"
-                              stroke="#ffffff"
+                              fill="var(--report-cyan)"
+                              stroke="var(--report-colorTextLightSolid)"
                               strokeWidth="1.5"
                               style={{ cursor: 'pointer' }}
                             />
@@ -4190,7 +3848,7 @@ export const GeneralReports: React.FC = () => {
                             textAnchor="middle"
                             fontSize="9.5"
                             fontWeight="500"
-                            fill="var(--theme-text-muted, #64748b)"
+                            fill="var(--report-colorTextSecondary)"
                           >
                             {pt.label}
                           </text>
@@ -4206,7 +3864,7 @@ export const GeneralReports: React.FC = () => {
                     <span className="reports-exec-card-title">
                       Operator Ranking &amp; Output Benchmark
                       {machineDeptFilter !== 'all' && (
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-accent, #10b981)', marginLeft: 6 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--report-colorPrimary)', marginLeft: 6 }}>
                           ({machineDeptFilter})
                         </span>
                       )}
@@ -4220,11 +3878,11 @@ export const GeneralReports: React.FC = () => {
                     {(() => {
                       const topMax = Math.max(1, ...topOperators.map((o) => o.totalActual));
                       const rankStyles: Record<number, { bg: string; color: string; border: string; bar: string }> = {
-                        1: { bg: 'rgba(245, 158, 11, 0.16)', color: '#d97706', border: '#f59e0b', bar: 'linear-gradient(90deg, #f59e0b, #fbbf24)' },
-                        2: { bg: 'rgba(100, 116, 139, 0.14)', color: 'var(--theme-text, #334155)', border: '#94a3b8', bar: 'linear-gradient(90deg, #0284c7, #38bdf8)' },
-                        3: { bg: 'rgba(217, 119, 6, 0.12)', color: '#b45309', border: '#d97706', bar: 'linear-gradient(90deg, #059669, #10b981)' },
-                        4: { bg: 'var(--theme-surface-alt, #f1f5f9)', color: 'var(--theme-text-muted, #64748b)', border: 'var(--theme-border, #cbd5e1)', bar: 'linear-gradient(90deg, #6366f1, #818cf8)' },
-                        5: { bg: 'var(--theme-surface-alt, #f1f5f9)', color: 'var(--theme-text-muted, #64748b)', border: 'var(--theme-border, #cbd5e1)', bar: 'linear-gradient(90deg, #0891b2, #22d3ee)' },
+                        1: { bg: 'color-mix(in srgb, var(--report-colorWarning) 16%, transparent)', color: 'var(--report-colorWarning)', border: 'var(--report-colorWarning)', bar: 'linear-gradient(90deg, var(--report-colorWarning), var(--report-colorWarning))' },
+                        2: { bg: 'color-mix(in srgb, var(--report-colorTextSecondary) 14%, transparent)', color: 'var(--report-colorText)', border: 'var(--report-colorTextSecondary)', bar: 'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))' },
+                        3: { bg: 'color-mix(in srgb, var(--report-colorWarning) 12%, transparent)', color: 'var(--report-colorWarningText)', border: 'var(--report-colorWarning)', bar: 'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))' },
+                        4: { bg: 'var(--report-colorFillAlter)', color: 'var(--report-colorTextSecondary)', border: 'var(--report-colorBorderSecondary)', bar: 'linear-gradient(90deg, var(--report-colorPrimary), var(--report-colorPrimary))' },
+                        5: { bg: 'var(--report-colorFillAlter)', color: 'var(--report-colorTextSecondary)', border: 'var(--report-colorBorderSecondary)', bar: 'linear-gradient(90deg, var(--report-cyan), var(--report-cyan))' },
                       };
 
                       return topOperators.map((op) => {
@@ -4244,8 +3902,8 @@ export const GeneralReports: React.FC = () => {
                                 gap: 10,
                                 padding: '6px 8px',
                                 borderRadius: 8,
-                                background: op.rank === 1 ? 'rgba(245, 158, 11, 0.06)' : 'var(--theme-surface-alt, rgba(248, 250, 252, 0.6))',
-                                border: `1px solid ${op.rank === 1 ? 'rgba(245, 158, 11, 0.28)' : 'var(--theme-border, #e2e8f0)'}`,
+                                background: op.rank === 1 ? 'color-mix(in srgb, var(--report-colorWarning) 6%, transparent)' : 'var(--report-colorFillAlter)',
+                                border: `1px solid ${op.rank === 1 ? 'color-mix(in srgb, var(--report-colorWarning) 28%, transparent)' : 'var(--report-colorBorderSecondary)'}`,
                               }}
                             >
                               {/* Rank Badge (#1, #2, #3...) */}
@@ -4273,7 +3931,7 @@ export const GeneralReports: React.FC = () => {
                                   style={{
                                     fontSize: 12,
                                     fontWeight: 700,
-                                    color: 'var(--theme-text, #0f172a)',
+                                    color: 'var(--report-colorText)',
                                     whiteSpace: 'nowrap',
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
@@ -4281,7 +3939,7 @@ export const GeneralReports: React.FC = () => {
                                 >
                                   {op.operator}
                                 </span>
-                                <span style={{ fontSize: 10, color: 'var(--theme-text-muted, #64748b)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                <span style={{ fontSize: 10, color: 'var(--report-colorTextSecondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                   {op.department} · {op.totalActual.toLocaleString()} PCS
                                 </span>
                               </div>
@@ -4303,7 +3961,7 @@ export const GeneralReports: React.FC = () => {
                                   style={{
                                     fontSize: 11.5,
                                     fontWeight: 800,
-                                    color: 'var(--theme-text, #0f172a)',
+                                    color: 'var(--report-colorText)',
                                     whiteSpace: 'nowrap',
                                     fontVariantNumeric: 'tabular-nums',
                                   }}
@@ -4368,7 +4026,7 @@ export const GeneralReports: React.FC = () => {
                     {machineDeptFilter.toLowerCase().includes('pack') ? (
                       <>
                         <div style={{ fontSize: 10.5, color: 'var(--theme-text-muted)', marginBottom: 2, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: '#ec4899' }} />
+                          <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--report-magenta)' }} />
                           <span>Hand Packing Station — No machines. Showing packed items:</span>
                         </div>
                         {packingOrTopItems.map((it, idx) => {
@@ -4389,17 +4047,17 @@ export const GeneralReports: React.FC = () => {
                                   className="reports-exec-mbar-fill"
                                   style={{
                                     width: `${eff}%`,
-                                    background: 'linear-gradient(90deg, #ec4899, #f43f5e)',
-                                    boxShadow: '0 0 6px rgba(236, 72, 153, 0.4)',
+                                    background: 'linear-gradient(90deg, var(--report-magenta), var(--report-colorError))',
+                                    boxShadow: '0 0 6px color-mix(in srgb, var(--report-magenta) 40%, transparent)',
                                   }}
                                 />
                               </div>
                               <span
                                 className="reports-exec-mbar-badge"
                                 style={{
-                                  background: 'rgba(236, 72, 153, 0.2)',
-                                  color: '#ec4899',
-                                  border: '1px solid #ec4899',
+                                  background: 'color-mix(in srgb, var(--report-magenta) 20%, transparent)',
+                                  color: 'var(--report-magenta)',
+                                  border: '1px solid var(--report-magenta)',
                                 }}
                               >
                                 {eff}%
@@ -4414,12 +4072,12 @@ export const GeneralReports: React.FC = () => {
                         {activeDepartmentMachines.slice(0, 6).map((m, idx) => {
                           const eff = m.totalTarget > 0 ? Math.min(100, Math.round((m.totalActual / m.totalTarget) * 100)) : (85 + (idx % 3) * 5);
                           const colors = [
-                            'linear-gradient(90deg, #06b6d4, #10b981)',
-                            'linear-gradient(90deg, #0284c7, #38bdf8)',
-                            'linear-gradient(90deg, #059669, #10b981)',
-                            'linear-gradient(90deg, #0284c7, #06b6d4)',
-                            'linear-gradient(90deg, #6366f1, #8b5cf6)',
-                            'linear-gradient(90deg, #10b981, #34d399)',
+                            'linear-gradient(90deg, var(--report-cyan), var(--report-colorSuccess))',
+                            'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))',
+                            'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
+                            'linear-gradient(90deg, var(--report-colorInfo), var(--report-cyan))',
+                            'linear-gradient(90deg, var(--report-colorPrimary), var(--report-purple))',
+                            'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
                           ];
                           return (
                             <div key={m.machineNo} className="reports-exec-mbar-row">
@@ -4430,16 +4088,16 @@ export const GeneralReports: React.FC = () => {
                                   style={{
                                     width: `${eff}%`,
                                     background: colors[idx % colors.length],
-                                    boxShadow: eff > 0 ? '0 0 6px rgba(56, 189, 248, 0.4)' : 'none',
+                                    boxShadow: eff > 0 ? '0 0 6px color-mix(in srgb, var(--report-colorInfo) 40%, transparent)' : 'none',
                                   }}
                                 />
                               </div>
                               <span
                                 className="reports-exec-mbar-badge"
                                 style={{
-                                  background: eff >= 90 ? 'rgba(16,185,129,0.2)' : 'rgba(6,182,212,0.2)',
-                                  color: eff >= 90 ? '#10b981' : '#06b6d4',
-                                  border: `1px solid ${eff >= 90 ? '#10b981' : '#06b6d4'}`,
+                                  background: eff >= 90 ? 'color-mix(in srgb, var(--report-colorSuccess) 20%, transparent)' : 'color-mix(in srgb, var(--report-cyan) 20%, transparent)',
+                                  color: eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-cyan)',
+                                  border: `1px solid ${eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-cyan)'}`,
                                 }}
                               >
                                 {eff}%
@@ -4521,14 +4179,14 @@ export const GeneralReports: React.FC = () => {
                             })}
 
                             {/* Inner Center Circle with Yield Summary */}
-                            <circle cx="90" cy="90" r="43" fill="var(--theme-surface, #ffffff)" />
-                            <text x="90" y="76" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="var(--theme-text-muted, #64748b)" letterSpacing="0.8">
+                            <circle cx="90" cy="90" r="43" fill="var(--report-colorBgContainer)" />
+                            <text x="90" y="76" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="var(--report-colorTextSecondary)" letterSpacing="0.8">
                               TOTAL YIELD
                             </text>
-                            <text x="90" y="95" textAnchor="middle" fontSize="15" fontWeight="900" fill="var(--theme-text, #0f172a)">
+                            <text x="90" y="95" textAnchor="middle" fontSize="15" fontWeight="900" fill="var(--report-colorText)">
                               {((totalActualAll || prodSummary.totalActual || 1952531) / 1000000).toFixed(2)}M
                             </text>
-                            <text x="90" y="110" textAnchor="middle" fontSize="9.5" fontWeight="700" fill="var(--theme-accent, #10b981)">
+                            <text x="90" y="110" textAnchor="middle" fontSize="9.5" fontWeight="700" fill="var(--report-colorPrimary)">
                               {Math.round((totalActualAll || prodSummary.totalActual || 1952531) / 144).toLocaleString()} GRS
                             </text>
                           </svg>
@@ -4539,7 +4197,7 @@ export const GeneralReports: React.FC = () => {
                             <div key={item.name} className="reports-exec-donut-legend-row">
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                                 <span style={{ width: 9, height: 9, borderRadius: '50%', backgroundColor: item.color, flexShrink: 0 }} />
-                                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-text, #0f172a)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--report-colorText)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                   {item.name}
                                 </span>
                               </div>
@@ -4609,7 +4267,7 @@ export const GeneralReports: React.FC = () => {
 
                   <div className="reports-exec-machine-bars-wrap" style={{ marginTop: 6, gap: 9 }}>
                     {scrapChartMachines.length === 0 ? (
-                      <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 12, color: 'var(--theme-text-muted, #64748b)' }}>
+                      <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 12, color: 'var(--report-colorTextSecondary)' }}>
                         No scrap or part rejection recorded for this selection.
                       </div>
                     ) : (() => {
@@ -4638,7 +4296,7 @@ export const GeneralReports: React.FC = () => {
                                   style={{
                                     fontSize: 11.5,
                                     fontWeight: 700,
-                                    color: 'var(--theme-text, #0f172a)',
+                                    color: 'var(--report-colorText)',
                                     whiteSpace: 'nowrap',
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
@@ -4649,7 +4307,7 @@ export const GeneralReports: React.FC = () => {
                                 <span
                                   style={{
                                     fontSize: 9.5,
-                                    color: 'var(--theme-text-muted, #64748b)',
+                                    color: 'var(--report-colorTextSecondary)',
                                     whiteSpace: 'nowrap',
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
@@ -4675,9 +4333,9 @@ export const GeneralReports: React.FC = () => {
                                   fontWeight: 700,
                                   padding: '2px 7px',
                                   borderRadius: 5,
-                                  background: 'rgba(244, 63, 94, 0.1)',
-                                  color: '#e11d48',
-                                  border: '1px solid rgba(244, 63, 94, 0.3)',
+                                  background: 'color-mix(in srgb, var(--report-colorError) 10%, transparent)',
+                                  color: 'var(--report-colorError)',
+                                  border: '1px solid color-mix(in srgb, var(--report-colorError) 30%, transparent)',
                                   whiteSpace: 'nowrap',
                                   fontVariantNumeric: 'tabular-nums',
                                 }}
@@ -4723,14 +4381,14 @@ export const GeneralReports: React.FC = () => {
                             style={{
                               width: `${dept.barWidth}%`,
                               background: dept.color,
-                              boxShadow: `0 0 6px ${dept.color}66`,
+                              boxShadow: `0 0 6px color-mix(in srgb, ${dept.color} 40%, transparent)`,
                             }}
                           />
                         </div>
                         <span
                           className="reports-exec-mbar-badge"
                           style={{
-                            background: `${dept.color}1f`,
+                            background: `color-mix(in srgb, ${dept.color} 12%, transparent)`,
                             color: dept.color,
                             border: `1px solid ${dept.color}`,
                             whiteSpace: 'nowrap',
@@ -4771,12 +4429,12 @@ export const GeneralReports: React.FC = () => {
                       const eff = it.totalTarget > 0 ? Math.min(100, Math.round((it.totalActual / it.totalTarget) * 100)) : (90 + (idx % 3) * 3);
                       const grs = Math.round(it.totalActual / 144);
                       const colors = [
-                        'linear-gradient(90deg, #38bdf8, #0284c7)',
-                        'linear-gradient(90deg, #10b981, #059669)',
-                        'linear-gradient(90deg, #a7f3d0, #10b981)',
-                        'linear-gradient(90deg, #8b5cf6, #6366f1)',
-                        'linear-gradient(90deg, #fbbf24, #f59e0b)',
-                        'linear-gradient(90deg, #ec4899, #f43f5e)',
+                        'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))',
+                        'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
+                        'linear-gradient(90deg, var(--report-colorSuccessBg), var(--report-colorSuccess))',
+                        'linear-gradient(90deg, var(--report-purple), var(--report-colorPrimary))',
+                        'linear-gradient(90deg, var(--report-colorWarning), var(--report-colorWarning))',
+                        'linear-gradient(90deg, var(--report-magenta), var(--report-colorError))',
                       ];
                       return (
                         <div key={it.itemCode} className="reports-exec-mbar-row" style={{ gridTemplateColumns: '150px 1fr 118px' }}>
@@ -4794,16 +4452,16 @@ export const GeneralReports: React.FC = () => {
                               style={{
                                 width: `${eff}%`,
                                 background: colors[idx % colors.length],
-                                boxShadow: '0 0 5px rgba(56, 189, 248, 0.3)',
+                                boxShadow: '0 0 5px color-mix(in srgb, var(--report-colorInfo) 30%, transparent)',
                               }}
                             />
                           </div>
                           <span
                             className="reports-exec-mbar-badge"
                             style={{
-                              background: eff >= 90 ? 'rgba(16,185,129,0.18)' : 'rgba(2,132,199,0.15)',
-                              color: eff >= 90 ? '#059669' : '#0284c7',
-                              border: `1px solid ${eff >= 90 ? '#10b981' : '#0284c7'}`,
+                              background: eff >= 90 ? 'color-mix(in srgb, var(--report-colorSuccess) 18%, transparent)' : 'color-mix(in srgb, var(--report-colorInfo) 15%, transparent)',
+                              color: eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-colorInfo)',
+                              border: `1px solid ${eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-colorInfo)'}`,
                               whiteSpace: 'nowrap',
                               fontSize: 10.5,
                               padding: '2px 7px',
@@ -4835,11 +4493,11 @@ export const GeneralReports: React.FC = () => {
               </div>
 
               {/* 5. SLIDE-OUT AUDIT SLIPS DRAWER */}
-              <Drawer
+              <Drawer rootStyle={reportStyle}
                 title={
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <FileTextOutlined style={{ color: 'var(--theme-accent, #10b981)', fontSize: 18 }} />
-                    <span style={{ fontWeight: 800, color: 'var(--theme-text, #0f172a)' }}>
+                    <FileTextOutlined style={{ color: 'var(--report-colorPrimary)', fontSize: 18 }} />
+                    <span style={{ fontWeight: 800, color: 'var(--report-colorText)' }}>
                       Production Slips Audit Trail ({filteredProduction.length} Live Entries)
                     </span>
                   </div>
@@ -4853,7 +4511,7 @@ export const GeneralReports: React.FC = () => {
                     {canExportReports && (
                       <Button
                         size="small"
-                        icon={<FilePdfOutlined style={{ color: '#ef4444' }} />}
+                        icon={<FilePdfOutlined style={{ color: 'var(--report-colorError)' }} />}
                         onClick={handleExportPdf}
                         loading={pdfLoading}
                       >
@@ -4863,8 +4521,8 @@ export const GeneralReports: React.FC = () => {
                     {canExportReports && (
                       <Button
                         size="small"
-                        icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
-                        onClick={handleExportCsv}
+                        icon={<FileExcelOutlined style={{ color: 'var(--report-colorSuccess)' }} />}
+                        onClick={() => handleExportCsv()}
                       >
                         Export CSV
                       </Button>
@@ -4872,7 +4530,7 @@ export const GeneralReports: React.FC = () => {
                     {canPrintReports && (
                       <Button
                         size="small"
-                        icon={<PrinterOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />}
+                        icon={<PrinterOutlined style={{ color: 'var(--report-colorPrimary)' }} />}
                         onClick={handlePrintCurrentTable}
                       >
                         Print
@@ -4905,8 +4563,8 @@ export const GeneralReports: React.FC = () => {
                       key: 'entryNumber',
                       render: (no, row) => (
                         <div>
-                          <strong style={{ color: 'var(--theme-accent, #10b981)' }}>{no}</strong>
-                          <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>{row.entryDate}</div>
+                          <strong style={{ color: 'var(--report-colorPrimary)' }}>{no}</strong>
+                          <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>{row.entryDate}</div>
                         </div>
                       ),
                     },
@@ -4917,7 +4575,7 @@ export const GeneralReports: React.FC = () => {
                       render: (name, row) => (
                         <div>
                           <div style={{ fontWeight: 600 }}>{name}</div>
-                          <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>
+                          <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>
                             <Tag color="geekblue" style={{ fontSize: 10, padding: '0 4px', marginRight: 4 }}>{row.machineNo}</Tag>
                             {row.departmentName}
                           </div>
@@ -4941,7 +4599,7 @@ export const GeneralReports: React.FC = () => {
                       render: (op, row) => (
                         <div>
                           <div style={{ fontWeight: 600 }}>{op}</div>
-                          <div style={{ fontSize: 10, color: 'var(--theme-text-muted, #94a3b8)' }}>Sup: {row.supervisorName}</div>
+                          <div style={{ fontSize: 10, color: 'var(--report-colorTextSecondary)' }}>Sup: {row.supervisorName}</div>
                         </div>
                       ),
                     },
@@ -4959,9 +4617,9 @@ export const GeneralReports: React.FC = () => {
                         const kg = row.actualKg || calcEntryActualKg(row);
                         return (
                           <div>
-                            <strong style={{ color: 'var(--theme-text, #0f172a)' }}>{formatDecimal(v)}</strong>
+                            <strong style={{ color: 'var(--report-colorText)' }}>{formatDecimal(v)}</strong>
                             {kg > 0 && row.uomCode !== 'kg' && (
-                              <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                 {formatDecimal(kg)} kg
                               </div>
                             )}
@@ -4974,7 +4632,7 @@ export const GeneralReports: React.FC = () => {
                       dataIndex: 'varianceQuantity',
                       key: 'varianceQuantity',
                       render: (v) => (
-                        <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                        <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                           {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)}
                         </span>
                       ),
@@ -4984,7 +4642,7 @@ export const GeneralReports: React.FC = () => {
                       dataIndex: 'scrapQuantity',
                       key: 'scrapQuantity',
                       render: (v) => (
-                        <span style={{ color: v > 0 ? '#ef4444' : 'var(--theme-text-muted, #94a3b8)', fontWeight: v > 0 ? 700 : 400 }}>
+                        <span style={{ color: v > 0 ? 'var(--report-colorError)' : 'var(--report-colorTextSecondary)', fontWeight: v > 0 ? 700 : 400 }}>
                           {formatDecimal(v)} kg
                         </span>
                       ),
@@ -5073,7 +4731,7 @@ export const GeneralReports: React.FC = () => {
                           <span className="reports-kpi-value">{formatDecimal(prodSummary.totalScrap)} kg</span>
                           <span className="reports-kpi-trend negative">{prodSummary.totalDowntime}h Downtime</span>
                         </div>
-                        <div className="reports-kpi-subtext">Recorded process scrap in Supabase</div>
+                        <div className="reports-kpi-subtext">Recorded process scrap</div>
                       </div>
                     </>
                   ) : (
@@ -5084,7 +4742,7 @@ export const GeneralReports: React.FC = () => {
                           <span className="reports-kpi-value">{salesSummary.count}</span>
                           <span className="reports-kpi-trend positive">Real Bills</span>
                         </div>
-                        <div className="reports-kpi-subtext">Recorded sales invoices in Supabase</div>
+                        <div className="reports-kpi-subtext">Recorded sales invoices</div>
                       </div>
 
                       <div className="reports-kpi-card purple">
@@ -5130,7 +4788,7 @@ export const GeneralReports: React.FC = () => {
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
                     {/* Chart Type Selector */}
-                    {selectedReport !== 'sales_overview' && selectedReport !== 'prod_daily' && (
+                    {selectedReport !== 'prod_daily' && (
                       <div className="reports-chart-type-selector no-print">
                         <button
                           type="button"
@@ -5168,73 +4826,24 @@ export const GeneralReports: React.FC = () => {
                     )}
 
                     <div className="reports-chart-legend">
-                      {chartHeaderInfo.legend.map((item, idx) => {
-                        const legendColors = ['#2563eb', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6'];
-                        return (
-                          <div key={item} className="reports-legend-item">
-                            <span className="reports-legend-dot" style={{ backgroundColor: legendColors[idx % legendColors.length] }} />
-                            <span>{item}</span>
-                          </div>
-                        );
-                      })}
+                      {barChartItems.slice(0, 4).map((item) => (
+                        <div key={item.id} className="reports-legend-item">
+                          <span className="reports-legend-dot" style={{ backgroundColor: item.color }} />
+                          <span>{item.label}</span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 </div>
 
-                {selectedReport === 'sales_overview' || selectedReport === 'prod_daily' ? (
-                  <div className="reports-trend-chart-wrap">
-                    <svg className="reports-trend-svg" viewBox="0 0 800 220" preserveAspectRatio="none">
-                      <defs>
-                        <linearGradient id="trendGradientReal" x1="0%" y1="0%" x2="0%" y2="100%">
-                          <stop offset="0%" stopColor="var(--theme-accent, #10b981)" stopOpacity="0.35" />
-                          <stop offset="100%" stopColor="var(--theme-accent, #10b981)" stopOpacity="0.0" />
-                        </linearGradient>
-                      </defs>
-
-                      <line x1="40" y1="30" x2="780" y2="30" className="reports-trend-axis-line" />
-                      <text x="10" y="34" className="reports-trend-axis-text">100%</text>
-
-                      <line x1="40" y1="80" x2="780" y2="80" className="reports-trend-axis-line" />
-                      <text x="10" y="84" className="reports-trend-axis-text">75%</text>
-
-                      <line x1="40" y1="130" x2="780" y2="130" className="reports-trend-axis-line" />
-                      <text x="10" y="134" className="reports-trend-axis-text">50%</text>
-
-                      <line x1="40" y1="180" x2="780" y2="180" className="reports-trend-axis-line" />
-                      <text x="10" y="184" className="reports-trend-axis-text">25%</text>
-
-                      <path
-                        d="M 60,140 C 180,170 260,150 380,90 C 500,60 620,105 740,50 L 740,200 L 60,200 Z"
-                        fill="url(#trendGradientReal)"
-                      />
-
-                      <path
-                        d="M 60,140 C 180,170 260,150 380,90 C 500,60 620,105 740,50"
-                        className="reports-trend-curve"
-                        stroke="var(--theme-accent, #10b981)"
-                      />
-
-                      <circle cx="60" cy="140" r="4.5" fill="#ffffff" stroke="var(--theme-accent, #10b981)" strokeWidth="2.5" className="reports-trend-dot" />
-                      <circle cx="200" cy="160" r="4.5" fill="#ffffff" stroke="var(--theme-accent, #10b981)" strokeWidth="2.5" className="reports-trend-dot" />
-                      <circle cx="380" cy="90" r="5" fill="#ffffff" stroke="var(--theme-accent, #10b981)" strokeWidth="2.5" className="reports-trend-dot" />
-                      <circle cx="560" cy="80" r="4.5" fill="#ffffff" stroke="var(--theme-accent, #10b981)" strokeWidth="2.5" className="reports-trend-dot" />
-                      <circle cx="740" cy="50" r="5" fill="#ffffff" stroke="var(--theme-accent, #10b981)" strokeWidth="2.5" className="reports-trend-dot" />
-
-                      <text x="50" y="212" className="reports-trend-axis-text">01 Sept</text>
-                      <text x="180" y="212" className="reports-trend-axis-text">08 Sept</text>
-                      <text x="360" y="212" className="reports-trend-axis-text">15 Sept</text>
-                      <text x="540" y="212" className="reports-trend-axis-text">22 Sept</text>
-                      <text x="720" y="212" className="reports-trend-axis-text">30 Sept</text>
-                    </svg>
-                  </div>
-                ) : chartType === 'column' ? (
+                {chartType === 'column' ? (
                   /* ALTERNATE PATTERN 1: SVG VERTICAL COLUMN CHART (Target vs Actual / Rejection Scrap) */
                   <div className="reports-columns-wrap">
                     <svg className="reports-column-svg" viewBox="0 0 800 240">
-                      <line x1="40" y1="20" x2="780" y2="20" stroke="var(--theme-border, #e2e8f0)" strokeDasharray="4 4" />
-                      <line x1="40" y1="80" x2="780" y2="80" stroke="var(--theme-border, #e2e8f0)" strokeDasharray="4 4" />
-                      <line x1="40" y1="140" x2="780" y2="140" stroke="var(--theme-border, #e2e8f0)" strokeDasharray="4 4" />
-                      <line x1="40" y1="200" x2="780" y2="200" stroke="var(--theme-border, #cbd5e1)" strokeWidth="1.5" />
+                      <line x1="40" y1="20" x2="780" y2="20" stroke="var(--report-colorBorderSecondary)" strokeDasharray="4 4" />
+                      <line x1="40" y1="80" x2="780" y2="80" stroke="var(--report-colorBorderSecondary)" strokeDasharray="4 4" />
+                      <line x1="40" y1="140" x2="780" y2="140" stroke="var(--report-colorBorderSecondary)" strokeDasharray="4 4" />
+                      <line x1="40" y1="200" x2="780" y2="200" stroke="var(--report-colorBorderSecondary)" strokeWidth="1.5" />
 
                       {(() => {
                         const isScrap = selectedReport === 'prod_scrap';
@@ -5267,8 +4876,8 @@ export const GeneralReports: React.FC = () => {
                                 y={yTarget}
                                 width={colWidth}
                                 height={targetHeight}
-                                fill="rgba(100, 116, 139, 0.05)"
-                                stroke="rgba(100, 116, 139, 0.25)"
+                                fill="color-mix(in srgb, var(--report-colorTextSecondary) 5%, transparent)"
+                                stroke="color-mix(in srgb, var(--report-colorTextSecondary) 25%, transparent)"
                                 strokeDasharray="3 3"
                                 rx="4"
                               />
@@ -5291,7 +4900,7 @@ export const GeneralReports: React.FC = () => {
                                     x={x + colWidth / 2}
                                     y={actualHeight > 0 ? yActual - 18 : 176}
                                     textAnchor="middle"
-                                    fill={item.value > 0 ? '#ef4444' : 'var(--theme-text-muted, #94a3b8)'}
+                                    fill={item.value > 0 ? 'var(--report-colorError)' : 'var(--report-colorTextSecondary)'}
                                     fontSize="11"
                                     fontWeight="800"
                                   >
@@ -5301,7 +4910,7 @@ export const GeneralReports: React.FC = () => {
                                     x={x + colWidth / 2}
                                     y={actualHeight > 0 ? yActual - 6 : 190}
                                     textAnchor="middle"
-                                    fill={rateVal > 2 ? '#ef4444' : rateVal > 0 ? '#f59e0b' : 'var(--theme-text-muted, #94a3b8)'}
+                                    fill={rateVal > 2 ? 'var(--report-colorError)' : rateVal > 0 ? 'var(--report-colorWarning)' : 'var(--report-colorTextSecondary)'}
                                     fontSize="10"
                                     fontWeight="700"
                                   >
@@ -5313,7 +4922,7 @@ export const GeneralReports: React.FC = () => {
                                   x={x + colWidth / 2}
                                   y={yActual - 6}
                                   textAnchor="middle"
-                                  fill="var(--theme-text, #0f172a)"
+                                  fill="var(--report-colorText)"
                                   fontSize="11"
                                   fontWeight="700"
                                 >
@@ -5326,11 +4935,11 @@ export const GeneralReports: React.FC = () => {
                                 x={x + colWidth / 2}
                                 y={218}
                                 textAnchor="middle"
-                                fill="var(--theme-text-muted, #64748b)"
+                                fill="var(--report-colorTextSecondary)"
                                 fontSize="11"
                                 fontWeight="600"
                               >
-                                {item.shortLabel || item.label.split(' ')[0]}
+                                {item.shortLabel || reportText(item.label).split(' ')[0]}
                               </text>
                             </g>
                           );
@@ -5342,7 +4951,7 @@ export const GeneralReports: React.FC = () => {
                   /* ALTERNATE PATTERN 2: INTERACTIVE SVG DONUT / PIE DISTRIBUTION */
                   <div className="reports-donut-wrap">
                     <svg width="220" height="220" viewBox="0 0 220 220">
-                      <circle cx="110" cy="110" r="75" fill="none" stroke="var(--theme-surface-alt, #f1f5f9)" strokeWidth="26" />
+                      <circle cx="110" cy="110" r="75" fill="none" stroke="var(--report-colorFillAlter)" strokeWidth="26" />
                       {(() => {
                         const totalVal = barChartItems.reduce((acc, it) => acc + (it.value || 0), 0) || 1;
                         const circumference = 2 * Math.PI * 75;
@@ -5371,16 +4980,16 @@ export const GeneralReports: React.FC = () => {
                           );
                         });
                       })()}
-                      <text x="110" y="102" textAnchor="middle" fontSize="11" fontWeight="700" fill="var(--theme-text-muted, #64748b)">
+                      <text x="110" y="102" textAnchor="middle" fontSize="11" fontWeight="700" fill="var(--report-colorTextSecondary)">
                         {selectedReport === 'prod_scrap' ? 'TOTAL SCRAP' : 'TOTAL YIELD'}
                       </text>
-                      <text x="110" y="122" textAnchor="middle" fontSize="15" fontWeight="800" fill={selectedReport === 'prod_scrap' ? '#ef4444' : 'var(--theme-text, #0f172a)'}>
+                      <text x="110" y="122" textAnchor="middle" fontSize="15" fontWeight="800" fill={selectedReport === 'prod_scrap' ? 'var(--report-colorError)' : 'var(--report-colorText)'}>
                         {selectedReport === 'prod_scrap'
                           ? `${formatDecimal(prodSummary.totalScrap)} kg`
                           : formatDecimal(barChartItems.reduce((acc, it) => acc + (it.value || 0), 0))}
                       </text>
                       {selectedReport === 'prod_scrap' && (
-                        <text x="110" y="138" textAnchor="middle" fontSize="10" fontWeight="700" fill="#ef4444">
+                        <text x="110" y="138" textAnchor="middle" fontSize="10" fontWeight="700" fill="var(--report-colorError)">
                           {(prodSummary.avgScrapRate || 0).toFixed(2)}% rate
                         </text>
                       )}
@@ -5416,16 +5025,16 @@ export const GeneralReports: React.FC = () => {
                       const rateVal = it.efficiency ?? it.percentage ?? 0;
                       const eff = it.efficiency ?? it.percentage;
                       const circleBg = isScrap
-                        ? (rateVal > 5 ? '#ef4444' : rateVal > 2 ? '#f59e0b' : '#10b981')
-                        : (eff >= 95 ? '#10b981' : eff >= 75 ? '#2563eb' : eff > 0 ? '#f59e0b' : '#ef4444');
+                        ? (rateVal > 5 ? 'var(--report-colorError)' : rateVal > 2 ? 'var(--report-colorWarning)' : 'var(--report-colorSuccess)')
+                        : (eff >= 95 ? 'var(--report-colorSuccess)' : eff >= 75 ? 'var(--report-colorPrimary)' : eff > 0 ? 'var(--report-colorWarning)' : 'var(--report-colorError)');
 
                       return (
                         <div key={it.id} className="reports-efficiency-card">
                           <div className="reports-efficiency-circle" style={{ backgroundColor: circleBg }}>
                             {isScrap ? `${rateVal.toFixed(2)}%` : `${eff.toFixed(0)}%`}
                           </div>
-                          <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #0f172a)' }}>{it.label}</div>
-                          <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #64748b)' }}>
+                          <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--report-colorText)' }}>{it.label}</div>
+                          <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>
                             {isScrap
                               ? `${formatDecimal(it.value)} kg scrap / ${formatDecimal(it.target || 0)} kg output`
                               : `${it.displayValue} ${it.target ? `/ ${formatDecimal(it.target)} ${it.unit || ''}` : ''}`}
@@ -5459,7 +5068,7 @@ export const GeneralReports: React.FC = () => {
                               <span style={{ fontWeight: 700 }}>
                                 {isScrap
                                   ? `${formatDecimal(item.value)} kg Scrap (${rateVal.toFixed(2)}%)`
-                                  : `${item.displayValue} ${item.sublabel && <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 500 }}>({item.sublabel})</span>}`}
+                                  : `${item.displayValue} ${item.sublabel && <span style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)', fontWeight: 500 }}>({item.sublabel})</span>}`}
                               </span>
                             </div>
                             <div className="reports-bar-track">
@@ -5489,11 +5098,11 @@ export const GeneralReports: React.FC = () => {
               <div className="reports-table-card">
                 <div className="reports-table-header">
                   <div className="reports-table-title">
-                    <BarChartOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />
+                    <BarChartOutlined style={{ color: 'var(--report-colorPrimary)' }} />
                     <span>
                       {selectedCategory === 'production'
                         ? (detailMode === 'detailed' || selectedReport === 'prod_daily'
-                          ? `Detailed Production Slips (${filteredProduction.length} entries from Supabase)`
+                          ? `Detailed Production Slips (${filteredProduction.length} entries)`
                           : `${reportMeta.title} (${selectedReport === 'prod_shift'
                             ? shiftSummary.length
                             : selectedReport === 'prod_operator'
@@ -5504,7 +5113,7 @@ export const GeneralReports: React.FC = () => {
                                   ? departmentSummary.length
                                   : machineSummary.length
                           } rows)`)
-                        : `Sales Records (${filteredSales.length} items from Supabase)`}
+                        : `Sales Records (${filteredSales.length} items)`}
                     </span>
                   </div>
 
@@ -5530,7 +5139,7 @@ export const GeneralReports: React.FC = () => {
                     {canExportReports && (
                       <Button
                         size="small"
-                        icon={<FilePdfOutlined style={{ color: '#ef4444' }} />}
+                        icon={<FilePdfOutlined style={{ color: 'var(--report-colorError)' }} />}
                         onClick={handleExportPdf}
                         loading={pdfLoading}
                       >
@@ -5540,7 +5149,7 @@ export const GeneralReports: React.FC = () => {
                     {canPrintReports && (
                       <Button
                         size="small"
-                        icon={<PrinterOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />}
+                        icon={<PrinterOutlined style={{ color: 'var(--report-colorPrimary)' }} />}
                         onClick={handlePrintCurrentTable}
                       >
                         Print
@@ -5549,8 +5158,8 @@ export const GeneralReports: React.FC = () => {
                     {canExportReports && (
                       <Button
                         size="small"
-                        icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
-                        onClick={handleExportCsv}
+                        icon={<FileExcelOutlined style={{ color: 'var(--report-colorSuccess)' }} />}
+                        onClick={() => handleExportCsv()}
                       >
                         Export CSV
                       </Button>
@@ -5590,9 +5199,9 @@ export const GeneralReports: React.FC = () => {
                           key: 'totalActual',
                           render: (v, row) => (
                             <div>
-                              <strong style={{ color: 'var(--theme-text, #0f172a)' }}>{formatDecimal(v)}</strong>
+                              <strong style={{ color: 'var(--report-colorText)' }}>{formatDecimal(v)}</strong>
                               {row.totalActualKg > 0 && (
-                                <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                   {formatDecimal(row.totalActualKg)} kg
                                 </div>
                               )}
@@ -5604,7 +5213,7 @@ export const GeneralReports: React.FC = () => {
                           dataIndex: 'variance',
                           key: 'variance',
                           render: (v) => (
-                            <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                            <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                               {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)}
                             </span>
                           ),
@@ -5615,9 +5224,9 @@ export const GeneralReports: React.FC = () => {
                           key: 'totalScrap',
                           render: (v, row) => (
                             <div>
-                              <strong style={{ color: '#ef4444' }}>{formatDecimal(v)} kg</strong>
+                              <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(v)} kg</strong>
                               {row.scrapRate > 0 && (
-                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? '#ef4444' : row.scrapRate > 2 ? '#f59e0b' : '#10b981', fontWeight: 600 }}>
+                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? 'var(--report-colorError)' : row.scrapRate > 2 ? 'var(--report-colorWarning)' : 'var(--report-colorSuccess)', fontWeight: 600 }}>
                                   {row.scrapRate.toFixed(2)}% rate
                                 </div>
                               )}
@@ -5670,7 +5279,7 @@ export const GeneralReports: React.FC = () => {
                           render: (op, row) => (
                             <div>
                               <div style={{ fontWeight: 700 }}>{op}</div>
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>Supervisor: {row.supervisor}</div>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>Supervisor: {row.supervisor}</div>
                             </div>
                           ),
                         },
@@ -5692,9 +5301,9 @@ export const GeneralReports: React.FC = () => {
                           key: 'totalActual',
                           render: (v, row) => (
                             <div>
-                              <strong style={{ color: 'var(--theme-text, #0f172a)' }}>{formatDecimal(v)}</strong>
+                              <strong style={{ color: 'var(--report-colorText)' }}>{formatDecimal(v)}</strong>
                               {row.totalActualKg > 0 && (
-                                <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                   {formatDecimal(row.totalActualKg)} kg
                                 </div>
                               )}
@@ -5706,7 +5315,7 @@ export const GeneralReports: React.FC = () => {
                           dataIndex: 'variance',
                           key: 'variance',
                           render: (v) => (
-                            <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                            <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                               {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)}
                             </span>
                           ),
@@ -5717,9 +5326,9 @@ export const GeneralReports: React.FC = () => {
                           key: 'totalScrap',
                           render: (v, row) => (
                             <div>
-                              <strong style={{ color: '#ef4444' }}>{formatDecimal(v)} kg</strong>
+                              <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(v)} kg</strong>
                               {row.scrapRate > 0 && (
-                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? '#ef4444' : row.scrapRate > 2 ? '#f59e0b' : '#10b981', fontWeight: 600 }}>
+                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? 'var(--report-colorError)' : row.scrapRate > 2 ? 'var(--report-colorWarning)' : 'var(--report-colorSuccess)', fontWeight: 600 }}>
                                   {row.scrapRate.toFixed(2)}% rate
                                 </div>
                               )}
@@ -5776,7 +5385,7 @@ export const GeneralReports: React.FC = () => {
                                   title: 'Machine Name',
                                   dataIndex: 'machineName',
                                   key: 'machineName',
-                                  render: (name) => <strong style={{ color: 'var(--theme-text, #0f172a)' }}>{name}</strong>,
+                                  render: (name) => <strong style={{ color: 'var(--report-colorText)' }}>{name}</strong>,
                                 },
                                 {
                                   title: `Target (${deptRecord.unit})`,
@@ -5792,7 +5401,7 @@ export const GeneralReports: React.FC = () => {
                                     <div>
                                       <strong>{formatDecimal(v)} {deptRecord.unit}</strong>
                                       {row.totalActualKg > 0 && deptRecord.unit !== 'kg' && (
-                                        <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                                        <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                           {formatDecimal(row.totalActualKg)} kg
                                         </div>
                                       )}
@@ -5804,7 +5413,7 @@ export const GeneralReports: React.FC = () => {
                                   dataIndex: 'variance',
                                   key: 'variance',
                                   render: (v) => (
-                                    <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                                    <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                                       {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)}
                                     </span>
                                   ),
@@ -5815,9 +5424,9 @@ export const GeneralReports: React.FC = () => {
                                   key: 'totalScrap',
                                   render: (v, row) => (
                                     <div>
-                                      <span style={{ color: '#ef4444', fontWeight: 600 }}>{formatDecimal(v)} kg</span>
+                                      <span style={{ color: 'var(--report-colorError)', fontWeight: 600 }}>{formatDecimal(v)} kg</span>
                                       {row.scrapRate > 0 && (
-                                        <div style={{ fontSize: 10, color: row.scrapRate > 5 ? '#ef4444' : row.scrapRate > 2 ? '#f59e0b' : '#10b981', fontWeight: 600 }}>
+                                        <div style={{ fontSize: 10, color: row.scrapRate > 5 ? 'var(--report-colorError)' : row.scrapRate > 2 ? 'var(--report-colorWarning)' : 'var(--report-colorSuccess)', fontWeight: 600 }}>
                                           {row.scrapRate.toFixed(2)}% rate
                                         </div>
                                       )}
@@ -5846,20 +5455,20 @@ export const GeneralReports: React.FC = () => {
                                   render: (rem: string | undefined, row: any) => {
                                     if (row.count === 0) {
                                       return (
-                                        <span style={{ fontStyle: 'italic', color: 'var(--theme-text-muted, #94a3b8)', fontSize: 12 }}>
+                                        <span style={{ fontStyle: 'italic', color: 'var(--report-colorTextSecondary)', fontSize: 12 }}>
                                           Idle — No production logged
                                         </span>
                                       );
                                     }
-                                    if (rem && rem.trim()) {
+                                    if (reportText(rem)) {
                                       return (
-                                        <span style={{ color: 'var(--theme-text, #0f172a)', fontSize: 12, fontWeight: 500 }}>
-                                          {rem}
+                                        <span style={{ color: 'var(--report-colorText)', fontSize: 12, fontWeight: 500 }}>
+                                          {reportText(rem)}
                                         </span>
                                       );
                                     }
                                     return (
-                                      <span style={{ color: 'var(--theme-text-muted, #94a3b8)', fontSize: 12 }}>
+                                      <span style={{ color: 'var(--report-colorTextSecondary)', fontSize: 12 }}>
                                         {row.efficiency >= 95 ? 'Target attained smoothly' : 'Running normal'}
                                       </span>
                                     );
@@ -5889,7 +5498,7 @@ export const GeneralReports: React.FC = () => {
                           render: (d, row) => (
                             <div>
                               <div style={{ fontWeight: 700 }}>{d}</div>
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>{row.divisionName} • Unit: {row.unit}</div>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>{row.divisionName} • Unit: {row.unit}</div>
                             </div>
                           ),
                         },
@@ -5900,7 +5509,7 @@ export const GeneralReports: React.FC = () => {
                           render: (m, row) => (
                             <span>
                               <strong>{row.activeMachines}</strong> active / {row.totalRegisteredMachines} lines
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>({m || 'No active slips'})</div>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>({m || 'No active slips'})</div>
                             </span>
                           ),
                         },
@@ -5918,7 +5527,7 @@ export const GeneralReports: React.FC = () => {
                             <div>
                               <strong>{formatDecimal(v)} {row.unit}</strong>
                               {row.totalActualKg > 0 && row.unit !== 'kg' && (
-                                <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                   {formatDecimal(row.totalActualKg)} kg
                                 </div>
                               )}
@@ -5930,7 +5539,7 @@ export const GeneralReports: React.FC = () => {
                           dataIndex: 'variance',
                           key: 'variance',
                           render: (v, row) => (
-                            <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                            <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                               {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)} {row.unit}
                             </span>
                           ),
@@ -5939,7 +5548,7 @@ export const GeneralReports: React.FC = () => {
                           title: 'Rejection / Scrap',
                           dataIndex: 'totalScrap',
                           key: 'totalScrap',
-                          render: (v) => <strong style={{ color: '#ef4444' }}>{formatDecimal(v)} kg</strong>,
+                          render: (v) => <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(v)} kg</strong>,
                         },
                         {
                           title: selectedReport === 'prod_scrap' ? 'Scrap Rate' : 'Efficiency',
@@ -5974,7 +5583,7 @@ export const GeneralReports: React.FC = () => {
                           render: (name, row) => (
                             <div>
                               <div style={{ fontWeight: 700 }}>{name}</div>
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>{row.machineNo} • {row.department} • {row.divisionName}</div>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>{row.machineNo} • {row.department} • {row.divisionName}</div>
                             </div>
                           ),
                         },
@@ -5992,7 +5601,7 @@ export const GeneralReports: React.FC = () => {
                             <div>
                               <strong>{formatDecimal(v)} {row.unit}</strong>
                               {row.totalActualKg > 0 && row.unit !== 'kg' && (
-                                <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                   {formatDecimal(row.totalActualKg)} kg
                                 </div>
                               )}
@@ -6004,7 +5613,7 @@ export const GeneralReports: React.FC = () => {
                           dataIndex: 'variance',
                           key: 'variance',
                           render: (v, row) => (
-                            <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                            <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                               {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)} {row.unit}
                             </span>
                           ),
@@ -6015,9 +5624,9 @@ export const GeneralReports: React.FC = () => {
                           key: 'totalScrap',
                           render: (v, row) => (
                             <div>
-                              <strong style={{ color: '#ef4444' }}>{formatDecimal(v)} kg</strong>
+                              <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(v)} kg</strong>
                               {row.scrapRate > 0 && (
-                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? '#ef4444' : row.scrapRate > 2 ? '#f59e0b' : '#10b981', fontWeight: 600 }}>
+                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? 'var(--report-colorError)' : row.scrapRate > 2 ? 'var(--report-colorWarning)' : 'var(--report-colorSuccess)', fontWeight: 600 }}>
                                   {row.scrapRate.toFixed(2)}% rate
                                 </div>
                               )}
@@ -6046,20 +5655,20 @@ export const GeneralReports: React.FC = () => {
                           render: (rem: string | undefined, row: any) => {
                             if (row.count === 0) {
                               return (
-                                <span style={{ fontStyle: 'italic', color: 'var(--theme-text-muted, #94a3b8)', fontSize: 12 }}>
+                                <span style={{ fontStyle: 'italic', color: 'var(--report-colorTextSecondary)', fontSize: 12 }}>
                                   Idle — No production logged
                                 </span>
                               );
                             }
-                            if (rem && rem.trim()) {
+                            if (reportText(rem)) {
                               return (
-                                <span style={{ color: 'var(--theme-text, #0f172a)', fontSize: 12, fontWeight: 500 }}>
-                                  {rem}
+                                <span style={{ color: 'var(--report-colorText)', fontSize: 12, fontWeight: 500 }}>
+                                  {reportText(rem)}
                                 </span>
                               );
                             }
                             return (
-                              <span style={{ color: 'var(--theme-text-muted, #94a3b8)', fontSize: 12 }}>
+                              <span style={{ color: 'var(--report-colorTextSecondary)', fontSize: 12 }}>
                                 {row.efficiency >= 95 ? 'Target attained smoothly' : 'Running normal'}
                               </span>
                             );
@@ -6092,20 +5701,20 @@ export const GeneralReports: React.FC = () => {
                           <Table.Summary.Cell index={2}>
                             <strong>{formatDecimal(prodSummary.totalActual)}</strong>
                             {prodSummary.totalActualKg > 0 && (
-                              <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 700 }}>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 700 }}>
                                 {formatDecimal(prodSummary.totalActualKg)} kg
                               </div>
                             )}
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={3}>
-                            <span style={{ color: prodSummary.totalVariance >= 0 ? '#10b981' : '#ef4444', fontWeight: 700 }}>
+                            <span style={{ color: prodSummary.totalVariance >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)', fontWeight: 700 }}>
                               {prodSummary.totalVariance >= 0 ? `+${formatDecimal(prodSummary.totalVariance)}` : formatDecimal(prodSummary.totalVariance)}
                             </span>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={4}>
-                            <strong style={{ color: '#ef4444' }}>{formatDecimal(prodSummary.totalScrap)} kg</strong>
+                            <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(prodSummary.totalScrap)} kg</strong>
                             {prodSummary.avgScrapRate > 0 && (
-                              <div style={{ fontSize: 10, color: '#ef4444', fontWeight: 600 }}>
+                              <div style={{ fontSize: 10, color: 'var(--report-colorError)', fontWeight: 600 }}>
                                 {prodSummary.avgScrapRate.toFixed(2)}% rate
                               </div>
                             )}
@@ -6130,8 +5739,8 @@ export const GeneralReports: React.FC = () => {
                           key: 'itemName',
                           render: (name, row) => (
                             <div>
-                              <div style={{ fontWeight: 700, color: 'var(--theme-text, #0f172a)' }}>{name}</div>
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>
+                              <div style={{ fontWeight: 700, color: 'var(--report-colorText)' }}>{name}</div>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>
                                 <Tag color="geekblue" style={{ fontSize: 10, padding: '0 4px', marginRight: 4 }}>{row.itemCode}</Tag>
                                 {row.departmentName} • {row.divisionName}
                               </div>
@@ -6152,7 +5761,7 @@ export const GeneralReports: React.FC = () => {
                             <div>
                               <strong>{formatDecimal(v)} {row.uom}</strong>
                               {row.totalActualKg > 0 && row.uom !== 'kg' && (
-                                <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                   {formatDecimal(row.totalActualKg)} kg
                                 </div>
                               )}
@@ -6164,7 +5773,7 @@ export const GeneralReports: React.FC = () => {
                           dataIndex: 'variance',
                           key: 'variance',
                           render: (v, row) => (
-                            <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                            <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                               {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)} {row.uom}
                             </span>
                           ),
@@ -6175,9 +5784,9 @@ export const GeneralReports: React.FC = () => {
                           key: 'totalScrap',
                           render: (v, row) => (
                             <div>
-                              <strong style={{ color: '#ef4444' }}>{formatDecimal(v)} kg</strong>
+                              <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(v)} kg</strong>
                               {row.scrapRate > 0 && (
-                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? '#ef4444' : row.scrapRate > 2 ? '#f59e0b' : '#10b981', fontWeight: 600 }}>
+                                <div style={{ fontSize: 10, color: row.scrapRate > 5 ? 'var(--report-colorError)' : row.scrapRate > 2 ? 'var(--report-colorWarning)' : 'var(--report-colorSuccess)', fontWeight: 600 }}>
                                   {row.scrapRate.toFixed(2)}% rate
                                 </div>
                               )}
@@ -6227,20 +5836,20 @@ export const GeneralReports: React.FC = () => {
                           <Table.Summary.Cell index={5}>
                             <strong>{formatDecimal(prodSummary.totalActual)}</strong>
                             {prodSummary.totalActualKg > 0 && (
-                              <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 700 }}>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 700 }}>
                                 {formatDecimal(prodSummary.totalActualKg)} kg
                               </div>
                             )}
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={6}>
-                            <span style={{ color: prodSummary.totalVariance >= 0 ? '#10b981' : '#ef4444' }}>
+                            <span style={{ color: prodSummary.totalVariance >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                               {prodSummary.totalVariance >= 0 ? `+${formatDecimal(prodSummary.totalVariance)}` : formatDecimal(prodSummary.totalVariance)}
                             </span>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={7}>
-                            <strong style={{ color: '#ef4444' }}>{formatDecimal(prodSummary.totalScrap)} kg</strong>
+                            <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(prodSummary.totalScrap)} kg</strong>
                             {prodSummary.avgScrapRate > 0 && (
-                              <div style={{ fontSize: 10, color: '#ef4444', fontWeight: 600 }}>
+                              <div style={{ fontSize: 10, color: 'var(--report-colorError)', fontWeight: 600 }}>
                                 {prodSummary.avgScrapRate.toFixed(2)}% rate
                               </div>
                             )}
@@ -6257,8 +5866,8 @@ export const GeneralReports: React.FC = () => {
                           width: 130,
                           render: (text, row) => (
                             <div>
-                              <strong style={{ color: 'var(--theme-accent, #10b981)' }}>{text}</strong>
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>{dayjs(row.entryDate).format('DD MMM YYYY')}</div>
+                              <strong style={{ color: 'var(--report-colorPrimary)' }}>{text}</strong>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>{dayjs(row.entryDate).format('DD MMM YYYY')}</div>
                             </div>
                           ),
                         },
@@ -6269,7 +5878,7 @@ export const GeneralReports: React.FC = () => {
                           render: (text, row) => (
                             <div>
                               <div style={{ fontWeight: 700 }}>{text}</div>
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>{row.machineNo} • {row.divisionName}</div>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>{row.machineNo} • {row.divisionName}</div>
                             </div>
                           ),
                         },
@@ -6291,7 +5900,7 @@ export const GeneralReports: React.FC = () => {
                           render: (op, row) => (
                             <div>
                               <div>{op}</div>
-                              <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>Sup: {row.supervisorName}</div>
+                              <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>Sup: {row.supervisorName}</div>
                             </div>
                           ),
                         },
@@ -6309,9 +5918,9 @@ export const GeneralReports: React.FC = () => {
                             const kg = row.actualKg || calcEntryActualKg(row);
                             return (
                               <div>
-                                <strong style={{ color: 'var(--theme-text, #0f172a)' }}>{formatDecimal(v)}</strong>
+                                <strong style={{ color: 'var(--report-colorText)' }}>{formatDecimal(v)}</strong>
                                 {kg > 0 && (
-                                  <div style={{ fontSize: 11, color: 'var(--theme-accent, #10b981)', fontWeight: 600 }}>
+                                  <div style={{ fontSize: 11, color: 'var(--report-colorPrimary)', fontWeight: 600 }}>
                                     {formatDecimal(kg)} kg
                                   </div>
                                 )}
@@ -6324,7 +5933,7 @@ export const GeneralReports: React.FC = () => {
                           dataIndex: 'varianceQuantity',
                           key: 'varianceQuantity',
                           render: (v) => (
-                            <span style={{ fontWeight: 700, color: v >= 0 ? '#10b981' : '#ef4444' }}>
+                            <span style={{ fontWeight: 700, color: v >= 0 ? 'var(--report-colorSuccess)' : 'var(--report-colorError)' }}>
                               {v >= 0 ? `+${formatDecimal(v)}` : formatDecimal(v)}
                             </span>
                           ),
@@ -6338,13 +5947,13 @@ export const GeneralReports: React.FC = () => {
                             const rate = kg > 0 ? (v / kg) * 100 : 0;
                             return (
                               <div>
-                                <strong style={{ color: '#ef4444' }}>{formatDecimal(v)} kg</strong>
+                                <strong style={{ color: 'var(--report-colorError)' }}>{formatDecimal(v)} kg</strong>
                                 {rate > 0 && (
-                                  <div style={{ fontSize: 10, color: rate > 5 ? '#ef4444' : rate > 2 ? '#f59e0b' : '#10b981', fontWeight: 600 }}>
+                                  <div style={{ fontSize: 10, color: rate > 5 ? 'var(--report-colorError)' : rate > 2 ? 'var(--report-colorWarning)' : 'var(--report-colorSuccess)', fontWeight: 600 }}>
                                     {rate.toFixed(2)}% rate
                                   </div>
                                 )}
-                                <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>Down: {row.downtimeHours}h</div>
+                                <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>Down: {row.downtimeHours}h</div>
                               </div>
                             );
                           },
@@ -6363,10 +5972,10 @@ export const GeneralReports: React.FC = () => {
                           title: 'Remarks / Notes',
                           dataIndex: 'remarks',
                           key: 'remarks',
-                          render: (rem) => rem ? (
-                            <span style={{ fontSize: 12, color: 'var(--theme-text, #0f172a)' }}>{rem}</span>
+                          render: (rem) => reportText(rem) ? (
+                            <span style={{ fontSize: 12, color: 'var(--report-colorText)' }}>{reportText(rem)}</span>
                           ) : (
-                            <span style={{ fontSize: 12, color: 'var(--theme-text-muted, #94a3b8)', fontStyle: 'italic' }}>-</span>
+                            <span style={{ fontSize: 12, color: 'var(--report-colorTextSecondary)', fontStyle: 'italic' }}>-</span>
                           ),
                         },
                         {
@@ -6399,10 +6008,10 @@ export const GeneralReports: React.FC = () => {
                           <strong>Rs {formatDecimal(salesSummary.totalBilled)}</strong>
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={5}>
-                          <strong style={{ color: '#10b981' }}>Rs {formatDecimal(salesSummary.totalPaid)}</strong>
+                          <strong style={{ color: 'var(--report-colorSuccess)' }}>Rs {formatDecimal(salesSummary.totalPaid)}</strong>
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={6}>
-                          <strong style={{ color: '#ef4444' }}>Rs {formatDecimal(salesSummary.totalDue)}</strong>
+                          <strong style={{ color: 'var(--report-colorError)' }}>Rs {formatDecimal(salesSummary.totalDue)}</strong>
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={7}>-</Table.Summary.Cell>
                       </Table.Summary.Row>
@@ -6412,7 +6021,7 @@ export const GeneralReports: React.FC = () => {
                         title: 'Invoice #',
                         dataIndex: 'invoiceNo',
                         key: 'invoiceNo',
-                        render: (v) => <strong style={{ color: 'var(--theme-accent, #10b981)' }}>{v}</strong>,
+                        render: (v) => <strong style={{ color: 'var(--report-colorPrimary)' }}>{v}</strong>,
                       },
                       {
                         title: 'Customer',
@@ -6421,7 +6030,7 @@ export const GeneralReports: React.FC = () => {
                         render: (c, row) => (
                           <div>
                             <div style={{ fontWeight: 600 }}>{c}</div>
-                            {row.customerCode && <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>{row.customerCode}</div>}
+                            {row.customerCode && <div style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)' }}>{row.customerCode}</div>}
                           </div>
                         ),
                       },
@@ -6447,14 +6056,14 @@ export const GeneralReports: React.FC = () => {
                         title: 'Paid (Rs)',
                         dataIndex: 'paidAmount',
                         key: 'paidAmount',
-                        render: (v) => <span style={{ color: '#10b981', fontWeight: 600 }}>Rs {formatDecimal(v)}</span>,
+                        render: (v) => <span style={{ color: 'var(--report-colorSuccess)', fontWeight: 600 }}>Rs {formatDecimal(v)}</span>,
                       },
                       {
                         title: 'Due (Rs)',
                         dataIndex: 'dueAmount',
                         key: 'dueAmount',
                         render: (v) => (
-                          <span style={{ color: v > 0 ? '#ef4444' : 'var(--theme-text-muted, #94a3b8)', fontWeight: v > 0 ? 700 : 400 }}>
+                          <span style={{ color: v > 0 ? 'var(--report-colorError)' : 'var(--report-colorTextSecondary)', fontWeight: v > 0 ? 700 : 400 }}>
                             Rs {formatDecimal(v)}
                           </span>
                         ),
@@ -6481,10 +6090,10 @@ export const GeneralReports: React.FC = () => {
       {/* ===================================================
           PROCESS SEQUENCE CONFIGURATION MODAL
           =================================================== */}
-      <Modal
+      <Modal style={reportStyle}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <SettingOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />
+            <SettingOutlined style={{ color: 'var(--report-colorPrimary)' }} />
             <span>Configure Process Sequence — {activeDivisionObj.name}</span>
           </div>
         }
@@ -6510,13 +6119,13 @@ export const GeneralReports: React.FC = () => {
         {/* 1. Active Sequential Pipeline (Numbered Steps 1..N) */}
         <div className="reports-seq-section-title">
           <span>Active Sequential Pipeline ({editingSteps.length} Steps)</span>
-          <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 500 }}>
+          <span style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)', fontWeight: 500 }}>
             Top = 1st Step ➔ Bottom = Final Step
           </span>
         </div>
         <div className="reports-seq-step-list">
           {editingSteps.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--theme-text-muted, #94a3b8)' }}>
+            <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--report-colorTextSecondary)' }}>
               No departments in sequence. Click Reset Factory Default or add a step below.
             </div>
           ) : (
@@ -6563,7 +6172,7 @@ export const GeneralReports: React.FC = () => {
           <div style={{ marginTop: 14 }}>
             <div className="reports-seq-section-title">
               <span>Available / Excluded Division Departments</span>
-              <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 500 }}>
+              <span style={{ fontSize: 11, color: 'var(--report-colorTextSecondary)', fontWeight: 500 }}>
                 Click to add back into sequence
               </span>
             </div>
@@ -6575,7 +6184,7 @@ export const GeneralReports: React.FC = () => {
                   onClick={() => handleAssignDepartmentStep(dept.name)}
                   title={`Click to re-add ${dept.name} to sequence`}
                 >
-                  <PlusOutlined style={{ color: '#10b981' }} />
+                  <PlusOutlined style={{ color: 'var(--report-colorSuccess)' }} />
                   <span>{dept.name}</span>
                   <Tag color="green" style={{ fontSize: 10, margin: 0, padding: '0 4px', lineHeight: '16px' }}>
                     + Add
@@ -6603,10 +6212,10 @@ export const GeneralReports: React.FC = () => {
       {/* ===================================================
           SUB-MODAL: ADD CUSTOM PROCESS STAGE / DEPARTMENT
           =================================================== */}
-      <Modal
+      <Modal style={reportStyle}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <PlusCircleOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />
+            <PlusCircleOutlined style={{ color: 'var(--report-colorPrimary)' }} />
             <span>Add Custom Process Stage / Department</span>
           </div>
         }
@@ -6624,8 +6233,8 @@ export const GeneralReports: React.FC = () => {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 16 }}>
           <div>
-            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--theme-text, #f1f5f9)' }}>
-              Stage / Department Name <span style={{ color: '#ef4444' }}>*</span>
+            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--report-colorText)' }}>
+              Stage / Department Name <span style={{ color: 'var(--report-colorError)' }}>*</span>
             </label>
             <Input
               placeholder="e.g. Zinc Plating, Quality Gate, Rewinding"
@@ -6637,7 +6246,7 @@ export const GeneralReports: React.FC = () => {
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--theme-text, #f1f5f9)' }}>
+            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--report-colorText)' }}>
               Process Description / Subtext (Optional)
             </label>
             <Input
@@ -6649,7 +6258,7 @@ export const GeneralReports: React.FC = () => {
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--theme-text, #f1f5f9)' }}>
+            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--report-colorText)' }}>
               Unit of Measurement
             </label>
             <Select
