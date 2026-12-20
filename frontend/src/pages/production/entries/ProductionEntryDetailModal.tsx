@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal } from 'antd';
+import { Modal, theme } from 'antd';
 import EntryDetail from './EntryDetail';
 
 export interface ProductionEntryDetailModalProps {
@@ -22,6 +22,7 @@ export const ProductionEntryDetailModal: React.FC<ProductionEntryDetailModalProp
   onEdit,
   onDeleted,
 }) => {
+  const { token } = theme.useToken();
   if (!open || !entryId) return null;
 
   return (
@@ -31,40 +32,21 @@ export const ProductionEntryDetailModal: React.FC<ProductionEntryDetailModalProp
       footer={null}
       width="96vw"
       zIndex={65000}
-      style={{
-        top: 20,
-        maxWidth: 1520,
-        paddingBottom: 20,
-      }}
-      bodyStyle={{
-        padding: '12px 18px',
-        maxHeight: 'calc(92vh - 40px)',
-        overflowY: 'auto',
+      wrapClassName="erp-draggable-modal-wrap erp-production-detail-wrap"
+      closable={false}
+      style={{ maxWidth: 1520, paddingBottom: 0 }}
+      styles={{
+        content: { padding: 0, overflow: 'hidden', borderRadius: token.borderRadiusLG },
+        body: { maxHeight: '94dvh', overflowY: 'auto', background: token.colorBgLayout },
       }}
       destroyOnClose
       centered
-      closeIcon={
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 28,
-            height: 28,
-            borderRadius: 6,
-            background: 'rgba(239, 68, 68, 0.15)',
-            border: '1px solid rgba(239, 68, 68, 0.4)',
-            color: '#ef4444',
-            fontSize: 14,
-            fontWeight: 800,
-          }}
-          title="Close Modal"
-        >
-          ✕
-        </span>
-      }
       className="erp-entry-detail-modal"
     >
+      {/* Opting out of the global controls must keep the detail window above the wizard mask. */}
+      <style>{`
+        .erp-draggable-modal-wrap.erp-production-detail-wrap { z-index: 65000 !important; pointer-events: auto; }
+      `}</style>
       <EntryDetail
         id={entryId}
         isModal={true}

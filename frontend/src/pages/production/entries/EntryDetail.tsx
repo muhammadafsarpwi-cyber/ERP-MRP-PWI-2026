@@ -22,6 +22,7 @@ import { convertProductToComponentQty } from './downtimeHours';
 import { entryOvertimeHours } from './overtimeHours';
 import { splitEntryItemLines } from './entryLines';
 import ProductionEntryEditModal from './ProductionEntryEditModal';
+import EntryDetailWorkspace, { DetailRows } from './EntryDetailWorkspace';
 
 const { Title, Text } = Typography;
 
@@ -833,6 +834,13 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
     return () => { cancelled = true; };
   }, [entry?.id]);
 
+  if (isModal && (loading || !entry)) {
+    return <Card>
+      <Button onClick={onClose}>Close</Button>
+      {loading ? <GlobalLoading title="Loading Production Entry..." subtitle="Retrieving shift and item details..." /> :
+        <Alert type="warning" message="Production entry not found." />}
+    </Card>;
+  }
   if (loading) return <Card><GlobalLoading title="Loading Production Entry..." subtitle="Retrieving entry details, downtime and item lines..." badgeText="LIVE DATABASE QUERY" style={{ padding: 24 }} /></Card>;
   if (!entry) return <Card>Entry not found.</Card>;
 
@@ -1083,6 +1091,175 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
   const realOutBalances = balances.filter(b => toNum(b.available) < 1000000);
   const outCompanyTotal = realOutBalances.reduce((s, b) => s + toNum(b.available), 0);
   const outCompanyBefore = posted ? Math.max(0, outCompanyTotal - outProduced) : outCompanyTotal;
+
+  const typeLabel = (t: string) =>
+    t === 'PRODUCTION_RECEIPT' ? 'Production Receipt' :
+    t === 'PRODUCTION_CONSUMPTION' ? 'Production Consumption' :
+    t === 'PRODUCTION_SCRAP' ? 'Production Scrap' : t;
+
+  const coilLabels = (
+    <div id="coil-serialization-section">
+      <ProductionUnitsPage
+        embedded
+        productionEntryId={entry.id}
+        initialItem={entry.item ? { id: entry.itemId, itemCode: entry.item.itemCode, name: entry.item.name } : null}
+        initialValues={{
+          shiftName: entry.shift?.name,
+          operatorName: entry.operatorName,
+          machineNo: entry.machineNo,
+          productionDate: entry.entryDate,
+          lengthMeters: 250,
+        }}
+      />
+    </div>
+  );
+
+  const editDialog = (
+    <ProductionEntryEditModal
+      open={editModalOpen}
+      entryId={id || null}
+      onClose={() => setEditModalOpen(false)}
+      onSuccess={() => {
+        setReloadKey((k) => k + 1);
+      }}
+    />
+  );
+
+  if (isModal) {
+    const unit = entry.uom?.code || entry.item?.baseUom?.code || '';
+    const quantity = (value: number | string, uom = unit) =>
+      [formatNumber(value, uom === 'PCS' ? 0 : 2), uom].filter(Boolean).join(' ');
+    const hours = (value: number | null) => value == null ? '—' : formatNumber(value, 2) + ' h';
+    const describe = (...parts: (string | null | undefined)[]) => [...new Set(parts.filter(Boolean))].join(' · ');
+    const shiftTimes = [entry.shift?.startTime, entry.shift?.endTime].filter(Boolean).map(s => s?.slice(0, 5)).join('–');
+    const scrapWeight = unit === 'PCS' && scrapQty > 0 && toNum(entry.item?.weightPerPiece) > 0
+      ? quantity(scrapQty * toNum(entry.item?.weightPerPiece), 'KG') : '';
+    const table = { size: 'middle', pagination: false, scroll: { x: 'max-content' } } as const;
+    const operations = entry.route?.operations?.slice().sort((a, b) => a.sequenceNo - b.sequenceNo) ?? [];
+    const stops = entry.downtimes ?? [];
+    const itemSummary: [string, React.ReactNode][] = [
+      ['Product', describe(entry.item?.name, entry.item?.itemCode)],
+      ['Wire Size', wireSize],
+      ['Base Unit', entry.item?.baseUom?.code || unit],
+      ['Input Materials', inputLoading ? 'Loading materials...' : inputError || componentMetrics.map(c => describe(c.itemName, c.itemCode)).join('\n') || 'Not configured'],
+      ['Process Cutting Scrap', quantity(entry.processScrapKg ?? 0, 'KG')],
+    ];
+    if (entry.coilSize) itemSummary.push(['Coil Size', entry.coilSize]);
+    if (scrapWeight) itemSummary.push(['Rejection Weight', scrapWeight]);
+
+    return <>
+      <EntryDetailWorkspace
+        date={dayjs(entry.entryDate).format('DD-MMM-YYYY')}
+        posted={posted}
+        close={onClose ?? (() => navigate('/production/entries'))}
+        edit={() => onEditProp ? onEditProp(entry.id) : setEditModalOpen(true)}
+        deleteAction={<DeleteEntryButton id={entry.id} entry={entry}
+          onDeleted={onDeletedProp ?? (() => navigate('/production/entries'))} />}
+        metrics={[
+          { label: 'Target Qty', value: formatNumber(entry.targetQuantity, unit === 'PCS' ? 0 : 2), detail: unit },
+          { label: 'Actual Good Qty', value: formatNumber(goodQty, unit === 'PCS' ? 0 : 2), detail: unit, color: token.colorPrimaryText },
+          { label: 'Achievement %', value: formatNumber(ach, 2) + '%', detail: 'Of production target',
+            color: ach >= 100 ? token.colorSuccessText : ach < 70 ? token.colorWarningText : token.colorText },
+          { label: 'Running & Efficiency', value: hours(effectiveRunning), detail: formatNumber(eff, 2) + '% efficiency' },
+          { label: 'Scrap & Downtime', value: quantity(scrapQty), detail: hours(totalDowntime) + ' downtime' },
+        ]}
+        station={[
+          ['Entry ID', entry.entryNumber || entry.id],
+          ['Entry Date', dayjs(entry.entryDate).format('DD MMM YYYY')],
+          ['Division', describe(entry.division?.name, entry.division?.divisionCode)],
+          ['Department', describe(entry.department?.name, entry.department?.departmentCode)],
+          ['Machine', describe(entry.machineNo || entry.machine?.machineCode, entry.machine?.name)],
+          ['Shift', describe(entry.shift?.name, shiftTimes)],
+          ['Operator', entry.operatorName],
+          ['Supervisor', entry.supervisorName],
+        ]}
+        active={activeStep}
+        select={setActiveStep}
+        panels={{
+          items: <>
+            <DetailRows fields={itemSummary} />
+            {outputItemLines.length > 0 && <Table {...table} rowKey="id" dataSource={outputItemLines} columns={[
+              { title: 'Output Item', render: (_, r) => <b>{describe(r.item?.name, r.item?.itemCode) || '—'}</b> },
+              { title: 'Wire Size', render: (_, r) => r.item?.wireSizeMm == null ? '—' : formatDimension(r.item.wireSizeMm) + ' mm' },
+              { title: 'Unit Weight', render: (_, r) => perUnitWeightLabel(r.uom?.code ?? unit, r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—' },
+              { title: 'Good Output', align: 'right', render: (_, r) => quantity(r.actualQuantity, r.uom?.code ?? unit) },
+              { title: 'Weight', align: 'right', render: (_, r) => {
+                const kg = calcActualKg(r.uom?.code ?? unit, toNum(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter);
+                return kg == null ? '—' : quantity(kg, 'KG');
+              } },
+              { title: 'Scrap', align: 'right', render: (_, r) => quantity(r.scrapQuantity, r.uom?.code ?? unit) },
+            ]} />}
+            {(entry.remarks?.trim() || ach < 70) && <Alert type={ach < 70 ? 'warning' : 'info'}
+              message="Remarks / Reason" description={<span style={{ whiteSpace: 'pre-wrap' }}>{entry.remarks?.trim() || 'Not recorded'}</span>} />}
+          </>,
+          downtime: <>
+            <DetailRows fields={[
+              ['Planned Shift', hours(planned)], ['Overtime', hours(ot)],
+              ['Total Available', hours(totalAvailableHours)], ['Remaining', hours(remaining)],
+            ]} />
+            {stops.length ? <Table {...table} rowKey="id" dataSource={stops} columns={[
+              { title: 'Downtime Reason', render: (_, r) => r.downtimeReasonText || r.downtimeReason?.name || 'Other' },
+              { title: 'Notes', render: (_, r) => r.remarks || '—' },
+              { title: 'Duration', align: 'right', render: (_, r) => hours(toNum(r.downtimeHours)) },
+            ]} /> : <Text type="secondary">{entry.downtimeReasonText ||
+              (totalDowntime ? 'No individual downtime records are available.' : 'No downtime recorded.')}</Text>}
+          </>,
+          material: <>
+            {(inputError || balancesError || movementsError) && <Alert type="warning" message={inputError || balancesError || movementsError} />}
+            {inputLoading || balancesLoading || movementsLoading ? <Skeleton active /> : <>
+              {(sourceShortage || aggregateShortage) && <Alert type="warning" showIcon
+                message={aggregateShortage ? 'Available stock is below demand across all stores.' : 'Source store stock is below demand.'} />}
+              {componentMetrics.length ? <Table {...table} rowKey="itemId" dataSource={componentMetrics} columns={[
+                { title: 'Input Material', render: (_, r) => <><b>{r.itemName}</b><br /><small>{describe(r.itemCode, r.storeName)}</small></> },
+                { title: 'Required', align: 'right', render: (_, r) => quantity(r.demanded, r.uom) },
+                { title: 'Before', align: 'right', render: (_, r) => r.noBalancesAnywhere ? '—' : quantity(r.before, r.uom) },
+                { title: posted ? 'Consumed' : 'Planned Use', align: 'right', render: (_, r) => quantity(r.consumed, r.uom) },
+                { title: posted ? 'After' : 'Projected', align: 'right', render: (_, r) => r.noBalancesAnywhere ? '—' : quantity(r.after, r.uom) },
+                { title: 'All Stores', align: 'right', render: (_, r) => r.noBalancesAnywhere ? '—' : quantity(r.aggregateAvail, r.uom) },
+              ]} /> : <Text type="secondary">No input materials configured.</Text>}
+              <DetailRows fields={[
+                ['Receipt Store', receiptStoreName],
+                ['Output Balance Before', balances.length ? quantity(outBefore, outUom) : '—'],
+                [posted ? 'Output Balance After' : 'Projected Balance', balances.length ? quantity(outAfter, outUom) : '—'],
+              ]} />
+            </>}
+          </>,
+          ledger: movementsError ? <Alert type="warning" message={movementsError} /> : movementsLoading ? <Skeleton active /> : <>
+            {posted && <Alert showIcon type={reconciliationOk && movements.length ? 'success' : 'warning'}
+              message={!movements.length ? 'No stock movements found for this posted entry.' :
+                reconciliationOk ? 'Inventory reconciled' : 'Inventory reconciliation mismatch'} />}
+            {movements.length ? <Table {...table} rowKey="id" dataSource={movements} columns={[
+              { title: 'Date & Time (PKT)', render: (_, r) => r.transactionDate ? new Date(r.transactionDate).toLocaleString('en-GB',
+                { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—' },
+              { title: 'Movement', render: (_, r) => describe(typeLabel(r.transactionType), r.direction) },
+              { title: 'Item', render: (_, r) => describe(r.item?.name, r.item?.itemCode) || '—' },
+              { title: 'Warehouse', render: (_, r) => r.warehouse?.name || '—' },
+              { title: 'Quantity', align: 'right', render: (_, r) => quantity(r.quantity, r.uom?.code ?? '') },
+              { title: 'Notes', render: (_, r) => r.notes || '—' },
+            ]} /> : !posted && <Text type="secondary">This draft has no stock movements.</Text>}
+          </>,
+          route: operations.length ? <>
+            <h3>{describe(entry.route?.routingCode, entry.route?.name) || 'Operation Sequence'}</h3>
+            <Table {...table} rowKey="sequenceNo" dataSource={operations} columns={[
+              { title: 'Sequence', dataIndex: 'sequenceNo' },
+              { title: 'Operation', render: (_, r) => r.operationName || '—' },
+              { title: 'Department', render: (_, r) => r.department?.name || '—' },
+            ]} />
+          </> : <Text type="secondary">No production route configured for this item.</Text>,
+          coils: coilLabels,
+          audit: <DetailRows fields={[
+            ['Production Order', entry.productionOrder && <Button type="link" style={{ padding: 0 }}
+              onClick={() => navigate('/production/orders/' + entry.productionOrder!.id)}>{entry.productionOrder.orderNumber}</Button>],
+            ['Operation ID', entry.productionOrderOperationId],
+            ['Inventory Reference', entry.inventoryReferenceId],
+            ['Section', entry.section?.name],
+            ['Created By', entry.createdByUser?.fullName],
+          ]} />,
+        }}
+      />
+      {editDialog}
+    </>;
+  }
 
   const ContextInfoTile: React.FC<{
     label: string;
@@ -1649,11 +1826,6 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
     </div>
   );
 
-  const typeLabel = (t: string) =>
-    t === 'PRODUCTION_RECEIPT' ? 'Production Receipt' :
-    t === 'PRODUCTION_CONSUMPTION' ? 'Production Consumption' :
-    t === 'PRODUCTION_SCRAP' ? 'Production Scrap' : t;
-
   const sectionMovements = (
     <div data-testid="movements-section">
       <div style={{ marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -2208,22 +2380,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
             )}
 
             {/* Step 6: Coil Serialization & Unique Barcode/QR Labels */}
-            {activeStep === 'coils' && (
-              <div id="coil-serialization-section">
-                <ProductionUnitsPage
-                  embedded
-                  productionEntryId={entry.id}
-                  initialItem={entry.item ? { id: entry.itemId, itemCode: entry.item.itemCode, name: entry.item.name } : null}
-                  initialValues={{
-                    shiftName: entry.shift?.name,
-                    operatorName: entry.operatorName,
-                    machineNo: entry.machineNo,
-                    productionDate: entry.entryDate,
-                    lengthMeters: 250,
-                  }}
-                />
-              </div>
-            )}
+            {activeStep === 'coils' && coilLabels}
 
             {/* Step 7: Order Linkages & Audit Trail */}
             {activeStep === 'audit' && (
@@ -2276,14 +2433,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
       </Row>
 
       {/* ── Enterprise In-Modal Dual-Pane Edit Dialog ── */}
-      <ProductionEntryEditModal
-        open={editModalOpen}
-        entryId={id || null}
-        onClose={() => setEditModalOpen(false)}
-        onSuccess={() => {
-          setReloadKey((k) => k + 1);
-        }}
-      />
+      {editDialog}
     </div>
   );
 };
