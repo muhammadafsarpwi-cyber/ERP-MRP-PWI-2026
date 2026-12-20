@@ -1,9 +1,24 @@
-/* The shared draggable window supplies the three controls and owns resizing. */
+/* Keep the bezel inside the window's measured height, clear of its resize handles. */
+.engineering-sheet-window .erp-draggable-modal .erp-draggable-modal-inner {
+  box-sizing: border-box;
+  padding: 11px;
+  border: 1px solid var(--sheet-frame-border);
+  border-radius: 18px;
+  background: linear-gradient(var(--sheet-frame-fill), var(--sheet-frame-fill)), var(--sheet-frame-surface);
+  box-shadow: var(--sheet-frame-shadow);
+}
 .engineering-sheet-window .erp-draggable-modal .erp-draggable-modal-inner > .ant-modal-content {
   box-sizing: border-box;
-  border: 3px solid var(--sheet-frame) !important;
-  border-radius: 14px !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  border: 0 !important;
+  border-radius: 12px !important;
+  background: var(--sheet-frame-surface) !important;
+  box-shadow: var(--sheet-inner-shadow) !important;
   overflow: hidden;
+}
+.engineering-sheet-window .erp-draggable-modal .ant-modal-content > :is(.ant-modal-header, .ant-modal-body, .ant-modal-footer) {
+  background: var(--sheet-frame-surface) !important;
 }
 .engineering-sheet-window .ant-modal-content > .ant-modal-close { display: none !important; }
 .engineering-sheet-window .erp-btn-maximize > .anticon { display: none; }

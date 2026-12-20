@@ -15,7 +15,13 @@ export function EngineeringSheetModal(props: React.ComponentProps<typeof Draggab
     closeIcon={null}
     allowMinimize
     allowMaximize
-    styles={{ content: { '--sheet-frame': token.colorPrimary } as React.CSSProperties }}
+    styles={{ wrapper: {
+      '--sheet-frame-fill': token.colorFillSecondary,
+      '--sheet-frame-border': token.colorBorder,
+      '--sheet-frame-surface': token.colorBgContainer,
+      '--sheet-frame-shadow': token.boxShadow,
+      '--sheet-inner-shadow': token.boxShadowSecondary,
+    } as React.CSSProperties }}
   />;
 }
 
