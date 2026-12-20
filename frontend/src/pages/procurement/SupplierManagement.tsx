@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ProcurementDocActions } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import {
-  AutoComplete, Button, Form, Input, Select, App,
-  InputNumber, Row, Col, Descriptions, Rate, Badge, Tooltip,
-  Modal, Space, Table, Switch, Upload, DatePicker, Tag, Collapse,
+  Button, Form, Input, Select, App,
+  InputNumber, Row, Col, Descriptions, Badge, Tooltip,
+  Modal, Space, Table, Switch, Upload, DatePicker, Tag, theme,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined,
@@ -16,16 +16,19 @@ import {
   BarcodeOutlined, AuditOutlined, InboxOutlined,
   CarOutlined, ShoppingOutlined, HistoryOutlined, CloseOutlined,
   UserOutlined, CalendarOutlined, ShoppingCartOutlined, PlusCircleOutlined,
-  DollarCircleOutlined, FileTextOutlined, SaveOutlined, WarningOutlined,
-  ApartmentOutlined, InfoCircleOutlined,
+  DollarCircleOutlined, SaveOutlined, WarningOutlined,
+  ApartmentOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
 import { formatDecimal } from '../../utils/numberFormat';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import {
+  SUPPLIER_FORM_ID, SupplierSheetForm, SupplierSheetTitle, divisionIdFromSupplierCode, nextSupplierCode, supplierCodeStem,
+} from '../../components/procurement/SupplierSheetForm';
 import BarcodePrint from '../../components/shared/BarcodePrint';
 import {
   DeleteConfirmModal,
-  DraggableResizableModal,
   SaveResultDialog,
 } from '../../components/shared';
 import type { SaveResultData, SaveResultPhase } from '../../components/shared/SaveResultDialog';
@@ -34,7 +37,7 @@ import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionC
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import dayjs from 'dayjs';
 import '../customers/CustomerManagement.css';
-import { getDefaultSupplierPaymentTerm, getPaymentTermOptions } from '../../utils/businessSettings';
+import { getDefaultSupplierPaymentTerm } from '../../utils/businessSettings';
 
 interface DivisionOption {
   id: string;
@@ -43,11 +46,9 @@ interface DivisionOption {
 }
 
 const DEFAULT_DIVISIONS: DivisionOption[] = [
-  { id: 'div-wd', code: 'WD', name: 'Wire Drawing Division' },
-  { id: 'div-galv', code: 'GALV', name: 'Galvanizing Division' },
-  { id: 'div-ccd', code: 'CCD', name: 'Control Cable Division' },
-  { id: 'div-nail', code: 'NAIL', name: 'Nail & Fastener Division' },
-  { id: 'div-corp', code: 'CORP', name: 'Corporate & Master Division' },
+  { id: 'd1000000-0000-0000-0000-000000000001', code: 'DIV-001-SPI', name: 'Spoke Division' },
+  { id: 'd1000000-0000-0000-0000-000000000002', code: 'DIV-002-CCD', name: 'Control Cable Division' },
+  { id: 'd1000000-0000-0000-0000-000000000005', code: 'DIV-005-WRD', name: 'WRD Division' },
 ];
 
 interface Supplier {
@@ -78,6 +79,7 @@ interface Supplier {
   creditDays?: number;
   bankDetails?: string;
   address?: string;
+  addressLine1?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -175,6 +177,7 @@ const GST_MODES = [
 
 const SupplierManagement: React.FC = () => {
   const { message } = App.useApp();
+  const { token } = theme.useToken();
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
@@ -193,6 +196,9 @@ const SupplierManagement: React.FC = () => {
   const [detailVisible, setDetailVisible] = useState(false);
   const [importModalVisible, setImportModalVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<Supplier | null>(null);
+  const [codeUnlocked, setCodeUnlocked] = useState(false);
+  const [preparingSave, setPreparingSave] = useState(false);
+  const saveAttempt = useRef(0);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
   const [deleteModalVisible, setDeleteModalVisible] = useState(false);
   const [supplierToDelete, setSupplierToDelete] = useState<Supplier | null>(null);
@@ -447,9 +453,10 @@ const SupplierManagement: React.FC = () => {
 
   const handleCreate = useCallback(() => {
     setEditingItem(null);
+    setCodeUnlocked(false);
     form.resetFields();
     form.setFieldsValue({
-      divisionId: divisions[0]?.id || 'div-wd',
+      divisionId: divisions[0]?.id,
       currencyCode: 'PKR',
       creditLimit: 0,
       openingBalance: 0,
@@ -458,8 +465,8 @@ const SupplierManagement: React.FC = () => {
       rating: 4,
       status: 'ACTIVE',
       isActive: true,
-      state: 'Gujarat',
-      city: 'Ahmedabad',
+      country: 'Pakistan',
+      paymentTerms: getDefaultSupplierPaymentTerm(),
     });
     setModalVisible(true);
   }, [form, divisions]);
@@ -549,14 +556,19 @@ const SupplierManagement: React.FC = () => {
 
   const handleEdit = (record: Supplier) => {
     setEditingItem(record);
+    setCodeUnlocked(false);
+    form.resetFields();
     form.setFieldsValue({
       ...record,
-      divisionId: record.divisionId || divisions[0]?.id || 'div-wd',
+      // The API does not return a division, so read it from the code prefix and never guess.
+      divisionId: record.divisionId || divisionIdFromSupplierCode(record.supplierCode, divisions),
+      creditLimit: Number(record.creditLimit || 0),
+      rating: Number(record.rating || 0),
       isActive: (record.status || 'ACTIVE').toUpperCase() === 'ACTIVE',
       openingBalance: record.openingBalance ?? 0,
       creditDays: record.creditDays ?? 0,
       bankDetails: record.bankDetails || '',
-      address: record.address || '',
+      address: record.address || record.addressLine1 || '',
     });
     setModalVisible(true);
   };
@@ -705,14 +717,41 @@ const SupplierManagement: React.FC = () => {
     void fetchSupplier360Data(record);
   };
 
+  const closeSupplierForm = () => {
+    saveAttempt.current += 1; // Drop a save that is still checking its code.
+    setPreparingSave(false);
+    setModalVisible(false);
+  };
+
   const handleSubmit = async () => {
+    if (preparingSave) return;
+    let values: any;
     try {
-      const values = await form.validateFields();
-      setPendingSupplierValues(values);
-      setConfirmSaveVisible(true);
+      values = await form.validateFields();
     } catch {
-      // Ant Design Form displays field validation errors in place
+      return; // Ant Design Form displays field validation errors in place
     }
+    if (!editingItem && !codeUnlocked) {
+      // Check again at save time: another user may have taken the previewed number.
+      const stem = supplierCodeStem(values.name, divisions.find(d => d.id === values.divisionId));
+      const attempt = ++saveAttempt.current;
+      setPreparingSave(true);
+      try {
+        if (!stem) throw new Error('No code stem');
+        const code = await nextSupplierCode(stem);
+        if (attempt !== saveAttempt.current) return;
+        values.supplierCode = code;
+        form.setFieldValue('supplierCode', values.supplierCode);
+      } catch {
+        if (attempt !== saveAttempt.current) return;
+        message.error('Could not generate a supplier code. Try again, or use Edit Code to enter one.');
+        return;
+      } finally {
+        if (attempt === saveAttempt.current) setPreparingSave(false);
+      }
+    }
+    setPendingSupplierValues(values);
+    setConfirmSaveVisible(true);
   };
 
   const executeSupplierSave = async (values: any) => {
@@ -751,8 +790,8 @@ const SupplierManagement: React.FC = () => {
     const payload: any = {
       ...sanitized,
       companyId,
-      divisionId: sanitized.divisionId || divisions[0]?.id || 'div-wd',
-      divisionName: chosenDiv?.name || 'Wire Drawing Division',
+      divisionId: sanitized.divisionId,
+      divisionName: chosenDiv?.name,
       status: sanitized.isActive !== false ? 'ACTIVE' : 'INACTIVE',
       isActive: sanitized.isActive !== false,
     };
@@ -776,7 +815,7 @@ const SupplierManagement: React.FC = () => {
         recordCode: savedSupplier.supplierCode || savedSupplier.code || editingItem?.supplierCode || 'SUP-NEW',
         recordName: values.name,
         tags: [
-          { label: payload.divisionName, color: 'purple' },
+          ...(payload.divisionName ? [{ label: payload.divisionName, color: 'purple' }] : []),
           { label: values.isActive !== false ? 'ACTIVE' : 'INACTIVE', color: values.isActive !== false ? 'green' : 'default' },
         ],
       });
@@ -1193,316 +1232,25 @@ const SupplierManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Create / Edit Supplier Master Modal — Draggable, Resizable, Minimizable, Maximizable */}
-      <DraggableResizableModal
-        wrapClassName="reference-customer-modal"
+      {/* Create / Edit Supplier Master */}
+      <EngineeringSheetModal
         open={modalVisible}
-        onCancel={() => setModalVisible(false)}
-        footer={null}
+        onCancel={closeSupplierForm}
         width={960}
-        height={680}
-        title={
-          <span>
-            <PlusOutlined style={{ marginRight: 6 }} /> {editingItem ? `Edit Supplier: ${editingItem.name}` : '+ Add Supplier'}
-          </span>
-        }
-        infoTooltip="Register a new supplier profile with division, commercial, tax and payment parameters"
+        height={760}
+        title={<SupplierSheetTitle form={form} editing={!!editingItem} />}
+        minimizedTitle="Supplier Master"
+        footer={[
+          <Button key="cancel" onClick={closeSupplierForm}>Cancel</Button>,
+          <Button key="submit" type="primary" htmlType="submit" form={SUPPLIER_FORM_ID} loading={preparingSave} style={{ fontWeight: 600 }}>
+            {editingItem ? 'Update Supplier' : 'Create Supplier'}
+          </Button>,
+        ]}
         destroyOnHidden
       >
-
-        {/* Modal Form Body */}
-        <div className="reference-modal-body">
-          <Form form={form} layout="vertical" onFinish={handleSubmit}>
-            {/* Row 1: Supplier Name, Contact Person, Phone */}
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="name"
-                  label={
-                    <span className="reference-field-label">
-                      <BankOutlined className="reference-field-icon" /> Supplier Name <span style={{ color: '#ef4444' }}>*</span>
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Please enter supplier name' }]}
-                >
-                  <Input placeholder="Supplier Name" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="contactPerson"
-                  label={
-                    <span className="reference-field-label">
-                      <UserOutlined className="reference-field-icon" /> Contact Person
-                    </span>
-                  }
-                >
-                  <Input placeholder="Who to ask for" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="phone"
-                  label={
-                    <span className="reference-field-label">
-                      <PhoneOutlined className="reference-field-icon" /> Phone
-                    </span>
-                  }
-                >
-                  <Input placeholder="Phone" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* Row 2: Division Name (replaces Company ID), Email, Supplier Code */}
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="divisionId"
-                  label={
-                    <span className="reference-field-label">
-                      <ApartmentOutlined className="reference-field-icon" /> Division Name <span style={{ color: '#ef4444' }}>*</span>
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Please select division' }]}
-                  initialValue={divisions[0]?.id || 'div-wd'}
-                >
-                  <Select
-                    placeholder="Select division..."
-                    showSearch
-                    optionFilterProp="children"
-                  >
-                    {divisions.map(d => (
-                      <Select.Option key={d.id} value={d.id}>
-                        {d.name} {d.code ? `(${d.code})` : ''}
-                      </Select.Option>
-                    ))}
-                  </Select>
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="email"
-                  label={
-                    <span className="reference-field-label">
-                      <MailOutlined className="reference-field-icon" /> Email
-                    </span>
-                  }
-                >
-                  <Input type="email" placeholder="Email" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="supplierCode"
-                  label={
-                    <span className="reference-field-label">
-                      <BarcodeOutlined className="reference-field-icon" /> Supplier Code
-                    </span>
-                  }
-                >
-                  <Input placeholder="e.g. SUP-001 (Auto if blank)" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* Row 3: State (decides the GST split), GSTIN, Short Name / Alias */}
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="state"
-                  label={
-                    <span className="reference-field-label">
-                      <EnvironmentOutlined className="reference-field-icon" /> State (decides the GST split)
-                    </span>
-                  }
-                  initialValue="Gujarat"
-                >
-                  <Select
-                    placeholder="Select state..."
-                    allowClear
-                    showSearch
-                    optionFilterProp="children"
-                  >
-                    {DEFAULT_STATES.map(st => (
-                      <Select.Option key={st} value={st}>{st}</Select.Option>
-                    ))}
-                  </Select>
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="taxNumber"
-                  label={
-                    <span className="reference-field-label">
-                      <AuditOutlined className="reference-field-icon" /> GSTIN / NTN Number
-                    </span>
-                  }
-                >
-                  <Input placeholder="e.g. 27ABCDE1001F1Z5" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="shortName"
-                  label={
-                    <span className="reference-field-label">
-                      <FileTextOutlined className="reference-field-icon" /> Short Name / Alias
-                    </span>
-                  }
-                >
-                  <Input placeholder="e.g. Sup1" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* Row 4: Opening Balance, Credit Days (when their bills fall due), Bank / UPI Details */}
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="openingBalance"
-                  label={
-                    <span className="reference-field-label">
-                      <WalletOutlined className="reference-field-icon" /> Opening Balance
-                    </span>
-                  }
-                  initialValue={0}
-                >
-                  <InputNumber style={{ width: '100%' }} min={0} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="creditDays"
-                  label={
-                    <span className="reference-field-label">
-                      <CalendarOutlined className="reference-field-icon" /> Credit Days (when their bills fall due)
-                    </span>
-                  }
-                  initialValue={0}
-                >
-                  <InputNumber style={{ width: '100%' }} min={0} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={8}>
-                <Form.Item
-                  name="bankDetails"
-                  label={
-                    <span className="reference-field-label">
-                      <BankOutlined className="reference-field-icon" /> Bank / UPI Details
-                    </span>
-                  }
-                >
-                  <Input placeholder="HDFC ****1234 / name@upi" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* Row 5: Active Toggle Switch */}
-            <Row gutter={[16, 12]}>
-              <Col span={24}>
-                <Form.Item
-                  name="isActive"
-                  valuePropName="checked"
-                  initialValue={true}
-                  label={
-                    <span className="reference-field-label">
-                      <CheckCircleOutlined className="reference-field-icon" /> Active
-                    </span>
-                  }
-                >
-                  <Switch
-                    checkedChildren="Active"
-                    unCheckedChildren="Inactive"
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* Row 6: Address */}
-            <Row gutter={[16, 12]}>
-              <Col span={24}>
-                <Form.Item
-                  name="address"
-                  label={
-                    <span className="reference-field-label">
-                      <EnvironmentOutlined className="reference-field-icon" /> Address
-                    </span>
-                  }
-                >
-                  <Input.TextArea rows={3} placeholder="Registered office / warehouse address" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* Optional Collapsible for Additional ERP Commercial Parameters */}
-            <Collapse ghost size="small" style={{ marginTop: 4 }}>
-              <Collapse.Panel header="Additional ERP Parameters (City, Country, Credit Limit, Lead Time, Rating, Notes)" key="1">
-                <Row gutter={[16, 10]}>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name="city" label="City" initialValue="Ahmedabad">
-                      <Input placeholder="e.g. Ahmedabad / Lahore" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name="country" label="Country" initialValue="India / Pakistan">
-                      <Input placeholder="e.g. India / Pakistan" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name="creditLimit" label="Credit Limit" initialValue={0}>
-                      <InputNumber style={{ width: '100%' }} min={0} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name="leadTimeDays" label="Lead Time (Days)" initialValue={7}>
-                      <InputNumber style={{ width: '100%' }} min={0} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name="paymentTerms" label="Payment Terms" initialValue={getDefaultSupplierPaymentTerm()}>
-                      <AutoComplete
-                        options={getPaymentTermOptions()}
-                        placeholder="Choose from Settings → Payment Terms or type a term"
-                        filterOption={(input, option) => String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name="rating" label="Rating (1-5)" initialValue={4}>
-                      <Rate />
-                    </Form.Item>
-                  </Col>
-                  <Col span={24}>
-                    <Form.Item name="notes" label="Notes / Remarks">
-                      <Input.TextArea rows={2} placeholder="Supplier remarks, delivery terms, payment info..." />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              </Collapse.Panel>
-            </Collapse>
-
-            {/* Footer Buttons matching Reference Screenshot 1 */}
-            <div className="reference-modal-footer">
-              <Button
-                type="primary"
-                htmlType="submit"
-                icon={<SaveOutlined />}
-                className="btn-ref-save"
-              >
-                Save
-              </Button>
-              <Button
-                icon={<CloseOutlined />}
-                className="btn-ref-cancel"
-                onClick={() => setModalVisible(false)}
-              >
-                Cancel
-              </Button>
-            </div>
-          </Form>
-        </div>
-      </DraggableResizableModal>
+        <SupplierSheetForm form={form} divisions={divisions} editing={!!editingItem} savedCode={editingItem?.supplierCode}
+          codeUnlocked={codeUnlocked} onCodeUnlockedChange={setCodeUnlocked} onSubmit={handleSubmit} />
+      </EngineeringSheetModal>
 
       {/* Supplier 360 View Modal (Pixel-Perfect Reference Screenshot 2) */}
       <Modal
@@ -2190,7 +1938,7 @@ const SupplierManagement: React.FC = () => {
         open={confirmSaveVisible}
         zIndex={2500}
         title={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 16, fontWeight: 700, color: '#3b82f6' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 16, fontWeight: 700, color: token.colorPrimaryText }}>
             <SaveOutlined style={{ fontSize: 18 }} />
             <span>{editingItem ? 'Confirm Supplier Update' : 'Confirm New Supplier Registration'}</span>
           </div>
@@ -2206,7 +1954,6 @@ const SupplierManagement: React.FC = () => {
             key="submit"
             type="primary"
             icon={<SaveOutlined />}
-            style={{ background: '#2563eb', borderColor: '#2563eb' }}
             onClick={() => executeSupplierSave(pendingSupplierValues)}
           >
             {editingItem ? 'Yes, Update Supplier' : 'Yes, Create Supplier'}
@@ -2214,34 +1961,39 @@ const SupplierManagement: React.FC = () => {
         ]}
       >
         <div style={{ padding: '12px 0' }}>
-          <p style={{ fontSize: 14, marginBottom: 16, color: 'var(--cm-text-primary, #1e293b)' }}>
+          <p style={{ fontSize: 14, marginBottom: 16, color: token.colorText }}>
             Are you sure you want to {editingItem ? 'update details for' : 'register new master profile for'}{' '}
-            <strong style={{ color: '#2563eb', fontSize: 15 }}>{pendingSupplierValues?.name}</strong>?
+            <strong style={{ color: token.colorPrimaryText, fontSize: 15 }}>{pendingSupplierValues?.name}</strong>?
           </p>
           <div style={{
-            background: 'rgba(30, 41, 59, 0.05)',
-            border: '1px solid rgba(226, 232, 240, 0.4)',
+            background: token.colorFillAlter,
+            border: `1px solid ${token.colorBorderSecondary}`,
             borderRadius: 8,
             padding: '12px 16px',
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
             fontSize: 13,
+            fontVariantNumeric: 'tabular-nums',
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#64748b' }}>Contact Person:</span>
+              <span style={{ color: token.colorTextSecondary }}>Supplier Code:</span>
+              <strong>{pendingSupplierValues?.supplierCode || 'N/A'}</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: token.colorTextSecondary }}>Contact Person:</span>
               <strong>{pendingSupplierValues?.contactPerson || 'N/A'}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#64748b' }}>Phone:</span>
+              <span style={{ color: token.colorTextSecondary }}>Phone:</span>
               <strong>{pendingSupplierValues?.phone || 'N/A'}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#64748b' }}>Payment Terms:</span>
+              <span style={{ color: token.colorTextSecondary }}>Payment Terms:</span>
               <strong>{pendingSupplierValues?.paymentTerms || getDefaultSupplierPaymentTerm()}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#64748b' }}>Status:</span>
+              <span style={{ color: token.colorTextSecondary }}>Status:</span>
               <Tag color={pendingSupplierValues?.isActive !== false ? 'green' : 'default'}>
                 {pendingSupplierValues?.isActive !== false ? 'ACTIVE' : 'INACTIVE'}
               </Tag>
