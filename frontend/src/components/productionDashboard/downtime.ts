@@ -82,8 +82,12 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters, depar
   }
   for (const row of all) stages.get(stageKey(row))!.hours += row.hours;
   const byStage = filters.stage ? all.filter(r => stageKey(r) === filters.stage) : all;
-  const rows = byStage.filter(r => (!filters.machine || r.machineKey === filters.machine) &&
-    (!filters.reason || reasonKey(r) === filters.reason));
+  // Keep peer bars available when a machine is selected in the log.
+  const peers = filters.reason ? byStage.filter(r => reasonKey(r) === filters.reason) : byStage;
+  const comparison = ranked(peers, machineKey).map(({ id, first, hours }) => ({
+    key: id, machine: first.machine, stage: first.stage, division: first.division, hours,
+  }));
+  const rows = filters.machine ? peers.filter(r => r.machineKey === filters.machine) : peers;
   const machines = ranked(rows, machineKey).map(g => ({
     key: g.id, machine: g.first.machine, division: g.first.division, hours: g.hours,
     stages: Array.from(new Set(g.rows.map(r => r.stage))).join(' · '), reasons: reasons(g.rows), count: g.rows.length,
@@ -95,7 +99,7 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters, depar
     stageHours: sum(byStage), stageReasons: reasons(byStage, true),
     stations: Array.from(new Map(byStage.map(r => [r.machineKey, r])).values())
       .sort((a, b) => a.machine.localeCompare(b.machine, 'en', { numeric: true })),
-    rows, machines, filteredHours: sum(rows), filteredReasons: reasons(rows), events: !!filters.events,
+    comparison, rows, machines, filteredHours: sum(rows), filteredReasons: reasons(rows), events: !!filters.events,
   };
 }
 export type Analysis = ReturnType<typeof analyze>;

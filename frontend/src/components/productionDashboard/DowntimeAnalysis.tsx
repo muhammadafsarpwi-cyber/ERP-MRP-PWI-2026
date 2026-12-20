@@ -2,6 +2,7 @@ import React from 'react';
 import { Button, Card, Select, Table, theme } from 'antd';
 import { ClockCircleOutlined, SettingOutlined, ToolOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, type TimeRecord } from './model';
+import { DowntimeCharts } from './DowntimeCharts';
 import { duration, stageKey, type Analysis, type LogFilters } from './downtime';
 
 type Props = { data: Analysis; filters: LogFilters; change: (next: LogFilters) => void; allDivisions: boolean };
@@ -45,7 +46,7 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         value={value} placeholder="All" options={options} onChange={onChange} />
     </label>
   );
-  const pages = { pageSize: 12, showSizeChanger: false, hideOnSinglePage: true };
+  const pages = { pageSize: 6, simple: true, showSizeChanger: false, hideOnSinglePage: true };
   return <>
     <style>{`
       .pd-2027 .pd-loss-grid{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
@@ -89,7 +90,30 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         </div>
       </Card>
     </div>
-    {top && <Card className="pd-surface">
+    {top && <div className="pd-loss-split" style={{ alignItems: 'start' }}>
+    <Card className="pd-surface pd-log">
+      <style>{`
+        .pd-2027 .pd-log .ant-card-body{display:block}
+        .pd-2027 .pd-log .ant-table{font-variant-numeric:tabular-nums}
+        .pd-2027 .pd-log .ant-table-cell{overflow-wrap:anywhere;vertical-align:top}
+        .pd-2027 .pd-log .ant-table-cell small{display:block;line-height:1.45}
+        .pd-2027 .pd-log .pd-log-filters{display:grid;gap:20px;grid-template-columns:1fr .8fr 1.25fr;margin-block:20px}
+        .pd-2027 .pd-log-reason{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;line-height:1.4}
+        .pd-2027 .pd-log-reason+.pd-log-reason{margin-top:8px}
+        .pd-2027 .pd-log-amount{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+        @container(max-width:560px){
+          .pd-2027 .pd-log .pd-log-filters{grid-template-columns:1fr 1fr}
+          .pd-2027 .pd-log .pd-log-filters label:last-child{grid-column:1/-1}
+          .pd-2027 .pd-log .pd-switch{border-radius:16px;flex-wrap:wrap}
+          .pd-2027 .pd-log .pd-switch button{flex:1}
+        }
+        @container(max-width:420px){
+          .pd-2027 .pd-log :is(.ant-table-thead,colgroup){display:none}
+          .pd-2027 .pd-log .ant-table-row{display:grid;grid-template-columns:1fr auto;border-bottom:1px solid ${t.colorBorderSecondary}}
+          .pd-2027 .pd-log .ant-table-row .ant-table-cell{border:0}
+          .pd-2027 .pd-log .ant-table-row td:nth-child(2){grid-row:2;grid-column:1/-1}
+        }
+      `}</style>
       <div className="pd-between">
         <h2>Downtime Log</h2>
         <div className="pd-switch" role="group" aria-label="Downtime log view">
@@ -98,7 +122,7 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         </div>
       </div>
       {!!data.fallback && <small>Entry totals used for {fmt(data.fallback)} records without individual downtime lines.</small>}
-      <div className="pd-loss-grid" style={{ marginBlock: 20 }}>
+      <div className="pd-log-filters">
         {field('Department / Stage', filters.stage, stages, selectStage)}
         {field('Machine', filters.machine, data.stations.map(r => ({ value: r.machineKey,
           label: prefix(r) + r.machine + (r.machine === 'Unassigned' ? ' · ' + r.stage : '') })),
@@ -111,21 +135,38 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         <Button type="link" disabled={!filters.stage && !filters.machine && !filters.reason}
           onClick={() => change({ events })}>Clear Filters</Button>
       </div>
-      {events ? <Table rowKey="key" dataSource={rows} pagination={pages} scroll={{ x: 850 }} size="middle" columns={[
-        { title: 'Date & Shift', width: 140, render: (_, r) => <><b>{r.date}</b><br /><small>{r.shift}</small></> },
-        { title: 'Machine & Stage', width: 170, render: (_, r) => <><b>{r.machine}</b><br /><small>{prefix(r)}{r.stage}</small></> },
-        { title: 'Reason & Remarks', render: (_, r) => <div style={{ overflowWrap: 'anywhere' }}><b>{r.category}</b>
-          {r.note && <><br /><small>{r.note}</small></>}</div> },
-        { title: 'Duration', width: 170, render: (_, r) => <b>{duration(r.hours)}</b> },
-        { title: 'Operator', width: 160, dataIndex: 'operator' },
-      ]} /> : <Table rowKey="key" dataSource={machines} pagination={pages} scroll={{ x: 680 }} size="middle" columns={[
-        { title: 'Machine & Stage', width: 200, render: (_, r) => <><b>{r.machine}</b><br />
-          <small>{allDivisions && divisions[r.division] + ' · '}{r.stages}</small></> },
+      {events ? <Table rowKey="key" dataSource={rows} pagination={pages} tableLayout="fixed" size="small" columns={[
+        { title: 'Shift / Machine', width: '29%', render: (_, r) => <>
+          <b>{r.machine}</b><small>{prefix(r)}{r.stage}</small><small>{r.date} · {r.shift}</small>
+        </> },
+        { title: 'Reason & Remarks', render: (_, r) => <>
+          <b>{r.category}</b>{r.note && <small>{r.note}</small>}<small>Operator · {r.operator}</small>
+        </> },
+        { title: 'Duration', align: 'right', width: '22%', render: (_, r) => <>
+          <b>{fmt(r.hours)} h</b><small>{fmt(r.hours * 60)} min</small>
+        </> },
+      ]} /> : <Table rowKey="key" dataSource={machines} pagination={pages} tableLayout="fixed" size="small" columns={[
+        { title: 'Machine', width: '25%', render: (_, r) => <><b>{r.machine}</b>
+          <small>{allDivisions && divisions[r.division] + ' · '}{r.stages}</small>
+          <small>{fmt(r.count)} {r.count === 1 ? 'event' : 'events'}</small></> },
         { title: 'Downtime by Reason', render: (_, r) => r.reasons.map(reason =>
-          <div key={reason.key} className="pd-between"><span>{reason.name}</span><b>{fmt(reason.hours)} h</b></div>) },
-        { title: 'Events', align: 'right', width: 90, dataIndex: 'count' },
-        { title: 'Total Downtime', align: 'right', width: 180, render: (_, r) => <b>{duration(r.hours)}</b> },
+          <div key={reason.key} className="pd-log-reason">
+            <span>{reason.name}</span>
+            <span className="pd-log-amount">
+              <span aria-hidden="true" style={{ width: 42, height: 5, borderRadius: 6, background: t.colorFillSecondary }}>
+                <span style={{ display: 'block', width: reason.hours / r.hours * 100 + '%', height: '100%',
+                  borderRadius: 6, background: t.colorPrimary }} />
+              </span>
+              <b>{fmt(reason.hours)} h</b>
+            </span>
+          </div>) },
+        { title: 'Total', align: 'right', width: '21%', render: (_, r) => <>
+          <b>{fmt(r.hours)} h</b><small>{fmt(r.hours * 60)} min</small>
+        </> },
       ]} />}
-    </Card>}
+    </Card>
+    <DowntimeCharts data={data} allDivisions={allDivisions} selected={filters.machine}
+      select={machine => change({ ...filters, machine })} />
+    </div>}
   </>;
 }

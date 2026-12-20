@@ -36,6 +36,7 @@ export interface StopDetail {
   remarks?: string | null;
 }
 export interface TimeRecord extends StopDetail {
+  range: Pick<Filters, 'from' | 'to'>;
   id: string; division: Division; stage: string; machine: string; machineKey: string;
   shift: string; shiftKey: string; date: string; operator: string; overtime: number;
   downtimes?: StopDetail[];
@@ -148,7 +149,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     const station = !row.machineId && (machineCode === '—' || /^HAND-PACK/i.test(machineCode))
       ? 'Unassigned' : machineCode;
     times.push({
-      id: row.id, division: code, stage, date, shift, shiftKey, overtime, operator: row.operatorName || '—',
+      range: filters, id: row.id, division: code, stage, date, shift, shiftKey, overtime, operator: row.operatorName || '—',
       machine: station, machineKey: code + '|' + (station === 'Unassigned' ? stage + '|unassigned'
         : station === '—' ? row.machineId : station.trim().toUpperCase()),
       downtimeHours: row.downtimeHours, downtimeMinutes: row.downtimeMinutes,
