@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { BarcodeOutlined, CameraOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { Alert, App, Button, Input, InputNumber, Select, Space, Table, Typography, theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import { useItemScan } from '../../components/shared/itemScan';
 import { BarcodeScanner } from '../../components/shared';
 import type { ERPLine } from '../../components/shared';
 import apiService from '../../services/api';
@@ -108,7 +109,6 @@ export default function PurchaseRequisitionItems({
   const [itemType, setItemType] = useState('');
   const [scanCode, setScanCode] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
-  const pendingScan = useRef<AbortController | null>(null);
   const [availability, setAvailability] = useState<Record<string, Availability>>({});
 
   useEffect(() => {
@@ -135,7 +135,6 @@ export default function PurchaseRequisitionItems({
     });
     return () => {
       controller.abort();
-      pendingScan.current?.abort();
     };
   }, [companyId, divisionId, retry]);
 
@@ -174,46 +173,24 @@ export default function PurchaseRequisitionItems({
     setLines((current) => current.map((line) => line.id === id ? withTotal({ ...line, ...patch }) : line));
   };
 
-  const scanItem = async (rawCode: string) => {
-    const code = rawCode.trim();
-    if (!code || catalogState !== 'ready') return;
-    pendingScan.current?.abort();
-    const controller = new AbortController();
-    pendingScan.current = controller;
-    const normalizedCode = code.toLowerCase();
-    let item = items.find((entry) => [entry.itemCode, entry.sku, entry.barcode, entry.id]
-      .some((identifier) => identifier?.toLowerCase() === normalizedCode));
-    if (!item) {
-      try {
-        const { data } = await apiService.get<{ data?: { id: string } }>(
-          `/master-data/items/by-barcode/${companyId}/${encodeURIComponent(code)}`,
-          undefined, { signal: controller.signal, silent: true },
-        );
-        // Alternate barcodes may resolve globally. Only accept items from the scoped catalog.
-        if (data) item = byId.get(data.id);
-      } catch {
-        // Report unmatched codes below.
-      }
-    }
-    if (controller.signal.aborted) return;
-    pendingScan.current = null;
-    if (!item) {
-      message.warning(`No active item matches "${code}" in this requisition's scope.`);
-      return;
-    }
-    const scanned = withItem(newLine(), item, currency);
-    setLines((current) => {
-      const existing = current.find((line) => line.itemId === scanned.itemId && line.uomId === scanned.uomId);
-      if (!existing) return [...current, scanned];
-      return current.map((line) => line.id === existing.id ? withTotal({
-        ...line,
-        quantity: line.quantity + scanned.quantity,
-        packageQuantity: scanned.packageQuantity ? (line.quantity + scanned.quantity) / scanned.quantity : undefined,
-      }) : line);
-    });
-    setScanCode('');
-    message.success(`Scanned ${item.itemCode} - ${item.name}`);
-  };
+  const scanItem = useItemScan({
+    scope: [companyId, divisionId, warehouseId, catalogState].join(':'),
+    companyId, catalog: items, catalogOnly: true, warn: text => message.warning(text),
+    accept: item => {
+      if (catalogState !== 'ready') return;
+      const scanned = withItem(newLine(), item, currency);
+      setLines((current) => {
+        const existing = current.find((line) => line.itemId === scanned.itemId && line.uomId === scanned.uomId);
+        if (!existing) return [...current, scanned];
+        return current.map((line) => line.id === existing.id ? withTotal({
+          ...line,
+          quantity: line.quantity + scanned.quantity,
+          packageQuantity: scanned.packageQuantity ? (line.quantity + scanned.quantity) / scanned.quantity : undefined,
+        }) : line);
+      });
+      message.success('Scanned ' + item.itemCode + ' - ' + item.name);
+    },
+  });
 
   const numberInput = (
     line: RequisitionLine, field: 'quantity' | 'rate' | 'discountPercent' | 'taxPercent',
@@ -313,7 +290,7 @@ export default function PurchaseRequisitionItems({
           placeholder="Scan a QR label or type a SKU, item code, or barcode"
           value={scanCode}
           onChange={(event) => setScanCode(event.target.value)}
-          onPressEnter={(event) => { event.preventDefault(); void scanItem(scanCode); }}
+          onPressEnter={(event) => { event.preventDefault(); scanItem(event.currentTarget.value); setScanCode(''); }}
           disabled={catalogState !== 'ready'}
           allowClear
         />
@@ -335,10 +312,7 @@ export default function PurchaseRequisitionItems({
         }}>Add Line</Button>
         <Typography.Text strong>Grand Total {currency ? `${currency} ` : ''}{formatSmartCurrency(lines.reduce((sum, line) => sum + line.lineTotal, 0))}</Typography.Text>
       </div>
-      <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onScan={(code) => {
-        setScannerOpen(false);
-        void scanItem(code);
-      }} />
+      <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onScan={scanItem} />
     </Space>
   );
 }

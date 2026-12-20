@@ -19,6 +19,8 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { useItemScan } from '../../components/shared/itemScan';
+import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import { ProcurementAdminActions, ProcurementDocActions, useProcurementErrorDialog } from '../../components/procurement/procurementActions';
 import ProcurementSaveSuccess from '../../components/procurement/ProcurementSaveSuccess';
 import PoSaveConfirmSummary, { PoSaveSummary } from '../../components/procurement/PoSaveConfirmSummary';
@@ -489,6 +491,7 @@ const PurchaseOrderManagement: React.FC = () => {
   const [viewingItem, setViewingItem] = useState<PurchaseOrder | null>(null);
   const [form] = Form.useForm();
   const [scanSkuInput, setScanSkuInput] = useState('');
+  const [scanCamera, setScanCamera] = useState(false);
   const [lines, setLines] = useState<PurchaseOrderLineForm[]>([]);
   const [formDiscount, setFormDiscount] = useState<number>(0);
   const [originFilter, setOriginFilter] = useState<'ALL' | 'LOCAL' | 'IMPORT'>('ALL');
@@ -1621,65 +1624,32 @@ const PurchaseOrderManagement: React.FC = () => {
   };
 
   // Scan SKU barcode
-  const handleScanSku = () => {
-    if (!scanSkuInput.trim()) return;
-    const matched = itemsCatalog.find(
-      (it) => it.itemCode?.toLowerCase() === scanSkuInput.trim().toLowerCase(),
-    );
-    if (matched) {
+  const handleScanSku = useItemScan({
+    scope: [companyId, modalVisible, editingItem?.id].join(':'),
+    companyId, catalog: itemsCatalog, warn: text => message.warning(text),
+    accept: matched => {
+      if (!modalVisible) return;
+      const unit = matched.purchaseUom || matched.baseUom;
+      const previousRate = knownPkrRate(matched.id) || Number(matched.costPrice) || undefined;
+      const unitPrice = orderCurrency === 'PKR' ? previousRate ?? 0 : 0;
       const newLine: PurchaseOrderLineForm = {
         id: String(Date.now()),
         itemId: matched.id,
         itemCode: matched.itemCode,
         itemName: matched.itemName || matched.name,
+        uomId: matched.purchaseUomId || unit?.id || matched.baseUomId || matched.uomId,
+        uomCode: unit?.code || matched.uomCode,
+        uomName: unit?.name,
         quantity: 1,
-        previousRate: knownPkrRate(matched.id),
-        unitPrice: prefillRate(matched.id),
+        previousRate,
+        unitPrice,
         gstPercent: getDefaultPurchaseTaxRate(),
-        lineTotal: prefillRate(matched.id),
+        lineTotal: unitPrice,
       };
-      setLines([...lines, newLine]);
-      setScanSkuInput('');
-      message.success(`Scanned item: ${matched.itemCode}`);
-    } else {
-      message.info(`SKU ${scanSkuInput} added as custom line`);
-      const newLine: PurchaseOrderLineForm = {
-        id: String(Date.now()),
-        itemName: scanSkuInput.trim(),
-        quantity: 1,
-        unitPrice: 0,
-        gstPercent: getDefaultPurchaseTaxRate(),
-        lineTotal: 0,
-      };
-      setLines([...lines, newLine]);
-      setScanSkuInput('');
-    }
-  };
-
-  const handleScanCameraClick = () => {
-    if (scanSkuInput.trim()) {
-      handleScanSku();
-      return;
-    }
-    const sampleItem = itemsCatalog[lines.length % (itemsCatalog.length || 1)] || {
-      id: `scanned-${Date.now()}`,
-      itemCode: `SKU-SCAN-${String(lines.length + 1).padStart(3, '0')}`,
-      itemName: `Scanned Steel Wire Coil (Grade A)`,
-    };
-    const newLine: PurchaseOrderLineForm = {
-      id: String(Date.now()),
-      itemId: sampleItem.id,
-      itemCode: sampleItem.itemCode,
-      itemName: sampleItem.itemName || sampleItem.name,
-      quantity: 100,
-      previousRate: knownPkrRate(sampleItem.id),
-      unitPrice: prefillRate(sampleItem.id),
-      gstPercent: getDefaultPurchaseTaxRate(),
-      lineTotal: 100 * prefillRate(sampleItem.id),
-    };
-    setLines((prev) => [...prev, newLine]);
-    message.success(`📷 Barcode Scanned via Camera: ${sampleItem.itemCode} (${sampleItem.itemName || sampleItem.name}) added!`);
-  };
+      setLines(current => [...current, newLine]);
+      message.success('Scanned item: ' + matched.itemCode);
+    },
+  });
 
   // Subtotal & Grand Total Calculation
   const subtotal = useMemo(() => {
@@ -3319,12 +3289,16 @@ const PurchaseOrderManagement: React.FC = () => {
                   placeholder="Scan a QR label or type a SKU..."
                   value={scanSkuInput}
                   onChange={(e) => setScanSkuInput(e.target.value)}
-                  onPressEnter={handleScanSku}
+                  onPressEnter={event => {
+                    event.preventDefault();
+                    handleScanSku(event.currentTarget.value);
+                    setScanSkuInput('');
+                  }}
                 />
                 <Button
                   className="btn-scan-camera"
                   icon={<CameraOutlined />}
-                  onClick={handleScanCameraClick}
+                  onClick={() => setScanCamera(true)}
                 >
                   Camera
                 </Button>
@@ -3334,6 +3308,9 @@ const PurchaseOrderManagement: React.FC = () => {
                   onClick={() => message.info('Barcode scan sound enabled')}
                 />
               </div>
+
+              <BarcodeScanner open={scanCamera && modalVisible} onClose={() => setScanCamera(false)}
+                onScan={handleScanSku} title="Scan item barcode or QR code" />
 
               {/* Items Table */}
               <div className="proc-modal-table-wrap">

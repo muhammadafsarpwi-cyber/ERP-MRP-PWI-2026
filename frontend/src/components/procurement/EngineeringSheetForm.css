@@ -91,6 +91,15 @@
   box-shadow: 0 0 0 3px var(--sheet-warm) !important;
 }
 .sheet-fields .sheet-deadline { grid-column: 1 / -1; }
+.sheet-fields .ant-picker .ant-picker-input > input {
+  color: var(--sheet-text) !important;
+  -webkit-text-fill-color: var(--sheet-text);
+}
+.sheet-fields .ant-picker .ant-picker-input > input::placeholder {
+  color: var(--sheet-muted) !important;
+  -webkit-text-fill-color: var(--sheet-muted);
+  opacity: 1;
+}
 .sheet-deadline .ant-picker { background: var(--sheet-warm); border-color: var(--sheet-gold); }
 .sheet-note { font-size: 12px; color: var(--sheet-muted); margin: -12px 0 20px; }
 .sheet-lines { margin-bottom: 24px; min-width: 0; }

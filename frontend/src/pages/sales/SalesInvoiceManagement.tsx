@@ -20,6 +20,8 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { useLocation, useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
+import BarcodeScanner from '../../components/shared/BarcodeScanner';
+import { useItemScan } from '../../components/shared/itemScan';
 import { AdminOverrideNotice } from '../../components/shared/AdminOverrideNotice';
 import { formatDecimal } from '../../utils/numberFormat';
 import { SaveResultDialog, PreConfirmVerificationCard, TableColumnSelector, useColumnVisibility } from '../../components/shared';
@@ -206,6 +208,7 @@ const SalesInvoiceManagement: React.FC = () => {
   const [createOverallDiscount, setCreateOverallDiscount] = useState<number>(0);
   const [createShipping, setCreateShipping] = useState<number>(0);
   const [createNotes, setCreateNotes] = useState<string>('');
+  const [scanCamera, setScanCamera] = useState(false);
   const [scanText, setScanText] = useState<string>('');
   const [createLines, setCreateLines] = useState<CreateInvoiceLineItem[]>([
     {
@@ -802,30 +805,25 @@ const SalesInvoiceManagement: React.FC = () => {
     }));
   };
 
-  const handleScanKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && scanText.trim()) {
-      const text = scanText.trim().toLowerCase();
-      const found = DEFAULT_PRODUCTS.find(p => p.code.toLowerCase().includes(text) || p.name.toLowerCase().includes(text));
-      if (found) {
-        const newLine: CreateInvoiceLineItem = {
-          id: `line-${Date.now()}-${Math.random()}`,
-          productId: found.id,
-          productName: found.name,
-          itemCode: found.code,
-          quantity: 1,
-          price: found.price,
-          discount: 0,
-          gstRate: getDefaultSalesTaxRate(),
-          lineTotal: Math.round(found.price * 1.18),
-        };
-        setCreateLines(prev => [...prev, newLine]);
-        message.success(`Scanned & added ${found.name} [${found.code}]`);
-        setScanText('');
-      } else {
-        message.warning(`No product found for code "${scanText}"`);
-      }
-    }
-  };
+  const scanInvoiceItem = useItemScan<{
+    id: string; itemCode: string; name: string; sellingPrice?: number;
+  }>({
+    scope: [viewMode, editingItem?.id, isOverrideEditing].join(':'),
+    catalog: DEFAULT_PRODUCTS.map(p => ({ id: p.id, itemCode: p.code, name: p.name, sellingPrice: p.price })),
+    warn: text => message.warning(text),
+    accept: item => {
+      if (viewMode === 'list' || isOverrideEditing) return;
+      const price = Number(item.sellingPrice || 0);
+      const gstRate = getDefaultSalesTaxRate();
+      const newLine: CreateInvoiceLineItem = {
+        id: 'line-' + Date.now(), productId: item.id, productName: item.name, itemCode: item.itemCode,
+        quantity: 1, price, discount: 0, gstRate,
+        lineTotal: Math.round(price * (1 + gstRate / 100) * 100) / 100,
+      };
+      setCreateLines(prev => [...prev, newLine]);
+      message.success('Scanned ' + item.name + ' [' + item.itemCode + ']');
+    },
+  });
 
   const handleViewDetail = async (record: SalesInvoice) => {
     try {
@@ -1765,12 +1763,19 @@ const SalesInvoiceManagement: React.FC = () => {
                 placeholder="Scan a QR label or type a SKU / Item Code (press Enter)..."
                 value={scanText}
                 onChange={(e) => setScanText(e.target.value)}
-                onKeyDown={handleScanKeyDown}
+                disabled={isOverrideEditing}
+                onKeyDown={event => {
+                  if (event.key !== 'Enter') return;
+                  event.preventDefault();
+                  scanInvoiceItem(event.currentTarget.value);
+                  setScanText('');
+                }}
               />
               <Button
                 size="small"
                 icon={<CameraOutlined />}
-                onClick={() => message.info('Barcode camera scanner ready. Point at item QR code or label.')}
+                disabled={isOverrideEditing}
+                onClick={() => setScanCamera(true)}
               >
                 Camera
               </Button>
@@ -1780,6 +1785,9 @@ const SalesInvoiceManagement: React.FC = () => {
                 onClick={() => message.info('Scan audio beeper enabled')}
               />
             </div>
+
+            <BarcodeScanner open={scanCamera && !isOverrideEditing} onClose={() => setScanCamera(false)}
+              onScan={scanInvoiceItem} title="Scan item barcode or QR code" />
 
             {/* Line Items Table with High-Contrast Dark Header */}
             <div className="line-items-table-wrapper">
@@ -1812,6 +1820,7 @@ const SalesInvoiceManagement: React.FC = () => {
                             optionFilterProp="label"
                             style={{ width: '100%' }}
                             value={line.productId}
+                            labelRender={({ label }) => label ?? [line.productName, line.itemCode].filter(Boolean).join(' / ')}
                             onChange={(val) => handleProductSelect(line.id, val)}
                             options={DEFAULT_PRODUCTS.map(p => ({
                               value: p.id,

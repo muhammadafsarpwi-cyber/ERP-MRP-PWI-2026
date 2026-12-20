@@ -1,10 +1,12 @@
 import { formatOldReturnedSplit, returnQuantities } from '../../../utils/storeIssueExport';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, theme } from 'antd';
-import { PlusOutlined, DeleteOutlined, InfoCircleOutlined, AppstoreOutlined, WarningOutlined, CheckCircleOutlined, HistoryOutlined } from '@ant-design/icons';
+import { App, Input, Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, theme } from 'antd';
+import { BarcodeOutlined, CameraOutlined, PlusOutlined, DeleteOutlined, InfoCircleOutlined, AppstoreOutlined, WarningOutlined, CheckCircleOutlined, HistoryOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
+import BarcodeScanner from '../../../components/shared/BarcodeScanner';
+import { useItemScan } from '../../../components/shared/itemScan';
 import { isStoreScopedItem } from '../../../utils/storeItemScope';
 import { storeIssuesCache } from '../storeIssuesCache';
 
@@ -86,6 +88,8 @@ export interface StoreLineItem {
 }
 
 interface ItemOption {
+  sku?: string;
+  barcode?: string;
   id: string;
   itemCode: string;
   name: string;
@@ -406,6 +410,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                 const sData = Array.isArray(storeRes) ? storeRes : storeRes?.data || [];
                 return sData.map((si: any) => ({
                   id: si.itemId || si.item?.id,
+                  barcode: si.item?.barcode || si.barcode,
+                  sku: si.item?.sku || si.sku,
                   itemCode: si.item?.itemCode || si.itemCode || '—',
                   name: si.item?.name || si.itemName || '—',
                   itemType: si.item?.itemType || si.itemType,
@@ -459,7 +465,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           }
           mergedMap.set(it.id, {
             id: it.id,
-            itemCode: it.itemCode,
+            itemCode: it.itemCode, barcode: it.barcode, sku: it.sku,
             name: it.name,
             itemType: it.itemType,
             divisionId: it.divisionId,
@@ -571,10 +577,10 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     );
   };
 
-  const selectItem = (key: string, itemId: string) => {
+  const selectItem = (key: string, itemId: string, fresh?: StoreLineItem) => {
     const item = itemOptions.find((o) => o.id === itemId);
     if (!item) return;
-    updateLine(key, {
+    const fields: Partial<StoreLineItem> = {
       itemId: item.id,
       ...(mode === 'issue' && value.find(line => line.key === key)?.itemId !== item.id ? { slotLabel: undefined } : {}),
       itemCode: item.itemCode,
@@ -586,9 +592,28 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       minimumStock: item.minimumStock,
       maximumStock: item.maximumStock,
       reorderLevel: item.reorderLevel,
-    });
+    };
+    if (fresh) onChange([...value, { ...fresh, ...fields }]);
+    else updateLine(key, fields);
     if (enterNav) setTimeout(() => focusField(key, 'qty'), 0);
   };
+
+  const { message } = App.useApp();
+  const [scanText, setScanText] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const scanDisabled = disabled || loadingItems || (mode === 'issue' && !storeId && !divisionId);
+  const scanItem = useItemScan({
+    scope: [mode, storeId, divisionId, scanDisabled].join(':'),
+    catalog: itemOptions,
+    catalogOnly: true,
+    warn: text => message.warning(text),
+    accept: item => {
+      if (scanDisabled) return;
+      const blank = value.find(line => !line.itemId);
+      const target = blank ?? emptyLine(mode, quickEntry);
+      selectItem(target.key, item.id, blank ? undefined : target);
+    },
+  });
 
   const removeLine = (key: string) => onChange(value.filter((l) => l.key !== key));
 
@@ -1111,6 +1136,22 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           Add Item Line
         </Button>
       </div>
+
+      {(mode === 'issue' || mode === 'receipt') && !disabled && (
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+          <Input aria-label="Scan item" placeholder="Scan item QR code, barcode or SKU"
+            prefix={<BarcodeOutlined style={{ color: token.colorPrimary }} />}
+            value={scanText} disabled={scanDisabled} onChange={event => setScanText(event.target.value)}
+            onPressEnter={event => {
+              event.preventDefault();
+              scanItem(event.currentTarget.value);
+              setScanText('');
+            }} />
+          <Button icon={<CameraOutlined />} disabled={scanDisabled} onClick={() => setCameraOpen(true)}>Camera</Button>
+          <BarcodeScanner open={cameraOpen && !scanDisabled} onClose={() => setCameraOpen(false)}
+            onScan={scanItem} title="Scan item barcode or QR code" />
+        </div>
+      )}
 
       {mode === 'issue' && !divisionId && !storeId && (
         <Alert

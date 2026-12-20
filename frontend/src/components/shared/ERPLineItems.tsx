@@ -14,6 +14,7 @@ import {
   parseNumberInputWithCommas,
 } from '../../utils/numberFormat';
 import BarcodeScanner from './BarcodeScanner';
+import { useItemScan } from './itemScan';
 
 export interface ERPLine {
   id: string;
@@ -441,53 +442,18 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
   const removeLine = (id: string) => onChange(value.filter((l) => l.id !== id));
 
   // Barcode / SKU / QR scan or text submission
-  const handleBarcodeSubmit = async (rawCode?: string) => {
-    const code = (rawCode || scanInput).trim();
-    if (!code) return;
-
-    // 1. Check local loaded items first
-    let matched = itemOptions.find(
-      (o) =>
-        (o.barcode && o.barcode.toLowerCase() === code.toLowerCase()) ||
-        (o.sku && o.sku.toLowerCase() === code.toLowerCase()) ||
-        (o.itemCode && o.itemCode.toLowerCase() === code.toLowerCase()) ||
-        o.id === code
-    );
-
-    // 2. If not found in memory, query API endpoints
-    if (!matched && companyId) {
-      try {
-        const res = await apiService.get<any>(`/master-data/items/by-barcode/${companyId}/${encodeURIComponent(code)}`);
-        if (res?.data) matched = res.data;
-      } catch {
-        try {
-          const resSku = await apiService.get<any>(`/master-data/items/by-sku/${companyId}/${encodeURIComponent(code)}`);
-          if (resSku?.data) matched = resSku.data;
-        } catch {
-          try {
-            const resCode = await apiService.get<any>(`/master-data/items/by-code/${companyId}/${encodeURIComponent(code)}`);
-            if (resCode?.data) matched = resCode.data;
-          } catch {
-            // search fallback
-            try {
-              const resSearch = await apiService.get<any>('/master-data/items', { companyId, search: code, limit: 1 });
-              if (resSearch?.data?.[0]) matched = resSearch.data[0];
-            } catch {
-              // Not found
-            }
-          }
-        }
-      }
-    }
-
-    if (matched) {
+  const handleBarcodeSubmit = useItemScan({
+    scope: [companyId, divisionId, warehouseId, context, disabled].join(':'),
+    companyId, catalog: itemOptions, warn: text => message.warning(text),
+    accept: matched => {
+      if (disabled) return;
       if (soundEnabled) {
         playBeepSound();
       }
 
       const pSize = matched.packagingSize ? Number(matched.packagingSize) : 0;
       const pUnit = matched.packagingUnit || (matched.packagingType ? matched.packagingType.toLowerCase() : 'pkg');
-      const existingIndex = value.findIndex((l) => l.itemId === matched!.id);
+      const existingIndex = value.findIndex((l) => l.itemId === matched.id);
 
       if (existingIndex >= 0) {
         // Increment quantity in existing row
@@ -503,7 +469,11 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
         message.success(`Incremented quantity for "${matched.name}" (+${pSize > 0 ? `1 ${pUnit} = ${pSize}` : '1'})`);
       } else {
         // Add new row with matched item
-        const uomStr = matched.baseUom?.code || matched.uomCode || 'M';
+        // Use the same commercial unit as the manual item picker.
+        const unit = isSalesContext ? matched.salesUom : isPurchaseContext ? matched.purchaseUom : undefined;
+        const unitId = isSalesContext ? matched.salesUomId : isPurchaseContext ? matched.purchaseUomId : undefined;
+        const uomStr = unit?.code || matched.baseUom?.code || matched.uomCode;
+        setItemOptions(items => items.some(item => item.id === matched.id) ? items : [matched, ...items]);
         const initialQty = pSize > 0 ? pSize : 1;
         const initialPkgQty = pSize > 0 ? 1 : undefined;
         const rate = Number(matched.sellingPrice ?? matched.costPrice ?? 0);
@@ -514,7 +484,7 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
           itemId: matched.id,
           itemCode: matched.itemCode,
           itemName: matched.name,
-          uomId: matched.baseUomId || matched.uomId,
+          uomId: unitId || unit?.id || matched.baseUomId || matched.uomId,
           uomCode: uomStr,
           packagingType: matched.packagingType || undefined,
           packagingSize: pSize || undefined,
@@ -533,11 +503,8 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
         onChange([...value, newLine]);
         message.success(`Scanned and added "${matched.name}" (${matched.itemCode})`);
       }
-      setScanInput('');
-    } else {
-      message.warning(`Item with code/barcode "${code}" not found.`);
-    }
-  };
+    },
+  });
 
   const totals = value.reduce(
     (acc, l) => {
@@ -1171,7 +1138,11 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
           placeholder="Scan a QR label or type a SKU / Item Code / Barcode..."
           value={scanInput}
           onChange={(e) => setScanInput(e.target.value)}
-          onPressEnter={() => handleBarcodeSubmit()}
+          onPressEnter={event => {
+            event.preventDefault();
+            handleBarcodeSubmit(event.currentTarget.value);
+            setScanInput('');
+          }}
           disabled={disabled}
           allowClear
           bordered={false}
@@ -1348,10 +1319,7 @@ const ERPLineItems: React.FC<ERPLineItemsProps> = ({
       <BarcodeScanner
         open={scannerModalOpen}
         onClose={() => setScannerModalOpen(false)}
-        onScan={(scannedCode) => {
-          handleBarcodeSubmit(scannedCode);
-          setScannerModalOpen(false);
-        }}
+        onScan={handleBarcodeSubmit}
         title="Scan Barcode / QR Label"
       />
     </div>
