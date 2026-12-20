@@ -362,7 +362,7 @@ const PurchaseReturnManagement: React.FC = () => {
       extra={
         <Space>
           <Button icon={<ReloadOutlined />} onClick={() => fetchData(page)}>Refresh</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>Create Return</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate} style={{ fontWeight: 600 }}>Create Purchase Return</Button>
         </Space>
       }
     >

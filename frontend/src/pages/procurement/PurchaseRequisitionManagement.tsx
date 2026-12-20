@@ -4,21 +4,23 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import './procurementResponsive.css';
 import {
   Table, Button, Space, Tag, Form, Input, Select, App, Card, Modal, theme,
-  Row, Col, DatePicker, Segmented, Tooltip, Popconfirm, Divider, Spin, Steps,
-  InputNumber, Badge, Alert, Statistic,
+  Row, Col, Segmented, Tooltip, Popconfirm, Spin, Steps,
+  InputNumber, Badge, Alert,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, SearchOutlined, SendOutlined, CheckOutlined,
-  CloseOutlined, ReloadOutlined, ApartmentOutlined, ShopOutlined, GlobalOutlined,
-  FileDoneOutlined, InfoCircleOutlined, PartitionOutlined, DeleteOutlined, EyeOutlined,
+  CloseOutlined, ReloadOutlined, ApartmentOutlined, ShopOutlined,
+  FileDoneOutlined, PartitionOutlined, EyeOutlined,
   PrinterOutlined, CalendarOutlined, ClockCircleOutlined,
   FileTextOutlined, ThunderboltOutlined, AlertOutlined, SlidersOutlined,
-  RiseOutlined, DollarCircleOutlined, WarningOutlined, SyncOutlined, ShoppingOutlined,
+  ShoppingOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { triggerTabRefresh } from '../../services/tabSessionCache';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { PurchaseRequisitionSheetForm, PurchaseRequisitionSheetTitle } from '../../components/procurement/PurchaseRequisitionSheetForm';
 import ProcurementSaveSuccess from '../../components/procurement/ProcurementSaveSuccess';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
@@ -126,7 +128,6 @@ const DEFAULT_WAREHOUSES: Array<{ id: string; warehouseCode: string; name: strin
 ];
 
 const STATUS_OPTIONS = ['DRAFT', 'SUBMITTED', 'APPROVED', 'CANCELLED'];
-const REQUEST_TYPES = ['STANDARD', 'URGENT', 'BLANKET', 'RECURRING'];
 
 const statusColorMap: Record<string, string> = {
   DRAFT: 'default',
@@ -266,37 +267,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
 
     return list;
   }, [departments, divisions, watchedDivisionId]);
-
-  const warehouseOptions = React.useMemo(() => {
-    const selectedDiv = formDivisions.find((d) => d.id === watchedDivisionId);
-    const divCode = (selectedDiv?.code || '').toUpperCase();
-
-    const list = formWarehouses.map((w) => {
-      const code = w.warehouseCode || 'WH';
-      const isMatch = Boolean(
-        watchedDivisionId && (
-          w.divisionId === watchedDivisionId ||
-          (divCode && code.toUpperCase().includes(divCode)) ||
-          (divCode && w.name.toUpperCase().includes(divCode))
-        )
-      );
-      return {
-        value: w.id,
-        label: `${code} — ${w.name}`,
-        isMatch,
-      };
-    });
-
-    if (watchedDivisionId) {
-      return [...list].sort((a, b) => {
-        if (a.isMatch && !b.isMatch) return -1;
-        if (!a.isMatch && b.isMatch) return 1;
-        return a.label.localeCompare(b.label);
-      });
-    }
-
-    return list;
-  }, [formWarehouses, formDivisions, watchedDivisionId]);
 
   useEffect(() => {
     const user = useUserStore.getState().user;
@@ -1356,21 +1326,22 @@ const PurchaseRequisitionManagement: React.FC = () => {
         extra={
           <Space>
             <Button
-              icon={<ReloadOutlined />}
-              onClick={activeTab === 'AUTO_SYSTEM' ? fetchSystemPrs : () => fetchData(page)}
-              loading={activeTab === 'AUTO_SYSTEM' ? systemLoading : loading}
-            >
-              Refresh
-            </Button>
-            <Button
               type="primary"
               icon={<PlusOutlined />}
+              style={{ fontWeight: 600 }}
               onClick={() => {
                 setActiveTab('STANDARD');
                 handleCreate();
               }}
             >
-              Create PR
+              Create Purchase Requisition
+            </Button>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={activeTab === 'AUTO_SYSTEM' ? fetchSystemPrs : () => fetchData(page)}
+              loading={activeTab === 'AUTO_SYSTEM' ? systemLoading : loading}
+            >
+              Refresh
             </Button>
           </Space>
         }
@@ -1579,253 +1550,29 @@ const PurchaseRequisitionManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Upgraded Desktop Draggable & Resizable Modal */}
-      <DraggableResizableModal
-        title={editingItem ? `Edit Purchase Requisition (${editingItem.requisitionCode})` : 'Create Purchase Requisition (PR)'}
-        subtitle="📋 Raise material or item requisitions with live warehouse stock inspection, positive order addition & division store routing"
+      {/* Create / Edit Purchase Requisition sheet */}
+      <EngineeringSheetModal
+        title={<PurchaseRequisitionSheetTitle form={form} editing={Boolean(editingItem)} />}
+        minimizedTitle="Purchase Requisition"
         open={modalVisible}
         onCancel={() => setModalVisible(false)}
         width={1120}
-        height={760}
+        height={800}
         footer={[
-          <Button key="cancel" onClick={() => setModalVisible(false)}>
-            Cancel
-          </Button>,
-          <Button
-            key="submit"
-            type="primary"
-            loading={submitting}
-            onClick={handleSubmit}
-            style={{ fontWeight: 600 }}
-          >
-            {editingItem ? 'Update Requisition' : 'Create & Save PR'}
+          <Button key="cancel" onClick={() => setModalVisible(false)}>Cancel</Button>,
+          <Button key="submit" type="primary" loading={submitting} onClick={handleSubmit} style={{ fontWeight: 600 }}>
+            {editingItem ? 'Update Purchase Requisition' : 'Create Purchase Requisition'}
           </Button>,
         ]}
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="companyId" hidden><Input /></Form.Item>
-
-          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter, borderColor: token.colorBorder }}>
-            <Row gutter={16}>
-              <Col span={6}>
-                <Form.Item
-                  name="requisitionCode"
-                  label={<span style={{ fontWeight: 600 }}>Requisition Code <Tag color="blue">Auto PR</Tag></span>}
-                  rules={[{ required: true, message: 'Requisition code is required' }]}
-                >
-                  <Input placeholder="e.g. PR-2026-0001" style={{ fontWeight: 700, fontFamily: 'monospace' }} />
-                </Form.Item>
-              </Col>
-
-              <Col span={8}>
-                <Form.Item name="title" label={<span style={{ fontWeight: 600 }}>Title / Subject</span>}>
-                  <Input placeholder="e.g. Monthly Wire Drawing Lubricants & Nipple Supply" />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item
-                  name="divisionId"
-                  label={
-                    <span style={{ fontWeight: 600 }}>
-                      <ApartmentOutlined style={{ marginRight: 4, color: token.colorSuccessText }} />
-                      Division
-                    </span>
-                  }
-                >
-                  <Select
-                    placeholder="Select requesting division..."
-                    allowClear
-                    onChange={() => form.setFieldValue('department', undefined)}
-                    options={formDivisions.map((d) => ({
-                      value: d.id,
-                      label: `${d.code ? `[${d.code}] ` : ''}${d.name}`,
-                    }))}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item
-                  name="purchaseType"
-                  label={<span style={{ fontWeight: 600 }}><GlobalOutlined style={{ marginRight: 4 }} />Origin</span>}
-                  initialValue="LOCAL"
-                >
-                  <Segmented
-                    block
-                    onChange={(origin) => {
-                      // An import must state its currency; local is always PKR.
-                      const next = origin === 'IMPORT' ? undefined : 'PKR';
-                      form.setFieldsValue({ currencyCode: next });
-                      setLineItems((current) => repriceForCurrency(current, next));
-                    }}
-                    options={[
-                      { label: 'Local', value: 'LOCAL' },
-                      { label: 'Import', value: 'IMPORT' },
-                    ]}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            <Row gutter={16}>
-              <Col span={6}>
-                <Form.Item
-                  name="warehouseId"
-                  label={
-                    <span style={{ fontWeight: 600 }}>
-                      <ShopOutlined style={{ marginRight: 4, color: token.colorWarningText }} />
-                      Target Warehouse / Store
-                    </span>
-                  }
-                >
-                  <Select
-                    placeholder="Select store / warehouse..."
-                    allowClear
-                    showSearch
-                    optionFilterProp="label"
-                    options={warehouseOptions}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item name="requestType" label={<span style={{ fontWeight: 600 }}>Request Type</span>}>
-                  <Select>
-                    {REQUEST_TYPES.map((t) => (
-                      <Select.Option key={t} value={t}>{t}</Select.Option>
-                    ))}
-                  </Select>
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item
-                  name="department"
-                  label={
-                    <span style={{ fontWeight: 600 }}>
-                      <PartitionOutlined style={{ marginRight: 4, color: token.colorPrimaryText }} />
-                      Department
-                    </span>
-                  }
-                >
-                  <Select
-                    placeholder="Select requesting department..."
-                    allowClear
-                    showSearch
-                    optionFilterProp="label"
-                    options={departmentOptions}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                <Form.Item name="requestedDeliveryDate" label={<span style={{ fontWeight: 600 }}>Delivery Date</span>}>
-                  <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {watchedOrigin === 'IMPORT' && (
-              <div
-                style={{
-                  marginTop: 8,
-                  padding: '12px 14px',
-                  borderRadius: 8,
-                  border: '1px dashed var(--theme-primary, #8b5cf6)',
-                  background: 'var(--theme-surface-alt, rgba(139, 92, 246, 0.06))',
-                }}
-              >
-                <div style={{ fontWeight: 700, marginBottom: 10, color: 'var(--theme-primary, #a78bfa)', fontSize: 13 }}>
-                  <GlobalOutlined style={{ marginRight: 6 }} />
-                  Import &amp; Cargo Requirements (LCL / FCL / Port / Schedule)
-                </div>
-                <Row gutter={[12, 8]}>
-                  <Col xs={24} sm={12} md={6}>
-                    <Form.Item name="importCargoType" label="Cargo / Shipment Mode" rules={[{ required: true, message: 'Select cargo mode' }]}>
-                      <Select
-                        placeholder="Select LCL / FCL..."
-                        options={[
-                          { value: 'LCL', label: 'LCL (Less than Container Load)' },
-                          { value: 'FCL_20', label: 'FCL (20ft Container)' },
-                          { value: 'FCL_40', label: 'FCL (40ft Container)' },
-                          { value: 'AIR', label: 'Air Freight' },
-                          { value: 'COURIER', label: 'Courier / DHL / FedEx' },
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item name="incoterm" label="Incoterm">
-                      <Select
-                        allowClear
-                        placeholder="FOB / CIF"
-                        options={[
-                          { value: 'FOB', label: 'FOB' },
-                          { value: 'CIF', label: 'CIF' },
-                          { value: 'CFR', label: 'CFR' },
-                          { value: 'EXW', label: 'EXW' },
-                          { value: 'DDP', label: 'DDP' },
-                          { value: 'DAP', label: 'DAP' },
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item
-                      name="currencyCode"
-                      label="Currency"
-                      tooltip="Currency of the rates entered below. Item master rates are in PKR and are filled in only for PKR."
-                      rules={[{ required: true, message: 'Select the currency' }]}
-                    >
-                      <Select
-                        placeholder="Select currency"
-                        onChange={(next: string) => setLineItems((current) => repriceForCurrency(current, next))}
-                        options={[
-                          { value: 'USD', label: 'USD' },
-                          { value: 'CNY', label: 'CNY' },
-                          { value: 'EUR', label: 'EUR' },
-                          { value: 'GBP', label: 'GBP' },
-                          { value: 'PKR', label: 'PKR' },
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={5}>
-                    <Form.Item name="expectedEtd" label="Target ETD (Origin)">
-                      <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={5}>
-                    <Form.Item name="expectedEta" label="Target ETA (Karachi)">
-                      <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                    </Form.Item>
-                  </Col>
-                </Row>
-                <Row gutter={[12, 8]}>
-                  <Col xs={24} sm={12}>
-                    <Form.Item name="portOfLoading" label="Port of Loading / Origin Country">
-                      <Input placeholder="e.g. Shanghai / Ningbo, China" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12}>
-                    <Form.Item name="portOfDischarge" label="Port of Discharge">
-                      <Input placeholder="e.g. Karachi Port (KICT / PICT / QICT)" />
-                    </Form.Item>
-                  </Col>
-                </Row>
-                <Form.Item name="importRemarks" label="Import / LC / Packing Requirements" style={{ marginBottom: 0 }}>
-                  <Input placeholder="e.g. Palletized packing, Certificate of Origin, LC at sight..." />
-                </Form.Item>
-              </div>
-            )}
-          </Card>
-
-          <Form.Item name="description" label={<span style={{ fontWeight: 600 }}>Purpose / Requirement Description</span>}>
-            <Input.TextArea rows={2} placeholder="Explain purpose of request or special instructions..." />
-          </Form.Item>
-
-          {/* Requisition Line Items Table with Live Positive Inbound Stock Calculation */}
+        <PurchaseRequisitionSheetForm
+          form={form}
+          divisions={formDivisions}
+          warehouses={formWarehouses}
+          departments={departmentOptions}
+          onCurrency={(currency) => setLineItems((current) => repriceForCurrency(current, currency))}
+          lineCount={lineItems.length}
+        >
           {modalVisible && (
             <PurchaseRequisitionItems
               key={`${requisitionDraft?.companyId || companyId}:${watchedDivisionId ?? ''}`}
@@ -1837,16 +1584,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
               setLines={setLineItems}
             />
           )}
-
-          <Row gutter={16} style={{ marginTop: 12 }}>
-            <Col span={24}>
-              <Form.Item name="notes" label={<span style={{ fontWeight: 600 }}>Internal Notes</span>}>
-                <Input.TextArea rows={2} placeholder="Internal procurement/management notes..." />
-              </Form.Item>
-            </Col>
-          </Row>
-        </Form>
-      </DraggableResizableModal>
+        </PurchaseRequisitionSheetForm>
+      </EngineeringSheetModal>
 
       {/* Executive Purchase Requisition Voucher Details Modal */}
       <DraggableResizableModal

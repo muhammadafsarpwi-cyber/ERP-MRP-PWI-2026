@@ -119,7 +119,9 @@ export function StockHint({ line, warehouse, date }: {
 }
 
 // The warehouse's own division decides. Its code prefix (DIV-001-SPI -> SPI-) is used only when no division is recorded.
-function divisionWarehouses(warehouses: SheetProps['warehouses'], divisions: SheetProps['divisions'], divisionId?: string) {
+export function divisionWarehouses<W extends SheetProps['warehouses'][number]>(
+  warehouses: W[], divisions: SheetProps['divisions'], divisionId?: string,
+): W[] {
   if (!divisionId) return warehouses;
   const prefix = divisions.find(d => d.id === divisionId)?.code?.match(/^DIV-\d+-(.+)$/i)?.[1].toUpperCase();
   return warehouses.filter(w => w.divisionId ? w.divisionId === divisionId

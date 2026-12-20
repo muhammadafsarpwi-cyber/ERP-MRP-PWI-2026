@@ -274,7 +274,10 @@
 .po-sheet-amount { text-align: right; }
 .po-sheet-amount strong { display: block; padding-top: 10px; overflow-wrap: anywhere; }
 .po-sheet-remove.ant-btn { margin-top: 22px; }
+.po-sheet-line > .po-sheet-discount { grid-column: 3; }
+.po-sheet-line > .po-sheet-tax { grid-column: 4; }
 .po-sheet-line > .sheet-stock { grid-column: 2 / -1; }
+.po-sheet-empty { padding: 24px 16px; border: 1px dashed var(--sheet-border); border-radius: 12px; color: var(--sheet-muted); text-align: center; }
 .po-sheet-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 20px; margin-bottom: 24px; }
 .po-sheet-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
 .po-sheet-totals {
@@ -298,5 +301,6 @@
   .po-sheet-line { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .po-sheet-number, .po-sheet-remove.ant-btn { margin: 0; }
   .po-sheet-remove.ant-btn { grid-area: 1 / 2; justify-self: end; }
+  .po-sheet-line > :is(.po-sheet-discount, .po-sheet-tax) { grid-column: auto; }
   .po-sheet-item, .po-sheet-amount, .po-sheet-line > .sheet-stock { grid-column: 1 / -1; }
 }

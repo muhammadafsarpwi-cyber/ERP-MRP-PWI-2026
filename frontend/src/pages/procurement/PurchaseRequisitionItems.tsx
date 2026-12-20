@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { BarcodeOutlined, CameraOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Input, InputNumber, Select, Space, Table, Typography, theme } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
+import { Alert, App, Button, Input, InputNumber, Select, Typography, theme } from 'antd';
 import { useItemScan } from '../../components/shared/itemScan';
 import { BarcodeScanner } from '../../components/shared';
 import type { ERPLine } from '../../components/shared';
@@ -109,7 +108,7 @@ export default function PurchaseRequisitionItems({
   const [itemType, setItemType] = useState('');
   const [scanCode, setScanCode] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [availability, setAvailability] = useState<Record<string, Availability>>({});
+  const [availability, setAvailability] = useState<Record<string, Availability | null>>({});
 
   useEffect(() => {
     if (!companyId) return;
@@ -150,11 +149,10 @@ export default function PurchaseRequisitionItems({
           { orderQuantity: 0, warehouseId },
           { signal: controller.signal, silent: true },
         );
-        if (data && !controller.signal.aborted) {
-          setAvailability((current) => ({ ...current, [id]: data }));
-        }
+        if (!controller.signal.aborted) setAvailability((current) => ({ ...current, [id]: data ?? null }));
       } catch {
         // Stock inspection is optional for requisition items.
+        if (!controller.signal.aborted) setAvailability((current) => ({ ...current, [id]: null }));
       }
     }));
     return () => controller.abort();
@@ -225,69 +223,23 @@ export default function PurchaseRequisitionItems({
       : null;
   };
 
-  const columns: ColumnsType<RequisitionLine> = [
-    {
-      title: 'Item', key: 'item', width: 360,
-      render: (_, line) => {
-        const stock = line.itemId ? availability[line.itemId] : undefined;
-        return (
-          <Space direction="vertical" size={4} style={{ width: '100%' }}>
-            <Select
-              aria-label="Requisition item"
-              showSearch
-              placeholder="Select item..."
-              value={line.itemId ? { value: line.itemId, label: [
-                line.itemCode, line.itemName || byId.get(line.itemId)?.name || line.itemId,
-              ].filter(Boolean).join(' - ') } : undefined}
-              labelInValue
-              filterOption={(input, option) => Boolean(option?.search.includes(input.trim().toLowerCase()))}
-              options={options}
-              onChange={({ value }) => {
-                const item = byId.get(value);
-                if (item) setLines((current) => current.map((row) => row.id === line.id ? withItem(row, item, currency) : row));
-              }}
-              style={{ width: '100%' }}
-              loading={catalogState === 'loading'}
-              disabled={catalogState !== 'ready'}
-            />
-            {stock && <Typography.Text type="secondary">
-              In Stock {formatDecimal(stock.physicalStock, 2)} {stock.uomCode}
-              {' · '}Available {formatDecimal(stock.availableStock, 2)} {stock.uomCode}
-              {stock.uomCode === line.uomCode &&
-                ` · After Receipt ${formatDecimal(Number(stock.availableStock) + line.quantity, 2)} ${stock.uomCode}`}
-            </Typography.Text>}
-            {line.packagingSize && <Typography.Text type="secondary">
-              1 {line.packagingUnit || 'Package'} = {formatDecimal(line.packagingSize, 2)} {line.uomCode}
-            </Typography.Text>}
-          </Space>
-        );
-      },
-    },
-    { title: 'Quantity', key: 'quantity', width: 115, render: (_, line) => numberInput(line, 'quantity', 'Quantity') },
-    { title: 'UOM', dataIndex: 'uomCode', width: 70 },
-    {
-      title: currency ? `Rate (${currency})` : 'Rate', key: 'rate', width: 140,
-      render: (_, line) => <>{numberInput(line, 'rate', 'Rate')}{rateHint(line)}</>,
-    },
-    { title: 'Discount %', key: 'discount', width: 105, render: (_, line) => numberInput(line, 'discountPercent', 'Discount percent', 0, 100) },
-    { title: 'Tax %', key: 'tax', width: 95, render: (_, line) => numberInput(line, 'taxPercent', 'Tax percent', 18) },
-    {
-      title: currency ? `Amount (${currency})` : 'Amount', key: 'total', width: 130, align: 'right',
-      render: (_, line) => formatSmartCurrency(line.lineTotal),
-    },
-    {
-      key: 'remove', width: 46,
-      render: (_, line) => <Button type="text" danger icon={<DeleteOutlined />} aria-label="Remove line"
-        onClick={() => setLines((current) => current.filter((row) => row.id !== line.id))} />,
-    },
-  ];
+  const unit = currency ? ` (${currency})` : '';
+  const stockText = (line: RequisitionLine) => {
+    const stock = line.itemId ? availability[line.itemId] : undefined;
+    if (stock === undefined) return 'Checking stock…';
+    if (stock === null) return 'Stock unavailable';
+    const after = stock.uomCode === line.uomCode
+      ? ` · ${formatDecimal(Number(stock.availableStock) + line.quantity)} ${stock.uomCode} after receipt` : '';
+    return `${formatDecimal(stock.physicalStock)} ${stock.uomCode} in stock · ${formatDecimal(stock.availableStock)} ${stock.uomCode} available${after}`;
+  };
 
   return (
-    <Space direction="vertical" size={10} style={{ width: '100%' }}>
-      <Space.Compact style={{ width: '100%' }}>
+    <>
+      <div className="po-sheet-scan">
         <Input
           prefix={<BarcodeOutlined />}
-          placeholder="Scan a QR label or type a SKU, item code, or barcode"
+          aria-label="Scan a QR code or enter an item code"
+          placeholder="Scan a QR code or enter an item code, then press Enter"
           value={scanCode}
           onChange={(event) => setScanCode(event.target.value)}
           onPressEnter={(event) => { event.preventDefault(); scanItem(event.currentTarget.value); setScanCode(''); }}
@@ -295,24 +247,84 @@ export default function PurchaseRequisitionItems({
           allowClear
         />
         <Button icon={<CameraOutlined />} disabled={catalogState !== 'ready'} onClick={() => setScannerOpen(true)}>Camera</Button>
-      </Space.Compact>
-      <Space>
-        <Typography.Text strong>Requisition Items</Typography.Text>
-        <Select aria-label="Item type" value={itemType} options={ITEM_TYPES} onChange={setItemType} />
-        {catalogState === 'loading' && <Typography.Text type="secondary">Loading active items...</Typography.Text>}
-      </Space>
-      {catalogState === 'error' && <Alert type="error" showIcon message="Could not load active items."
+        <Select aria-label="Item type" value={itemType} options={ITEM_TYPES} onChange={setItemType}
+          loading={catalogState === 'loading'} style={{ minWidth: 190 }} />
+      </div>
+      {catalogState === 'error' && <Alert type="error" showIcon message="Could not load active items." style={{ marginBottom: 20 }}
         action={<Button size="small" onClick={() => setRetry((count) => count + 1)}>Retry</Button>} />}
-      <Table size="small" rowKey="id" columns={columns} dataSource={lines} pagination={false}
-        scroll={{ x: 'max-content' }} locale={{ emptyText: 'Scan an item or click Add Line to get started.' }} />
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: token.marginSM }}>
-        <Button icon={<PlusOutlined />} onClick={() => {
-          const line = newLine();
-          setLines((current) => [...current, line]);
-        }}>Add Line</Button>
-        <Typography.Text strong>Grand Total {currency ? `${currency} ` : ''}{formatSmartCurrency(lines.reduce((sum, line) => sum + line.lineTotal, 0))}</Typography.Text>
+
+      {!lines.length && <div className="po-sheet-empty" style={{ marginBottom: 20 }}>Scan an item or add a line to start.</div>}
+      <ol className="po-sheet-lines">
+        {lines.map((line, index) => {
+          const number = String(index + 1).padStart(2, '0');
+          return <li key={line.id} className="po-sheet-line">
+            <span className="po-sheet-number">{number}</span>
+            <div className="po-sheet-item">
+              <span className="po-sheet-label">Item</span>
+              <Select
+                aria-label={'Item, line ' + number}
+                showSearch
+                placeholder="Select an item"
+                value={line.itemId ? {
+                  value: line.itemId, label: line.itemName || byId.get(line.itemId)?.name || line.itemCode || 'Saved item',
+                } : undefined}
+                labelInValue
+                filterOption={(input, option) => Boolean(option?.search.includes(input.trim().toLowerCase()))}
+                options={options}
+                onChange={({ value }) => {
+                  const item = byId.get(value);
+                  if (item) setLines((current) => current.map((row) => row.id === line.id ? withItem(row, item, currency) : row));
+                }}
+                loading={catalogState === 'loading'}
+                disabled={catalogState !== 'ready'}
+              />
+            </div>
+            <div>
+              <span className="po-sheet-label">Quantity{line.uomCode ? ` (${line.uomCode})` : ''}</span>
+              {numberInput(line, 'quantity', 'Quantity, line ' + number)}
+            </div>
+            <div>
+              <span className="po-sheet-label">Rate{unit}</span>
+              {numberInput(line, 'rate', 'Rate, line ' + number)}
+              {rateHint(line)}
+            </div>
+            <div className="po-sheet-amount">
+              <span className="po-sheet-label">Amount{unit}</span>
+              <strong>{formatSmartCurrency(line.lineTotal)}</strong>
+            </div>
+            <Button className="po-sheet-remove" type="text" danger icon={<DeleteOutlined />} aria-label={'Remove line ' + number}
+              onClick={() => setLines((current) => current.filter((row) => row.id !== line.id))} />
+            <div className="po-sheet-discount">
+              <span className="po-sheet-label">Discount %</span>
+              {numberInput(line, 'discountPercent', 'Discount percent, line ' + number, 0, 100)}
+            </div>
+            <div className="po-sheet-tax">
+              <span className="po-sheet-label">Tax %</span>
+              {numberInput(line, 'taxPercent', 'Tax percent, line ' + number, 18)}
+            </div>
+            {line.itemId && <div className="sheet-stock">
+              <span><strong style={{ color: token.colorText }}>{line.itemCode}</strong> · {stockText(line)}</span>
+              {line.packagingSize && <span>
+                1 {line.packagingUnit || 'package'} = {formatDecimal(line.packagingSize)} {line.uomCode}
+              </span>}
+            </div>}
+          </li>;
+        })}
+      </ol>
+
+      <div className="po-sheet-summary">
+        <div className="po-sheet-actions">
+          <Button icon={<PlusOutlined />} onClick={() => {
+            const line = newLine();
+            setLines((current) => [...current, line]);
+          }}>Add Line</Button>
+        </div>
+        <dl className="po-sheet-totals">
+          <dt>Estimated total</dt>
+          <dd className="po-sheet-grand">{currency === 'PKR' ? 'Rs' : currency || ''} {formatSmartCurrency(lines.reduce((sum, line) => sum + line.lineTotal, 0))}</dd>
+        </dl>
       </div>
       <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onScan={scanItem} />
-    </Space>
+    </>
   );
 }
