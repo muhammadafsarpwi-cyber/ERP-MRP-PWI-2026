@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Input, QRCode, theme, message } from 'antd';
+import { Alert, Button, Input, type InputRef, QRCode, theme, message } from 'antd';
 import {
   ArrowRightOutlined, BankOutlined, BarcodeOutlined, BuildOutlined, CarOutlined,
   CopyOutlined, DatabaseOutlined, DownloadOutlined, FileTextOutlined, HomeOutlined,
@@ -150,8 +150,8 @@ const BarcodeDashboard: React.FC = () => {
       }
       const { created, alreadyExisting, failed } = response.data;
       const counts = 'Created: ' + created + ', Existing: ' + alreadyExisting + ', Failed: ' + failed + '.';
-      if (failed) message.warning('Barcode sync completed with failures. ' + counts, 6);
-      else if (!salesOnly || created > 0) message.success('Barcode sync complete. ' + counts, 4);
+      if (failed) message.warning('Barcode sync completed with failures. ' + counts);
+      else if (!salesOnly || created > 0) message.success('Barcode sync complete. ' + counts);
     } catch {
       message.error(salesOnly ? 'Could not synchronize Gate Pass and Invoice barcodes.' : 'Failed to sync barcodes.');
     } finally {
@@ -197,7 +197,12 @@ const BarcodeDashboard: React.FC = () => {
 
   const [scannerOpen, setScannerOpen] = useState(false);
   const closeScanner = useCallback(() => setScannerOpen(false), []);
+  const searchInput = useRef<InputRef>(null);
   const search = useCallback((value: string) => {
+    if (!value.trim()) {
+      searchInput.current?.focus();
+      return;
+    }
     const scan = parseBarcodeInput(value);
     if (!scan) {
       message.warning('Enter a barcode or scan an ERP record link.');
@@ -318,7 +323,7 @@ const BarcodeDashboard: React.FC = () => {
               Sync / Backfill Barcodes
             </Button>
           </div>
-          <Input.Search size="large" allowClear placeholder="Enter a code or scan with a USB reader"
+          <Input.Search ref={searchInput} size="large" allowClear placeholder="Enter a code or scan with a USB reader"
             aria-label="Search barcodes and QR codes" onSearch={(value, _, info) => {
               if (info?.source !== 'clear') search(value);
             }} enterButton={<Button aria-label="Look up code" icon={<SearchOutlined />} />} />

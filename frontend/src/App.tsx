@@ -1,7 +1,8 @@
 import PartyLedgerPortal, { partySessionKey } from './pages/portal/PartyLedgerPortal';
 import { BARCODE_SCAN_PATH } from './utils/barcodeUrl';
 import React from 'react';
-import { ConfigProvider, theme } from 'antd';
+import { App as AntApp, ConfigProvider, message, notification, theme } from 'antd';
+import type { MessageInstance, ArgsProps } from 'antd/es/message/interface';
 import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import MainLayout from './components/layout/MainLayout';
 import { installGlobalModalWindows, ModalWindowDock } from './components/shared/GlobalModalWindows';
@@ -176,6 +177,55 @@ const MachineLifecyclePage: React.FC = () => {
 };
 
 installGlobalModalWindows();
+
+const messageDefaults = { top: 160, duration: 9 };
+const noticeDefaults = { ...messageDefaults, placement: 'top' as const, closable: true };
+message.config(messageDefaults);
+notification.config(noticeDefaults);
+
+// Ant Design 5 forwards closable to the notice but omits it from message.config.
+// Keep the native key, callback, promise and destroy behavior, including persistent loaders.
+const configured = new WeakSet<MessageInstance>();
+function enableDismiss(api: MessageInstance) {
+  if (configured.has(api)) return;
+  configured.add(api);
+  const open = api.open.bind(api);
+  api.open = args => {
+    const options = { ...args, closable: true, duration: args.duration ?? 9 };
+    return open(options);
+  };
+  for (const type of ['success', 'error', 'info', 'warning', 'loading'] as const) {
+    api[type] = (value, duration, onClose) => {
+      const options: ArgsProps = value && typeof value === 'object' && 'content' in value
+        ? value : { content: value };
+      return api.open({ ...options, type,
+        duration: typeof duration === 'number' ? duration : options.duration,
+        onClose: typeof duration === 'function' ? duration : onClose ?? options.onClose });
+    };
+  }
+}
+enableDismiss(message);
+
+function AlertDefaults() {
+  const api = AntApp.useApp();
+  React.useLayoutEffect(() => enableDismiss(api.message), [api.message]);
+  const { token } = theme.useToken();
+  return <style>{`
+    body .ant-message, body .ant-notification.ant-notification-top {
+      top:160px!important; left:50%!important; transform:translateX(-50%)!important;
+      right:auto!important; bottom:auto!important; z-index:100000!important;
+    }
+    body .ant-message .ant-message-notice { position:relative; align-items:center; }
+    body .ant-message .ant-message-notice-content { padding-right:44px!important; pointer-events:auto; }
+    body .ant-message .ant-message-notice-close {
+      position:absolute; right:8px; top:50%; transform:translateY(-50%); pointer-events:auto;
+      display:grid; place-items:center; width:28px; height:28px; border-radius:50%; color:${token.colorText};
+    }
+    body .ant-message .ant-message-notice-close:hover { background:${token.colorFillSecondary}; }
+    body .ant-message .ant-message-notice-content, body .ant-notification .ant-notification-notice-message,
+    body .ant-notification .ant-notification-notice-description { font-size:14.5px!important; }
+  `}</style>;
+}
 
 const App: React.FC = () => {
   // PROMPT #26 (issue #3) — keep the session alive across long idle periods.
@@ -416,7 +466,10 @@ const App: React.FC = () => {
   } as React.CSSProperties;
   return (
     <ConfigProvider spin={{ style: spinStyle }}>
-      {routes}
+      <AntApp component={false} message={messageDefaults} notification={noticeDefaults}>
+        <AlertDefaults />
+        {routes}
+      </AntApp>
       {location.pathname !== '/portal/ledger' && <ModalWindowDock />}
     </ConfigProvider>
   );

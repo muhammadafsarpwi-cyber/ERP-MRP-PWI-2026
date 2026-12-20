@@ -17,7 +17,8 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import EntityLabel, { EntityQr } from './EntityLabel';
 import { buildEntityQrUrl, parseBarcodeInput } from '../../utils/barcodeUrl';
-import { ItemProfile, MachineProfile, DocumentProfile, InvoiceAmounts } from './ScanProfiles';
+import { Workspace, quantities } from './ProfileWorkspace';
+import { ItemProfile, PartyProfile, EmployeeProfile, WarehouseProfile, DocumentProfile, InvoiceAmounts } from './ScanProfiles';
 import { MachineLifecycleContent } from './ScannedMachineHistoryModal';
 import { apiService } from '../../services/api';
 import { productionUnitService } from '../../services/productionUnitService';
@@ -75,7 +76,8 @@ const ScanBarcode: React.FC = () => {
       setError('Enter a barcode or a valid ERP scan link.');
       return;
     }
-    const { code, entityType } = scan;
+    const { code } = scan;
+    const entityType = scan.entityType === 'PRODUCTION' ? BarcodeEntityType.PRODUCTION_ENTRY : scan.entityType;
     requestAnimationFrame(() => input.current?.select());
 
     try {
@@ -344,7 +346,11 @@ const ScanBarcode: React.FC = () => {
 
       {/* Special Outward Gate Pass Scanned Details Card */}
       {isGatePass && gatePassRecord && (
-        <Card
+        <Workspace metrics={[
+          ['Gate Pass', gatePassRecord.gatePassNumber], ['Status', gatePassRecord.status],
+          ['Dispatch Lines', gatePassRecord.lines?.length], ['Quantity', quantities((gatePassRecord.lines || []).map((r: any) =>
+            ({ value: r.quantity, unit: r.uomCode || r.uom?.code || (typeof r.uom === 'string' ? r.uom : undefined) })))],
+        ]} tabs={[{key:'pass',label:'Gate Pass Details',children:<Card
           style={{
             marginBottom: 16,
             background: token.colorBgContainer,
@@ -417,8 +423,8 @@ const ScanBarcode: React.FC = () => {
                   <div><Text strong>Delivery Note #:</Text> <Text strong>{gatePassRecord.deliveryNumber || '-'}</Text></div>
                   <div><Text strong>Customer PO #:</Text> <Tag color={token.colorWarning} style={{ fontWeight: 700 }}>{gatePassRecord.customerPo || gatePassRecord.poNumber || '-'}</Tag></div>
                   <div><Text strong>Primary SOC #:</Text> <Tag color={token.colorInfo} style={{ fontWeight: 700 }}>{gatePassRecord.salesOrderNumber || gatePassRecord.salesOrder?.orderNumber || (gatePassRecord.salesOrderId ? `SOC-${gatePassRecord.salesOrderId.slice(0, 8)}` : '-')}</Tag></div>
-                  <div><Text strong>Dispatch Sequence:</Text> <Tag color={token.colorPrimary}>{gatePassRecord.dispatchSequence || '1st Dispatch (First Time)'}</Tag></div>
-                  <div><Text strong>Date & Time:</Text> <Text>{gatePassRecord.deliveryDate ? new Date(gatePassRecord.deliveryDate).toLocaleDateString() : new Date().toLocaleDateString()}</Text></div>
+                  <div><Text strong>Dispatch Sequence:</Text> <Tag color={token.colorPrimary}>{gatePassRecord.dispatchSequence || '-'}</Tag></div>
+                  <div><Text strong>Delivery Date (PKT)</Text> <Text>{gatePassRecord.deliveryDate ? new Date(gatePassRecord.deliveryDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Karachi' }) : '-'}</Text></div>
                 </Space>
               </div>
             </Col>
@@ -431,15 +437,15 @@ const ScanBarcode: React.FC = () => {
                 <Space direction="vertical" size={4} style={{ width: '100%' }}>
                   <div><Text strong>Customer / Consignee:</Text> <Text strong>{gatePassRecord.companyName || gatePassRecord.customer?.companyName || gatePassRecord.customer?.name || '-'}</Text></div>
                   <div><Text strong>Vehicle / Truck #:</Text> <Text strong>{gatePassRecord.vehicleNo || gatePassRecord.vehicleNumber || gatePassRecord.trackingNumber || '-'}</Text></div>
-                  <div><Text strong>Driver Name & CNIC:</Text> <Text>{gatePassRecord.driverName || gatePassRecord.driver || 'Driver on Duty'} {gatePassRecord.driverCnic ? `(${gatePassRecord.driverCnic})` : ''}</Text></div>
-                  <div><Text strong>Transporter / Carrier:</Text> <Text>{gatePassRecord.carrier || gatePassRecord.transporter || 'PWI Logistics Dispatch'}</Text></div>
-                  <div><Text strong>Remarks:</Text> <Text>{gatePassRecord.notes || 'Outward customer delivery dispatch under security authorization'}</Text></div>
+                  <div><Text strong>Driver Name & CNIC:</Text> <Text>{gatePassRecord.driverName || gatePassRecord.driver || '-'} {gatePassRecord.driverCnic ? `(${gatePassRecord.driverCnic})` : ''}</Text></div>
+                  <div><Text strong>Transporter / Carrier:</Text> <Text>{gatePassRecord.carrier || gatePassRecord.transporter || '-'}</Text></div>
+                  <div><Text strong>Remarks:</Text> <Text>{gatePassRecord.notes || '-'}</Text></div>
                 </Space>
               </div>
             </Col>
           </Row>
 
-          {/* Line Items Table with Coils, Packaging, and Balances */}
+        </Card>}, {key:'dispatch',label:'Dispatch Lines',children:
           <div>
             <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text strong style={{ fontSize: 14 }}>
@@ -448,6 +454,7 @@ const ScanBarcode: React.FC = () => {
             </div>
             <Table
               size="small"
+              scroll={{ x: 'max-content' }}
               dataSource={gatePassRecord.lines || []}
               rowKey={(r: any) => r.id || r.itemCode}
               pagination={false}
@@ -485,7 +492,7 @@ const ScanBarcode: React.FC = () => {
                   dataIndex: 'quantity',
                   width: 140,
                   render: (val: number | string | null, r: any) => (
-                    <Text strong style={{ color: token.colorTextHeading }}>{formatBarcodeNumber(val, r.uomCode || r.uom || 'M')}</Text>
+                    <Text strong style={{ color: token.colorTextHeading }}>{formatBarcodeNumber(val, r.uomCode || r.uom?.code || (typeof r.uom === 'string' ? r.uom : ''))}</Text>
                   ),
                 },
                 {
@@ -502,12 +509,16 @@ const ScanBarcode: React.FC = () => {
               ]}
             />
           </div>
-        </Card>
+        }]} />
       )}
 
       {/* Production Unit / Physical Coil Scanned Details Card */}
       {isProdUnit && productionUnitRecord && (
-        <Card
+        <Workspace metrics={[
+          ['Unit Serial', productionUnitRecord.unitSerialNo], ['Status', productionUnitRecord.status],
+          ['Length', formatBarcodeNumber(productionUnitRecord.lengthMeters, 'M')],
+          ['Net Weight', formatBarcodeNumber(productionUnitRecord.netWeightKg ?? productionUnitRecord.weightKg, 'KG')],
+        ]} tabs={[{ key:'unit', label:'Unit Details', children:<Card
           style={{
             marginBottom: 16,
             background: token.colorBgContainer,
@@ -710,12 +721,18 @@ const ScanBarcode: React.FC = () => {
               </div>
             </Col>
           </Row>
-        </Card>
+        </Card> }, { key:'packaging', label:'Package & Printing', children:
+          <Space wrap><Text>Package {productionUnitRecord.packageNo || '-'}</Text>
+            <Text>Labels printed {productionUnitRecord.printCount ?? 0}</Text></Space> }]} />
       )}
 
       {/* Dispatch Package Scanned Details Card */}
       {isPackage && dispatchPackageRecord && (
-        <Card
+        <Workspace metrics={[
+          ['Package', dispatchPackageRecord.packageNo], ['Status', dispatchPackageRecord.status],
+          ['Units', dispatchPackageRecord.totalUnits ?? dispatchPackageRecord.units?.length],
+          ['Total Weight', formatBarcodeNumber(dispatchPackageRecord.totalWeightKg, 'KG')],
+        ]} tabs={[{ key:'package', label:'Package Details', children:<Card
           style={{
             marginBottom: 16,
             background: token.colorBgContainer,
@@ -859,20 +876,20 @@ const ScanBarcode: React.FC = () => {
               </div>
             </Col>
           </Row>
-        </Card>
+        </Card> }, { key:'units', label:'Packed Units', children:
+          <Table size="small" dataSource={dispatchPackageRecord.units || []} rowKey="id" scroll={{ x:'max-content' }}
+            columns={[{title:'Unit Serial',dataIndex:'unitSerialNo'}, {title:'Status',dataIndex:'status'},
+              {title:'Weight (KG)',render:(_,row:any)=>formatBarcodeNumber(row.netWeightKg ?? row.weightKg)}]} /> }]} />
       )}
 
       {result && isItem && <ItemProfile id={result.entityId} item={itemRecord} />}
       {result && [BarcodeEntityType.JOB_CARD, BarcodeEntityType.CUSTOMER, BarcodeEntityType.PRODUCTION_ENTRY].includes(result.entityType)
         && <DocumentProfile record={result} />}
-      {invoiceRecord && <Card className="scan-panel" title="Invoice Details">
-        <InvoiceBarcodeDetails invoice={invoiceRecord} />
-        <InvoiceAmounts invoice={invoiceRecord} />
-      </Card>}
-      {supplierRecord && <Card className="scan-panel" title="Supplier Profile">
-        <SupplierBarcodeDetails supplier={supplierRecord} />
-      </Card>}
-      {isMachine && result && <MachineProfile id={result.entityId} />}
+      {invoiceRecord && <InvoiceAmounts invoice={invoiceRecord} details={<InvoiceBarcodeDetails invoice={invoiceRecord} />} />}
+      {result && result.entityType === BarcodeEntityType.SUPPLIER &&
+        <PartyProfile id={result.entityId} details={supplierRecord ? <SupplierBarcodeDetails supplier={supplierRecord} /> : 'Supplier details unavailable.'} />}
+      {result && result.entityType === BarcodeEntityType.WAREHOUSE && <WarehouseProfile id={result.entityId} />}
+      {result && result.entityType === BarcodeEntityType.EMPLOYEE && <EmployeeProfile id={result.entityId} />}
       {isMachine && result && (
         <MachineLifecycleContent
           key={result.entityId}

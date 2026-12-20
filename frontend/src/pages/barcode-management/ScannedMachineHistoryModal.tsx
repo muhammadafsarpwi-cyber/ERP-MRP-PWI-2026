@@ -1,6 +1,8 @@
+import { Workspace, quantities, useRows } from './ProfileWorkspace';
+import { LiveTools, useRead, type Tool } from './ScanProfiles';
 import LoadingState from '../../components/shared/LoadingState';
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Statistic, Table, Tabs, Tag, Typography, theme } from 'antd';
+import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Table, Tabs, Tag, Typography, theme } from 'antd';
 import type { TableColumnsType, TableProps } from 'antd';
 import { PrinterOutlined, ToolOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
@@ -12,7 +14,7 @@ import { formatBarcodeNumber as quantity } from './formatBarcodeNumber';
 const { Title, Text } = Typography;
 const number = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 });
 const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' });
-const dateTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+const dateTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Karachi' });
 
 function formatDate(value: string | null): string {
   if (!value) return '—';
@@ -189,7 +191,7 @@ const productionColumns: TableColumnsType<ProductionRow> = [
 const maintenanceColumns: TableColumnsType<MaintenanceRow> = [
   { title: 'Job Card Number', render: (_, row) => <Link to={'/maintenance/job-cards/' + row.id}>{row.jobCardNo}</Link> },
   { title: 'Book Number', dataIndex: 'bookNumber', render: (value) => value || '—' },
-  { title: 'Reported Date and Time', dataIndex: 'reportedAt', render: formatDate },
+  { title: 'Reported (PKT)', dataIndex: 'reportedAt', render: formatDate },
   {
     title: 'Fault and Category', width: 290,
     render: (_, row) => <RecordName name={row.fault} code={[englishStatus(row.type), row.category].filter(Boolean).join(' / ')} />,
@@ -305,6 +307,11 @@ export function MachineLifecycleContent({ machineId, barcodeValue }: MachineLife
     return () => { current = false; };
   }, [machineId, attempt]);
 
+  const accessForId = overview?.machine.id === machineId ? overview.access : undefined;
+  const base = '/machines/' + machineId + '/lifecycle/';
+  const production = useRows<ProductionRow>(accessForId?.production ? base + 'production' : undefined);
+  const history = useRows<ToolRow>(accessForId?.cost && accessForId.tooling ? base + 'tooling' : undefined);
+  const tools = useRead<Tool[]>(accessForId?.tooling ? '/machine-tooling/active-tools?limit=500&machineId=' + machineId : undefined);
   if (error) {
     return <Alert type="error" showIcon message={error} action={<Button onClick={() => setAttempt(attempt + 1)}>Retry</Button>} />;
   }
@@ -320,99 +327,41 @@ export function MachineLifecycleContent({ machineId, barcodeValue }: MachineLife
     : machine.status === 'ACTIVE' ? token.colorSuccessText : token.colorTextSecondary;
   const statusBackground = underMaintenance ? token.colorWarningBg
     : machine.status === 'ACTIVE' ? token.colorSuccessBg : token.colorFillAlter;
-  const achievement = summary.production?.achievement;
-
+  const cost = history?.every(t => t.cost != null && Number.isFinite(Number(t.cost))) ? history.reduce((n,t) => n + Number(t.cost),0) : undefined;
+  const table = { size: 'small', rowKey: 'id', scroll: { x: 'max-content' }, pagination: { pageSize: 15 } } as const;
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Card>
-        <Row justify="space-between" align="top" gutter={[16, 12]}>
-          <Col>
-            <Space wrap align="center">
-              <Title level={4} style={{ margin: 0 }}>{machine.machineName}</Title>
-              <Tag style={{ color: statusColor, background: statusBackground, borderColor: token.colorBorderSecondary }}>{status}</Tag>
-            </Space>
-            {summary.maintenance?.latestOpenCard && (
-              <div style={{ marginTop: token.marginXS }}><Text type="secondary">Open Job Card {summary.maintenance.latestOpenCard}</Text></div>
-            )}
-          </Col>
-          <Col>
+    <>
+      <Workspace metrics={[
+        ['Total Production Output', production && quantities(production.map(p => ({value:p.actual,unit:p.uom || undefined}))),
+          summary.production && number.format(summary.production.total) + ' entries' +
+            (summary.production.achievement == null ? '' : ' / ' + quantity(summary.production.achievement) + '% achievement')],
+        ['Active Tools', tools?.total ?? tools?.data?.length,
+          cost == null ? 'Total tooling cost unavailable' : 'Total tooling cost: ' + machine.currency + ' ' + number.format(cost)],
+        ['Total Maintenance Job Cards',summary.maintenance?.total,summary.maintenance && number.format(summary.maintenance.open) + ' open'],
+        ['Total Downtime Hours',summary.maintenance && quantity(summary.maintenance.downtimeHours, 'h'),'Recorded job-card hours'],
+      ]} tabs={[
+        {key:'live',label:'Live Tooling & Bearings',children:access.tooling ? <LiveTools tools={tools}/> : <NoHistoryAccess />},
+        {key:'output',label:'Production History',children:production
+          ? <Table<ProductionRow> {...table} columns={productionColumns} dataSource={production}/>
+          : !access.production ? <NoHistoryAccess /> : production === null
+            ? <Alert type="warning" message="Production history is unavailable." /> : <LoadingState title="Loading Production History" />},
+        {key:'jobs',label:'Maintenance Job Cards',children:access.maintenance
+          ? <HistoryTable machineId={machine.id} section="maintenance" columns={maintenanceColumns} empty="No job cards on record."/> : <NoHistoryAccess />},
+        {key:'downtime',label:'Downtime Logs',children:access.maintenance ? <Downtime machineId={machine.id}/> : <NoHistoryAccess />},
+        {key:'parts',label:'Parts & Tooling Life',children:<PartsAndTooling overview={overview}/>},
+        {key:'machine',label:'Machine Details',children:<>
+          <Space wrap><Title level={4}>{machine.machineName}</Title>
+            <Tag style={{color:statusColor,background:statusBackground,borderColor:token.colorBorder}}>{status}</Tag>
             <Button icon={<PrinterOutlined />} onClick={() => setPrintOpen(true)}>Print QR or Code 128 Label</Button>
-          </Col>
-        </Row>
+          </Space>
         <Descriptions size="small" column={{ xs: 1, sm: 2, xl: 4 }} style={{ marginTop: token.marginMD }}>
           <Descriptions.Item label="Machine Code">{machine.machineCode}</Descriptions.Item>
           <Descriptions.Item label="Division">{machine.division || '—'}</Descriptions.Item>
           <Descriptions.Item label="Section">{machine.section || '—'}</Descriptions.Item>
           <Descriptions.Item label="Department">{machine.department || '—'}</Descriptions.Item>
         </Descriptions>
-      </Card>
-
-      <Row gutter={[12, 12]}>
-        <Col xs={24} sm={12} xl={6}>
-          <Card size="small" style={{ height: '100%' }}>
-            <Statistic title="Production Entries" value={summary.production?.total ?? 'Unavailable'} />
-            {summary.production && (
-              <Text type="secondary" title={summary.production.mixedUnits
-                ? 'Average entry achievement across different units of measure.'
-                : 'Total actual divided by total target for entries with a positive target.'}>
-                Overall achievement {achievement == null ? '—' : quantity(achievement) + '%'}
-              </Text>
-            )}
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <Card size="small" style={{ height: '100%' }}>
-            <Statistic title="Maintenance Job Cards" value={summary.maintenance?.total ?? 'Unavailable'} />
-            {summary.maintenance && (
-              <Text type="secondary">
-                {number.format(summary.maintenance.open)} open · {number.format(summary.maintenance.closed)} closed
-                {summary.maintenance.cancelled > 0 && ' · ' + number.format(summary.maintenance.cancelled) + ' cancelled'}
-              </Text>
-            )}
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <Card size="small" style={{ height: '100%' }}>
-            <Statistic
-              title="Cumulative Downtime"
-              value={summary.maintenance ? quantity(summary.maintenance.downtimeHours, 'h') : 'Unavailable'}
-            />
-            {summary.maintenance && <Text type="secondary">Recorded job-card downtime</Text>}
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <Card size="small" style={{ height: '100%' }}>
-            <Statistic title="Component Changes" value={summary.toolCount ?? 'Unavailable'} />
-            {summary.partCount !== null && <Text type="secondary">{number.format(summary.partCount)} part issue lines</Text>}
-          </Card>
-        </Col>
-      </Row>
-
-      <Card>
-        <Tabs
-          key={machine.id}
-          defaultActiveKey="production"
-          items={[
-            {
-              key: 'production', label: 'Production History',
-              children: access.production
-                ? <HistoryTable machineId={machine.id} section="production" columns={productionColumns} empty="No production entries on record." />
-                : <NoHistoryAccess />,
-            },
-            {
-              key: 'maintenance', label: 'Maintenance and Breakdown',
-              children: access.maintenance
-                ? <HistoryTable machineId={machine.id} section="maintenance" columns={maintenanceColumns} empty="No job cards on record." />
-                : <NoHistoryAccess />,
-            },
-            {
-              key: 'parts', label: 'Replaced Parts and Tooling Life',
-              children: <PartsAndTooling overview={overview} />,
-            },
-          ]}
-        />
-      </Card>
-
+        </>},
+      ]} />
       <EntityLabel entityType="MACHINE"
         open={printOpen}
         onClose={() => setPrintOpen(false)}
@@ -420,7 +369,7 @@ export function MachineLifecycleContent({ machineId, barcodeValue }: MachineLife
         itemName={machine.machineName}
         barcode={barcodeValue || machine.barcode}
       />
-    </Space>
+    </>
   );
 }
 
@@ -446,3 +395,12 @@ const ScannedMachineHistoryModal: React.FC<MachineLifecycleContentProps & { open
 
 export { ScannedMachineHistoryModal };
 export default ScannedMachineHistoryModal;
+
+function Downtime({machineId}: {machineId:string}) {
+  const rows = useRows<MaintenanceRow>('/machines/' + machineId + '/lifecycle/maintenance');
+  if (rows === undefined) return <LoadingState title="Loading Downtime Logs" />;
+  if (!rows) return <Alert type="warning" message="Downtime history is unavailable." />;
+  return <Table<MaintenanceRow> size="small" rowKey="id" scroll={{x:'max-content'}} pagination={{pageSize:15}}
+    columns={maintenanceColumns.filter(col => ['Job Card Number','Reported (PKT)','Fault and Category','Downtime','Status'].includes(String(col.title)))}
+    dataSource={rows.filter(row => row.downtimeMinutes > 0)} />;
+}
