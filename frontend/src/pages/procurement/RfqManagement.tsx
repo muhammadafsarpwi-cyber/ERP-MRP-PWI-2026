@@ -4,14 +4,12 @@ import './procurementResponsive.css';
 import { SourcingHeader, StatusTag, useSourcingSummary } from './SourcingRegister';
 import QuotationComparisonModal from './QuotationComparisonModal';
 import {
-  Table, Button, Space, Tag, Form, Input, Select, App, Card,
-  Row, Col, DatePicker, theme, Segmented, InputNumber,
+  Table, Button, Space, Form, Input, Select, App, Card, theme,
   Tooltip,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, SendOutlined,
-  ApartmentOutlined, ShopOutlined, GlobalOutlined,
-  FileDoneOutlined, TrophyOutlined,
+  TrophyOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -19,7 +17,8 @@ import apiService from '../../services/api';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
-import { ERPLineItems, ERPLine, DraggableResizableModal } from '../../components/shared';
+import { EngineeringSheetForm, SheetTitle } from '../../components/procurement/EngineeringSheetForm';
+import { ERPLine, DraggableResizableModal } from '../../components/shared';
 
 interface Rfq {
   id: string;
@@ -36,6 +35,7 @@ interface Rfq {
   }>;
   issueDate?: string;
   dueDate?: string;
+  notes?: string;
   divisionId?: string;
   divisionName?: string;
   warehouseId?: string;
@@ -43,6 +43,16 @@ interface Rfq {
   purchaseType?: string;
   status: string;
   lines?: any[];
+}
+
+// The RFQ contract has only a bid deadline. Keep the optional delivery
+// request human-readable in notes, separate from that deadline.
+const deliveryLine = /^Requested delivery date: (\d{4}-\d{2}-\d{2})$/m;
+
+function deliveryNotes(notes: string, date?: dayjs.Dayjs | null) {
+  const label = date ? 'Requested delivery date: ' + date.format('YYYY-MM-DD') : '';
+  if (deliveryLine.test(notes)) return notes.replace(deliveryLine, label);
+  return [notes, label].filter(Boolean).join('\n');
 }
 
 interface DropdownOption { id: string; name: string; }
@@ -91,10 +101,6 @@ const RfqManagement: React.FC = () => {
   const [quoteLineItems, setQuoteLineItems] = useState<ERPLine[]>([]);
   const [quoteSubmitting, setQuoteSubmitting] = useState(false);
   const [targetRfqForQuote, setTargetRfqForQuote] = useState<Rfq | null>(null);
-
-  const watchedDivisionId = Form.useWatch('divisionId', form);
-  const watchedWarehouseId = Form.useWatch('warehouseId', form);
-  const selectedWarehouse = warehouses.find((w) => w.id === watchedWarehouseId);
 
   useEffect(() => {
     const erpUser = localStorage.getItem('erp_user');
@@ -161,6 +167,7 @@ const RfqManagement: React.FC = () => {
     const reqId = searchParams.get('requisitionId');
     if (!reqId) return;
     setEditingItem(null);
+    setLineItems([]);
     form.resetFields();
     form.setFieldsValue({
       rfqCode: generateRfqCode(),
@@ -232,7 +239,7 @@ const RfqManagement: React.FC = () => {
             id: `pr_line_${i}_${Date.now()}`,
             itemId: l.itemId,
             itemCode: l.item?.itemCode || l.itemCode || '',
-            itemName: l.justification || l.item?.name || l.itemName || 'Raw Material',
+            itemName: l.item?.name || l.itemName || l.justification || 'Raw Material',
             uomId: l.uomId,
             uomCode: l.uom?.code || l.uomCode || 'PCS',
             quantity: qty,
@@ -265,14 +272,29 @@ const RfqManagement: React.FC = () => {
     setModalVisible(true);
   };
 
-  const handleEdit = (record: Rfq) => {
+  const handleEdit = async (record: Rfq) => {
+    try {
+      const { data: detail } = await apiService.get<{ data: Rfq }>('/procurement/rfqs/' + record.id);
+      record = detail;
+      setLineItems((detail.lines || []).map(l => ({
+        id: l.id, itemId: l.itemId, itemCode: l.item?.itemCode,
+        itemName: l.item?.name || l.notes, uomId: l.uomId, uomCode: l.uom?.code,
+        quantity: Number(l.quantity), rate: 0, discountPercent: 0, taxPercent: 0, lineTotal: 0,
+      })));
+    } catch {
+      message.error('Could not load the RFQ items.');
+      return;
+    }
+    form.resetFields();
     setEditingItem(record);
+    const requested = record.notes?.match(deliveryLine)?.[1];
     const existingSupplierIds = record.rfqSuppliers && record.rfqSuppliers.length > 0
       ? record.rfqSuppliers.map((rs) => rs.supplierId)
       : record.supplierId ? [record.supplierId] : [];
     form.setFieldsValue({
       ...record,
       supplierIds: existingSupplierIds,
+      requestedDelivery: requested ? dayjs(requested) : undefined,
       issueDate: record.issueDate ? dayjs(record.issueDate) : undefined,
       dueDate: record.dueDate ? dayjs(record.dueDate) : undefined,
       purchaseType: record.purchaseType || 'LOCAL',
@@ -293,8 +315,12 @@ const RfqManagement: React.FC = () => {
         : values.supplierId
           ? [values.supplierId]
           : [];
+      const { requestedDelivery, ...fields } = values;
+      const originalNotes = editingItem?.notes ?? '';
+      const notes = deliveryNotes(originalNotes, requestedDelivery);
       const payload = {
-        ...values,
+        ...fields,
+        ...(notes !== originalNotes ? { notes } : {}),
         supplierIds: selectedSupplierIds,
         supplierId: selectedSupplierIds[0] || values.supplierId,
         companyId: companyId || values.companyId,
@@ -305,7 +331,7 @@ const RfqManagement: React.FC = () => {
           itemId: l.itemId,
           uomId: l.uomId,
           quantity: Number(l.quantity || 0),
-          notes: l.itemName || l.itemCode,
+          notes: editingItem?.lines?.find(old => old.id === l.id && old.itemId === l.itemId)?.notes ?? l.itemName ?? l.itemCode,
         })),
       };
       if (editingItem) {
@@ -581,8 +607,8 @@ const RfqManagement: React.FC = () => {
 
       {/* 1. Create/Edit RFQ Modal */}
       <DraggableResizableModal
-        title={editingItem ? `Edit RFQ (${editingItem.rfqCode})` : 'Create Request for Quotation (RFQ)'}
-        subtitle="📑 Solicit competitive quotations from suppliers with division routing, live stock inspection & delivery dates"
+        title={<SheetTitle form={form} rfq editing={!!editingItem} />}
+        minimizedTitle="Request for Quotation"
         open={modalVisible}
         onCancel={() => setModalVisible(false)}
         width={1120}
@@ -594,120 +620,15 @@ const RfqManagement: React.FC = () => {
           </Button>,
         ]}
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="companyId" hidden><Input /></Form.Item>
-
-          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter, borderColor: token.colorBorderSecondary }}>
-            <Row gutter={16} style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px dashed ' + token.colorBorderSecondary }}>
-              <Col span={14}>
-                <Form.Item
-                  name="requisitionId"
-                  label={
-                    <span style={{ fontWeight: 700, color: token.colorPrimaryText }}>
-                      <FileDoneOutlined style={{ marginRight: 6 }} />
-                      Link Purchase Requisition (PR)
-                    </span>
-                  }
-                  style={{ marginBottom: 0 }}
-                >
-                  <Select
-                    showSearch
-                    allowClear
-                    placeholder="Select approved PR (e.g. PR-2026-0005) to auto-fill all items..."
-                    optionFilterProp="label"
-                    onChange={handleRequisitionChange}
-                    options={requisitions.map((r) => ({
-                      value: r.id,
-                      label: `${r.requisitionCode}${r.title ? ` — ${r.title}` : ''} [${r.status}]`,
-                    }))}
-                  />
-                </Form.Item>
-              </Col>
-              <Col span={10}>
-                <div style={{ marginTop: 28, fontSize: 12, color: token.colorTextSecondary, lineHeight: '1.4' }}>
-                  ⚡ Selecting a PR will automatically populate all requisitioned items, quantities & details.
-                </div>
-              </Col>
-            </Row>
-
-            <Row gutter={[16, 12]}>
-              <Col xs={24} sm={12} md={5}>
-                <Form.Item name="rfqCode" label={<span style={{ fontWeight: 600 }}>RFQ Code <Tag color={token.colorPrimary}>Auto RFQ</Tag></span>} rules={[{ required: true }]}>
-                  <Input style={{ fontWeight: 700, fontFamily: 'monospace' }} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={12} md={7}>
-                <Form.Item name="title" label={<span style={{ fontWeight: 600 }}>Title / Subject</span>}>
-                  <Input placeholder="e.g. Inquiries for Nipple & Spoke Galvanized Wire" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={16} md={8}>
-                <Form.Item
-                  name="supplierIds"
-                  label={<span style={{ fontWeight: 600 }}>Invited Suppliers (Multi-Select)</span>}
-                  rules={[{ required: true, type: 'array', min: 1, message: 'Select at least one supplier' }]}
-                >
-                  <Select
-                    mode="multiple"
-                    showSearch
-                    allowClear
-                    maxTagCount="responsive"
-                    optionFilterProp="label"
-                    placeholder="Select 1 or more suppliers (e.g. 4+ suppliers)..."
-                    options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
-                  />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={8} md={4}>
-                <Form.Item name="purchaseType" label={<span style={{ fontWeight: 600 }}><GlobalOutlined style={{ marginRight: 4 }} />Origin</span>} initialValue="LOCAL">
-                  <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            <Row gutter={16}>
-              <Col span={6}>
-                <Form.Item name="divisionId" label={<span style={{ fontWeight: 600 }}><ApartmentOutlined style={{ marginRight: 4, color: token.colorSuccessText }} />Division</span>}>
-                  <Select placeholder="Select division..." allowClear options={divisions.map((d) => ({ value: d.id, label: `${d.code ? `[${d.code}] ` : ''}${d.name}` }))} />
-                </Form.Item>
-              </Col>
-              <Col span={6}>
-                <Form.Item name="warehouseId" label={<span style={{ fontWeight: 600 }}><ShopOutlined style={{ marginRight: 4, color: token.colorPrimary }} />Target Warehouse / Store</span>}>
-                  <Select placeholder="Select warehouse..." allowClear options={warehouses.map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
-                </Form.Item>
-              </Col>
-              <Col span={6}>
-                <Form.Item name="issueDate" label={<span style={{ fontWeight: 600 }}>Issue Date</span>}>
-                  <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                </Form.Item>
-              </Col>
-              <Col span={6}>
-                <Form.Item name="dueDate" label={<span style={{ fontWeight: 600 }}>Due Date</span>}>
-                  <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                </Form.Item>
-              </Col>
-            </Row>
-          </Card>
-
-          <Form.Item name="description" label={<span style={{ fontWeight: 600 }}>Description / RFQ Scope</span>}>
-            <Input.TextArea rows={2} placeholder="Scope, technical specs, or bidding requirements..." />
+        <EngineeringSheetForm form={form} rfq editing={!!editingItem} active={modalVisible} companyId={companyId}
+          suppliers={suppliers} divisions={divisions} warehouses={warehouses} lines={lineItems} onChange={setLineItems}>
+          <Form.Item name="requisitionId" label="Purchase requisition">
+            <Select showSearch allowClear placeholder="Select an approved requisition" optionFilterProp="label"
+              onChange={handleRequisitionChange} options={requisitions.map(r => ({
+                value: r.id, label: [r.requisitionCode, r.title, r.status].filter(Boolean).join(' / '),
+              }))} />
           </Form.Item>
-
-          <ERPLineItems
-            companyId={companyId}
-            value={lineItems}
-            onChange={setLineItems}
-            context="purchase"
-            isPurchasable={true}
-            divisionId={watchedDivisionId}
-            warehouseId={watchedWarehouseId}
-            warehouseType={selectedWarehouse?.warehouseType}
-            label="RFQ Items"
-            showDiscount={false}
-            showTax={false}
-            showAvailability={true}
-          />
-        </Form>
+        </EngineeringSheetForm>
       </DraggableResizableModal>
 
       {/* 2. Enterprise Side-by-Side Quotation Comparison Matrix */}
@@ -723,8 +644,8 @@ const RfqManagement: React.FC = () => {
 
       {/* 3. Quick Enter Supplier Quotation Modal */}
       <DraggableResizableModal
-        title={`Enter Supplier Quotation for ${targetRfqForQuote?.rfqCode || ''}`}
-        subtitle="📝 Record quoted unit rates, delivery validity and terms submitted by supplier"
+        title={<SheetTitle form={quoteForm} />}
+        minimizedTitle="Supplier Quotation"
         open={quoteModalVisible}
         onCancel={() => setQuoteModalVisible(false)}
         width={1120}
@@ -736,77 +657,11 @@ const RfqManagement: React.FC = () => {
           </Button>,
         ]}
       >
-        <Form form={quoteForm} layout="vertical">
-          <Form.Item name="companyId" hidden><Input /></Form.Item>
+        <EngineeringSheetForm form={quoteForm} quick active={quoteModalVisible} companyId={companyId}
+          suppliers={suppliers} divisions={divisions} warehouses={warehouses} lines={quoteLineItems} onChange={setQuoteLineItems}>
           <Form.Item name="rfqId" hidden><Input /></Form.Item>
-
-          <Card size="small" style={{ marginBottom: 14, background: token.colorFillAlter }}>
-            <Row gutter={16}>
-              <Col span={6}>
-                <Form.Item name="quotationCode" label={<span style={{ fontWeight: 600 }}>Quotation Code <Tag color={token.colorPrimary}>Auto QT</Tag></span>} rules={[{ required: true }]}>
-                  <Input style={{ fontWeight: 700, fontFamily: 'monospace' }} />
-                </Form.Item>
-              </Col>
-              <Col span={6}>
-                <Form.Item name="supplierId" label={<span style={{ fontWeight: 600 }}>Supplier</span>} rules={[{ required: true }]}>
-                  <Select showSearch optionFilterProp="label" placeholder="Select supplier..." options={suppliers.map((s) => ({ value: s.id, label: s.name }))} />
-                </Form.Item>
-              </Col>
-              <Col span={6}>
-                <Form.Item name="quotationDate" label={<span style={{ fontWeight: 600 }}>Quotation Date</span>}>
-                  <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                </Form.Item>
-              </Col>
-              <Col span={6}>
-                <Form.Item name="validUntil" label={<span style={{ fontWeight: 600 }}>Valid Until</span>}>
-                  <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            <Row gutter={16}>
-              <Col span={8}>
-                <Form.Item name="divisionId" label={<span style={{ fontWeight: 600 }}>Division</span>}>
-                  <Select placeholder="Select division..." allowClear options={divisions.map((d) => ({ value: d.id, label: `${d.code ? `[${d.code}] ` : ''}${d.name}` }))} />
-                </Form.Item>
-              </Col>
-              <Col span={8}>
-                <Form.Item name="warehouseId" label={<span style={{ fontWeight: 600 }}>Target Store</span>}>
-                  <Select placeholder="Select warehouse..." allowClear options={warehouses.map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
-                </Form.Item>
-              </Col>
-              <Col span={8}>
-                <Form.Item name="purchaseType" label={<span style={{ fontWeight: 600 }}>Origin</span>} initialValue="LOCAL">
-                  <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Row gutter={20}>
-              <Col xs={24} md={8}>
-                <Form.Item name="deliveryLeadTimeDays" label="Lead Time (Days)">
-                  <InputNumber min={0} precision={0} style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={16}>
-                <Form.Item name="paymentTerms" label="Payment Terms">
-                  <Input maxLength={100} placeholder="Enter supplier payment terms" />
-                </Form.Item>
-              </Col>
-            </Row>
-          </Card>
-
-          <ERPLineItems
-            companyId={companyId}
-            value={quoteLineItems}
-            onChange={setQuoteLineItems}
-            context="purchase"
-            isPurchasable={true}
-            divisionId={quoteForm.getFieldValue('divisionId')}
-            warehouseId={quoteForm.getFieldValue('warehouseId')}
-            label="Quoted Line Items (Enter supplier unit rates)"
-            showAvailability={false}
-          />
-        </Form>
+          <Form.Item label="Request for quotation"><Input readOnly value={targetRfqForQuote?.rfqCode} /></Form.Item>
+        </EngineeringSheetForm>
       </DraggableResizableModal>
     </div>
   );

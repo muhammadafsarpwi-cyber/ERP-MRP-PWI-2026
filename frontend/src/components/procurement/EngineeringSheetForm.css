@@ -1,0 +1,198 @@
+.erp-draggable-modal-title-text > div:has(.sheet-title) { flex-shrink: 1 !important; min-width: 0; }
+.sheet-title { min-width: 0; }
+.sheet-title > div { overflow: hidden; text-overflow: ellipsis; }
+.sheet-title > div:first-child { white-space: normal; }
+.engineering-sheet {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  color: var(--sheet-text);
+}
+.engineering-sheet h3,
+.engineering-sheet .ant-form-item-label > label,
+.sheet-lines .ant-table-row > td::before {
+  color: var(--sheet-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  line-height: 1.5;
+}
+.engineering-sheet h3 {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin: 0 0 20px;
+  color: var(--sheet-text);
+}
+.engineering-sheet h3::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--sheet-border);
+}
+.sheet-section {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.sheet-section h3 { flex: 1 1 230px; margin: 0; }
+.sheet-section .ant-form-item { margin: 0; min-width: 175px; }
+.sheet-section .ant-form-item-row { flex-direction: row; align-items: center; gap: 12px; }
+.sheet-section .ant-form-item-row > .ant-form-item-label { width: auto; padding: 0; }
+.sheet-section .ant-form-item-row > .ant-form-item-control { width: auto; flex: 1; }
+.sheet-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 24px;
+  margin-bottom: 24px;
+}
+.sheet-fields .ant-form-item { margin: 0; min-width: 0; }
+.sheet-fields .ant-form-item-label { padding-bottom: 6px; }
+.sheet-fields :is(.ant-picker, .ant-input-number) { width: 100%; }
+.sheet-fields :is(input.ant-input, .ant-picker, .ant-input-number, .ant-select-selector, .ant-segmented) {
+  min-height: 42px;
+  border-radius: 8px;
+}
+.sheet-fields .ant-form-item:focus-within :is(input.ant-input, .ant-picker, .ant-input-number, .ant-select-selector) {
+  border-color: var(--sheet-focus) !important;
+  box-shadow: 0 0 0 3px var(--sheet-warm) !important;
+}
+.sheet-fields .sheet-deadline { grid-column: 1 / -1; }
+.sheet-deadline .ant-picker { background: var(--sheet-warm); border-color: var(--sheet-gold); }
+.sheet-note { font-size: 12px; color: var(--sheet-muted); margin: -12px 0 20px; }
+.sheet-lines { margin-bottom: 24px; min-width: 0; }
+.sheet-lines .erp-scan-bar-container,
+.sheet-lines .erp-scan-bar-container + div > div > div {
+  background: var(--sheet-tint) !important;
+  border: 1px solid var(--sheet-border) !important;
+  border-radius: 8px !important;
+}
+.sheet-lines .erp-scan-bar-container .anticon,
+.sheet-lines .erp-scan-bar-container + div > div > div > span { color: var(--sheet-muted) !important; }
+.sheet-lines .erp-scan-bar-container + div > div { flex-wrap: wrap; }
+.sheet-lines .ant-table-wrapper + div > div:last-child {
+  min-width: min(100%, 360px) !important;
+  background: var(--sheet-tint) !important;
+  border-color: var(--sheet-border) !important;
+}
+.sheet-lines .ant-table-wrapper + div > div:last-child :is(.ant-typography:not(.ant-typography-secondary), div) {
+  color: var(--sheet-text) !important;
+}
+/* Replace the shared editor's single quantity total when units differ. */
+.sheet-mixed .ant-table-wrapper + div > div:last-child > div:nth-last-child(3) { display: none !important; }
+.sheet-quantities { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 20px; margin-top: 12px; }
+.sheet-lines .ant-table-wrapper + div .ant-btn-primary {
+  background: var(--sheet-accent) !important;
+  border-color: var(--sheet-accent) !important;
+  color: var(--sheet-solid) !important;
+  border-radius: 8px !important;
+}
+
+/* Keep ERPLineItems in charge of scanner, validation, packaging and totals.
+   Its purchase columns are item, code, packages, quantity, rate, optional
+   discount and tax, amount and remove. The code moves into the stock row. */
+.sheet-lines .ant-table-content > table { display: block; width: 100% !important; }
+.sheet-lines .ant-table-content colgroup,
+.sheet-lines .ant-table-measure-row { display: none; }
+.sheet-lines .ant-table-thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.sheet-lines .ant-table-tbody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; counter-reset: line; }
+.sheet-lines .ant-table-tbody > tr.ant-table-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 155px 140px 140px 38px;
+  gap: 12px;
+  align-items: start;
+  padding: 16px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 12px;
+  background: var(--sheet-paper);
+  counter-increment: line;
+}
+.sheet-lines .ant-table-tbody > tr.ant-table-row:focus-within { border-color: var(--sheet-gold); }
+.sheet-lines tr.ant-table-row::before {
+  content: counter(line, decimal-leading-zero);
+  color: var(--sheet-muted);
+  font-weight: 600;
+  margin-top: 32px;
+  grid-area: 1 / 1;
+}
+.sheet-lines .ant-table-tbody > tr.ant-table-row > td {
+  border: 0;
+  background: transparent !important;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+}
+.sheet-lines .ant-table-row > td::before { display: block; margin-bottom: 6px; }
+.sheet-lines .ant-table-row > td:first-child,
+.sheet-lines .ant-table-row > td:first-child > div { display: contents; }
+.sheet-lines .ant-table-row > td:first-child::before { content: 'Item'; grid-area: 1 / 2; }
+.sheet-lines .ant-table-row > td:first-child > div > .ant-select {
+  grid-area: 1 / 2;
+  margin-top: 22px;
+  min-width: 0;
+  font-weight: 600;
+}
+.sheet-lines .ant-table-row > td:first-child > div > div:last-child { grid-column: 2 / -1; grid-row: 3; }
+.sheet-lines .ant-table-row > td:nth-child(2),
+.sheet-lines .ant-table-row > td:nth-child(3):not(:has(input)) { display: none; }
+.sheet-lines .ant-table-row > td:nth-child(3) { grid-area: 2 / 2; }
+.sheet-lines .ant-table-row > td:nth-child(3)::before { content: 'Packages'; }
+.sheet-lines .ant-table-row > td:nth-child(4) { grid-area: 1 / 3; }
+.sheet-lines .ant-table-row > td:nth-child(4)::before { content: 'Quantity'; }
+.sheet-lines .ant-table-row > td:nth-child(5) { grid-area: 1 / 4; }
+.sheet-lines .ant-table-row > td:nth-child(5)::before { content: 'Rate (PKR)'; }
+.sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(6) { grid-area: 2 / 3; }
+.sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(6)::before { content: 'Discount %'; }
+.sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(7) { grid-area: 2 / 4; }
+.sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(7)::before { content: 'Tax %'; }
+.sheet-lines .ant-table-row > td:nth-last-child(2) { grid-area: 1 / 5; overflow-wrap: anywhere; }
+.sheet-lines .ant-table-row > td:nth-last-child(2)::before { content: 'Amount (PKR)'; }
+.sheet-lines .ant-table-row > td:nth-last-child(2) > span {
+  display: block;
+  padding-top: 10px;
+  color: var(--sheet-text) !important;
+  white-space: normal !important;
+}
+.sheet-lines .ant-table-row > td:last-child { grid-area: 1 / 6; margin-top: 22px; }
+.sheet-lines .ant-table-row :is(.ant-input-number-group-wrapper, .ant-input-number) { min-width: 0 !important; }
+.sheet-stock {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  color: var(--sheet-muted);
+  border-top: 1px solid var(--sheet-border);
+  padding-top: 12px;
+}
+.sheet-stock > span:first-child { margin-right: auto; overflow-wrap: anywhere; }
+.sheet-pill { border: 1px solid; border-radius: 99px; padding: 3px 10px; font-size: 11px; letter-spacing: .06em; }
+
+@container (max-width: 880px) {
+  .sheet-lines .ant-table-tbody > tr.ant-table-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sheet-lines tr.ant-table-row::before { grid-area: 1 / 1; margin: 0; }
+  .sheet-lines .ant-table-row > td:first-child::before,
+  .sheet-lines .ant-table-row > td:first-child > div > .ant-select { grid-area: 2 / 1 / auto / -1; }
+  .sheet-lines .ant-table-row > td:first-child > div > div:last-child { grid-area: 6 / 1 / auto / -1; }
+  .sheet-lines .ant-table-row > td:nth-child(4) { grid-area: 3 / 1; }
+  .sheet-lines .ant-table-row > td:nth-child(5) { grid-area: 3 / 2; }
+  .sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(6) { grid-area: 4 / 1; }
+  .sheet-lines:not(.sheet-rfq) .ant-table-row > td:nth-child(7) { grid-area: 4 / 2; }
+  .sheet-lines .ant-table-row > td:nth-child(3) { grid-area: 5 / 1; }
+  .sheet-lines .ant-table-row > td:nth-last-child(2) { grid-area: 5 / 2; }
+  .sheet-lines .ant-table-row > td:last-child { grid-area: 1 / 2; margin: 0; justify-self: end; }
+}
+@container (max-width: 620px) {
+  .sheet-fields { grid-template-columns: minmax(0, 1fr); }
+  .sheet-lines .erp-scan-bar-container { flex-wrap: wrap; }
+  .sheet-lines .erp-scan-bar-container .ant-input-affix-wrapper { flex-basis: 100% !important; }
+}
