@@ -566,7 +566,22 @@ function ReportWorkspace({ scope, can }: {
   }, [selectedDivision, restricted, authorizedIds]);
   const [searchNavText, setSearchNavText] = useState<string>('');
   const [tableSearchText, setTableSearchText] = useState<string>('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('pwi.reports.libraryCollapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const libraryAction = sidebarCollapsed ? 'Expand Report Library' : 'Collapse Report Library';
+  const toggleLibrary = () => {
+    setSidebarCollapsed(!sidebarCollapsed);
+    try {
+      localStorage.setItem('pwi.reports.libraryCollapsed', String(!sidebarCollapsed));
+    } catch {
+      // The rail still works when browser storage is disabled.
+    }
+  };
   const [expandedNavGroups, setExpandedNavGroups] = useState<Record<ReportCategoryKey, boolean>>({
     production: true,
     sales: false,
@@ -2913,14 +2928,6 @@ function ReportWorkspace({ scope, can }: {
           =================================================== */}
       <div className="reports-master-topbar no-print">
         <div className="reports-topbar-left">
-          <Tooltip title={sidebarCollapsed ? 'Show Reports Menu' : 'Hide Reports Menu (Full Width)'}>
-            <Button
-              icon={sidebarCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={() => setSidebarCollapsed((c) => !c)}
-              className="reports-icon-btn"
-              aria-label="Toggle reports sidebar"
-            />
-          </Tooltip>
           <div className="reports-topbar-icon-box">
             {reportMeta.icon}
           </div>
@@ -3006,10 +3013,23 @@ function ReportWorkspace({ scope, can }: {
           =================================================== */}
       <div className={`reports-layout-grid ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
         {/* Left Navigation Sidebar */}
-        {!sidebarCollapsed && (
-          <div className="reports-nav-sidebar no-print" role="navigation" aria-label="Reports">
-            <div className="reports-nav-heading">Report Library</div>
-            <div className="reports-nav-search">
+        <nav className="reports-nav-sidebar no-print" aria-label="Report Library">
+          <div className="reports-nav-heading">
+            {!sidebarCollapsed && <span>Report Library</span>}
+            <Tooltip title={libraryAction} placement="right">
+              <Button
+                type="text"
+                className="reports-library-toggle"
+                icon={sidebarCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                onClick={toggleLibrary}
+                aria-label={libraryAction}
+                aria-expanded={!sidebarCollapsed}
+                aria-controls="reports-library-list"
+              />
+            </Tooltip>
+          </div>
+          <div className="reports-nav-list" id="reports-library-list">
+            <div className="reports-nav-search" hidden={sidebarCollapsed}>
               <Input
                 aria-label="Search reports"
                 placeholder="Search reports..."
@@ -3021,12 +3041,11 @@ function ReportWorkspace({ scope, can }: {
             </div>
 
             {(() => {
-              const q = reportText(searchNavText).toLowerCase();
+              const q = sidebarCollapsed ? '' : reportText(searchNavText).toLowerCase();
               const navGroups: Array<{
                 key: ReportCategoryKey;
                 label: string;
                 icon: React.ReactNode;
-                highlight?: boolean;
                 items: Array<{
                   id: ReportId;
                   label: string;
@@ -3039,7 +3058,6 @@ function ReportWorkspace({ scope, can }: {
                     key: 'production',
                     label: 'PRODUCTION (MRP)',
                     icon: <RocketOutlined />,
-                    highlight: true,
                     items: [
                       { id: 'prod_daily', label: 'Daily Production', icon: <CalendarOutlined />, badge: productionEntries.length, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_daily'); setGroupBy('day'); setDetailMode('detailed'); } },
                       { id: 'prod_machine', label: 'Machine-wise', icon: <ToolOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_machine'); setGroupBy('machine'); setDetailMode('summary'); } },
@@ -3104,38 +3122,47 @@ function ReportWorkspace({ scope, can }: {
 
                 return (
                   <div key={group.key} className="reports-nav-group">
-                    <button
-                      type="button"
-                      className={`reports-nav-group-header ${group.highlight ? 'prod-highlight' : ''}`}
-                      aria-expanded={isOpen}
-                      onClick={() => toggleNavGroup(group.key)}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        {group.icon} {group.label}
-                      </span>
-                      {isOpen ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
-                    </button>
-                    {isOpen && visibleItems.map((item) => (
-                      <button type="button" data-report-id={item.id}
-                        aria-current={selectedReport === item.id ? 'page' : undefined}
-                        key={item.id}
-                        className={`reports-nav-item ${selectedReport === item.id ? 'active' : ''}`}
-                        onClick={item.onClick}
+                    <Tooltip placement="right" title={sidebarCollapsed ? group.label : null}>
+                      <button
+                        type="button"
+                        className="reports-nav-group-header"
+                        aria-label={group.label}
+                        aria-expanded={isOpen}
+                        onClick={() => toggleNavGroup(group.key)}
                       >
-                        <span className="reports-nav-label">
-                          {item.icon} <span>{item.label}</span>
-                        </span>
-                        {item.badge !== undefined && (
-                          <span className="reports-nav-badge">{item.badge}</span>
+                        <span className="reports-nav-icon">{group.icon}</span>
+                        {!sidebarCollapsed && (
+                          <>
+                            <span className="reports-nav-category">{group.label}</span>
+                            {isOpen ? <DownOutlined /> : <RightOutlined />}
+                          </>
                         )}
                       </button>
+                    </Tooltip>
+                    {isOpen && visibleItems.map((item) => (
+                      <Tooltip key={item.id} placement="right" title={sidebarCollapsed ? item.label : null}>
+                        <button
+                          type="button"
+                          data-report-id={item.id}
+                          aria-label={item.label}
+                          aria-current={selectedReport === item.id ? 'page' : undefined}
+                          className={selectedReport === item.id ? 'reports-nav-item active' : 'reports-nav-item'}
+                          onClick={item.onClick}
+                        >
+                          <span className="reports-nav-icon">{item.icon}</span>
+                          {!sidebarCollapsed && <span className="reports-nav-label">{item.label}</span>}
+                          {!sidebarCollapsed && item.badge !== undefined && (
+                            <span className="reports-nav-badge">{item.badge}</span>
+                          )}
+                        </button>
+                      </Tooltip>
                     ))}
                   </div>
                 );
               });
             })()}
           </div>
-        )}
+        </nav>
 
         {/* Right Main Content Workspace */}
         <div className="reports-main-workspace" id="printable-report-area">
@@ -3470,11 +3497,12 @@ function ReportWorkspace({ scope, can }: {
               <div className="reports-exec-global-dept-bar no-print">
                 <div className="reports-exec-global-dept-label">
                   <ApartmentOutlined style={{ color: 'var(--report-colorPrimary)', fontSize: 15 }} />
-                  <span>Department:</span>
+                  <span>Department</span>
                 </div>
                 <div className="reports-exec-pills-row">
                   <button
                     type="button"
+                    aria-pressed={machineDeptFilter === 'all'}
                     className={`reports-exec-global-pill ${machineDeptFilter === 'all' ? 'active' : ''}`}
                     onClick={() => setMachineDeptFilter('all')}
                   >
@@ -3484,6 +3512,7 @@ function ReportWorkspace({ scope, can }: {
                     <button
                       key={d}
                       type="button"
+                      aria-pressed={machineDeptFilter.toLowerCase() === d.toLowerCase()}
                       className={`reports-exec-global-pill ${machineDeptFilter.toLowerCase() === d.toLowerCase() ? 'active' : ''}`}
                       onClick={() => setMachineDeptFilter(d)}
                     >
