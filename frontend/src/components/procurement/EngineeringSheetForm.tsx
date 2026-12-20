@@ -80,7 +80,9 @@ async function readStock(itemId: string, warehouseId: string | undefined, signal
   return uomCode ? { physicalStock: Number(physicalStock.toFixed(6)), uomCode } : null;
 }
 
-function StockHint({ line, warehouse, date }: { line: ERPLine; warehouse?: string; date: string }) {
+export function StockHint({ line, warehouse, date }: {
+  line: Pick<ERPLine, 'itemId' | 'itemCode' | 'uomCode' | 'quantity'>; warehouse?: string; date: string;
+}) {
   const { token } = theme.useToken();
   const [stock, setStock] = useState<Stock | null>();
   useEffect(() => {

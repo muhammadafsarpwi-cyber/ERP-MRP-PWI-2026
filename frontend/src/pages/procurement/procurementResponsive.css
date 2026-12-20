@@ -29,9 +29,4 @@
     flex-wrap: wrap;
     gap: 8px;
   }
-
-  .proc-modal-table-wrap {
-    width: 100%;
-    overflow-x: auto;
-  }
 }

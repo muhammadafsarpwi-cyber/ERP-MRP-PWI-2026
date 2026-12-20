@@ -1,17 +1,17 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import {
-  Alert, Table, Button, Checkbox, Dropdown, Input, Select, DatePicker, App, Modal, Tooltip,
-  Row, Col, Form, InputNumber, Tag, Badge, Progress, Spin, Card, Space, Segmented, theme,
+  Table, Button, Checkbox, Dropdown, Select, DatePicker, App, Modal, Tooltip,
+  Row, Col, Form, Tag, Progress, Spin, Card, theme,
   Typography,
 } from 'antd';
 import {
   PlusOutlined, ReloadOutlined, FileTextOutlined, PrinterOutlined,
-  DeleteOutlined, EditOutlined, EyeOutlined, SearchOutlined,
+  DeleteOutlined, EditOutlined, EyeOutlined,
   ShoppingCartOutlined, SyncOutlined, MailOutlined, InfoCircleOutlined,
-  CloseOutlined, CheckOutlined, FilterOutlined, CalendarOutlined,
-  CameraOutlined, SoundOutlined, SaveOutlined, WarningOutlined,
-  BarcodeOutlined, CarOutlined, WalletOutlined, UserOutlined,
+  FilterOutlined, CalendarOutlined,
+  WarningOutlined,
+  CarOutlined, WalletOutlined, UserOutlined,
   ClearOutlined, ApartmentOutlined, SafetyCertificateOutlined,
   ShopOutlined, CheckCircleOutlined, GlobalOutlined, WhatsAppOutlined,
   DownloadOutlined, DownOutlined, FileExcelOutlined, FilePdfOutlined, NumberOutlined,
@@ -20,8 +20,9 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { useItemScan } from '../../components/shared/itemScan';
-import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import { ProcurementAdminActions, ProcurementDocActions, useProcurementErrorDialog } from '../../components/procurement/procurementActions';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { PurchaseOrderSheetForm, PurchaseOrderSheetTitle, type PoSheetLine as PurchaseOrderLineForm } from '../../components/procurement/PurchaseOrderSheetForm';
 import ProcurementSaveSuccess from '../../components/procurement/ProcurementSaveSuccess';
 import PoSaveConfirmSummary, { PoSaveSummary } from '../../components/procurement/PoSaveConfirmSummary';
 import { divisionPoPrefix } from '../../utils/poNumber';
@@ -100,22 +101,6 @@ function repriceLines(lines: PurchaseOrderLineForm[], currency?: string): Purcha
     const unitPrice = currency === 'PKR' ? (current || known) : (current === known ? 0 : current);
     return unitPrice === current ? line : { ...line, unitPrice, lineTotal: (Number(line.quantity) || 0) * unitPrice };
   });
-}
-
-interface PurchaseOrderLineForm {
-  id: string;
-  itemId?: string;
-  itemCode?: string;
-  itemName?: string;
-  uomId?: string;
-  uomCode?: string;
-  uomName?: string;
-  quantity: number;
-  /** Last known rate of the item, always in PKR. */
-  previousRate?: number;
-  unitPrice: number;
-  gstPercent: number;
-  lineTotal: number;
 }
 
 /**
@@ -490,21 +475,25 @@ const PurchaseOrderManagement: React.FC = () => {
   const [editingItem, setEditingItem] = useState<PurchaseOrder | null>(null);
   const [viewingItem, setViewingItem] = useState<PurchaseOrder | null>(null);
   const [form] = Form.useForm();
-  const [scanSkuInput, setScanSkuInput] = useState('');
-  const [scanCamera, setScanCamera] = useState(false);
   const [lines, setLines] = useState<PurchaseOrderLineForm[]>([]);
   const [formDiscount, setFormDiscount] = useState<number>(0);
+  /** An order stores one tax rate for all of its lines. */
+  const [formTaxRate, setFormTaxRate] = useState<number>(getDefaultPurchaseTaxRate);
   const [originFilter, setOriginFilter] = useState<'ALL' | 'LOCAL' | 'IMPORT'>('ALL');
   const [importTrackPo, setImportTrackPo] = useState<any | null>(null);
   const [modalOrigin, setModalOrigin] = useState<'LOCAL' | 'IMPORT'>('LOCAL');
   const [linkedPrId, setLinkedPrId] = useState<string | undefined>(undefined);
   const [linkedQtId, setLinkedQtId] = useState<string | undefined>(undefined);
   const watchedDivisionId = Form.useWatch('divisionId', form);
+  const watchedWarehouseId: string = Form.useWatch('warehouseId', form) || '';
+  // The visible field decides the warehouse, so a cleared field never saves an earlier one.
+  useEffect(() => {
+    if (modalVisible && selectedWarehouseId !== watchedWarehouseId) setSelectedWarehouseId(watchedWarehouseId);
+  }, [modalVisible, selectedWarehouseId, watchedWarehouseId]);
   const watchedCurrencyCode: string | undefined = Form.useWatch('currencyCode', form);
   const watchedExchangeRate = Number(Form.useWatch('exchangeRate', form)) || 0;
   // Undefined until a currency is chosen for an import order.
   const orderCurrency = modalOrigin === 'IMPORT' ? watchedCurrencyCode : 'PKR';
-  const currencyLabel = orderCurrency === 'PKR' ? 'Rs' : orderCurrency || '';
   /** Last purchase rate, else item cost, in PKR. Undefined when neither is known. */
   const knownPkrRate = (itemId?: string): number | undefined => {
     const item = itemsCatalog.find((it) => it.id === itemId);
@@ -601,6 +590,16 @@ const PurchaseOrderManagement: React.FC = () => {
     () => formWarehouses.filter((w) => warehouseBelongsToDivision(w, watchedDivisionId)),
     [formWarehouses, watchedDivisionId, warehouseBelongsToDivision],
   );
+
+  const warehouseLabel = (w: { warehouseCode?: string; name?: string; warehouseName?: string }) =>
+    [w.warehouseCode, w.name || w.warehouseName].filter(Boolean).join(' · ');
+
+  /** Clear a warehouse of another division. Select the store when the division has only one. */
+  const alignWarehouse = (divisionId?: string) => {
+    const matching = formWarehouses.filter((w) => warehouseBelongsToDivision(w, divisionId));
+    if (matching.some((w) => w.id === form.getFieldValue('warehouseId'))) return;
+    form.setFieldValue('warehouseId', matching.length === 1 ? matching[0].id : undefined);
+  };
 
   const filteredRequisitions = useMemo(
     () => requisitionsList.filter((r) => requisitionBelongsToDivision(r, watchedDivisionId)),
@@ -1206,6 +1205,7 @@ const PurchaseOrderManagement: React.FC = () => {
       updates.supplierBillNo = `QT/${q.quotationCode}`;
       updates.notes = `Generated from Quotation ${q.quotationCode} [RFQ: ${q.rfqCode || 'N/A'}]`;
       form.setFieldsValue(updates);
+      if (warehouses.length) alignWarehouse(form.getFieldValue('divisionId'));
 
       if (q.lines && Array.isArray(q.lines) && q.lines.length > 0) {
         const mappedLines: PurchaseOrderLineForm[] = q.lines.map((l: any, idx: number) => {
@@ -1297,6 +1297,7 @@ const PurchaseOrderManagement: React.FC = () => {
       }
       updates.notes = `Generated from PR ${pr.requisitionCode}: ${pr.title || ''}`;
       form.setFieldsValue(updates);
+      if (warehouses.length) alignWarehouse(form.getFieldValue('divisionId'));
 
       if (pr.lines && Array.isArray(pr.lines) && pr.lines.length > 0) {
         const mappedLines: PurchaseOrderLineForm[] = pr.lines.map((l: any, idx: number) => {
@@ -1407,6 +1408,7 @@ const PurchaseOrderManagement: React.FC = () => {
       notes: draft?.title || '',
     });
     setFormDiscount(0);
+    setFormTaxRate(getDefaultPurchaseTaxRate());
     setLines(draft?.lines.map((line, index) => ({
       ...line,
       id: `new-planner-line-${index + 1}`,
@@ -1475,11 +1477,13 @@ const PurchaseOrderManagement: React.FC = () => {
       discountPercent: record.discountPercent || 0,
       notes: record.notes || '',
     });
-    setFormDiscount(record.discountPercent || 0);
+    setFormDiscount(Number(record.discountPercent) || 0);
+    setFormTaxRate(Number(record.taxPercent ?? getDefaultPurchaseTaxRate()));
 
     try {
       const res = await apiService.get<any>(`/procurement/orders/${record.id}`);
       const poData = res.data || res;
+      if (poData?.taxPercent != null) setFormTaxRate(Number(poData.taxPercent));
       const fetchedWhId = poData?.warehouseId || poData?.warehouse?.id || poData?.lines?.[0]?.warehouseId || whId;
       if (poData?.warehouseId || poData?.warehouse?.id || poData?.lines?.[0]?.warehouseId) {
         setSelectedWarehouseId(fetchedWhId);
@@ -1657,8 +1661,8 @@ const PurchaseOrderManagement: React.FC = () => {
   }, [lines]);
 
   const gstAmount = useMemo(() => {
-    return (subtotal * 18) / 100;
-  }, [subtotal]);
+    return (subtotal * formTaxRate) / 100;
+  }, [subtotal, formTaxRate]);
 
   const discountAmount = useMemo(() => {
     return (subtotal * (Number(formDiscount) || 0)) / 100;
@@ -1708,6 +1712,7 @@ const PurchaseOrderManagement: React.FC = () => {
           },
         ]);
         setFormDiscount(0);
+        setFormTaxRate(getDefaultPurchaseTaxRate());
         message.info('Form cleared');
       },
     });
@@ -1861,7 +1866,7 @@ const PurchaseOrderManagement: React.FC = () => {
           ? dayjs(values.expectedDeliveryDate).format('YYYY-MM-DD')
           : (isImport && values.etaDate ? dayjs(values.etaDate).format('YYYY-MM-DD') : undefined),
         paymentTerms: values.supplierBillNo || '',
-        taxPercent: 18,
+        taxPercent: formTaxRate,
         discountPercent: formDiscount,
         notes: values.notes || '',
         currencyCode,
@@ -2826,678 +2831,89 @@ const PurchaseOrderManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* 5. Create / Edit Purchase Order Modal (Draggable, Resizable, Minimizable, Maximizable) */}
-      <DraggableResizableModal
+      {/* 5. Create / Edit Purchase Order sheet */}
+      <EngineeringSheetModal
         open={modalVisible}
         onCancel={handleCrossCloseClick}
-        footer={null}
         width={1160}
-        height={740}
-        wrapClassName="po-modal"
-        title={
-          <span>
-            <PlusOutlined style={{ marginRight: 6 }} /> {editingItem ? 'Edit Purchase Order' : 'New Purchase Order'}
-          </span>
-        }
-        infoTooltip="Fill out division, supplier, dates and products to draft purchase order"
+        height={800}
+        title={<PurchaseOrderSheetTitle form={form} editing={Boolean(editingItem)} />}
+        minimizedTitle="Purchase Order"
+        footer={[
+          <Button key="clear" type="text" onClick={handleClearFormClick}>Clear Form</Button>,
+          <Button key="cancel" onClick={handleCrossCloseClick}>Cancel</Button>,
+          <Button key="save" type="primary" onClick={handleSaveClick} style={{ fontWeight: 600 }}>
+            {editingItem ? 'Update Purchase Order' : 'Save Purchase Order'}
+          </Button>,
+        ]}
         destroyOnHidden
       >
-        <div className="po-modal-body">
-          {editingItem && String(editingItem.status || 'DRAFT').toUpperCase() !== 'DRAFT' && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 14 }}
-              message="Admin Override Mode"
-              description="Editing a confirmed document will recalculate order totals and receiving balances. Line quantities cannot be reduced below already received quantities. This override is recorded in the audit log."
-            />
-          )}
-          <Form
-            form={form}
-            layout="vertical"
-            onValuesChange={(changed) => {
-              if ('divisionId' in changed) {
-                const nextDivId = changed.divisionId as string | undefined;
-                void suggestPoNumber(nextDivId);
-                const matchingWhs = formWarehouses.filter((w) => warehouseBelongsToDivision(w, nextDivId));
-                const curWhId = form.getFieldValue('warehouseId') || selectedWarehouseId;
-                const stillValid = Boolean(curWhId && matchingWhs.some((w) => w.id === curWhId));
-                if (!stillValid) {
-                  if (matchingWhs.length === 1) {
-                    const autoId = matchingWhs[0].id;
-                    setSelectedWarehouseId(autoId);
-                    form.setFieldsValue({ warehouseId: autoId });
-                    void fetchStockBalances(autoId);
-                  } else {
-                    setSelectedWarehouseId('');
-                    form.setFieldsValue({ warehouseId: undefined });
-                  }
-                }
-                if (linkedPrId) {
-                  const linkedPr = requisitionsList.find((r) => r.id === linkedPrId);
-                  if (linkedPr && !requisitionBelongsToDivision(linkedPr, nextDivId)) {
-                    setLinkedPrId(undefined);
-                  }
-                }
-              }
-            }}
-          >
-            <Form.Item
-              name="poCode"
-              label={<span style={{ fontWeight: 600 }}><FileTextOutlined style={{ marginRight: 4 }} /> PO Number</span>}
-              extra={editingItem
-                ? 'Edit the number if needed. It must be unique within the company.'
-                : 'Suggested from the division (PO-<DIV>-YYYY-XXXX). You can change any part of it; leave blank to number it automatically.'}
-              rules={[{ max: 50, message: 'PO Number can be at most 50 characters' }]}
-              normalize={(v: string) => (typeof v === 'string' ? v.toUpperCase() : v)}
-            >
-              <Input
-                placeholder="PO-SPD-2026-0001"
-                maxLength={50}
-                allowClear
-                style={{ fontFamily: 'monospace', fontWeight: 700, maxWidth: 360 }}
-                suffix={poNumberSuggesting ? <Spin size="small" /> : null}
-                onChange={(e) => {
-                  poNumberEditedRef.current = Boolean(e.target.value.trim());
-                  if (!poNumberEditedRef.current && !editingItem) void suggestPoNumber(form.getFieldValue('divisionId'));
-                }}
-              />
-            </Form.Item>
-            {/* Auto-load Reference Selector Card */}
-            {!editingItem && (
-              <div
-                style={{
-                  background: 'rgba(56, 189, 248, 0.05)',
-                  border: '1px solid rgba(56, 189, 248, 0.25)',
-                  borderRadius: 8,
-                  padding: '12px 16px',
-                  marginBottom: 16,
-                }}
-              >
-                <Row gutter={16} align="middle">
-                  <Col span={12}>
-                    <Form.Item
-                      label={
-                        <span style={{ fontWeight: 700, color: '#38bdf8' }}>
-                          <CheckCircleOutlined style={{ marginRight: 6 }} />
-                          Link Winning Vendor Quotation (Auto-fill Vendor, Items & Rates)
-                        </span>
-                      }
-                      style={{ marginBottom: 0 }}
-                    >
-                      <Select
-                        allowClear
-                        showSearch
-                        placeholder="Select quotation (e.g. QT-2026-0001)..."
-                        optionFilterProp="label"
-                        onChange={handleQuotationSelect}
-                        options={quotationsList.map((q) => ({
-                          value: q.id,
-                          label: `${q.quotationCode} — ${q.supplier?.name || q.supplierName || 'Vendor'} [PKR ${formatDecimal(q.totalAmount || 0)}] (${q.status})`,
-                        }))}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col span={12}>
-                    <Form.Item
-                      label={
-                        <span style={{ fontWeight: 700, color: '#10b981' }}>
-                          <FileTextOutlined style={{ marginRight: 6 }} />
-                          Or Link Approved Requisition (PR)
-                        </span>
-                      }
-                      style={{ marginBottom: 0 }}
-                    >
-                      <Select
-                        allowClear
-                        showSearch
-                        value={linkedPrId}
-                        placeholder="Select PR for selected division..."
-                        optionFilterProp="label"
-                        onChange={handleRequisitionSelect}
-                        options={filteredRequisitions.map((r) => ({
-                          value: r.id,
-                          label: `${r.requisitionCode}${r.title ? ` — ${r.title}` : ''} [${r.status}]`,
-                        }))}
-                      />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              </div>
-            )}
-
-            <Row gutter={24}>
-              {/* Left Column Fields */}
-              <Col span={12}>
-                <Form.Item
-                  name="divisionId"
-                  label={
-                    <span>
-                      <ApartmentOutlined style={{ color: '#10b981', marginRight: 4 }} /> Division *
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Please select division' }]}
-                  initialValue={divisions[0]?.id || 'div-wd'}
-                >
-                  <Select
-                    showSearch
-                    placeholder="Select division..."
-                    optionFilterProp="children"
-                  >
-                    {formDivisions.map((d) => (
-                      <Select.Option key={d.id} value={d.id}>
-                        {d.name} {d.code ? `(${d.code})` : ''}
-                      </Select.Option>
-                    ))}
-                  </Select>
-                </Form.Item>
-
-                <Form.Item
-                  name="supplierId"
-                  label={
-                    <span>
-                      <CarOutlined style={{ color: '#10b981', marginRight: 4 }} /> Supplier *
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Please select a supplier' }]}
-                >
-                  <Select
-                    showSearch
-                    placeholder="Search supplier..."
-                    optionFilterProp="label"
-                    options={suppliers.map((s) => ({ value: s.id, label: `${s.supplierCode} — ${s.name}` }))}
-                  />
-                </Form.Item>
-
-                <Form.Item
-                  name="supplierBillNo"
-                  label={
-                    <span>
-                      <FileTextOutlined style={{ color: '#10b981', marginRight: 4 }} /> Supplier Bill No (their invoice no)
-                    </span>
-                  }
-                >
-                  <Input placeholder="e.g. SUP/2026/0421" />
-                </Form.Item>
-
-                <Form.Item
-                  name="paymentDue"
-                  label={
-                    <span>
-                      <CalendarOutlined style={{ color: '#10b981', marginRight: 4 }} /> Payment Due (blank = supplier credit days)
-                    </span>
-                  }
-                >
-                  <DatePicker format="MM/DD/YYYY" placeholder="mm/dd/yyyy" style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-
-              {/* Right Column Fields */}
-              <Col span={12}>
-                <Form.Item
-                  name="orderDate"
-                  label={
-                    <span>
-                      <CalendarOutlined style={{ color: '#10b981', marginRight: 4 }} /> Date *
-                    </span>
-                  }
-                  rules={[{ required: true, message: 'Order date is required' }]}
-                >
-                  <DatePicker format="MM/DD/YYYY" placeholder="mm/dd/yyyy" style={{ width: '100%' }} />
-                </Form.Item>
-
-                <Form.Item
-                  name="expectedDeliveryDate"
-                  label={
-                    <span>
-                      <CarOutlined style={{ color: '#10b981', marginRight: 4 }} /> Expected Delivery
-                    </span>
-                  }
-                >
-                  <DatePicker format="MM/DD/YYYY" placeholder="mm/dd/yyyy" style={{ width: '100%' }} />
-                </Form.Item>
-
-                <Form.Item
-                  name="discountPercent"
-                  label={
-                    <span>
-                      ✂ Discount (post-tax, off the bill)
-                    </span>
-                  }
-                >
-                  <InputNumber
-                    min={0}
-                    max={100}
-                    style={{ width: '100%' }}
-                    value={formDiscount}
-                    onChange={(v) => setFormDiscount(Number(v) || 0)}
-                  />
-                </Form.Item>
-
-                <Form.Item
-                  name="warehouseId"
-                  label={
-                    <span>
-                      <ShopOutlined style={{ color: '#10b981', marginRight: 4 }} /> Target Warehouse / Store (WH)
-                    </span>
-                  }
-                >
-                  <Select
-                    allowClear
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select warehouse / store..."
-                    options={filteredWarehouses.map((w) => ({
-                      value: w.id,
-                      label: `${w.name || (w as any).warehouseName} (${w.warehouseCode})`,
-                    }))}
-                    value={selectedWarehouseId || undefined}
-                    onChange={(val) => {
-                      setSelectedWarehouseId(val || '');
-                      form.setFieldsValue({ warehouseId: val || undefined });
-                      if (val) void fetchStockBalances(val);
-                    }}
-                  />
-                </Form.Item>
-
-                <Form.Item
-                  name="purchaseOrigin"
-                  label={
-                    <span>
-                      <GlobalOutlined style={{ color: '#10b981', marginRight: 4 }} /> Purchase Origin
-                    </span>
-                  }
-                  initialValue="LOCAL"
-                >
-                  <Segmented
-                    block
-                    value={modalOrigin}
-                    onChange={(val) => {
-                      const next = val as 'LOCAL' | 'IMPORT';
-                      setModalOrigin(next);
-                      // An import must state its currency; local is always PKR.
-                      const currency = next === 'IMPORT' ? undefined : 'PKR';
-                      form.setFieldsValue({ purchaseOrigin: next, currencyCode: currency, exchangeRate: undefined });
-                      setLines((current) => repriceLines(current, currency));
-                    }}
-                    options={[
-                      { label: 'Local Purchase', value: 'LOCAL' },
-                      { label: 'Import Purchase', value: 'IMPORT' },
-                    ]}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {modalOrigin === 'IMPORT' && (
-              <div
-                style={{
-                  marginBottom: 16,
-                  padding: '12px 14px',
-                  borderRadius: 8,
-                  border: '1px dashed var(--theme-primary, #8b5cf6)',
-                  background: 'var(--theme-surface-alt, rgba(139, 92, 246, 0.06))',
-                }}
-              >
-                <div style={{ fontWeight: 700, marginBottom: 10, color: 'var(--theme-primary, #a78bfa)', fontSize: 13 }}>
-                  <GlobalOutlined style={{ marginRight: 6 }} />
-                  Import Shipment, Cargo &amp; Milestone Schedule
-                </div>
-                <Row gutter={[12, 8]}>
-                  <Col xs={24} sm={12} md={6}>
-                    <Form.Item name="importCargoType" label="Cargo / Mode" rules={[{ required: true, message: 'Select cargo mode' }]}>
-                      <Select
-                        placeholder="LCL / FCL / Air"
-                        options={[
-                          { value: 'LCL', label: 'LCL (Consolidated)' },
-                          { value: 'FCL_20', label: 'FCL (20ft Container)' },
-                          { value: 'FCL_40', label: 'FCL (40ft Container)' },
-                          { value: 'AIR', label: 'Air Freight' },
-                          { value: 'COURIER', label: 'Courier / DHL' },
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item name="incoterm" label="Incoterm">
-                      <Select
-                        allowClear
-                        placeholder="FOB/CIF"
-                        options={[
-                          { value: 'FOB', label: 'FOB' },
-                          { value: 'CIF', label: 'CIF' },
-                          { value: 'CFR', label: 'CFR' },
-                          { value: 'EXW', label: 'EXW' },
-                          { value: 'DDP', label: 'DDP' },
-                          { value: 'DAP', label: 'DAP' },
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item
-                      name="currencyCode"
-                      label="Currency"
-                      tooltip="Currency of the rates entered below. Known item rates are in PKR and are filled in only for PKR."
-                      rules={[{ required: true, message: 'Select the currency' }]}
-                    >
-                      <Select
-                        placeholder="Select currency"
-                        onChange={(next: string) => {
-                          form.setFieldsValue({ exchangeRate: undefined });
-                          setLines((current) => repriceLines(current, next));
-                        }}
-                        options={[
-                          { value: 'USD', label: 'USD' },
-                          { value: 'CNY', label: 'CNY' },
-                          { value: 'EUR', label: 'EUR' },
-                          { value: 'GBP', label: 'GBP' },
-                          { value: 'PKR', label: 'PKR' },
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item
-                      noStyle
-                      shouldUpdate={(prev, cur) => prev.currencyCode !== cur.currencyCode}
-                    >
-                      {({ getFieldValue }) => {
-                        const cur = getFieldValue('currencyCode');
-                        return (
-                          <Form.Item
-                            name="exchangeRate"
-                            label={cur ? `Exchange Rate (1 ${cur} = PKR)` : 'Exchange Rate'}
-                            tooltip="Used to convert this order into PKR for stock cost, item cost and accounting. Required before approval."
-                            rules={cur === 'PKR' ? [] : [{ required: true, message: 'Enter the exchange rate to PKR' }]}
-                          >
-                            <InputNumber min={0.000001} step={0.01} style={{ width: '100%' }} disabled={!cur || cur === 'PKR'} placeholder="e.g. 39.25" />
-                          </Form.Item>
-                        );
-                      }}
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={5}>
-                    <Form.Item name="importStage" label="Initial Stage" initialValue="ORDER_PLACED">
-                      <Select options={IMPORT_STAGES.map((s) => ({ value: s.key, label: s.label }))} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={5}>
-                    <Form.Item name="lcTtNumber" label="LC / TT Ref #">
-                      <Input placeholder="LC / TT Reference" />
-                    </Form.Item>
-                  </Col>
-                </Row>
-                <Row gutter={[12, 8]}>
-                  <Col xs={24} sm={12} md={6}>
-                    <Form.Item name="portOfLoading" label="Port of Loading">
-                      <Input placeholder="e.g. Shanghai / Ningbo" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={6}>
-                    <Form.Item name="portOfDischarge" label="Destination Port">
-                      <Input placeholder="e.g. Karachi Port (KICT)" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item name="productionReadyDate" label="Production Ready">
-                      <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item name="etdDate" label="ETD (Origin)">
-                      <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item name="etaDate" label="ETA (Karachi Port)">
-                      <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
-                    </Form.Item>
-                  </Col>
-                </Row>
-                <Row gutter={[12, 8]}>
-                  <Col xs={24} sm={8}>
-                    <Form.Item name="shippingLine" label="Shipping Line / Forwarder" style={{ marginBottom: 0 }}>
-                      <Input placeholder="e.g. MSC / Maersk / COSCO" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={8}>
-                    <Form.Item name="vesselName" label="Vessel Name" style={{ marginBottom: 0 }}>
-                      <Input placeholder="Vessel / Flight #" />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={8}>
-                    <Form.Item name="blAwbNumber" label="B/L or AWB #" style={{ marginBottom: 0 }}>
-                      <Input placeholder="Bill of Lading / AWB #" />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              </div>
-            )}
-
-            {/* Line Items Section */}
-            <div className="po-line-items-section">
-              <div className="po-line-items-title">
-                <FileTextOutlined style={{ color: '#10b981' }} /> Line Items
-              </div>
-
-              {/* Scan Box */}
-              <div className="po-scan-bar">
-                <BarcodeOutlined style={{ color: '#10b981', fontSize: 18 }} />
-                <Input
-                  className="po-scan-input"
-                  placeholder="Scan a QR label or type a SKU..."
-                  value={scanSkuInput}
-                  onChange={(e) => setScanSkuInput(e.target.value)}
-                  onPressEnter={event => {
-                    event.preventDefault();
-                    handleScanSku(event.currentTarget.value);
-                    setScanSkuInput('');
-                  }}
-                />
-                <Button
-                  className="btn-scan-camera"
-                  icon={<CameraOutlined />}
-                  onClick={() => setScanCamera(true)}
-                >
-                  Camera
-                </Button>
-                <Button
-                  className="btn-scan-sound"
-                  icon={<SoundOutlined />}
-                  onClick={() => message.info('Barcode scan sound enabled')}
-                />
-              </div>
-
-              <BarcodeScanner open={scanCamera && modalVisible} onClose={() => setScanCamera(false)}
-                onScan={handleScanSku} title="Scan item barcode or QR code" />
-
-              {/* Items Table */}
-              <div className="proc-modal-table-wrap">
-                <table className="po-items-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '31%' }}>PRODUCT</th>
-                      <th style={{ width: '7%' }}>UOM</th>
-                      <th style={{ width: '12%', textAlign: 'right' }}>OLD / PREV RATE</th>
-                      <th style={{ width: '15%' }}>CURRENT RATE{orderCurrency ? ` (${orderCurrency})` : ''}</th>
-                      <th style={{ width: '15%' }}>QTY</th>
-                      <th style={{ width: '6%', textAlign: 'center' }}>GST</th>
-                      <th style={{ width: '10%', textAlign: 'right' }}>LINE TOTAL</th>
-                      <th style={{ width: '4%', textAlign: 'center' }}></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {lines.map((line) => (
-                      <tr key={line.id}>
-                        <td>
-                          <Select
-                            showSearch
-                            className="po-product-select"
-                            placeholder="Search product by code or name..."
-                            optionFilterProp="searchText"
-                            popupMatchSelectWidth={false}
-                            styles={{ popup: { root: { minWidth: 340 } } }}
-                            style={{ width: '100%' }}
-                            value={line.itemId}
-                            onChange={(val) => handleLineChange(line.id, 'itemId', val)}
-                            options={productOptions}
-                          />
-                        </td>
-                        <td>
-                          <Tag
-                            color="cyan"
-                            style={{
-                              fontSize: 12,
-                              fontWeight: 700,
-                              padding: '3px 8px',
-                              borderRadius: 4,
-                              letterSpacing: '0.5px',
-                            }}
-                          >
-                            {line.uomCode || 'GRS'}
-                          </Tag>
-                        </td>
-                        <td style={{ textAlign: 'right', verticalAlign: 'middle' }}>
-                          <div style={{ fontWeight: 700, color: '#94a3b8', fontSize: 13 }}>
-                            {line.previousRate ? `Rs ${formatDecimal(line.previousRate)}` : '—'}
-                          </div>
-                          <div style={{ fontSize: 10, color: '#64748b' }}>
-                            Last / Cost ({line.uomCode || 'GRS'})
-                          </div>
-                        </td>
-                        <td>
-                          <InputNumber
-                            min={0}
-                            style={{ width: '100%' }}
-                            value={line.unitPrice}
-                            placeholder="Current Rate"
-                            onChange={(val) => handleLineChange(line.id, 'unitPrice', val)}
-                          />
-                          {foreignRateHint(line)}
-                          {orderCurrency === 'PKR' && line.previousRate !== undefined && line.unitPrice !== undefined && Number(line.previousRate) > 0 && (
-                            <div style={{ fontSize: 11, marginTop: 2 }}>
-                              {Number(line.unitPrice) > Number(line.previousRate) ? (
-                                <span style={{ color: '#f87171', fontWeight: 600 }}>
-                                  ▲ +Rs {formatDecimal(Number(line.unitPrice) - Number(line.previousRate))}
-                                </span>
-                              ) : Number(line.unitPrice) < Number(line.previousRate) ? (
-                                <span style={{ color: '#34d399', fontWeight: 600 }}>
-                                  ▼ -Rs {formatDecimal(Number(line.previousRate) - Number(line.unitPrice))}
-                                </span>
-                              ) : (
-                                <span style={{ color: '#94a3b8' }}>✓ Same as last</span>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <InputNumber
-                            min={plannerDraft ? 0.01 : 1}
-                            style={{ width: '100%' }}
-                            value={line.quantity}
-                            addonAfter={line.uomCode || 'GRS'}
-                            onChange={(val) => handleLineChange(line.id, 'quantity', val)}
-                          />
-                        </td>
-                        <td style={{ textAlign: 'center', color: '#6b7280' }}>
-                          {line.gstPercent ? `${line.gstPercent}%` : '—'}
-                        </td>
-                        <td style={{ fontWeight: 700, textAlign: 'right' }}>
-                          {formatDecimal(line.lineTotal)}
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <Button
-                            type="text"
-                            danger
-                            icon={<DeleteOutlined />}
-                            onClick={() => handleRemoveLine(line.id)}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Actions & Totals */}
-              <div className="po-items-actions">
-                <div className="po-items-action-buttons">
-                  <Button
-                    className="btn-add-line"
-                    icon={<PlusOutlined />}
-                    onClick={handleAddLine}
-                  >
-                    + Add Line
-                  </Button>
-                  <Button
-                    className="btn-fill-low-stock"
-                    icon={<WarningOutlined />}
-                    onClick={handleFillLowStockClick}
-                  >
-                    ▲ Fill Low Stock
-                  </Button>
-                </div>
-
-                <div className="po-totals-summary">
-                  <div className="po-total-row">
-                    <span>Subtotal:</span>
-                    <span>{currencyLabel} {formatDecimal(subtotal)}</span>
-                  </div>
-                  <div className="po-total-row">
-                    <span>IGST (18%):</span>
-                    <span>{currencyLabel} {formatDecimal(gstAmount)}</span>
-                  </div>
-                  {discountAmount > 0 && (
-                    <div className="po-total-row" style={{ color: '#ef4444' }}>
-                      <span>Discount:</span>
-                      <span>- {currencyLabel} {formatDecimal(discountAmount)}</span>
-                    </div>
-                  )}
-                  <div className="po-total-divider"></div>
-                  <div className="po-total-row grand">
-                    <span>Grand Total:</span>
-                    <span>{currencyLabel} {formatDecimal(grandTotal)}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Notes Section */}
-            <div style={{ marginTop: 18 }}>
-              <Form.Item
-                name="notes"
-                label={
-                  <span>
-                    <FileTextOutlined style={{ color: '#10b981', marginRight: 4 }} /> Notes
-                  </span>
-                }
-              >
-                <Input.TextArea rows={3} placeholder="Add purchase order terms or notes..." />
-              </Form.Item>
-            </div>
-
-            {/* Bottom Modal Actions */}
-            <div className="po-modal-bottom-actions">
-              <Button
-                type="primary"
-                className="btn-save-po"
-                icon={<SaveOutlined />}
-                onClick={handleSaveClick}
-              >
-                Save
-              </Button>
-              <Button
-                className="btn-clear-po"
-                icon={<ClearOutlined />}
-                onClick={handleClearFormClick}
-              >
-                Clear
-              </Button>
-            </div>
-          </Form>
-        </div>
-      </DraggableResizableModal>
+        <PurchaseOrderSheetForm
+          form={form}
+          active={modalVisible}
+          editing={Boolean(editingItem)}
+          override={Boolean(editingItem) && String(editingItem?.status || 'DRAFT').toUpperCase() !== 'DRAFT'}
+          onValuesChange={(changed) => {
+            if (!('divisionId' in changed)) return;
+            const nextDivId = changed.divisionId as string | undefined;
+            void suggestPoNumber(nextDivId);
+            alignWarehouse(nextDivId);
+            const linkedPr = requisitionsList.find((r) => r.id === linkedPrId);
+            if (linkedPr && !requisitionBelongsToDivision(linkedPr, nextDivId)) setLinkedPrId(undefined);
+          }}
+          numberLoading={poNumberSuggesting}
+          onNumberInput={(value) => {
+            poNumberEditedRef.current = Boolean(value.trim());
+            if (!poNumberEditedRef.current && !editingItem) void suggestPoNumber(form.getFieldValue('divisionId'));
+          }}
+          divisions={formDivisions}
+          defaultDivisionId={divisions[0]?.id || 'div-wd'}
+          suppliers={suppliers.map((s) => ({ value: s.id, label: `${s.supplierCode} · ${s.name}` }))}
+          warehouses={filteredWarehouses.map((w) => ({ value: w.id, label: warehouseLabel(w) }))}
+          warehouseName={(id) => {
+            const saved = formWarehouses.find((w) => w.id === id);
+            return saved && warehouseLabel(saved);
+          }}
+          quotations={quotationsList.map((q) => ({
+            value: q.id,
+            label: `${q.quotationCode} · ${q.supplier?.name || q.supplierName || 'Supplier'} · PKR ${formatDecimal(q.totalAmount || 0)} (${q.status})`,
+          }))}
+          onQuotation={handleQuotationSelect}
+          requisitions={filteredRequisitions.map((r) => ({
+            value: r.id,
+            label: `${r.requisitionCode}${r.title ? ` · ${r.title}` : ''} (${r.status})`,
+          }))}
+          requisitionId={linkedPrId}
+          onRequisition={handleRequisitionSelect}
+          origin={modalOrigin}
+          onOrigin={(next) => {
+            setModalOrigin(next);
+            // An import must state its currency; local is always PKR.
+            const currency = next === 'IMPORT' ? undefined : 'PKR';
+            form.setFieldsValue({ currencyCode: currency, exchangeRate: undefined });
+            setLines((current) => repriceLines(current, currency));
+          }}
+          onCurrency={(next) => {
+            form.setFieldsValue({ exchangeRate: undefined });
+            setLines((current) => repriceLines(current, next));
+          }}
+          importStages={IMPORT_STAGES.map((s) => ({ value: s.key, label: s.label }))}
+          onDiscount={setFormDiscount}
+          taxRate={formTaxRate}
+          onTaxRate={setFormTaxRate}
+          lines={lines}
+          products={productOptions}
+          minQuantity={plannerDraft ? 0.01 : 1}
+          onLine={handleLineChange}
+          onAddLine={handleAddLine}
+          onRemoveLine={handleRemoveLine}
+          onFillLowStock={handleFillLowStockClick}
+          onScan={handleScanSku}
+          currency={orderCurrency}
+          rateHint={foreignRateHint}
+          totals={{ subtotal, tax: gstAmount, discount: discountAmount, grand: grandTotal }}
+        />
+      </EngineeringSheetModal>
 
       {/* 6. View Purchase Order Details Modal (Draggable, Resizable, Minimizable, Maximizable) */}
       <DraggableResizableModal

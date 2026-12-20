@@ -236,3 +236,67 @@
   .sheet-lines .erp-scan-bar-container { flex-wrap: wrap; }
   .sheet-lines .erp-scan-bar-container .ant-input-affix-wrapper { flex-basis: 100% !important; }
 }
+
+/* Purchase order lines. Same row geometry as .sheet-lines, on plain markup. */
+.po-sheet-label,
+.engineering-sheet .po-sheet-totals dt {
+  color: var(--sheet-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  line-height: 1.5;
+}
+.po-sheet-label { display: block; margin-bottom: 6px; }
+.po-sheet-hint { margin-top: 4px; font-size: 12px; color: var(--sheet-muted); overflow-wrap: anywhere; }
+.po-sheet-scan { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.po-sheet-scan > .ant-input-affix-wrapper { flex: 1 1 260px; width: auto; }
+.po-sheet-lines { display: grid; gap: 20px; margin: 0 0 20px; padding: 0; list-style: none; }
+.po-sheet-line {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 155px 140px 140px 42px;
+  gap: 12px;
+  align-items: start;
+  padding: 16px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 12px;
+  background: var(--sheet-paper);
+}
+.po-sheet-line:focus-within { border-color: var(--sheet-gold); }
+.po-sheet-line > div { min-width: 0; }
+.po-sheet-line :is(.ant-select, .ant-input-number, .ant-input-number-group-wrapper) { width: 100%; min-width: 0; }
+.po-sheet-line .ant-select-focused .ant-select-selector {
+  border-color: var(--sheet-focus) !important;
+  box-shadow: 0 0 0 3px var(--sheet-warm) !important;
+}
+.po-sheet-item .ant-select { font-weight: 600; }
+.po-sheet-number { margin-top: 32px; font-weight: 600; color: var(--sheet-muted); }
+.po-sheet-amount { text-align: right; }
+.po-sheet-amount strong { display: block; padding-top: 10px; overflow-wrap: anywhere; }
+.po-sheet-remove.ant-btn { margin-top: 22px; }
+.po-sheet-line > .sheet-stock { grid-column: 2 / -1; }
+.po-sheet-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 20px; margin-bottom: 24px; }
+.po-sheet-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.po-sheet-totals {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 10px 24px;
+  box-sizing: border-box;
+  width: min(100%, 360px);
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 12px;
+  background: var(--sheet-tint);
+}
+.po-sheet-totals dd { margin: 0; text-align: right; font-weight: 600; }
+.po-sheet-totals .ant-input-number { width: 72px; margin-left: 8px; }
+.po-sheet-totals dd.po-sheet-grand { font-size: 18px; font-weight: 700; }
+
+@container (max-width: 880px) {
+  .po-sheet-line { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .po-sheet-number, .po-sheet-remove.ant-btn { margin: 0; }
+  .po-sheet-remove.ant-btn { grid-area: 1 / 2; justify-self: end; }
+  .po-sheet-item, .po-sheet-amount, .po-sheet-line > .sheet-stock { grid-column: 1 / -1; }
+}
