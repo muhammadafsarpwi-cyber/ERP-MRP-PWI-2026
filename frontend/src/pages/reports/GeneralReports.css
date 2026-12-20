@@ -74,11 +74,6 @@
   gap: 10px;
 }
 
-.reports-division-select {
-  min-width: min(100%, 288px);
-  max-width: 100%;
-}
-
 .reports-btn-primary-action {
   background-color: var(--report-colorPrimary) !important;
   color: var(--report-colorTextLightSolid) !important;
@@ -322,8 +317,9 @@
   color: var(--report-colorText);
 }
 
-/* Filter Strip (Timeframe Pills + Date Pickers + Group By + Division) */
+/* Draft controls and applied date range */
 .reports-filter-strip {
+  container: report-filters / inline-size;
   background-color: var(--report-colorBgContainer);
   border: 1px solid var(--report-colorBorderSecondary);
   border-radius: 10px;
@@ -337,23 +333,38 @@
 .reports-filter-top-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
 }
 
-.reports-filter-meta-right {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
+.reports-division-select {
+  flex: 1 1 190px;
+  min-width: 0;
+  max-width: 320px;
 }
 
-.reports-timeframe-pills {
+.reports-period-select { width: 136px; }
+
+.reports-date-field {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
+  color: var(--report-colorTextSecondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.reports-date-field .ant-picker {
+  width: 130px;
+  padding-inline: 8px;
+}
+
+.reports-filter-top-row .reports-banner-date-badge {
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-size: 11px;
+  padding-inline: 10px;
 }
 
 .reports-time-pill {
@@ -392,13 +403,6 @@
   gap: 12px;
   padding-top: 8px;
   border-top: 1px dashed var(--report-colorBorderSecondary);
-}
-
-.reports-date-inputs-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .reports-groupby-group {
@@ -1751,10 +1755,7 @@
     background: color-mix(in srgb, currentColor 18%, transparent);
   }
   .reports-filter-strip { padding: 16px 20px; }
-  .reports-filter-top-row { gap: 16px; }
-  .reports-filter-meta-right { width: 100%; }
-  .reports-banner-date-badge { margin-inline-start: auto; }
-  .reports-timeframe-pills, .reports-chart-type-selector {
+  .reports-chart-type-selector {
     background: var(--report-colorFillAlter);
     padding: 5px;
     gap: 5px;
@@ -1803,7 +1804,7 @@
     color: var(--report-colorTextSecondary);
   }
   .reports-chart-header, .reports-chart-header > div, .reports-topbar-right,
-  .reports-table-header, .reports-table-actions, .reports-date-inputs-group,
+  .reports-table-header, .reports-table-actions,
   .reports-chart-legend { flex-wrap: wrap; min-width: 0; }
   .reports-legend-item { overflow-wrap: anywhere; }
   .reports-main-workspace .reports-data-table, .reports-exec-card { overflow-x: auto; }
@@ -1815,7 +1816,45 @@
 @media screen and (max-width: 1024px) {
   .reports-nav-sidebar { position: static; max-height: 270px; }
   .reports-layout-grid { grid-template-columns: minmax(0, 1fr); }
-  .reports-banner-date-badge { margin-inline-start: 0; }
   .reports-topbar-left, .reports-topbar-title-wrap { min-width: 0; }
   .reports-exec-dashboard-wrap > div { max-width: 100%; overflow-x: auto; }
+}
+
+@container report-filters (min-width: 790px) and (max-width: 1010px) {
+  .reports-filter-top-row { gap: 6px; }
+  .reports-division-select { flex-basis: 156px; }
+  .reports-period-select { width: 124px; }
+  .reports-date-field .ant-picker { width: 118px; padding-inline: 6px; }
+  .reports-date-field .ant-picker-input > input { font-size: 13px; }
+  .reports-filter-top-row > .ant-btn { padding-inline: 10px; }
+  .reports-filter-top-row .reports-banner-date-badge {
+    flex: 1 1 110px;
+    max-width: 200px;
+    white-space: normal;
+    text-wrap: balance;
+    line-height: 1.2;
+    justify-content: center;
+    padding-block: 4px;
+  }
+}
+
+@container report-filters (max-width: 640px) {
+  .reports-filter-top-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .reports-division-select, .reports-period-select {
+    grid-column: 1 / -1;
+    width: 100%;
+    max-width: none;
+  }
+  .reports-date-field { flex-direction: column; align-items: stretch; }
+  .reports-date-field .ant-picker { width: 100%; }
+  .reports-filter-top-row > .ant-btn,
+  .reports-filter-top-row .reports-banner-date-badge {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    justify-content: center;
+    margin: 0;
+  }
 }

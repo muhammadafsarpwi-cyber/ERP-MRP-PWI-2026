@@ -95,6 +95,18 @@ export type ReportId =
 
 export type TimeframePreset = 'all' | 'today' | 'this_week' | 'this_month' | 'last_month' | 'this_quarter' | 'last_quarter' | 'this_year' | 'custom';
 
+const datePeriods: { value: TimeframePreset; label: string }[] = [
+  { value: 'all', label: 'All Records' },
+  { value: 'today', label: 'Today' },
+  { value: 'this_week', label: 'This Week' },
+  { value: 'this_month', label: 'This Month' },
+  { value: 'last_month', label: 'Last Month' },
+  { value: 'this_quarter', label: 'This Quarter' },
+  { value: 'last_quarter', label: 'Last Quarter' },
+  { value: 'this_year', label: 'This Year' },
+  { value: 'custom', label: 'Custom' },
+];
+
 export type ChartType = 'horizontal' | 'column' | 'donut' | 'efficiency';
 
 // Real Production Row structure mapped from backend & Supabase table `production_entries`
@@ -3035,7 +3047,7 @@ function ReportWorkspace({ scope, can }: {
                       { id: 'prod_operator', label: 'Operator-wise', icon: <TeamOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_operator'); setGroupBy('operator'); setDetailMode('summary'); } },
                       { id: 'prod_department', label: 'Department-wise', icon: <ApartmentOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_department'); setGroupBy('department'); setDetailMode('summary'); } },
                       { id: 'prod_item', label: 'Item-wise', icon: <AppstoreOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_item'); setGroupBy('item'); setDetailMode('summary'); } },
-                      { id: 'prod_target_vs_actual', label: 'Target vs Actual', icon: <SafetyCertificateOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_target_vs_actual'); setDetailMode('summary'); } },
+                      { id: 'prod_target_vs_actual', label: 'Target vs Actual', icon: <SafetyCertificateOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_target_vs_actual'); setGroupBy(targetSubView); setDetailMode('summary'); } },
                       { id: 'prod_scrap', label: 'Scrap & Rejection', icon: <FallOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_scrap'); setDetailMode('summary'); } },
                     ],
                   },
@@ -3130,134 +3142,74 @@ function ReportWorkspace({ scope, can }: {
           {/* Unified Period & Filter Command Strip */}
           <div className="reports-filter-strip no-print">
             <div className="reports-filter-top-row">
-              <div className="reports-timeframe-pills">
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'all' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('all')}
-                >
-                  All Records
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'today' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('today')}
-                >
-                  Today
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'this_week' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('this_week')}
-                >
-                  This Week
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'this_month' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('this_month')}
-                >
-                  This Month
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'last_month' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('last_month')}
-                >
-                  Last Month
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'this_quarter' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('this_quarter')}
-                >
-                  This Quarter
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'last_quarter' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('last_quarter')}
-                >
-                  Last Quarter
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'this_year' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('this_year')}
-                >
-                  This Year
-                </button>
-                <button
-                  type="button"
-                  className={`reports-time-pill ${timeframe === 'custom' ? 'active' : ''}`}
-                  onClick={() => handleTimeframeChange('custom')}
-                >
-                  Custom
-                </button>
+              <Select
+                aria-label="Division"
+                disabled={locked}
+                value={draftDivision}
+                onChange={setDraftDivision}
+                className="reports-division-select"
+                suffixIcon={<BranchesOutlined style={{ color: 'var(--report-colorPrimary)' }} />}
+              >
+                {!locked && <Select.Option value="all">All Divisions</Select.Option>}
+                {divisionsList.map((div) => (
+                  <Select.Option key={div.id} value={div.id}>
+                    {div.divisionCode ? `${div.divisionCode} · ` : ''}{div.name}
+                  </Select.Option>
+                ))}
+              </Select>
+              <Select<TimeframePreset>
+                aria-label="Date Period"
+                className="reports-period-select"
+                options={datePeriods}
+                value={timeframe}
+                onChange={handleTimeframeChange}
+              />
+              <div className="reports-date-field">
+                <label htmlFor="reports-from">From</label>
+                <DatePicker
+                  id="reports-from"
+                  value={draftFrom}
+                  onChange={(d) => { setDraftFrom(d); setTimeframe('custom'); }}
+                  format="DD/MM/YYYY"
+                  placeholder="DD/MM/YYYY"
+                />
               </div>
-
-              <div className="reports-filter-meta-right">
-                <Select
-                  aria-label="Division"
-                  disabled={locked}
-                  value={draftDivision}
-                  onChange={setDraftDivision}
-                  className="reports-division-select"
-                  suffixIcon={<BranchesOutlined style={{ color: 'var(--report-colorPrimary)' }} />}
-                >
-                  {!locked && <Select.Option value="all">All Divisions</Select.Option>}
-                  {divisionsList.map((div) => (
-                    <Select.Option key={div.id} value={div.id}>
-                      {div.divisionCode ? `${div.divisionCode} · ` : ''}{div.name}
-                    </Select.Option>
-                  ))}
-                </Select>
-                <div className="reports-date-inputs-group">
-                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--report-colorTextSecondary)' }}>From</span>
-                  <DatePicker
-                    value={draftFrom}
-                    onChange={(d) => { setDraftFrom(d); setTimeframe('custom'); }}
-                    format="DD/MM/YYYY"
-                    size="small"
-                    style={{ width: 120 }}
-                  />
-                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--report-colorTextSecondary)' }}>To</span>
-                  <DatePicker
-                    value={draftTo}
-                    onChange={(d) => { setDraftTo(d); setTimeframe('custom'); }}
-                    format="DD/MM/YYYY"
-                    size="small"
-                    style={{ width: 120 }}
-                  />
-                </div>
-
-                <Button type="primary" disabled={!!draftFrom && !!draftTo && draftFrom.isAfter(draftTo, 'day')}
-                  onClick={() => {
-                    if (draftDivision !== selectedDivision) {
-                      if (!authorizedIds.has(draftDivision) && (locked || draftDivision !== 'all')) return;
-                      setSelectedPipelineStep(null);
-                      setMachineDeptFilter('all');
-                      setProductionEntries([]);
-                      setSalesInvoices([]);
-                      setSelectedDivision(draftDivision);
-                    }
-                    setFromDate(draftFrom);
-                    setToDate(draftTo);
-                  }}>
-                  Apply Filters
-                </Button>
-                <div className="reports-banner-date-badge">
-                  <CalendarOutlined style={{ color: 'var(--report-colorPrimary)' }} />
-                  <span>
-                    {fromDate && toDate
-                      ? `${fromDate.format('DD MMM YYYY')} — ${toDate.format('DD MMM YYYY')}`
-                      : fromDate
-                        ? `From ${fromDate.format('DD MMM YYYY')}`
-                        : toDate
-                          ? `Up to ${toDate.format('DD MMM YYYY')}`
-                          : 'All Available Dates'}
-                  </span>
-                </div>
+              <div className="reports-date-field">
+                <label htmlFor="reports-to">To</label>
+                <DatePicker
+                  id="reports-to"
+                  value={draftTo}
+                  onChange={(d) => { setDraftTo(d); setTimeframe('custom'); }}
+                  format="DD/MM/YYYY"
+                  placeholder="DD/MM/YYYY"
+                />
+              </div>
+              <Button type="primary" disabled={!!draftFrom && !!draftTo && draftFrom.isAfter(draftTo, 'day')}
+                onClick={() => {
+                  if (draftDivision !== selectedDivision) {
+                    if (!authorizedIds.has(draftDivision) && (locked || draftDivision !== 'all')) return;
+                    setSelectedPipelineStep(null);
+                    setMachineDeptFilter('all');
+                    setProductionEntries([]);
+                    setSalesInvoices([]);
+                    setSelectedDivision(draftDivision);
+                  }
+                  setFromDate(draftFrom);
+                  setToDate(draftTo);
+                }}>
+                Apply Filters
+              </Button>
+              <div className="reports-banner-date-badge">
+                <CalendarOutlined style={{ color: 'var(--report-colorPrimary)' }} />
+                <span>
+                  {fromDate && toDate
+                    ? `${fromDate.format('DD MMM YYYY')} — ${toDate.format('DD MMM YYYY')}`
+                    : fromDate
+                      ? `From ${fromDate.format('DD MMM YYYY')}`
+                      : toDate
+                        ? `Up to ${toDate.format('DD MMM YYYY')}`
+                        : 'All Available Dates'}
+                </span>
               </div>
             </div>
 
@@ -3279,6 +3231,7 @@ function ReportWorkspace({ scope, can }: {
                     <button
                       type="button"
                       className={`reports-time-pill ${targetSubView === 'machine' ? 'active' : ''}`}
+                      aria-pressed={targetSubView === 'machine'}
                       onClick={() => { setTargetSubView('machine'); setGroupBy('machine'); }}
                     >
                       <ToolOutlined style={{ marginRight: 4 }} /> Machine-wise Target
@@ -3286,6 +3239,7 @@ function ReportWorkspace({ scope, can }: {
                     <button
                       type="button"
                       className={`reports-time-pill ${targetSubView === 'department' ? 'active' : ''}`}
+                      aria-pressed={targetSubView === 'department'}
                       onClick={() => { setTargetSubView('department'); setGroupBy('department'); }}
                     >
                       <ApartmentOutlined style={{ marginRight: 4 }} /> Department-wise Target
@@ -3319,8 +3273,7 @@ function ReportWorkspace({ scope, can }: {
               </div>
             )}
 
-            {/* Group By selector (hidden on Executive Daily Production Report to prevent clutter) */}
-            {selectedReport !== 'prod_daily' && (
+            {selectedReport !== 'prod_daily' && selectedReport !== 'prod_target_vs_actual' && (
               <div className="reports-filter-controls-row">
                 <div className="reports-groupby-group">
                   <span className="reports-groupby-label">GROUP BY</span>
