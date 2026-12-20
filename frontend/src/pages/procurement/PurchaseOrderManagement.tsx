@@ -828,7 +828,10 @@ const PurchaseOrderManagement: React.FC = () => {
   }, []);
 
   // Fetch real available stock from inventory balances
+  const stockRequestRef = useRef(0);
   const fetchStockBalances = useCallback(async (whId?: string) => {
+    // Only the latest request may fill the map. Responses can arrive out of order.
+    const request = ++stockRequestRef.current;
     try {
       const params: any = { limit: 2000 };
       if (whId) params.warehouseId = whId;
@@ -845,7 +848,7 @@ const PurchaseOrderManagement: React.FC = () => {
           }
         });
       }
-      setStockMap(map);
+      if (request === stockRequestRef.current) setStockMap(map);
     } catch { /* ignore */ }
   }, []);
 
