@@ -12,6 +12,7 @@ import {
 } from '../entities';
 import { CreateQuotationDto, QuotationFilterDto } from '../dto';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+import { describeDbError } from '../utils/db-error.util';
 import { applySourcingTarget } from '../utils/sourcing-target.util';
 import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
 
@@ -410,6 +411,49 @@ export class QuotationService {
     companyId?: string,
     canAward = false,
   ): Promise<PurchaseOrder> {
+    if (!isLooseUuid(id)) throw new BadRequestException('The quotation ID is not valid.');
+    if (options?.warehouseId && !isLooseUuid(options.warehouseId)) throw new BadRequestException('The warehouse ID is not valid.');
+    if (options?.expectedDeliveryDate && Number.isNaN(Date.parse(options.expectedDeliveryDate))) {
+      throw new BadRequestException('The expected delivery date is not valid.');
+    }
+    try {
+      return await this.createPoFromQuotation(id, options, userId, companyId, canAward);
+    } catch (err) {
+      const described = describeDbError(err, 'Could not create the purchase order');
+      if (!described) throw err;
+      this.logger.error(`Quotation ${id} could not be converted to a PO: ${(err as Error).message}`, (err as Error).stack);
+      throw described;
+    }
+  }
+
+  /**
+   * Target warehouse and division of the new PO: the request, then the quotation,
+   * then its RFQ. A saved target that no longer exists is left blank.
+   */
+  private async resolvePoTarget(manager: EntityManager, quotation: Quotation, requestedWarehouseId?: string) {
+    const exists = async (table: 'warehouses' | 'divisions', rowId?: string | null) => !!rowId
+      && (await manager.query(`SELECT 1 FROM ${table} WHERE id = $1 LIMIT 1`, [rowId])).length > 0;
+    if (requestedWarehouseId && !await exists('warehouses', requestedWarehouseId)) {
+      throw new BadRequestException('The selected warehouse no longer exists.');
+    }
+    const savedWarehouseId = quotation.warehouseId || quotation.rfq?.warehouseId;
+    const warehouseId = requestedWarehouseId || (await exists('warehouses', savedWarehouseId) ? savedWarehouseId! : null);
+    const savedDivisionId = quotation.divisionId || quotation.rfq?.divisionId;
+    const divisionId = await resolvePoDivisionId(manager, {
+      // A warehouse chosen for this PO decides the division. Otherwise the saved division does.
+      divisionId: !requestedWarehouseId && await exists('divisions', savedDivisionId) ? savedDivisionId : null,
+      warehouseId,
+    });
+    return { warehouseId, divisionId };
+  }
+
+  private async createPoFromQuotation(
+    id: string,
+    options: { warehouseId?: string; expectedDeliveryDate?: string; notes?: string; expectedUpdatedAt?: string } | undefined,
+    userId: string | undefined,
+    companyId: string | undefined,
+    canAward: boolean,
+  ): Promise<PurchaseOrder> {
     return this.repo.manager.transaction(async (manager) => {
       const quotation = await this.lockBid(manager, id, companyId);
       if (quotation.status !== 'SELECTED' && !canAward) {
@@ -424,10 +468,12 @@ export class QuotationService {
       if (!quotation.lines.length || quotation.lines.some(l => Number(l.quantity) <= 0 || Number(l.unitPrice) < 0)) {
         throw new BadRequestException('Check the quoted quantities and rates before ordering.');
       }
+      const incomplete = quotation.lines.find(l => !l.itemId || !l.uomId);
+      if (incomplete) throw new BadRequestException(`Line ${incomplete.lineNumber} has no item or unit. Edit the quotation first.`);
       if (quotation.status !== 'SELECTED') await this.awardBid(manager, quotation, userId);
 
       // Same PO-<DIV>-YYYY-XXXX numbering as a manually created PO.
-      const divisionId = await resolvePoDivisionId(manager, { warehouseId: options?.warehouseId });
+      const { warehouseId, divisionId } = await this.resolvePoTarget(manager, quotation, options?.warehouseId);
       const poCode = await generateDivisionPoNumber(manager, quotation.companyId, divisionId);
 
       let subtotal = 0;
@@ -452,8 +498,8 @@ export class QuotationService {
         supplierId: quotation.supplierId,
         quotationId: quotation.id,
         requisitionId: quotation.rfq?.requisitionId || null,
-        warehouseId: options?.warehouseId || null,
-        orderDate: new Date().toISOString().slice(0, 10),
+        warehouseId,
+        orderDate: new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Karachi' }),
         expectedDeliveryDate: options?.expectedDeliveryDate || null,
         paymentTerms: quotation.paymentTerms || 'NET 30',
         deliveryTerms: quotation.deliveryTerms || null,
@@ -480,7 +526,7 @@ export class QuotationService {
           unitPrice,
           discountPercent: disc,
           totalPrice: lineTotal,
-          warehouseId: options?.warehouseId || null,
+          warehouseId,
           notes: ql.notes || null,
           createdBy: userId || null,
           updatedBy: userId || null,

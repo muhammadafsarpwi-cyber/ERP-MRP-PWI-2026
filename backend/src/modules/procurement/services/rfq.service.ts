@@ -4,6 +4,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { RequestForQuotation, RfqLine, RfqSupplier } from '../entities';
 import { CreateRfqDto, RfqFilterDto } from '../dto';
 import { SOURCING_DIVISION_WAREHOUSE_SQL } from '../../../database/migrations/1843000000000-SourcingDivisionWarehouse';
+import { SOURCING_STATUS_CHECK_SQL } from '../utils/sourcing-status.util';
 import { applySourcingTarget } from '../utils/sourcing-target.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 
@@ -41,6 +42,12 @@ export class RfqService implements OnModuleInit {
       this.logger.log('Verified RFQ and quotation division / warehouse columns.');
     } catch (e: any) {
       this.logger.error(`Could not verify RFQ and quotation division / warehouse columns: ${e?.message || e}`);
+    }
+    try {
+      for (const sql of SOURCING_STATUS_CHECK_SQL) await this.repo.query(sql);
+      this.logger.log('Verified RFQ and quotation status checks.');
+    } catch (e: any) {
+      this.logger.error(`Could not verify RFQ and quotation status checks: ${e?.message || e}`);
     }
   }
 

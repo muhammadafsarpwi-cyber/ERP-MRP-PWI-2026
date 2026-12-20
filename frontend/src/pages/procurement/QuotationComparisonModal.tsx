@@ -36,12 +36,13 @@ export function useAwardOrder(onSuccess: () => void) {
       </Space>,
       okText: 'Award & Create Draft PO',
     })) return;
-    await convert(id, code, expectedUpdatedAt);
+    const failure = await convert(id, code, expectedUpdatedAt);
+    if (failure) message.error(failure);
   }
 
-  /** Creates the draft PO. Call only after the user has confirmed the award. */
-  async function convert(id: string, code: string, expectedUpdatedAt?: string, note?: string) {
-    if (awardingId) return;
+  /** Creates the draft PO. Call only after the user has confirmed the award. Returns the reason when it fails. */
+  async function convert(id: string, code: string, expectedUpdatedAt?: string, note?: string): Promise<string | undefined> {
+    if (awardingId) return undefined;
     setAwardingId(id);
     try {
       const res = await apiService.post<{ data: { id: string; poCode: string } }>(
@@ -53,8 +54,9 @@ export function useAwardOrder(onSuccess: () => void) {
       message.success('Draft purchase order created · ' + res.data.poCode);
       onSuccess();
       navigate('/procurement/orders?poId=' + res.data.id);
+      return undefined;
     } catch (err) {
-      message.error(apiErrorMessage(err, 'Could not create the purchase order.'));
+      return apiErrorMessage(err, 'Could not create the purchase order.');
     } finally {
       setAwardingId(null);
     }
@@ -72,6 +74,7 @@ export default function QuotationComparisonModal({ rfqId, quotationIds, open, on
   const [error, setError] = useState('');
   const [pick, setPick] = useState<Column>();
   const [note, setNote] = useState('');
+  const [awardError, setAwardError] = useState('');
   const { convert, awardingId, allowed } = useAwardOrder(() => { onClose(); onAwardSuccess?.(); });
   const ids = quotationIds?.join(',');
   useEffect(() => {
@@ -119,7 +122,14 @@ export default function QuotationComparisonModal({ rfqId, quotationIds, open, on
   };
   return (<>
     <DraggableResizableModal title="Director Comparative Statement" open={open} onCancel={onClose}
-      width={1320} height={760} footer={null}>
+      width={1320} height={760} footer={null} wrapClassName="director-statement-window">
+      {/* The shared window controls are muted and use !important. Make this close control stand out. */}
+      <style>{`.director-statement-window .erp-window-control-btn.erp-modal-close-btn:not(:hover) {
+        background: ${token.colorTextHeading} !important;
+        border-color: ${token.colorTextHeading} !important;
+        color: ${token.colorBgContainer} !important;
+      }
+      .director-statement-window .erp-modal-close-btn .anticon { font-size: 16px !important; }`}</style>
       {error ? <Alert type="error" showIcon message={error} /> : !data ?
         <LoadingState title="Loading supplier quotations" /> : !data.columns.length ?
           <Empty description={'No supplier quotations received for ' + data.title} /> :
@@ -203,7 +213,7 @@ export default function QuotationComparisonModal({ rfqId, quotationIds, open, on
                         <Button block type="primary" size="large" icon={<ShoppingCartOutlined />}
                           style={{ height: 'auto', minHeight: token.controlHeightLG, whiteSpace: 'normal', fontWeight: 600,
                             ...(best && enabled && { background: emerald, borderColor: emerald, color: token.colorTextLightSolid }) }}
-                          disabled={!enabled} onClick={() => { setNote(''); setPick(column); }}>
+                          disabled={!enabled} onClick={() => { setNote(''); setAwardError(''); setPick(column); }}>
                           Award &amp; Convert to PO
                         </Button>
                         {eligible && !canAward && <div style={muted}>You do not have permission to award this quotation.</div>}
@@ -222,8 +232,12 @@ export default function QuotationComparisonModal({ rfqId, quotationIds, open, on
       closable={!awardingId} keyboard={!awardingId} onCancel={() => { if (!awardingId) setPick(undefined); }}
       cancelText="Cancel" cancelButtonProps={{ disabled: !!awardingId }}
       okText="Confirm & Create Purchase Order" confirmLoading={awardingId === pick.bid.id}
-      onOk={() => convert(pick.bid.id, pick.bid.code, pick.bid.updatedAt, note)}>
+      onOk={async () => {
+        setAwardError('');
+        setAwardError(await convert(pick.bid.id, pick.bid.code, pick.bid.updatedAt, note) || '');
+      }}>
       <div style={{ display: 'grid', gap: 20, fontVariantNumeric: 'tabular-nums' }}>
+        {awardError && <Alert type="error" showIcon message="The purchase order was not created" description={awardError} />}
         <div style={{ ...inkBar, padding: 20, borderRadius: token.borderRadiusLG, display: 'grid', gap: 8,
           justifyItems: 'start', overflowWrap: 'anywhere', borderLeft: `4px solid ${isL1(pick) ? token.colorSuccess : token.colorPrimary}` }}>
           {isL1(pick) && <Tag bordered={false} style={badge(emerald)}>L1 Lowest Bid</Tag>}
