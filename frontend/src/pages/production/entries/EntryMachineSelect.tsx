@@ -162,8 +162,10 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
 
   const savedWizard = useMemo(() => getSavedWizardState(), []);
 
+  const dashboardLaunch = isEmbedded && searchParams.get('openWizard') === '1';
   // Wizard state: Step 1 (Setup) vs Step 2 (Department & Machines)
   const [step, setStep] = useState<number>(() => {
+    if (dashboardLaunch) return 1;
     const paramStep = searchParams.get('step');
     if (paramStep === '2') return 2;
     if (paramStep === '1') return 1;
@@ -183,6 +185,14 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
 
   // ── Window control states (Minimize, Maximize / Fullscreen, Movable via Mouse) ──
   const [isMinimized, setIsMinimized] = useState<boolean>(false);
+  // A workspace tab may still have the previous wizard minimized.
+  useEffect(() => {
+    if (!dashboardLaunch) return;
+    setStep(1);
+    setModalOpen(true);
+    setIsMinimized(false);
+  }, [dashboardLaunch]);
+
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
   const [modalPos, setModalPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const dragRef = React.useRef<{

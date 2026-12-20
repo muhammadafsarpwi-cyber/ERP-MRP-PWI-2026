@@ -1189,6 +1189,17 @@ const EntryList: React.FC = () => {
 
   // ── In-Modal Daily Production Entry Wizard Dialog State ──
   const [wizardModalOpen, setWizardModalOpen] = useState(false);
+  const wizardRequested = new URLSearchParams(location.search).get('openWizard') === '1';
+
+  useEffect(() => {
+    if (!wizardRequested) return;
+    // Keep the embedded wizard mounted while consuming the one-time dashboard link.
+    setWizardModalOpen(true);
+    const params = new URLSearchParams(location.search);
+    params.delete('openWizard');
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash },
+      { replace: true, state: location.state });
+  }, [wizardRequested, location, navigate]);
 
   /**
    * Query filters. `override` carries a just-applied filter set: React state
@@ -4688,10 +4699,10 @@ const EntryList: React.FC = () => {
       />
 
       {/* ── Enterprise Daily Production Entry Wizard In-Modal (Opens right here without navigating to another file/tab) ── */}
-      {wizardModalOpen && (
+      {(wizardRequested || wizardModalOpen) && (
         <EntryMachineSelect
           isEmbedded
-          open={wizardModalOpen}
+          open
           onClose={() => setWizardModalOpen(false)}
           onEntryCreated={() => {
             void fetchRows();
