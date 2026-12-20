@@ -136,6 +136,13 @@ const statusColorMap: Record<string, string> = {
   CANCELLED: 'red',
 };
 
+/**
+ * User notes without the [Division] [Store] [Origin] tags that saving puts in front of them.
+ * The [Planner] tag stays, because an edit could not rebuild it.
+ */
+const withoutNoteTags = (notes?: string | null) =>
+  (notes || '').replace(/\[(?:Division|Store|Origin):\s*[^\]]+\][^\S\n]*/gi, '').trim();
+
 const PurchaseRequisitionManagement: React.FC = () => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
@@ -518,6 +525,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       const pr = res?.data || record;
       form.setFieldsValue({
         ...pr,
+        notes: withoutNoteTags(pr.notes),
         requestedDeliveryDate: pr.requestedDeliveryDate ? dayjs(pr.requestedDeliveryDate) : undefined,
         expectedEtd: pr.expectedEtd ? dayjs(pr.expectedEtd) : undefined,
         expectedEta: pr.expectedEta ? dayjs(pr.expectedEta) : undefined,
@@ -537,7 +545,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         })));
       }
     } catch {
-      form.setFieldsValue(record);
+      form.setFieldsValue({ ...record, notes: withoutNoteTags(record.notes) });
     }
     setModalVisible(true);
   };
@@ -590,7 +598,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       if (requisitionDraft?.planner) metaParts.push(plannerImportNote(requisitionDraft.planner));
 
       const prefix = metaParts.join(' ');
-      const combinedNotes = [prefix, values.notes].filter(Boolean).join('\n');
+      const combinedNotes = [prefix, withoutNoteTags(values.notes)].filter(Boolean).join('\n');
 
       const targetWarehouseId = isUuid(values.warehouseId) ? values.warehouseId : undefined;
 
@@ -772,10 +780,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
     const store = storeMatch ? storeMatch[1] : (warehouses.find((w) => w.id === item.warehouseId)?.name || item.warehouseName || '—');
     const origin = item.purchaseOrigin || item.purchaseType || (originMatch ? originMatch[1] : 'LOCAL');
 
-    const cleanNotes = rawNotes
-      .replace(/\[Division:\s*[^\]]+\]/gi, '')
-      .replace(/\[Store:\s*[^\]]+\]/gi, '')
-      .replace(/\[Origin:\s*[^\]]+\]/gi, '')
+    const cleanNotes = withoutNoteTags(rawNotes)
       .replace(/\[Planner: (?:PE Liner|Nipple)\]/g, '')
       .trim();
 
