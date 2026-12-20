@@ -122,14 +122,14 @@ export class CreateRfqDto {
   purchaseType?: string;
 
   @ApiPropertyOptional({ description: 'Division ID' })
-  @IsString()
+  @IsUUID()
   @IsOptional()
-  divisionId?: string;
+  divisionId?: string | null;
 
   @ApiPropertyOptional({ description: 'Warehouse ID' })
-  @IsString()
+  @IsUUID()
   @IsOptional()
-  warehouseId?: string;
+  warehouseId?: string | null;
 
   @ApiPropertyOptional({ description: 'Issue date' })
   @IsDateString()

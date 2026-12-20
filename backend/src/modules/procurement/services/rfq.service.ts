@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { RequestForQuotation, RfqLine, RfqSupplier } from '../entities';
 import { CreateRfqDto, RfqFilterDto } from '../dto';
+import { SOURCING_DIVISION_WAREHOUSE_SQL } from '../../../database/migrations/1843000000000-SourcingDivisionWarehouse';
+import { applySourcingTarget } from '../utils/sourcing-target.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 
 @Injectable()
@@ -33,6 +35,13 @@ export class RfqService implements OnModuleInit {
     } catch (e: any) {
       this.logger.error(`Could not verify rfq_suppliers.is_active: ${e?.message || e}`);
     }
+    // The RFQ and quotation entities select these columns, so add them before the first request.
+    try {
+      for (const sql of SOURCING_DIVISION_WAREHOUSE_SQL) await this.repo.query(sql);
+      this.logger.log('Verified RFQ and quotation division / warehouse columns.');
+    } catch (e: any) {
+      this.logger.error(`Could not verify RFQ and quotation division / warehouse columns: ${e?.message || e}`);
+    }
   }
 
   async create(dto: CreateRfqDto, userId?: string): Promise<RequestForQuotation> {
@@ -53,7 +62,7 @@ export class RfqService implements OnModuleInit {
       throw new BadRequestException('At least one supplier must be selected for the RFQ');
     }
 
-    const { lines, purchaseType, divisionId, warehouseId, supplierIds: _sIds, ...restDto } = dto;
+    const { lines, purchaseType, supplierIds: _sIds, ...restDto } = dto;
     const rfq = this.repo.create({
       ...restDto,
       supplierId: supplierIds[0],
@@ -207,6 +216,7 @@ export class RfqService implements OnModuleInit {
     if (d.issueDate !== undefined) rfq.issueDate = d.issueDate || null;
     if (d.dueDate !== undefined) rfq.dueDate = d.dueDate || null;
     if (d.notes !== undefined) rfq.notes = d.notes || null;
+    applySourcingTarget(rfq, d);
     rfq.updatedBy = userId || null;
     const { lines: _l, rfqSuppliers: _s, supplier: _sp, requisition: _r, ...header } = rfq as any;
 

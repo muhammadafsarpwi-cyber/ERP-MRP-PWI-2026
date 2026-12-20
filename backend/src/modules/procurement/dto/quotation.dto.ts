@@ -173,14 +173,14 @@ export class CreateQuotationDto {
   purchaseType?: string;
 
   @ApiPropertyOptional({ description: 'Division ID' })
-  @IsString()
+  @IsUUID()
   @IsOptional()
-  divisionId?: string;
+  divisionId?: string | null;
 
   @ApiPropertyOptional({ description: 'Warehouse ID' })
-  @IsString()
+  @IsUUID()
   @IsOptional()
-  warehouseId?: string;
+  warehouseId?: string | null;
 
   @ApiPropertyOptional({ description: 'Lines' })
   @IsArray()

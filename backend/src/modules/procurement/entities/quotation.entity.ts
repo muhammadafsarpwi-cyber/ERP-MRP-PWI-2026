@@ -31,6 +31,12 @@ export class Quotation extends BaseEntity {
   @JoinColumn({ name: 'supplier_id' })
   supplier: Supplier;
 
+  @Column({ name: 'division_id', type: 'uuid', nullable: true })
+  divisionId: string | null;
+
+  @Column({ name: 'warehouse_id', type: 'uuid', nullable: true })
+  warehouseId: string | null;
+
   @Column({ name: 'quotation_date', type: 'date', nullable: true })
   quotationDate: string | null;
 

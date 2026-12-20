@@ -12,6 +12,7 @@ import {
 } from '../entities';
 import { CreateQuotationDto, QuotationFilterDto } from '../dto';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+import { applySourcingTarget } from '../utils/sourcing-target.util';
 import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
 
 const QUOTATION_OPEN = ['RECEIVED', 'EVALUATED'];
@@ -43,7 +44,7 @@ export class QuotationService {
       throw new ConflictException(`Quotation code '${dto.quotationCode}' already exists`);
     }
 
-    const { lines, purchaseType, divisionId, warehouseId, ...restDto } = dto;
+    const { lines, purchaseType, ...restDto } = dto;
     const computedSubtotal = (dto.lines || []).reduce((sum, l) => {
       const qty = Number(l.quantity || 0);
       const price = Number(l.unitPrice ?? l.rate ?? 0);
@@ -535,6 +536,7 @@ export class QuotationService {
     for (const f of ['quotationDate', 'validUntil', 'paymentTerms', 'deliveryTerms', 'deliveryLeadTimeDays', 'discountPercent', 'taxPercent', 'notes']) {
       if (d[f] !== undefined) header[f] = d[f] === '' ? null : d[f];
     }
+    applySourcingTarget(header, d);
     await this.repo.manager.transaction(async (manager) => {
       if (Array.isArray(d.lines)) {
         await manager.getRepository(QuotationLine).delete({ quotationId: id });

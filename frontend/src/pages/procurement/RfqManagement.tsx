@@ -323,6 +323,9 @@ const RfqManagement: React.FC = () => {
         ...(notes !== originalNotes ? { notes } : {}),
         supplierIds: selectedSupplierIds,
         supplierId: selectedSupplierIds[0] || values.supplierId,
+        // Send null so a cleared division or warehouse is also cleared on the saved record.
+        divisionId: values.divisionId ?? null,
+        warehouseId: values.warehouseId ?? null,
         companyId: companyId || values.companyId,
         issueDate: values.issueDate ? dayjs(values.issueDate).format('YYYY-MM-DD') : undefined,
         dueDate: values.dueDate ? dayjs(values.dueDate).format('YYYY-MM-DD') : undefined,

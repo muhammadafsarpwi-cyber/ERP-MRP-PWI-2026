@@ -38,6 +38,12 @@ export class RequestForQuotation extends BaseEntity {
   @JoinColumn({ name: 'requisition_id' })
   requisition: PurchaseRequisition;
 
+  @Column({ name: 'division_id', type: 'uuid', nullable: true })
+  divisionId: string | null;
+
+  @Column({ name: 'warehouse_id', type: 'uuid', nullable: true })
+  warehouseId: string | null;
+
   @Column({ name: 'issue_date', type: 'date', nullable: true })
   issueDate: string | null;
 

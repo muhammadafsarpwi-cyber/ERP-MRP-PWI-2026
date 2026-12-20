@@ -46,15 +46,6 @@ interface Quotation {
 
 interface DivisionOption { id: string; code?: string; name: string; }
 
-const DEFAULT_DIVISIONS: DivisionOption[] = [
-  { id: 'div-wd', code: 'WD', name: 'Wire Drawing Division' },
-  { id: 'div-galv', code: 'GALV', name: 'Galvanizing Division' },
-  { id: 'div-spk', code: 'SPK', name: 'Spoke Plant Division' },
-  { id: 'div-ccd', code: 'CCD', name: 'Control Cable Division' },
-  { id: 'div-nail', code: 'NAIL', name: 'Nail & Fastener Division' },
-  { id: 'div-corp', code: 'CORP', name: 'Corporate & Master Store' },
-];
-
 const STATUS_OPTIONS = ['DRAFT', 'RECEIVED', 'EVALUATED', 'SELECTED', 'REJECTED', 'EXPIRED', 'CANCELLED'];
 
 const QuotationManagement: React.FC = () => {
@@ -77,7 +68,7 @@ const QuotationManagement: React.FC = () => {
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const [companyId, setCompanyId] = useState('');
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
-  const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
+  const [divisions, setDivisions] = useState<DivisionOption[]>([]);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string }>>([]);
   const [rfqs, setRfqs] = useState<Array<{ id: string; rfqCode: string; title?: string; status: string }>>([]);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
@@ -245,6 +236,9 @@ const QuotationManagement: React.FC = () => {
       const payload = {
         ...values,
         companyId: companyId || values.companyId,
+        // Send null so a cleared division or warehouse is also cleared on the saved record.
+        divisionId: values.divisionId ?? null,
+        warehouseId: values.warehouseId ?? null,
         quotationDate: values.quotationDate ? dayjs(values.quotationDate).format('YYYY-MM-DD') : undefined,
         validUntil: values.validUntil ? dayjs(values.validUntil).format('YYYY-MM-DD') : undefined,
         lines: lineItems.map((l, i) => ({
