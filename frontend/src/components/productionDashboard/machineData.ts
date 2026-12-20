@@ -140,8 +140,11 @@ export async function jobCounts({ filters }: Snapshot, signal: AbortSignal) {
 
 export async function issueCounts(snapshot: Snapshot, signal: AbortSignal) {
   const counts: Counts = new Map();
-  // Store date filters use creation time. Backdated notes belong to their issue date.
-  const issues = await pages<Issue>('/store/issues', { status: 'POSTED', limit: 500 }, signal, true);
+  const issues = await pages<Issue>('/store/issues', {
+    status: 'POSTED', limit: 500,
+    issueDateFrom: snapshot.filters.from, issueDateTo: snapshot.filters.to,
+  }, signal, true);
+  // Keep the local check for deployments that still ignore the new filters.
   for (const issue of issues) {
     if (issue.status !== 'POSTED') continue;
     const date = issue.issueDate?.slice(0, 10);

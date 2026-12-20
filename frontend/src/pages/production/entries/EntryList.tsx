@@ -526,6 +526,7 @@ export interface ProductionEntryRow {
   overtimeHours?: number | string;
   downtimeHours: number | string;
   downtimeReasonText: string | null;
+  downtimes?: Array<{ id: string; reason: string | null; minutes: number; remarks?: string | null }>;
   scrapQuantity: number | string;
   processScrapKg?: number | string | null;
   remarks: string | null;

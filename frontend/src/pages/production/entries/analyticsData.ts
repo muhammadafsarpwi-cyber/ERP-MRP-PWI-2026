@@ -9,15 +9,14 @@
  *                            grid already has, so the sheet is never blank
  *                            while that single request is in flight.
  *
- *   useDowntimeBreakdowns  → lazily hydrates the child `downtimes` rows that
- *                            the list payload does not carry, so Tab A can show
- *                            `1.0h A | 1.0h B` instead of one lump reason.
+ *   useDowntimeBreakdowns  → uses batched list lines, with bounded detail
+ *                            reads only for servers without that field.
  *
  * Neither hook touches grid state, and both abort on tab change / unmount, so
  * the live log rows can never be overwritten by an analytics response.
  * ──────────────────────────────────────────────────────────────────────────── */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import apiService from '../../../services/api';
 import { toNum } from '../../../utils/numberFormat';
 import type { ProductionEntryRow } from './EntryList';
@@ -144,10 +143,7 @@ const DETAIL_CACHE = new Map<string, DowntimeLineLite[]>();
 const DETAIL_INFLIGHT = new Set<string>();
 
 /**
- * Hydration ceiling. Downtime lines exist only on `GET entries/:id`, so without
- * a cap a 200-row sample could trigger 200 calls. The 40 entries with the most
- * downtime are enough to drive both the breakdown rows and the pie, and every
- * remaining row still aggregates correctly through the entry-level fallback.
+ * Compatibility limit for a legacy list response without embedded lines.
  */
 export const DOWNTIME_DETAIL_LIMIT = 40;
 export const DOWNTIME_DETAIL_CONCURRENCY = 4;
@@ -182,7 +178,7 @@ export function useDowntimeBreakdowns(
     if (!active) return undefined;
 
     const wanted = rows
-      .filter((row) => toNum(row.downtimeHours) > 0 && !DETAIL_CACHE.has(row.id))
+      .filter((row) => !Array.isArray(row.downtimes) && toNum(row.downtimeHours) > 0 && !DETAIL_CACHE.has(row.id))
       .slice(0, DOWNTIME_DETAIL_LIMIT);
 
     if (!wanted.length) {
@@ -240,5 +236,23 @@ export function useDowntimeBreakdowns(
     };
   }, [active, rows]);
 
-  return { linesById, hydrating, pending };
+  const breakdowns = useMemo(() => {
+    const result = new Map<string, DowntimeLineLite[]>();
+    if (!active) return result;
+    for (const row of rows) {
+      if (toNum(row.downtimeHours) <= 0) continue;
+      // An empty list is authoritative. rowDowntimeLines uses the entry total.
+      const lines = Array.isArray(row.downtimes)
+        ? row.downtimes.map(line => ({
+            reason: normalizeReason(line.reason),
+            hours: toNum(line.minutes) / 60,
+            ...(line.remarks ? { remarks: line.remarks } : {}),
+          }))
+        : linesById.get(row.id);
+      if (lines) result.set(row.id, lines);
+    }
+    return result;
+  }, [active, rows, linesById]);
+
+  return { linesById: breakdowns, hydrating, pending };
 }

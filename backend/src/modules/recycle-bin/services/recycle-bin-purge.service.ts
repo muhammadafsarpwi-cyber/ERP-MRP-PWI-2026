@@ -117,8 +117,8 @@ const SWEEP_TARGETS: SweepTarget[] = [
   },
 ];
 
-/** How often the wall-clock check re-arms itself. */
-const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+/** Preserve the deployed live purge cadence. */
+const LIVE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 /** The local wall-clock hour the daily sweep is aimed at. */
 const SWEEP_HOUR_LOCAL = 3;
 
@@ -230,15 +230,7 @@ export class RecycleBinPurgeService implements OnModuleInit, OnModuleDestroy {
     this.timer = null;
   }
 
-  /**
-   * Aim the first run at the next 03:00 local, then re-arm every 24h.
-   *
-   * A plain timer rather than a cron decorator: the schedule package is not a
-   * dependency of this project, and one `setTimeout` plus one `setInterval`
-   * expresses "daily at 3am" with no new dependency and no clock mocking in
-   * tests. Drift across a DST change is at most an hour, which is immaterial
-   * for a 30-day retention window.
-   */
+  // Dry-run reports only need one sweep each day at 03:00 server time.
   private scheduleNext(): void {
     const now = new Date();
     const next = new Date(now);
@@ -248,7 +240,13 @@ export class RecycleBinPurgeService implements OnModuleInit, OnModuleDestroy {
     const delay = Math.max(next.getTime() - now.getTime(), 60_000);
     this.timer = setTimeout(() => {
       void this.runSweep().finally(() => {
-        this.timer = setInterval(() => void this.runSweep(), SWEEP_INTERVAL_MS);
+        if (!this.timer) return; // shutdown during the sweep
+        if (!this.live) {
+          this.scheduleNext();
+          return;
+        }
+        this.timer = setInterval(() => void this.runSweep(), LIVE_SWEEP_INTERVAL_MS);
+        this.timer.unref?.();
       });
     }, delay);
     this.timer.unref?.();

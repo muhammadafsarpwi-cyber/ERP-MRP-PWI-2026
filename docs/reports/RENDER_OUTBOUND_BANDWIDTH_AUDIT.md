@@ -6,7 +6,23 @@ The reported 7.61 GB is a service-initiated total. This source review covers rev
 
 Express compression is already mounted before routes in `backend/src/main.ts` on the Nest server and the development gateway (1,024-byte threshold). It negotiates compression for eligible HTTP responses. It does not compress PostgreSQL traffic, SMTP or outbound fetch bodies. No additional middleware is needed.
 
-## Backend connections and recurring work
+## Follow-up optimizations
+
+The inventory below describes the original snapshot. The follow-up addresses the reported average of roughly 1.4 GB/day. [Supabase's egress guide](https://supabase.com/docs/guides/platform/manage-your-usage/egress) places responses through Supavisor under Shared Pooler Egress. Compare that category with Render service-initiated bytes over the same dates. They measure different directions and can include unrelated services.
+
+| Change | Expected reduction for that operation |
+| --- | --- |
+| Cache the missing `/store/issues` list alias for 30 seconds | Five identical eligible reads by the same user on one instance within the TTL require one list load instead of five, saving 80% of those list executions. Guards still run. |
+| Reuse production downtime lines in Daily Production Entry analytics | Up to 40 detail calls avoided per uncached batch. Legacy responses missing the field retain bounded fallback. |
+| Filter posted machine issues by business date in PostgreSQL | Only issues in the selected range need line, inventory and previous-issue enrichment. For example, 4,900 historical issues and 240 in range would take one 500-row page instead of ten. |
+| Re-arm dry-run reporting daily at 03:00 server time | About 23 fewer sweeps per full day per continuously running dry-run process. Live purge keeps its previous schedule. |
+| Share the one-minute settings refresh guard | Avoid a second batch when a scheduled tick immediately follows a focus refresh. |
+
+The existing 30-second production and machine caches and 60-second item cache now use user-scoped keys on all four lists, plus company, division scope and query. Related successful mutations invalidate tagged entries and detach stale in-flight reads. Manual refresh bypasses the matching key. The process-local cache holds at most 500 entries and 32 MiB of serialized payloads. Larger individual responses still work without retention. Other instances and external writes rely on TTL expiry.
+
+These examples are not measured daily savings. Compare equal workload windows after deployment using Render's traffic breakdown, Supabase's egress categories and the existing `X-Cache` response headers (`MISS`, `HIT`, `COALESCED`). For a given meter, the daily saving is its baseline minus its post-change daily average. If the affected work represents 25% of a 1.4 GB/day meter and its bytes fall 60%, that would save 0.21 GB/day. Neither assumption has been measured.
+
+## Backend connections and recurring work at the original snapshot
 
 Paths below are relative to `backend/src`. Intervals are per running process. No Nest cron decorators were found.
 

@@ -27,16 +27,17 @@ export function startCompanySettingsSync(): () => void {
   // The user's own theme is also kept on their profile (follows them across devices).
   startThemeSync();
   void syncCompanySettingsNow();
-  const onFocus = () => {
+  const syncIfDue = () => {
     if (Date.now() - lastRun >= MIN_INTERVAL_MS) void syncCompanySettingsNow();
   };
-  window.addEventListener('focus', onFocus);
+  window.addEventListener('focus', syncIfDue);
   const timer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void syncCompanySettingsNow();
+    // A focus refresh just before this tick already fetched all settings.
+    if (document.visibilityState === 'visible') syncIfDue();
   }, POLL_INTERVAL_MS);
   return () => {
     started = false;
-    window.removeEventListener('focus', onFocus);
+    window.removeEventListener('focus', syncIfDue);
     window.clearInterval(timer);
   };
 }

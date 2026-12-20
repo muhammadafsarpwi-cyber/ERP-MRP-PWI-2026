@@ -18,6 +18,7 @@ interface CacheEntry {
   etag: string;
   expiresAt: number;
   tags: Set<string>;
+  bytes: number;
 }
 
 const DEFAULT_CACHE_RULES: CacheRule[] = [
@@ -50,6 +51,7 @@ const DEFAULT_CACHE_RULES: CacheRule[] = [
   },
   {
     id: 'items',
+    perUser: true,
     pattern: /^\/(master-data\/)?items(\/.*)?$/,
     excludePattern: /\/(cleanup|delete-eligibility|stock-ledger|inventory|production-history|qr|convert)$/,
     ttlMs: 60_000,
@@ -57,6 +59,7 @@ const DEFAULT_CACHE_RULES: CacheRule[] = [
   },
   {
     id: 'machines',
+    perUser: true,
     pattern: /^\/(production\/)?machines(\/.*)?$/,
     excludePattern: /\/(?:qr$|lifecycle(?:\/|$))/,
     ttlMs: 30_000,
@@ -175,8 +178,15 @@ const DEFAULT_CACHE_RULES: CacheRule[] = [
     perUser: true,
   },
   {
+    id: 'production:entries',
+    pattern: /^\/production\/entries$/,
+    ttlMs: 30_000,
+    tags: ['production:entries', 'items', 'machines', 'departments', 'warehouses', 'masters'],
+    perUser: true,
+  },
+  {
     id: 'sales-and-production:lists',
-    pattern: /^\/(sales\/orders|production\/(entries|open-stock\/(history|matrix|items)))$/,
+    pattern: /^\/(sales\/orders|production\/open-stock\/(history|matrix|items))$/,
     ttlMs: 30_000,
     tags: ['sales-analytics', 'sales-orders'],
     perUser: true,
@@ -189,9 +199,9 @@ const DEFAULT_CACHE_RULES: CacheRule[] = [
   },
   {
     id: 'store:issues-list',
-    pattern: /^\/store\/material-issues(\/[^/]+)?$/,
+    pattern: /^\/store\/(issues|material-issues(\/[^/]+)?)$/,
     ttlMs: 30_000,
-    tags: ['store:issues'],
+    tags: ['store:issues', 'items', 'machines', 'departments'],
     perUser: true,
   },
   {
@@ -229,7 +239,7 @@ const INVALIDATION_RULES: Array<{ pattern: RegExp; tags: string[] | 'ALL' }> = [
   { pattern: /^\/team-chat(\/|$)/, tags: ['team-chat:users', 'team-chat:conversations'] },
   { pattern: /^\/(sections|master-data\/(operations|categories|item-types|route-types))(\/|$)/, tags: ['masters', 'items', 'routings', 'dashboard'] },
   { pattern: /^\/customer(\/|$)/, tags: ['customers', 'dashboard', 'finance'] },
-  { pattern: /^\/(sales|procurement|inventory|production|store|bom|raw-material-receiving)(\/|$)/, tags: ['sales-deliveries', 'sales-analytics', 'nipple-alerts', 'routings', 'dashboard', 'sales-command', 'sales-orders', 'production:bulk-ledger', 'finance', 'store:issues', 'store:items', 'store:part-machine-history', 'store:personnel'] },
+  { pattern: /^\/(sales|procurement|inventory|production|store|bom|raw-material-receiving)(\/|$)/, tags: ['production:entries', 'sales-deliveries', 'sales-analytics', 'nipple-alerts', 'routings', 'dashboard', 'sales-command', 'sales-orders', 'production:bulk-ledger', 'finance', 'store:issues', 'store:items', 'store:part-machine-history', 'store:personnel'] },
   { pattern: /^\/finance(\/|$)/, tags: ['finance', 'dashboard'] },
   { pattern: /^\/(notifications|communication)(\/|$)/, tags: ['comm-summary'] },
   { pattern: /^\/admin\/(users|roles|permissions|permissions-matrix|recycle-bin)(\/|$)/, tags: 'ALL' },
@@ -238,12 +248,18 @@ const INVALIDATION_RULES: Array<{ pattern: RegExp; tags: string[] | 'ALL' }> = [
 @Injectable()
 export class ResponseCacheService {
   private static readonly MAX_ENTRIES = 500;
+  // Serialized payload budget, not an estimate of V8 heap usage.
+  private static readonly MAX_BYTES = 32 * 1024 * 1024;
+  private storedBytes = 0;
   private readonly store = new Map<string, CacheEntry>();
-  private readonly inFlight = new Map<string, Promise<{ value: unknown; etag: string }>>();
+  private readonly inFlight = new Map<string, {
+    promise: Promise<{ value: unknown; etag: string }>;
+    tags: string[];
+  }>();
 
   normalizeApiPath(rawUrlOrPath: string): string {
     const pathOnly = String(rawUrlOrPath || '').split('?')[0];
-    return pathOnly.replace(/^\/api\/v1(?=\/|$)/, '') || '/';
+    return pathOnly.replace(/\/+$/, '').replace(/^\/api\/v1(?=\/|$)/, '') || '/';
   }
 
   matchRule(rawPath: string): CacheRule | null {
@@ -260,16 +276,31 @@ export class ResponseCacheService {
   }
 
   computeEtag(value: unknown): string {
-    const json = JSON.stringify(value) ?? '';
+    return this.etagForJson(JSON.stringify(value) ?? '');
+  }
+
+  private etagForJson(json: string): string {
     const hash = crypto.createHash('sha1').update(json).digest('base64url').slice(0, 16);
     return `W/"rc-${hash}"`;
+  }
+
+  private evict(key: string): void {
+    const entry = this.store.get(key);
+    if (entry) this.storedBytes -= entry.bytes;
+    this.store.delete(key);
+  }
+
+  bypass(key: string, tags: string[]): void {
+    this.evict(key);
+    this.inFlight.delete(key);
+    cacheInvalidationBus.emit(tags);
   }
 
   get(key: string): CacheEntry | null {
     const entry = this.store.get(key);
     if (!entry) return null;
     if (Date.now() >= entry.expiresAt) {
-      this.store.delete(key);
+      this.evict(key);
       return null;
     }
     // Refresh insertion order for lightweight LRU eviction
@@ -279,14 +310,25 @@ export class ResponseCacheService {
   }
 
   set(key: string, value: unknown, ttlMs: number, tags: string[]): string {
-    const etag = this.computeEtag(value);
-    if (this.store.size >= ResponseCacheService.MAX_ENTRIES && !this.store.has(key)) {
-      const oldestKey = this.store.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.store.delete(oldestKey);
-      }
+    const json = JSON.stringify(value) ?? '';
+    const etag = this.etagForJson(json);
+    const bytes = Buffer.byteLength(json);
+    this.evict(key);
+    if (bytes > ResponseCacheService.MAX_BYTES) return etag;
+
+    const now = Date.now();
+    for (const [id, entry] of this.store) {
+      if (entry.expiresAt <= now) this.evict(id);
     }
+    while (this.store.size >= ResponseCacheService.MAX_ENTRIES ||
+           this.storedBytes + bytes > ResponseCacheService.MAX_BYTES) {
+      const oldest = this.store.keys().next().value;
+      if (oldest === undefined) break;
+      this.evict(oldest);
+    }
+    this.storedBytes += bytes;
     this.store.set(key, {
+      bytes,
       key,
       value,
       etag,
@@ -297,25 +339,31 @@ export class ResponseCacheService {
   }
 
   getInFlight(key: string): Promise<{ value: unknown; etag: string }> | undefined {
-    return this.inFlight.get(key);
+    return this.inFlight.get(key)?.promise;
   }
 
-  setInFlight(key: string, promise: Promise<{ value: unknown; etag: string }>): void {
-    this.inFlight.set(key, promise);
+  setInFlight(key: string, promise: Promise<{ value: unknown; etag: string }>, tags: string[]): void {
+    this.inFlight.set(key, { promise, tags });
   }
 
-  deleteInFlight(key: string): void {
-    this.inFlight.delete(key);
+  // A read started before a write can finish afterwards. Only the current
+  // owner may populate the cache or remove a newer request for the same key.
+  finishFlight(key: string, promise: Promise<unknown>): boolean {
+    if (this.inFlight.get(key)?.promise !== promise) return false;
+    return this.inFlight.delete(key);
   }
 
   invalidateTags(tags: string[]): void {
     if (!tags || tags.length === 0) return;
     const tagSet = new Set(tags);
     cacheInvalidationBus.emit(Array.from(tagSet));
+    for (const [key, flight] of this.inFlight) {
+      if (flight.tags.some(tag => tagSet.has(tag))) this.inFlight.delete(key);
+    }
     for (const [key, entry] of this.store.entries()) {
       for (const t of entry.tags) {
         if (tagSet.has(t)) {
-          this.store.delete(key);
+          this.evict(key);
           break;
         }
       }
@@ -341,6 +389,8 @@ export class ResponseCacheService {
 
   invalidateAll(): void {
     this.store.clear();
+    this.storedBytes = 0;
+    this.inFlight.clear();
     cacheInvalidationBus.emit('ALL');
     authLookupCache.invalidateAll();
   }

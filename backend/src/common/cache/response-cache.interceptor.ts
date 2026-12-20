@@ -10,7 +10,6 @@ import { Observable, from, of } from 'rxjs';
 import { map, tap } from 'rxjs/operators';
 import { ResponseCacheService } from './response-cache.service';
 import { authLookupCache } from './auth-lookup-cache';
-import { cacheInvalidationBus } from './cache-invalidation-bus';
 
 @Injectable()
 export class ResponseCacheInterceptor implements NestInterceptor {
@@ -55,6 +54,7 @@ export class ResponseCacheInterceptor implements NestInterceptor {
       return next.handle();
     }
 
+    const cacheKey = this.buildCacheKey(rule.id, normalizedPath, req, Boolean(rule.perUser));
     const bypass =
       req?.query?.nocache === '1' ||
       req?.query?.refresh === 'true' ||
@@ -63,11 +63,10 @@ export class ResponseCacheInterceptor implements NestInterceptor {
     if (bypass) {
       authLookupCache.invalidateUser(req?.erpUser?.id, req?.user?.id);
       // A manual refresh must also skip service-level memos behind this route.
-      cacheInvalidationBus.emit(rule.tags);
+      this.cache.bypass(cacheKey, rule.tags);
       return next.handle();
     }
 
-    const cacheKey = this.buildCacheKey(rule.id, normalizedPath, req, Boolean(rule.perUser));
     const cached = this.cache.get(cacheKey);
     if (cached) {
       res?.setHeader?.('X-Cache', 'HIT');
@@ -107,12 +106,12 @@ export class ResponseCacheInterceptor implements NestInterceptor {
     });
     // Prevent unhandled rejection if no secondary waiter attaches
     flightPromise.catch(() => {});
-    this.cache.setInFlight(cacheKey, flightPromise);
+    this.cache.setInFlight(cacheKey, flightPromise, rule.tags);
 
     return next.handle().pipe(
       tap({
         next: (value) => {
-          this.cache.deleteInFlight(cacheKey);
+          const current = this.cache.finishFlight(cacheKey, flightPromise);
           if (
             res?.headersSent ||
             value === undefined ||
@@ -122,14 +121,16 @@ export class ResponseCacheInterceptor implements NestInterceptor {
             resolveFlight({ value, etag: '' });
             return;
           }
-          const etag = this.cache.set(cacheKey, value, rule.ttlMs, rule.tags);
+          const etag = current
+            ? this.cache.set(cacheKey, value, rule.ttlMs, rule.tags)
+            : this.cache.computeEtag(value);
           res?.setHeader?.('X-Cache', 'MISS');
           res?.setHeader?.('ETag', etag);
           res?.setHeader?.('Cache-Control', 'private, no-cache');
           resolveFlight({ value, etag });
         },
         error: (err) => {
-          this.cache.deleteInFlight(cacheKey);
+          this.cache.finishFlight(cacheKey, flightPromise);
           rejectFlight(err);
         },
       }),
@@ -161,7 +162,7 @@ export class ResponseCacheInterceptor implements NestInterceptor {
       normalizedQuery.sortOrder = String(queryObj.sortOrder).trim().toUpperCase();
     }
     const sortedQuery = Object.keys(normalizedQuery)
-      .filter((k) => k !== 'nocache' && k !== '_')
+      .filter((k) => k !== 'nocache' && k !== 'refresh' && k !== '_')
       .sort()
       .map((k) => `${k}=${JSON.stringify(normalizedQuery[k])}`)
       .join('&');

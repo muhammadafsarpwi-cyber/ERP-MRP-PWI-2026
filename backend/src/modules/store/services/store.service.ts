@@ -1972,6 +1972,8 @@ export class StoreService implements OnModuleInit {
       storeId?: string;
       dateFrom?: string;
       dateTo?: string;
+      issueDateFrom?: string;
+      issueDateTo?: string;
       search?: string;
       limit?: number | string;
       page?: number | string;
@@ -1994,6 +1996,14 @@ export class StoreService implements OnModuleInit {
     if (query?.dateTo) {
       qb.andWhere('mi.created_at <= :dateTo', { dateTo: query.dateTo });
     }
+    // Machine reports use the business date, including backdated issues.
+    // Existing register filters above intentionally use creation time.
+    if (query?.issueDateFrom) {
+      qb.andWhere('mi.issue_date >= :issueDateFrom', { issueDateFrom: query.issueDateFrom });
+    }
+    if (query?.issueDateTo) {
+      qb.andWhere('mi.issue_date <= :issueDateTo', { issueDateTo: query.issueDateTo });
+    }
     if (query?.search?.trim()) {
       qb.andWhere('(mi.issue_number ILIKE :search OR mi.purpose ILIKE :search OR mi.remarks ILIKE :search)', {
         search: `%${query.search.trim()}%`,
@@ -2001,7 +2011,7 @@ export class StoreService implements OnModuleInit {
     }
 
     const hasExplicitRange = Boolean(
-      query?.dateFrom || query?.dateTo || query?.status || query?.search?.trim() ||
+      query?.dateFrom || query?.dateTo || query?.issueDateFrom || query?.issueDateTo || query?.status || query?.search?.trim() ||
       query?.allDates === true || query?.allDates === 'true',
     );
     if (!hasExplicitRange) {
@@ -2014,6 +2024,7 @@ export class StoreService implements OnModuleInit {
 
     qb.loadRelationCountAndMap('mi.lineCount', 'mi.lines', 'lines')
       .orderBy('mi.created_at', 'DESC');
+    if (query?.issueDateFrom || query?.issueDateTo) qb.addOrderBy('mi.id', 'DESC');
 
     const safeLimit = Math.min(Math.max(Number(query?.limit) || 200, 1), 500);
     if (typeof (qb as any).take === 'function') {
