@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { create } from 'zustand';
+import { SheetCloseGuard } from '../../components/procurement/SheetCloseGuard';
+import '../../components/procurement/EngineeringSheetForm.css';
 import {
   Card,
   Table,
   Button,
   Space,
   Modal,
+  ConfigProvider,
   Form,
   Input,
   Select,
@@ -39,8 +42,6 @@ import {
   CalendarOutlined,
   FileTextOutlined,
   MinusOutlined,
-  FullscreenOutlined,
-  FullscreenExitOutlined,
   PrinterOutlined,
   FilePdfOutlined,
   EyeOutlined,
@@ -2300,11 +2301,13 @@ const StoreIssues: React.FC = () => {
         subtitle="Issue spare parts, tools, and consumables to factory departments and machines"
         extra={
           <Space wrap size={8}>
-            <Button icon={<PrinterOutlined />} onClick={() => outputReport(false)}>
-              Print View
-            </Button>
-            <Button icon={<FilePdfOutlined />} onClick={() => outputReport(true)}>
-              Export PDF
+            {canCreate && (
+              <Button type="primary" size="middle" icon={<PlusOutlined />} onClick={handleCreate}>
+                Create Store Issue Note
+              </Button>
+            )}
+            <Button icon={<ReloadOutlined />} onClick={() => fetchData(true)} loading={loading}>
+              Refresh
             </Button>
             <Dropdown
               menu={{
@@ -2328,14 +2331,12 @@ const StoreIssues: React.FC = () => {
                 Export Excel
               </Button>
             </Dropdown>
-            <Button icon={<ReloadOutlined />} onClick={() => fetchData(true)} loading={loading}>
-              Refresh
+            <Button icon={<PrinterOutlined />} onClick={() => outputReport(false)}>
+              Print View
             </Button>
-            {canCreate && (
-              <Button type="primary" size="middle" icon={<PlusOutlined />} onClick={handleCreate}>
-                Create Store Issue Note
-              </Button>
-            )}
+            <Button icon={<FilePdfOutlined />} onClick={() => outputReport(true)}>
+              Export PDF
+            </Button>
           </Space>
         }
       />
@@ -2522,19 +2523,19 @@ const StoreIssues: React.FC = () => {
   
     </div>
 
-      {/* Create or edit a store issue note */}
-      <Modal
+      {/* The sheet wrapper also raises the shared Close Form guard to 2600 via index.css. */}
+      <SheetCloseGuard open={modalOpen && !minimized} onClose={() => {
+        setModalOpen(false);
+        setEditingIssueId(null);
+      }}>{requestClose => <Modal
         title={null}
         footer={null}
         closable={false}
-        // Opt out of the global window chrome: this modal renders its own single header strip.
-        wrapClassName="erp-draggable-modal-wrap"
+        wrapClassName="erp-draggable-modal-wrap engineering-sheet-window sin-sheet-window"
+        classNames={{ body: 'erp-draggable-modal' }}
         open={modalOpen && !minimized}
-        zIndex={1050}
-        onCancel={() => {
-          setModalOpen(false);
-          setEditingIssueId(null);
-        }}
+        zIndex={1060}
+        onCancel={requestClose}
         width={isMaximized ? '98vw' : isMobile ? '96vw' : size.width ?? 1080}
         style={{
           top: isMaximized ? '1dvh' : '3dvh',
@@ -2556,16 +2557,14 @@ const StoreIssues: React.FC = () => {
       >
         <div
           ref={frameRef}
-          className="sin-window"
+          className="sin-window erp-draggable-modal-inner"
           style={{
             position: 'relative',
-            boxSizing: 'border-box',
-            padding: isMobile ? 3 : 7,
-            borderRadius: 20,
-            background: token.colorPrimaryBg,
-            border: `1px solid ${token.colorPrimaryBorder}`,
-            boxShadow: token.boxShadow,
-          }}
+            '--sheet-frame-fill': token.colorFillSecondary,
+            '--sheet-frame-border': token.colorBorder,
+            '--sheet-frame-surface': token.colorBgContainer,
+            '--sheet-frame-shadow': token.boxShadow,
+          } as React.CSSProperties}
         >
           <div
             className="sin-window-content"
@@ -2573,23 +2572,24 @@ const StoreIssues: React.FC = () => {
               display: 'flex',
               flexDirection: 'column',
               boxSizing: 'border-box',
-              height: isMobile ? (isMaximized ? 'calc(98dvh - 8px)' : 'calc(94dvh - 8px)')
-                : isMaximized ? 'calc(98dvh - 16px)'
-                : size.height ? size.height - 16 : undefined,
-              maxHeight: isMobile ? 'calc(98dvh - 8px)' : isMaximized ? undefined : 'calc(94dvh - 16px)',
-              minHeight: isMobile ? undefined : 'min(404px, 94dvh - 16px)',
-              borderRadius: 14,
+              // The bezel takes 11px of padding and a 1px border on each side.
+              height: isMaximized ? 'calc(98dvh - 24px)' : isMobile ? 'calc(94dvh - 24px)'
+                : size.height ? size.height - 24 : undefined,
+              maxHeight: isMaximized ? undefined : 'calc(94dvh - 24px)',
+              minHeight: isMobile ? undefined : 'min(396px, 94dvh - 24px)',
+              borderRadius: 12,
               background: token.colorBgContainer,
-              border: `1px solid ${token.colorBorderSecondary}`,
+              boxShadow: token.boxShadowSecondary,
               overflow: 'hidden',
+              fontVariantNumeric: 'tabular-nums',
             }}
           >
             {/* WIZARD HEADER */}
             <div
               style={{
-                padding: token.paddingSM,
+                padding: isMobile ? token.paddingSM : token.paddingLG,
                 borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                background: token.colorFillAlter,
+                background: token.colorBgContainer,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
@@ -2597,43 +2597,15 @@ const StoreIssues: React.FC = () => {
                 flexShrink: 0,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: token.marginSM, minWidth: 0 }}>
-                <div
-                  style={{
-                    display: isMobile ? 'none' : 'flex',
-                    width: 42,
-                    height: 42,
-                    borderRadius: 11,
-                    background: token.colorPrimary,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: token.colorTextLightSolid,
-                    fontSize: 20,
-                    boxShadow: token.boxShadowSecondary,
-                  }}
-                >
-                  {editingIssueId ? <EditOutlined /> : <ExportOutlined />}
+              <div className="sheet-title" style={{ lineHeight: 1.3 }}>
+                <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.09em', color: token.colorTextSecondary }}>
+                  STORE DEPARTMENT · STORE ISSUE NOTE
                 </div>
-                <div>
-                  <div
-                    style={{
-                      display: isMobile ? 'none' : 'block',
-                      fontSize: token.fontSizeSM,
-                      fontWeight: 600,
-                      letterSpacing: '0.07em',
-                      textTransform: 'uppercase',
-                      color: token.colorPrimaryText,
-                    }}
-                  >
-                    STORE DEPARTMENT · STORE ISSUE NOTE (SIN)
-                  </div>
-                  <div style={{ fontSize: isMobile ? token.fontSize : token.fontSizeLG, fontWeight: 700, color: token.colorText }}>
-                    {editingIssueId
-                      ? editingIssueStatus === 'POSTED'
-                        ? 'Edit Posted Store Issue Note'
-                        : 'Edit Draft Store Issue Note'
-                      : 'Create Store Issue Note'}
-                  </div>
+                <div style={{
+                  marginTop: token.marginXXS, fontSize: isMobile ? token.fontSizeLG : token.fontSizeHeading3,
+                  fontWeight: 700, color: token.colorTextHeading, overflowWrap: 'anywhere',
+                }}>
+                  {editingIssueId ? String(watchedHeader?.issueNumber || 'Edit Store Issue Note') : 'Create Store Issue Note'}
                 </div>
               </div>
 
@@ -2651,8 +2623,8 @@ const StoreIssues: React.FC = () => {
                   <Button
                     type="text"
                     size="small"
-                    aria-label={isMaximized ? 'Restore default size' : 'Maximize'}
-                    icon={isMaximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                    className="erp-btn-maximize"
+                    aria-label={isMaximized ? 'Restore' : 'Maximize'}
                     onClick={() => {
                       setSize({});
                       setIsMaximized(!isMaximized);
@@ -2665,10 +2637,7 @@ const StoreIssues: React.FC = () => {
                   size="small"
                   aria-label="Close"
                   icon={<CloseOutlined />}
-                  onClick={() => {
-                    setModalOpen(false);
-                    setEditingIssueId(null);
-                  }}
+                  onClick={requestClose}
                   style={{ color: token.colorTextSecondary }}
                 />
               </Space>
@@ -2683,9 +2652,21 @@ const StoreIssues: React.FC = () => {
                 overflowY: 'auto',
               }}
             >
-              <Form form={form} layout="vertical">
+              <Form form={form} layout="vertical" className="engineering-sheet" style={{
+                '--sheet-muted': token.colorTextSecondary,
+                '--sheet-text': token.colorText,
+                '--sheet-border': token.colorBorderSecondary,
+                '--sheet-focus': token.colorWarning,
+                '--sheet-warm': token.colorWarningBg,
+              } as React.CSSProperties}>
                 <style>{`
+                  .sin-sheet-window .ant-modal-body.erp-draggable-modal,
+                  .sin-sheet-window .sin-window.erp-draggable-modal-inner {
+                    width: 100% !important;
+                    height: auto !important;
+                  }
                   .sin-window { container-type: inline-size; }
+                  .sin-sheet-window .erp-btn-maximize { width: 32px; padding-inline: 0; }
                   @container (max-width: 895px) {
                     .sin-window-columns > .ant-col { flex: 0 0 100%; max-width: 100%; }
                   }
@@ -2737,10 +2718,10 @@ const StoreIssues: React.FC = () => {
                     margin-inline-end: ${token.marginXS}px;
                     color: ${token.colorPrimary};
                   }
-                  .sin-header-fields {
-                    display: grid;
+                  .sin-window .sin-header-fields {
+                    margin-bottom: 0;
                     grid-template-columns: repeat(6, minmax(0, 1fr));
-                    gap: ${token.marginXS}px ${token.marginSM}px;
+                    gap: 20px;
                   }
                   .sin-header-fields > .ant-form-item {
                     grid-column: span 3;
@@ -2752,12 +2733,20 @@ const StoreIssues: React.FC = () => {
                   @container (max-width: 399px) {
                     .sin-header-fields > .ant-form-item { grid-column: 1 / -1; }
                   }
-                  .sin-header-fields .ant-form-item .ant-form-item-label { padding-bottom: 2px; line-height: 1.3; }
                   .sin-header-fields .ant-form-item-label > label {
                     height: auto;
-                    font-size: ${token.fontSizeSM}px;
-                    font-weight: 600;
+                    white-space: normal;
+                    text-align: start;
                   }
+                  .sin-header-fields :is(input, textarea, .ant-select-selection-item) {
+                    font-variant-numeric: tabular-nums;
+                  }
+                  .sin-window .sin-header-fields .ant-form-item .ant-input-affix-wrapper > input.ant-input {
+                    min-height: 0;
+                    border-radius: 0;
+                    box-shadow: none !important;
+                  }
+                  .sin-header-fields textarea.ant-input { min-height: 42px !important; }
                   .sin-header-fields .sin-fill-empty {
                     --sin-bg: ${token.colorErrorBg};
                     --sin-border: ${token.colorErrorBorder};
@@ -2772,16 +2761,17 @@ const StoreIssues: React.FC = () => {
                     border-color: var(--sin-border);
                     transition: background-color ${token.motionDurationMid}, border-color ${token.motionDurationMid};
                   }
-                  .sin-header-fields :is(.ant-input-affix-wrapper, .ant-picker, .ant-select-selector):focus-within {
-                    outline: 2px solid ${token.colorPrimaryBorder};
-                    outline-offset: 1px;
+                  .sin-header-fields .ant-form-item:focus-within :is(.ant-input-affix-wrapper, textarea.ant-input) {
+                    border-color: var(--sheet-focus) !important;
+                    box-shadow: 0 0 0 3px var(--sheet-warm) !important;
                   }
                 `}</style>
+                <ConfigProvider theme={{ token: { controlHeight: 42, borderRadius: 8 } }}>
                 <Row className="sin-window-columns" gutter={[token.marginLG, token.marginLG]} style={{ marginBottom: token.marginLG }}>
                   <Col xs={24} lg={12}>
                     <section className="sin-header-card">
                       <h3><ShopOutlined />Voucher &amp; Store</h3>
-                      <div className="sin-header-fields">
+                      <div className="sheet-fields sin-header-fields">
                         <Form.Item
                           name="divisionId"
                           className={`sin-wide ${sinFill('divisionId')}`}
@@ -2829,7 +2819,7 @@ const StoreIssues: React.FC = () => {
                           <DatePicker
                             prefix={<CalendarOutlined style={{ color: token.colorTextTertiary }} />}
                             style={{ width: '100%' }}
-                            format="YYYY-MM-DD"
+                            format="DD/MM/YYYY"
                             allowClear={false}
                           />
                         </Form.Item>
@@ -2900,7 +2890,7 @@ const StoreIssues: React.FC = () => {
                   <Col xs={24} lg={12}>
                     <section className="sin-header-card">
                       <h3><ApartmentOutlined />Destination &amp; Personnel</h3>
-                      <div className="sin-header-fields">
+                      <div className="sheet-fields sin-header-fields">
                         <Form.Item
                           name="sectionId"
                           label="Destination Section"
@@ -3034,6 +3024,7 @@ const StoreIssues: React.FC = () => {
                     </section>
                   </Col>
                 </Row>
+                </ConfigProvider>
 
                 {/* SECTION 4: ISSUED ITEMS STRICTLY FILTERED BY DIVISION */}
                 <StoreLineItemsEditor
@@ -3083,14 +3074,7 @@ const StoreIssues: React.FC = () => {
                 >
                   WhatsApp
                 </Button>
-                <Button
-                  onClick={() => {
-                    setModalOpen(false);
-                    setEditingIssueId(null);
-                  }}
-                >
-                  Cancel
-                </Button>
+                <Button onClick={requestClose}>Cancel</Button>
                 <Button
                   type="primary"
                   loading={submitting}
@@ -3147,7 +3131,7 @@ const StoreIssues: React.FC = () => {
             </div>
           ))}
         </div>
-      </Modal>
+      </Modal>}</SheetCloseGuard>
 
       <StoreMaterialLifecycleModal
         open={Boolean(lifecycleModalItem)}
