@@ -65,6 +65,7 @@ interface SalesQuotation {
 }
 
 interface CustomerOption {
+  divisionId?: string | null;
   id: string;
   name: string;
   companyName?: string;
@@ -214,6 +215,7 @@ const SalesQuotationManagement: React.FC = () => {
                 name: cust.companyName || cust.name || cust.legalName || 'Customer',
                 companyName: cust.companyName || cust.name,
                 customerCode: cust.customerCode,
+                divisionId: cust.divisionId ?? cust.division_id ?? cust.division?.id,
                 customerType: cust.customerType || 'B2B',
                 contactPerson: cust.contactPerson,
                 phone: cust.phone,
@@ -235,12 +237,15 @@ const SalesQuotationManagement: React.FC = () => {
           const c = await apiService.get<any>('/customer/customers', { limit: 100 });
           const list = Array.isArray(c) ? c : (c?.data || c?.items || []);
           list.forEach((cust: any) => {
-            if (cust?.id && !combinedMap.has(cust.id)) {
+            const existing = combinedMap.get(cust?.id);
+            if (existing) existing.divisionId ??= cust.divisionId ?? cust.division_id ?? cust.division?.id;
+            if (cust?.id && !existing) {
               combinedMap.set(cust.id, {
                 id: cust.id,
                 name: cust.name || cust.companyName || cust.legalName || 'Unnamed Customer',
                 companyName: cust.companyName || cust.name,
                 customerCode: cust.customerCode,
+                divisionId: cust.divisionId ?? cust.division_id ?? cust.division?.id,
                 customerType: cust.customerType || 'B2B',
                 contactPerson: cust.contactPerson,
                 phone: cust.phone,

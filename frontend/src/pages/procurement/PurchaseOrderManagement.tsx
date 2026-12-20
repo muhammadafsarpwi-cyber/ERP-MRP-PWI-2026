@@ -1,3 +1,4 @@
+import { inDivision } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import {
@@ -484,6 +485,7 @@ const PurchaseOrderManagement: React.FC = () => {
   const [importTrackPo, setImportTrackPo] = useState<any | null>(null);
   const [modalOrigin, setModalOrigin] = useState<'LOCAL' | 'IMPORT'>('LOCAL');
   const [linkedPrId, setLinkedPrId] = useState<string | undefined>(undefined);
+  const referenceRequest = useRef(0);
   const [linkedQtId, setLinkedQtId] = useState<string | undefined>(undefined);
   const watchedDivisionId = Form.useWatch('divisionId', form);
   const watchedWarehouseId: string = Form.useWatch('warehouseId', form) || '';
@@ -901,7 +903,7 @@ const PurchaseOrderManagement: React.FC = () => {
 
   const productOptions = useMemo(() => {
     const map = new Map<string, { value: string; label: React.ReactNode; searchText: string; itemCode?: string; name?: string }>();
-    itemsCatalog.forEach((it) => {
+    itemsCatalog.filter(it => inDivision(it, watchedDivisionId, formDivisions)).forEach((it) => {
       const name = it.itemName || it.name || it.itemCode;
       const stock = stockMap.get(it.id);
       const purUomCode = it.purchaseUom?.code || (it as any).pur_uom_code || it.uomCode;
@@ -917,7 +919,8 @@ const PurchaseOrderManagement: React.FC = () => {
       });
     });
     lines.forEach((ln, idx) => {
-      if (ln.itemId && !map.has(ln.itemId)) {
+      if (ln.itemId && !map.has(ln.itemId) &&
+          inDivision(itemsCatalog.find(item => item.id === ln.itemId) || ln, watchedDivisionId, formDivisions)) {
         const name = ln.itemName || ln.itemCode || `Product ${idx + 1}`;
         const code = ln.itemCode || 'SKU';
         const stock = stockMap.get(ln.itemId);
@@ -933,7 +936,7 @@ const PurchaseOrderManagement: React.FC = () => {
       }
     });
     return Array.from(map.values());
-  }, [itemsCatalog, lines, stockMap]);
+  }, [itemsCatalog, lines, stockMap, watchedDivisionId, formDivisions]);
 
   // Fetch Purchase Orders
   const fetchData = useCallback(async (pageNum: number = 1) => {
@@ -1193,11 +1196,12 @@ const PurchaseOrderManagement: React.FC = () => {
 
   const handleQuotationSelect = async (quotationId: string | null) => {
     setLinkedQtId(quotationId || undefined);
+    const request = ++referenceRequest.current;
     if (!quotationId) return;
     try {
       const res = await apiService.get<any>(`/procurement/quotations/${quotationId}`);
       const q = res?.data || res;
-      if (!q) return;
+      if (!q || request !== referenceRequest.current) return;
 
       const updates: any = {};
       if (q.supplierId) updates.supplierId = q.supplierId;
@@ -1249,11 +1253,12 @@ const PurchaseOrderManagement: React.FC = () => {
 
   const handleRequisitionSelect = async (requisitionId: string | null) => {
     setLinkedPrId(requisitionId || undefined);
+    const request = ++referenceRequest.current;
     if (!requisitionId) return;
     try {
       const res = await apiService.get<any>(`/procurement/requisitions/${requisitionId}`);
       const pr = res?.data || res;
-      if (!pr) return;
+      if (!pr || request !== referenceRequest.current) return;
 
       const rawNotes = pr.notes || '';
       const divMatch = rawNotes.match(/\[Division:\s*([^\]]+)\]/i);
@@ -1278,7 +1283,11 @@ const PurchaseOrderManagement: React.FC = () => {
       }
 
       const updates: any = {};
-      if (matchedDivisionId) updates.divisionId = matchedDivisionId;
+      if (matchedDivisionId) {
+        updates.divisionId = matchedDivisionId;
+        const chosen = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
+        if (!inDivision(chosen, matchedDivisionId, formDivisions)) updates.supplierId = undefined;
+      }
       if (matchedWarehouseId) {
         updates.warehouseId = matchedWarehouseId;
         setSelectedWarehouseId(matchedWarehouseId);
@@ -1633,10 +1642,14 @@ const PurchaseOrderManagement: React.FC = () => {
 
   // Scan SKU barcode
   const handleScanSku = useItemScan({
-    scope: [companyId, modalVisible, editingItem?.id].join(':'),
+    scope: [companyId, modalVisible, editingItem?.id, watchedDivisionId].join(':'),
     companyId, catalog: itemsCatalog, warn: text => message.warning(text),
     accept: matched => {
       if (!modalVisible) return;
+      if (!inDivision(matched, watchedDivisionId, formDivisions)) {
+        message.warning('Select an item from the current division.');
+        return;
+      }
       const unit = matched.purchaseUom || matched.baseUom;
       const previousRate = knownPkrRate(matched.id) || Number(matched.costPrice) || undefined;
       const unitPrice = orderCurrency === 'PKR' ? previousRate ?? 0 : 0;
@@ -2846,6 +2859,17 @@ const PurchaseOrderManagement: React.FC = () => {
             const nextDivId = changed.divisionId as string | undefined;
             void suggestPoNumber(nextDivId);
             alignWarehouse(nextDivId);
+            referenceRequest.current++;
+            const supplier = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
+            if (!inDivision(supplier, nextDivId, formDivisions)) form.setFieldValue('supplierId', undefined);
+            const quote = quotationsList.find(q => q.id === linkedQtId);
+            if (!inDivision(quote, nextDivId, formDivisions, formWarehouses)) setLinkedQtId(undefined);
+            if (nextDivId && nextDivId !== watchedDivisionId) {
+              setLines(current => current.filter(line => {
+                const item = itemsCatalog.find(it => it.id === line.itemId);
+                return !line.itemId || inDivision(item || line, nextDivId, formDivisions);
+              }));
+            }
             const linkedPr = requisitionsList.find((r) => r.id === linkedPrId);
             if (linkedPr && !requisitionBelongsToDivision(linkedPr, nextDivId)) setLinkedPrId(undefined);
           }}
@@ -2856,13 +2880,14 @@ const PurchaseOrderManagement: React.FC = () => {
           }}
           divisions={formDivisions}
           defaultDivisionId={divisions[0]?.id || 'div-wd'}
-          suppliers={suppliers.map((s) => ({ value: s.id, label: `${s.supplierCode} · ${s.name}` }))}
+          suppliers={suppliers.filter(s => inDivision(s, watchedDivisionId, formDivisions)).map((s) => ({ value: s.id, label: `${s.supplierCode} · ${s.name}` }))}
           warehouses={filteredWarehouses.map((w) => ({ value: w.id, label: warehouseLabel(w) }))}
           warehouseName={(id) => {
             const saved = formWarehouses.find((w) => w.id === id);
             return saved && warehouseLabel(saved);
           }}
-          quotations={quotationsList.map((q) => ({
+          quotationId={linkedQtId}
+          quotations={quotationsList.filter(q => inDivision(q, watchedDivisionId, formDivisions, formWarehouses)).map((q) => ({
             value: q.id,
             label: `${q.quotationCode} · ${q.supplier?.name || q.supplierName || 'Supplier'} · PKR ${formatDecimal(q.totalAmount || 0)} (${q.status})`,
           }))}

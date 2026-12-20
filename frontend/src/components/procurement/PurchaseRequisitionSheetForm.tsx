@@ -28,17 +28,19 @@ interface Props {
   /** Reprice the lines. The currency is undefined until an import requisition has one. */
   onCurrency: (currency?: string) => void;
   lineCount: number;
+  onDivisionChange: () => void;
   /** The requisition items. */
   children: React.ReactNode;
 }
 
-export function PurchaseRequisitionSheetForm({ form, divisions, warehouses, departments, onCurrency, lineCount, children }: Props) {
+export function PurchaseRequisitionSheetForm({ form, divisions, warehouses, departments, onCurrency, lineCount, onDivisionChange, children }: Props) {
   const { token } = theme.useToken();
   const divisionId = Form.useWatch('divisionId', form);
   const origin = Form.useWatch('purchaseType', form);
   const label = (w: Props['warehouses'][number]) => [w.warehouseCode, w.name].filter(Boolean).join(' · ');
 
   const changeDivision = (next?: string) => {
+    if (next && lineCount) onDivisionChange();
     form.setFieldValue('department', undefined);
     const stores = divisionWarehouses(warehouses, divisions, next);
     if (stores.some(w => w.id === form.getFieldValue('warehouseId'))) return;
@@ -62,15 +64,15 @@ export function PurchaseRequisitionSheetForm({ form, divisions, warehouses, depa
       <Form.Item name="companyId" hidden><Input /></Form.Item>
       <h3>Requisition details</h3>
       <div className="sheet-fields">
+        <Form.Item name="divisionId" label="Division">
+          <Select allowClear showSearch optionFilterProp="label" placeholder="Select a division" onChange={changeDivision}
+            options={divisions.map(d => ({ value: d.id, label: [d.code, d.name].filter(Boolean).join(' · ') }))} />
+        </Form.Item>
         <Form.Item name="requisitionCode" label="Requisition code"
           rules={[{ required: true, whitespace: true, message: 'Enter a requisition code.' }]}>
           <Input placeholder="e.g. PR-2026-0001" style={{ fontWeight: 700 }} />
         </Form.Item>
         <Form.Item name="title" label="Title / Subject"><Input placeholder="e.g. Monthly wire drawing lubricants" /></Form.Item>
-        <Form.Item name="divisionId" label="Division">
-          <Select allowClear showSearch optionFilterProp="label" placeholder="Select a division" onChange={changeDivision}
-            options={divisions.map(d => ({ value: d.id, label: [d.code, d.name].filter(Boolean).join(' · ') }))} />
-        </Form.Item>
         <Form.Item name="purchaseType" label="Origin" initialValue="LOCAL">
           <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]}
             onChange={value => {

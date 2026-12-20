@@ -16,6 +16,7 @@ interface Props {
   onReference: (key?: string) => void;
   suppliers: SheetOption[];
   divisions: SheetDivision[];
+  onDivision?: (id: string) => void;
   stores: SheetStore[];
   /** Posted receipts keep their store: the server refuses a different one. */
   posted: boolean;
@@ -29,10 +30,14 @@ interface Props {
 export function GoodsReceiptSheetForm(props: Props) {
   const { form, divisions, stores, lines } = props;
   const date: Dayjs | undefined = Form.useWatch('receiptDate', form);
+  const locationFields = <DivisionStoreFields form={form} onDivision={props.onDivision} divisions={divisions} stores={stores} divisionRequired storeRequired
+        storeLocked={props.posted} storeNote={props.posted ? 'The warehouse of a posted receipt cannot be changed.' : undefined}
+        savedDivision={props.savedDivision} savedStore={props.savedStore} />;
   return <ProcurementSheetFrame form={form} currency={props.currency}>
     <Form.Item name="poId" hidden><Input /></Form.Item>
     <h3>Receipt details</h3>
     <div className="sheet-fields">
+      {props.onDivision && locationFields}
       <Form.Item name="receiptCode" label="Receipt code"
         rules={[{ required: true, whitespace: true, message: 'Enter a receipt code.' }]}>
         <Input placeholder="e.g. CGR-2026-0001" style={{ fontWeight: 700 }} />
@@ -50,9 +55,7 @@ export function GoodsReceiptSheetForm(props: Props) {
       <Form.Item name="purchaseType" label="Origin" initialValue="LOCAL">
         <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />
       </Form.Item>
-      <DivisionStoreFields form={form} divisions={divisions} stores={stores} divisionRequired storeRequired
-        storeLocked={props.posted} storeNote={props.posted ? 'The warehouse of a posted receipt cannot be changed.' : undefined}
-        savedDivision={props.savedDivision} savedStore={props.savedStore} />
+      {!props.onDivision && locationFields}
       <Form.Item name="grnNumber" label="GRN number"><Input placeholder="e.g. GRN-001" /></Form.Item>
       <Form.Item name="deliveryNoteNumber" label="Delivery note / Challan number"
         rules={[{ max: 100, message: 'Use at most 100 characters.' }]}>
@@ -63,7 +66,7 @@ export function GoodsReceiptSheetForm(props: Props) {
 
     <h3>Received items · {String(lines.length).padStart(2, '0')}</h3>
     <ProcurementSheetItems form={form} active={props.active} companyId={props.companyId} currency={props.currency} stores={stores}
-      lines={lines} onChange={props.onLines} itemLabel={props.itemLabel} stockVerb="arriving"
+      resetOnDivision={!!props.onDivision} lines={lines} onChange={props.onLines} itemLabel={props.itemLabel} stockVerb="arriving"
       hint={date ? 'Receiving ' + date.format('DD MMM YYYY') : 'Receipt date not specified'} />
 
     <Form.Item name="notes" label="Inspection & receiving notes">

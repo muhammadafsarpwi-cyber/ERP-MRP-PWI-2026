@@ -50,6 +50,7 @@ interface Props {
   onReceipt: (id?: string) => void;
   suppliers: SheetOption[];
   divisions: SheetDivision[];
+  onDivision: (id: string) => void;
   stores: SheetStore[];
   lines: InvoiceLineRow[];
   /** Every line of the linked order or receipt, including those removed from the invoice. */
@@ -96,6 +97,8 @@ export function PurchaseInvoiceSheetForm(props: Props) {
   return <ProcurementSheetFrame form={form} currency={currency}>
     <h3>Invoice details</h3>
     <div className="sheet-fields">
+      <DivisionStoreFields form={form} onDivision={props.onDivision} divisions={props.divisions} stores={props.stores}
+        storeNote="Used for the stock check only. An invoice does not move stock." />
       <Form.Item name="invoiceCode" label="Invoice code"
         rules={[{ required: true, whitespace: true, message: 'Enter an invoice code.' }]}>
         <Input placeholder="e.g. PINV-2026-0001" style={{ fontWeight: 700 }} />
@@ -120,8 +123,6 @@ export function PurchaseInvoiceSheetForm(props: Props) {
       <Form.Item name="purchaseType" label="Origin" initialValue="LOCAL">
         <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />
       </Form.Item>
-      <DivisionStoreFields form={form} divisions={props.divisions} stores={props.stores}
-        storeNote="Used for the stock check only. An invoice does not move stock." />
       <Form.Item name="invoiceDate" label="Invoice date"><DatePicker format="DD/MM/YYYY" /></Form.Item>
       <Form.Item name="currencyCode" label="Currency" rules={[{ required: true, message: 'Select the currency.' }]}>
         <Select options={['PKR', 'USD', 'CNY', 'EUR', 'GBP'].map(value => ({ value, label: value }))} />

@@ -48,6 +48,7 @@ export interface InvoiceSheetLine {
 export function useFinishedGoods(companyId: string, divisionId: string | undefined, active: boolean) {
   const [items, setItems] = useState<FinishedGood[]>([]);
   const [search, setSearch] = useState('');
+  useEffect(() => { setItems([]); }, [companyId, divisionId]);
   useEffect(() => {
     if (!active || !companyId) return;
     const controller = new AbortController();
@@ -60,7 +61,7 @@ export function useFinishedGoods(companyId: string, divisionId: string | undefin
     }, search ? 300 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [active, companyId, divisionId, search]);
-  return { items, setSearch };
+  return { items: items.filter(item => !divisionId || !item.divisionId || item.divisionId === divisionId), setSearch };
 }
 
 export type InvoiceLineField = 'quantity' | 'price' | 'discount' | 'gstRate';
@@ -70,7 +71,7 @@ interface Props {
   /** The invoice is past draft: items and quantities are fixed. */
   override: boolean;
   status?: string;
-  customers: { id: string; name: string; customerCode?: string }[];
+  customers: { id: string; name: string; customerCode?: string; divisionId?: string | null }[];
   customerId?: string;
   /** Name of a saved customer that is not in the customer list. */
   customerName?: string;
@@ -126,16 +127,16 @@ export function SalesInvoiceSheetForm(props: Props) {
 
     <h3>Invoice details</h3>
     <div className="sheet-fields">
-      <Form.Item label="Customer" required htmlFor="invoice-customer">
-        <Select id="invoice-customer" showSearch optionFilterProp="label" placeholder="Select a customer" disabled={override}
-          value={props.customerId} onChange={props.onCustomer}
-          options={props.customers.map(c => ({ value: c.id, label: [c.customerCode, c.name].filter(Boolean).join(' · ') }))}
-          labelRender={({ label }) => label ?? props.customerName ?? 'Saved customer'} />
-      </Form.Item>
       <Form.Item label="Division" required={!editing} htmlFor="invoice-division">
         <Select id="invoice-division" showSearch optionFilterProp="label" disabled={editing}
           placeholder={editing ? 'Not recorded' : 'Select a division'} value={divisionId} onChange={props.onDivision}
           options={divisionOptions(divisions)} labelRender={({ label }) => label ?? props.divisionName ?? 'Saved division'} />
+      </Form.Item>
+      <Form.Item label="Customer" required htmlFor="invoice-customer">
+        <Select id="invoice-customer" showSearch optionFilterProp="label" placeholder="Select a customer" disabled={override}
+          value={props.customerId} onChange={props.onCustomer}
+          options={props.customers.filter(c => !divisionId || !c.divisionId || c.divisionId === divisionId).map(c => ({ value: c.id, label: [c.customerCode, c.name].filter(Boolean).join(' · ') }))}
+          labelRender={({ label }) => label ?? props.customerName ?? 'Saved customer'} />
       </Form.Item>
       {warehouse}
       <Form.Item label="Document type" required={!editing} htmlFor="invoice-type">

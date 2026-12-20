@@ -1577,6 +1577,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
           warehouses={formWarehouses}
           departments={departmentOptions}
           onCurrency={(currency) => setLineItems((current) => repriceForCurrency(current, currency))}
+          onDivisionChange={() => setLineItems([])}
           lineCount={lineItems.length}
         >
           {modalVisible && (

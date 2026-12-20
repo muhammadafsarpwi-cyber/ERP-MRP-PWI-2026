@@ -1,3 +1,4 @@
+import { inDivision } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Table, Button, Space, Tag, Modal, Form, Input, Select, App, Card,
@@ -88,6 +89,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
   const [modalVisible, setModalVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm();
+  const sheetDivision = Form.useWatch('divisionId', form);
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
   const [pageSize] = useState(20);
@@ -175,16 +177,22 @@ const PurchaseInvoiceManagement: React.FC = () => {
     try {
       const res = await apiService.get<any>(`/procurement/orders/${poId}`);
       const po = res?.data || res;
-      if (!po) return;
+      if (!po || form.getFieldValue('poId') !== poId) return;
+      const division = form.getFieldValue('divisionId');
+      if (!inDivision(po, division, divisions, warehouses)) {
+        form.setFieldValue('poId', undefined);
+        message.warning('Select a reference from the current division.');
+        return;
+      }
       form.setFieldsValue({
         supplierId: po.supplierId,
-        divisionId: po.divisionId,
+        divisionId: po.divisionId || division,
         warehouseId: po.warehouseId || undefined,
         purchaseType: po.purchaseType || 'LOCAL',
         currencyCode: po.currencyCode || 'PKR',
         grnId: undefined,
       });
-      if (!po.warehouseId) alignStore(form, warehouses, divisions, po.divisionId);
+      if (!po.warehouseId) alignStore(form, warehouses, divisions, form.getFieldValue('divisionId'));
       if (Array.isArray(po.lines) && po.lines.length > 0) {
         const mapped: InvoiceLineRow[] = po.lines.map((l: any, idx: number) => {
           const qty = Number(l.receivedQty || l.quantity || 0);
@@ -219,11 +227,17 @@ const PurchaseInvoiceManagement: React.FC = () => {
     try {
       const res = await apiService.get<any>(`/procurement/receipts/${grnId}`);
       const grn = res?.data || res;
-      if (!grn) return;
+      if (!grn || form.getFieldValue('grnId') !== grnId) return;
+      const division = form.getFieldValue('divisionId');
+      if (!inDivision(grn, division, divisions, warehouses)) {
+        form.setFieldValue('grnId', undefined);
+        message.warning('Select a reference from the current division.');
+        return;
+      }
       form.setFieldsValue({
         poId: grn.poId,
         supplierId: grn.supplierId,
-        divisionId: grn.divisionId,
+        divisionId: grn.divisionId || division,
         warehouseId: grn.warehouseId || undefined,
         purchaseType: grn.purchaseType || 'LOCAL',
         currencyCode: receiptCurrency(grn),
@@ -509,18 +523,31 @@ const PurchaseInvoiceManagement: React.FC = () => {
           form={form}
           active={modalVisible}
           companyId={companyId}
-          orders={purchaseOrders.map((po) => ({
+          orders={purchaseOrders.filter(po => inDivision(po, sheetDivision, divisions, warehouses)).map((po) => ({
             value: po.id,
             label: [po.poCode, po.supplierName || po.supplier?.name, po.status].filter(Boolean).join(' · '),
           }))}
           onOrder={handleSelectPo}
-          receipts={goodsReceipts.map((grn) => ({
+          receipts={goodsReceipts.filter(grn => inDivision(grn, sheetDivision, divisions, warehouses) &&
+            inDivision(purchaseOrders.find(po => po.id === grn.poId), sheetDivision, divisions, warehouses)).map((grn) => ({
             value: grn.id,
             label: [grn.receiptCode, grn.poCode, grn.supplierName || grn.supplier?.name].filter(Boolean).join(' · '),
           }))}
           onReceipt={handleSelectGrn}
-          suppliers={suppliers.map((s) => ({ value: s.id, label: s.name }))}
+          suppliers={suppliers.filter(s => inDivision(s, sheetDivision, divisions)).map((s) => ({ value: s.id, label: s.name }))}
           divisions={divisions}
+          onDivision={next => {
+            const supplier = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
+            if (!inDivision(supplier, next, divisions)) form.setFieldValue('supplierId', undefined);
+            const order = purchaseOrders.find(po => po.id === form.getFieldValue('poId'));
+            const receipt = goodsReceipts.find(grn => grn.id === form.getFieldValue('grnId'));
+            if ((order || receipt) && inDivision(order, next, divisions, warehouses) &&
+                inDivision(receipt, next, divisions, warehouses) && inDivision(supplier, next, divisions)) return;
+            form.setFieldsValue({ poId: undefined, grnId: undefined });
+            setInvoiceLines([]);
+            setSourceLines([]);
+            form.setFieldValue('subtotal', 0);
+          }}
           stores={warehouses}
           lines={invoiceLines}
           sourceLines={sourceLines}

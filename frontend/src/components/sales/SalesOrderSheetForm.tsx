@@ -56,9 +56,6 @@ export function SalesOrderSheetForm({ form, companyId, editing, orderId, status,
 
     <h3>Order details</h3>
     <div className="sheet-fields">
-      <Form.Item name="socNumber" label="SOC number" rules={[{ required: true, message: 'Enter the SOC number.' }]}>
-        <Input addonBefore="SOC-" placeholder="e.g. 2026-05827" style={{ fontWeight: 700 }} disabled={editing} />
-      </Form.Item>
       <Form.Item name="divisionId" label="Division" rules={[{ required: true, message: 'Select a division.' }]}>
         <Select allowClear showSearch optionFilterProp="label" placeholder="Select a division" onChange={onDivision}
           options={divisionOptions(divisions)} />
@@ -67,8 +64,11 @@ export function SalesOrderSheetForm({ form, companyId, editing, orderId, status,
         <Select showSearch optionFilterProp="label" disabled={!divisionId && !editing}
           placeholder={divisionId ? 'Select a customer' : 'Select a division first'}
           notFoundContent={divisionId ? 'No customers for this division' : 'Select a division first'}
-          options={customers.filter(c => divisionId && c.divisionId === divisionId).map(c => ({ value: c.id, label: customerName(c) }))}
+          options={customers.filter(c => !divisionId || !c.divisionId || c.divisionId === divisionId).map(c => ({ value: c.id, label: customerName(c) }))}
           labelRender={({ label, value }) => label ?? customerName(customers.find(c => c.id === value)) ?? 'Saved customer'} />
+      </Form.Item>
+      <Form.Item name="socNumber" label="SOC number" rules={[{ required: true, message: 'Enter the SOC number.' }]}>
+        <Input addonBefore="SOC-" placeholder="e.g. 2026-05827" style={{ fontWeight: 700 }} disabled={editing} />
       </Form.Item>
       {warehouse}
       <Form.Item name="orderDate" label="Date" {...textDate} rules={[{ required: true, message: 'Select the order date.' }]}>
@@ -112,7 +112,7 @@ export function SalesOrderSheetForm({ form, companyId, editing, orderId, status,
 
     <h3>Order lines · {String(lines.length).padStart(2, '0')}</h3>
     <SalesSheetLines lines={lines}>
-      <ERPLineItems companyId={companyId} value={lines} onChange={onLines} context="sales" label="" currency={currency}
+      <ERPLineItems key={divisionId} companyId={companyId} value={lines} onChange={onLines} context="sales" label="" currency={currency}
         divisionId={divisionId} defaultItemType="FINISHED_GOOD" customerId={customerId} orderId={orderId} showAvailability={false}
         renderSelectedItemLabel={(line, name) => line.itemName || name || line.itemCode || 'Select an item'}
         renderLineExtra={line => line.itemId

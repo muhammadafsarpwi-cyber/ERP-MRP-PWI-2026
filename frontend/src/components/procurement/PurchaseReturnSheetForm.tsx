@@ -17,6 +17,7 @@ interface Props {
   onReceipt: (id?: string) => void;
   suppliers: SheetOption[];
   divisions: SheetDivision[];
+  onDivision: (id: string) => void;
   stores: SheetStore[];
   lines: ERPLine[];
   onLines: (lines: ERPLine[]) => void;
@@ -28,6 +29,7 @@ export function PurchaseReturnSheetForm(props: Props) {
   return <ProcurementSheetFrame form={form} currency={props.currency}>
     <h3>Return details</h3>
     <div className="sheet-fields">
+      <DivisionStoreFields form={form} onDivision={props.onDivision} divisions={props.divisions} stores={props.stores} storeRequired />
       <Form.Item name="returnCode" label="Return code"
         rules={[{ required: true, whitespace: true, message: 'Enter a return code.' }]}>
         <Input placeholder="e.g. PRT-2026-0001" style={{ fontWeight: 700 }} />
@@ -45,7 +47,6 @@ export function PurchaseReturnSheetForm(props: Props) {
         <Select showSearch allowClear optionFilterProp="label" placeholder="Select a GRN to load its accepted items"
           options={props.receipts} onChange={props.onReceipt} />
       </Form.Item>
-      <DivisionStoreFields form={form} divisions={props.divisions} stores={props.stores} storeRequired />
       <Form.Item name="reason" label="Return reason"><Input placeholder="e.g. Quality defect or wrong specification" /></Form.Item>
       <Form.Item name="purchaseType" label="Origin" initialValue="LOCAL">
         <Segmented block options={[{ label: 'Local', value: 'LOCAL' }, { label: 'Import', value: 'IMPORT' }]} />

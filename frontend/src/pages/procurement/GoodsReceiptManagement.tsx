@@ -1,3 +1,4 @@
+import { inDivision } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -221,6 +222,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const [modalVisible, setModalVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm();
+  const currentDivision = Form.useWatch('divisionId', form);
+  const sheetDivision = store ? undefined : currentDivision;
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterSupplier, setFilterSupplier] = useState('');
@@ -735,7 +738,12 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       try {
         const po = await apiService.get<any>(`/procurement/orders/${id}`);
         const poData = po?.data || po;
-        if (!poData) return;
+        if (!poData || (!store && form.getFieldValue('referenceKey') !== refKey)) return;
+        if (!store && !inDivision(poData, form.getFieldValue('divisionId'), divisions, warehouses)) {
+          form.setFieldsValue({ referenceKey: undefined, poId: undefined });
+          message.warning('Select a reference from the current division.');
+          return;
+        }
 
         // Auto-fill header fields
         const derivedPoDivId =
@@ -787,7 +795,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           };
         });
 
-        setLineItems(await resolveReceiptItemNames(mappedLines));
+        const resolved = await resolveReceiptItemNames(mappedLines);
+        if (store || form.getFieldValue('referenceKey') === refKey) setLineItems(resolved);
         message.success(`PO #${poData.poCode} loaded with ${mappedLines.length} item(s)`);
       } catch {
         message.error('Failed to load PO details');
@@ -796,7 +805,12 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       try {
         const pr = await apiService.get<any>(`/procurement/requisitions/${id}`);
         const prData = pr?.data || pr;
-        if (!prData) return;
+        if (!prData || (!store && form.getFieldValue('referenceKey') !== refKey)) return;
+        if (!store && !inDivision(prData, form.getFieldValue('divisionId'), divisions, warehouses)) {
+          form.setFieldsValue({ referenceKey: undefined, poId: undefined });
+          message.warning('Select a reference from the current division.');
+          return;
+        }
 
         // Requisitions may carry no division / warehouse: keep what the user already chose.
         form.setFieldsValue({
@@ -829,7 +843,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           };
         });
 
-        setLineItems(await resolveReceiptItemNames(mappedLines));
+        const resolved = await resolveReceiptItemNames(mappedLines);
+        if (store || form.getFieldValue('referenceKey') === refKey) setLineItems(resolved);
         message.success(`PR #${prData.requisitionCode} loaded with ${mappedLines.length} item(s)`);
       } catch {
         message.error('Failed to load PR details');
@@ -1009,7 +1024,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
 
     const poGroup = {
       label: <span>Approved Purchase Orders (PO)</span>,
-      options: purchaseOrders.map((po) => {
+      options: purchaseOrders.filter(po => inDivision(po, sheetDivision, divisions, warehouses)).map((po) => {
         const sName = (po.supplierId && supplierMap.get(po.supplierId)) || po.supplier?.name || po.supplierName || 'Vendor';
         return {
           value: `PO:${po.id}`,
@@ -1020,16 +1035,16 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
 
     const prGroup = {
       label: <span>Purchase Requisitions (PR)</span>,
-      options: purchaseRequisitions.map((pr) => ({
+      options: purchaseRequisitions.filter(pr => inDivision(pr, sheetDivision, divisions, warehouses)).map((pr) => ({
         value: `PR:${pr.id}`,
         label: `${pr.requisitionCode} — ${pr.title || pr.department || 'PR'} (${dayjs(pr.requestedDeliveryDate || pr.createdAt).format('DD/MM/YYYY')})`,
       })),
     };
 
     return [poGroup, prGroup];
-  }, [purchaseOrders, purchaseRequisitions, suppliers]);
+  }, [purchaseOrders, purchaseRequisitions, suppliers, sheetDivision, divisions, warehouses]);
 
-  const editPoKey = editingItem?.poId ? `PO:${editingItem.poId}` : undefined;
+  const editPoKey = editingItem?.poId && inDivision(editingItem, sheetDivision, divisions, warehouses) ? `PO:${editingItem.poId}` : undefined;
   const editReferenceOptions = editPoKey && editingItem?.poCode &&
     !referenceOptions.some((group) => group.options.some((option) => option.value === editPoKey))
     ? [{ label: <span>Linked Purchase Order</span>, options: [{ value: editPoKey, label: editingItem.poCode }] }, ...referenceOptions]
@@ -1479,10 +1494,18 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           onReferencesOpen={loadReferences}
           onReference={handleReferenceSelect}
           suppliers={withCurrent(
-            suppliers.map((s) => ({ value: s.id, label: s.name })),
-            editingItem?.supplierId, editingItem?.supplier?.name || editingItem?.supplierName,
+            suppliers.filter(s => inDivision(s, sheetDivision, divisions)).map((s) => ({ value: s.id, label: s.name })),
+            inDivision(suppliers.find(s => s.id === editingItem?.supplierId) || editingItem?.supplier, sheetDivision, divisions)
+              ? editingItem?.supplierId : undefined, editingItem?.supplier?.name || editingItem?.supplierName,
           )}
           divisions={divisions}
+          onDivision={store ? undefined : next => {
+            const supplier = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
+            if (!inDivision(supplier, next, divisions)) form.setFieldValue('supplierId', undefined);
+            form.setFieldsValue({ referenceKey: undefined, poId: undefined });
+            setSheetCurrency('PKR');
+            setLineItems([]);
+          }}
           stores={warehouses}
           posted={editingItem?.status === 'POSTED'}
           savedDivision={editingItem?.divisionName}

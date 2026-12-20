@@ -9,6 +9,7 @@ import {
 } from './SalesSheet';
 
 interface Customer {
+  divisionId?: string | null;
   id: string;
   name: string;
   companyName?: string;
@@ -52,16 +53,24 @@ export function SalesQuotationSheetForm({ form, companyId, editing, status, cust
 
     <h3>Quotation details</h3>
     <div className="sheet-fields">
+      <Form.Item label="Division" htmlFor="quotation-division">
+        <Select id="quotation-division" allowClear showSearch optionFilterProp="label" placeholder="All divisions"
+          value={divisionId} onChange={next => {
+            const assigned = customers.find(c => c.id === customerId)?.divisionId;
+            if (next && assigned && assigned !== next) {
+              form.setFieldValue('customerId', undefined);
+              onCustomer('');
+            }
+            if (next && lines.length) onLines([]);
+            setDivisionId(next);
+          }} options={divisionOptions(divisions)} />
+      </Form.Item>
       <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Select a customer.' }]}>
         <Select showSearch optionFilterProp="label" placeholder="Select a customer" onChange={onCustomer}
           labelRender={({ label }) => label ?? 'Saved customer'}
-          options={customers.map(c => ({
+          options={customers.filter(c => !divisionId || !c.divisionId || c.divisionId === divisionId).map(c => ({
             value: c.id, label: [c.customerCode, c.companyName || c.name, c.phone].filter(Boolean).join(' · '),
           }))} />
-      </Form.Item>
-      <Form.Item label="Division (filters items)" htmlFor="quotation-division">
-        <Select id="quotation-division" allowClear showSearch optionFilterProp="label" placeholder="All divisions"
-          value={divisionId} onChange={setDivisionId} options={divisionOptions(divisions)} />
       </Form.Item>
       {warehouse}
       <Form.Item name="currency" label="Currency">
@@ -82,7 +91,7 @@ export function SalesQuotationSheetForm({ form, companyId, editing, status, cust
       </Form.Item>
     </div>
     <div className="sheet-note">
-      Division and warehouse only filter items and stock figures. They are not saved with the quotation.
+      Division and warehouse filter customers, items and stock figures. They are not saved with the quotation.
     </div>
     {customer && (customer.contactPerson || address) && <div className="sheet-tags">
       {customer.contactPerson && <Tag>Contact: {customer.contactPerson}</Tag>}
@@ -91,7 +100,7 @@ export function SalesQuotationSheetForm({ form, companyId, editing, status, cust
 
     <h3>Quoted items · {String(lines.length).padStart(2, '0')}</h3>
     <SalesSheetLines lines={lines}>
-      <ERPLineItems companyId={companyId} value={lines} onChange={onLines} context="sales" label="" currency={currency}
+      <ERPLineItems key={divisionId} companyId={companyId} value={lines} onChange={onLines} context="sales" label="" currency={currency}
         divisionId={divisionId} showAvailability={false}
         renderSelectedItemLabel={(line, name) => line.itemName || name || line.itemCode || 'Select an item'}
         renderLineExtra={line => line.itemId

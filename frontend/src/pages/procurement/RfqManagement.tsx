@@ -1,3 +1,4 @@
+import { inDivision } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import './procurementResponsive.css';
@@ -85,6 +86,7 @@ const RfqManagement: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [editingItem, setEditingItem] = useState<Rfq | null>(null);
   const [form] = Form.useForm();
+  const sheetDivision = Form.useWatch('divisionId', form);
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('ALL');
   const request = useRef(0);
@@ -195,8 +197,13 @@ const RfqManagement: React.FC = () => {
     try {
       const res = await apiService.get<any>(`/procurement/requisitions/${reqId}`);
       const pr = res?.data || res;
-      if (!pr) return;
+      if (!pr || form.getFieldValue('requisitionId') !== reqId) return;
 
+      if (!inDivision(pr, form.getFieldValue('divisionId'), divisions, warehouses)) {
+        form.setFieldValue('requisitionId', undefined);
+        message.warning('Select a requisition from the current division.');
+        return;
+      }
       const rawNotes = pr.notes || '';
       const divMatch = rawNotes.match(/\[Division:\s*([^\]]+)\]/i);
       const storeMatch = rawNotes.match(/\[Store:\s*([^\]]+)\]/i);
@@ -223,11 +230,13 @@ const RfqManagement: React.FC = () => {
         matchedWarehouseId = pr.lines[0].warehouseId;
       }
 
+      const invited: string[] = form.getFieldValue('supplierIds') || [];
       form.setFieldsValue({
+        supplierIds: invited.filter(id => inDivision(suppliers.find(s => s.id === id), matchedDivisionId, divisions)),
         title: pr.title || `RFQ for ${pr.requisitionCode}`,
         description: pr.description || `Sourced from PR: ${pr.requisitionCode}`,
         purchaseType: pr.purchaseType || (originMatch ? originMatch[1] : 'LOCAL'),
-        divisionId: matchedDivisionId,
+        divisionId: matchedDivisionId || form.getFieldValue('divisionId'),
         warehouseId: matchedWarehouseId,
       });
 
@@ -625,10 +634,14 @@ const RfqManagement: React.FC = () => {
         ]}
       >
         <EngineeringSheetForm form={form} rfq editing={!!editingItem} active={modalVisible} companyId={companyId}
-          suppliers={suppliers} divisions={divisions} warehouses={warehouses} lines={lineItems} onChange={setLineItems}>
+          suppliers={suppliers} divisions={divisions} warehouses={warehouses} lines={lineItems} onChange={setLineItems}
+          onDivisionChange={next => {
+            const linked = requisitions.find(r => r.id === form.getFieldValue('requisitionId'));
+            if (!inDivision(linked, next, divisions, warehouses)) form.setFieldValue('requisitionId', undefined);
+          }}>
           <Form.Item name="requisitionId" label="Purchase requisition">
             <Select showSearch allowClear placeholder="Select an approved requisition" optionFilterProp="label"
-              onChange={handleRequisitionChange} options={requisitions.map(r => ({
+              onChange={handleRequisitionChange} options={requisitions.filter(r => inDivision(r, sheetDivision, divisions, warehouses)).map(r => ({
                 value: r.id, label: [r.requisitionCode, r.title, r.status].filter(Boolean).join(' / '),
               }))} />
           </Form.Item>

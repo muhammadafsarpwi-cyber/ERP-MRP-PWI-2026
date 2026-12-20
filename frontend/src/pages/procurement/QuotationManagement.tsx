@@ -1,3 +1,4 @@
+import { inDivision } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Table, Button, Space, Form, Select, App, Card, theme,
@@ -62,6 +63,7 @@ const QuotationManagement: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [editingItem, setEditingItem] = useState<Quotation | null>(null);
   const [form] = Form.useForm();
+  const sheetDivision = Form.useWatch('divisionId', form);
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('ALL');
   const request = useRef(0);
@@ -150,9 +152,15 @@ const QuotationManagement: React.FC = () => {
       const rfq = res?.data || res;
       if (!rfq || form.getFieldValue('rfqId') !== rfqId) return;
 
-      // Preserve the bidder selected on the quotation when loading an RFQ.
+      if (!inDivision(rfq, form.getFieldValue('divisionId'), divisions, warehouses)) {
+        form.setFieldValue('rfqId', undefined);
+        message.warning('Select an RFQ from the current division.');
+        return;
+      }
+      const bidder = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
+      if (!inDivision(bidder, rfq.divisionId, divisions)) form.setFieldValue('supplierId', undefined);
       form.setFieldsValue({
-        divisionId: rfq.divisionId,
+        divisionId: rfq.divisionId || form.getFieldValue('divisionId'),
         warehouseId: rfq.warehouseId,
         purchaseType: rfq.purchaseType || 'LOCAL',
         notes: `Quotation against RFQ: ${rfq.rfqCode}${rfq.title ? ` (${rfq.title})` : ''}`,
@@ -455,10 +463,14 @@ const QuotationManagement: React.FC = () => {
         ]}
       >
         <EngineeringSheetForm form={form} editing={!!editingItem} active={modalVisible} companyId={companyId}
-          suppliers={suppliers} selectedSupplier={editingItem?.supplier} divisions={divisions} warehouses={warehouses} lines={lineItems} onChange={setLineItems}>
+          suppliers={suppliers} selectedSupplier={editingItem?.supplier} divisions={divisions} warehouses={warehouses} lines={lineItems} onChange={setLineItems}
+          onDivisionChange={next => {
+            const linked = rfqs.find(r => r.id === form.getFieldValue('rfqId'));
+            if (!inDivision(linked, next, divisions, warehouses)) form.setFieldValue('rfqId', undefined);
+          }}>
           <Form.Item name="rfqId" label="Request for quotation" rules={[{ required: true, message: 'Select an RFQ.' }]}>
             <Select showSearch disabled={!!editingItem} placeholder="Select an RFQ to load items" optionFilterProp="label"
-              onChange={handleRfqChange} options={rfqs.filter(r => editingItem || !['CANCELLED', 'CLOSED', 'AWARDED'].includes(r.status))
+              onChange={handleRfqChange} options={rfqs.filter(r => inDivision(r, sheetDivision, divisions, warehouses)).filter(r => editingItem || !['CANCELLED', 'CLOSED', 'AWARDED'].includes(r.status))
                 .map(r => ({ value: r.id, label: [r.rfqCode, r.title, r.status].filter(Boolean).join(' / ') }))} />
           </Form.Item>
         </EngineeringSheetForm>

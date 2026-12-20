@@ -49,6 +49,7 @@ interface Props {
   onNumberInput: (value: string) => void;
   divisions: { id: string; code?: string; name: string }[];
   defaultDivisionId: string;
+  quotationId?: string;
   suppliers: Option[];
   /** Only the warehouses of the selected division. */
   warehouses: Option[];
@@ -124,10 +125,19 @@ export function PurchaseOrderSheetForm(props: Props) {
 
       <h3>Order details</h3>
       <div className="sheet-fields">
+        <Form.Item name="divisionId" label="Division" initialValue={props.defaultDivisionId}
+          rules={[{ required: true, message: 'Select a division.' }]}>
+          <Select showSearch optionFilterProp="label" placeholder="Select a division" options={props.divisions.map(d => ({
+            value: d.id, label: [d.code, d.name].filter(Boolean).join(' · '),
+          }))} />
+        </Form.Item>
+        <Form.Item name="supplierId" label="Supplier" rules={[{ required: true, message: 'Select a supplier.' }]}>
+          <Select showSearch optionFilterProp="label" placeholder="Select a supplier" options={props.suppliers} />
+        </Form.Item>
         {!editing && <>
           <Form.Item label="Fill from quotation">
             <Select allowClear showSearch optionFilterProp="label" placeholder="Select a quotation"
-              onChange={value => props.onQuotation(value ?? null)} options={props.quotations} />
+              value={props.quotationId} onChange={value => props.onQuotation(value ?? null)} options={props.quotations} />
           </Form.Item>
           <Form.Item label="Fill from requisition">
             <Select allowClear showSearch optionFilterProp="label" placeholder="Select a requisition of this division"
@@ -140,16 +150,7 @@ export function PurchaseOrderSheetForm(props: Props) {
             suffix={props.numberLoading ? <Spin size="small" /> : <span />}
             onChange={event => props.onNumberInput(event.target.value)} />
         </Form.Item>
-        <Form.Item name="divisionId" label="Division" initialValue={props.defaultDivisionId}
-          rules={[{ required: true, message: 'Select a division.' }]}>
-          <Select showSearch optionFilterProp="label" placeholder="Select a division" options={props.divisions.map(d => ({
-            value: d.id, label: [d.code, d.name].filter(Boolean).join(' · '),
-          }))} />
-        </Form.Item>
         <Form.Item name="orderDate" label="Date" rules={[{ required: true, message: 'Select the order date.' }]}>{date}</Form.Item>
-        <Form.Item name="supplierId" label="Supplier" rules={[{ required: true, message: 'Select a supplier.' }]}>
-          <Select showSearch optionFilterProp="label" placeholder="Select a supplier" options={props.suppliers} />
-        </Form.Item>
         <Form.Item name="expectedDeliveryDate" label="Expected delivery">{date}</Form.Item>
         <Form.Item name="supplierBillNo" label="Supplier bill no">
           <Input maxLength={100} placeholder="Invoice number from the supplier" />

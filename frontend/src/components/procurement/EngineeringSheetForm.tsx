@@ -1,3 +1,4 @@
+import { inDivision } from './sheetDivision';
 import React, { useEffect, useRef, useState } from 'react';
 import { ConfigProvider, DatePicker, Form, Input, InputNumber, Segmented, Select, theme } from 'antd';
 import type { FormInstance } from 'antd';
@@ -48,6 +49,7 @@ interface SheetProps extends DocumentProps {
   active: boolean;
   companyId: string;
   suppliers: { id: string; name: string }[];
+  onDivisionChange?: (id: string) => void;
   selectedSupplier?: { id: string; name: string };
   divisions: { id: string; code?: string; name: string }[];
   warehouses: { id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string | null }[];
@@ -124,13 +126,14 @@ export function StockHint({ line, warehouse, date, verb }: {
   </div>;
 }
 
-function QuotationSupplier({ form, suppliers, editing, selectedSupplier }: Pick<SheetProps,
-  'form' | 'suppliers' | 'editing' | 'selectedSupplier'>) {
+function QuotationSupplier({ form, suppliers, editing, selectedSupplier, divisions }: Pick<SheetProps,
+  'form' | 'suppliers' | 'editing' | 'selectedSupplier' | 'divisions'>) {
   const { token } = theme.useToken();
   const selectedId = Form.useWatch('supplierId', form);
+  const divisionId = Form.useWatch('divisionId', form);
   const [extra, setExtra] = useState<SheetProps['suppliers'][number]>();
   const options = suppliers.filter(s => s.id && s.name?.trim()).map(s => ({ value: s.id, label: s.name.trim() }));
-  if (selectedSupplier?.name?.trim() && !options.some(s => s.value === selectedSupplier.id)) {
+  if (selectedSupplier?.name?.trim() && inDivision(selectedSupplier, divisionId, divisions) && !options.some(s => s.value === selectedSupplier.id)) {
     options.unshift({ value: selectedSupplier.id, label: selectedSupplier.name.trim() });
   }
   const missingId = selectedId && !options.some(s => s.value === selectedId) ? selectedId : undefined;
@@ -145,9 +148,9 @@ function QuotationSupplier({ form, suppliers, editing, selectedSupplier }: Pick<
     }).catch(() => { /* An unresolved ID cannot pass validation. */ });
     return () => controller.abort();
   }, [missingId]);
-  if (extra && extra.id === missingId) options.unshift({ value: extra.id, label: extra.name });
+  if (extra && extra.id === missingId && inDivision(extra, divisionId, divisions)) options.unshift({ value: extra.id, label: extra.name });
 
-  return <Form.Item name="supplierId" label="Supplier" style={{ gridColumn: '1 / -1' }} validateFirst
+  return <Form.Item name="supplierId" label="Supplier" validateFirst
     rules={[
       { required: true, message: 'Select a supplier.' },
       { validator: (_, id) => options.some(option => option.value === id)
@@ -170,10 +173,23 @@ export function divisionWarehouses<W extends SheetProps['warehouses'][number]>(
 }
 
 export function EngineeringSheetForm({ form, active, companyId, rfq, quick, editing, suppliers, divisions,
-  warehouses, lines, onChange, children, selectedSupplier }: SheetProps) {
+  warehouses, lines, onChange, children, selectedSupplier, onDivisionChange }: SheetProps) {
   const { token } = theme.useToken();
   const divisionId = Form.useWatch('divisionId', form);
   const warehouseId = Form.useWatch('warehouseId', form);
+  const bidders = suppliers.filter(s => inDivision(s, divisionId, divisions));
+  const changeDivision = (next?: string) => {
+    if (!next) return;
+    const allowed = (id: string) => inDivision(suppliers.find(s => s.id === id), next, divisions);
+    if (rfq) {
+      const invited: string[] = form.getFieldValue('supplierIds') || [];
+      form.setFieldValue('supplierIds', invited.filter(allowed));
+    } else if (!allowed(form.getFieldValue('supplierId'))) {
+      form.setFieldValue('supplierId', undefined);
+    }
+    onDivisionChange?.(next);
+    if (lines.length) onChange([]);
+  };
   const stores = divisionWarehouses(warehouses, divisions, divisionId);
   const onlyStore = stores.length === 1 ? stores[0].id : undefined;
   const mismatched = !!divisionId && !!warehouseId && warehouses.length > 0 && !stores.some(w => w.id === warehouseId);
@@ -212,32 +228,32 @@ export function EngineeringSheetForm({ form, active, companyId, rfq, quick, edit
       <Form.Item name="companyId" hidden><Input /></Form.Item>
       <div className="sheet-section">
         <h3>{rfq ? 'Requisition details' : 'Supplier & quotation terms'}</h3>
-        {rfq && origin}
       </div>
       <div className="sheet-fields">
-        {!rfq && <QuotationSupplier form={form} suppliers={suppliers} editing={editing} selectedSupplier={selectedSupplier} />}
+        <Form.Item name="divisionId" label="Division">
+          <Select placeholder="Select a division" disabled={!rfq && (editing || quick) && !!divisionId} onChange={changeDivision} allowClear options={divisions.map(d => ({
+            value: d.id, label: [d.code, d.name].filter(Boolean).join(' · '),
+          }))} />
+        </Form.Item>
+        {rfq && <Form.Item name="supplierIds" label="Invited suppliers"
+          rules={[{ required: true, type: 'array', min: 1, message: 'Select at least one supplier.' }]}>
+          <Select mode="multiple" showSearch allowClear maxTagCount="responsive" optionFilterProp="label"
+            placeholder="Select suppliers" options={bidders.map(s => ({ value: s.id, label: s.name }))} />
+        </Form.Item>}
+        {!rfq && <QuotationSupplier form={form} divisions={divisions} suppliers={bidders} editing={editing} selectedSupplier={selectedSupplier} />}
         {children}
+        {rfq && origin}
         <Form.Item name={rfq ? 'rfqCode' : 'quotationCode'} label={rfq ? 'RFQ number' : 'Quotation number'}
           rules={[{ required: true, whitespace: true, message: 'Enter a document number.' }]}>
           <Input style={{ fontWeight: 700 }} />
         </Form.Item>
         {rfq && <Form.Item name="title" label="Title / Subject"><Input placeholder="Describe the request" /></Form.Item>}
-        {rfq && <Form.Item name="supplierIds" label="Invited suppliers"
-          rules={[{ required: true, type: 'array', min: 1, message: 'Select at least one supplier.' }]}>
-          <Select mode="multiple" showSearch allowClear maxTagCount="responsive" optionFilterProp="label"
-            placeholder="Select suppliers" options={suppliers.map(s => ({ value: s.id, label: s.name }))} />
-        </Form.Item>}
         <Form.Item name={rfq ? 'issueDate' : 'quotationDate'} label={rfq ? 'Issue date' : 'Quotation date'}>
           <DatePicker format="DD/MM/YYYY" />
         </Form.Item>
         {rfq && <Form.Item name="dueDate" label="RFQ due date">
           <DatePicker format="DD/MM/YYYY" />
         </Form.Item>}
-        <Form.Item name="divisionId" label="Division">
-          <Select placeholder="Select a division" allowClear options={divisions.map(d => ({
-            value: d.id, label: [d.code, d.name].filter(Boolean).join(' · '),
-          }))} />
-        </Form.Item>
         <Form.Item name="warehouseId" label="Target warehouse / Store">
           <Select placeholder="Select a warehouse" allowClear
             notFoundContent="No warehouses for this division" options={stores.map(w => ({
@@ -259,7 +275,7 @@ export function EngineeringSheetForm({ form, active, companyId, rfq, quick, edit
       <h3>{rfq ? 'Requested items' : 'Quoted items'} · {String(lines.length).padStart(2, '0')}</h3>
       {rfq && <div className="sheet-note">Rates are estimates for this session and are not saved with the RFQ.</div>}
       <div className={'sheet-lines' + (rfq ? ' sheet-rfq' : '') + (mixed ? ' sheet-mixed' : '')}>
-        <ERPLineItems companyId={companyId} value={lines} onChange={onChange} context="purchase" isPurchasable
+        <ERPLineItems key={divisionId} companyId={companyId} value={lines} onChange={onChange} context="purchase" isPurchasable
           warehouseId={warehouseId} divisionId={divisionId} warehouseType={warehouses.find(w => w.id === warehouseId)?.warehouseType}
           label="" showTax={!rfq} showDiscount={!rfq} showAvailability={false}
           renderSelectedItemLabel={(line, name) => line.itemName || name || line.itemCode || 'Select an item'}

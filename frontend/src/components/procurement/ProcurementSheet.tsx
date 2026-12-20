@@ -51,8 +51,9 @@ export function alignStore(form: FormInstance, stores: SheetStore[], divisions: 
   form.setFieldValue('warehouseId', allowed.length === 1 ? allowed[0].id : undefined);
 }
 
-export function DivisionStoreFields({ form, divisions, stores, divisionRequired, storeRequired, storeLocked, storeNote, savedDivision, savedStore }: {
+export function DivisionStoreFields({ form, onDivision, divisions, stores, divisionRequired, storeRequired, storeLocked, storeNote, savedDivision, savedStore }: {
   form: FormInstance; divisions: SheetDivision[]; stores: SheetStore[];
+  onDivision?: (id: string) => void;
   divisionRequired?: boolean; storeRequired?: boolean; storeNote?: string;
   /** The stock is already in this store, so a division change leaves it alone. */
   storeLocked?: boolean;
@@ -63,8 +64,11 @@ export function DivisionStoreFields({ form, divisions, stores, divisionRequired,
   const storeLabel = (w: SheetStore) => joined(w.warehouseCode, w.name);
   return <>
     <Form.Item name="divisionId" label="Division" rules={[{ required: divisionRequired, message: 'Select a division.' }]}>
-      <Select allowClear={!divisionRequired} showSearch optionFilterProp="label" placeholder="Select a division"
-        onChange={next => { if (!storeLocked) alignStore(form, stores, divisions, next); }}
+      <Select disabled={storeLocked && !!onDivision} allowClear={!divisionRequired} showSearch optionFilterProp="label" placeholder="Select a division"
+        onChange={next => {
+          if (!storeLocked) alignStore(form, stores, divisions, next);
+          if (next) onDivision?.(next);
+        }}
         options={divisions.map(d => ({ value: d.id, label: joined(d.code, d.name) }))}
         labelRender={({ label }) => label ?? savedDivision ?? 'Saved division'} />
     </Form.Item>
@@ -83,10 +87,11 @@ export function DivisionStoreFields({ form, divisions, stores, divisionRequired,
 }
 
 /** The shared item editor laid out as numbered sheet rows, with live stock under each item. */
-export function ProcurementSheetItems({ form, active, companyId, currency = 'PKR', stores, lines, onChange, hint, stockVerb, itemLabel }: {
+export function ProcurementSheetItems({ form, active, companyId, currency = 'PKR', stores, lines, onChange, hint, stockVerb, itemLabel, resetOnDivision = true }: {
   form: FormInstance; active: boolean; companyId: string; currency?: string; stores: SheetStore[];
   lines: ERPLine[]; onChange: (lines: ERPLine[]) => void; hint: string;
   /** For goods coming in, which are not compared with the stock on hand. */
+  resetOnDivision?: boolean;
   stockVerb?: string;
   itemLabel?: (line: ERPLine, lookupName?: string) => React.ReactNode;
 }) {
@@ -95,7 +100,7 @@ export function ProcurementSheetItems({ form, active, companyId, currency = 'PKR
   const units = unitTotals(lines);
   const mixed = units.length > 1;
   return <div className={'sheet-lines' + (mixed ? ' sheet-mixed' : '')}>
-    <ERPLineItems companyId={companyId} value={lines} onChange={onChange} context="purchase" isPurchasable
+    <ERPLineItems key={resetOnDivision ? divisionId : undefined} companyId={companyId} value={lines} onChange={onChange} context="purchase" isPurchasable
       showWarehouse={false} showAvailability={false} label="" currency={currency} divisionId={divisionId} warehouseId={warehouseId}
       warehouseType={stores.find(w => w.id === warehouseId)?.warehouseType}
       renderSelectedItemLabel={itemLabel ?? ((line, name) => line.itemName || name || line.itemCode || 'Select an item')}

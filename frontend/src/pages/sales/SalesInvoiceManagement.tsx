@@ -110,6 +110,7 @@ interface SalesInvoice {
 }
 
 interface CustomerOption {
+  divisionId?: string | null;
   id: string;
   name: string;
   customerCode?: string;
@@ -283,6 +284,7 @@ const SalesInvoiceManagement: React.FC = () => {
             id: c.id,
             name: c.companyName || c.name || c.legalName || 'Unnamed Customer',
             customerCode: c.customerCode,
+            divisionId: c.divisionId ?? c.division_id ?? c.division?.id,
           });
         });
       } catch { /* ignore */ }
@@ -292,11 +294,14 @@ const SalesInvoiceManagement: React.FC = () => {
         const salesRes = await apiService.get<any[]>('/sales/orders/meta/customers');
         const list = Array.isArray(salesRes) ? salesRes : (salesRes as any)?.data || [];
         list.forEach((sc: any) => {
+          const existing = combinedMap.get(sc?.id);
+          if (existing) existing.divisionId ??= sc.divisionId ?? sc.division_id ?? sc.division?.id;
           if (!combinedMap.has(sc.id)) {
             combinedMap.set(sc.id, {
               id: sc.id,
               name: sc.companyName || sc.name || 'Sales Customer',
               customerCode: sc.customerCode,
+              divisionId: sc.divisionId ?? sc.division_id ?? sc.division?.id,
             });
           }
         });
@@ -729,6 +734,8 @@ const SalesInvoiceManagement: React.FC = () => {
     }));
 
   const handleDivisionChange = (divisionId: string) => {
+    const assigned = customers.find(c => c.id === createCustomerId)?.divisionId;
+    if (assigned && assigned !== divisionId) setCreateCustomerId(undefined);
     setCreateDivisionId(divisionId);
     if (createLines.some(l => l.itemId)) {
       setCreateLines([blankLine()]);

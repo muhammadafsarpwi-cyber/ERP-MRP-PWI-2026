@@ -659,7 +659,7 @@ const SalesOrderManagement: React.FC = () => {
                 companyName: c.companyName || c.name,
                 customerCode: c.customerCode,
                 contactPerson: c.contactPerson,
-                divisionId: c.divisionId || c.division_id || null,
+                divisionId: c.divisionId || c.division_id || c.division?.id || null,
               });
             }
           });
@@ -679,10 +679,10 @@ const SalesOrderManagement: React.FC = () => {
                   companyName: cust.companyName || cust.name,
                   contactPerson: cust.contactPerson,
                   customerCode: cust.customerCode,
-                  divisionId: cust.divisionId || cust.division_id || null,
+                  divisionId: cust.divisionId || cust.division_id || cust.division?.id || null,
                 });
-              } else if (!existing.divisionId && (cust.divisionId || cust.division_id)) {
-                existing.divisionId = cust.divisionId || cust.division_id;
+              } else if (!existing.divisionId && (cust.divisionId || cust.division_id || cust.division?.id)) {
+                existing.divisionId = cust.divisionId || cust.division_id || cust.division?.id;
               }
             }
           });
@@ -2824,11 +2824,13 @@ const SalesOrderManagement: React.FC = () => {
           onDivision={(val) => {
             const prev = selectedDivision;
             setSelectedDivision(val);
-            form.setFieldsValue({ sectionId: undefined, customerId: undefined });
-            if (prev && val !== prev && lineItems.length > 0) {
+            form.setFieldValue('sectionId', undefined);
+            const assigned = customers.find(c => c.id === form.getFieldValue('customerId'))?.divisionId;
+            if (val && assigned && assigned !== val) form.setFieldValue('customerId', undefined);
+            if (val && val !== prev && lineItems.length > 0) {
               setLineItems([]);
               recalculateTotals([]);
-              message.info('Division changed: the customer and order lines were cleared.');
+              message.info('Division changed: the order lines were cleared.');
             }
           }}
           sections={sections}
