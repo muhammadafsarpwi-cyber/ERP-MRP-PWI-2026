@@ -1,138 +1,125 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Row, Col, Typography, Spin, Alert, Button, Space, message, Tooltip, theme } from 'antd';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Input, QRCode, theme, message } from 'antd';
 import {
-  BarcodeOutlined,
-  DatabaseOutlined,
-  TeamOutlined,
-  ToolOutlined,
-  HomeOutlined,
-  UserOutlined,
-  BuildOutlined,
-  ScanOutlined,
-  ReloadOutlined,
-  SyncOutlined,
-  InfoCircleOutlined,
-  ArrowRightOutlined,
-  QrcodeOutlined,
-  CheckCircleOutlined,
-  CarOutlined,
-  BankOutlined,
-  FileTextOutlined,
+  ArrowRightOutlined, BankOutlined, BarcodeOutlined, BuildOutlined, CarOutlined,
+  CopyOutlined, DatabaseOutlined, DownloadOutlined, FileTextOutlined, HomeOutlined,
+  PrinterOutlined, QrcodeOutlined, ReloadOutlined, ScanOutlined, SearchOutlined,
+  SyncOutlined, TeamOutlined, ToolOutlined, UserOutlined, AuditOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
-import { apiService } from '../../services/api';
+import { Link, useNavigate } from 'react-router-dom';
+import BarcodeScanner from '../../components/shared/BarcodeScanner';
 import { usePermission } from '../../hooks/usePermission';
-import { BarcodeStats } from './types';
+import { apiService } from '../../services/api';
+import { BARCODE_SCAN_PATH, buildEntityQrUrl, parseBarcodeInput } from '../../utils/barcodeUrl';
+import type { BarcodeStats } from './types';
 
-const { Text, Title } = Typography;
-
-interface KpiConfig {
-  key: string;
+const categories: {
+  key: Exclude<keyof BarcodeStats, 'total'>;
   label: string;
-  subLabel?: string;
-  icon: React.ComponentType<any>;
-  route: string;
-  accentColor: 'colorInfo' | 'colorSuccess' | 'colorWarning' | 'colorPrimary' | 'colorError';
-  bgColor: 'colorInfoBg' | 'colorSuccessBg' | 'colorWarningBg' | 'colorPrimaryBg' | 'colorErrorBg';
-  badgeText?: string;
+  path: string;
+  icon: typeof BarcodeOutlined;
   permission?: string;
-}
-
-const KPI_CARDS: KpiConfig[] = [
-  {
-    key: 'ITEM',
-    label: 'ITEM BARCODES',
-    icon: DatabaseOutlined,
-    route: '/barcode-management/items',
-    accentColor: 'colorInfo',
-    bgColor: 'colorInfoBg',
-    badgeText: 'Items Master',
-  },
-  {
-    key: 'CUSTOMER',
-    label: 'CUSTOMER BARCODES',
-    icon: TeamOutlined,
-    route: '/barcode-management/customers',
-    accentColor: 'colorSuccess',
-    bgColor: 'colorSuccessBg',
-    badgeText: 'Client Directory',
-  },
-  {
-    key: 'SUPPLIER',
-    label: 'SUPPLIER BARCODES',
-    icon: BankOutlined,
-    route: '/barcode-management/suppliers',
-    accentColor: 'colorInfo',
-    bgColor: 'colorInfoBg',
-    badgeText: 'Supplier Directory',
-    permission: 'procurement.supplier.view',
-  },
-  {
-    key: 'MACHINE',
-    label: 'MACHINE BARCODES',
-    icon: ToolOutlined,
-    route: '/barcode-management/machines',
-    accentColor: 'colorWarning',
-    bgColor: 'colorWarningBg',
-    badgeText: 'Plant & Equipment',
-  },
-  {
-    key: 'WAREHOUSE',
-    label: 'WAREHOUSE BARCODES',
-    icon: HomeOutlined,
-    route: '/barcode-management/warehouses',
-    accentColor: 'colorPrimary',
-    bgColor: 'colorPrimaryBg',
-    badgeText: 'Storage Locations',
-  },
-  {
-    key: 'EMPLOYEE',
-    label: 'EMPLOYEE BARCODES',
-    icon: UserOutlined,
-    route: '/barcode-management/employees',
-    accentColor: 'colorPrimary',
-    bgColor: 'colorPrimaryBg',
-    badgeText: 'Staff & Operators',
-  },
-  {
-    key: 'PRODUCTION_ENTRY',
-    label: 'PRODUCTION BARCODES',
-    icon: BuildOutlined,
-    route: '/barcode-management/production',
-    accentColor: 'colorInfo',
-    bgColor: 'colorInfoBg',
-    badgeText: 'Daily Production',
-  },
-  {
-    key: 'JOB_CARD',
-    label: 'JOB CARD BARCODES',
-    icon: ToolOutlined,
-    route: '/barcode-management/job-cards',
-    accentColor: 'colorError',
-    bgColor: 'colorErrorBg',
-    badgeText: 'Maintenance Work',
-  },
-  {
-    key: 'GATE_PASS',
-    label: 'GATE PASS BARCODES',
-    icon: CarOutlined,
-    route: '/barcode-management/gate-passes',
-    accentColor: 'colorWarning',
-    bgColor: 'colorWarningBg',
-    badgeText: 'Outward Gate Passes',
-    permission: 'sales.deliveries.view',
-  },
-  {
-    key: 'INVOICE',
-    label: 'INVOICE BARCODES',
-    icon: FileTextOutlined,
-    route: '/barcode-management/invoices',
-    accentColor: 'colorPrimary',
-    bgColor: 'colorPrimaryBg',
-    badgeText: 'Sales Invoices',
-    permission: 'sales.invoices.view',
-  },
+}[] = [
+  { key: 'ITEM', label: 'Item Barcodes', path: 'items', icon: DatabaseOutlined },
+  { key: 'MACHINE', label: 'Machine Barcodes', path: 'machines', icon: ToolOutlined },
+  { key: 'PRODUCTION_ENTRY', label: 'Production Barcodes', path: 'production', icon: BuildOutlined },
+  { key: 'CUSTOMER', label: 'Customer Barcodes', path: 'customers', icon: TeamOutlined },
+  { key: 'SUPPLIER', label: 'Supplier Barcodes', path: 'suppliers', icon: BankOutlined, permission: 'procurement.supplier.view' },
+  { key: 'WAREHOUSE', label: 'Warehouse Barcodes', path: 'warehouses', icon: HomeOutlined },
+  { key: 'EMPLOYEE', label: 'Employee Barcodes', path: 'employees', icon: UserOutlined },
+  { key: 'JOB_CARD', label: 'Job Card Barcodes', path: 'job-cards', icon: AuditOutlined },
+  { key: 'GATE_PASS', label: 'Gate Pass Barcodes', path: 'gate-passes', icon: CarOutlined, permission: 'sales.deliveries.view' },
+  { key: 'INVOICE', label: 'Invoice Barcodes', path: 'invoices', icon: FileTextOutlined, permission: 'sales.invoices.view' },
 ];
+
+// Consistent dark modules on light paper, independent of the active UI mode.
+const paper = theme.getDesignToken();
+
+function MobileAccessCard() {
+  const origin = window.location.origin;
+  const qr = useRef<HTMLDivElement>(null);
+
+  const png = () => {
+    const source = qr.current?.querySelector('canvas');
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!source?.width || !ctx) {
+      message.error('The QR code is not ready. Please try again.');
+      return;
+    }
+    // The surrounding quiet zone is outside Ant Design's canvas.
+    const margin = Math.ceil(source.width / 5);
+    canvas.width = canvas.height = source.width + 2 * margin;
+    ctx.fillStyle = paper.colorBgContainer;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, margin, margin);
+    return canvas.toDataURL('image/png');
+  };
+
+  const download = () => {
+    const image = png();
+    if (!image) return;
+    const link = document.createElement('a');
+    link.href = image;
+    link.download = 'PWI-ERP-Mobile-Access.png';
+    link.click();
+  };
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(origin);
+      message.success('App link copied.');
+    } catch {
+      message.warning('Clipboard access is unavailable. Copy the link shown on the card.');
+    }
+  };
+
+  const print = () => {
+    const image = png();
+    if (!image) return;
+    const frame = document.createElement('iframe');
+    frame.title = 'Print PWI ERP Mobile Access Card';
+    frame.style.cssText = 'position:fixed;width:0;height:0;border:0';
+    document.body.appendChild(frame);
+    const win = frame.contentWindow;
+    if (!win) {
+      frame.remove();
+      message.error('The print view could not open.');
+      return;
+    }
+    const doc = win.document;
+    doc.title = 'PWI ERP Mobile Access';
+    doc.body.style.cssText = `text-align:center;font:14pt sans-serif;color:${paper.colorText};padding:16mm`;
+    const title = doc.createElement('h1');
+    title.textContent = 'PWI ERP Mobile Access';
+    const picture = doc.createElement('img');
+    picture.style.width = '95mm';
+    const caption = doc.createElement('p');
+    caption.textContent = 'Scan with your phone camera to open PWI ERP.';
+    doc.body.append(title, picture, caption, origin);
+    win.onafterprint = () => frame.remove();
+    picture.onload = () => win.print();
+    picture.onerror = () => { frame.remove(); message.error('Unable to print the QR code.'); };
+    picture.src = image;
+  };
+
+  return <section className="bc-panel bc-access">
+    <div ref={qr} className="bc-symbol">
+      <QRCode type="canvas" value={origin} errorLevel="Q" size={480} bordered={false}
+        style={{ width: 144, height: 144, padding: 0 }} color={paper.colorTextBase} bgColor={paper.colorBgContainer} />
+    </div>
+    <div className="bc-access-info">
+      <h2><QrcodeOutlined /> PWI ERP Mobile Access QR Code</h2>
+      <p>Scan with your phone camera to open the ERP.</p>
+      <a href={origin} target="_blank" rel="noopener noreferrer">{origin}</a>
+      <div className="bc-actions">
+        <Button icon={<DownloadOutlined />} type="primary" onClick={download}>Download QR PNG</Button>
+        <Button icon={<CopyOutlined />} onClick={copy}>Copy App Link</Button>
+        <Button icon={<PrinterOutlined />} onClick={print}>Print Access Card</Button>
+      </div>
+    </div>
+  </section>;
+}
 
 const BarcodeDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -208,289 +195,150 @@ const BarcodeDashboard: React.FC = () => {
     await loadStats();
   };
 
-  const cardBg = token.colorBgContainer;
-  const labelColor = token.colorTextSecondary;
-  const numberColor = token.colorTextHeading;
-  const cardBorder = `1px solid ${token.colorBorderSecondary}`;
-  const cardShadow = token.boxShadowTertiary;
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const closeScanner = useCallback(() => setScannerOpen(false), []);
+  const search = useCallback((value: string) => {
+    const scan = parseBarcodeInput(value);
+    if (!scan) {
+      message.warning('Enter a barcode or scan an ERP record link.');
+      return;
+    }
+    const query = scan.entityType
+      ? new URL(buildEntityQrUrl(scan.entityType, scan.code)).search
+      : '?' + new URLSearchParams({ code: scan.code }).toString();
+    navigate(BARCODE_SCAN_PATH + query);
+  }, [navigate]);
+
+  // Keyboard-wedge readers emit a rapid burst followed by Enter. Focused
+  // fields handle their own input, including the search box below.
+  useEffect(() => {
+    if (scannerOpen) return;
+    let buffer = '';
+    let last = 0;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
+          event.repeat || window.location.pathname.replace(/\/$/, '') !== '/barcode-management' || document.querySelector('.ant-modal-wrap:not([style*="display: none"])') ||
+          (target instanceof HTMLElement && (target.isContentEditable ||
+            target.closest('input,textarea,select,button,a,[role="textbox"]')))) {
+        buffer = '';
+        return;
+      }
+      if (event.key === 'Shift') return;
+      if (event.timeStamp - last > 80) buffer = '';
+      last = event.timeStamp;
+      if (event.key === 'Enter' && buffer.length >= 3) {
+        event.preventDefault();
+        search(buffer);
+      }
+      buffer = event.key.length === 1 ? buffer + event.key : '';
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [scannerOpen, search]);
+
+  const count = (value?: number) => stats ? (value ?? 0).toLocaleString('en-US') : '—';
 
   return (
-    <div style={{ maxWidth: 1400, margin: '0 auto', paddingBottom: 24 }}>
-      {/* Top Header Banner */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 12,
-          marginBottom: 20,
-          background: cardBg,
-          padding: '16px 20px',
-          borderRadius: 10,
-          border: cardBorder,
-          boxShadow: cardShadow,
-        }}
-      >
-        <div>
-          <Title level={4} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, color: numberColor }}>
-            <BarcodeOutlined style={{ color: token.colorPrimary }} />
-            <span style={{ color: numberColor }}>Barcode & QR Code Management</span>
-          </Title>
-          <Text style={{ fontSize: 13, color: token.colorTextSecondary }}>
-            Unified QR Code & Code-128 Barcode generation, real-time scanning, and full machine lifecycle tracking
-          </Text>
-        </div>
-
-        <Space wrap>
-          <Button
-            type="primary"
-            icon={<ScanOutlined />}
-            size="large"
-            style={{ fontWeight: 600 }}
-            onClick={() => navigate('/barcode-management/scan')}
-          >
-            Scan Barcode / QR
-          </Button>
-
-          <Button
-            icon={<SyncOutlined spin={syncing} />}
-            loading={syncing}
-            size="large"
-            onClick={handleSyncBackfill}
-            disabled={!canSync || loading}
-            style={{ fontWeight: 600 }}
-          >
-            Sync / Backfill Barcodes
-          </Button>
-
-          <Tooltip title="Refresh Stats">
-            <Button
-              icon={<ReloadOutlined />}
-              size="large"
-              onClick={() => void loadStats()}
-              disabled={syncing}
-              loading={loading}
-            />
-          </Tooltip>
-        </Space>
+    <div className="bc-hub">
+      <style>{`
+        .bc-hub{container-type:inline-size;max-width:1500px;margin:auto;padding-bottom:24px;display:grid;
+          grid-template-columns:minmax(0,1fr);gap:20px;color:${token.colorText};font-variant-numeric:tabular-nums}
+        .bc-hub h1,.bc-hub h2,.bc-hub p{margin:0;color:inherit}
+        .bc-hub h1{font-size:${token.fontSizeHeading3}px;font-weight:700;letter-spacing:-.025em}
+        .bc-hub h2{font-size:${token.fontSizeHeading5}px;line-height:1.4;font-weight:700}
+        .bc-hub .bc-heading,.bc-hub .bc-line{display:flex;align-items:center;justify-content:space-between;gap:12px}
+        .bc-hub .bc-heroes,.bc-hub .bc-grid{display:grid;gap:20px}
+        .bc-hub .bc-heroes{grid-template-columns:repeat(2,minmax(0,1fr))}
+        .bc-hub .bc-panel{min-width:0;padding:24px;border:1px solid ${token.colorBorderSecondary};
+          background:${token.colorBgContainer};border-radius:20px;box-shadow:${token.boxShadowTertiary}}
+        .bc-hub .bc-spotlight{position:relative;isolation:isolate;overflow:hidden;background:${token.colorPrimary};
+          color:${token.colorTextLightSolid};display:flex;flex-direction:column;justify-content:center;gap:20px}
+        .bc-hub .bc-spotlight:before{content:'';position:absolute;inset:-20% -5% 25% 60%;z-index:-1;
+          transform:rotate(14deg);opacity:.09;mask-image:linear-gradient(to left,currentColor,transparent);
+          background:repeating-linear-gradient(90deg,currentColor 0 4px,transparent 4px 10px,currentColor 10px 18px,
+          transparent 18px 23px,currentColor 23px 25px,transparent 25px 32px)}
+        .bc-hub .bc-total{display:block;font-size:clamp(44px,5cqw,64px);font-weight:700;letter-spacing:-.045em;line-height:1.1;margin-top:8px}
+        .bc-hub .bc-actions{display:flex;flex-wrap:wrap;gap:10px}
+        .bc-hub .bc-actions button{font-weight:600;min-height:38px;border-radius:10px}
+        .bc-hub .bc-scan{background:${token.colorTextLightSolid};color:${token.colorPrimary};border-color:transparent}
+        .bc-hub .bc-scan:hover{background:${token.colorBgContainer}!important;color:${token.colorPrimaryText}!important}
+        .bc-hub .bc-sync,.bc-hub .bc-sync:disabled{color:inherit;border-color:currentColor;background:transparent}
+        .bc-hub .bc-sync:disabled{opacity:.6}
+        .bc-hub .bc-access{display:flex;align-items:center;gap:20px}
+        .bc-hub .bc-symbol{padding:28px;flex:none;border-radius:16px;background:${paper.colorBgContainer};
+          border:1px solid ${token.colorBorderSecondary}}
+        .bc-hub .bc-access-info{min-width:0}
+        .bc-hub .bc-access-info p{margin:8px 0;color:${token.colorTextSecondary}}
+        .bc-hub .bc-access-info a{color:${token.colorLink};overflow-wrap:anywhere;user-select:all}
+        .bc-hub .bc-access-info .bc-actions{margin-top:20px}
+        .bc-hub .bc-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+        .bc-hub .bc-category{display:flex;flex-direction:column;padding:20px;color:${token.colorText};
+          transition:box-shadow ${token.motionDurationFast},border-color ${token.motionDurationFast}}
+        .bc-hub .bc-category:is(:hover,:focus-visible){border-color:${token.colorPrimaryHover};box-shadow:${token.boxShadowSecondary}}
+        .bc-hub .bc-icon{display:grid;place-items:center;width:38px;height:38px;background:${token.colorPrimaryBg};
+          color:${token.colorPrimaryText};border-radius:12px;font-size:20px}
+        .bc-hub .bc-arrow{color:${token.colorTextTertiary}}
+        .bc-hub .bc-category:hover .bc-arrow{color:${token.colorPrimaryText}}
+        .bc-hub .bc-category strong{font-size:${token.fontSizeHeading3}px;line-height:1.2;margin:16px 0 4px}
+        .bc-hub .bc-label{font-size:${token.fontSizeSM}px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+        .bc-hub .bc-category .bc-label{color:${token.colorTextSecondary}}
+        @container(max-width:1050px){
+          .bc-hub .bc-heroes{grid-template-columns:minmax(0,1fr)}
+          .bc-hub .bc-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+        }
+        @container(max-width:620px){
+          .bc-hub .bc-access{flex-direction:column;text-align:center}
+          .bc-hub .bc-access .bc-actions{justify-content:center}
+          .bc-hub .bc-panel{padding:16px}
+          .bc-hub .bc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+          .bc-hub h1{font-size:${token.fontSizeHeading4}px}
+        }
+        @container(max-width:340px){.bc-hub .bc-grid{grid-template-columns:minmax(0,1fr)}}
+      `}</style>
+      <div className="bc-heading">
+        <h1>Barcode &amp; QR Code Management</h1>
+        <Button icon={<ReloadOutlined />} onClick={() => void loadStats()} disabled={syncing} loading={loading}>
+          Refresh
+        </Button>
       </div>
-
-      {error && (
-        <Alert
-          type="error"
-          showIcon
-          message="Statistics Notice"
-          description={error}
-          style={{ marginBottom: 16 }}
-          closable
-          onClose={() => setError(null)}
-        />
-      )}
-
-      <Spin spinning={loading}>
-        {/* Top 2 Featured Highlight Cards */}
-        <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-          {/* Card 1: Camera Scanner Launcher */}
-          <Col xs={24} sm={12}>
-            <div
-              onClick={() => navigate('/barcode-management/scan')}
-              style={{
-                background: cardBg,
-                border: cardBorder,
-                borderTop: `3px solid ${token.colorPrimary}`,
-                borderRadius: 8,
-                padding: '16px 18px',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease',
-                boxShadow: cardShadow,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.transform = 'translateY(-2px)';
-                e.currentTarget.style.boxShadow = `0 6px 16px ${token.colorPrimary}33`;
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.transform = 'none';
-                e.currentTarget.style.boxShadow = cardShadow;
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: labelColor, letterSpacing: '0.05em' }}>
-                  CENTRAL SCANNER
-                </div>
-                <div style={{ fontSize: 26, fontWeight: 700, color: token.colorPrimary, margin: '4px 0' }}>
-                  Live Camera & QR
-                </div>
-                <div style={{ fontSize: 12, color: token.colorPrimary, display: 'flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
-                  <InfoCircleOutlined /> Scan item, machine or job card <ArrowRightOutlined />
-                </div>
-              </div>
-              <div
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: '50%',
-                  background: token.colorPrimaryBg,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: 26,
-                  color: token.colorPrimary,
-                }}
-              >
-                <ScanOutlined />
-              </div>
-            </div>
-          </Col>
-
-          {/* Card 2: Total Active Barcodes */}
-          <Col xs={24} sm={12}>
-            <div
-              style={{
-                background: cardBg,
-                border: cardBorder,
-                borderTop: '3px solid ' + token.colorSuccess,
-                borderRadius: 8,
-                padding: '16px 18px',
-                transition: 'all 0.2s ease',
-                boxShadow: cardShadow,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: labelColor, letterSpacing: '0.05em' }}>
-                  TOTAL ACTIVE BARCODES & QR
-                </div>
-                <div style={{ fontSize: 28, fontWeight: 700, color: token.colorSuccess, margin: '4px 0' }}>
-                  {(stats?.total ?? 0).toLocaleString()}
-                </div>
-                <div style={{ fontSize: 12, color: token.colorSuccess, display: 'flex', alignItems: 'center', gap: 4, fontWeight: 500 }}>
-                  <CheckCircleOutlined /> 100% Barcode & QR Active across ERP
-                </div>
-              </div>
-              <div
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: '50%',
-                  background: token.colorSuccessBg,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: 26,
-                  color: token.colorSuccess,
-                }}
-              >
-                <QrcodeOutlined />
-              </div>
-            </div>
-          </Col>
-        </Row>
-
-        {/* HR Dashboard-style KPI Cards */}
-        <Row gutter={[16, 16]}>
-          {KPI_CARDS.filter((kpi) => !kpi.permission || can(kpi.permission)).map((kpi) => {
-            const Icon = kpi.icon;
-            const count = stats?.[kpi.key as keyof BarcodeStats] ?? 0;
-
-            return (
-              <Col xs={24} sm={12} md={8} lg={6} key={kpi.key}>
-                <div
-                  onClick={() => navigate(kpi.route)}
-                  style={{
-                    background: cardBg,
-                    border: cardBorder,
-                    borderTop: `3px solid ${token[kpi.accentColor]}`,
-                    borderRadius: 8,
-                    padding: '14px 16px',
-                    cursor: 'pointer',
-                    transition: 'all 0.2s ease',
-                    boxShadow: cardShadow,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    minHeight: 124,
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.transform = 'translateY(-2px)';
-                    e.currentTarget.style.boxShadow = token.boxShadowSecondary;
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.transform = 'none';
-                    e.currentTarget.style.boxShadow = cardShadow;
-                  }}
-                >
-                  {/* Upper Row: Title & Circular Badge */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: labelColor,
-                        letterSpacing: '0.04em',
-                        textTransform: 'uppercase',
-                      }}
-                    >
-                      {kpi.label}
-                    </div>
-                    <div
-                      style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: '50%',
-                        background: token[kpi.bgColor],
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: 16,
-                        color: token[kpi.accentColor],
-                      }}
-                    >
-                      <Icon />
-                    </div>
-                  </div>
-
-                  {/* Middle: Big Metric Number */}
-                  <div
-                    style={{
-                      fontSize: 30,
-                      fontWeight: 700,
-                      color: numberColor,
-                      lineHeight: 1.1,
-                      margin: '6px 0',
-                    }}
-                  >
-                    {count.toLocaleString()}
-                  </div>
-
-                  {/* Bottom: "ⓘ More info" Link in exact HR Dashboard style */}
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: token[kpi.accentColor],
-                      fontWeight: 500,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      paddingTop: 4,
-                      borderTop: `1px dashed ${token.colorBorderSecondary}`,
-                    }}
-                  >
-                    <InfoCircleOutlined style={{ fontSize: 13 }} />
-                    <span>More info</span>
-                    <ArrowRightOutlined style={{ fontSize: 10, marginLeft: 'auto' }} />
-                  </div>
-                </div>
-              </Col>
-            );
-          })}
-        </Row>
-      </Spin>
+      {error && <Alert type="error" showIcon message={error} />}
+      <div className="bc-heroes">
+        <section className="bc-panel bc-spotlight">
+          <div aria-live="polite" aria-busy={loading}>
+            <div className="bc-label"><BarcodeOutlined /> Total Active Barcodes &amp; QR Codes</div>
+            <strong className="bc-total">{count(stats?.total)}</strong>
+          </div>
+          <div className="bc-actions">
+            <Button className="bc-scan" type="primary" icon={<ScanOutlined />} onClick={() => setScannerOpen(true)}>
+              Scan Barcode / QR
+            </Button>
+            <Button className="bc-sync" icon={<SyncOutlined />} loading={syncing}
+              disabled={!canSync || loading} onClick={handleSyncBackfill}>
+              Sync / Backfill Barcodes
+            </Button>
+          </div>
+          <Input.Search size="large" allowClear placeholder="Enter a code or scan with a USB reader"
+            aria-label="Search barcodes and QR codes" onSearch={(value, _, info) => {
+              if (info?.source !== 'clear') search(value);
+            }} enterButton={<Button aria-label="Look up code" icon={<SearchOutlined />} />} />
+        </section>
+        <MobileAccessCard />
+      </div>
+      <h2>Barcode Categories</h2>
+      <nav className="bc-grid" aria-label="Barcode categories" aria-busy={loading}>
+        {categories.filter(category => !category.permission || can(category.permission)).map(({ key, path, label, icon: Icon }) => (
+          <Link key={key} className="bc-panel bc-category" to={'/barcode-management/' + path}>
+            <span className="bc-line">
+              <span className="bc-icon"><Icon /></span>
+              <ArrowRightOutlined className="bc-arrow" />
+            </span>
+            <strong>{count(stats?.[key])}</strong>
+            <span className="bc-label">{label}</span>
+          </Link>
+        ))}
+      </nav>
+      <BarcodeScanner open={scannerOpen} onClose={closeScanner} onScan={search} title="Scan Barcode / QR" />
     </div>
   );
 };
