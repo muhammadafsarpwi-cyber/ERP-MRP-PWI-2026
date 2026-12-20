@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Card, Empty, Select, Table, theme } from 'antd';
+import { Button, Card, Select, Table, theme } from 'antd';
 import { ClockCircleOutlined, SettingOutlined, ToolOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, type TimeRecord } from './model';
 import { duration, stageKey, type Analysis, type LogFilters } from './downtime';
@@ -12,7 +12,21 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
   // The highest total can belong to Other even though its bar is always last.
   const top = total ? reasons.reduce((best, r) => r.hours > best.hours ? r : best) : undefined;
   const share = (hours: number) => pct(ratio(hours, total));
-  const prefix = (r: TimeRecord) => allDivisions ? r.division.slice(-3) + ' · ' : '';
+  const prefix = (r: Pick<TimeRecord, 'division'>) => allDivisions ? r.division.slice(-3) + ' · ' : '';
+  const selectStage = (stage?: string) => change({ stage, events });
+  const stages = data.stages.map(r => ({ value: stageKey(r), label: prefix(r) + r.stage, hours: r.hours }));
+  const selected = stages.find(s => s.value === filters.stage);
+  const breakdownRow = (key: string, label: string, hours: number, percent: number, active: boolean,
+    onClick: () => void, disabled = false) => (
+    <button key={key} type="button" className="pd-loss-row" aria-pressed={active} disabled={disabled} onClick={onClick}>
+      <b style={{ textAlign: 'left', overflowWrap: 'anywhere' }}>{label}</b>
+      <span className="pd-loss-track" aria-hidden="true" style={{ background: t.colorFillSecondary, height: 9, borderRadius: 12 }}>
+        <span style={{ display: 'block', height: '100%', borderRadius: 12, background: t.colorPrimary,
+          width: percent + '%' }} />
+      </span>
+      <strong>{fmt(hours)} h</strong><span>{pct(percent)}</span>
+    </button>
+  );
   const cards = [
     { label: 'Total Downtime', icon: <ClockCircleOutlined />, value: fmt(total) + ' h',
       detail: scheduled ? fmt(total * 60) + ' min · ' + pct(ratio(total, scheduled)) + ' of ' + fmt(scheduled) + ' scheduled hours'
@@ -35,11 +49,16 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
   return <>
     <style>{`
       .pd-2027 .pd-loss-grid{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
-      .pd-2027 .pd-loss-row{width:100%;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,2fr) 90px 70px;gap:20px;padding:12px 16px;border-radius:${t.borderRadiusLG}px;border:1px solid ${t.colorBorderSecondary};background:${t.colorBgContainer};color:${t.colorText};cursor:pointer;font:inherit;font-variant-numeric:tabular-nums;text-align:right}
+      .pd-2027 .pd-loss-split{display:grid;gap:24px;grid-template-columns:repeat(2,minmax(0,1fr))}
+      .pd-2027 .pd-loss-split .ant-card-body{container-type:inline-size;display:flex;flex-direction:column;height:100%}
+      .pd-2027 .pd-loss-list{display:grid;gap:${t.marginXS}px;margin-top:20px;flex:1;grid-auto-rows:minmax(46px,auto)}
+      .pd-2027 .pd-loss-row{width:100%;display:grid;align-items:center;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) 10ch 8ch;gap:12px;padding:10px 12px;border-radius:${t.borderRadiusLG}px;border:1px solid ${t.colorBorderSecondary};background:${t.colorBgContainer};color:${t.colorText};cursor:pointer;font:inherit;font-variant-numeric:tabular-nums;text-align:right;transition:background ${t.motionDurationMid},border-color ${t.motionDurationMid}}
+      .pd-2027 .pd-loss-row[aria-pressed=true]{box-shadow:inset 3px 0 ${t.colorPrimary};color:${t.colorPrimaryText}}
       .pd-2027 .pd-loss-row:disabled{cursor:default;color:${t.colorTextSecondary}}
       .pd-2027 .pd-loss-row:enabled:hover,.pd-2027 .pd-loss-row[aria-pressed=true]{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryBorderHover}}
       .pd-2027 .pd-loss-row:focus-visible{outline:2px solid ${t.colorPrimary};outline-offset:2px}
-      @media(max-width:720px){.pd-2027 .pd-loss-row{grid-template-columns:1fr auto auto;gap:8px}.pd-2027 .pd-loss-track{grid-column:1/-1;grid-row:2}}
+      @media(max-width:960px){.pd-2027 .pd-loss-split{grid-template-columns:minmax(0,1fr)}}
+      @container(max-width:500px){.pd-2027 .pd-loss-row{grid-template-columns:minmax(0,1fr) auto auto;gap:8px}.pd-2027 .pd-loss-track{grid-column:1/-1;grid-row:2}}
     `}</style>
     <div className="pd-loss-grid">
       {cards.map(({ label, value, detail, icon }) => <Card key={label} className="pd-surface">
@@ -51,25 +70,25 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         <small>{detail}</small>
       </Card>)}
     </div>
-    <Card className="pd-surface">
-      <div className="pd-between">
+    <div className="pd-loss-split">
+      <Card className="pd-surface">
+        <h2>Downtime by Department / Stage</h2>
+        <small>Share of total downtime · Select a department to explore its reasons</small>
+        <div className="pd-loss-list" role="group" aria-label="Downtime by department">
+          {breakdownRow('all', 'All Departments', total, 100, !filters.stage, () => selectStage())}
+          {stages.map(s => breakdownRow(s.value, s.label, s.hours, ratio(s.hours, total) ?? 0,
+            s.value === filters.stage, () => selectStage(s.value)))}
+        </div>
+      </Card>
+      <Card className="pd-surface">
         <h2>Downtime by Reason</h2>
-        <small>{fmt(total)} h · Select a reason to filter the log</small>
-      </div>
-      {!!data.fallback && <small>Entry totals used for {fmt(data.fallback)} records without individual downtime lines.</small>}
-      {!top ? <Empty description="No downtime recorded for these filters." /> :
-        <div style={{ display: 'grid', gap: t.marginXS, marginTop: 20 }}>
-          {reasons.map(r => <button key={r.key} className="pd-loss-row" disabled={!r.hours} aria-pressed={filters.reason === r.key}
-            onClick={() => change({ ...filters, reason: filters.reason === r.key ? undefined : r.key })}>
-            <b style={{ textAlign: 'left', overflowWrap: 'anywhere' }}>{r.name}</b>
-            <span className="pd-loss-track" style={{ background: t.colorFillSecondary, height: 10, borderRadius: 12 }}>
-              <span style={{ display: 'block', height: '100%', borderRadius: 12, background: t.colorPrimary,
-                width: r.hours / total * 100 + '%' }} />
-            </span>
-            <strong>{fmt(r.hours)} h</strong><span>{share(r.hours)}</span>
-          </button>)}
-        </div>}
-    </Card>
+        <small aria-live="polite">{selected?.label ?? 'All Departments'} · {fmt(data.stageHours)} h · Select a reason to filter the log</small>
+        <div className="pd-loss-list" role="group" aria-label="Downtime by reason">
+          {data.stageReasons.map(r => breakdownRow(r.key, r.name, r.hours, ratio(r.hours, data.stageHours) ?? 0,
+            filters.reason === r.key, () => change({ ...filters, reason: filters.reason === r.key ? undefined : r.key }), !r.hours))}
+        </div>
+      </Card>
+    </div>
     {top && <Card className="pd-surface">
       <div className="pd-between">
         <h2>Downtime Log</h2>
@@ -78,13 +97,13 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
             <button key={label} aria-pressed={events === !!i} onClick={() => change({ ...filters, events: !!i })}>{label}</button>)}
         </div>
       </div>
+      {!!data.fallback && <small>Entry totals used for {fmt(data.fallback)} records without individual downtime lines.</small>}
       <div className="pd-loss-grid" style={{ marginBlock: 20 }}>
-        {field('Department / Stage', filters.stage, data.stages.map(r => ({ value: stageKey(r), label: prefix(r) + r.stage })),
-          stage => change({ ...filters, stage, machine: undefined }))}
+        {field('Department / Stage', filters.stage, stages, selectStage)}
         {field('Machine', filters.machine, data.stations.map(r => ({ value: r.machineKey,
           label: prefix(r) + r.machine + (r.machine === 'Unassigned' ? ' · ' + r.stage : '') })),
           machine => change({ ...filters, machine }))}
-        {field('Downtime Reason', filters.reason, reasons.map(r => ({ value: r.key, label: r.name, disabled: !r.hours })),
+        {field('Downtime Reason', filters.reason, data.stageReasons.map(r => ({ value: r.key, label: r.name, disabled: !r.hours })),
           reason => change({ ...filters, reason }))}
       </div>
       <div className="pd-between" style={{ marginBottom: t.marginSM }}>

@@ -6,7 +6,8 @@ export type LogFilters = { stage?: string; machine?: string; reason?: string; ev
 export type Incident = TimeRecord & { key: string; category: string; note: string; hours: number };
 type Result = { incidents: Incident[]; fallback: number };
 export const duration = (hours: number) => fmt(hours) + ' h · ' + fmt(hours * 60) + ' min';
-export const stageKey = (r: TimeRecord) => r.division + '|' + r.stage;
+type Department = Pick<TimeRecord, 'division' | 'stage'>;
+export const stageKey = (r: Department) => r.division + '|' + r.stage.trim().toLowerCase();
 const sum = (rows: Incident[]) => rows.reduce((n, row) => n + row.hours, 0);
 
 function hours(row: StopDetail) {
@@ -65,7 +66,7 @@ function reasons(rows: Incident[], includeEmpty = false) {
     .sort((a, b) => Number(a.name === 'Other') - Number(b.name === 'Other') || b.hours - a.hours);
 }
 
-function analyze(times: TimeRecord[], result: Result, filters: LogFilters) {
+function analyze(times: TimeRecord[], result: Result, filters: LogFilters, departments: Department[]) {
   const shifts = new Map<string, number>();
   for (const row of times) {
     const key = row.machineKey + '|' + row.shiftKey;
@@ -73,6 +74,13 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters) {
   }
   const scheduled = Array.from(shifts.values()).reduce((a, b) => a + b, 0);
   const all = result.incidents;
+  // The roster includes idle departments. Include historical stages even if no machine remains active.
+  const stages = new Map<string, Department & { hours: number }>();
+  for (const { division, stage } of [...departments, ...times]) {
+    const key = stageKey({ division, stage });
+    if (!stages.has(key)) stages.set(key, { division, stage: stage.trim(), hours: 0 });
+  }
+  for (const row of all) stages.get(stageKey(row))!.hours += row.hours;
   const byStage = filters.stage ? all.filter(r => stageKey(r) === filters.stage) : all;
   const rows = byStage.filter(r => (!filters.machine || r.machineKey === filters.machine) &&
     (!filters.reason || reasonKey(r) === filters.reason));
@@ -83,7 +91,8 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters) {
   return {
     pending: false, total: sum(all), scheduled, fallback: result.fallback, reasons: reasons(all, true),
     worst: ranked(all.filter(r => r.machine !== 'Unassigned' && r.machine !== '—'), machineKey)[0],
-    stages: Array.from(new Map(all.map(r => [stageKey(r), r])).values()),
+    stages: Array.from(stages.values()).sort((a, b) => b.hours - a.hours || a.stage.localeCompare(b.stage)),
+    stageHours: sum(byStage), stageReasons: reasons(byStage, true),
     stations: Array.from(new Map(byStage.map(r => [r.machineKey, r])).values())
       .sort((a, b) => a.machine.localeCompare(b.machine, 'en', { numeric: true })),
     rows, machines, filteredHours: sum(rows), filteredReasons: reasons(rows), events: !!filters.events,
@@ -91,7 +100,7 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters) {
 }
 export type Analysis = ReturnType<typeof analyze>;
 
-export function useDowntime(times: TimeRecord[] | undefined, filters: LogFilters) {
+export function useDowntime(times: TimeRecord[] | undefined, filters: LogFilters, departments?: Department[]) {
   const result = useMemo(() => times && collectIncidents(times), [times]);
-  return useMemo(() => times && result ? analyze(times, result, filters) : undefined, [times, result, filters]);
+  return useMemo(() => times && result ? analyze(times, result, filters, departments ?? []) : undefined, [times, result, filters, departments]);
 }

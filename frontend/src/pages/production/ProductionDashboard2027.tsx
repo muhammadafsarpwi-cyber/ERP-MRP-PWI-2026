@@ -33,7 +33,7 @@ export default function ProductionDashboard2027() {
   const summary = useMemo(() => summarize(snapshot?.lines ?? [], snapshot?.departments), [snapshot]);
   const [logFilters, setLogFilters] = useState<LogFilters>({});
   const analyzing = view === 'Downtime Analysis';
-  const downtime = useDowntime(analyzing && !loading && !failed ? snapshot?.times : undefined, logFilters);
+  const downtime = useDowntime(analyzing && !loading && !failed ? snapshot?.times : undefined, logFilters, snapshot?.departments);
   const month = thisMonth();
 
   useEffect(() => {
