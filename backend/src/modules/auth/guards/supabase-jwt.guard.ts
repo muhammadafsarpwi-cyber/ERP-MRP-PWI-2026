@@ -1,3 +1,4 @@
+import { PARTY_SESSION } from '../party-access';
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { SupabaseAuthService } from '../services/supabase-auth.service';
@@ -13,6 +14,11 @@ export class SupabaseJwtGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    // Only the two explicitly guarded portal handlers accept opaque party sessions.
+    if (this.reflector.get<boolean>(PARTY_SESSION, context.getHandler())) return true;
+    if (context.getType() === 'http' && /^Bearer\s+pwi_party_/i.test(
+      context.switchToHttp().getRequest().headers?.authorization || '',
+    )) throw new UnauthorizedException('Portal session cannot access this resource.');
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),

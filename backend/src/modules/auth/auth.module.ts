@@ -1,3 +1,4 @@
+import { PartyAccess, PartyGuard } from './party-access';
 import { Module, forwardRef } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -24,6 +25,7 @@ import { PermissionModule } from '../permission/permission.module';
   ],
   controllers: [AuthController],
   providers: [
+    PartyAccess, PartyGuard,
     SupabaseAuthService,
     AuthService,
     WebAuthnService,
@@ -44,6 +46,7 @@ import { PermissionModule } from '../permission/permission.module';
     AuthRateLimitGuard,
   ],
   exports: [
+    PartyAccess, PartyGuard,
     SupabaseAuthService,
     AuthService,
     SupabaseJwtGuard,

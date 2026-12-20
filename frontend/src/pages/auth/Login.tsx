@@ -11,7 +11,10 @@ import {
 } from '@ant-design/icons';
 import { BARCODE_SCAN_PATH } from '../../utils/barcodeUrl';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import apiService from '../../services/api';
+import axios from 'axios';
+import { clearSessionStorage } from '../../services/sessionRefresh';
+import apiService, { API_BASE_URL } from '../../services/api';
+import { partySessionKey } from '../portal/PartyLedgerPortal';
 import { prefetchAllLookups } from '../../services/lookupsCache';
 import AuthError from '../../components/auth/AuthError';
 import AuthShell from '../../components/auth/AuthShell';
@@ -37,6 +40,7 @@ interface LoginFormValues {
   email: string;
   password: string;
   remember?: boolean;
+  newPassword?: string;
 }
 
 const REMEMBERED_EMAIL_KEY = 'pwi_remembered_email';
@@ -69,6 +73,7 @@ const Login: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
+  const [activate, setActivate] = useState(false);
   const redirect = new URLSearchParams(location.search).get('redirect');
   // Allow only the local scanner path. Keep the original encoded query intact.
   const scanReturn = redirect?.split(/[?#]/, 1)[0] === BARCODE_SCAN_PATH
@@ -121,7 +126,7 @@ const Login: React.FC = () => {
     if (process.env.NODE_ENV !== 'test') {
       try {
         const welcomePassed = sessionStorage.getItem('pwi_welcome_passed');
-        if (!welcomePassed && !scanReturn) {
+        if (!welcomePassed && !scanReturn && redirect?.split('?')[0] !== '/portal/ledger') {
           navigate('/', { replace: true });
           return;
         }
@@ -139,7 +144,7 @@ const Login: React.FC = () => {
         .then(() => setServerOnline(true))
         .catch(() => setServerOnline(false));
     }
-  }, [redirecting, navigate, scanReturn]);
+  }, [redirecting, navigate, scanReturn, redirect]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.getModifierState && e.getModifierState('CapsLock')) {
@@ -160,6 +165,7 @@ const Login: React.FC = () => {
   /** Shared by password and fingerprint login, so both open the same session. */
   const completeSignIn = (session: PasskeySession) => {
     // Never let a previous user's tokens outlive a switch on a shared phone.
+    sessionStorage.removeItem(partySessionKey);
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
     localStorage.setItem('token', session.token);
@@ -218,6 +224,24 @@ const Login: React.FC = () => {
     const emailInput = (values.email || '').trim();
 
     try {
+      if (/^party-[a-f0-9]{20}@portal\.pwi\.invalid$/i.test(emailInput)) {
+        const { data } = await axios.post<{ session?: string; changeRequired?: boolean }>(API_BASE_URL + '/portal/login', {
+          email: emailInput, password: values.password, newPassword: activate ? values.newPassword : undefined,
+        });
+        if (data.changeRequired) {
+          setActivate(true);
+          return;
+        }
+        if (!data.session) throw new Error('Missing portal session');
+        clearSessionStorage();
+        useUserStore.getState().clearUser();
+        sessionStorage.setItem(partySessionKey, data.session);
+        sessionStorage.setItem(partySessionKey + '_until', String(Date.now() + 30 * 60_000));
+        const destination = scanReturn || (redirect?.split('?')[0] === '/portal/ledger' ? redirect : '');
+        const query = destination ? new URL(destination, window.location.origin).search : '';
+        navigate('/portal/ledger' + query, { replace: true });
+        return;
+      }
       const response = await apiService.post<PasskeySession>('/auth/login', {
         email: emailInput,
         password: values.password,
@@ -238,7 +262,7 @@ const Login: React.FC = () => {
       if (showCooldown(err)) return;
       const status = err.response?.status;
       if (status === 401) {
-        setError('Authentication failed. Invalid operator credentials or security key.');
+        setError('Sign-in failed. Check your credentials or request a new temporary password.');
       } else if (status === 403) {
         setError('Security restriction: Account deactivated. Contact System Administrator.');
       } else if (status === 0 || !err.response || err.message?.includes('Network Error')) {
@@ -361,6 +385,7 @@ const Login: React.FC = () => {
 
         <Form
           name="login"
+          onValuesChange={changed => { if ('email' in changed) setActivate(false); }}
           onFinish={onFinish}
           layout="vertical"
           initialValues={{ email: initialEmail, remember: Boolean(initialEmail) }}
@@ -370,7 +395,7 @@ const Login: React.FC = () => {
         >
           <Form.Item
             name="email"
-            label={<span className="erp-ag-field-label">Operator Username / Email</span>}
+            label={<span className="erp-ag-field-label">Username or Email</span>}
             rules={[
               { required: true, message: 'Operator credentials required' },
               {
@@ -406,6 +431,11 @@ const Login: React.FC = () => {
             rules={[{ required: true, message: 'Security key required' }]}
           />
 
+          {activate && <PasswordField name="newPassword" label="Choose your portal password"
+            autoComplete="new-password" className="erp-ag-input" placeholder="At least 12 characters"
+            extra="Your temporary password must be replaced before you can view the statement."
+            rules={[{ required: true, min: 12, message: 'Enter at least 12 characters.' }]} />}
+
           <div className="erp-ag-options-row">
             <Form.Item name="remember" valuePropName="checked" noStyle>
               <Checkbox className="erp-ag-checkbox">
@@ -425,7 +455,7 @@ const Login: React.FC = () => {
             loading={loading}
             icon={<SafetyCertificateOutlined />}
           >
-            <span>{loading ? 'Authenticating...' : 'Secure Login'}</span>
+            <span>{loading ? 'Authenticating...' : activate ? 'Save Password and Sign In' : 'Secure Login'}</span>
             {!loading && <ArrowRightOutlined className="erp-ag-submit-arrow" />}
           </Button>
 

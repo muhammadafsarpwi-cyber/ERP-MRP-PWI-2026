@@ -1,3 +1,4 @@
+import { PortalController } from './portal.controller';
 import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Barcode } from './entities/barcode.entity';
@@ -14,7 +15,7 @@ import { UserModule } from '../user/user.module';
     forwardRef(() => PermissionModule),
     forwardRef(() => UserModule),
   ],
-  controllers: [BarcodeController],
+  controllers: [BarcodeController, PortalController],
   providers: [BarcodeService],
   exports: [BarcodeService],
 })

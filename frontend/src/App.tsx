@@ -1,3 +1,5 @@
+import PartyLedgerPortal, { partySessionKey } from './pages/portal/PartyLedgerPortal';
+import { BARCODE_SCAN_PATH } from './utils/barcodeUrl';
 import React from 'react';
 import { ConfigProvider, theme } from 'antd';
 import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
@@ -190,8 +192,11 @@ const App: React.FC = () => {
   // in api.ts request interceptor; avoid idle 60s background polling.
   React.useEffect(() => apiService.startSessionWatchdog(), []);
 
+  const location = useLocation();
+  const partySession = sessionStorage.getItem(partySessionKey);
   const routes = (
     <Routes>
+      <Route path="/portal/ledger" element={<PartyLedgerPortal />} />
       <Route path="/" element={<Welcome />} />
       <Route path="/login" element={<Login />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -396,6 +401,10 @@ const App: React.FC = () => {
     </Routes>
   );
   const { token } = theme.useToken();
+  if (partySession && location.pathname !== '/portal/ledger') {
+    const query = location.pathname === BARCODE_SCAN_PATH ? location.search : '';
+    return <Navigate replace to={'/portal/ledger' + query} />;
+  }
   // Ant Design renders the tip beside the indicator, outside the card's token scope.
   const spinStyle = {
     '--erp-loader-gap': `${token.marginSM}px`,
@@ -408,7 +417,7 @@ const App: React.FC = () => {
   return (
     <ConfigProvider spin={{ style: spinStyle }}>
       {routes}
-      <ModalWindowDock />
+      {location.pathname !== '/portal/ledger' && <ModalWindowDock />}
     </ConfigProvider>
   );
 };

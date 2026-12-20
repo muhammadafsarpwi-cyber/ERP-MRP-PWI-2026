@@ -1,3 +1,5 @@
+import PortalAccess from './PortalAccess';
+import { usePermission } from '../../hooks/usePermission';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Table,
@@ -52,6 +54,9 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
   renderEntityDetail,
 }) => {
   const { token } = theme.useToken();
+  const { isAdmin } = usePermission();
+  const portalEnabled = isAdmin && (entityType === BarcodeEntityType.CUSTOMER || entityType === BarcodeEntityType.SUPPLIER);
+  const [portalParty, setPortalParty] = useState<BarcodeRecord>();
   const [barcodes, setBarcodes] = useState<BarcodeRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -251,7 +256,7 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
     {
       title: 'Actions',
       key: 'actions',
-      width: 130,
+      width: portalEnabled ? 265 : 130,
       fixed: 'right' as const,
       render: (_: any, record: BarcodeRecord) => (
         <Space size={4}>
@@ -276,6 +281,7 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
               />
             </Tooltip>
           )}
+          {portalEnabled && <Button size="small" onClick={() => setPortalParty(record)}>Portal Access & QR</Button>}
           <Tooltip title="Print Label (QR & Barcode)">
             <Button
               type="text"
@@ -364,11 +370,12 @@ const EntityBarcodeList: React.FC<EntityBarcodeListProps> = ({
             showSizeChanger: false,
             showTotal: (t) => `Total ${t} barcodes`,
           }}
-          scroll={{ x: 800 }}
+          scroll={{ x: portalEnabled ? 1000 : 800 }}
           size="small"
         />
       </Card>
 
+      {portalEnabled && portalParty && <PortalAccess party={portalParty} close={() => setPortalParty(undefined)} />}
       <BarcodeScanner
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
