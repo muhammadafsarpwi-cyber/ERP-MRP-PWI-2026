@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ConfigProvider, DatePicker, Form, Input, InputNumber, Segmented, Select, theme } from 'antd';
 import type { FormInstance } from 'antd';
 import type { Dayjs } from 'dayjs';
@@ -45,7 +45,7 @@ interface SheetProps extends DocumentProps {
   companyId: string;
   suppliers: { id: string; name: string }[];
   divisions: { id: string; code?: string; name: string }[];
-  warehouses: { id: string; warehouseCode: string; name: string; warehouseType?: string }[];
+  warehouses: { id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string | null }[];
   lines: ERPLine[];
   onChange: (items: ERPLine[]) => void;
   children: React.ReactNode;
@@ -116,11 +116,34 @@ function StockHint({ line, warehouse, date }: { line: ERPLine; warehouse?: strin
   </div>;
 }
 
+// The warehouse's own division decides. Its code prefix (DIV-001-SPI -> SPI-) is used only when no division is recorded.
+function divisionWarehouses(warehouses: SheetProps['warehouses'], divisions: SheetProps['divisions'], divisionId?: string) {
+  if (!divisionId) return warehouses;
+  const prefix = divisions.find(d => d.id === divisionId)?.code?.match(/^DIV-\d+-(.+)$/i)?.[1].toUpperCase();
+  return warehouses.filter(w => w.divisionId ? w.divisionId === divisionId
+    : !!prefix && !!w.warehouseCode?.toUpperCase().startsWith(prefix + '-'));
+}
+
 export function EngineeringSheetForm({ form, active, companyId, rfq, quick, editing, suppliers, divisions,
   warehouses, lines, onChange, children }: SheetProps) {
   const { token } = theme.useToken();
   const divisionId = Form.useWatch('divisionId', form);
   const warehouseId = Form.useWatch('warehouseId', form);
+  const stores = divisionWarehouses(warehouses, divisions, divisionId);
+  const onlyStore = stores.length === 1 ? stores[0].id : undefined;
+  const mismatched = !!divisionId && !!warehouseId && warehouses.length > 0 && !stores.some(w => w.id === warehouseId);
+  const syncedDivision = useRef<string>();
+
+  // Covers manual changes and values filled from an RFQ or requisition.
+  useEffect(() => {
+    if (!warehouses.length) return;
+    const changed = syncedDivision.current !== divisionId;
+    syncedDivision.current = divisionId;
+    if (mismatched) form.setFieldValue('warehouseId', onlyStore);
+    // Fill an empty store only when the division changes, so a cleared field stays cleared.
+    else if (changed && divisionId && !warehouseId && onlyStore && !editing) form.setFieldValue('warehouseId', onlyStore);
+  }, [form, warehouses.length, divisionId, warehouseId, mismatched, onlyStore, editing]);
+
   const date: Dayjs | undefined = Form.useWatch(rfq ? 'requestedDelivery' : 'quotationDate', form);
   const lead = Form.useWatch('deliveryLeadTimeDays', form);
   const quantities = new Map<string, number>();
@@ -173,7 +196,8 @@ export function EngineeringSheetForm({ form, active, companyId, rfq, quick, edit
           }))} />
         </Form.Item>
         <Form.Item name="warehouseId" label="Target warehouse / Store">
-          <Select placeholder="Select a warehouse" allowClear options={warehouses.map(w => ({
+          <Select placeholder="Select a warehouse" allowClear
+            notFoundContent="No warehouses for this division" options={stores.map(w => ({
             value: w.id, label: [w.warehouseCode, w.name].filter(Boolean).join(' · '),
           }))} />
         </Form.Item>
