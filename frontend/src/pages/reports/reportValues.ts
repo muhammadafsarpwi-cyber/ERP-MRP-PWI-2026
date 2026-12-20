@@ -18,7 +18,7 @@ export function reportRows(value: unknown): Record<string, any>[] {
 
 export function reportOptions(value: unknown) {
   return reportRows(value).map(row => ({
-    ...row, id: reportText(row.id), name: reportText(row.name), divisionCode: reportText(row.divisionCode),
+    ...row, id: reportText(row.id), name: reportText(row.name), divisionCode: reportText(row.divisionCode ?? row.division_code ?? row.code),
   })).filter(row => row.id && row.name);
 }
 

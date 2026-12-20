@@ -1,9 +1,9 @@
-import { theme } from 'antd';
+import { activeDivisions, reportDivisions, rowDivision } from './reportDivisions';
 import { downloadReportWorkbook } from './reportWorkbook';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { getCompanyName, getCompanyNameHtml } from '../../utils/companyProfile';
 import {
-  Button, Select, DatePicker, Table, Tag,
+  Alert, Button, Select, DatePicker, Table, Tag, theme,
   Tooltip, message, Input, Spin, Modal, Drawer,
 } from 'antd';
 import {
@@ -27,7 +27,7 @@ import {
   getPreviousFiscalQuarterInfo,
 } from '../../utils/fiscalYear';
 import apiService from '../../services/api';
-import dashboardService, { FilterOption } from '../../services/dashboardService';
+import dashboardService from '../../services/dashboardService';
 import { formatDecimal } from '../../utils/numberFormat';
 import { calcActualKg } from '../../utils/productionWeight';
 import {
@@ -467,20 +467,53 @@ export const getDepartmentUnit = (name: string): string => {
 };
 
 // ==========================================
-// SEEDED FALLBACK DATA (Exact mirror of Supabase DB)
-// ==========================================
-const SEEDED_DIVISIONS: FilterOption[] = [
-  { id: 'd1000000-0000-0000-0000-000000000002', name: 'Control Cable Division', divisionCode: 'DIV-CCD' },
-  { id: 'd1000000-0000-0000-0000-000000000001', name: 'Spoke Division', divisionCode: 'DIV-SPD' },
-  { id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec', name: 'Main Division E-51', divisionCode: 'DIV-PWI' },
-  { id: '0653339b-94d0-4cc5-b880-e07908b2015f', name: 'NB Division', divisionCode: 'DIV-NB' },
-  { id: '9efc527e-811d-4b45-92ea-4a562ab212cc', name: 'Finance & Administration Division', divisionCode: 'DIV-004' },
-];
+// Resolve access before mounting the workspace so no initial mixed query is issued.
+export class GeneralReports extends React.Component {
+  state = { failed: false };
 
-// MAIN COMPONENT
-// ==========================================
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
 
-export const GeneralReports: React.FC = () => {
+  render() {
+    if (this.state.failed) {
+      return <Alert type="error" showIcon message="Reports could not be loaded."
+        description="Please retry. If the issue persists, ask an administrator to check your division access."
+        action={<Button onClick={() => this.setState({ failed: false })}>Retry</Button>} />;
+    }
+    return <ScopedReports />;
+  }
+}
+
+function ScopedReports() {
+  const access = usePermission();
+  const [catalog, setCatalog] = useState<ReturnType<typeof activeDivisions> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    dashboardService.getFilterDivisions().then(res => {
+      if (current) setCatalog(activeDivisions(res?.data));
+    }).catch(() => { if (current) setCatalog([]); });
+    return () => { current = false; };
+  }, [attempt]);
+
+  const scope = useMemo(() => reportDivisions(catalog ?? [], access), [catalog, access]);
+  if (!access.isLoaded || !catalog) return <Spin aria-label="Loading report divisions" />;
+  if (!access.user || !scope.primary) {
+    return <Alert type="warning" showIcon message="No active report division is available."
+      action={<Button onClick={() => { setCatalog(null); setAttempt(n => n + 1); }}>Retry</Button>} />;
+  }
+  const key = JSON.stringify([access.user.id, scope.restricted, scope.options.map(d => d.id)]);
+  return <ReportWorkspace key={key} scope={scope} can={access.can} />;
+}
+
+function ReportWorkspace({ scope, can }: {
+  scope: ReturnType<typeof reportDivisions>;
+  can: ReturnType<typeof usePermission>['can'];
+}) {
+  const { options: divisionsList, restricted } = scope;
+  const locked = restricted && divisionsList.length === 1;
+  const authorizedIds = useMemo(() => new Set(divisionsList.map(d => d.id)), [divisionsList]);
   const { token } = theme.useToken();
   const reportStyle = React.useMemo(() => ({
     '--report-boxShadowTertiary': token.boxShadowTertiary,
@@ -509,13 +542,16 @@ export const GeneralReports: React.FC = () => {
     '--report-magenta': token.magenta,
     '--report-purple': token.purple,
   } as React.CSSProperties), [token]);
-  const { can } = usePermission();
   const canExportReports = can('workspace.reports.export');
   const canPrintReports = can('workspace.reports.print');
   // Navigation & Category State
   const [selectedCategory, setSelectedCategory] = useState<ReportCategoryKey>('production');
   const [selectedReport, setSelectedReport] = useState<ReportId>('prod_daily');
-  const [selectedDivision, setSelectedDivision] = useState<string>('all');
+  const [selectedDivision, setSelectedDivision] = useState(scope.primary.id);
+  const inScope = useCallback((row: Record<string, any>) => {
+    const id = rowDivision(row);
+    return selectedDivision === 'all' ? !restricted || authorizedIds.has(id) : id === selectedDivision;
+  }, [selectedDivision, restricted, authorizedIds]);
   const [searchNavText, setSearchNavText] = useState<string>('');
   const [tableSearchText, setTableSearchText] = useState<string>('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
@@ -561,7 +597,6 @@ export const GeneralReports: React.FC = () => {
 
   // Live Backend & Supabase Data
   const [loading, setLoading] = useState<boolean>(false);
-  const [divisionsList, setDivisionsList] = useState<FilterOption[]>(SEEDED_DIVISIONS);
   const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string; division_id?: string | null; divisionId?: string | null }>>(SEEDED_DEPARTMENTS);
   const [productionEntries, setProductionEntries] = useState<RealProductionEntry[]>([]);
   const [salesInvoices, setSalesInvoices] = useState<RealSalesInvoice[]>([]);
@@ -628,7 +663,7 @@ export const GeneralReports: React.FC = () => {
   const defaultDivisionPipeline: PipelineStep[] = useMemo(() => {
     const basePreset = DEFAULT_DIVISION_PIPELINES[divisionPipelineKey];
     const divDepts = departmentsList.filter((d) => {
-      if (activeDivisionObj.id === 'all') return true;
+      if (activeDivisionObj.id === 'all') return !restricted || authorizedIds.has(rowDivision(d));
       const divId = d.division_id || d.divisionId;
       return divId === activeDivisionObj.id;
     });
@@ -670,11 +705,11 @@ export const GeneralReports: React.FC = () => {
     }
 
     return DEFAULT_DIVISION_PIPELINES['default'];
-  }, [divisionPipelineKey, departmentsList, activeDivisionObj.id]);
+  }, [divisionPipelineKey, departmentsList, activeDivisionObj.id, restricted, authorizedIds]);
 
   // Currently Active Pipeline Steps (User custom sequence or division auto-generated default)
   const activePipeline: PipelineStep[] = useMemo(() => {
-    const saved = customSequences[activeDivisionObj.id];
+    const saved = restricted && activeDivisionObj.id === 'all' ? undefined : customSequences[activeDivisionObj.id];
     if (saved && Array.isArray(saved) && saved.length > 0) {
       const hasObsolete = saved.some((s) =>
         s.name.toLowerCase().includes('polished spoke production') ||
@@ -685,26 +720,13 @@ export const GeneralReports: React.FC = () => {
       }
     }
     return defaultDivisionPipeline;
-  }, [customSequences, activeDivisionObj.id, defaultDivisionPipeline]);
+  }, [customSequences, activeDivisionObj.id, defaultDivisionPipeline, restricted]);
 
   // Dynamic Department Ordering using Active Pipeline Sequence
   const getDeptOrder = useCallback((deptName: string): number => {
     return getDepartmentOrder(deptName, activePipeline);
   }, [activePipeline]);
 
-
-  // 1. Fetch Real Divisions from Supabase / Backend API
-  const loadDivisions = useCallback(async () => {
-    try {
-      const res = await dashboardService.getFilterDivisions();
-      if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
-        setDivisionsList(reportOptions(res.data));
-      }
-    } catch {
-      // Graceful fallback to seeded real divisions
-      setDivisionsList(SEEDED_DIVISIONS);
-    }
-  }, []);
 
   // 1b. Fetch Real Departments from Supabase / Backend API
   const loadDepartments = useCallback(async () => {
@@ -732,7 +754,7 @@ export const GeneralReports: React.FC = () => {
 
       const res = await apiService.get<any>('/production/entries', params);
       if (request !== productionRequest.current) return;
-      const rawList = reportRows(res?.data?.data ?? res?.data ?? res);
+      const rawList = reportRows(res?.data?.data ?? res?.data ?? res).filter(inScope);
 
       if (rawList.length > 0) {
         const mapped: RealProductionEntry[] = rawList.map((raw, index) => {
@@ -772,8 +794,8 @@ export const GeneralReports: React.FC = () => {
             operatorName: reportText(r.operatorName || r.operator_name || 'Unassigned'),
             supervisorName: reportText(r.supervisorName || r.supervisor_name || 'Unassigned'),
             departmentName: reportText(r.department?.name || r.departmentName || 'Production'),
-            divisionId: reportText(r.divisionId || r.division_id || r.division?.id || ''),
-            divisionName: reportText(r.division?.name || r.divisionName || (r.divisionId === 'd1000000-0000-0000-0000-000000000002' ? 'Control Cable Division' : 'Spoke Division')),
+            divisionId: rowDivision(r),
+            divisionName: reportText(r.division?.name || r.divisionName || divisionsList.find(d => d.id === rowDivision(r))?.name),
             itemCode: reportText(r.item?.itemCode || r.item?.item_code || r.itemCode || 'WIP-ITEM'),
             itemName: reportText(r.item?.name || r.itemName || 'Production Item'),
             coilSize: reportText(r.coilSize || r.coil_size || '1.45 mm'),
@@ -809,13 +831,18 @@ export const GeneralReports: React.FC = () => {
     } finally {
       if (request === productionRequest.current) setLoading(false);
     }
-  }, [selectedDivision, fromDate, toDate]);
+  }, [selectedDivision, fromDate, toDate, inScope, divisionsList]);
 
   // 3. Fetch Real Sales Invoices from Supabase / Backend API
+  const salesRequest = React.useRef(0);
   const loadSalesData = useCallback(async () => {
+    const request = ++salesRequest.current;
     try {
-      const res = await apiService.get<any>('/sales/invoices', { limit: 200 });
-      const rawList = reportRows(res?.data?.data ?? res?.data ?? res);
+      const res = await apiService.get<any>('/sales/invoices', {
+        limit: 200, ...(selectedDivision === 'all' ? {} : { divisionId: selectedDivision }),
+      });
+      if (request !== salesRequest.current) return;
+      const rawList = reportRows(res?.data?.data ?? res?.data ?? res).filter(inScope);
 
       if (rawList.length > 0) {
         const mapped: RealSalesInvoice[] = rawList.map((inv, index) => {
@@ -827,7 +854,7 @@ export const GeneralReports: React.FC = () => {
           const custCode = inv.customer?.customerCode || inv.customer?.customer_code || inv.customerCode || '';
 
           return {
-            divisionId: reportText(inv.divisionId ?? inv.division_id ?? inv.division?.id),
+            divisionId: rowDivision(inv),
           id: reportText(inv.id) || `invoice-${index}`,
             invoiceNo: reportText(inv.invoiceNo || inv.invoice_no || `SI-${reportText(inv.id).slice(0, 6)}`),
             customerName: reportText(custName),
@@ -847,18 +874,14 @@ export const GeneralReports: React.FC = () => {
         setSalesInvoices([]);
       }
     } catch {
+      if (request !== salesRequest.current) return;
       setSalesInvoices([]);
       message.error('Unable to load sales invoices. Please refresh.');
     }
-  }, []);
+  }, [selectedDivision, inScope]);
 
-  // Initial load
-  useEffect(() => {
-    void loadDivisions();
-    void loadDepartments();
-    void loadSalesData();
-  }, [loadDivisions, loadDepartments, loadSalesData]);
-
+  useEffect(() => { void loadDepartments(); }, [loadDepartments]);
+  useEffect(() => { void loadSalesData(); }, [loadSalesData]);
   useEffect(() => { void loadProductionData(); }, [loadProductionData]);
 
   // Handle Quick Timeframe Change with Last Quarter support
@@ -914,10 +937,7 @@ export const GeneralReports: React.FC = () => {
   // Filtered Production Records (Filtered by Division, Pipeline Step & Search Text)
   const filteredProduction = useMemo(() => {
     return productionEntries.filter((row) => {
-      if (selectedDivision !== 'all') {
-        const divMatch = row.divisionId === selectedDivision || row.divisionName?.toLowerCase().includes(selectedDivision.toLowerCase());
-        if (!divMatch) return false;
-      }
+      if (selectedDivision !== 'all' && row.divisionId !== selectedDivision) return false;
       if (selectedPipelineStep) {
         const s = reportText(selectedPipelineStep).toLowerCase();
         const d = reportText((row.departmentName || '')).toLowerCase();
@@ -1454,12 +1474,13 @@ export const GeneralReports: React.FC = () => {
 
     // 1. Seed with known machines from master registry matching current division filter
     MASTER_MACHINES.forEach((m) => {
-      if (selectedDivision !== 'all') {
-        const isMatch = m.divisionName.toLowerCase().includes(selectedDivision.toLowerCase()) ||
-          (selectedDivision === 'd1000000-0000-0000-0000-000000000002' && m.divisionName === 'Control Cable Division') ||
-          (selectedDivision === 'd1000000-0000-0000-0000-000000000001' && m.divisionName === 'Spoke Division');
-        if (!isMatch) return;
-      }
+      const belongsToSelection = divisionsList.some(d => {
+        if (selectedDivision !== 'all' && selectedDivision !== d.id) return false;
+        return d.name.toLowerCase() === m.divisionName.toLowerCase()
+          || (d.id === 'd1000000-0000-0000-0000-000000000002' && m.divisionName === 'Control Cable Division')
+          || (d.id === 'd1000000-0000-0000-0000-000000000001' && m.divisionName === 'Spoke Division');
+      });
+      if (!belongsToSelection) return;
       map.set(m.machineNo, {
         machineNo: m.machineNo,
         machineName: m.machineName,
@@ -1560,7 +1581,7 @@ export const GeneralReports: React.FC = () => {
     }
 
     return all;
-  }, [filteredProduction, selectedDivision, selectedPipelineStep, getDeptOrder]);
+  }, [filteredProduction, selectedDivision, selectedPipelineStep, getDeptOrder, divisionsList]);
 
   // Distinct Departments for Machine card filter pills strictly in pipeline order:
   // 1. Straightener -> 2. Swagging -> 3. Spoke -> 4. Spoke Plating -> 5. Spoke Packing
@@ -2974,10 +2995,11 @@ export const GeneralReports: React.FC = () => {
       <div className={`reports-layout-grid ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
         {/* Left Navigation Sidebar */}
         {!sidebarCollapsed && (
-          <div className="reports-nav-sidebar no-print">
+          <div className="reports-nav-sidebar no-print" role="navigation" aria-label="Reports">
+            <div className="reports-nav-heading">Report Library</div>
             <div className="reports-nav-search">
               <Input
-                size="small"
+                aria-label="Search reports"
                 placeholder="Search reports..."
                 prefix={<SearchOutlined style={{ color: 'var(--report-colorTextSecondary)' }} />}
                 value={searchNavText}
@@ -2997,7 +3019,7 @@ export const GeneralReports: React.FC = () => {
                   id: ReportId;
                   label: string;
                   icon: React.ReactNode;
-                  badge?: React.ReactNode;
+                  badge?: number;
                   onClick: () => void;
                 }>;
               }> = [
@@ -3012,9 +3034,9 @@ export const GeneralReports: React.FC = () => {
                       { id: 'prod_shift', label: 'Shift-wise', icon: <ClockCircleOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_shift'); setGroupBy('shift'); setDetailMode('summary'); } },
                       { id: 'prod_operator', label: 'Operator-wise', icon: <TeamOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_operator'); setGroupBy('operator'); setDetailMode('summary'); } },
                       { id: 'prod_department', label: 'Department-wise', icon: <ApartmentOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_department'); setGroupBy('department'); setDetailMode('summary'); } },
-                      { id: 'prod_item', label: 'Item-wise', icon: <AppstoreOutlined />, badge: 'Items', onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_item'); setGroupBy('item'); setDetailMode('summary'); } },
-                      { id: 'prod_target_vs_actual', label: 'Target vs Actual', icon: <SafetyCertificateOutlined />, badge: 'Variance', onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_target_vs_actual'); setDetailMode('summary'); } },
-                      { id: 'prod_scrap', label: 'Scrap & Rejection', icon: <FallOutlined />, badge: 'Scrap', onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_scrap'); setDetailMode('summary'); } },
+                      { id: 'prod_item', label: 'Item-wise', icon: <AppstoreOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_item'); setGroupBy('item'); setDetailMode('summary'); } },
+                      { id: 'prod_target_vs_actual', label: 'Target vs Actual', icon: <SafetyCertificateOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_target_vs_actual'); setDetailMode('summary'); } },
+                      { id: 'prod_scrap', label: 'Scrap & Rejection', icon: <FallOutlined />, onClick: () => { setSelectedCategory('production'); setSelectedReport('prod_scrap'); setDetailMode('summary'); } },
                     ],
                   },
                   {
@@ -3074,7 +3096,7 @@ export const GeneralReports: React.FC = () => {
                       type="button"
                       className={`reports-nav-group-header ${group.highlight ? 'prod-highlight' : ''}`}
                       aria-expanded={isOpen}
-                        onClick={() => toggleNavGroup(group.key)}
+                      onClick={() => toggleNavGroup(group.key)}
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         {group.icon} {group.label}
@@ -3083,13 +3105,13 @@ export const GeneralReports: React.FC = () => {
                     </button>
                     {isOpen && visibleItems.map((item) => (
                       <button type="button" data-report-id={item.id}
-                          aria-current={selectedReport === item.id ? 'page' : undefined}
+                        aria-current={selectedReport === item.id ? 'page' : undefined}
                         key={item.id}
                         className={`reports-nav-item ${selectedReport === item.id ? 'active' : ''}`}
                         onClick={item.onClick}
                       >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {item.icon} {item.label}
+                        <span className="reports-nav-label">
+                          {item.icon} <span>{item.label}</span>
                         </span>
                         {item.badge !== undefined && (
                           <span className="reports-nav-badge">{item.badge}</span>
@@ -3177,15 +3199,16 @@ export const GeneralReports: React.FC = () => {
               <div className="reports-filter-meta-right">
                 <Select
                   aria-label="Division"
+                  disabled={locked}
                   value={draftDivision}
                   onChange={setDraftDivision}
                   className="reports-division-select"
                   suffixIcon={<BranchesOutlined style={{ color: 'var(--report-colorPrimary)' }} />}
                 >
-                  <Select.Option value="all">All Divisions</Select.Option>
+                  {!locked && <Select.Option value="all">All Divisions</Select.Option>}
                   {divisionsList.map((div) => (
                     <Select.Option key={div.id} value={div.id}>
-                      {div.divisionCode ? `${div.divisionCode} - ` : ''}{div.name}
+                      {div.divisionCode ? `${div.divisionCode} · ` : ''}{div.name}
                     </Select.Option>
                   ))}
                 </Select>
@@ -3210,7 +3233,14 @@ export const GeneralReports: React.FC = () => {
 
                 <Button type="primary" disabled={!!draftFrom && !!draftTo && draftFrom.isAfter(draftTo, 'day')}
                   onClick={() => {
-                    setSelectedDivision(draftDivision);
+                    if (draftDivision !== selectedDivision) {
+                      if (!authorizedIds.has(draftDivision) && (locked || draftDivision !== 'all')) return;
+                      setSelectedPipelineStep(null);
+                      setMachineDeptFilter('all');
+                      setProductionEntries([]);
+                      setSalesInvoices([]);
+                      setSelectedDivision(draftDivision);
+                    }
                     setFromDate(draftFrom);
                     setToDate(draftTo);
                   }}>
