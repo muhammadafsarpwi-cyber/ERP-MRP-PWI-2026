@@ -628,8 +628,32 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
     [getDeptWhatsAppParams]
   );
 
+  const wizardLayout = isMobile ? 'pwi-entry-wizard-modal-mobile'
+    : isMaximized ? 'pwi-entry-wizard-modal-maximized' : 'pwi-entry-wizard-modal-wrap';
+  const setupCardStyle: React.CSSProperties = {
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+    height: '100%',
+    minHeight: isMobile ? undefined : 270,
+    boxSizing: 'border-box',
+    padding: isMobile ? token.padding : 20,
+    backgroundColor: token.colorBgContainer,
+    border: `1px solid ${token.colorBorderSecondary}`,
+    borderRadius: token.borderRadiusLG,
+    boxShadow: token.boxShadowSecondary,
+    fontVariantNumeric: 'tabular-nums',
+  };
+
   return (
     <div>
+      {/* Keep the wizard above its mask and interactive when opting out of global window controls. */}
+      <style>{`
+        .erp-draggable-modal-wrap.pwi-entry-wizard {
+          z-index: 50000 !important;
+          pointer-events: auto;
+        }
+      `}</style>
       {/* ── Enterprise Production Entry Wizard Modal ── */}
       <Modal
         open={modalOpen && !isMinimized}
@@ -655,9 +679,9 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
           height: isMobile ? '100dvh' : isMaximized ? '100vh' : undefined,
           maxHeight: isMobile ? '100dvh' : isMaximized ? '100vh' : '92vh',
           overflowY: 'auto',
-          boxShadow: isMobile || isMaximized ? 'none' : '0 16px 48px rgba(0, 0, 0, 0.35)',
+          boxShadow: isMobile || isMaximized ? 'none' : token.boxShadow,
         }}
-        wrapClassName={isMobile ? 'pwi-entry-wizard-modal-mobile' : isMaximized ? 'pwi-entry-wizard-modal-maximized' : 'pwi-entry-wizard-modal-wrap'}
+        wrapClassName={`erp-draggable-modal-wrap pwi-entry-wizard ${wizardLayout}`}
       >
         {/* Top Header HUD Banner - Serves as Draggable Mouse Handle */}
         <div
@@ -682,12 +706,12 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                 width: isMobile ? 28 : 44,
                 height: isMobile ? 28 : 44,
                 borderRadius: isMobile ? 7 : 10,
-                backgroundColor: '#ea580c',
+                backgroundColor: token.orange7,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                boxShadow: '0 4px 14px rgba(234, 88, 12, 0.45)',
-                color: '#ffffff',
+                boxShadow: token.boxShadowSecondary,
+                color: token.colorTextLightSolid,
                 fontSize: isMobile ? 14 : 22,
                 flexShrink: 0,
               }}
@@ -702,7 +726,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                     fontWeight: 900,
                     textTransform: 'uppercase',
                     letterSpacing: '1.2px',
-                    color: '#ea580c',
+                    color: token.orange7,
                     display: 'flex',
                     alignItems: 'center',
                     gap: 8,
@@ -756,8 +780,8 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                   gap: 3,
                   padding: isMobile ? '3px 7px' : '6px 14px',
                   borderRadius: 20,
-                  backgroundColor: step === 1 ? '#ea580c' : token.colorFillAlter,
-                  color: step === 1 ? '#ffffff' : token.colorTextSecondary,
+                  backgroundColor: step === 1 ? token.orange7 : token.colorFillAlter,
+                  color: step === 1 ? token.colorTextLightSolid : token.colorTextSecondary,
                   fontWeight: 800,
                   fontSize: isMobile ? 10.5 : 12,
                   cursor: 'pointer',
@@ -783,8 +807,8 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                   gap: 3,
                   padding: isMobile ? '3px 7px' : '6px 14px',
                   borderRadius: 20,
-                  backgroundColor: step === 2 ? '#ea580c' : token.colorFillAlter,
-                  color: step === 2 ? '#ffffff' : token.colorTextSecondary,
+                  backgroundColor: step === 2 ? token.orange7 : token.colorFillAlter,
+                  color: step === 2 ? token.colorTextLightSolid : token.colorTextSecondary,
                   fontWeight: 800,
                   fontSize: isMobile ? 10.5 : 12,
                   cursor: ready ? 'pointer' : 'not-allowed',
@@ -911,23 +935,10 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
               )}
             </div>
 
-            {/* 3 LARGE HIGH-CONTRAST SELECTION CARDS (ZERO BORDER & MOBILE RESPONSIVE) */}
-            <Row gutter={isMobile ? [8, 8] : [18, 18]}>
+            <Row gutter={[20, 20]}>
               {/* 1. ACTIVE MANUFACTURING AREA (DIVISION & SECTION ONLY) */}
               <Col xs={24} md={8}>
-                <div
-                  style={{
-                    backgroundColor: token.colorBgContainer,
-                    border: 'none',
-                    borderRadius: 14,
-                    padding: isMobile ? '12px 14px' : '18px 20px',
-                    boxShadow: '0 2px 10px rgba(0, 0, 0, 0.05)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    minHeight: isMobile ? 'auto' : 270,
-                  }}
-                >
+                <div style={setupCardStyle}>
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: isMobile ? 12 : 16 }}>
                       <div
@@ -935,18 +946,18 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                           width: isMobile ? 36 : 44,
                           height: isMobile ? 36 : 44,
                           borderRadius: 10,
-                          background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.2) 0%, rgba(37, 99, 235, 0.1) 100%)',
+                          background: token.colorInfoBg,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          color: '#3b82f6',
+                          color: token.colorInfoText,
                           fontSize: isMobile ? 18 : 22,
                         }}
                       >
                         <AppstoreOutlined />
                       </div>
                       <div>
-                        <div style={{ fontSize: isMobile ? 15 : 16, fontWeight: 800, color: token.colorText }}>Manufacturing Area</div>
+                        <div style={{ fontSize: isMobile ? 15 : token.fontSizeLG, fontWeight: 700, color: token.colorText }}>Manufacturing Area</div>
                         <div style={{ fontSize: 11, color: token.colorTextSecondary }}>Division & Section Selection</div>
                       </div>
                     </div>
@@ -1006,7 +1017,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                     <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700 }}>
                       Verified Manufacturing Scope:
                     </div>
-                    <div style={{ fontSize: 13, fontWeight: 800, color: token.colorPrimary, marginTop: 2 }}>
+                    <div style={{ fontSize: token.fontSize, fontWeight: 700, color: token.colorPrimary, marginTop: 2 }}>
                       {scopeLabel || 'All Manufacturing Divisions'}
                     </div>
                   </div>
@@ -1015,19 +1026,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
 
               {/* 2. PRODUCTION DATE */}
               <Col xs={24} md={8}>
-                <div
-                  style={{
-                    backgroundColor: token.colorBgContainer,
-                    border: 'none',
-                    borderRadius: 14,
-                    padding: isMobile ? '12px 14px' : '18px 20px',
-                    boxShadow: '0 2px 10px rgba(0, 0, 0, 0.05)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    minHeight: isMobile ? 'auto' : 270,
-                  }}
-                >
+                <div style={setupCardStyle}>
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: isMobile ? 12 : 16 }}>
                       <div
@@ -1035,18 +1034,18 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                           width: isMobile ? 36 : 44,
                           height: isMobile ? 36 : 44,
                           borderRadius: 10,
-                          background: 'linear-gradient(135deg, rgba(234, 88, 12, 0.2) 0%, rgba(194, 65, 12, 0.1) 100%)',
+                          background: token.orange1,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          color: '#ea580c',
+                          color: token.orange7,
                           fontSize: isMobile ? 18 : 22,
                         }}
                       >
                         <CalendarOutlined />
                       </div>
                       <div>
-                        <div style={{ fontSize: isMobile ? 15 : 16, fontWeight: 800, color: token.colorText }}>Production Work Date</div>
+                        <div style={{ fontSize: isMobile ? 15 : token.fontSizeLG, fontWeight: 700, color: token.colorText }}>Production Work Date</div>
                         <div style={{ fontSize: 11, color: token.colorTextSecondary }}>Shift Calendar Schedule</div>
                       </div>
                     </div>
@@ -1118,7 +1117,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                     <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700 }}>
                       Scheduled Date:
                     </div>
-                    <div style={{ fontSize: 13, fontWeight: 800, color: '#ea580c', marginTop: 2 }}>
+                    <div style={{ fontSize: token.fontSize, fontWeight: 700, color: token.orange7, marginTop: 2 }}>
                       {entryDate ? entryDate.format('dddd, DD-MMMM-YYYY') : 'No Date Selected'}
                     </div>
                   </div>
@@ -1127,19 +1126,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
 
               {/* 3. ACTIVE SHIFT ROSTER */}
               <Col xs={24} md={8}>
-                <div
-                  style={{
-                    backgroundColor: token.colorBgContainer,
-                    border: 'none',
-                    borderRadius: 14,
-                    padding: isMobile ? '12px 14px' : '18px 20px',
-                    boxShadow: '0 2px 10px rgba(0, 0, 0, 0.05)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    minHeight: isMobile ? 'auto' : 270,
-                  }}
-                >
+                <div style={setupCardStyle}>
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: isMobile ? 12 : 16 }}>
                       <div
@@ -1147,18 +1134,18 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                           width: isMobile ? 36 : 44,
                           height: isMobile ? 36 : 44,
                           borderRadius: 10,
-                          background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(5, 150, 105, 0.1) 100%)',
+                          background: token.colorSuccessBg,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          color: '#10b981',
+                          color: token.colorSuccessText,
                           fontSize: isMobile ? 18 : 22,
                         }}
                       >
                         <ThunderboltOutlined />
                       </div>
                       <div>
-                        <div style={{ fontSize: isMobile ? 15 : 16, fontWeight: 800, color: token.colorText }}>Active Shift Roster</div>
+                        <div style={{ fontSize: isMobile ? 15 : token.fontSizeLG, fontWeight: 700, color: token.colorText }}>Active Shift Roster</div>
                         <div style={{ fontSize: 11, color: token.colorTextSecondary }}>Manufacturing Shift Schedule</div>
                       </div>
                     </div>
@@ -1193,7 +1180,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                     <div style={{ fontSize: 11, color: token.colorTextSecondary, textTransform: 'uppercase', fontWeight: 700 }}>
                       Shift Capacity:
                     </div>
-                    <div style={{ fontSize: 13, fontWeight: 800, color: '#10b981', marginTop: 2 }}>
+                    <div style={{ fontSize: token.fontSize, fontWeight: 700, color: token.colorSuccessText, marginTop: 2 }}>
                       {effectiveShift?.name?.includes('12') || effectiveShift?.name?.includes('N+OT')
                         ? '12.00 Gross (8h Duty + 4h OT)'
                         : '8.00 Net Hours Basis'}
