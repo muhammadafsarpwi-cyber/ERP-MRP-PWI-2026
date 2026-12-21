@@ -314,6 +314,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     color: 'cyan',
     children: [
       { key: '/maintenance', label: 'Maintenance Dashboard', icon: DashboardOutlined, color: 'cyan', permissions: ['maintenance.job_card.view'] },
+      { key: '/maintenance/dashboard-2027', label: 'Maintenance 2027 Dashboard', icon: DashboardOutlined, color: 'primary', permissions: ['maintenance.job_card.view'] },
       { key: MAINTENANCE_QUEUE_NAV_KEYS.all, label: 'All Job Cards', icon: UnorderedListOutlined, color: 'info', permissions: ['maintenance.job_card.view'] },
       { key: MAINTENANCE_QUEUE_NAV_KEYS.started, label: 'Started Job Cards', icon: FolderOpenOutlined, color: 'warning', permissions: ['maintenance.job_card.view'] },
       { key: MAINTENANCE_QUEUE_NAV_KEYS.closed, label: 'Closed Job Cards', icon: PlayCircleOutlined, color: 'primary', permissions: ['maintenance.job_card.view'] },

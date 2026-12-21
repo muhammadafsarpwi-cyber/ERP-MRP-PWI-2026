@@ -77,6 +77,7 @@ import {
 } from './pages/inventory';
 import Production from './pages/production/Production';
 import ProductionDashboard2027 from './pages/production/ProductionDashboard2027';
+import MaintenanceDashboard2027 from './pages/maintenance/MaintenanceDashboard2027';
 import { DispatchPackagesPage } from './pages/dispatch';
 import {
   CompanyManagement,
@@ -326,6 +327,9 @@ const App: React.FC = () => {
                   <Route path="/production/entries/new" element={<Navigate to="/production/entries" replace />} />
                   <Route path="/production/*" element={<Production />} />
                   <Route path="/maintenance" element={<MaintenanceDashboard />} />
+                  <Route path="/maintenance/dashboard-2027" element={
+                    <PermissionRoute permissions={['maintenance.job_card.view']}><MaintenanceDashboard2027 /></PermissionRoute>
+                  } />
                   <Route path="/maintenance/job-cards" element={<JobCardList />} />
                   <Route path="/maintenance/job-cards/new" element={<JobCardList initialCreateOpen={true} />} />
                   <Route path="/maintenance/job-cards/:id" element={<JobCardDetail />} />

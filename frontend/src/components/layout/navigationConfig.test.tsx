@@ -129,7 +129,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/production/item-wise-ledger',
   '/production/dept-wise-ledger',
   '/production/orders',
-  '/maintenance', '/maintenance/job-cards', '/maintenance/job-cards/new',
+  '/maintenance', '/maintenance/dashboard-2027', '/maintenance/job-cards', '/maintenance/job-cards/new',
   '/maintenance/teams',
   '/maintenance/categories', '/maintenance/pm-plans',
   '/maintenance/pm-schedules', '/maintenance/reports',

@@ -69,6 +69,7 @@ const NavIcon: React.FC<{ color: string; size?: 'lg' | 'sm'; icon: React.Compone
 // canonical navigation config so the header always matches the Sidebar.
 const MAINTENANCE_HEADER_META: Record<string, { title: string }> = {
   '/maintenance': { title: 'Maintenance Dashboard' },
+  '/maintenance/dashboard-2027': { title: 'Maintenance 2027 Dashboard' },
   '/maintenance/job-cards': { title: 'Maintenance Job Cards' },
   '/maintenance/teams': { title: 'Maintenance Teams' },
   '/maintenance/categories': { title: 'Maintenance Categories' },
