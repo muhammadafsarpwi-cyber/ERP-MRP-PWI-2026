@@ -113,7 +113,14 @@ export function shiftStats(logs: Line[]) {
     operators: Array.from(operators), count: entries.size };
 }
 
-type Job = { id: string; machineId: string; requestedAt?: string; createdAt?: string };
+type Job = {
+  id: string; machineId: string; jobCardNo: string; currentStatus: string;
+  requestedAt?: string; createdAt?: string; downtimeStart?: string; downtimeEnd?: string;
+  completedAt?: string; closedAt?: string; approvedAt?: string; verifiedAt?: string;
+  cancelledAt?: string; reopenedAt?: string; complaint?: string; remarks?: string; description?: string;
+};
+export type JobWindow = { from: string; to: string; number: string; note: string };
+export type JobIndex = Map<string, JobWindow[]>;
 type Issue = {
   id: string; status: string; issueDate: string; machineId?: string; referenceDocument?: string; divisionId?: string;
   lines?: { toolTrackingEligible?: boolean; itemType?: string; itemTypeName?: string; categoryName?: string }[];
@@ -123,19 +130,36 @@ function increment(counts: Counts, key: string) {
   counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 
-export async function jobCounts({ filters }: Snapshot, signal: AbortSignal) {
-  const counts: Counts = new Map();
-  const params = {
-    dateFrom: filters.from + 'T00:00:00+05:00', dateTo: filters.to, limit: 100,
-  };
+function jobDate(value?: string) {
+  const date = new Date(value || '');
+  return Number.isFinite(date.getTime()) ? datePKT(date) : '';
+}
+
+export async function jobWindows({ filters, codes }: Snapshot, signal: AbortSignal) {
+  const index: JobIndex = new Map();
+  // dateFrom filters request dates, which would exclude ongoing work raised before this period.
+  const divisionId = Array.from(codes).find(([, code]) => code === filters.division)?.[0];
+  const params = { divisionId, dateTo: filters.to, limit: 100 };
   const jobs = await pages<Job>('/master-data/maintenance/job-cards', params, signal, true);
   for (const job of jobs) {
-    const raised = new Date(job.requestedAt || job.createdAt || '');
-    if (!job.machineId || !Number.isFinite(raised.getTime())) throw new Error('Incomplete job card');
-    const date = datePKT(raised);
-    if (date >= filters.from && date <= filters.to) increment(counts, job.machineId);
+    if (!job.machineId || job.currentStatus === 'CANCELLED' || job.cancelledAt) continue;
+    // A machine can be waiting for a technician before work starts.
+    const raised = jobDate(job.requestedAt || job.createdAt || job.downtimeStart);
+    if (!raised) throw new Error('Incomplete job card');
+    const closed = jobDate(job.closedAt || job.approvedAt || job.downtimeEnd || job.completedAt || job.verifiedAt);
+    const reopened = jobDate(job.reopenedAt);
+    const terminal = ['COMPLETED', 'PENDING_VERIFICATION', 'VERIFIED', 'CLOSED', 'APPROVED'].includes(job.currentStatus);
+    const add = (from: string, to: string) => {
+      if (from > filters.to || to < filters.from || to < from) return;
+      const list = index.get(job.machineId) ?? [];
+      const notes = [job.complaint, job.remarks, job.description].map(v => String(v ?? '').trim()).filter(Boolean);
+      list.push({ from, to, number: job.jobCardNo || job.id, note: [...new Set(notes)].join(' · ') });
+      index.set(job.machineId, list);
+    };
+    add(raised, closed || (terminal ? raised : filters.to));
+    if (reopened && closed && reopened > closed && !terminal) add(reopened, filters.to);
   }
-  return counts;
+  return index;
 }
 
 export async function issueCounts(snapshot: Snapshot, signal: AbortSignal) {

@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Drawer, Empty, theme } from 'antd';
+import { theme } from 'antd';
 import { ArrowRightOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, type Snapshot, type Summary } from './model';
-import { issueCounts, jobCounts, machineGroups, shiftStats, type Counts, type MachineCardData } from './machineData';
-import { Register } from './Output';
+import { issueCounts, jobWindows, machineGroups, shiftStats, type Counts, type JobIndex, type MachineCardData } from './machineData';
+import { calendarRange, hours, shiftCalendar, type Calendar } from './shiftCalendar';
+import { MachineShiftLogs } from './MachineShiftLogs';
 
 function countLabel(counts: Counts | null | undefined, keys: string[]) {
   if (counts === undefined) return 'Loading…';
@@ -63,8 +64,8 @@ function ProductionBar({ output }: { output: MachineCardData['outputs'][number] 
   </div>;
 }
 
-function MachineCard({ machine, stage, jobs, issues, open }: {
-  machine: MachineCardData; stage: string; jobs: string; issues: string; open: () => void;
+function MachineCard({ machine, stage, jobs, issues, open, calendar }: {
+  machine: MachineCardData; stage: string; jobs: 'loading' | 'unavailable' | 'ready'; issues: string; open: () => void; calendar: Calendar;
 }) {
   const { token: t } = theme.useToken();
   const { code, name, logs, outputs } = machine;
@@ -92,7 +93,11 @@ function MachineCard({ machine, stage, jobs, issues, open }: {
           <small style={{ color: t.colorWarningText }}>Logged time exceeds scheduled hours</small>}
         {stats.partial && <small>Partial time logs</small>}
       </div>
-      <div><span className="pd-label">Job Cards</span><b>{jobs}</b><small>Maintenance requests</small></div>
+      <div><span className="pd-label">Job Cards</span>
+        <b>{jobs === 'loading' ? 'Loading…' : jobs === 'unavailable' ? 'Unavailable' : fmt(calendar.jobCount)}</b>
+        <small>Overlapping the period</small>
+        <small style={{ color: t.colorWarningText }}>Maintenance idle · {jobs === 'ready' ? hours(calendar.held * 8) : '—'}</small>
+      </div>
       <div><span className="pd-label">Store Issues (SIN)</span><b>{issues}</b><small>Tooling and spares</small></div>
       <div><span className="pd-label">Reject Rate</span>
         <b>{outputs.length ? outputs.map((o, i) => <React.Fragment key={o.unit}>
@@ -102,18 +107,25 @@ function MachineCard({ machine, stage, jobs, issues, open }: {
         <small>Operators · {stats.operators.join(', ') || '—'}</small>
       </div>
     </div>
-    <div className="pd-between" style={{ marginTop: 20 }}>
-      <small>{fmt(stats.count)} {stats.count === 1 ? 'entry' : 'entries'}</small>
+    <div className="pd-between" style={{ marginTop: 16 }}>
+      <small>Downtime + idle</small>
+      <strong>{jobs === 'loading' ? 'Loading…' : hours(calendar.total) + (calendar.incomplete || jobs === 'unavailable' ? ' (partial)' : '')}</strong>
+    </div>
+    <div className="pd-between" style={{ marginTop: 8 }}>
+      <small>Logged days · {fmt(calendar.logged)}
+        {jobs !== 'loading' && <> · {jobs === 'ready' ? 'Missing' : 'Unverified'} · {fmt(calendar.missing)} ({hours(calendar.missing * 8)})</>}
+      </small>
       <button className="pd-link" onClick={open} aria-label={'View shift logs for ' + code}>View Shift Logs <ArrowRightOutlined /></button>
     </div>
   </article>;
 }
 
-// Cache only aggregate counts for the current applied snapshot, never the underlying documents.
-const jobCache = new WeakMap<Snapshot, Counts | null>();
+// Retain only the scoped maintenance windows and issue counts for this snapshot.
+const jobCache = new WeakMap<Snapshot, JobIndex | null>();
 const issueCache = new WeakMap<Snapshot, Counts | null>();
 
-function useCounts(snapshot: Snapshot, cache: typeof jobCache, load: typeof jobCounts) {
+function useSnapshotLookup<T>(snapshot: Snapshot, cache: WeakMap<Snapshot, T | null>,
+  load: (snapshot: Snapshot, signal: AbortSignal) => Promise<T>) {
   const [counts, setCounts] = useState(() => cache.get(snapshot));
   useEffect(() => {
     if (cache.has(snapshot)) {
@@ -141,8 +153,18 @@ export function MachineOutput({ snapshot, summary, selected, select }: {
   const { token: t } = theme.useToken();
   const groups = useMemo(() => machineGroups(snapshot, summary), [snapshot, summary]);
   const [detail, setDetail] = useState<MachineCardData>();
-  const jobs = useCounts(snapshot, jobCache, jobCounts);
-  const issues = useCounts(snapshot, issueCache, issueCounts);
+  const jobs = useSnapshotLookup(snapshot, jobCache, jobWindows);
+  const issues = useSnapshotLookup(snapshot, issueCache, issueCounts);
+  const calendars = useMemo(() => {
+    const range = calendarRange(snapshot);
+    const result = new Map<MachineCardData, Calendar>();
+    for (const { stage, machines } of groups) {
+      for (const machine of machines) {
+        result.set(machine, shiftCalendar(range, stage, machine, jobs?.get(machine.id) ?? []));
+      }
+    }
+    return result;
+  }, [groups, snapshot, jobs]);
 
   return <div>
     <style>{`
@@ -164,7 +186,7 @@ export function MachineOutput({ snapshot, summary, selected, select }: {
         {snapshot.filters.division === 'All' && stage.division.slice(-3) + ' · '}{stage.stage}
       </button>)}
     </div>
-    <small>Scheduled hours include eight hours per recorded shift plus overtime. Job cards and posted store issues cover the full date range across shifts.</small>
+    <small>Scheduled hours cover logged shifts and overtime. Each day without an entry adds eight idle hours. Sundays require an entry or job card.</small>
     {groups.filter(g => !selected || selected === g.key).map(({ key, stage, machines }) =>
       <section key={key} style={{ marginTop: 24 }}>
         <div className="pd-between" style={{ marginBottom: t.margin }}>
@@ -174,16 +196,16 @@ export function MachineOutput({ snapshot, summary, selected, select }: {
           {machines.map(machine => {
             const code = '|' + machine.code.trim().toUpperCase();
             const department = machine.id === 'department';
-            return <MachineCard key={machine.id} machine={machine} stage={stage.stage}
-              jobs={department ? '—' : countLabel(jobs, [machine.id])}
+            const calendar = calendars.get(machine)!;
+            return <MachineCard key={machine.id} machine={machine} stage={stage.stage} calendar={calendar}
+              jobs={department || jobs === null ? 'unavailable' : jobs === undefined ? 'loading' : 'ready'}
               issues={department ? '—' : countLabel(issues, [machine.id, stage.division + code, code])}
               open={() => setDetail(machine)} />;
           })}
         </div>
       </section>)}
-    <Drawer title={detail ? detail.code + ' · Shift Logs' : 'Shift Logs'} width="min(1100px, 96vw)" open={!!detail} onClose={() => setDetail(undefined)}>
-      {detail?.logs.length ? <div style={{ fontVariantNumeric: 'tabular-nums' }}><Register lines={detail.logs} /></div>
-        : <Empty description="No completed entries for these filters." />}
-    </Drawer>
+    {detail && calendars.has(detail) && <MachineShiftLogs machine={detail} calendar={calendars.get(detail)!}
+      shift={snapshot.filters.shift} loading={jobs === undefined} unavailable={jobs === null || detail.id === 'department'}
+      close={() => setDetail(undefined)} />}
   </div>;
 }

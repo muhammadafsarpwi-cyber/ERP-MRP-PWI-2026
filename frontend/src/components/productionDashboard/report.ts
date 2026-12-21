@@ -112,6 +112,10 @@ export async function exportReport(mode: Mode, snap: Snapshot, summary: Summary,
   const f = snap.filters;
   const caption = [f.from + ' to ' + f.to, f.division === 'All' ? 'All Divisions' : divisions[f.division],
     f.shift === 'All' ? 'All Shifts' : f.shift, stamp(new Date())].join(' · ');
+  return exportSheets(mode, data, caption);
+}
+
+export async function exportSheets(mode: Mode, data: Sheet[], caption: string) {
   if (mode === 'excel') return excel(data, caption);
   if (mode === 'print') {
     const tr = (cells: Cell[]) => '<tr>' + cells.map(v => '<td>' + escape(show(v)) + '</td>').join('') + '</tr>';
