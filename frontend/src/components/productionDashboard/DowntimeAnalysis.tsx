@@ -3,7 +3,7 @@ import { Button, Card, Select, Table, theme } from 'antd';
 import { ClockCircleOutlined, SettingOutlined, ToolOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, type TimeRecord } from './model';
 import { DateWiseSummary } from './DateWiseSummary';
-import { DowntimeCharts } from './DowntimeCharts';
+import { barColor, DowntimeCard, DowntimeCharts, reasonColor } from './DowntimeCharts';
 import { duration, stageKey, type Analysis, type LogFilters } from './downtime';
 
 type Props = { data: Analysis; filters: LogFilters; change: (next: LogFilters) => void; allDivisions: boolean };
@@ -19,14 +19,14 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
   const stages = data.stages.map(r => ({ value: stageKey(r), label: prefix(r) + r.stage, hours: r.hours }));
   const selected = stages.find(s => s.value === filters.stage);
   const breakdownRow = (key: string, label: string, hours: number, percent: number, active: boolean,
-    onClick: () => void, disabled = false) => (
+    onClick: () => void, color: string, disabled = false) => (
     <button key={key} type="button" className="pd-loss-row" aria-pressed={active} disabled={disabled} onClick={onClick}>
       <b style={{ textAlign: 'left', overflowWrap: 'anywhere' }}>{label}</b>
       <span className="pd-loss-track" aria-hidden="true" style={{ background: t.colorFillSecondary, height: 9, borderRadius: 12 }}>
-        <span style={{ display: 'block', height: '100%', borderRadius: 12, background: t.colorPrimary,
+        <span style={{ display: 'block', height: '100%', borderRadius: 12, background: color,
           width: percent + '%' }} />
       </span>
-      <strong>{fmt(hours)} h</strong><span>{pct(percent)}</span>
+      <strong>{fmt(hours)} h</strong><b>{pct(percent)}</b>
     </button>
   );
   const cards = [
@@ -53,8 +53,8 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
       .pd-2027 .pd-loss-grid{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
       .pd-2027 .pd-loss-split{display:grid;gap:24px;grid-template-columns:repeat(2,minmax(0,1fr))}
       .pd-2027 .pd-loss-split .ant-card-body{container-type:inline-size;display:flex;flex-direction:column;height:100%}
-      .pd-2027 .pd-loss-list{display:grid;gap:${t.marginXS}px;margin-top:20px;flex:1;grid-auto-rows:minmax(46px,auto)}
-      .pd-2027 .pd-loss-row{width:100%;display:grid;align-items:center;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) 10ch 8ch;gap:12px;padding:10px 12px;border-radius:${t.borderRadiusLG}px;border:1px solid ${t.colorBorderSecondary};background:${t.colorBgContainer};color:${t.colorText};cursor:pointer;font:inherit;font-variant-numeric:tabular-nums;text-align:right;transition:background ${t.motionDurationMid},border-color ${t.motionDurationMid}}
+      .pd-2027 .pd-loss-list{display:grid;gap:${t.marginXS}px;flex:1;grid-auto-rows:minmax(46px,auto)}
+      .pd-2027 .pd-loss-row{width:100%;display:grid;align-items:center;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) 9ch 7ch;gap:12px;padding:10px 12px;border-radius:${t.borderRadiusLG}px;border:1px solid ${t.colorBorderSecondary};background:${t.colorBgContainer};color:${t.colorText};cursor:pointer;font:inherit;font-variant-numeric:tabular-nums;text-align:right;transition:background ${t.motionDurationMid},border-color ${t.motionDurationMid}}
       .pd-2027 .pd-loss-row[aria-pressed=true]{box-shadow:inset 3px 0 ${t.colorPrimary};color:${t.colorPrimaryText}}
       .pd-2027 .pd-loss-row:disabled{cursor:default;color:${t.colorTextSecondary}}
       .pd-2027 .pd-loss-row:enabled:hover,.pd-2027 .pd-loss-row[aria-pressed=true]{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryBorderHover}}
@@ -73,26 +73,25 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
       </Card>)}
     </div>
     <div className="pd-loss-split">
-      <Card className="pd-surface">
-        <h2>Downtime by Department / Stage</h2>
-        <small>Share of total downtime · Select a department to explore its reasons</small>
+      <DowntimeCard number="01" title="Downtime by Department / Stage"
+        subtitle="Share of total downtime · Select a department to explore its reasons">
         <div className="pd-loss-list" role="group" aria-label="Downtime by department">
-          {breakdownRow('all', 'All Departments', total, 100, !filters.stage, () => selectStage())}
-          {stages.map(s => breakdownRow(s.value, s.label, s.hours, ratio(s.hours, total) ?? 0,
-            s.value === filters.stage, () => selectStage(s.value)))}
+          {breakdownRow('all', 'All Departments', total, 100, !filters.stage, () => selectStage(), t.colorPrimaryActive)}
+          {stages.map((s, index) => breakdownRow(s.value, s.label, s.hours, ratio(s.hours, total) ?? 0,
+            s.value === filters.stage, () => selectStage(s.value), barColor(t, index + 1)))}
         </div>
-      </Card>
-      <Card className="pd-surface">
-        <h2>Downtime by Reason</h2>
-        <small aria-live="polite">{selected?.label ?? 'All Departments'} · {fmt(data.stageHours)} h · Select a reason to filter the log</small>
+      </DowntimeCard>
+      <DowntimeCard number="02" title="Downtime by Reason" subtitle="Select a reason to filter the log"
+        context={(selected?.label ?? 'All Departments') + ' · ' + fmt(data.stageHours) + ' h'}>
         <div className="pd-loss-list" role="group" aria-label="Downtime by reason">
           {data.stageReasons.map(r => breakdownRow(r.key, r.name, r.hours, ratio(r.hours, data.stageHours) ?? 0,
-            filters.reason === r.key, () => change({ ...filters, reason: filters.reason === r.key ? undefined : r.key }), !r.hours))}
+            filters.reason === r.key, () => change({ ...filters, reason: filters.reason === r.key ? undefined : r.key }), reasonColor(t, r.name), !r.hours))}
         </div>
-      </Card>
+      </DowntimeCard>
+      <DowntimeCharts data={data} allDivisions={allDivisions} selected={filters.machine}
+        select={machine => change({ ...filters, machine })} />
     </div>
-    {top && <div className="pd-loss-split" style={{ alignItems: 'start' }}>
-    <Card className="pd-surface pd-log">
+    {top && <Card className="pd-surface pd-log">
       <style>{`
         .pd-2027 .pd-log .ant-card-body{display:block}
         .pd-2027 .pd-log .ant-table{font-variant-numeric:tabular-nums}
@@ -179,10 +178,7 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
           <b>{fmt(r.hours)} h</b><small>{fmt(r.hours * 60)} min</small>
         </> },
       ]} />}
-    </Card>
-    <DowntimeCharts data={data} allDivisions={allDivisions} selected={filters.machine}
-      select={machine => change({ ...filters, machine })} />
-    </div>}
+    </Card>}
     <DateWiseSummary key={filters.stage ?? 'all'} times={data.times} stage={filters.stage} />
   </>;
 }
