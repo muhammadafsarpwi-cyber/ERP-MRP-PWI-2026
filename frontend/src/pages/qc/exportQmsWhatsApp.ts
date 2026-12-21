@@ -13,26 +13,24 @@ export {
   DEFAULT_QMS_BATCH_WHATSAPP_TEMPLATE,
 };
 
-/**
- * Builds `[QMS-INSP]` In-Process Quality Inspection WhatsApp report
- * strictly from Settings -> WhatsApp Messages (`qmsInspection`).
- */
-export function buildQmsWhatsAppMessage(insp: QmsInProcessInspection): string {
+function sampleSection(insp: QmsInProcessInspection): string[] {
   const sampleLines: string[] = [];
   if (insp.samples && insp.samples.length > 0) {
     sampleLines.push('------------------------------------');
-    sampleLines.push('*DIMENSIONAL CHECKS (5 SAMPLES):*');
+    sampleLines.push('*DIMENSIONAL CHECKS:*');
     sampleLines.push('------------------------------------');
     insp.samples.forEach((s, idx) => {
       sampleLines.push('');
       const tolStr = `(±${s.tolPlus}${s.unit})`;
       sampleLines.push(`*${idx + 1}. ${s.charName}*`);
       sampleLines.push(`   • Dimension Req: ${s.nominal} ${tolStr}`);
-      const rawSamples = [s.s1, s.s2, s.s3, s.s4, s.s5].filter(
-        (v) => v !== undefined && v !== null && `${v}` !== '',
-      );
-      if (rawSamples.length > 0) {
-        sampleLines.push(`   • 5 Samples: [ ${rawSamples.join(', ')} ]`);
+      // Number before filtering so a blank reading never shifts later sample positions.
+      const readings = [s.s1, s.s2, s.s3, s.s4, s.s5].flatMap((value, index) => {
+        const reading = String(value ?? '').trim();
+        return reading ? [`     - Sample ${index + 1}: ${reading}`] : [];
+      });
+      if (readings.length) {
+        sampleLines.push(`   • ${readings.length} ${readings.length === 1 ? 'Sample' : 'Samples'}:`, ...readings);
       }
       const avg = Number(s.average || 0).toFixed(2);
       const isPass =
@@ -42,6 +40,10 @@ export function buildQmsWhatsAppMessage(insp: QmsInProcessInspection): string {
     });
   }
 
+  return sampleLines;
+}
+
+export function buildQmsWhatsAppMessage(insp: QmsInProcessInspection): string {
   const attrLines: string[] = [];
   if (insp.attributes && insp.attributes.length > 0) {
     attrLines.push('');
@@ -72,7 +74,7 @@ export function buildQmsWhatsAppMessage(insp: QmsInProcessInspection): string {
     item_code: insp.itemCode || '—',
     inspector: insp.inspectorName || '—',
     approved_by_line: insp.approvedBy ? `• *Approved By:* ${insp.approvedBy}\n` : '',
-    samples_section: sampleLines.join('\n'),
+    samples_section: sampleSection(insp).join('\n'),
     attributes_section: attrLines.join('\n'),
     overall_result: insp.overallResult || 'PASS',
     remarks: insp.remarks || 'Ok',
@@ -98,12 +100,7 @@ export function buildBatchQmsWhatsAppMessage(inspections: QmsInProcessInspection
     itemLines.push(`   • *Date / Shift:* ${insp.inspectionDate} | Shift ${insp.shift}`);
     itemLines.push(`   • *Machine / Op:* ${insp.machineNo} | ${insp.operatorName}`);
     itemLines.push(`   • *Standard:* ${insp.docRef} (Rev ${insp.revNo})`);
-    if (insp.samples && insp.samples.length > 0) {
-      const summaryList = insp.samples
-        .slice(0, 3)
-        .map((s) => `${s.charName}: ${Number(s.average || 0).toFixed(1)}${s.unit}`);
-      itemLines.push(`   • *Samples:* ${summaryList.join(', ')}${insp.samples.length > 3 ? '...' : ''}`);
-    }
+    itemLines.push(...sampleSection(insp));
     itemLines.push('------------------------------------');
   });
 
