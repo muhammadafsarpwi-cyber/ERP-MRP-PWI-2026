@@ -65,6 +65,8 @@ export interface QueryIntent {
   period: DateRangePeriod;
   divisionCode?: string;
   departmentCode?: string;
+  /** The question itself named the department, division area or "all departments" (not just the page filter). */
+  scopeFromQuestion?: boolean;
   specificMachine?: string;
   specificOperator?: string;
   specificItem?: string;

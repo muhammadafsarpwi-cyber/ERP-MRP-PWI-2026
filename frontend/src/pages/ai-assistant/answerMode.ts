@@ -27,6 +27,8 @@ export function wantsDetailedAnswer(question: string): boolean {
 const PLURAL_RE =
   /\b(customers|clients|items|products|machines|operators|suppliers|employees|workers)\b|کسٹمرز|گاہکوں|آئٹمز|مشینیں|آپریٹرز/i;
 
+const SCOPE_FACT_RE = /^\**(?:Division Scope|Department Scope|Unit of Measure|Active Operational Machines|Registered Machines)/i;
+
 /**
  * The direct answer (at most 3 lines) taken from a finished offline report.
  * Returns '' when the report has no short form; the full report is shown then.
@@ -36,7 +38,11 @@ export function conciseReportText(report: NormalizedReportResult, intent: QueryI
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  const facts = lines.filter((line) => line.startsWith('•')).map((line) => line.replace(/^•\s*/, ''));
+  // The first line already names the division, department and period; the short answer needs the figures.
+  const facts = lines
+    .filter((line) => line.startsWith('•'))
+    .map((line) => line.replace(/^•\s*/, ''))
+    .filter((line) => !SCOPE_FACT_RE.test(line));
   if (facts.length === 0) return '';
 
   if (intent.dimension === 'customer' && !intent.specificCustomer && report.tableData?.rows?.length) {

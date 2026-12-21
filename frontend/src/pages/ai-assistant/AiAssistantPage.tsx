@@ -89,7 +89,8 @@ import {
   QueryIntent,
   ReportingUnit,
 } from './types';
-import { parseNaturalLanguageQuery, canonicalizeDivisionCode } from './nlQueryParser';
+import { parseNaturalLanguageQuery, canonicalizeDivisionCode, DEPARTMENT_JOINER } from './nlQueryParser';
+import { departmentKey } from './departmentMatcher';
 import { generateReportData, formatQty, isStoreOrWarehouseDepartment } from './reportGenerator';
 import {
   detectExportCommand,
@@ -121,7 +122,7 @@ interface ChatMessage {
   };
   /** Real backend Text-to-SQL answer — rendered dynamically by AiAnswerCard. */
   backendAnswer?: AiAnswer;
-  /** Produced by the offline browser report engine (AI backend unreachable), not live SQL. */
+  /** Produced by the offline browser report engine (AI backend unreachable), built from the live ERP API. */
   legacyEngine?: boolean;
   /** Answered directly in 1-3 lines; the table, chart and exports sit behind Show Full Details. */
   concise?: boolean;
@@ -160,6 +161,7 @@ export const DIVISION_DEPARTMENTS: Record<string, DepartmentMeta[]> = {
     { code: 'Spiral', name: 'Spiral Department', shortName: 'Spiral (SP/SR)' },
     { code: 'PVC', name: 'PVC Coating Department', shortName: 'PVC (PV)' },
     { code: 'Packing', name: 'Packing Department', shortName: 'Packing (CPK)' },
+    { code: 'Cutting & Packing', name: 'Cutting & Packing', shortName: 'Cutting & Packing' },
   ],
   'DIV-SPD': [
     { code: 'Spoke', name: 'Spoke Heading & Threading', shortName: 'Spoke (SPK)' },
@@ -167,6 +169,7 @@ export const DIVISION_DEPARTMENTS: Record<string, DepartmentMeta[]> = {
     { code: 'Swagging', name: 'Swagging Department', shortName: 'Swagging (SW)' },
     { code: 'Spoke Plating', name: 'Electroplating Department', shortName: 'Plating (BL/SPL)' },
     { code: 'Spoke Packing', name: 'Packing & Boxing', shortName: 'Packing (PKS)' },
+    { code: 'Nipple Packing', name: 'Nipple Packing', shortName: 'Nipple Packing' },
   ],
   'DIV-PWI': [
     { code: 'Drawing', name: 'Wire Drawing Line', shortName: 'Drawing' },
@@ -709,7 +712,7 @@ const AiAssistantPage: React.FC = () => {
 
     // Dynamically re-render all summary KPI cards, detailed tables, and graphical charts in the active chat
     // Live backend answers convert units inside AiAnswerCard (uomOverride), so
-    // only offline legacy estimates are regenerated here — never live SQL cards.
+    // only report-engine answers are regenerated here — never live SQL cards.
     const hasAssistantReports = messages.some(
       (m) =>
         m.sender === 'assistant' &&
@@ -740,6 +743,8 @@ const AiAssistantPage: React.FC = () => {
               divisionsList,
               isDark,
               newUnit,
+              [],
+              can('manufacturing.machine.view'),
             );
             return {
               ...m,
@@ -1377,6 +1382,36 @@ const AiAssistantPage: React.FC = () => {
         return;
       }
 
+      // Scope of this question. A department named in it ("صرف اسپائرل") locks both the
+      // division and the department here and in the page filters.
+      const intentCanon = canonicalizeDivisionCode(intent.divisionCode || effectiveCode);
+      const intentDivision =
+        intentCanon === 'ALL'
+          ? { id: 'ALL', code: 'ALL' }
+          : divisionsList.find(
+              (d) =>
+                d.code === intent.divisionCode ||
+                d.id === intent.divisionCode ||
+                canonicalizeDivisionCode(d.code, d.id) === intentCanon,
+            );
+      const intentDepartments =
+        !intentDivision || intentDivision.code === 'ALL'
+          ? []
+          : liveDepartmentsByDivision[intentDivision.id]?.length
+            ? liveDepartmentsByDivision[intentDivision.id]
+            : DIVISION_DEPARTMENTS[intentCanon] || [];
+      const intentDept = intent.departmentCode || 'ALL';
+      const intentDeptKey = departmentKey(intentDept);
+      const intentDeptMeta =
+        intentDept === 'ALL' || intentDept.includes(DEPARTMENT_JOINER)
+          ? undefined
+          : intentDepartments.find((d) => d.code === intentDept || d.name === intentDept || d.id === intentDept) ||
+            intentDepartments.find((d) => intentDeptKey !== null && departmentKey(d.name) === intentDeptKey);
+      if (intent.scopeFromQuestion && intentDivision) {
+        setSelectedDivisionCode(intentDivision.code);
+        setSelectedDepartment(intentDeptMeta?.code ?? 'ALL');
+      }
+
       // Sync unit toggle if the user explicitly requested a unit via text/voice (e.g., "in Gross")
       const effectiveUnit: string =
         intent.requestedUnit && intent.requestedUnit !== 'AUTO'
@@ -1398,22 +1433,16 @@ const AiAssistantPage: React.FC = () => {
       // 2. LIVE BACKEND TEXT-TO-SQL — the only source of truth. Every answer is
       // returned exactly as the database produced it (no client-side swapping or
       // post-filtering). The browser report engine below runs ONLY when the AI
-      // backend is unreachable, and its output is labelled as an offline estimate.
-      if (serverLlmAvailableRef.current !== false) {
-        const resolvedIntentDiv =
-          intent.divisionCode === 'ALL'
-            ? { id: 'ALL', code: 'ALL' }
-            : divisionsList.find(
-                (d) =>
-                  d.code === intent.divisionCode ||
-                  d.id === intent.divisionCode ||
-                  canonicalizeDivisionCode(d.code, d.id) === canonicalizeDivisionCode(intent.divisionCode),
-              ) || divMeta;
+      // backend is unreachable; it builds its report from the live ERP API.
+      // A division this ERP does not have (e.g. Outer Casing) is answered by the
+      // report engine, which says so instead of reporting on another division.
+      if (serverLlmAvailableRef.current !== false && (intentDivision || !intent.scopeFromQuestion)) {
+        const resolvedIntentDiv = intentDivision || divMeta;
         try {
           const scope: AiQuestionScope = {
             divisionId: resolvedIntentDiv.id === 'ALL' ? 'ALL' : resolvedIntentDiv.id,
-            departmentId: deptMeta?.id,
-            departmentName: effectiveDept !== 'ALL' ? (deptMeta?.name || effectiveDept) : undefined,
+            departmentId: intentDeptMeta?.id,
+            departmentName: intentDept !== 'ALL' ? (intentDeptMeta?.name || intentDept) : undefined,
             dateFrom: intent.period.startDate,
             dateTo: intent.period.endDate,
             periodLabel: intent.period.label,
@@ -1423,7 +1452,7 @@ const AiAssistantPage: React.FC = () => {
           setMessages((prev) => [
             ...prev,
             {
-              ...buildAssistantMessage(answer, effectiveCode),
+              ...buildAssistantMessage(answer, resolvedIntentDiv.code),
               rawIntent: intent,
               askRequest: { question: query, scope },
             },
@@ -1442,7 +1471,7 @@ const AiAssistantPage: React.FC = () => {
             ]);
             return;
           }
-          // Backend unreachable: fall through to the labelled offline estimate.
+          // Backend unreachable: fall through to the live-API report engine.
         }
       }
 
@@ -1452,7 +1481,8 @@ const AiAssistantPage: React.FC = () => {
         divisionsList,
         isDark,
         effectiveUnit,
-        divDepartments,
+        intentDepartments,
+        can('manufacturing.machine.view'),
       );
 
       const shortAnswer = wantsDetailedAnswer(query) ? '' : conciseReportText(report, intent, query);
@@ -1504,7 +1534,7 @@ const AiAssistantPage: React.FC = () => {
         {
           id: `err-${Date.now()}`,
           sender: 'assistant',
-          text: 'Unable to retrieve live ERP production data at the moment. Please verify server connection and retry.',
+          text: 'Live ERP data could not be loaded, so no figures are shown. Check that the ERP server is running, then ask again.',
           timestamp: dayjs().format('hh:mm A'),
         },
       ]);
@@ -2306,9 +2336,9 @@ const AiAssistantPage: React.FC = () => {
                             {msg.reportTitle}
                           </div>
                           {msg.legacyEngine && (
-                            <Tooltip title="The AI backend was unreachable, so this was estimated by the browser report engine. It is not a live database answer.">
-                              <Tag color="warning" style={{ margin: 0 }}>
-                                Offline estimate — browser report engine, not live SQL
+                            <Tooltip title="The AI engine is offline, so the standard report engine built this answer from live ERP records.">
+                              <Tag color="processing" style={{ margin: 0 }}>
+                                Live ERP data, standard report (AI engine offline)
                               </Tag>
                             </Tooltip>
                           )}
@@ -2499,7 +2529,7 @@ const AiAssistantPage: React.FC = () => {
                             </span>
                           )}
                           {!msg.expanded && msg.legacyEngine && (
-                            <Tag color="warning" style={{ margin: 0 }}>Offline estimate, not live SQL</Tag>
+                            <Tag color="processing" style={{ margin: 0 }}>Live ERP data, standard report</Tag>
                           )}
                         </div>
                       )}

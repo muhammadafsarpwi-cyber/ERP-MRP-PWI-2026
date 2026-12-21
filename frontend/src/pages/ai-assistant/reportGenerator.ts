@@ -30,10 +30,12 @@ import {
 } from './types';
 import {
   canonicalizeDivisionCode,
+  DEPARTMENT_JOINER,
   isCustomerStopPhrase,
   isGatePassWiseReceivingQuery,
   matchCustomersInQuery,
 } from './nlQueryParser';
+import { departmentKey } from './departmentMatcher';
 
 /**
  * Enriches a raw ProductionEntry record with the exact authoritative ERP metrics
@@ -240,12 +242,46 @@ export function matchesEntryDivision(entry: any, targetDivision?: DivisionMeta):
   return false;
 }
 
+/** Division areas the assistant understands but this ERP (or this user) may not have. */
+const REQUESTED_DIVISION_NAMES: Record<string, string> = {
+  'DIV-OCD': 'Outer Casing',
+  'DIV-WRD': 'Wire Rod (WRD)',
+  'DIV-CCD': 'Control Cable',
+  'DIV-SPD': 'Spoke',
+};
+
+/** Machine registry row used for department look-ups (live `/production/machines`). */
+interface RegisteredMachine {
+  code: string;
+  department: string;
+}
+
+/** Registered machines of a division. Empty when the user may not view the machine register. */
+async function fetchMachineRegistry(division: DivisionMeta): Promise<RegisteredMachine[]> {
+  try {
+    const params: Record<string, unknown> = { limit: 1000 };
+    if (division.code !== 'ALL' && division.id && division.id !== 'ALL') params.divisionId = division.id;
+    const res: any = await apiService.get('/production/machines', params);
+    const list: any[] = Array.isArray(res) ? res : res?.data || res?.items || [];
+    return list
+      .map((m) => ({
+        code: normalizeMachineDisplayCode(String(m.machineCode || '')),
+        department: String(m.department?.name || ''),
+      }))
+      .filter((m) => m.code);
+  } catch {
+    return [];
+  }
+}
+
 export async function generateReportData(
   intent: QueryIntent,
   divisionsList: DivisionMeta[],
   isDark = false,
   uomOverride = 'AUTO',
   divisionDepartments: DepartmentMeta[] = [],
+  /** False when the user may not view the machine register (avoids an access warning). */
+  canViewMachines = false,
 ): Promise<NormalizedReportResult> {
   const intentCanon = canonicalizeDivisionCode(intent.divisionCode);
   const baseDivision =
@@ -265,6 +301,26 @@ export async function generateReportData(
       color: AI_TONE.success,
     };
 
+  // Never answer for another division when the requested one is not in the live division list.
+  const requestedName = REQUESTED_DIVISION_NAMES[intentCanon];
+  if (requestedName && canonicalizeDivisionCode(baseDivision.code, baseDivision.id) !== intentCanon) {
+    return {
+      title: `${requestedName} — Not Available`,
+      summaryText: `**${requestedName}** is not set up as a division in the ERP, or you do not have access to it, so there is no production to report.`,
+      divisionScope: intentCanon,
+      departmentScope: 'ALL',
+      periodLabel: intent.period.label,
+      recordsCount: 0,
+      auditTrail: {
+        dataSource: 'Division Register (Live ERP Database)',
+        filters: [`Division: ${requestedName}`],
+        period: intent.period.label,
+        timestamp: dayjs().format('YYYY-MM-DD HH:mm:ss'),
+        recordsExamined: 0,
+      },
+    };
+  }
+
   const effectiveUnit =
     intent.requestedUnit && intent.requestedUnit !== 'AUTO'
       ? intent.requestedUnit
@@ -275,7 +331,7 @@ export async function generateReportData(
   const isGrossMode =
     effectiveUnit?.toLowerCase() === 'gross' || baseDivision.uom.toLowerCase() === 'gross';
 
-  const targetDivision: DivisionMeta = effectiveUnit
+  let targetDivision: DivisionMeta = effectiveUnit
     ? { ...baseDivision, uom: isGrossMode ? 'Gross' : effectiveUnit }
     : baseDivision;
 
@@ -297,7 +353,7 @@ export async function generateReportData(
 
   // ── SPECIAL ROUTE: MAINTENANCE / TOOLING ────────────────────────────────────
   if (intent.dimension === 'maintenance' || intent.dimension === 'tooling') {
-    return handleMaintenanceToolingReport(intent, targetDivision, isDark);
+    return handleMaintenanceToolingReport(intent, targetDivision, filterDept, isDark, canViewMachines);
   }
 
   // ── SPECIAL ROUTE: SPECIFIC DATE GRANULAR LEDGER (ITEM, MACHINE & DEPT) ─────
@@ -322,12 +378,12 @@ export async function generateReportData(
 
   // ── SPECIAL ROUTE: ALL DIVISIONS COMPARISON ─────────────────────────────────
   if (intent.dimension === 'division_comparison' || (!isSpecificDivision && intent.dimension === 'machine')) {
-    return handleAllDivisionsComparisonReport(intent, divisionsList, isDark, isGrossMode);
+    return handleAllDivisionsComparisonReport(intent, divisionsList, filterDept, isDark, isGrossMode);
   }
 
   // ── SPECIAL ROUTE: PERIOD COMPARISON (e.g. August vs September) ─────────────
   if (intent.dimension === 'period_comparison') {
-    return handlePeriodComparisonReport(intent, targetDivision, isDark, isGrossMode);
+    return handlePeriodComparisonReport(intent, targetDivision, filterDept, isDark, isGrossMode);
   }
 
   // ── CORE PRODUCTION ENTRIES DATA FETCHING ───────────────────────────────────
@@ -388,8 +444,8 @@ export async function generateReportData(
         const dName = resolveRecordDepartment(row, targetDivision.code, m);
         return matchesDepartmentFilter(dName, row.machine?.category || '', filterDept);
       });
-      if (intent.specificItem) {
-        // Check if deptFiltered contains the requested item; if not, keep division-wide entries so item search finds all stages
+      if (intent.specificItem && !intent.scopeFromQuestion) {
+        // The department is only the page filter here. Check if deptFiltered contains the requested item; if not, keep division-wide entries so item search finds all stages
         const hasItemInDept = deptFiltered.some((row: any) => {
           const lines = Array.isArray(row.nestedItems) && row.nestedItems.length > 0 ? row.nestedItems : [row];
           return lines.some((l: any) =>
@@ -420,8 +476,15 @@ export async function generateReportData(
         entries = machineFiltered;
       }
     }
-  } catch {
-    entries = [];
+  } catch (err) {
+    // An unreachable API is not "no production": let the page say so.
+    throw err instanceof Error ? err : new Error('Production entries could not be loaded.');
+  }
+
+  // One department normally records in one unit (Spiral M, Flattening KG): label it exactly.
+  if (filterDept !== 'ALL' && !effectiveUnit) {
+    const units = Array.from(new Set(entries.map((e: any) => String(e.uom?.code || '').trim()).filter(Boolean)));
+    if (units.length === 1) targetDivision = { ...targetDivision, uom: units[0] };
   }
 
   if (entries.length === 0) {
@@ -494,7 +557,16 @@ export async function generateReportData(
     case 'department_machine':
     case 'machine':
     default:
-      return aggregateByMachine(entries, targetDivision, filterDept, intent, isDark);
+      return aggregateByMachine(
+        entries,
+        targetDivision,
+        filterDept,
+        intent,
+        isDark,
+        canViewMachines && filterDept !== 'ALL' && !intent.specificMachine && !intent.specificItem
+          ? await fetchMachineRegistry(targetDivision)
+          : [],
+      );
   }
 }
 
@@ -561,28 +633,39 @@ function resolveRecordDepartment(row: any, divCode: string, machineCode: string)
   return 'Production';
 }
 
+/** Department implied by a machine code prefix; undefined when the prefix is unknown. */
+function departmentFromMachineCode(code: string): string | undefined {
+  if (/^F[TL]-/.test(code)) return 'Flattening';
+  if (/^S[PR]-/.test(code)) return 'Spiral';
+  if (/^PV/.test(code)) return 'PVC';
+  if (/^(CPK|PK)-/.test(code)) return 'Packing';
+  if (/^SPK-/.test(code)) return 'Spoke';
+  if (/^ST-/.test(code)) return 'Straightener';
+  if (/^SW-/.test(code)) return 'Swagging';
+  if (/^(BL|SPL|APS)-/.test(code)) return 'Spoke Plating';
+  if (/^(PKS-|HAND-PACK)/.test(code)) return 'Spoke Packing';
+  return undefined;
+}
+
+/**
+ * Strict department test. The recorded department decides; the machine category is
+ * only consulted when the record has no recognisable department.
+ */
 function matchesDepartmentFilter(recordDept: string, categoryDept: string, filterDept?: string): boolean {
   if (!filterDept || filterDept === 'ALL') return true;
-  const f = filterDept.toLowerCase().trim();
+  const recordKey = departmentKey(recordDept) || departmentKey(categoryDept);
   const r = recordDept.toLowerCase().trim();
-  const c = categoryDept.toLowerCase().trim();
-  if (f === 'spoke') {
-    // Must match Spoke Heading & Threading only — not Spoke Plating or Spoke Packing
-    return r === 'spoke' || c.includes('heading');
-  }
-  if (f === 'plating' || f === 'spoke plating') {
-    return r.includes('plat') || c.includes('plat');
-  }
-  if (f === 'packing' || f === 'spoke packing') {
-    return r.includes('pack') || c.includes('pack');
-  }
-  if (f === 'straightener') {
-    return r.includes('straight') || c.includes('straight');
-  }
-  if (f === 'swagging') {
-    return r.includes('swag') || c.includes('swag');
-  }
-  return r === f || c.includes(f);
+  return filterDept.split(DEPARTMENT_JOINER).some((name) => {
+    const f = name.toLowerCase().trim();
+    const filterKey = departmentKey(name);
+    return filterKey ? recordKey === filterKey : r === f || r.startsWith(`${f} `);
+  });
+}
+
+function entryInDepartment(row: any, divisionCode: string, filterDept: string): boolean {
+  if (filterDept === 'ALL') return true;
+  const code = String(row.machine?.machineCode || row.machineCode || row.machineNo || '').toUpperCase();
+  return matchesDepartmentFilter(resolveRecordDepartment(row, divisionCode, code), row.machine?.category || '', filterDept);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1346,6 +1429,7 @@ function aggregateByMachine(
   department: string,
   intent: QueryIntent,
   isDark: boolean,
+  registry: RegisteredMachine[] = [],
 ): NormalizedReportResult {
   const machineMap: Record<string, {
     machineId: string;
@@ -1488,6 +1572,13 @@ function aggregateByMachine(
     entriesCount: rawMachineRows.reduce((s, m) => s + m.entriesCount, 0),
   });
 
+  // Registered machines of this department that logged nothing in the period.
+  const reported = new Set(rawMachineRows.map((r) => r.machine));
+  const idleMachines = registry
+    .filter((m) => matchesDepartmentFilter(m.department, '', department) && !reported.has(m.code))
+    .map((m) => m.code)
+    .sort(naturalSortMachines);
+
   const kpis: KpiCardData[] = [
     { title: 'Total Actual Output', value: formatQty(grandProd), unit: division.uom, color: AI_TONE.primary, subtitle: 'Net manufactured' },
     { title: 'Total Scheduled Target', value: formatQty(grandTarget), unit: division.uom, color: AI_TONE.success, subtitle: 'Target volume' },
@@ -1571,6 +1662,7 @@ function aggregateByMachine(
       `• **Department Scope:** ${department !== 'ALL' ? `${department} Department` : `All Departments (${sortedDeptNames.length} Operational Sections)`}\n` +
       `• **Unit of Measure (UOM):** ${division.uom}\n` +
       `• **Active Operational Machines:** ${rawMachineRows.length} Machines (Natural Numerical Sequence)\n` +
+      (idleMachines.length > 0 ? `• **Registered Machines Without Entries:** ${idleMachines.join(', ')}\n` : '') +
       `• **Total Actual Output:** ${formatQty(grandProd)} ${division.uom}\n` +
       `• **Total Scheduled Target:** ${formatQty(grandTarget)} ${division.uom}\n` +
       `• **Overall Target Efficiency:** ${grandEff}%\n` +
@@ -3304,6 +3396,7 @@ function aggregateByDate(
 async function handlePeriodComparisonReport(
   intent: QueryIntent,
   division: DivisionMeta,
+  filterDept: string,
   isDark: boolean,
   isGrossMode = false,
 ): Promise<NormalizedReportResult> {
@@ -3312,18 +3405,15 @@ async function handlePeriodComparisonReport(
   const periodB_s = intent.period.compareStartDate || '2026-08-01';
   const periodB_e = intent.period.compareEndDate || '2026-08-31';
 
-  let allEntries: any[] = [];
-  try {
-    const compParams: any = { limit: 5000, allDates: 'true' };
-    if (division.id && division.id !== 'ALL' && division.code !== 'ALL') {
-      compParams.divisionId = division.id;
-    }
-    const res: any = await apiService.get('/production/entries', compParams);
-    allEntries = Array.isArray(res) ? res : res?.data || res?.items || [];
-  } catch { }
+  const compParams: any = { limit: 10000, dateFrom: periodB_s < periodA_s ? periodB_s : periodA_s, dateTo: periodA_e > periodB_e ? periodA_e : periodB_e };
+  if (division.id && division.id !== 'ALL' && division.code !== 'ALL') {
+    compParams.divisionId = division.id;
+  }
+  const compRes: any = await apiService.get('/production/entries', compParams);
+  const allEntries: any[] = Array.isArray(compRes) ? compRes : compRes?.data || compRes?.items || [];
 
   const divEntries = convertEntriesForUnit(
-    allEntries.filter((e) => matchesEntryDivision(e, division)),
+    allEntries.filter((e) => matchesEntryDivision(e, division) && entryInDepartment(e, division.code, filterDept)),
     isGrossMode,
   );
 
@@ -3398,12 +3488,12 @@ async function handlePeriodComparisonReport(
 
   return {
     title: `Comparative Production: September 2026 vs August 2026`,
-    summaryText: `**${division.name} — Month-over-Month Comparative Production**:\n\n` +
+    summaryText: `**${division.name}${filterDept !== 'ALL' ? ` [${filterDept} Department]` : ''} — Month-over-Month Comparative Production**:\n\n` +
       `• **August 2026 Total Output:** ${formatQty(totalAug)} ${division.uom}\n` +
       `• **September 2026 Total Output:** ${formatQty(totalSep)} ${division.uom}\n` +
       `• **Net Volume Variance:** ${totalDiff >= 0 ? `+${formatQty(totalDiff)}` : formatQty(totalDiff)} ${division.uom} (${totalPct >= 0 ? `+${totalPct}%` : `${totalPct}%`})`,
     divisionScope: division.code,
-    departmentScope: 'ALL',
+    departmentScope: filterDept,
     periodLabel: 'September 2026 vs August 2026',
     recordsCount: divEntries.length,
     kpiCards: [
@@ -3424,7 +3514,7 @@ async function handlePeriodComparisonReport(
     tableData: { columns, rows },
     auditTrail: {
       dataSource: 'Production Entries (Live ERP Database)',
-      filters: [`Division: ${division.name}`, `Period: September 2026 vs August 2026`],
+      filters: [`Division: ${division.name}`, `Department: ${filterDept}`, `Period: September 2026 vs August 2026`],
       period: 'MoM Comparison',
       timestamp: dayjs().format('YYYY-MM-DD HH:mm:ss'),
       recordsExamined: divEntries.length,
@@ -5666,19 +5756,31 @@ export function rankCustomersByDispatch<
 async function handleMaintenanceToolingReport(
   intent: QueryIntent,
   division: DivisionMeta,
+  filterDept: string,
   isDark: boolean,
+  canViewMachines: boolean,
 ): Promise<NormalizedReportResult> {
+  // Job cards and tool changes carry a machine, so the department comes from the live machine register.
+  const registry = canViewMachines && filterDept !== 'ALL' ? await fetchMachineRegistry(division) : [];
+  const departmentByMachine = new Map(registry.map((m) => [m.code, m.department]));
+  const inDepartment = (row: any): boolean => {
+    if (filterDept === 'ALL') return true;
+    const code = normalizeMachineDisplayCode(String(row.machine?.machineCode || row.machineCode || row.machine?.code || ''));
+    const known = departmentByMachine.get(code) || row.machine?.department?.name || departmentFromMachineCode(code) || '';
+    return matchesDepartmentFilter(known, '', filterDept);
+  };
+
   let jobCards: any[] = [];
   try {
     const res: any = await apiService.get('/master-data/maintenance/job-cards', { limit: 500 });
-    jobCards = Array.isArray(res) ? res : res?.data || res?.items || [];
+    jobCards = (Array.isArray(res) ? res : res?.data || res?.items || []).filter(inDepartment);
   } catch { }
 
   let changes: any[] = [];
   if (intent.dimension === 'tooling') {
     try {
       const res: any = await apiService.get('/machine-tooling/changes', { limit: 200 });
-      changes = Array.isArray(res) ? res : res?.data || res?.items || [];
+      changes = (Array.isArray(res) ? res : res?.data || res?.items || []).filter(inDepartment);
     } catch { }
   }
 
@@ -5715,7 +5817,7 @@ async function handleMaintenanceToolingReport(
       summaryText: `**Tooling and Machine Component Replacements (${intent.period.label})**:\n\n• Recorded Tool / Die / Motor Changes: ${rows.length} operations` +
         (intent.specificMachine ? `\n• Filtered for Machine: **${intent.specificMachine}**` : ''),
       divisionScope: division.code,
-      departmentScope: 'ALL',
+      departmentScope: filterDept,
       periodLabel: intent.period.label,
       recordsCount: filteredChanges.length,
       tableData: { columns, rows },
@@ -5771,7 +5873,7 @@ async function handleMaintenanceToolingReport(
       }
       const prodRes: any = await apiService.get('/production/entries', pParams);
       const pEntries = (Array.isArray(prodRes) ? prodRes : prodRes?.data || prodRes?.items || [])
-        .filter((pe: any) => matchesEntryDivision(pe, division));
+        .filter((pe: any) => matchesEntryDivision(pe, division) && entryInDepartment(pe, division.code, filterDept));
       const relatedEntries = pEntries.filter((pe: any) => {
         const mc = (pe.machine?.machineCode || pe.machineCode || pe.machine?.name || '').toLowerCase();
         const hasDowntime = Number(pe.downtimeMinutes || pe.downtime_minutes || 0) > 0 || pe.remarks;
@@ -5833,7 +5935,11 @@ async function handleMaintenanceToolingReport(
     { title: 'Date', dataIndex: 'date', key: 'date' },
   ];
 
-  const machineLabel = targetMachine ? `Machine ${targetMachine}` : 'All Plant Machines';
+  const machineLabel = targetMachine
+    ? `Machine ${targetMachine}`
+    : filterDept !== 'ALL'
+      ? `${filterDept} Department`
+      : 'All Plant Machines';
   const reportTitle = `Job Cards & Maintenance Records — ${machineLabel} (${intent.period.label})`;
 
   return {
@@ -5845,7 +5951,7 @@ async function handleMaintenanceToolingReport(
       `• **High / Critical Priority Issues:** ${highPriorityCount}` +
       (targetMachine ? `\n\n**Specific Query Match:** All records shown specifically for **${targetMachine}** during **${intent.period.label}**.` : ''),
     divisionScope: division.code,
-    departmentScope: 'ALL',
+    departmentScope: filterDept,
     periodLabel: intent.period.label,
     recordsCount: rows.length,
     kpiCards: [
@@ -5871,14 +5977,21 @@ async function handleMaintenanceToolingReport(
 async function handleAllDivisionsComparisonReport(
   intent: QueryIntent,
   divisionsList: DivisionMeta[],
+  filterDept: string,
   isDark: boolean,
   isGrossMode = false,
 ): Promise<NormalizedReportResult> {
-  let entries: any[] = [];
-  try {
-    const res: any = await apiService.get('/production/entries', { limit: 5000 });
-    entries = Array.isArray(res) ? res : res?.data || res?.items || [];
-  } catch { }
+  const { startDate, endDate, type: periodType } = intent.period;
+  const params: Record<string, unknown> = { limit: 10000 };
+  if (startDate && endDate && periodType !== 'all') {
+    params.dateFrom = startDate;
+    params.dateTo = endDate;
+  } else {
+    params.allDates = 'true';
+  }
+  const res: any = await apiService.get('/production/entries', params);
+  let entries: any[] = Array.isArray(res) ? res : res?.data || res?.items || [];
+  entries = entries.filter((e) => entryInDepartment(e, e.division?.divisionCode || e.divisionCode || '', filterDept));
 
   entries = convertEntriesForUnit(entries, isGrossMode);
 
@@ -5995,7 +6108,7 @@ async function handleAllDivisionsComparisonReport(
     summaryText: `**Enterprise Division-wise Production & Separate Units Breakdown**:\n\n` +
       `Each manufacturing plant operates with distinct units of measurement (PCS, MTR, KG, Bags). Each operational plant is reported independently below:`,
     divisionScope: 'ALL',
-    departmentScope: 'ALL',
+    departmentScope: filterDept,
     periodLabel: intent.period.label,
     recordsCount: entries.length,
     chartData: {
@@ -6011,7 +6124,7 @@ async function handleAllDivisionsComparisonReport(
     tableData: { columns, rows },
     auditTrail: {
       dataSource: 'Production Entries (Live ERP Database)',
-      filters: ['All Operating Divisions'],
+      filters: ['All Operating Divisions', `Department: ${filterDept}`],
       period: intent.period.label,
       timestamp: dayjs().format('YYYY-MM-DD HH:mm:ss'),
       recordsExamined: entries.length,
@@ -6171,8 +6284,8 @@ async function handleGranularDailyLedgerReport(
         }
       }
     }
-  } catch {
-    matchedEntries = [];
+  } catch (err) {
+    throw err instanceof Error ? err : new Error('Production entries could not be loaded.');
   }
 
   // Strictly enforce Division filter when scoped to a single division
@@ -6256,7 +6369,10 @@ async function handleGranularDailyLedgerReport(
     const divInfo = resolveEntryDivisionDisplay(e);
     const rawMachineCode = (e.machine?.machineCode || e.machineCode || e.machineNo || `M-${entryIdx + 1}`).trim().toUpperCase();
     const machineCode = normalizeMachineDisplayCode(rawMachineCode);
-    const deptName = resolveGranularCategoryDepartment(e, divInfo.code, rawMachineCode);
+    const deptName =
+      filterDept !== 'ALL'
+        ? resolveRecordDepartment(e, divInfo.code, rawMachineCode)
+        : resolveGranularCategoryDepartment(e, divInfo.code, rawMachineCode);
     const categoryGroup = `${divInfo.name} — ${deptName}`;
 
     const runningHours = Number(e.runningHours ?? e.running_hours ?? 8) || 0;

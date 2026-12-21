@@ -16,6 +16,14 @@ import { SchemaCatalogService } from './schema-catalog.service';
 import { SqlGuardService } from './sql-guard.service';
 import { AiCallerAccess } from './ai-access.service';
 import { AiResponseMode, buildConciseAnswer, resolveResponseMode } from '../utils/answer-mode.util';
+import { departmentKey, DivisionKey, matchDepartments } from '../utils/department-match.util';
+
+const DIVISION_CODE_RE: Record<DivisionKey, RegExp> = {
+  CCD: /CCD/i,
+  SPI: /SPI|SPD/i,
+  WRD: /WRD/i,
+  OCD: /OCD/i,
+};
 
 /** Urdu / Arabic script detection (for the dedicated Urdu explanation block). */
 const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
@@ -24,9 +32,16 @@ export interface AskInput {
   question: string;
   /** `undefined` = unrestricted; `[]` = deny-all; otherwise allowed division UUIDs. */
   allowedDivisionIds: string[] | undefined;
+  /**
+   * Divisions the caller may use before the UI selection narrowed them. Lets a department
+   * named in the question move to its own division without exceeding permissions.
+   */
+  permittedDivisionIds?: string[];
   /** Optional UI-selected department UUID / name to narrow queries further. */
   departmentId?: string;
   departmentName?: string;
+  /** Departments every operational query must be limited to (set by `ask` from the question or the UI). */
+  lockedDepartments?: Array<{ id: string; name: string }>;
   /** Optional UI-selected date window (YYYY-MM-DD). */
   dateFrom?: string;
   dateTo?: string;
@@ -135,6 +150,7 @@ export class TextToSqlService {
     const catalog = this.catalogService.forAccess(fullCatalog, {
       canViewFinancials: !maskFinancial,
     });
+    input = this.applyDepartmentScope(input, question, fullCatalog);
     const activeProvider = await this.llm.getActiveProviderInfo(orgId).catch(() => null);
     const activeModelLabel = activeProvider?.model || this.cfg.gemini.model;
     const guardCtx = {
@@ -161,6 +177,7 @@ export class TextToSqlService {
           this.buildSystemPrompt(catalog, input.allowedDivisionIds, {
             departmentId: input.departmentId,
             departmentName: input.departmentName,
+            lockedDepartments: input.lockedDepartments,
             dateFrom: input.dateFrom,
             dateTo: input.dateTo,
             periodLabel: input.periodLabel,
@@ -233,7 +250,9 @@ export class TextToSqlService {
 
       // ── 2b. Key-phrase shape enforcement (deterministic, not probabilistic)
       //      e.g. "machine-wise" MUST group by machine, never by item.
-      const shapeIssue = this.assertKeyphraseShape(question, validation.sql);
+      const shapeIssue =
+        this.assertKeyphraseShape(question, validation.sql) ??
+        this.assertDepartmentFilter(validation.sql, input.lockedDepartments);
       if (shapeIssue) {
         lastIssue = shapeIssue;
         previousSql = validation.sql;
@@ -365,12 +384,66 @@ export class TextToSqlService {
 
   // ── prompt engineering ─────────────────────────────────────────────────────
 
+  /**
+   * Resolves the department named in the question (English, Roman Urdu, Urdu or a
+   * speech-to-text variant) to live ids and locks the query to it and its division.
+   * It only ever narrows the caller's division scope.
+   */
+  private applyDepartmentScope(input: AskInput, question: string, catalog: SchemaCatalog): AskInput {
+    const match = matchDepartments(question);
+    const uiKey = departmentKey(input.departmentName);
+    const keys = match ? match.keys : uiKey ? [uiKey] : [];
+
+    const divisionIds = match?.division
+      ? catalog.divisions.filter((d) => DIVISION_CODE_RE[match.division as DivisionKey].test(d.code ?? '')).map((d) => d.id)
+      : undefined;
+    // The division is not configured in this ERP: leave the question to the model.
+    if (match?.division && !divisionIds?.length) return input;
+
+    const scoped: AskInput = { ...input };
+    if (divisionIds) {
+      // A UI pick of another division must not turn into "no access"; permissions still apply.
+      const allowed = 'permittedDivisionIds' in input ? input.permittedDivisionIds : input.allowedDivisionIds;
+      scoped.allowedDivisionIds = allowed === undefined ? divisionIds : allowed.filter((id) => divisionIds.includes(id));
+    }
+    if (match) {
+      scoped.departmentId = undefined;
+      scoped.departmentName = undefined;
+    }
+    if (keys.length === 0) return scoped;
+
+    const inScope = divisionIds ?? input.allowedDivisionIds;
+    const departments = catalog.departments.filter((d) => {
+      const key = departmentKey(d.name);
+      return key !== null && keys.includes(key) && (!inScope || (d.divisionId ? inScope.includes(d.divisionId) : false));
+    });
+    if (departments.length > 0) {
+      scoped.lockedDepartments = departments.map((d) => ({ id: d.id, name: d.name }));
+      if (departments.length === 1) {
+        scoped.departmentId = departments[0].id;
+        scoped.departmentName = departments[0].name;
+      }
+    }
+    return scoped;
+  }
+
+  /** Repair hint when a production query ignores the locked department, else null. */
+  private assertDepartmentFilter(sql: string, locked?: Array<{ id: string; name: string }>): string | null {
+    if (!locked?.length || !/\b(ai_v_production_ledger|production_entries)\b/i.test(sql)) return null;
+    const missing = locked.filter((d) => !sql.toLowerCase().includes(d.id.toLowerCase()));
+    if (missing.length === 0) return null;
+    return `DEPARTMENT REPAIR REQUIRED: the user asked only about ${locked.map((d) => d.name).join(' and ')}. Add department_id IN (${locked
+      .map((d) => `'${d.id}'`)
+      .join(', ')}) to the WHERE clause of every production source.`;
+  }
+
   private buildSystemPrompt(
     catalog: SchemaCatalog,
     allowedDivisionIds?: string[],
     activeScope?: {
       departmentId?: string;
       departmentName?: string;
+      lockedDepartments?: Array<{ id: string; name: string }>;
       dateFrom?: string;
       dateTo?: string;
       periodLabel?: string;
@@ -386,8 +459,10 @@ export class TextToSqlService {
         : 'Respect caller division scope rules strictly.';
     const safeDeptId = (activeScope?.departmentId ?? '').replace(/'/g, "''");
     const safeDeptName = (activeScope?.departmentName ?? '').replace(/'/g, "''");
-    const activeDeptPrompt =
-      safeDeptId || safeDeptName
+    const locked = activeScope?.lockedDepartments ?? [];
+    const activeDeptPrompt = locked.length
+      ? `STRICT DEPARTMENT LOCK: The user asked ONLY about ${locked.map((d) => d.name).join(' and ')}. EVERY production, machine, target, efficiency, scrap and downtime query MUST filter department_id IN (${locked.map((d) => `'${d.id}'`).join(', ')}) using these exact ids (machine_department_id on job card views). Never return rows or totals of any other department. The question may spell the name as speech-to-text heard it (for example "اس پارل" = Spiral).`
+      : safeDeptId || safeDeptName
         ? `STRICT UI DEPARTMENT FILTER: Also filter operational queries to department (${safeDeptId ? `department_id = '${safeDeptId}'` : `d.name ILIKE '%${safeDeptName}%'`}).`
         : 'If no department filter is active, show department breakdowns cleanly.';
     const activeDatePrompt =

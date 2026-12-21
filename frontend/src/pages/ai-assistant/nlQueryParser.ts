@@ -6,6 +6,7 @@ import {
   ConversationContext,
   ReportingUnit,
 } from './types';
+import { asksForAllDepartments, DepartmentMatch, DivisionKey, matchDepartments } from './departmentMatcher';
 
 // Dynamic current date reference
 const CURRENT_DATE = dayjs();
@@ -440,8 +441,17 @@ export function canonicalizeDivisionCode(codeOrName?: string, id?: string): stri
   if (idLow.includes('0653339b') || s === 'div-nb' || s.includes('-nb') || s.includes('nb division') || s.includes('baloch')) {
     return 'DIV-NB';
   }
-  if (idLow.includes('0005') || s.includes('wrd') || s.includes('wire rope')) return 'DIV-WRD';
+  if (idLow.includes('0005') || s.includes('wrd') || s.includes('wire rope') || s.includes('wire rod')) return 'DIV-WRD';
+  if (s.includes('ocd') || s.includes('outer casing')) return 'DIV-OCD';
   return (codeOrName || 'UNKNOWN').trim().toUpperCase();
+}
+
+const FOLLOW_UP_SUBJECT_RE =
+  /\b(?:production|output|report|scrap|rejections?|downtime|overtime|target|machines?|operators?|items?|stock|today|yesterday|month)\b|پروڈکشن|رپورٹ|سکریپ|ریجیکشن|ٹارگٹ|ڈاؤن|مشین|آپریٹر|اپریٹر|آئٹم|اسٹاک|سٹاک|آج|کل|مہین/i;
+
+/** Keep the page's own code (e.g. DIV-002-CCD) when it already is the required division. */
+function lockDivision(canonical: string, currentCode?: string): string {
+  return currentCode && canonicalizeDivisionCode(currentCode) === canonical ? currentCode : canonical;
 }
 
 export function parseNaturalLanguageQuery(
@@ -503,11 +513,16 @@ export function parseNaturalLanguageQuery(
   const isUnitFollowUp =
     Boolean(detectedUnit) &&
     /^(?:now\s+)?(?:show\s+(?:it\s+)?)?(?:convert\s+(?:it\s+)?(?:to|into)\s+)?(?:in\s+)?(gross|grosses|pcs|pieces?|kg|kilos?|mtrs?|meters?|bags?)(?:-wise)?$/i.test(q);
-  const deptOnlyCandidate = (/^(?:only|just)\s+([\w\s-]+)$/i.exec(q)?.[1] || '').trim();
+  const deptOnlyCandidate = (/^(?:only|just|sirf|صرف)\s+([^\d.,،؟?]+)$/i.exec(q)?.[1] || '')
+    .replace(/\s*(?:department|dept|ڈیپارٹمنٹ)\s*$/i, '')
+    .trim();
   const isOnlyDeptFollowUp =
     Boolean(deptOnlyCandidate) &&
     Boolean(resolveDepartmentCode(deptOnlyCandidate, currentDivisionCode)) &&
-    !/\d/.test(deptOnlyCandidate);
+    deptOnlyCandidate.split(/\s+/).length <= 3 &&
+    // A request that names its own subject or period is a new question, not a department switch.
+    !FOLLOW_UP_SUBJECT_RE.test(deptOnlyCandidate) &&
+    !['customer', 'raw_material_receiving', 'raw_material_stock'].includes(context?.lastIntent?.dimension || '');
   const isSwitchDimensionFollowUp =
     /^(?:now\s+)?(?:show\s+it\s+)?(?:now\s+)?(machine|operator|item|shift|department)(?:-wise)?$/i.test(q) ||
     /^(?:switch\s+to\s+)(machine|operator|item|shift|department)(?:-wise)?$/i.test(q);
@@ -539,7 +554,12 @@ export function parseNaturalLanguageQuery(
     }
 
     if (isOnlyDeptFollowUp) {
+      const onlyMatch = matchDepartments(deptOnlyCandidate);
+      if (onlyMatch?.division) inherited.divisionCode = lockDivision(CANONICAL_DIVISION[onlyMatch.division], inherited.divisionCode);
       inherited.departmentCode = resolveDepartmentCode(deptOnlyCandidate, inherited.divisionCode || currentDivisionCode) || deptOnlyCandidate;
+      inherited.scopeFromQuestion = true;
+      inherited.specificMachine = undefined; // it belonged to the previous department
+      if (inherited.dimension === 'division_comparison') inherited.dimension = 'machine';
       inherited.isFollowUp = true;
       return inherited;
     }
@@ -620,13 +640,26 @@ export function parseNaturalLanguageQuery(
     explicitDivision = true;
   }
 
+  // A named department belongs to one division (Spiral → Control Cable, Swagging → Spoke): lock both.
+  const departmentMatch = matchDepartments(q);
+  const namesNbDivision = explicitDivision && canonicalizeDivisionCode(divisionCode) === 'DIV-NB';
+  if (departmentMatch?.division && !namesNbDivision) {
+    divisionCode = lockDivision(CANONICAL_DIVISION[departmentMatch.division], currentDivisionCode);
+    explicitDivision = true;
+  } else if (departmentMatch?.crossDivision) {
+    divisionCode = 'ALL'; // e.g. "Spiral and Swagging"
+    explicitDivision = true;
+  }
+
   // 4. Resolve Department Filter
   let departmentCode = 'ALL';
   const canonicalDiv = canonicalizeDivisionCode(divisionCode);
   const detectedDept = resolveDepartmentCode(q, canonicalDiv);
+  const wantsAllDepartments = !detectedDept && asksForAllDepartments(q);
   if (detectedDept) {
     departmentCode = detectedDept;
   } else if (
+    !wantsAllDepartments &&
     currentDepartmentCode &&
     (!explicitDivision || canonicalDiv === canonicalizeDivisionCode(currentDivisionCode))
   ) {
@@ -986,6 +1019,7 @@ export function parseNaturalLanguageQuery(
     period: effectivePeriod,
     divisionCode,
     departmentCode,
+    scopeFromQuestion: Boolean(detectedDept || departmentMatch || wantsAllDepartments),
     specificMachine,
     specificItem,
     specificCustomer,
@@ -1003,34 +1037,50 @@ export function parseNaturalLanguageQuery(
 }
 
 // ── Department Code Resolver ────────────────────────────────────────────────
+const DEPARTMENT_CODE_BY_KEY: Record<string, string> = {
+  spiral: 'Spiral',
+  flattening: 'Flattening',
+  pvc: 'PVC',
+  cutting_packing: 'Cutting & Packing',
+  nipple_packing: 'Nipple Packing',
+  nipple_plating: 'Nipple Plating',
+  straightener: 'Straightener',
+  swagging: 'Swagging',
+  spoke: 'Spoke',
+};
+
+const CANONICAL_DIVISION: Record<DivisionKey, string> = {
+  CCD: 'DIV-CCD',
+  SPI: 'DIV-SPD',
+  WRD: 'DIV-WRD',
+  OCD: 'DIV-OCD',
+};
+
+/** Joins the departments of a question that names more than one ("Spiral + PVC"). */
+export const DEPARTMENT_JOINER = ' + ';
+
+function departmentCodeFromMatch(match: DepartmentMatch, canonicalDiv: string): string | undefined {
+  if (match.keys.length === 0) return undefined;
+  return match.keys
+    .map((key) => {
+      if (key === 'packing') return canonicalDiv === 'DIV-SPD' ? 'Spoke Packing' : 'Packing';
+      if (key === 'plating') return canonicalDiv === 'DIV-SPD' ? 'Spoke Plating' : 'Plating';
+      return DEPARTMENT_CODE_BY_KEY[key];
+    })
+    .join(DEPARTMENT_JOINER);
+}
+
 function resolveDepartmentCode(query: string, divisionCode?: string): string | undefined {
   const canonicalDiv = canonicalizeDivisionCode(divisionCode);
   const q = query.toLowerCase();
-  if (q.includes('flattening') || q.includes('فلیٹننگ') || /\bft\b/.test(q)) return 'Flattening';
-  if (q.includes('spiral') || q.includes('سپائرل') || /\bsp\b/.test(q) || /\bsp-\d+\b/.test(q)) return 'Spiral';
-  if (q.includes('pvc') || q.includes('coating') || q.includes('پی وی سی')) return 'PVC';
-  if (q.includes('packing') || q.includes('packaging') || q.includes('پیکنگ')) {
-    return canonicalDiv === 'DIV-SPD' ? 'Spoke Packing' : 'Packing';
-  }
-  if (q.includes('straightener') || q.includes('سٹریٹنر') || q.includes('اسٹریٹنر') || q.includes('سٹیٹنر') || /\bst\b/.test(q)) return 'Straightener';
-  if (q.includes('swagging') || q.includes('سویجنگ') || q.includes('سواجنگ') || q.includes('سواگنگ') || q.includes('سوگ') || q.includes('swag') || /\bsw\b/.test(q)) return 'Swagging';
-  if (q.includes('plating') || q.includes('electroplating') || q.includes('پلیٹنگ')) {
-    return canonicalDiv === 'DIV-SPD' ? 'Spoke Plating' : 'Plating';
-  }
-  if (
-    q.includes('spoke heading') ||
-    q.includes('spoke department') ||
-    q.includes('spoke section') ||
-    q.includes('سپوک ڈیپارٹمنٹ') ||
-    q.includes('اسپوک ڈیپارٹمنٹ') ||
-    q.includes('سپورٹ ڈیپارٹمنٹ') ||
-    q.includes('سپوک ہیڈنگ') ||
-    (q.includes('heading') && !q.includes('swag')) ||
-    /\bspk\b/.test(q)
-  ) {
-    return 'Spoke';
-  }
-  if (q.includes('drawing') || q.includes('wire drawing') || q.includes('ڈراؤنگ')) return 'Drawing';
+  const match = matchDepartments(q);
+  if (match && match.keys.length > 0) return departmentCodeFromMatch(match, canonicalDiv);
+  if (/\bft\b/.test(q)) return 'Flattening';
+  if (/\bsp\b/.test(q) || /\bsp-\d+\b/.test(q)) return 'Spiral';
+  if (/\bst\b/.test(q)) return 'Straightener';
+  if (/\bsw\b/.test(q)) return 'Swagging';
+  if (q.includes('سپورٹ ڈیپارٹمنٹ') || /\bheading\b/.test(q) || /\bspk\b/.test(q)) return 'Spoke';
+  if (q.includes('drawing') || q.includes('ڈراؤنگ')) return 'Drawing';
   if (q.includes('galvanizing') || q.includes('گلوینائزنگ')) return 'Galvanizing';
   if (q.includes('annealing') || q.includes('اینیلنگ')) return 'Annealing';
   return undefined;
