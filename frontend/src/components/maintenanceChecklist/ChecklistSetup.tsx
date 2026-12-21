@@ -12,14 +12,19 @@ import {
   type ChecklistItem, type ChecklistMachine, type Frequency,
 } from './api';
 import { Callout, InlineLoading, PillSwitch, SheetTitle } from './shared';
+import { ALL_DEPARTMENTS, departmentOptionsFor, machinesIn } from './departments';
 
 type FrequencyFilter = Frequency | 'ALL';
 const FREQUENCY_ORDER: Record<Frequency, number> = { DAILY: 0, WEEKLY: 1, MONTHLY: 2 };
 
 export type SetupPreset = { machineId: string; frequency: Frequency; nonce: number };
 
-export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisionOptions, locked, canManage, onChanged, preset }: {
+export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisionOptions, locked, canManage, onChanged, preset, departmentId, onDepartmentChange, departmentNames }: {
   machines: ChecklistMachine[];
+  /** Department filter under Division; undefined means all departments. */
+  departmentId?: string;
+  onDepartmentChange: (id?: string) => void;
+  departmentNames: Record<string, string>;
   divisionId?: string;
   onDivisionChange: (id?: string) => void;
   divisionOptions: Array<{ value: string; label: string }>;
@@ -40,13 +45,19 @@ export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisio
   const [editing, setEditing] = useState<ChecklistItem | 'new'>();
   const [copying, setCopying] = useState(false);
 
+  const departmentOptions = useMemo(() => departmentOptionsFor(machines, divisionId, departmentNames), [machines, divisionId, departmentNames]);
+  const scoped = useMemo(() => machinesIn(machines, divisionId, departmentId, departmentNames), [machines, divisionId, departmentId, departmentNames]);
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return machines.filter(m => (!divisionId || m.divisionId === divisionId)
-      && (!q || `${m.machineCode} ${m.name}`.toLowerCase().includes(q)));
-  }, [machines, divisionId, search]);
+    return scoped.filter(m => !q || `${m.machineCode} ${m.name}`.toLowerCase().includes(q));
+  }, [scoped, search]);
   const machine = machines.find(m => m.id === machineId);
-  useEffect(() => { if (machineId && machine && divisionId && machine.divisionId !== divisionId) setMachineId(undefined); }, [divisionId, machine, machineId]);
+  // Leaving the division or department moves to its first machine (none when a whole division is shown).
+  useEffect(() => {
+    if (machineId && scoped.some(m => m.id === machineId)) return;
+    setMachineId(departmentId ? scoped[0]?.id : undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scoped, departmentId]);
 
   // Only the latest request may update the list, so quick machine clicks never leave an older list or a stuck spinner.
   const request = useRef(0);
@@ -172,6 +183,12 @@ export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisio
           <span className="mc-label">Division{locked && <> · <LockOutlined /> Single-Division Lock</>}</span>
           <Select aria-label="Division" value={divisionId} disabled={locked} allowClear={!locked} placeholder="All divisions"
             options={divisionOptions} onChange={v => onDivisionChange(v)} />
+        </label>
+        <label style={{ display: 'grid', gap: 6 }}>
+          <span className="mc-label">Department</span>
+          <Select aria-label="Department" value={departmentId ?? ''} onChange={v => onDepartmentChange(v || undefined)}
+            options={[{ value: '', label: ALL_DEPARTMENTS }, ...departmentOptions]} showSearch optionFilterProp="label"
+            disabled={!departmentOptions.length} />
         </label>
         <Input allowClear prefix={<SearchOutlined />} placeholder="Search machine code or name" value={search}
           onChange={e => setSearch(e.target.value)} aria-label="Search machines" />

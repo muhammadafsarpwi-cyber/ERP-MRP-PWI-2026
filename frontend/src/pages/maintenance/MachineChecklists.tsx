@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button } from 'antd';
 import { CarryOutOutlined, ReloadOutlined } from '@ant-design/icons';
 import PageHeader from '../../components/shared/PageHeader';
+import apiService from '../../services/api';
 import { LoadingState } from '../../components/shared/LoadingState';
 import { usePermission } from '../../hooks/usePermission';
 import {
@@ -27,6 +28,8 @@ export default function MachineChecklists() {
   const [machines, setMachines] = useState<ChecklistMachine[]>();
   const [failed, setFailed] = useState(false);
   const [divisionId, setDivisionId] = useState<string>();
+  const [departmentId, setDepartmentId] = useState<string>();
+  const [departmentNames, setDepartmentNames] = useState<Record<string, string>>({});
   const [refreshKey, setRefreshKey] = useState(0);
   const [preset, setPreset] = useState<EntryPreset>();
   const [setupPreset, setSetupPreset] = useState<SetupPreset>();
@@ -40,6 +43,18 @@ export default function MachineChecklists() {
     }
   }, []);
   useEffect(() => { void loadMachines(); }, [loadMachines]);
+
+  // Department names for the Department filter (machines carry only the department id).
+  useEffect(() => {
+    let current = true;
+    apiService.get<any>('/departments', { limit: 500 })
+      .then((res: any) => {
+        const list: any[] = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        if (current) setDepartmentNames(Object.fromEntries(list.map((d) => [d.id, d.name || d.departmentName || d.code || ''])));
+      })
+      .catch(() => { /* the filter still lists departments, unnamed */ });
+    return () => { current = false; };
+  }, []);
 
   // Divisions come from the machines the server returned, so they are already limited to the user's access.
   const divisionOptions = useMemo(() => {
@@ -59,16 +74,23 @@ export default function MachineChecklists() {
   const canRecord = CHECKLIST_PERMISSIONS.record.some(p => can(p));
   const canCreateJobCard = can('maintenance.job_card.create');
   const options = divisionOptions.map(({ value, label }) => ({ value, label }));
-  const changeDivision = (id?: string) => setDivisionId(locked ? divisionId : id);
+  const changeDivision = (id?: string) => {
+    const next = locked ? divisionId : id;
+    if (next !== divisionId) setDepartmentId(undefined);
+    setDivisionId(next);
+  };
+  const departmentProps = { departmentId, onDepartmentChange: setDepartmentId, departmentNames };
 
   /** From an empty inspection sheet straight to that machine's checklist in Setup. */
   const configure = (machine: ChecklistMachine, frequency: Frequency) => {
     if (machine.divisionId && !locked) setDivisionId(machine.divisionId);
+    setDepartmentId(machine.departmentId ?? undefined);
     setSetupPreset({ machineId: machine.id, frequency, nonce: Date.now() });
     setTab('setup');
   };
 
   const openInEntry = (log: ChecklistLog) => {
+    setDepartmentId(machines?.find(m => m.id === log.machineId)?.departmentId ?? undefined);
     setPreset({ machineId: log.machineId, divisionId: log.divisionId, frequency: log.frequency, inspectionDate: log.inspectionDate, shift: log.shift, nonce: Date.now() });
     setTab('entry');
   };
@@ -88,12 +110,12 @@ export default function MachineChecklists() {
           {/* Tabs stay mounted so a half-ticked inspection survives a visit to another tab. */}
           <div hidden={tab !== 'entry'}>
             <InspectionEntry machines={machines} divisionId={divisionId} onDivisionChange={changeDivision} divisionOptions={options} locked={locked}
-              canRecord={canRecord} canCreateJobCard={canCreateJobCard} preset={preset}
+              {...departmentProps} canRecord={canRecord} canCreateJobCard={canCreateJobCard} preset={preset}
               onSaved={() => { setRefreshKey(k => k + 1); }} onConfigure={configure} />
           </div>
           <div hidden={tab !== 'setup'}>
             <ChecklistSetup machines={machines} divisionId={divisionId} onDivisionChange={changeDivision} divisionOptions={options} locked={locked}
-              canManage={canManage} onChanged={() => void loadMachines()} preset={setupPreset} />
+              {...departmentProps} canManage={canManage} onChanged={() => void loadMachines()} preset={setupPreset} />
           </div>
           {tab === 'history' && (
             <InspectionHistory machines={machines} divisionId={divisionId} onDivisionChange={changeDivision} divisionOptions={options} locked={locked}

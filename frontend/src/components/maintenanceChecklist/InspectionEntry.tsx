@@ -14,14 +14,19 @@ import {
   type ChecklistItem, type ChecklistLog, type ChecklistMachine, type Frequency, type ItemStatus,
 } from './api';
 import { Callout, InlineLoading, OverallTag, PillSwitch, StatusTicks } from './shared';
+import { ALL_DEPARTMENTS, departmentOptionsFor, machinesIn } from './departments';
 
 export type EntryPreset = { machineId: string; divisionId?: string | null; frequency: Frequency; inspectionDate: string; shift: string; nonce: number };
 type Row = { id: string; sequenceNo: number; title: string; standard: string | null; critical: boolean; retired: boolean };
 type Tick = { status?: ItemStatus; note: string };
 const DATE_FORMAT = 'DD/MM/YYYY';
 
-export function InspectionEntry({ machines, divisionId, onDivisionChange, divisionOptions, locked, canRecord, canCreateJobCard, preset, onSaved, onConfigure }: {
+export function InspectionEntry({ machines, divisionId, onDivisionChange, divisionOptions, locked, canRecord, canCreateJobCard, preset, onSaved, onConfigure, departmentId, onDepartmentChange, departmentNames }: {
   machines: ChecklistMachine[];
+  /** Department filter under Division; undefined means all departments. */
+  departmentId?: string;
+  onDepartmentChange: (id?: string) => void;
+  departmentNames: Record<string, string>;
   divisionId?: string;
   onDivisionChange: (id?: string) => void;
   divisionOptions: Array<{ value: string; label: string }>;
@@ -66,7 +71,8 @@ export function InspectionEntry({ machines, divisionId, onDivisionChange, divisi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preset?.nonce]);
 
-  const divisionMachines = useMemo(() => machines.filter(m => !divisionId || m.divisionId === divisionId), [machines, divisionId]);
+  const departmentOptions = useMemo(() => departmentOptionsFor(machines, divisionId, departmentNames), [machines, divisionId, departmentNames]);
+  const divisionMachines = useMemo(() => machinesIn(machines, divisionId, departmentId, departmentNames), [machines, divisionId, departmentId, departmentNames]);
   const machine = machines.find(m => m.id === machineId);
   useEffect(() => { if (machineId && !divisionMachines.some(m => m.id === machineId)) setMachineId(undefined); }, [divisionMachines, machineId]);
 
@@ -172,9 +178,15 @@ export function InspectionEntry({ machines, divisionId, onDivisionChange, divisi
               allowClear={!locked} onChange={v => onDivisionChange(v)} />
           </label>
           <label>
+            <span className="mc-label">Department</span>
+            <Select aria-label="Department" value={departmentId ?? ''} onChange={v => onDepartmentChange(v || undefined)}
+              options={[{ value: '', label: ALL_DEPARTMENTS }, ...departmentOptions]} showSearch optionFilterProp="label"
+              disabled={!departmentOptions.length} />
+          </label>
+          <label>
             <span className="mc-label">Machine</span>
             <Select aria-label="Machine" showSearch optionFilterProp="label" placeholder="Select a machine" value={machineId}
-              onChange={setMachineId} notFoundContent="No machines in this division"
+              onChange={setMachineId} notFoundContent={departmentId ? 'No machines in this department' : 'No machines in this division'}
               options={divisionMachines.map(m => {
                 const n = m.checkpoints[frequency.toLowerCase() as 'daily' | 'weekly' | 'monthly'];
                 return { value: m.id, label: `${machineLabel(m)}${n ? ` (${n})` : ' — no checkpoints'}` };
