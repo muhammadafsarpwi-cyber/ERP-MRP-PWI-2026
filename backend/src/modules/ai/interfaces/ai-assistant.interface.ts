@@ -111,6 +111,9 @@ export interface GeminiSqlResponse {
   assumption?: string;
   explanation_en?: string;
   explanation_ur?: string;
+  /** Direct answer with {column} placeholders, filled from the returned rows (concise mode). */
+  answer_template_en?: string;
+  answer_template_ur?: string;
   confidence?: number;
   /** Chart hint for the UI payload (validated against actual result columns). */
   chart?: {
@@ -155,6 +158,8 @@ export interface AiAnswer {
   sql: string;
   assumption?: string;
   explanation: { en: string; ur: string };
+  /** 'concise' = `explanation` is the direct 1-3 line answer; rows are shown on request. */
+  responseMode?: 'concise' | 'detailed';
   /** Clickable follow-up choices when status === 'clarification'. */
   clarificationOptions?: string[];
   confidence?: number;

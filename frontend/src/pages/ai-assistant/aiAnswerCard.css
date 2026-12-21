@@ -235,7 +235,61 @@
   font-size: 14px;
   line-height: 1.9;
   text-align: right;
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
   font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Segoe UI', sans-serif;
+}
+
+/* ── Voice language selector (EN / Urdu) — same pills as StoreIssues ──────── */
+
+.ai-voice-lang {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--ai-lang-border);
+  border-radius: 999px;
+  background: var(--ai-lang-track);
+}
+
+.ai-voice-lang > button {
+  min-width: 38px;
+  min-height: 28px;
+  padding: 2px 9px;
+  border: 1px solid var(--ai-lang-border);
+  border-radius: 999px;
+  background: var(--ai-lang-surface);
+  color: var(--ai-lang-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-voice-lang > button[aria-pressed='true'] {
+  background: var(--ai-lang-active);
+  border-color: var(--ai-lang-active);
+  color: var(--ai-lang-active-text);
+  font-weight: 700;
+  box-shadow: var(--ai-lang-shadow);
+}
+
+.ai-voice-lang > button[aria-pressed='false']:hover:not(:disabled) {
+  background: var(--ai-lang-hover);
+  border-color: var(--ai-lang-hover-border);
+  color: var(--ai-lang-hover-text);
+}
+
+.ai-voice-lang > button:focus-visible {
+  outline: 2px solid var(--ai-lang-active);
+  outline-offset: 2px;
+}
+
+.ai-voice-lang > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 /* ── Voice recording indicator (AI Assistant input dock) ──────────────────── */
@@ -251,4 +305,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ai-rec-dot { animation: none; }
+  .ai-voice-lang > button { transition: none; }
 }

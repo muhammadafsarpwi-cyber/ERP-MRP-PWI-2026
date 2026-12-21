@@ -15,6 +15,7 @@ import { UniversalLlmService } from './universal-llm.service';
 import { SchemaCatalogService } from './schema-catalog.service';
 import { SqlGuardService } from './sql-guard.service';
 import { AiCallerAccess } from './ai-access.service';
+import { AiResponseMode, buildConciseAnswer, resolveResponseMode } from '../utils/answer-mode.util';
 
 /** Urdu / Arabic script detection (for the dedicated Urdu explanation block). */
 const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
@@ -32,6 +33,8 @@ export interface AskInput {
   periodLabel?: string;
   /** Preferred response language ('en' default; 'ur' if user requested Urdu/Roman Urdu). */
   language?: 'en' | 'ur';
+  /** Explicit answer length (Show Full Details); otherwise the question's wording decides. */
+  detailLevel?: AiResponseMode;
   mode: 'text' | 'voice';
   /**
    * Caller identity, company and AI permissions (AiAccessService). Required in
@@ -54,7 +57,7 @@ export interface AskInput {
  * Such rankings must use actually dispatched volume (or dispatched value).
  */
 export const TOP_CUSTOMER_RANKING_RE =
-  /\b(top|best|biggest|largest|leading|highest)\b(\s+(\d+|three|five|ten|dispatch(ed)?|sales|selling|sold))*\s+(customers?|clients?)\b|\b(customers?|clients?)\s+rank(ing|ings)?\b/i;
+  /\b(top|best|biggest|largest|leading|highest)\b(\s+(\d+|three|five|ten|dispatch(ed)?|sales|selling|sold))*\s+(customers?|clients?)\b|\b(customers?|clients?)\s+rank(ing|ings)?\b|(ٹاپ|بہترین|سب سے بڑ[اےی])\s+(\S+\s+){0,2}(کسٹمر|گاہک|خریدار)/i;
 
 /**
  * TEXT-TO-SQL ORCHESTRATOR
@@ -143,6 +146,7 @@ export class TextToSqlService {
       maskFinancial,
     };
     const wantsUrdu = input.language === 'ur' || URDU_SCRIPT_RE.test(question);
+    const responseMode = resolveResponseMode(question, input.detailLevel);
 
     let llmMs = 0;
     let lastIssue = '';
@@ -162,6 +166,7 @@ export class TextToSqlService {
             periodLabel: input.periodLabel,
             language: wantsUrdu ? 'ur' : input.language,
             maskFinancial,
+            responseMode,
           }),
           this.buildUserPrompt(question, previousSql, lastIssue),
           0,
@@ -299,6 +304,21 @@ export class TextToSqlService {
         // M7: rows are returned exactly as PostgreSQL produced them. Business
         // exclusions (e.g. our own company never appearing as a customer) are
         // expressed in the SQL itself, so counts, totals and charts always agree.
+        // Concise mode only changes the wording; every row still travels with the
+        // answer, so Show Full Details opens the same result.
+        const direct =
+          responseMode === 'concise'
+            ? buildConciseAnswer({
+                question,
+                sql: validation.sql,
+                columns: execution.columns,
+                rows: execution.rows,
+                truncated: execution.truncated,
+                divisions: fullCatalog.divisions,
+                templateEn: candidate.answer_template_en,
+                templateUr: wantsUrdu ? candidate.answer_template_ur : undefined,
+              })
+            : null;
         answer = {
           status: 'success',
           mode: input.mode,
@@ -308,9 +328,10 @@ export class TextToSqlService {
           sql: validation.sql,
           assumption: candidate.assumption,
           explanation: {
-            en: candidate.explanation_en ?? 'Here are the matching ERP records.',
-            ur: explanationUr,
+            en: direct?.en || (candidate.explanation_en ?? 'Here are the matching ERP records.'),
+            ur: direct?.ur || explanationUr,
           },
+          responseMode: direct?.en ? 'concise' : 'detailed',
           confidence: candidate.confidence,
           columns: execution.columns,
           rows: execution.rows,
@@ -355,6 +376,7 @@ export class TextToSqlService {
       periodLabel?: string;
       language?: 'en' | 'ur';
       maskFinancial?: boolean;
+      responseMode?: AiResponseMode;
     },
   ): string {
     const today = new Date().toISOString().slice(0, 10);
@@ -381,6 +403,28 @@ export class TextToSqlService {
 - Costs, prices, amounts, balances, margins, ledgers and payroll are NOT available to this user and are not in the schema below.
 - Never try to compute or infer money values. If the question is purely financial, set "needs_clarification": true and politely explain in "clarification_question" that financial figures require finance access, offering quantity-based alternatives.`
       : '';
+    const urduTemplateRule =
+      activeScope?.language === 'ur'
+        ? 'Write the same sentence in natural Urdu script in "answer_template_ur", with identical placeholders.'
+        : 'Leave "answer_template_ur" as an empty string.';
+    const responseModeRule =
+      activeScope?.responseMode === 'detailed'
+        ? `# RESPONSE MODE: DETAILED
+- The user asked for full details: return the complete multi-row breakdown (grouped rows or records), not a single total.
+- "explanation_en" may use 2-4 sentences. Leave "answer_template_en" and "answer_template_ur" as empty strings.`
+        : `# RESPONSE MODE: CONCISE (DEFAULT)
+- Answer the exact question in ONE short, direct sentence of at most 25 words, written in "answer_template_en".
+- You cannot see the results, so never write a figure or a name yourself. Use placeholders that the application fills from
+  the returned rows: {column_name} = that column in the FIRST row, {sum:column_name} = total over all rows, {count} = number of rows.
+  Every column in a placeholder MUST be in the SELECT list, spelled exactly as its alias.
+- ${urduTemplateRule}
+- Name the period your SQL covers in the sentence (for example "in December 2026", or "to date" when there is no date filter).
+- Quantities always need their unit: select the uom column and write {uom} next to the figure.
+- "Who / which is the top ..." asks for #1 only: write the sentence about the first row, for example
+  "{customer_name} is the top customer with {dispatched_quantity} {uom} dispatched in December 2026." The SQL still returns the ranking
+  (LIMIT 20), because the application shows only #1 and keeps the rest behind "Show Full Details".
+- For "how much / how many / total" questions return the aggregate, never raw entries. Use COUNT(*) to count records.
+- Keep "explanation_en" to one sentence.`;
 
     return `You are the SQL engine of "PWI ERP", a manufacturing ERP/MRP system (NestJS + PostgreSQL) 
 used by a Pakistani factory with multiple divisions/business units.
@@ -392,6 +436,8 @@ ${languageRule}
 - ${activeDatePrompt}
 
 ${financialRule}
+
+${responseModeRule}
 
 # CURATED REPORT VIEWS (PREFER THESE)
 Tables named ai_v_* (marked [CURATED VIEW — PREFER THIS]) are pre-joined, division-aware reports. Use them first:
@@ -492,7 +538,9 @@ G) "top customers", "customers by sales volume", "customer sales", "client sales
      rank strictly by ACTUAL DISPATCHED volume — SUM(dispatched_quantity) from ai_v_sales_dispatch_lines — or, when the user
      asks about sales value / amount / revenue, SUM(line_total) from the same view. NEVER rank by ordered quantity
      (ai_v_sales_orders) — an unshipped order is not a sale. Keep only customers that really shipped:
-     HAVING SUM(dispatched_quantity) > 0. ORDER BY the dispatched measure DESC, then LIMIT N (default 5).
+     HAVING SUM(dispatched_quantity) > 0. When the user gives a number N, ORDER BY the dispatched measure DESC, LIMIT N.
+     Without a number, list the leader of every unit first so no unit is crowded out:
+     ORDER BY ROW_NUMBER() OVER (PARTITION BY uom ORDER BY SUM(dispatched_quantity) DESC), uom LIMIT 20.
      Quantities are in each item's own unit (uom: GRS, M, KG, PCS …): GROUP BY customer_name, uom and never add
      different units together. Name the columns customer_name, uom, dispatched_quantity, delivery_count.
    • For order balance / pending questions use ai_v_sales_orders and ai_v_sales_deliveries (they carry customer_code and customer_name).
@@ -659,6 +707,8 @@ L) RAW MATERIAL RECEIVING & RAW MATERIAL STOCK BALANCE ("raw material received",
   "assumption": "one line in English",
   "explanation_en": "concise summary strictly in clean professional English only",
   "explanation_ur": "same explanation in natural Urdu script ONLY when Urdu was requested, otherwise empty",
+  "answer_template_en": "CONCISE mode only: one direct sentence with {column} placeholders",
+  "answer_template_ur": "same sentence in Urdu script with the same placeholders ONLY when Urdu was requested, otherwise empty",
   "confidence": 0.0,
   "chart": {
     "chartType": "bar",                  // bar for wise/per-x comparisons, line for time series,
@@ -867,7 +917,7 @@ ${this.catalogService.renderDepartmentsPrompt(catalog, allowedDivisionIds)}`;
           'SHAPE REPAIR REQUIRED: a TOP-CUSTOMER ranking must be ranked by ACTUAL DISPATCHED volume, not ordered volume. ' +
           'Query ai_v_sales_dispatch_lines: SELECT customer_name, uom, SUM(dispatched_quantity) AS dispatched_quantity, ' +
           'COUNT(DISTINCT delivery_number) AS delivery_count ... GROUP BY customer_name, uom HAVING SUM(dispatched_quantity) > 0 ' +
-          'ORDER BY dispatched_quantity DESC LIMIT N (use SUM(line_total) instead when the user asks for sales value). ' +
+          'ORDER BY dispatched_quantity DESC LIMIT N (LIMIT 20 when no number was given; use SUM(line_total) instead when the user asks for sales value). ' +
           "Do NOT use ai_v_sales_orders for the ranking, and omit our own company (customer_name NOT ILIKE '%Pakistan Wire%').",
       },
       {

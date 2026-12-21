@@ -80,6 +80,16 @@ export class AskAiDto {
   @IsString()
   @IsIn(['en', 'ur'], { message: 'language must be en or ur' })
   language?: 'en' | 'ur';
+
+  @ApiPropertyOptional({
+    description:
+      'concise = direct 1-3 line answer, detailed = full breakdown. When omitted, the wording of the question decides.',
+    enum: ['concise', 'detailed'],
+  })
+  @IsOptional()
+  @IsString()
+  @IsIn(['concise', 'detailed'], { message: 'detailLevel must be concise or detailed' })
+  detailLevel?: 'concise' | 'detailed';
 }
 
 export class TranscribeAudioDto {

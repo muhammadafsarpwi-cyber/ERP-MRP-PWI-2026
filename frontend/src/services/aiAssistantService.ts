@@ -75,6 +75,8 @@ export interface AiAnswer {
   sql: string;
   assumption?: string;
   explanation: { en: string; ur: string };
+  /** 'concise': `explanation` is the direct 1-3 line answer; show rows only on request. */
+  responseMode?: 'concise' | 'detailed';
   clarificationOptions?: string[];
   confidence?: number;
   columns: string[];
@@ -139,6 +141,8 @@ export interface AiQuestionScope {
   dateTo?: string;
   periodLabel?: string;
   language?: 'en' | 'ur';
+  /** Omit to let the wording of the question decide. */
+  detailLevel?: 'concise' | 'detailed';
 }
 
 class AiAssistantService {
@@ -158,6 +162,7 @@ class AiAssistantService {
     if (scope?.dateTo) payload.dateTo = scope.dateTo;
     if (scope?.periodLabel) payload.periodLabel = scope.periodLabel;
     if (scope?.language) payload.language = scope.language;
+    if (scope?.detailLevel) payload.detailLevel = scope.detailLevel;
     const res = await apiService.post<AiApiEnvelope<AiAnswer>>('/ai/assistant/query', payload);
     if (!res?.success || !res?.data) {
       throw new Error(res?.message || 'The AI assistant returned an empty response.');

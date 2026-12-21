@@ -68,9 +68,12 @@ import {
   isAiBackendUnavailable,
   AiAnswer,
   AiEmptyStateSuggestion,
+  AiQuestionScope,
 } from '../../services/aiAssistantService';
 import { useVoiceRecorder, blobToBase64 } from '../../hooks/useVoiceRecorder';
-import AiAnswerCard, { chartPalette, renderRichText } from './AiAnswerCard';
+import { useLiveSpeech, isLiveSpeechSupported, joinSpeech, LiveSpeechLanguage } from './useLiveSpeech';
+import { conciseReportText, wantsDetailedAnswer } from './answerMode';
+import AiAnswerCard, { chartPalette, GROSS_CONVERTIBLE_COL_REGEX, renderRichText } from './AiAnswerCard';
 import { AI_TONE, aiToneVars, resolveTone, withAlpha } from './aiTone';
 import { useThemeStore } from '../../theme/themeStore';
 import dayjs from 'dayjs';
@@ -120,6 +123,14 @@ interface ChatMessage {
   backendAnswer?: AiAnswer;
   /** Produced by the offline browser report engine (AI backend unreachable), not live SQL. */
   legacyEngine?: boolean;
+  /** Answered directly in 1-3 lines; the table, chart and exports sit behind Show Full Details. */
+  concise?: boolean;
+  /** The user opened the full details of a concise answer. */
+  expanded?: boolean;
+  /** Short form of an offline report (`text` keeps the full summary). */
+  conciseText?: string;
+  /** What was asked, so Show Full Details can request a breakdown of a single-figure answer. */
+  askRequest?: { question: string; scope: AiQuestionScope };
   auditTrail?: {
     dataSource: string;
     filters: string[];
@@ -291,39 +302,54 @@ const AiAssistantPage: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Continuous MediaRecorder capture → POST /ai/transcribe (Gemini) → text in
-  // the input box for the user to review. Recording never stops on a pause.
+  // Voice input. The browser's live speech engine types into the input box while
+  // the user speaks. Browsers without it (Firefox) record and use POST /ai/transcribe.
+  const {
+    isListening: isLiveListening,
+    isReady: isLiveReady,
+    elapsedSeconds: liveSeconds,
+    start: startLive,
+    stop: stopLive,
+    cancel: cancelLive,
+  } = useLiveSpeech();
+  /** Text already in the input box when dictation started; speech is added after it. */
+  const voiceBaseRef = useRef('');
   const {
     isRecording,
-    elapsedSeconds,
+    elapsedSeconds: recordedSeconds,
     reachedLimit,
     error: recorderError,
     start: startRecording,
     stop: stopRecording,
     cancel: cancelRecording,
   } = useVoiceRecorder();
-  const isListening = isRecording;
+  const isListening = isRecording || isLiveListening;
+  const elapsedSeconds = isLiveListening ? liveSeconds : recordedSeconds;
   const [transcribing, setTranscribing] = useState(false);
   const chatInputRef = useRef<InputRef>(null);
   const formatClock = (secs: number) =>
     `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
 
   // Browser speech-recognition language (Urdu default; persisted per browser).
-  const [voiceLang, setVoiceLang] = useState<'ur-PK' | 'en-US'>(() => {
+  const [voiceLang, setVoiceLang] = useState<LiveSpeechLanguage>(() => {
     try {
       return localStorage.getItem('pwi-ai-voice-lang') === 'en-US' ? 'en-US' : 'ur-PK';
     } catch {
       return 'ur-PK';
     }
   });
-  const toggleVoiceLang = () => {
-    setVoiceLang((prev) => {
-      const next = prev === 'ur-PK' ? 'en-US' : 'ur-PK';
-      try { localStorage.setItem('pwi-ai-voice-lang', next); } catch {}
-      message.info(next === 'ur-PK' ? 'Voice language hint: Urdu with English terms' : 'Voice language hint: English');
-      return next;
-    });
+  const chooseVoiceLang = (next: LiveSpeechLanguage) => {
+    setVoiceLang(next);
+    try { localStorage.setItem('pwi-ai-voice-lang', next); } catch {}
   };
+
+  // Keep the newest dictated words in view (Urdu text scrolls the other way).
+  useEffect(() => {
+    const field = chatInputRef.current?.input;
+    if (!isLiveListening || !field) return;
+    const rtl = getComputedStyle(field).direction === 'rtl';
+    field.scrollLeft = rtl ? -field.scrollWidth : field.scrollWidth;
+  }, [inputText, isLiveListening]);
 
   // Is the Text-to-SQL backend (BYOK Gemini / LLM) configured & active?
   const serverLlmAvailableRef = useRef<boolean | null>(null);
@@ -420,7 +446,6 @@ const AiAssistantPage: React.FC = () => {
     try {
       sessionStorage.setItem('pwi_erp_ai_chat', JSON.stringify(messages));
     } catch {}
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
 
     // Sync active session into sessions list
     if (messages.length > 0) {
@@ -454,6 +479,11 @@ const AiAssistantPage: React.FC = () => {
       });
     }
   }, [messages, loading, currentSessionId, selectedDivisionCode, selectedDepartment]);
+
+  // Follow new messages only; opening the details of an older answer must not move the page.
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, loading, currentSessionId]);
 
   const baseDivisionMeta = useMemo(() => {
     const canonSel = canonicalizeDivisionCode(selectedDivisionCode);
@@ -715,6 +745,9 @@ const AiAssistantPage: React.FC = () => {
               ...m,
               rawIntent: updatedIntent,
               text: report.summaryText,
+              conciseText: m.concise
+                ? conciseReportText(report, updatedIntent, updatedIntent.rawQuery || '') || report.title
+                : undefined,
               reportTitle: report.title,
               kpiCards: report.kpiCards,
               chartData: report.chartData,
@@ -1123,7 +1156,48 @@ const AiAssistantPage: React.FC = () => {
           ? `Voice Answer${dimensionLabel ? ` — ${dimensionLabel}` : ''}`
           : `${dimensionLabel || 'AI Query'} Report`,
       backendAnswer: answer,
+      concise: answer.status === 'success' && answer.responseMode === 'concise',
     };
+  };
+
+  const [detailsLoadingId, setDetailsLoadingId] = useState<string | null>(null);
+
+  /**
+   * Open or close the full result behind a concise answer. The rows already came
+   * with the answer; only a single-figure answer needs a new, detailed query.
+   */
+  const handleToggleDetails = async (msg: ChatMessage) => {
+    const update = (changes: Partial<ChatMessage>) =>
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...changes } : m)));
+
+    if (msg.expanded) {
+      update({ expanded: false });
+      return;
+    }
+    const answer = msg.backendAnswer;
+    if (!answer || answer.rowCount > 1 || !msg.askRequest) {
+      update({ expanded: true });
+      return;
+    }
+    setDetailsLoadingId(msg.id);
+    try {
+      const detailed = await aiAssistantService.askQuestion(msg.askRequest.question, {
+        ...msg.askRequest.scope,
+        detailLevel: 'detailed',
+      });
+      update({
+        expanded: true,
+        askRequest: undefined,
+        // The direct answer stays on top; only the records below it change.
+        ...(detailed.status === 'success'
+          ? { backendAnswer: { ...detailed, explanation: answer.explanation } }
+          : {}),
+      });
+    } catch (err) {
+      message.error(`Full details could not be loaded: ${extractAiErrorMessage(err)}`, 6);
+    } finally {
+      setDetailsLoadingId(null);
+    }
   };
 
   const handleSend = async (customText?: string, overrideCode?: string, overrideDept?: string) => {
@@ -1132,10 +1206,10 @@ const AiAssistantPage: React.FC = () => {
     // On mobile, close the slide-over drawer so the report gets the full screen.
     if (isMobile) setSidebarOpen(false);
 
-    // Send while recording: finish the recording and put the transcript in the
+    // Send while speaking: finish listening and leave the final text in the
     // input box for review — a voice question is never sent unseen.
-    if (isRecording && !customText) {
-      await finishRecording();
+    if (isListening && !customText) {
+      await finishVoice();
       return;
     }
     if (transcribing && !customText) return;
@@ -1336,7 +1410,7 @@ const AiAssistantPage: React.FC = () => {
                   canonicalizeDivisionCode(d.code, d.id) === canonicalizeDivisionCode(intent.divisionCode),
               ) || divMeta;
         try {
-          const answer = await aiAssistantService.askQuestion(query, {
+          const scope: AiQuestionScope = {
             divisionId: resolvedIntentDiv.id === 'ALL' ? 'ALL' : resolvedIntentDiv.id,
             departmentId: deptMeta?.id,
             departmentName: effectiveDept !== 'ALL' ? (deptMeta?.name || effectiveDept) : undefined,
@@ -1344,8 +1418,16 @@ const AiAssistantPage: React.FC = () => {
             dateTo: intent.period.endDate,
             periodLabel: intent.period.label,
             language: voiceLang === 'ur-PK' ? 'ur' : 'en',
-          });
-          setMessages((prev) => [...prev, { ...buildAssistantMessage(answer, effectiveCode), rawIntent: intent }]);
+          };
+          const answer = await aiAssistantService.askQuestion(query, scope);
+          setMessages((prev) => [
+            ...prev,
+            {
+              ...buildAssistantMessage(answer, effectiveCode),
+              rawIntent: intent,
+              askRequest: { question: query, scope },
+            },
+          ]);
           return;
         } catch (aiErr) {
           if (!isAiBackendUnavailable(aiErr)) {
@@ -1373,9 +1455,13 @@ const AiAssistantPage: React.FC = () => {
         divDepartments,
       );
 
+      const shortAnswer = wantsDetailedAnswer(query) ? '' : conciseReportText(report, intent, query);
+
       const botMsg: ChatMessage = {
         id: `b-${Date.now()}`,
         sender: 'assistant',
+        concise: Boolean(shortAnswer),
+        conciseText: shortAnswer || undefined,
         text: report.summaryText,
         timestamp: dayjs().format('hh:mm A'),
         divisionScope: report.divisionScope,
@@ -1428,7 +1514,7 @@ const AiAssistantPage: React.FC = () => {
   };
 
   // ══════════════════════════════════════════════════════════════════════════
-  // VOICE INPUT — continuous recording → Gemini transcription → input box
+  // VOICE INPUT — live browser speech → input box (recording is the fallback)
   // ══════════════════════════════════════════════════════════════════════════
 
   /** Stop the recording, transcribe it and append the text to the input box. */
@@ -1459,25 +1545,59 @@ const AiAssistantPage: React.FC = () => {
       message.success('Transcript added. Review it, then press Send.');
       setTimeout(() => chatInputRef.current?.focus({ cursor: 'end' }), 0);
     } catch (err) {
-      message.error(`Voice transcription failed: ${extractAiErrorMessage(err)}`, 6);
+      const unavailable = (err as { response?: { status?: number } })?.response?.status === 503;
+      message.error(
+        unavailable
+          ? 'This browser cannot type live speech. Open the ERP in Chrome or Edge to use the microphone.'
+          : `The recording could not be converted to text: ${extractAiErrorMessage(err)}`,
+        6,
+      );
     } finally {
       setTranscribing(false);
     }
   };
 
-  /** Mic button: start recording, or stop and transcribe. */
-  const handleMicToggle = async () => {
-    if (loading || transcribing) return;
-    if (isRecording) {
+  /** Stop listening and keep the text in the input box; never sends it. */
+  const finishVoice = async () => {
+    if (!isLiveListening) {
       await finishRecording();
       return;
     }
-    await startRecording();
+    const spoken = await stopLive();
+    if (!spoken) {
+      message.warning('No speech was heard. Check that the right microphone is selected, then try again.');
+      return;
+    }
+    setInputText(joinSpeech(voiceBaseRef.current, spoken));
+    setTimeout(() => chatInputRef.current?.focus({ cursor: 'end' }), 0);
   };
 
-  const handleCancelRecording = () => {
+  /** Mic button: start speaking, or stop. */
+  const handleMicToggle = async () => {
+    if (loading || transcribing) return;
+    if (isListening) {
+      await finishVoice();
+      return;
+    }
+    if (!isLiveSpeechSupported()) {
+      await startRecording();
+      return;
+    }
+    voiceBaseRef.current = inputText;
+    startLive(
+      voiceLang,
+      (spoken) => setInputText(joinSpeech(voiceBaseRef.current, spoken)),
+      (problem) => message.error(problem, 6),
+    );
+  };
+
+  const handleCancelVoice = () => {
+    if (isLiveListening) {
+      cancelLive();
+      setInputText(voiceBaseRef.current);
+      return;
+    }
     cancelRecording();
-    message.info('Recording discarded.');
   };
 
   // Safety limit reached (or the microphone was disconnected): keep what was said.
@@ -2169,7 +2289,7 @@ const AiAssistantPage: React.FC = () => {
                       }}
                     >
                       {/* Report Title Banner */}
-                      {msg.reportTitle && (
+                      {msg.reportTitle && !(msg.concise && !msg.expanded) && (
                         <div
                           style={{
                             display: 'flex',
@@ -2263,8 +2383,18 @@ const AiAssistantPage: React.FC = () => {
                       )}
 
                       {/* Text Summary (renders **bold** and `code` cleanly without raw asterisks) */}
-                      <div style={{ color: msg.sender === 'user' ? token.colorTextLightSolid : (token.colorText) }}>
-                        {msg.sender === 'assistant' ? renderRichText(msg.text) : msg.text}
+                      <div
+                        dir={msg.sender === 'user' ? 'auto' : undefined}
+                        style={{
+                          color: msg.sender === 'user' ? token.colorTextLightSolid : (token.colorText),
+                          ...(msg.concise && !msg.expanded
+                            ? { fontSize: token.fontSizeLG, fontVariantNumeric: 'tabular-nums' }
+                            : {}),
+                        }}
+                      >
+                        {msg.sender === 'assistant'
+                          ? renderRichText((msg.concise && !msg.expanded && msg.conciseText) || msg.text)
+                          : msg.text}
                       </div>
 
                       {/* Inline WhatsApp Formatted Report Box (when requested via chat/voice) */}
@@ -2343,8 +2473,35 @@ const AiAssistantPage: React.FC = () => {
                           answer={msg.backendAnswer}
                           isDark={isDark}
                           uomOverride={uomOverride}
+                          concise={Boolean(msg.concise && !msg.expanded)}
                           onSuggest={handleEmptySuggest}
                         />
+                      )}
+
+                      {msg.concise && (
+                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
+                          <Button
+                            size="small"
+                            aria-expanded={Boolean(msg.expanded)}
+                            loading={detailsLoadingId === msg.id}
+                            disabled={detailsLoadingId !== null && detailsLoadingId !== msg.id}
+                            onClick={() => void handleToggleDetails(msg)}
+                            style={{ fontWeight: 600, color: token.colorPrimaryText, borderColor: token.colorPrimaryBorder }}
+                          >
+                            {msg.expanded ? 'Hide Full Details' : 'Show Full Details'}
+                          </Button>
+                          {!msg.expanded && uomOverride === 'Gross' &&
+                            msg.rawIntent?.requestedUnit !== 'Gross' &&
+                            !/\/\s*144\b/.test(msg.backendAnswer?.sql ?? '') &&
+                            msg.backendAnswer?.columns.some((c) => GROSS_CONVERTIBLE_COL_REGEX.test(c)) && (
+                            <span style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+                              Figure as recorded. Full details show Gross.
+                            </span>
+                          )}
+                          {!msg.expanded && msg.legacyEngine && (
+                            <Tag color="warning" style={{ margin: 0 }}>Offline estimate, not live SQL</Tag>
+                          )}
+                        </div>
                       )}
 
                       {/* Safe Action Card (Write Operations) */}
@@ -2388,7 +2545,7 @@ const AiAssistantPage: React.FC = () => {
                       )}
 
                       {/* Primary Focus: Audited Granular Detailed Ledger Table */}
-                      {msg.tableData && (
+                      {msg.tableData && !(msg.concise && !msg.expanded) && (
                         <div
                           style={{
                             marginTop: 14,
@@ -2446,10 +2603,10 @@ const AiAssistantPage: React.FC = () => {
                       )}
 
                       {/* Chart */}
-                      {msg.chartData && renderChart(msg.chartData)}
+                      {msg.chartData && !(msg.concise && !msg.expanded) && renderChart(msg.chartData)}
 
                       {/* Bottom-Anchored Executive Summary KPI Cards (Quick Reference at End of Document) */}
-                      {msg.kpiCards && msg.kpiCards.length > 0 && (
+                      {msg.kpiCards && msg.kpiCards.length > 0 && !(msg.concise && !msg.expanded) && (
                         <div style={{ marginTop: 18 }}>
                           <div
                             style={{
@@ -2500,7 +2657,7 @@ const AiAssistantPage: React.FC = () => {
                       )}
 
                       {/* Audit Trail & Data Source Transparency Box */}
-                      {msg.auditTrail && (
+                      {msg.auditTrail && !(msg.concise && !msg.expanded) && (
                         <div
                           style={{
                             marginTop: 10,
@@ -2684,18 +2841,20 @@ const AiAssistantPage: React.FC = () => {
                       flexShrink: 0,
                     }}
                   />
-                  <strong style={{ color: token.colorErrorText }}>Recording</strong>
+                  <strong style={{ color: token.colorErrorText }}>{isLiveListening ? 'Listening' : 'Recording'}</strong>
                   <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{formatClock(elapsedSeconds)}</span>
                   {!isMobile && (
                     <span style={{ color: token.colorTextSecondary }}>
-                      Speak in Urdu, English or both. Pauses are fine.
+                      {isLiveListening && !isLiveReady
+                        ? 'Allow the microphone if the browser asks.'
+                        : `Speak in ${voiceLang === 'ur-PK' ? 'Urdu' : 'English'}. Pauses are fine.`}
                     </span>
                   )}
                   <span style={{ flex: 1 }} />
-                  <Button size="small" onClick={handleCancelRecording}>
+                  <Button size="small" onClick={handleCancelVoice}>
                     Cancel
                   </Button>
-                  <Button size="small" type="primary" danger onClick={() => void finishRecording()}>
+                  <Button size="small" type="primary" danger onClick={() => void finishVoice()}>
                     Stop
                   </Button>
                 </>
@@ -2818,7 +2977,9 @@ const AiAssistantPage: React.FC = () => {
               variant="borderless"
               placeholder={
                 isListening
-                  ? `Recording ${formatClock(elapsedSeconds)} — speak freely, then click Stop`
+                  ? isLiveListening
+                    ? 'Listening. Your words appear here as you speak.'
+                    : `Recording ${formatClock(elapsedSeconds)} — speak freely, then click Stop`
                   : transcribing
                   ? 'Transcribing your recording…'
                   : isMobile
@@ -2827,6 +2988,8 @@ const AiAssistantPage: React.FC = () => {
               }
               ref={chatInputRef}
               value={inputText}
+              dir="auto"
+              readOnly={isLiveListening}
               onChange={(e) => setInputText(e.target.value)}
               onPressEnter={(e) => {
                 if (!e.shiftKey) {
@@ -2835,7 +2998,7 @@ const AiAssistantPage: React.FC = () => {
                 }
               }}
               style={{
-                flex: '1 1 0',
+                flex: isMobile ? '1 1 100%' : '1 1 0',
                 minWidth: isMobile ? 0 : 200,
                 order: 4,
                 fontSize: 13.5,
@@ -2845,7 +3008,7 @@ const AiAssistantPage: React.FC = () => {
             />
 
             {/* Sticky Settings Gear Icon (Packs PCS/Gross/Unit toggles, Section pills, & Clear Chat inside the bottom dock) */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, order: 5 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, order: 5, marginInlineStart: 'auto' }}>
             <Popover
               content={renderSettingsPopoverContent()}
               trigger="click"
@@ -2886,32 +3049,49 @@ const AiAssistantPage: React.FC = () => {
               </Tooltip>
             </Popover>
 
-            {/* Voice input: language hint (UR / EN) + continuous recording mic */}
+            {/* Voice input: spoken language (EN / Urdu) + microphone */}
             {canAiVoice && (
               <>
-                <Tooltip
-                  title={
-                    voiceLang === 'ur-PK'
-                      ? 'Voice hint: Urdu with English terms (click for English)'
-                      : 'Voice hint: English (click for Urdu)'
-                  }
+                <div
+                  className="ai-voice-lang"
+                  role="group"
+                  aria-label="Voice language"
+                  style={{
+                    '--ai-lang-track': token.colorFillAlter,
+                    '--ai-lang-border': token.colorBorder,
+                    '--ai-lang-surface': token.colorBgContainer,
+                    '--ai-lang-text': token.colorText,
+                    '--ai-lang-active': token.colorPrimary,
+                    '--ai-lang-active-text': token.colorTextLightSolid,
+                    '--ai-lang-shadow': token.boxShadowSecondary,
+                    '--ai-lang-hover': token.colorPrimaryBg,
+                    '--ai-lang-hover-border': token.colorPrimaryHover,
+                    '--ai-lang-hover-text': token.colorPrimaryText,
+                  } as React.CSSProperties}
                 >
-                  <Button
-                    type="text"
-                    size="small"
-                    onClick={toggleVoiceLang}
-                    disabled={loading || isListening || transcribing}
-                    style={{ fontWeight: 700, fontSize: 12, padding: '0 6px', flexShrink: 0, color: token.colorTextSecondary }}
-                  >
-                    {voiceLang === 'ur-PK' ? 'UR' : 'EN'}
-                  </Button>
-                </Tooltip>
+                  {([['en-US', 'EN', 'Speak in English'], ['ur-PK', 'اردو', 'Speak in Urdu']] as const).map(
+                    ([code, label, hint]) => (
+                      <button
+                        key={code}
+                        type="button"
+                        lang={code}
+                        title={hint}
+                        aria-label={hint}
+                        aria-pressed={voiceLang === code}
+                        disabled={loading || isListening || transcribing}
+                        onClick={() => chooseVoiceLang(code)}
+                      >
+                        {label}
+                      </button>
+                    ),
+                  )}
+                </div>
 
-                <Tooltip title={isListening ? `Stop and transcribe (${formatClock(elapsedSeconds)})` : 'Record a voice question'}>
+                <Tooltip title={isListening ? `Stop listening (${formatClock(elapsedSeconds)})` : 'Speak your question'}>
                   <Button
                     type="text"
                     shape="circle"
-                    aria-label={isListening ? 'Stop recording' : 'Start voice recording'}
+                    aria-label={isListening ? 'Stop listening' : 'Speak your question'}
                     icon={
                       isListening ? (
                         <AudioMutedOutlined style={{ color: token.colorTextLightSolid, fontSize: 16 }} />

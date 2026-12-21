@@ -88,6 +88,7 @@ export class AiAssistantController {
       dateTo: dto.dateTo,
       periodLabel: dto.periodLabel,
       language: dto.language,
+      detailLevel: dto.detailLevel,
       mode: 'text',
       userId: req.user?.id,
       userEmail: req.user?.email,

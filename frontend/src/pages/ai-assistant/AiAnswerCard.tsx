@@ -127,7 +127,7 @@ function formatCell(value: unknown): string {
   return String(value);
 }
 
-const GROSS_CONVERTIBLE_COL_REGEX =
+export const GROSS_CONVERTIBLE_COL_REGEX =
   /\b(total_production|actual_production|actual_quantity|produced_qty|avg_production|target_quantity|total_target|runtime_dynamic_target|calculated_target|target_per_hour|product_scrap_pcs|process_scrap_pcs|scrap_quantity|total_quantity)\b/i;
 
 interface AiAnswerCardProps {
@@ -135,11 +135,13 @@ interface AiAnswerCardProps {
   /** Kept for callers; colours come from theme tokens. */
   isDark?: boolean;
   uomOverride?: string;
+  /** Direct answer only: no table, chart or technical footer. */
+  concise?: boolean;
   /** Clicked an empty-state suggestion — parent decides how to re-ask. */
   onSuggest?: (suggestion: AiEmptyStateSuggestion) => void;
 }
 
-const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, uomOverride, onSuggest }) => {
+const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, uomOverride, concise, onSuggest }) => {
   const { token } = theme.useToken();
   const CHART_COLORS = useMemo(() => chartPalette(token), [token]);
   const { chart, rows, columns, emptyState, status, sql } = answer;
@@ -575,6 +577,15 @@ const AiAnswerCard: React.FC<AiAnswerCardProps> = ({ answer, uomOverride, onSugg
   } as React.CSSProperties;
 
   const chartMeta = chart as AiChartMetadata | undefined;
+
+  if (concise) {
+    const urdu = renderUrdu();
+    return urdu ? (
+      <div className="ai-ans-root" style={rootVars}>
+        {urdu}
+      </div>
+    ) : null;
+  }
 
   return (
     <div className="ai-ans-root" style={rootVars}>
