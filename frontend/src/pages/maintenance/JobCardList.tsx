@@ -8,7 +8,7 @@ import {
   FilePdfOutlined, PrinterOutlined, CaretDownOutlined, ImportOutlined,
   EyeOutlined, DeleteOutlined, PlayCircleOutlined, CheckCircleOutlined, TeamOutlined,
   AppstoreOutlined, ToolOutlined, AuditOutlined, RollbackOutlined,
-  EditOutlined, StopOutlined, CloseCircleOutlined, UndoOutlined, ClockCircleOutlined, UnorderedListOutlined, TableOutlined,
+  EditOutlined, StopOutlined, CloseCircleOutlined, UndoOutlined, ClockCircleOutlined, UnorderedListOutlined,
   ShopOutlined, ApartmentOutlined, BuildOutlined, FlagOutlined, CalendarOutlined, ClearOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -39,6 +39,7 @@ import { JobCardWorkflowModal, WorkflowModalMode } from './JobCardWorkflowModal'
 import { EditJobCardModal } from './EditJobCardModal';
 import { JobCardCreate } from './JobCardCreate';
 import { maintenanceCache } from './maintenanceCache';
+import { BOARD_COLUMNS, JobCardBoard, JobCardBoardStyles, JobCardViewSwitch, type BoardAction, type BoardColumnKey, type JobCardViewMode } from './JobCardBoard';
 import './maintTheme.css';
 
 const { Text } = Typography;
@@ -396,15 +397,15 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
   const [machines, setMachines] = useState<OrgOption[]>([]);
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768);
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
-  const [viewMode, setViewMode] = useState<'table' | 'cards'>(() => {
+  const [viewMode, setViewMode] = useState<JobCardViewMode>(() => {
     try {
       const saved = typeof window !== 'undefined' ? localStorage.getItem('erp_job_card_view_mode') : null;
-      if (saved === 'cards' || saved === 'table') return saved;
+      if (saved === 'cards' || saved === 'table' || saved === 'board') return saved;
     } catch {}
-    return 'table';
+    return 'board';
   });
 
-  const handleViewModeChange = useCallback((mode: 'table' | 'cards') => {
+  const handleViewModeChange = useCallback((mode: JobCardViewMode) => {
     setViewMode(mode);
     try {
       localStorage.setItem('erp_job_card_view_mode', mode);
@@ -1472,6 +1473,48 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
   const canComplete = can(USER_PERMISSIONS.complete);
   const canVerify = can(USER_PERMISSIONS.verify) || can(USER_PERMISSIONS.approve);
 
+  // Board column totals use the same filters as the list, so they cover every page and match the tiles.
+  const [boardCounts, setBoardCounts] = useState<Record<BoardColumnKey, number>>({ open: 0, progress: 0, review: 0, done: 0 });
+  useEffect(() => {
+    if (viewMode !== 'board') return;
+    let current = true;
+    const base: Record<string, any> = { page: 1, limit: 1 };
+    for (const key of ['companyId', 'divisionId', 'sectionId', 'assignedDepartmentId', 'machineId'] as const) {
+      const value = filters[key];
+      if (value && UUID_RE.test(String(value))) base[key] = value;
+    }
+    if (filters.priority) base.priority = filters.priority;
+    if (filters.maintenanceType) base.maintenanceType = filters.maintenanceType;
+    if (filters.dateFrom) base.dateFrom = filters.dateFrom;
+    if (filters.dateTo) base.dateTo = filters.dateTo;
+    if (filters.search) base.search = filters.search;
+    const chosen = filters.statuses || [];
+    Promise.all(BOARD_COLUMNS.map(async col => {
+      const statuses = chosen.length ? col.statuses.filter(st => chosen.includes(st)) : [...col.statuses];
+      if (!statuses.length) return [col.key, 0] as const;
+      try {
+        const res: any = await apiService.get<any>(JOB_CARD_BASE, { ...base, statuses: statuses.join(',') });
+        return [col.key, Number(res?.total ?? res?.data?.total) || 0] as const;
+      } catch {
+        return [col.key, 0] as const;
+      }
+    })).then(entries => { if (current) setBoardCounts(Object.fromEntries(entries) as Record<BoardColumnKey, number>); });
+    return () => { current = false; };
+    // `rows` refreshes the totals after every reload, including after a workflow action.
+  }, [viewMode, filters, rows]);
+
+  /** The one next step shown on a board tile; the same workflow windows as the list. */
+  const boardActionFor = (r: JobCard): BoardAction | null => {
+    const st = r.currentStatus;
+    if (['OPEN', 'ASSIGNED'].includes(st)) return canStart ? { label: 'Start', mode: 'start', run: () => openStartModalForCard(r) } : null;
+    if (['IN_PROGRESS', 'ON_HOLD', 'WAITING_FOR_PARTS'].includes(st)) return canComplete ? { label: 'Complete', mode: 'complete', run: () => openCloseModalForCard(r) } : null;
+    if (st === 'PENDING_VERIFICATION' || st === 'VERIFIED') return canVerify ? { label: 'Review', mode: 'review', run: () => setWorkflowModal({ open: true, mode: 'review', card: r }) } : null;
+    const next = nextActionOf(r);
+    if (!next) return null;
+    if (st === 'REJECTED') return { label: 'Rework', mode: 'rework', run: () => setWorkflowModal({ open: true, mode: 'rework', card: r }) };
+    return { label: next.label, mode: 'other', run: () => { void runQuick(r, next); } };
+  };
+
   const onHeaderStartJob = useCallback(() => {
     if (selectedRowKeys.length === 1) {
       const card = rows.find(r => r.id === selectedRowKeys[0]);
@@ -2111,26 +2154,8 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
           />
         </Col>
         <Col>
-          <div className="jc-view-switcher" role="group" aria-label="View Mode Switcher">
-            <button
-              type="button"
-              className={`jc-view-toggle-btn ${viewMode === 'table' ? 'is-active' : ''}`}
-              onClick={() => handleViewModeChange('table')}
-              aria-pressed={viewMode === 'table'}
-            >
-              <TableOutlined style={{ fontSize: 13 }} />
-              <span>Table View</span>
-            </button>
-            <button
-              type="button"
-              className={`jc-view-toggle-btn ${viewMode === 'cards' ? 'is-active' : ''}`}
-              onClick={() => handleViewModeChange('cards')}
-              aria-pressed={viewMode === 'cards'}
-            >
-              <AppstoreOutlined style={{ fontSize: 13 }} />
-              <span>Card View</span>
-            </button>
-          </div>
+          <JobCardBoardStyles />
+          <JobCardViewSwitch value={viewMode} onChange={handleViewModeChange} />
         </Col>
         {viewMode === 'table' && (
           <Col>
@@ -2381,7 +2406,9 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
         />
       ) : (
         <>
-          {viewMode === 'cards' ? (
+          {viewMode === 'board' ? (
+            <JobCardBoard rows={displayRows} counts={boardCounts} actionFor={boardActionFor} onView={openViewModal} machineOf={machineDisplay} />
+          ) : viewMode === 'cards' ? (
             renderCardGrid()
           ) : (
             <ERPTable
@@ -2426,14 +2453,14 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
               onEmptyAction={() => setCreateModalOpen(true)}
             />
           )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, justifyContent: 'space-between', flexWrap: 'wrap', padding: '12px 16px', marginTop: viewMode === 'cards' ? 12 : 0, background: viewMode === 'cards' ? token.colorBgContainer : undefined, borderRadius: viewMode === 'cards' ? 12 : 0, border: viewMode === 'cards' ? `1px solid ${token.colorBorderSecondary}` : undefined, borderTop: viewMode === 'table' ? '1px solid var(--theme-border)' : undefined }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, justifyContent: 'space-between', flexWrap: 'wrap', padding: '12px 16px', marginTop: viewMode !== 'table' ? 12 : 0, background: viewMode !== 'table' ? token.colorBgContainer : undefined, borderRadius: viewMode !== 'table' ? 12 : 0, border: viewMode !== 'table' ? `1px solid ${token.colorBorderSecondary}` : undefined, borderTop: viewMode === 'table' ? '1px solid var(--theme-border)' : undefined }}>
             <div>
               <span style={{ fontSize: 13, color: 'var(--theme-text-secondary, #64748b)' }}>
                 Showing <strong style={{ color: 'var(--theme-text, #1e293b)' }}>{displayRows.length}</strong> of <strong style={{ color: 'var(--theme-text, #1e293b)' }}>{total}</strong> job cards
               </span>
             </div>
             <Space size="middle">
-              <Space size={6}><span style={{ fontSize: 13, color: 'var(--theme-text-secondary, #64748b)' }}>{viewMode === 'cards' ? 'Cards per page:' : 'Rows per page:'}</span>
+              <Space size={6}><span style={{ fontSize: 13, color: 'var(--theme-text-secondary, #64748b)' }}>{viewMode !== 'table' ? 'Cards per page:' : 'Rows per page:'}</span>
                 <Select size="small" value={pageSize} onChange={v => { setPage(1); setPageSize(v); }} options={PAGE_SIZE_OPTIONS.map(v => ({ value: v, label: String(v) }))} style={{ width: 90 }} />
               </Space>
               <Pagination current={page} pageSize={pageSize} total={total} onChange={setPage} showSizeChanger={false} showLessItems />
