@@ -12,6 +12,7 @@ import dashboardService, { type FilterOption } from '../../services/dashboardSer
 import {
   datePKT, divisions, loadMaintenance, periodRange, PERIODS, summarize, type Division, type Filters, type Period, type Snapshot,
 } from '../../components/maintenanceDashboard/model';
+import { StatusStrip } from '../../components/maintenanceDashboard/StatusStrip';
 import { KpiStrip } from '../../components/maintenanceDashboard/KpiStrip';
 import { CategoryChart, MachineChart, MixChart, WorkloadChart } from '../../components/maintenanceDashboard/Charts';
 import { TrendChart } from '../../components/maintenanceDashboard/TrendChart';
@@ -95,9 +96,10 @@ function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [applied, divisionId, scopeIds]);
 
-  const jobCardsFor = useCallback((machineId?: string) => {
+  const jobCardsFor = useCallback((machineId?: string, statuses?: readonly string[]) => {
     const params = new URLSearchParams();
     if (machineId) params.set('machineId', machineId);
+    if (statuses?.length) params.set('statuses', statuses.join(','));
     if (divisionId) params.set('divisionId', divisionId);
     const q = params.toString();
     navigate(q ? `${JOB_CARDS}?${q}` : JOB_CARDS);
@@ -140,6 +142,9 @@ function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll
         .md-2027 .md-surface>.ant-card-body{padding:20px}
         .md-2027 .md-panel{overflow:hidden;border-radius:16px}
         .md-2027 .md-between{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+        .md-2027 .md-filters{position:sticky;top:0;z-index:5;box-shadow:${t.boxShadowTertiary}}
+        .md-2027 .md-filters>.ant-card-body{padding:16px 20px}
+        .md-2027 .md-filterbar .ant-select,.md-2027 .md-filterbar .ant-picker{width:100%}
         .md-2027 .md-filterbar{display:grid;grid-template-columns:minmax(230px,1.3fr) minmax(170px,.9fr) minmax(150px,.8fr) minmax(150px,.8fr) auto;align-items:end;gap:16px}
         .md-2027 .md-filterbar label{display:grid;gap:6px;min-width:0}
         .md-2027 .md-filterbar .ant-picker,.md-2027 .md-filterbar .ant-select{width:100%}
@@ -211,15 +216,8 @@ function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll
         @media(max-width:680px){.md-2027 .md-kpis,.md-2027 .md-filterbar,.md-2027 .md-queues,.md-2027 .md-mix{grid-template-columns:minmax(0,1fr)}.md-2027 .md-surface>.ant-card-body{padding:16px}.md-2027 .md-tr{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 80px}.md-2027 .md-tr>:nth-child(n+4){display:none}}
       `}</style>
 
-      <Card className="md-surface">
-        <div className="md-between" style={{ marginBottom: t.marginLG }}>
-          <Button type="primary" icon={<UnorderedListOutlined />} onClick={() => jobCardsFor()}>Maintenance Job Cards</Button>
-          <Space wrap>
-            <Button icon={<FileExcelOutlined />} disabled={blocked} loading={exporting === 'excel'} onClick={() => download('excel')}>Export Excel</Button>
-            <Button icon={<FilePdfOutlined />} disabled={blocked} loading={exporting === 'pdf'} onClick={() => download('pdf')}>Export PDF</Button>
-            <Button icon={<PrinterOutlined />} disabled={blocked} loading={exporting === 'print'} onClick={() => download('print')}>Print View</Button>
-          </Space>
-        </div>
+      {/* Filter bar sits right under the title and stays in view while the page scrolls. */}
+      <Card className="md-surface md-filters" aria-label="Dashboard filters">
         <div className="md-filterbar">
           <label>
             <span className="md-label">Division{locked && <Tooltip title="Your access is limited to this division."> · <LockOutlined /> Single-Division Lock</Tooltip>}</span>
@@ -270,6 +268,17 @@ function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll
         <Alert showIcon type="error" message="Unable to load maintenance data. Use Apply Filters to retry." />
       ) : <>
         {snapshot.warnings.map(w => <Alert key={w} type="warning" showIcon message={w} />)}
+        <StatusStrip cards={snapshot.cards}
+          periodText={`${snapshot.filters.division === 'All' ? 'All Divisions' : divisions[snapshot.filters.division]} · ${snapshot.filters.period} · ${showRange(snapshot.from, snapshot.to)}`}
+          openJobCards={statuses => jobCardsFor(undefined, statuses)}
+          actions={
+            <Space wrap>
+              <Button type="primary" icon={<UnorderedListOutlined />} onClick={() => jobCardsFor()}>Maintenance Job Cards</Button>
+              <Button icon={<FileExcelOutlined />} disabled={blocked} loading={exporting === 'excel'} onClick={() => download('excel')}>Export Excel</Button>
+              <Button icon={<FilePdfOutlined />} disabled={blocked} loading={exporting === 'pdf'} onClick={() => download('pdf')}>Export PDF</Button>
+              <Button icon={<PrinterOutlined />} disabled={blocked} loading={exporting === 'print'} onClick={() => download('print')}>Print View</Button>
+            </Space>
+          } />
         <KpiStrip summary={summary} />
         {!snapshot.cards.length && !snapshot.open.length ? (
           <Card className="md-surface"><Empty description="No job cards for these filters." /></Card>
