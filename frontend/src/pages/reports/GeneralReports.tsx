@@ -1,4 +1,5 @@
 import { LiveReport } from './LiveReport';
+import OperatorTallyModal from '../../components/reports/OperatorTallyModal';
 import { LiveId, reportNames } from './liveReportModel';
 import { readPages } from './reportData';
 import { activeDivisions, reportDivisions, rowDivision } from './reportDivisions';
@@ -1453,6 +1454,7 @@ function ReportWorkspace({ scope, can }: {
   }, [deptFilteredProduction, filteredProduction, machineDeptFilter]);
 
   // Top 5 Real Machine Operators Ranking (Reactive to active department, excludes clerks/helpers)
+  const [tallyOperator, setTallyOperator] = useState<string | null>(null);
   const topOperators = useMemo(() => {
     const excludedNames = ['rizwan', 'clerk', 'entry', 'afsar', 'supervisor', 'admin', 'junaid', 'helper'];
     const sourceList = machineDeptFilter === 'all' ? filteredProduction : deptFilteredProduction;
@@ -3535,7 +3537,31 @@ function ReportWorkspace({ scope, can }: {
                 </div>
 
                 {/* Right: Operator Ranking & Output Benchmark */}
-                <div className="reports-exec-card">
+                {tallyOperator && (
+                  <OperatorTallyModal
+                    operator={tallyOperator}
+                    entries={deptFilteredProduction}
+                    scope={[activeDivisionObj.name, machineDeptFilter === 'all' ? 'All Departments' : machineDeptFilter,
+                      fromDate || toDate ? (fromDate?.format('DD/MM/YYYY') ?? 'Start') + ' – ' + (toDate?.format('DD/MM/YYYY') ?? 'Present') : 'All Records',
+                      tableSearchText && 'Search: ' + tableSearchText].filter(Boolean).join(' · ')}
+                    onClose={() => setTallyOperator(null)}
+                    canPrint={canPrintReports}
+                    canExport={canExportReports}
+                  />
+                )}
+                <div className="reports-exec-card" style={{ containerType: 'inline-size', minWidth: 0 }}>
+                  <style>{`
+                    .operator-history-row { grid-template-columns: 32px minmax(128px, 145px) 1fr auto; }
+                    @container (max-width: 355px) {
+                      .operator-history-row { grid-template-columns: 28px minmax(0, 1fr) auto; }
+                      .operator-history-row .reports-exec-mbar-track { grid-row: 2; grid-column: 1 / -1; }
+                      .operator-history-row > span:last-child { flex-direction: column; }
+                    }
+                    .operator-history-row:hover, .operator-history-row:focus-visible {
+                      box-shadow: inset 0 0 0 1px var(--report-colorPrimary);
+                      background: var(--report-colorPrimaryBg) !important;
+                    }
+                  `}</style>
                   <div className="reports-exec-card-header" style={{ flexWrap: 'wrap', gap: 6 }}>
                     <span className="reports-exec-card-title">
                       Operator Ranking &amp; Output Benchmark
@@ -3570,10 +3596,16 @@ function ReportWorkspace({ scope, can }: {
                             key={op.operator}
                             title={`#${op.rank} ${op.operator} (${op.department}): ${op.gross.toLocaleString()} GRS (${op.totalActual.toLocaleString()} PCS) · ${op.sharePct.toFixed(1)}% of total dept output · ${op.entries} entries`}
                           >
-                            <div
+                            <button
+                              type="button"
+                              className="operator-history-row"
+                              aria-haspopup="dialog"
+                              aria-label={'View Date-Wise History for ' + op.operator}
+                              onClick={() => setTallyOperator(op.operator)}
                               style={{
+                                cursor: 'pointer', width: '100%', textAlign: 'left', font: 'inherit',
+                                transition: 'background 160ms, box-shadow 160ms',
                                 display: 'grid',
-                                gridTemplateColumns: '32px minmax(115px, 145px) 1fr auto',
                                 alignItems: 'center',
                                 gap: 10,
                                 padding: '6px 8px',
@@ -3602,7 +3634,7 @@ function ReportWorkspace({ scope, can }: {
                               </span>
 
                               {/* Operator Name + Dept (Zero overlap) */}
-                              <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                                 <span
                                   style={{
                                     fontSize: 12,
@@ -3618,21 +3650,23 @@ function ReportWorkspace({ scope, can }: {
                                 <span style={{ fontSize: 10, color: 'var(--report-colorTextSecondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                   {op.department} · {op.totalActual.toLocaleString()} PCS
                                 </span>
-                              </div>
+                                <span style={{ fontSize: 11, fontWeight: 600, color: token.colorPrimaryText }}>View Date-Wise History</span>
+                              </span>
 
                               {/* Proportional Progress Bar */}
-                              <div className="reports-exec-mbar-track">
-                                <div
+                              <span className="reports-exec-mbar-track">
+                                <span
                                   className="reports-exec-mbar-fill"
                                   style={{
+                                    display: 'block',
                                     width: `${barPct}%`,
                                     background: style.bar,
                                   }}
                                 />
-                              </div>
+                              </span>
 
                               {/* Quantity in GRS + Share/Efficiency % */}
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                                 <span
                                   style={{
                                     fontSize: 11.5,
@@ -3658,8 +3692,8 @@ function ReportWorkspace({ scope, can }: {
                                 >
                                   {op.sharePct.toFixed(1)}%
                                 </span>
-                              </div>
-                            </div>
+                              </span>
+                            </button>
                           </Tooltip>
                         );
                       });
