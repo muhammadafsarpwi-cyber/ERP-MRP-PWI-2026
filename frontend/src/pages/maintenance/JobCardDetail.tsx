@@ -9,7 +9,8 @@ import { usePermission } from '../../hooks/usePermission';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { JOB_CARD_BASE, JOB_CARD_FLOW, NEXT_ACTION_LABEL, STATUS_DESCRIPTION,
   JobCard, OrgOption, uuidRowsOf, rowsOf, errorText, label, categoryLabel, ACTION_MAP } from './jobCards.types';
-import { isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { JobCardField, JobCardSheetBody, isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
 import { MachineProfilePanel } from './MachineProfilePanel';
 import { SparePartsPanel } from './SparePartsPanel';
 import { confirmJobCardCost } from './jobCardCost';
@@ -502,14 +503,16 @@ export const JobCardDetail: React.FC = () => {
       </Col>
     </Row>
 
-    <Modal title="Edit job card" open={editOpen} confirmLoading={busy} onCancel={() => setEditOpen(false)} onOk={() => editForm.submit()} forceRender>
-      <Form form={editForm} layout="vertical" onFinish={saveEdit}>
-        <Form.Item name="complaint" label="Complaint" rules={[{ required: true }]}><Input.TextArea rows={3} /></Form.Item>
-        <Form.Item name="complaintCategoryId" label="Complaint category"><Select allowClear options={categories.map(category => ({ value: category.id, label: category.name || category.code || 'Unnamed complaint category' }))} /></Form.Item>
-        <Form.Item name="assignedDepartmentId" label="Department"><Select allowClear options={departments.map(department => ({ value: department.id, label: department.name || department.code || 'Unnamed department' }))} /></Form.Item>
-        <Form.Item name="description" label="Description"><Input.TextArea rows={3} /></Form.Item>
-      </Form>
-    </Modal>
+    <EngineeringSheetModal width={800} height={560} title="Edit Job Card" okText="Save Changes" open={editOpen} confirmLoading={busy} onCancel={() => setEditOpen(false)} onOk={() => editForm.submit()} forceRender>
+      <JobCardSheetBody>
+        <Form className="jc-form-grid" form={editForm} layout="vertical" onFinish={saveEdit}>
+          <JobCardField name="complaint" label="Complaint" rules={[{ required: true }]}><Input.TextArea rows={3} /></JobCardField>
+          <Form.Item name="complaintCategoryId" label="Complaint category"><Select allowClear options={categories.map(category => ({ value: category.id, label: category.name || category.code || 'Unnamed complaint category' }))} /></Form.Item>
+          <Form.Item name="assignedDepartmentId" label="Department"><Select allowClear options={departments.map(department => ({ value: department.id, label: department.name || department.code || 'Unnamed department' }))} /></Form.Item>
+          <Form.Item name="description" label="Description"><Input.TextArea rows={3} /></Form.Item>
+        </Form>
+      </JobCardSheetBody>
+    </EngineeringSheetModal>
     <Modal title="Assign technicians" open={assignOpen} confirmLoading={busy} onCancel={() => setAssignOpen(false)} onOk={() => assignForm.submit()}>
       <Form form={assignForm} layout="vertical" onFinish={async values => {
         const technicianIds: string[] = (values.technicianIds || []).map((v: string) => String(v).trim()).filter(Boolean);
@@ -544,7 +547,7 @@ export const JobCardDetail: React.FC = () => {
     <Modal title={prompt?.title} open={!!prompt} confirmLoading={busy} onCancel={() => setPrompt(null)} onOk={confirm} okText={prompt?.action.label} okButtonProps={{ danger: prompt?.action.endpoint === 'reject' }}>
       <Input.TextArea rows={3} placeholder={prompt?.placeholder} value={remarkValue} onChange={e => setRemarkValue(e.target.value)} autoFocus />
     </Modal>
-    <Modal
+    <EngineeringSheetModal width={800} height={560}
       title={`Start Job — ${card.jobCardNo || 'Job Card'}`}
       open={startOpen}
       confirmLoading={busy}
@@ -552,74 +555,77 @@ export const JobCardDetail: React.FC = () => {
       onOk={() => startForm.submit()}
       okText="Start Job"
     >
-      <Form form={startForm} layout="vertical" onFinish={submitStart}>
-        <Alert
-          type="info"
-          showIcon
-          icon={<PlayCircleFilled />}
-          style={{ marginBottom: 16 }}
-          message="Waiting time"
-          description={<>Opened: <Typography.Text strong>{fmtDt(card.requestedAt || card.createdAt)}</Typography.Text><span style={{ margin: '0 8px' }}>·</span>Waiting: <Typography.Text strong>{durText(card.requestedAt || card.createdAt, card.startedAt ? new Date(card.startedAt).getTime() : Date.now())}</Typography.Text></>}
-        />
-        <Form.Item
-          name="technicianIds"
-          label="Assigned Technicians"
-          extra="Select one or more technicians (primary is selected first)."
-          rules={[{ required: true, message: 'Select at least one technician' }]}
-        >
-          <Select
-            mode="multiple"
-            placeholder="Search technician by name, employee ID or skill..."
-            loading={assignLoading}
-            showSearch
-            optionFilterProp="label"
-            maxTagCount="responsive"
-            options={technicianOptions.map((t: any) => ({
-              value: t.id,
-              label: `${t.technicianName} — ${t.employeeId}${t.skill ? ` — ${t.skill}` : ''}`,
-            }))}
+      <JobCardSheetBody>
+        <Form className="jc-form-grid" form={startForm} layout="vertical" onFinish={submitStart}>
+          <Alert
+            type="info"
+            showIcon
+            icon={<PlayCircleFilled />}
+            style={{ marginBottom: 16 }}
+            message="Waiting time"
+            description={<>Opened: <Typography.Text strong>{fmtDt(card.requestedAt || card.createdAt)}</Typography.Text><span style={{ margin: '0 8px' }}>·</span>Waiting: <Typography.Text strong>{durText(card.requestedAt || card.createdAt, card.startedAt ? new Date(card.startedAt).getTime() : Date.now())}</Typography.Text></>}
           />
-        </Form.Item>
-        <Form.Item name="teamCode" label="Maintenance Team">
-          <Select allowClear showSearch optionFilterProp="label" placeholder="Select a team (optional)" options={teamOptions.map(t => ({ value: t.code, label: t.name ? `${t.name}${t.code ? ` (${t.code})` : ''}` : (t.code || 'Unnamed team') }))} />
-        </Form.Item>
-        <Form.Item name="remarks" label="Initial Remarks">
-          <Input.TextArea rows={3} placeholder="Initial remarks for the technician(s)... (optional)" />
-        </Form.Item>
-      </Form>
-    </Modal>
-    <Modal
+          <JobCardField
+            name="technicianIds"
+            label="Assigned Technicians"
+            extra="Select one or more technicians (primary is selected first)."
+            rules={[{ required: true, message: 'Select at least one technician' }]}
+          >
+            <Select
+              mode="multiple"
+              placeholder="Search technician by name, employee ID or skill..."
+              loading={assignLoading}
+              showSearch
+              optionFilterProp="label"
+              maxTagCount="responsive"
+              options={technicianOptions.map((t: any) => ({
+                value: t.id,
+                label: `${t.technicianName} — ${t.employeeId}${t.skill ? ` — ${t.skill}` : ''}`,
+              }))}
+            />
+          </JobCardField>
+          <Form.Item name="teamCode" label="Maintenance Team">
+            <Select allowClear showSearch optionFilterProp="label" placeholder="Select a team (optional)" options={teamOptions.map(t => ({ value: t.code, label: t.name ? `${t.name}${t.code ? ` (${t.code})` : ''}` : (t.code || 'Unnamed team') }))} />
+          </Form.Item>
+          <Form.Item name="remarks" label="Initial Remarks">
+            <Input.TextArea rows={3} placeholder="Initial remarks for the technician(s)... (optional)" />
+          </Form.Item>
+        </Form>
+      </JobCardSheetBody>
+    </EngineeringSheetModal>
+    <EngineeringSheetModal width={800} height={760}
       title={`Close Job — ${card.jobCardNo || 'Job Card'}`}
       open={completeOpen}
       confirmLoading={busy}
       onCancel={() => setCompleteOpen(false)}
       onOk={() => completeForm.submit()}
       okText="Close Job"
-      width={720}
     >
-      <Form form={completeForm} layout="vertical" onFinish={submitComplete}>
-        <Card size="small" title="Time Summary" style={{ marginBottom: 16 }}>
-          <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
-            <Descriptions.Item label="Opened">{fmtDt(card.requestedAt || card.createdAt)}</Descriptions.Item>
-            <Descriptions.Item label="Started">{fmtDt(card.startedAt)}</Descriptions.Item>
-            <Descriptions.Item label="Waiting Time">{durText(card.requestedAt || card.createdAt, card.startedAt ? new Date(card.startedAt).getTime() : Date.now())}</Descriptions.Item>
-            <Descriptions.Item label="Working Time">{durText(card.startedAt || card.requestedAt || card.createdAt, Date.now())}</Descriptions.Item>
-            <Descriptions.Item label="Total Downtime">{durText(card.downtimeStart || card.startedAt || card.requestedAt || card.createdAt, Date.now())}</Descriptions.Item>
-            <Descriptions.Item label="Department">{card.machine?.department?.name || card.assignedDepartment?.name || '—'}</Descriptions.Item>
-            <Descriptions.Item label="Breakdown Type"><Tag color={card.maintenanceType === 'BREAKDOWN' ? 'red' : card.maintenanceType === 'PREVENTIVE' ? 'green' : card.maintenanceType === 'EMERGENCY' ? 'volcano' : 'blue'}>{label(card.maintenanceType)}</Tag></Descriptions.Item>
-          </Descriptions>
-        </Card>
-        <Row gutter={16}>
-          <Col xs={24} md={12}><Form.Item name="rootCauseCategoryId" label="Root Cause Category"><Select allowClear showSearch optionFilterProp="label" placeholder="Select root cause category" options={rootCategories.map(c => ({ value: c.id, label: categoryLabel(c) }))} notFoundContent="No root cause categories available" /></Form.Item></Col>
-          <Col xs={24} md={12}><Form.Item name="failureCategoryId" label="Failure Category"><Select allowClear showSearch optionFilterProp="label" placeholder="Select failure category" options={failureCategories.map(c => ({ value: c.id, label: categoryLabel(c) }))} notFoundContent="No failure categories available" /></Form.Item></Col>
-        </Row>
-        <Form.Item name="diagnosis" label="Root Cause" rules={[{ required: true, message: 'Describe the root cause of the fault' }]}><Input.TextArea rows={2} placeholder="Describe the root cause of the fault..." /></Form.Item>
-        <Form.Item name="correctiveAction" label="Corrective Action" rules={[{ required: true, message: 'Describe the corrective action taken' }]}><Input.TextArea rows={2} placeholder="Describe the corrective action taken..." /></Form.Item>
-        <Form.Item name="preventiveAction" label="Preventive Action"><Input.TextArea rows={2} placeholder="Preventive measures taken (optional)..." /></Form.Item>
-        <Form.Item name="remarks" label="Final Remarks"><Input.TextArea rows={2} placeholder="Final remarks / summary (optional)" /></Form.Item>
-        <Alert type="info" showIcon message="Spare parts used are recorded in the Parts tab where supported." />
-      </Form>
-    </Modal>
+      <JobCardSheetBody>
+        <Form className="jc-form-grid" form={completeForm} layout="vertical" onFinish={submitComplete}>
+          <Card size="small" title="Time Summary" style={{ marginBottom: 16 }}>
+            <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
+              <Descriptions.Item label="Opened">{fmtDt(card.requestedAt || card.createdAt)}</Descriptions.Item>
+              <Descriptions.Item label="Started">{fmtDt(card.startedAt)}</Descriptions.Item>
+              <Descriptions.Item label="Waiting Time">{durText(card.requestedAt || card.createdAt, card.startedAt ? new Date(card.startedAt).getTime() : Date.now())}</Descriptions.Item>
+              <Descriptions.Item label="Working Time">{durText(card.startedAt || card.requestedAt || card.createdAt, Date.now())}</Descriptions.Item>
+              <Descriptions.Item label="Total Downtime">{durText(card.downtimeStart || card.startedAt || card.requestedAt || card.createdAt, Date.now())}</Descriptions.Item>
+              <Descriptions.Item label="Department">{card.machine?.department?.name || card.assignedDepartment?.name || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Breakdown Type"><Tag color={card.maintenanceType === 'BREAKDOWN' ? 'red' : card.maintenanceType === 'PREVENTIVE' ? 'green' : card.maintenanceType === 'EMERGENCY' ? 'volcano' : 'blue'}>{label(card.maintenanceType)}</Tag></Descriptions.Item>
+            </Descriptions>
+          </Card>
+          <Row gutter={16}>
+            <Col xs={24} md={12}><Form.Item name="rootCauseCategoryId" label="Root Cause Category"><Select allowClear showSearch optionFilterProp="label" placeholder="Select root cause category" options={rootCategories.map(c => ({ value: c.id, label: categoryLabel(c) }))} notFoundContent="No root cause categories available" /></Form.Item></Col>
+            <Col xs={24} md={12}><Form.Item name="failureCategoryId" label="Failure Category"><Select allowClear showSearch optionFilterProp="label" placeholder="Select failure category" options={failureCategories.map(c => ({ value: c.id, label: categoryLabel(c) }))} notFoundContent="No failure categories available" /></Form.Item></Col>
+          </Row>
+          <JobCardField name="diagnosis" label="Root Cause" rules={[{ required: true, message: 'Describe the root cause of the fault' }]}><Input.TextArea rows={2} placeholder="Describe the root cause of the fault..." /></JobCardField>
+          <JobCardField name="correctiveAction" label="Corrective Action" rules={[{ required: true, message: 'Describe the corrective action taken' }]}><Input.TextArea rows={2} placeholder="Describe the corrective action taken..." /></JobCardField>
+          <Form.Item name="preventiveAction" label="Preventive Action"><Input.TextArea rows={2} placeholder="Preventive measures taken (optional)..." /></Form.Item>
+          <Form.Item name="remarks" label="Final Remarks"><Input.TextArea rows={2} placeholder="Final remarks / summary (optional)" /></Form.Item>
+          <Alert type="info" showIcon message="Spare parts used are recorded in the Parts tab where supported." />
+        </Form>
+      </JobCardSheetBody>
+    </EngineeringSheetModal>
     <Modal
       title={`Review — ${card.jobCardNo || 'Job Card'}`}
       open={reviewOpen}

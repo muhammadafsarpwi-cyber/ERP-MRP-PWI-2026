@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { App as AntApp, Form, Input, Select, Button, Row, Col, Space, Tag, theme } from 'antd';
+import { JobCardField, JobCardSheetBody } from './jobCardFrame';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import { EditOutlined, BuildOutlined } from '@ant-design/icons';
@@ -105,54 +106,56 @@ export const EditJobCardModal: React.FC<EditJobCardModalProps> = ({
           <BuildOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
           <strong style={{ color: token.colorText }}>{machineName}</strong>
         </span>
-        <Tag color="cyan" style={{ margin: 0, fontWeight: 600 }}>
+        <Tag style={{ margin: 0, fontWeight: 600, color: token.colorPrimaryText, background: token.colorPrimaryBg, borderColor: token.colorPrimaryBorder }}>
           {machineCode}
         </Tag>
       </div>
 
-      <Form form={form} layout="vertical">
-        <Form.Item
-          name="bookNumber"
-          label="Book Number (Optional)"
-        >
-          <Input maxLength={50} allowClear placeholder="e.g. BK-1042 or register page #" />
-        </Form.Item>
+      <JobCardSheetBody>
+        <Form className="jc-form-grid" form={form} layout="vertical">
+          <Form.Item
+            name="bookNumber"
+            label="Book Number (Optional)"
+          >
+            <Input maxLength={50} allowClear placeholder="e.g. BK-1042 or register page #" />
+          </Form.Item>
 
-        <Form.Item
-          name="complaint"
-          label="Complaint / Problem Reported"
-          rules={[{ required: true, message: 'Please enter complaint' }]}
-        >
-          <Input placeholder="Enter complaint details..." />
-        </Form.Item>
+          <JobCardField
+            name="complaint"
+            label="Complaint / Problem Reported"
+            rules={[{ required: true, message: 'Please enter complaint' }]}
+          >
+            <Input placeholder="Enter complaint details..." />
+          </JobCardField>
 
-        <Row gutter={[12, 4]}>
-          <Col xs={24} sm={12}>
-            <Form.Item name="priority" label="Priority" rules={[{ required: true }]}>
-              <Select
-                options={JOB_CARD_PRIORITIES.map(p => ({
-                  value: p,
-                  label: label(p),
-                }))}
-              />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={12}>
-            <Form.Item name="maintenanceType" label="Maintenance Type" rules={[{ required: true }]}>
-              <Select
-                options={MAINTENANCE_TYPES.map(t => ({
-                  value: t,
-                  label: label(t),
-                }))}
-              />
-            </Form.Item>
-          </Col>
-        </Row>
+          <Row gutter={[20, 4]}>
+            <Col xs={24} sm={12}>
+              <JobCardField name="priority" label="Priority" rules={[{ required: true }]}>
+                <Select
+                  options={JOB_CARD_PRIORITIES.map(p => ({
+                    value: p,
+                    label: label(p),
+                  }))}
+                />
+              </JobCardField>
+            </Col>
+            <Col xs={24} sm={12}>
+              <JobCardField name="maintenanceType" label="Maintenance Type" rules={[{ required: true }]}>
+                <Select
+                  options={MAINTENANCE_TYPES.map(t => ({
+                    value: t,
+                    label: label(t),
+                  }))}
+                />
+              </JobCardField>
+            </Col>
+          </Row>
 
-        <Form.Item name="description" label="Detailed Description / Notes" style={{ marginBottom: 4 }}>
-          <Input.TextArea rows={3} placeholder="Additional technical notes or symptoms..." />
-        </Form.Item>
-      </Form>
+          <Form.Item name="description" label="Detailed Description / Notes" style={{ marginBottom: 4 }}>
+            <Input.TextArea rows={3} placeholder="Additional technical notes or symptoms..." />
+          </Form.Item>
+        </Form>
+      </JobCardSheetBody>
     </EngineeringSheetModal>
   );
 };

@@ -69,7 +69,7 @@ import {
 } from './jobCards.types';
 import './jobCardCreate.css';
 import './maintTheme.css';
-import { MaximizeGlyph, jobCardTechnicianName, useCloseFormGuard, useJobCardFrameVars } from './jobCardFrame';
+import { JobCardField, MaximizeGlyph, jobCardTechnicianName, useCloseFormGuard, useJobCardFrameVars } from './jobCardFrame';
 
 const { Text } = Typography;
 
@@ -1309,16 +1309,18 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
       {/* Main Draggable & Resizable Popup Modal */}
       {closeFormGuard}
       <Modal
-        wrapClassName={`erp-jc-modal-wrap ${isMobile ? 'erp-jc-mobile-view' : 'erp-jc-bezel erp-jc-bezel--fixed'} ${isMaximized ? 'erp-jc-modal-maximized' : ''} ${customSize ? 'erp-jc-modal-custom-size' : ''}`}
+        wrapClassName={`erp-draggable-modal-wrap erp-jc-modal-wrap jc-sheet erp-jc-bezel erp-jc-bezel--fixed ${isMobile ? 'erp-jc-mobile-view' : ''} ${isMaximized ? 'erp-jc-modal-maximized' : ''} ${customSize ? 'erp-jc-modal-custom-size' : ''}`}
         rootClassName={isMobile ? 'erp-jc-mobile-root' : undefined}
         className={isMaximized ? 'erp-jc-modal-maximized' : undefined}
         open={isModalOpen && !isMinimized}
         closable={false}
+        onCancel={requestClose}
+        maskClosable={false}
         footer={null}
         zIndex={1250}
         width={isMobile ? '100vw' : isMaximized ? '96vw' : (customSize?.width || DEFAULT_DESKTOP_WIDTH)}
         styles={{
-          wrapper: isMobile ? undefined : frameVars,
+          wrapper: frameVars,
           content: {
             height: isMobile ? '100dvh' : isMaximized ? 'min(90vh, calc(100vh - 40px))' : `min(${customSize?.height || DEFAULT_DESKTOP_HEIGHT}px, 82vh)`,
             maxHeight: isMobile ? '100dvh' : isMaximized ? 'min(90vh, calc(100vh - 40px))' : '82vh',
@@ -1591,9 +1593,9 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                           {context.machineName} {context.machineCode ? `(${context.machineCode})` : ''}
                         </Descriptions.Item>
                       </Descriptions>
-                      <Row gutter={12}>
+                      <Row gutter={20}>
                         <Col xs={24} sm={12}>
-                          <Form.Item
+                          <JobCardField
                             name="reportedAt"
                             label={<span><ClockCircleOutlined style={{ marginRight: 4 }} />Breakdown / Reported Date &amp; Time</span>}
                             rules={[{ required: true, message: 'Breakdown / Reported Date & Time is required' }]}
@@ -1601,12 +1603,12 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                           >
                             <DatePicker
                               showTime={{ format: 'HH:mm' }}
-                              format="YYYY-MM-DD HH:mm"
+                              format="DD/MM/YYYY HH:mm"
                               allowClear={false}
                               style={{ width: '100%' }}
                               placeholder="Select breakdown / reported date & time"
                             />
-                          </Form.Item>
+                          </JobCardField>
                         </Col>
                         <Col xs={24} sm={12}>
                           <Form.Item
@@ -1625,9 +1627,9 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                     </>
                   ) : (
                     <>
-                      <Row gutter={12}>
-                        <Col xs={24} md={8}>
-                           <Form.Item
+                      <Row gutter={20}>
+                        <Col xs={24} sm={12}>
+                           <JobCardField
                              name="divisionId"
                              label={<span><ApartmentOutlined style={{ marginRight: 4, color: 'var(--maint-info-fg)' }} />Division</span>}
                              rules={[{ required: true, message: 'Division is required' }]}
@@ -1652,10 +1654,10 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                                  clearMachine();
                                }}
                              />
-                          </Form.Item>
+                          </JobCardField>
                         </Col>
-                        <Col xs={24} md={8}>
-                           <Form.Item
+                        <Col xs={24} sm={12}>
+                           <JobCardField
                              name="sectionId"
                              label={<span><BranchesOutlined style={{ marginRight: 4, color: 'var(--maint-info-fg)' }} />Section</span>}
                              rules={[{ required: true, message: 'Section is required' }]}
@@ -1682,9 +1684,9 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                                  clearMachine();
                                }}
                              />
-                          </Form.Item>
+                          </JobCardField>
                         </Col>
-                        <Col xs={24} md={8}>
+                        <Col xs={24} sm={12}>
                            <Form.Item
                              name="assignedDepartmentId"
                              label={<span><ClusterOutlined style={{ marginRight: 4, color: 'var(--maint-info-fg)' }} />Department</span>}
@@ -1710,47 +1712,10 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                              />
                           </Form.Item>
                         </Col>
-                      </Row>
-
-                      {/* Breakdown / Reported Date & Time + Optional Book Number */}
-                      <Row gutter={12}>
                         <Col xs={24} sm={12}>
-                          <Form.Item
-                            name="reportedAt"
-                            label={<span><ClockCircleOutlined style={{ marginRight: 4 }} />Breakdown / Reported Date &amp; Time</span>}
-                            rules={[{ required: true, message: 'Breakdown / Reported Date & Time is required' }]}
-                            style={{ marginBottom: 12 }}
-                          >
-                            <DatePicker
-                              showTime={{ format: 'HH:mm' }}
-                              format="YYYY-MM-DD HH:mm"
-                              allowClear={false}
-                              style={{ width: '100%' }}
-                              placeholder="Select breakdown / reported date & time"
-                            />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12}>
-                          <Form.Item
-                            name="bookNumber"
-                            label={<span><FileTextOutlined style={{ marginRight: 4 }} />Book Number</span>}
-                            style={{ marginBottom: 12 }}
-                          >
-                            <Input
-                              maxLength={50}
-                              allowClear
-                              placeholder="e.g. BK-1042 or register page #"
-                            />
-                          </Form.Item>
-                        </Col>
-                      </Row>
-
-                      {/* Machine Select (Full Width — Auto Barcode moved to Right View Sheet) */}
-                      <Row gutter={12}>
-                        <Col xs={24} md={24}>
-                          <Form.Item
+                          <JobCardField
                             name="machineNumber"
-                            label={<span><BuildOutlined style={{ marginRight: 4, color: 'var(--maint-info-fg)' }} />Select Machine</span>}
+                            label={<span><BuildOutlined style={{ marginRight: 4, color: 'var(--maint-info-fg)' }} />Machine / Asset</span>}
                             rules={[{ required: true, message: 'Machine selection is required' }]}
                           >
                             <Select
@@ -1778,9 +1743,43 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                               }
                               onChange={handleMachineChange}
                             />
+                          </JobCardField>
+                        </Col>
+                      </Row>
+
+                      {/* Breakdown / Reported Date & Time + Optional Book Number */}
+                      <Row gutter={20}>
+                        <Col xs={24} sm={12}>
+                          <JobCardField
+                            name="reportedAt"
+                            label={<span><ClockCircleOutlined style={{ marginRight: 4 }} />Breakdown / Reported Date &amp; Time</span>}
+                            rules={[{ required: true, message: 'Breakdown / Reported Date & Time is required' }]}
+                            style={{ marginBottom: 12 }}
+                          >
+                            <DatePicker
+                              showTime={{ format: 'HH:mm' }}
+                              format="DD/MM/YYYY HH:mm"
+                              allowClear={false}
+                              style={{ width: '100%' }}
+                              placeholder="Select breakdown / reported date & time"
+                            />
+                          </JobCardField>
+                        </Col>
+                        <Col xs={24} sm={12}>
+                          <Form.Item
+                            name="bookNumber"
+                            label={<span><FileTextOutlined style={{ marginRight: 4 }} />Book Number</span>}
+                            style={{ marginBottom: 12 }}
+                          >
+                            <Input
+                              maxLength={50}
+                              allowClear
+                              placeholder="e.g. BK-1042 or register page #"
+                            />
                           </Form.Item>
                         </Col>
                       </Row>
+
                       <Form.Item name="machineBarcode" hidden>
                         <Input readOnly placeholder="Auto-populated" />
                       </Form.Item>
@@ -1919,9 +1918,9 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                     </div>
                   </div>
 
-                  <Form.Item
+                  <JobCardField
                     name="complaint"
-                    label={<span><WarningOutlined style={{ marginRight: 4, color: '#ef4444' }} />Complaint / Issue Summary</span>}
+                    label={<span><WarningOutlined style={{ marginRight: 4, color: 'var(--jc-primary)' }} />Fault / Complaint</span>}
                     rules={[{ required: true, message: 'Complaint summary is required' }]}
                     style={{ marginBottom: 12 }}
                   >
@@ -1929,11 +1928,11 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                       rows={3}
                       placeholder="Describe the problem, machine symptoms, or breakdown details..."
                     />
-                  </Form.Item>
+                  </JobCardField>
 
                   {/* Interactive Priority Selector (Cards) */}
                   <div style={{ marginBottom: 16 }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-text-secondary, #94a3b8)', marginBottom: 4 }}>
+                    <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.09em', textTransform: 'uppercase', color: 'var(--jc-muted)', marginBottom: 6 }}>
                       Urgency / Priority Level:
                     </div>
                     <div className="erp-jc-priority-grid">
@@ -1957,7 +1956,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                   {/* Maintenance Type & Complaint Category */}
                   <Row gutter={12}>
                     <Col xs={24} sm={12}>
-                      <Form.Item
+                      <JobCardField
                         name="maintenanceType"
                         label="Maintenance Type"
                         rules={[{ required: true }]}
@@ -1969,7 +1968,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                             label: label(v),
                           }))}
                         />
-                      </Form.Item>
+                      </JobCardField>
                     </Col>
                     <Col xs={24} sm={12}>
                       <Form.Item

@@ -78,6 +78,7 @@ import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
 import {
   JOB_CARD_DATE_TIME_FORMAT,
+  completionClass,
   MaximizeGlyph,
   cleanTechnicianName,
   isExternalTechnicianRow,
@@ -350,6 +351,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         {fieldLabel} <span style={{ color: token.colorError }}>*</span>
       </label>
       <DatePicker
+        className={completionClass(!actionDateTimeError)}
         showTime={{ format: 'HH:mm' }}
         format={JOB_CARD_DATE_TIME_FORMAT}
         allowClear={false}
@@ -2548,17 +2550,20 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       {/* Main Draggable & Resizable Window Modal */}
       {closeFormGuard}
       <Modal
-        wrapClassName={`erp-jc-modal-wrap ${isMobile ? 'erp-jc-mobile-view' : 'erp-jc-bezel erp-jc-bezel--flow'} ${isMaximized ? 'erp-jc-modal-maximized' : ''}`}
+        wrapClassName={`erp-draggable-modal-wrap erp-jc-modal-wrap jc-sheet erp-jc-bezel ${isMobile ? 'erp-jc-mobile-view erp-jc-bezel--fixed' : 'erp-jc-bezel--flow'} ${isMaximized ? 'erp-jc-modal-maximized' : ''}`}
         rootClassName={isMobile ? 'erp-jc-mobile-root' : undefined}
         className={customSize && !isMaximized && !isMobile ? 'erp-jc-modal-custom-size' : undefined}
-        open={!isMinimized}
+        open={open && !isMinimized}
         closable={false}
+        onCancel={requestClose}
+        maskClosable={false}
         footer={null}
         zIndex={1250}
         width={isMobile ? '100vw' : isMaximized ? '100%' : (customSize ? `${customSize.width}px` : '100%')}
         styles={
           isMobile
             ? {
+                wrapper: frameVars,
                 content: {
                   height: '100dvh',
                   maxHeight: '100dvh',
@@ -3530,6 +3535,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                         <Select
                           showSearch
                           style={{ width: '100%' }}
+                          className={completionClass(selectedCardId)}
                           placeholder="Search open tickets..."
                           value={selectedCardId || undefined}
                           onChange={(val) => {
@@ -3648,92 +3654,97 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <span className="erp-jc-section-badge">2</span>
                           <h5 className="erp-jc-section-title">Work Start Time &amp; Technicians</h5>
                           <span style={{ marginLeft: 'auto', fontSize: 12, color: token.colorPrimary, fontWeight: 600 }}>
-                            {selectedTechIds.length ? `${selectedTechIds.length} technician(s) selected` : 'Tick 1 or more'}
+                            {selectedTechIds.length ? `${selectedTechIds.length} technician(s) selected` : 'Select at least one'}
                           </span>
                         </div>
 
-                        {renderActionDateTimeField('Work Started Date & Time')}
+                        <div className="jc-field-pair">
+                          {renderActionDateTimeField('Work Started Date & Time')}
+                          <div>
 
-                        <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                          Select Technicians (Tick 1 or more) <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                        </label>
-                        <Select
-                          mode="tags"
-                          showSearch
-                          allowClear
-                          style={{ width: '100%' }}
-                          placeholder="Tick technician(s) or type an external mechanic name and press Enter"
-                          value={selectedTechIds}
-                          onChange={(vals: string[]) => setTechnicianSelection(vals)}
-                          tokenSeparators={[',']}
-                          optionFilterProp="label"
-                          maxTagCount="responsive"
-                          classNames={{ popup: { root: 'erp-jc-select-dropdown' } }}
-                          options={technicianOptions}
-                          tagRender={(props) => {
-                            const isCustom = !technicianIdSet.has(String(props.value));
-                            return (
-                              <Tag
-                                closable={props.closable}
-                                onClose={props.onClose}
-                                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                                color={isCustom ? 'gold' : 'blue'}
-                                icon={<UserOutlined />}
-                                style={{ marginInlineEnd: 4 }}
-                              >
-                                {isCustom ? `${props.value} · External` : technicianShortName(String(props.value))}
-                              </Tag>
-                            );
-                          }}
-                          popupRender={(menu) => (
-                            <>
-                              {menu}
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  gap: 8,
-                                  padding: '8px 8px 4px',
-                                  marginTop: 4,
-                                  borderTop: `1px solid ${token.colorBorderSecondary}`,
-                                }}
-                                onMouseDown={(e) => e.stopPropagation()}
-                              >
-                                <Input
-                                  size="small"
-                                  value={customTechDraft}
-                                  maxLength={100}
-                                  placeholder="Technician / external mechanic name"
-                                  aria-label="Technician or external mechanic name"
-                                  onChange={(e) => setCustomTechDraft(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    e.stopPropagation();
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      addCustomTechnician();
-                                    }
-                                  }}
-                                />
-                                <Button
-                                  size="small"
-                                  type="primary"
-                                  icon={<PlusOutlined />}
-                                  disabled={!cleanTechnicianName(customTechDraft)}
-                                  onClick={addCustomTechnician}
-                                >
-                                  Add Technician / External Mechanic
-                                </Button>
+                            <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+                              Select Technicians <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+                            </label>
+                            <Select
+                              mode="tags"
+                              showSearch
+                              allowClear
+                              style={{ width: '100%' }}
+                              placeholder="Tick technician(s) or type an external mechanic name and press Enter"
+                              className={completionClass(selectedTechIds)}
+                              value={selectedTechIds}
+                              onChange={(vals: string[]) => setTechnicianSelection(vals)}
+                              tokenSeparators={[',']}
+                              optionFilterProp="label"
+                              maxTagCount="responsive"
+                              classNames={{ popup: { root: 'erp-jc-select-dropdown' } }}
+                              options={technicianOptions}
+                              tagRender={(props) => {
+                                const isCustom = !technicianIdSet.has(String(props.value));
+                                return (
+                                  <Tag
+                                    closable={props.closable}
+                                    onClose={props.onClose}
+                                    onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                                    color={isCustom ? 'gold' : 'blue'}
+                                    icon={<UserOutlined />}
+                                    style={{ marginInlineEnd: 4 }}
+                                  >
+                                    {isCustom ? `${props.value} · External` : technicianShortName(String(props.value))}
+                                  </Tag>
+                                );
+                              }}
+                              popupRender={(menu) => (
+                                <>
+                                  {menu}
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      gap: 8,
+                                      padding: '8px 8px 4px',
+                                      marginTop: 4,
+                                      borderTop: `1px solid ${token.colorBorderSecondary}`,
+                                    }}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                  >
+                                    <Input
+                                      size="small"
+                                      value={customTechDraft}
+                                      maxLength={100}
+                                      placeholder="Technician / external mechanic name"
+                                      aria-label="Technician or external mechanic name"
+                                      onChange={(e) => setCustomTechDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          addCustomTechnician();
+                                        }
+                                      }}
+                                    />
+                                    <Button
+                                      size="small"
+                                      type="primary"
+                                      icon={<PlusOutlined />}
+                                      disabled={!cleanTechnicianName(customTechDraft)}
+                                      onClick={addCustomTechnician}
+                                    >
+                                      Add Technician / External Mechanic
+                                    </Button>
+                                  </div>
+                                </>
+                              )}
+                            />
+                            <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, marginTop: 4 }}>
+                              Not in the list? Type the name and press Enter, or use Add Technician / External Mechanic at the bottom of the list.
+                            </div>
+                            {!selectedTechIds.length && (
+                              <div style={{ color: 'var(--maint-danger-fg)', fontSize: 12, marginTop: 4 }}>
+                                * Select or add at least one technician to start the job card.
                               </div>
-                            </>
-                          )}
-                        />
-                        <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, marginTop: 4 }}>
-                          Not in the list? Type the name and press Enter, or use Add Technician / External Mechanic at the bottom of the list.
-                        </div>
-                        {!selectedTechIds.length && (
-                          <div style={{ color: 'var(--maint-danger-fg)', fontSize: 12, marginTop: 4 }}>
-                            * Select or add at least one technician to start the job card.
+                            )}
                           </div>
-                        )}
+                        </div>
                       </div>
 
                       {/* Section 3: Starting Remarks */}
@@ -3770,6 +3781,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                         <Input.TextArea
                           rows={3}
                           placeholder="Enter initial repair observations, safety checks, or technical notes..."
+                          className={completionClass(startingNotes)}
                           value={startingNotes}
                           onChange={(e) => setStartingNotes(e.target.value)}
                         />
@@ -3859,70 +3871,78 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
                         {renderActionDateTimeField('Completion / Close Date & Time')}
 
-                        {/* Diagnosis Quick Chips */}
-                        <div className="erp-jc-quick-chips-wrapper">
-                          <div className="erp-jc-quick-chips-title">
-                            <ThunderboltOutlined style={{ color: '#f59e0b' }} />
-                            1-Tap Diagnosis Shortcuts:
-                          </div>
-                          <div className="erp-jc-chips-scroll">
-                            {CLOSE_DIAGNOSIS_CHIPS.map((chip, idx) => (
-                              <div
-                                key={idx}
-                                className="erp-jc-quick-chip"
-                                onClick={() =>
-                                  setCloseDiagnosis((prev) => (prev ? `${prev}; ${chip}` : chip))
-                                }
-                              >
-                                {chip}
+                        <div className="jc-field-pair">
+                          <div>
+                            {/* Diagnosis Quick Chips */}
+                            <div className="erp-jc-quick-chips-wrapper">
+                              <div className="erp-jc-quick-chips-title">
+                                <ThunderboltOutlined style={{ color: '#f59e0b' }} />
+                                1-Tap Diagnosis Shortcuts:
                               </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div style={{ marginBottom: 14 }}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Diagnosis / Fault Identified <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                          </label>
-                          <Input.TextArea
-                            rows={3}
-                            placeholder="Detail what was diagnosed, broken parts, electrical failure..."
-                            value={closeDiagnosis}
-                            onChange={(e) => setCloseDiagnosis(e.target.value)}
-                          />
-                        </div>
-
-                        {/* Corrective Action Quick Chips */}
-                        <div className="erp-jc-quick-chips-wrapper">
-                          <div className="erp-jc-quick-chips-title">
-                            <ThunderboltOutlined style={{ color: 'var(--maint-success-fg)' }} />
-                            1-Tap Corrective Action Shortcuts:
-                          </div>
-                          <div className="erp-jc-chips-scroll">
-                            {CLOSE_CORRECTIVE_CHIPS.map((chip, idx) => (
-                              <div
-                                key={idx}
-                                className="erp-jc-quick-chip"
-                                onClick={() =>
-                                  setCloseCorrectiveAction((prev) => (prev ? `${prev}\n${chip}` : chip))
-                                }
-                              >
-                                {chip}
+                              <div className="erp-jc-chips-scroll">
+                                {CLOSE_DIAGNOSIS_CHIPS.map((chip, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="erp-jc-quick-chip"
+                                    onClick={() =>
+                                      setCloseDiagnosis((prev) => (prev ? `${prev}; ${chip}` : chip))
+                                    }
+                                  >
+                                    {chip}
+                                  </div>
+                                ))}
                               </div>
-                            ))}
-                          </div>
-                        </div>
+                            </div>
 
-                        <div style={{ marginBottom: 14 }}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Corrective Action Taken <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                          </label>
-                          <Input.TextArea
-                            rows={3}
-                            placeholder="Detail repair steps taken, parts replaced, adjustments made..."
-                            value={closeCorrectiveAction}
-                            onChange={(e) => setCloseCorrectiveAction(e.target.value)}
-                          />
+                            <div style={{ marginBottom: 14 }}>
+                              <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+                                Diagnosis / Fault Identified <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+                              </label>
+                              <Input.TextArea
+                                rows={3}
+                                placeholder="Detail what was diagnosed, broken parts, electrical failure..."
+                                className={completionClass(closeDiagnosis)}
+                                value={closeDiagnosis}
+                                onChange={(e) => setCloseDiagnosis(e.target.value)}
+                              />
+                            </div>
+
+                          </div>
+                          <div>
+                            {/* Corrective Action Quick Chips */}
+                            <div className="erp-jc-quick-chips-wrapper">
+                              <div className="erp-jc-quick-chips-title">
+                                <ThunderboltOutlined style={{ color: 'var(--maint-success-fg)' }} />
+                                1-Tap Corrective Action Shortcuts:
+                              </div>
+                              <div className="erp-jc-chips-scroll">
+                                {CLOSE_CORRECTIVE_CHIPS.map((chip, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="erp-jc-quick-chip"
+                                    onClick={() =>
+                                      setCloseCorrectiveAction((prev) => (prev ? `${prev}\n${chip}` : chip))
+                                    }
+                                  >
+                                    {chip}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div style={{ marginBottom: 14 }}>
+                              <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+                                Work Done / Resolution <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+                              </label>
+                              <Input.TextArea
+                                rows={3}
+                                placeholder="Detail repair steps taken, parts replaced, adjustments made..."
+                                className={completionClass(closeCorrectiveAction)}
+                                value={closeCorrectiveAction}
+                                onChange={(e) => setCloseCorrectiveAction(e.target.value)}
+                              />
+                            </div>
+                          </div>
                         </div>
 
                         <div>
@@ -4138,70 +4158,78 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
                         {renderActionDateTimeField('Rework Completion Date & Time')}
 
-                        {/* Diagnosis Quick Chips */}
-                        <div className="erp-jc-quick-chips-wrapper">
-                          <div className="erp-jc-quick-chips-title">
-                            <ThunderboltOutlined style={{ color: '#f59e0b' }} />
-                            1-Tap Diagnosis Shortcuts:
-                          </div>
-                          <div className="erp-jc-chips-scroll">
-                            {CLOSE_DIAGNOSIS_CHIPS.map((chip, idx) => (
-                              <div
-                                key={idx}
-                                className="erp-jc-quick-chip"
-                                onClick={() =>
-                                  setCloseDiagnosis((prev) => (prev ? `${prev}; ${chip}` : chip))
-                                }
-                              >
-                                {chip}
+                        <div className="jc-field-pair">
+                          <div>
+                            {/* Diagnosis Quick Chips */}
+                            <div className="erp-jc-quick-chips-wrapper">
+                              <div className="erp-jc-quick-chips-title">
+                                <ThunderboltOutlined style={{ color: '#f59e0b' }} />
+                                1-Tap Diagnosis Shortcuts:
                               </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div style={{ marginBottom: 14 }}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Revised Diagnosis / Root Cause <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                          </label>
-                          <Input.TextArea
-                            rows={3}
-                            placeholder="Update or add further diagnosis based on supervisor instructions..."
-                            value={closeDiagnosis}
-                            onChange={(e) => setCloseDiagnosis(e.target.value)}
-                          />
-                        </div>
-
-                        {/* Corrective Action Quick Chips */}
-                        <div className="erp-jc-quick-chips-wrapper">
-                          <div className="erp-jc-quick-chips-title">
-                            <ThunderboltOutlined style={{ color: 'var(--maint-success-fg)' }} />
-                            1-Tap Corrective Action Shortcuts:
-                          </div>
-                          <div className="erp-jc-chips-scroll">
-                            {CLOSE_CORRECTIVE_CHIPS.map((chip, idx) => (
-                              <div
-                                key={idx}
-                                className="erp-jc-quick-chip"
-                                onClick={() =>
-                                  setCloseCorrectiveAction((prev) => (prev ? `${prev}\n${chip}` : chip))
-                                }
-                              >
-                                {chip}
+                              <div className="erp-jc-chips-scroll">
+                                {CLOSE_DIAGNOSIS_CHIPS.map((chip, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="erp-jc-quick-chip"
+                                    onClick={() =>
+                                      setCloseDiagnosis((prev) => (prev ? `${prev}; ${chip}` : chip))
+                                    }
+                                  >
+                                    {chip}
+                                  </div>
+                                ))}
                               </div>
-                            ))}
-                          </div>
-                        </div>
+                            </div>
 
-                        <div style={{ marginBottom: 14 }}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Additional / Corrective Actions Performed <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                          </label>
-                          <Input.TextArea
-                            rows={3}
-                            placeholder="Detail rework actions, adjustments, re-calibration, or testing performed..."
-                            value={closeCorrectiveAction}
-                            onChange={(e) => setCloseCorrectiveAction(e.target.value)}
-                          />
+                            <div style={{ marginBottom: 14 }}>
+                              <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+                                Revised Diagnosis / Root Cause <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+                              </label>
+                              <Input.TextArea
+                                rows={3}
+                                placeholder="Update or add further diagnosis based on supervisor instructions..."
+                                className={completionClass(closeDiagnosis)}
+                                value={closeDiagnosis}
+                                onChange={(e) => setCloseDiagnosis(e.target.value)}
+                              />
+                            </div>
+
+                          </div>
+                          <div>
+                            {/* Corrective Action Quick Chips */}
+                            <div className="erp-jc-quick-chips-wrapper">
+                              <div className="erp-jc-quick-chips-title">
+                                <ThunderboltOutlined style={{ color: 'var(--maint-success-fg)' }} />
+                                1-Tap Corrective Action Shortcuts:
+                              </div>
+                              <div className="erp-jc-chips-scroll">
+                                {CLOSE_CORRECTIVE_CHIPS.map((chip, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="erp-jc-quick-chip"
+                                    onClick={() =>
+                                      setCloseCorrectiveAction((prev) => (prev ? `${prev}\n${chip}` : chip))
+                                    }
+                                  >
+                                    {chip}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div style={{ marginBottom: 14 }}>
+                              <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+                                Additional / Corrective Actions Performed <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+                              </label>
+                              <Input.TextArea
+                                rows={3}
+                                placeholder="Detail rework actions, adjustments, re-calibration, or testing performed..."
+                                className={completionClass(closeCorrectiveAction)}
+                                value={closeCorrectiveAction}
+                                onChange={(e) => setCloseCorrectiveAction(e.target.value)}
+                              />
+                            </div>
+                          </div>
                         </div>
 
                         <div style={{ marginBottom: 14 }}>
@@ -4451,6 +4479,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                         <Input.TextArea
                           rows={3}
                           placeholder="Explain why parts are unavailable and expected arrival timeline..."
+                          className={completionClass(partsReason)}
                           value={partsReason}
                           onChange={(e) => setPartsReason(e.target.value)}
                         />
@@ -4658,6 +4687,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             <Input.TextArea
                               rows={3}
                               placeholder="Detail why the job is not acceptable, remaining vibration, oil leaks..."
+                              className={completionClass(rejectionReason)}
                               value={rejectionReason}
                               onChange={(e) => setRejectionReason(e.target.value)}
                             />

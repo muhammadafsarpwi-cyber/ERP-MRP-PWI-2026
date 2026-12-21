@@ -1,0 +1,138 @@
+/* These sheets own their controls and keep the standard modal mask. */
+.erp-draggable-modal-wrap.erp-jc-modal-wrap {
+  pointer-events: auto;
+  z-index: 1250 !important;
+}
+
+.erp-draggable-modal-wrap.jc-close-guard {
+  pointer-events: auto;
+  z-index: 2600 !important;
+}
+
+.erp-jc-modal-wrap.erp-jc-bezel.erp-jc-mobile-view .ant-modal-content {
+  box-sizing: border-box;
+  padding: 11px !important;
+  border: 1px solid var(--jc-frame-border) !important;
+  border-radius: 18px !important;
+  background: linear-gradient(var(--jc-frame-fill), var(--jc-frame-fill)), var(--jc-frame-surface) !important;
+  box-shadow: var(--jc-frame-shadow) !important;
+}
+
+.erp-jc-modal-wrap.erp-jc-bezel.erp-jc-mobile-view :is(.ant-modal-body, .erp-jc-modal-root-container) {
+  min-height: 0 !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  border-radius: 12px !important;
+}
+
+.jc-sheet {
+  font-variant-numeric: tabular-nums;
+  color: var(--jc-text);
+}
+
+.jc-sheet.erp-jc-modal-wrap .erp-jc-modal-header {
+  background: var(--jc-primary) !important;
+  color: var(--jc-solid);
+}
+
+.jc-sheet .erp-jc-modal-header :is(.erp-jc-header-title-text h4, .erp-jc-header-title-text span, .erp-jc-header-icon, .erp-jc-header-ctrl-btn) {
+  color: var(--jc-solid);
+}
+
+.jc-sheet .erp-jc-modal-header :is(.erp-jc-header-icon, .erp-jc-header-ctrl-btn) {
+  border-color: color-mix(in srgb, var(--jc-solid) 26%, transparent);
+  background: color-mix(in srgb, var(--jc-solid) 10%, transparent);
+}
+
+.jc-sheet .erp-jc-modal-header .erp-jc-header-ctrl-btn:hover {
+  background: color-mix(in srgb, var(--jc-solid) 22%, transparent);
+}
+
+.jc-sheet .erp-jc-modal-header .erp-jc-header-ctrl-btn--close:hover {
+  color: var(--jc-text);
+  background: var(--jc-empty);
+  border-color: var(--jc-empty-border);
+}
+
+.jc-sheet .erp-jc-form-pane,
+.jc-sheet:not(.erp-jc-modal-wrap) {
+  container-type: inline-size;
+}
+
+.jc-sheet :is(.jc-field-pair, .jc-form-grid) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.jc-sheet .jc-form-grid .ant-form-item {
+  margin-bottom: 0;
+}
+
+.jc-sheet .jc-form-grid > :not(.ant-form-item),
+.jc-sheet .jc-form-grid > .ant-form-item:has(textarea) {
+  grid-column: 1 / -1;
+}
+
+@container (max-width: 540px) {
+  .jc-sheet .ant-row > .ant-col-sm-12 {
+    flex: 0 0 100%;
+    max-width: 100%;
+  }
+
+  .jc-sheet :is(.jc-field-pair, .jc-form-grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.jc-sheet .ant-form-item-label > label,
+.jc-sheet .erp-jc-form-section label:not([class]) {
+  height: auto;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--jc-muted) !important;
+}
+
+.jc-sheet :is(.ant-select-single, .ant-picker, .ant-input-number, .ant-input-affix-wrapper, input.ant-input:not(.ant-input-affix-wrapper > input)) {
+  height: 42px !important;
+}
+
+.jc-sheet .ant-input-affix-wrapper > input.ant-input,
+.jc-sheet.erp-jc-modal-wrap .ant-input-affix-wrapper > input.ant-input {
+  background: transparent !important;
+}
+
+.jc-sheet .ant-input-number-input {
+  height: 40px;
+}
+
+.jc-sheet :is(.ant-select-selector, .ant-picker, .ant-input-number, .ant-input-affix-wrapper, .ant-input:not(.ant-input-affix-wrapper > input)) {
+  min-height: 42px;
+  border-radius: 8px !important;
+  transition: background-color 180ms, border-color 180ms, box-shadow 180ms;
+}
+
+.jc-sheet .jc-complete {
+  --jc-state-bg: var(--jc-filled);
+  --jc-state-border: var(--jc-filled-border);
+}
+
+.jc-sheet :is(.jc-incomplete, .ant-form-item-has-error) {
+  --jc-state-bg: var(--jc-empty);
+  --jc-state-border: var(--jc-empty-border);
+}
+
+/* Form.Item supplies the state on a parent. Workflow controls carry it directly. */
+.jc-sheet :is(.jc-complete, .jc-incomplete, .ant-form-item-has-error)
+  :is(.ant-select-selector, .ant-picker, .ant-input-affix-wrapper, .ant-input:not(.ant-input-affix-wrapper > input)),
+.jc-sheet.erp-jc-modal-wrap :is(.ant-picker, .ant-input, .ant-input-affix-wrapper):is(.jc-complete, .jc-incomplete) {
+  background: var(--jc-state-bg) !important;
+  border-color: var(--jc-state-border) !important;
+}
+
+.jc-sheet :is(.ant-select-focused .ant-select-selector, .ant-picker-focused, .ant-input:focus, .ant-input-affix-wrapper-focused) {
+  outline: 1px solid var(--jc-focus);
+  box-shadow: 0 0 0 3px var(--jc-focus-ring) !important;
+}

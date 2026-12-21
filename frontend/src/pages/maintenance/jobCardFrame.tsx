@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Modal, theme } from 'antd';
+import { Button, Form, Modal, theme } from 'antd';
+import './jobCardSheet.css';
 
 /** Role of a job card technician row that holds a typed name (external mechanic) instead of a master link. */
 export const EXTERNAL_TECHNICIAN_ROLE = 'EXTERNAL';
@@ -66,7 +67,35 @@ export function useJobCardFrameVars(): React.CSSProperties {
     '--jc-frame-surface': token.colorBgContainer,
     '--jc-frame-shadow': token.boxShadow,
     '--jc-inner-shadow': token.boxShadowSecondary,
+    '--jc-text': token.colorText,
+    '--jc-muted': token.colorTextSecondary,
+    '--jc-primary': token.colorPrimary,
+    '--jc-solid': token.colorTextLightSolid,
+    '--jc-empty': token.colorErrorBg,
+    '--jc-empty-border': token.colorErrorBorder,
+    '--jc-filled': token.colorSuccessBg,
+    '--jc-filled-border': token.colorSuccessBorder,
+    '--jc-focus': token.colorWarning,
+    '--jc-focus-ring': token.colorWarningBg,
   } as React.CSSProperties), [token]);
+}
+
+export function completionClass(value: unknown): string {
+  const filled = Array.isArray(value) ? value.some(item => String(item ?? '').trim())
+    : typeof value === 'string' ? !!value.trim() : Boolean(value);
+  return filled ? 'jc-complete' : 'jc-incomplete';
+}
+
+/** Watch the form store so prefilled values, resets and dependent selectors stay in sync. */
+export function JobCardField({ name, ...props }: React.ComponentProps<typeof Form.Item> & { name: string }) {
+  const form = Form.useFormInstance();
+  const value = Form.useWatch(name, form);
+  const valid = typeof value?.isValid === 'function' ? value.isValid() : value;
+  return <Form.Item {...props} name={name} className={completionClass(valid)} />;
+}
+
+export function JobCardSheetBody({ children }: React.PropsWithChildren) {
+  return <div className="jc-sheet" style={useJobCardFrameVars()}>{children}</div>;
 }
 
 /**
@@ -92,7 +121,8 @@ export function useCloseFormGuard(open: boolean, onDiscard: () => void, enabled 
       onCancel={keepEditing}
       centered
       width={420}
-      zIndex={2500}
+      wrapClassName="erp-draggable-modal-wrap jc-close-guard"
+      zIndex={2600}
       footer={[
         <Button key="keep" autoFocus onClick={keepEditing}>Keep Editing</Button>,
         <Button key="discard" type="primary" danger onClick={() => { setAsking(false); onDiscard(); }}>
