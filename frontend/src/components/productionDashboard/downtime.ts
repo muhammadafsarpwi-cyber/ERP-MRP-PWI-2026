@@ -52,7 +52,7 @@ function collectIncidents(snapshot: Snapshot, times: TimeRecord[]): Result {
   return { incidents, fallback, conflicts };
 }
 
-function ranked(rows: Incident[], key: (r: Incident) => string) {
+function grouped(rows: Incident[], key: (r: Incident) => string) {
   const groups = new Map<string, Incident[]>();
   for (const row of rows) {
     const id = key(row);
@@ -60,8 +60,11 @@ function ranked(rows: Incident[], key: (r: Incident) => string) {
     list.push(row);
     groups.set(id, list);
   }
-  return Array.from(groups, ([id, list]) => ({ id, first: list[0], hours: sum(list), rows: list }))
-    .sort((a, b) => b.hours - a.hours || a.id.localeCompare(b.id, 'en', { numeric: true }));
+  return Array.from(groups, ([id, list]) => ({ id, first: list[0], hours: sum(list), rows: list }));
+}
+
+function ranked(rows: Incident[], key: (r: Incident) => string) {
+  return grouped(rows, key).sort((a, b) => b.hours - a.hours || a.id.localeCompare(b.id, 'en', { numeric: true }));
 }
 
 const reasonKey = (r: Incident) => r.category.toLowerCase();
@@ -92,11 +95,14 @@ function analyze(times: TimeRecord[], result: Result, filters: LogFilters, depar
   const byStage = filters.stage ? all.filter(r => stageKey(r) === filters.stage) : all;
   // Keep peer bars available when a machine is selected in the log.
   const peers = filters.reason ? byStage.filter(r => reasonKey(r) === filters.reason) : byStage;
-  const comparison = ranked(peers, machineKey).map(({ id, first, hours }) => ({
+  const machineGroups = grouped(peers, machineKey).sort((a, b) =>
+    a.first.machine.localeCompare(b.first.machine, undefined, { numeric: true, sensitivity: 'base' }) ||
+    a.id.localeCompare(b.id));
+  const comparison = machineGroups.map(({ id, first, hours }) => ({
     key: id, machine: first.machine, stage: first.stage, division: first.division, hours,
   }));
   const rows = filters.machine ? peers.filter(r => r.machineKey === filters.machine) : peers;
-  const machines = ranked(rows, machineKey).map(g => {
+  const machines = machineGroups.filter(g => !filters.machine || g.id === filters.machine).map(g => {
     const groups = maintenance ? [
       { name: 'Shop-Floor', rows: g.rows.filter(row => !maintenance.has(row.id)), job: false },
       { name: 'Job Card', rows: g.rows.filter(row => maintenance.has(row.id)), job: true },

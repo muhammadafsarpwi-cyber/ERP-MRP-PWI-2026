@@ -86,7 +86,7 @@ export function DowntimeCharts({ data, selected, select, allDivisions }: Props) 
   const { comparison } = data;
   const { categories, points } = useMemo(() => dailyTrend(data), [data]);
   const colors = categories.map(category => reasonColor(t, category.name));
-  const peak = comparison[0]?.hours || 1;
+  const peak = comparison.reduce((max, machine) => Math.max(max, machine.hours), 0) || 1;
   const active = comparison.find(m => m.key === selected);
   const empty = <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No downtime matches these filters." />;
   return <>
