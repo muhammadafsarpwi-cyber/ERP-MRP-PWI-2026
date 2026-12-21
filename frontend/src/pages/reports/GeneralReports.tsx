@@ -253,6 +253,9 @@ export const getDivisionPipelineKey = (divisionIdOrName: string): string => {
   return 'default';
 };
 
+const requiresPieces = (name: string) =>
+  !/pack/i.test(name) && /straight|swag|spoke|plat|head|thread/i.test(name);
+
 export const naturalSortMachines = (a: string, b: string): number => {
   return reportText(a).localeCompare(reportText(b), undefined, { numeric: true, sensitivity: 'base' });
 };
@@ -422,7 +425,9 @@ function ReportWorkspace({ scope, can }: {
   const [scrapSubView, setScrapSubView] = useState<'machine' | 'department' | 'item'>('machine');
 
   // Interactive Filter for specific pipeline step/stage
-  const [selectedPipelineStep, setSelectedPipelineStep] = useState<string | null>(null);
+  const [pipelineStep, setSelectedPipelineStep] = useState<string | null>(null);
+  // Daily Production has its own department pills. A hidden pipeline filter must not mask their output.
+  const selectedPipelineStep = selectedReport === 'prod_daily' ? null : pipelineStep;
 
   // PDF Export progress state
   const [pdfLoading, setPdfLoading] = useState<boolean>(false);
@@ -588,10 +593,12 @@ function ReportWorkspace({ scope, can }: {
     const request = ++productionRequest.current;
     setLoading(true);
     try {
-      const params: Record<string, string | number> = { limit: 5000 };
+      // readPages follows the API total. Keep each hydrated page small for long periods.
+      const params: Record<string, string | number> = { limit: 1000 };
       if (selectedDivision !== 'all') params.divisionId = selectedDivision;
       if (fromDate) params.dateFrom = fromDate.format('YYYY-MM-DD');
       if (toDate) params.dateTo = toDate.format('YYYY-MM-DD');
+      if (!fromDate && !toDate) params.allDates = 'true'; // Bypass the default 60-day window.
 
       const rows = await readPages('/production/entries', params);
       if (request !== productionRequest.current) return;
@@ -729,10 +736,21 @@ function ReportWorkspace({ scope, can }: {
   };
 
   // Filtered Production Records (Filtered by Division, Pipeline Step & Search Text)
-  const [requestedUnit, setRequestedUnit] = useState('');
-  const units = useMemo(() => Array.from(new Set(productionEntries.map(r => r.uomCode || 'Unspecified'))).sort(),
-    [productionEntries]);
-  const outputUnit = units.includes(requestedUnit) ? requestedUnit : units[0] ?? 'Unspecified';
+  const [requestedUnit, setRequestedUnit] = useState('PCS');
+  const unitDepartment = selectedPipelineStep || (selectedReport === 'prod_daily' ? machineDeptFilter : 'all');
+  const selectDepartment = (name: string) => {
+    if (requiresPieces(name)) setRequestedUnit('PCS');
+    setMachineDeptFilter(name);
+  };
+  const units = useMemo(() => {
+    const available = new Set(productionEntries.map(row => row.uomCode || 'Unspecified'));
+    if (requiresPieces(unitDepartment) && (divisionPipelineKey === 'spoke' || available.has('PCS'))) {
+      return ['PCS'];
+    }
+    return Array.from(available).sort();
+  }, [productionEntries, unitDepartment, divisionPipelineKey]);
+  const outputUnit = units.includes(requestedUnit) ? requestedUnit
+    : units.includes('PCS') ? 'PCS' : units[0] ?? 'PCS';
   const filteredProduction = useMemo(() => {
     return productionEntries.filter((row) => {
       if (row.uomCode !== outputUnit) return false;
@@ -2849,6 +2867,7 @@ function ReportWorkspace({ scope, can }: {
                     if (!authorizedIds.has(draftDivision) && (locked || draftDivision !== 'all')) return;
                     setSelectedPipelineStep(null);
                     setMachineDeptFilter('all');
+                    setRequestedUnit('PCS');
                     setProductionEntries([]);
                     setSelectedDivision(draftDivision);
                   }
@@ -2877,7 +2896,13 @@ function ReportWorkspace({ scope, can }: {
                   <span className="reports-groupby-label">Output unit</span>
                   {units.map(unit => <button key={unit} type="button" aria-pressed={unit === outputUnit}
                     className={unit === outputUnit ? 'reports-time-pill active' : 'reports-time-pill'}
-                    onClick={() => { setRequestedUnit(unit); setMachineDeptFilter('all'); setSelectedPipelineStep(null); }}>
+                    onClick={() => {
+                      setRequestedUnit(unit);
+                      if (unit !== outputUnit && !/pack/i.test(unitDepartment)) {
+                        setMachineDeptFilter('all');
+                        setSelectedPipelineStep(null);
+                      }
+                    }}>
                     {unit}
                   </button>)}
                 </div>
@@ -3059,7 +3084,7 @@ function ReportWorkspace({ scope, can }: {
                 {activePipeline.map((step, idx) => {
                   const stepKey = step.departmentKey || step.name;
                   const isStepActive = selectedPipelineStep
-                    ? stepKey.toLowerCase().includes(selectedPipelineStep.toLowerCase()) || selectedPipelineStep.toLowerCase().includes(stepKey.toLowerCase())
+                    ? stepKey.toLowerCase() === selectedPipelineStep.toLowerCase()
                     : false;
                   return (
                     <React.Fragment key={step.id || idx}>
@@ -3073,6 +3098,7 @@ function ReportWorkspace({ scope, can }: {
                             setSelectedPipelineStep(null);
                             message.info('Showing all pipeline stages');
                           } else {
+                            if (requiresPieces(stepKey)) setRequestedUnit('PCS');
                             setSelectedPipelineStep(stepKey);
                             message.info(`Filtered to ${step.name} stage`);
                           }
@@ -3151,7 +3177,7 @@ function ReportWorkspace({ scope, can }: {
                       type="button"
                       aria-pressed={machineDeptFilter.toLowerCase() === d.toLowerCase()}
                       className={`reports-exec-global-pill ${machineDeptFilter.toLowerCase() === d.toLowerCase() ? 'active' : ''}`}
-                      onClick={() => setMachineDeptFilter(d)}
+                      onClick={() => selectDepartment(d)}
                     >
                       {idx + 1}. {d}
                     </button>
@@ -3663,7 +3689,7 @@ function ReportWorkspace({ scope, can }: {
                           key={d}
                           type="button"
                           className={`reports-exec-mini-pill ${machineDeptFilter.toLowerCase() === d.toLowerCase() ? 'active' : ''}`}
-                          onClick={() => setMachineDeptFilter(d)}
+                          onClick={() => selectDepartment(d)}
                         >
                           {d}
                         </button>
