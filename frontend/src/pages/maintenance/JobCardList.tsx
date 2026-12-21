@@ -30,6 +30,7 @@ import {
   JobCard, OrgOption,
   UUID_RE, errorText, label, ACTION_MAP, NEXT_ACTION_LABEL,
 } from './jobCards.types';
+import { isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { JOB_CARD_DASH_COUNTER as DASH_COUNTER, syncMaintenanceQueueBadges } from '../../components/layout/maintenanceQueueBadges';
 import { STATUS_COLORS, shadowSm, panelCard } from './maintTheme';
@@ -156,6 +157,7 @@ const NEXT_ACTION_TAG: Record<string, string> = {
 const technicianNames = (r: JobCard) => {
   const ts = (Array.isArray(r.technicians) ? r.technicians : []).slice().sort((a: any, b: any) => (a.role === 'PRIMARY' ? -1 : 1) - (b.role === 'PRIMARY' ? -1 : 1));
   return ts.length ? ts.map((t: any) => {
+    if (isExternalTechnicianRow(t)) return `${jobCardTechnicianName(t)} (External)`;
     const m = t.technician;
     if (m) {
       return m.technicianName || '—';

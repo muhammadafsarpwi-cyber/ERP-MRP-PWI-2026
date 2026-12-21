@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, MaxLength, Min, IsDateString } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, ArrayMaxSize, MaxLength, Min, IsDateString } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsUuid } from '../../../common/validators';
@@ -184,10 +184,19 @@ export class UpdateJobCardDto {
 }
 
 export class AssignJobCardDto {
-  @ApiProperty({ description: 'Technician master IDs (maintenance_technicians)', type: [String] })
+  @ApiPropertyOptional({ description: 'Technician master IDs (maintenance_technicians)', type: [String] })
+  @IsOptional()
+  @IsArray()
   @IsUUID('4', { each: true })
-  @IsNotEmpty()
-  technicianIds: string[];
+  technicianIds?: string[];
+
+  @ApiPropertyOptional({ description: 'Names of technicians or external mechanics not in the technician master', type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  customTechnicianNames?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -212,6 +221,14 @@ export class StartJobCardDto {
   @IsUUID('4', { each: true })
   @IsArray()
   technicianIds?: string[];
+
+  @ApiPropertyOptional({ description: 'Names of technicians or external mechanics not in the technician master', type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  customTechnicianNames?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()

@@ -9,6 +9,7 @@ import { usePermission } from '../../hooks/usePermission';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { JOB_CARD_BASE, JOB_CARD_FLOW, NEXT_ACTION_LABEL, STATUS_DESCRIPTION,
   JobCard, OrgOption, uuidRowsOf, rowsOf, errorText, label, categoryLabel, ACTION_MAP } from './jobCards.types';
+import { isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
 import { MachineProfilePanel } from './MachineProfilePanel';
 import { SparePartsPanel } from './SparePartsPanel';
 import { confirmJobCardCost } from './jobCardCost';
@@ -18,6 +19,7 @@ const companyName = (c: any) => (c && (c.legalName || c.tradeName || c.companyCo
 const orLabel = (v: any, fb: string) => (v ? (v === 'N/A' ? fb : v) : fb);
 
 const techLabel = (r: any) => {
+  if (isExternalTechnicianRow(r)) return `${jobCardTechnicianName(r)} — External`;
   const master = r?.technician;
   if (master) {
     const name = master.technicianName || '';
@@ -458,7 +460,7 @@ export const JobCardDetail: React.FC = () => {
             { key: 'attachments', label: 'Attachments', children: related.attachments?.length ? <Table rowKey="id" pagination={false} dataSource={related.attachments} columns={[{ title: 'File', dataIndex: 'fileName' }, { title: 'Description', dataIndex: 'description' }, { title: 'Uploaded', dataIndex: 'createdAt', render: (v: string) => v && new Date(v).toLocaleString() }]} /> : <Empty description="No attachments" /> },
             { key: 'technicians', label: 'Technicians', children: related.technicians?.length ? <Table rowKey="id" pagination={false} dataSource={related.technicians} columns={[
               { title: 'Technician', render: (_: any, r: any) => techLabel(r) },
-              { title: 'ERP User', render: (_: any, r: any) => r.technicianUserId ? <>{uName(r.technicianUser)} <Tag color="green">Linked</Tag></> : <Tag color="default">Not Linked</Tag> },
+              { title: 'ERP User', render: (_: any, r: any) => isExternalTechnicianRow(r) ? <Tag color="gold">External Mechanic</Tag> : r.technicianUserId ? <>{uName(r.technicianUser)} <Tag color="green">Linked</Tag></> : <Tag color="default">Not Linked</Tag> },
               { title: 'Skill', render: (_: any, r: any) => r.technician?.skill || '—' },
               { title: 'Shift', render: (_: any, r: any) => r.technician?.shift || '—' },
               { title: 'Status', render: (_: any, r: any) => (r.technician?.status ? <Tag color={r.technician.status === 'ACTIVE' ? 'green' : 'default'}>{r.technician.status}</Tag> : '—') },
@@ -486,7 +488,7 @@ export const JobCardDetail: React.FC = () => {
         <Card title="Responsibilities & Actor Trail" style={{ marginBottom: 16 }}>
           <Descriptions column={1} size="small">
             <Descriptions.Item label="Maintenance Team">{card.team?.name ? `${card.team.name}${card.team.code ? ` (${card.team.code})` : ''}` : '—'}</Descriptions.Item>
-            <Descriptions.Item label="Assigned Technician">{technicianRows.length ? technicianRows.map((t: any) => <div key={t.id} style={{ marginBottom: 2 }}>{techLabel(t)} {t.role === 'PRIMARY' && <Tag>PRIMARY</Tag>}{t.technicianUserId ? <Tag color="green">Linked</Tag> : <Tag>No ERP link</Tag>}</div>) : '—'}</Descriptions.Item>
+            <Descriptions.Item label="Assigned Technician">{technicianRows.length ? technicianRows.map((t: any) => <div key={t.id} style={{ marginBottom: 2 }}>{techLabel(t)} {t.role === 'PRIMARY' && <Tag>PRIMARY</Tag>}{isExternalTechnicianRow(t) ? null : t.technicianUserId ? <Tag color="green">Linked</Tag> : <Tag>No ERP link</Tag>}</div>) : '—'}</Descriptions.Item>
             <Descriptions.Item label="Requested By">{uName(card.requestedByUser)}</Descriptions.Item>
             <Descriptions.Item label="Started By">{card.startedByUser ? `${uName(card.startedByUser)}${card.startedAt ? ' · ' + new Date(card.startedAt).toLocaleString() : ''}` : '—'}</Descriptions.Item>
             <Descriptions.Item label="Completed By">{card.completedByUser ? `${uName(card.completedByUser)}${card.completedAt ? ' · ' + new Date(card.completedAt).toLocaleString() : ''}` : '—'}</Descriptions.Item>

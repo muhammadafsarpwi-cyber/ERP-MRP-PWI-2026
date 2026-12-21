@@ -11,6 +11,7 @@ import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { StatusBadge } from '../../components/shared';
 import { JobCard, JOB_CARD_BASE, label, errorText, rowsOf } from './jobCards.types';
+import { jobCardTechnicianName } from './jobCardFrame';
 import './maintTheme.css';
 import { TimeMetricsPanel, JobCardTimeMetrics } from './JobCardTimeBreakdown';
 import { fetchJobCardCost, formatRs, sourceTag, JobCardCostSummary } from './jobCardCost';
@@ -325,7 +326,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                           <div style={{ fontSize: 12, color: 'var(--theme-text-secondary)', marginBottom: 4 }}>
                             <strong>Assigned Technicians:</strong>{' '}
                             {technicians.length > 0
-                              ? technicians.map(t => t.technician?.technicianName || t.technicianName || 'Technician').join(', ')
+                              ? technicians.map(t => jobCardTechnicianName(t)).join(', ')
                               : (card.assignedTechnician?.name || 'Unassigned')}
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--theme-text-secondary)', marginBottom: 4 }}>
@@ -507,7 +508,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                         pagination={false}
                         scroll={{ x: 640 }}
                         columns={[
-                          { title: 'Technician Name', key: 'name', render: (_, r) => r.technician?.technicianName || r.technicianName || '—' },
+                          { title: 'Technician Name', key: 'name', render: (_, r) => jobCardTechnicianName(r) },
                           { title: 'Employee ID', key: 'emp', render: (_, r) => r.technician?.employeeId || '—' },
                           { title: 'Skill / Trade', key: 'skill', render: (_, r) => r.technician?.skill || '—' },
                           { title: 'Department', key: 'dept', render: (_, r) => r.technician?.department || '—' },

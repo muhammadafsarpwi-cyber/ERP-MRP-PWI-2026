@@ -38,8 +38,6 @@ import {
   EyeOutlined,
   FileTextOutlined,
   FormOutlined,
-  FullscreenExitOutlined,
-  FullscreenOutlined,
   MinusOutlined,
   ReloadOutlined,
   ScanOutlined,
@@ -71,6 +69,7 @@ import {
 } from './jobCards.types';
 import './jobCardCreate.css';
 import './maintTheme.css';
+import { MaximizeGlyph, jobCardTechnicianName, useCloseFormGuard, useJobCardFrameVars } from './jobCardFrame';
 
 const { Text } = Typography;
 
@@ -308,6 +307,12 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
   }, [controlledOnClose, navigate]);
 
   const isModalOpen = controlledOpen !== undefined ? controlledOpen : (!isMinimized && isRouteActive);
+  const frameVars = useJobCardFrameVars();
+  // User-initiated closes ask first; a saved job card closes through handleClose directly.
+  const { requestClose, guard: closeFormGuard } = useCloseFormGuard(
+    controlledOpen !== undefined ? controlledOpen : isRouteActive,
+    handleClose,
+  );
 
   useEffect(() => {
     if (location.pathname === '/maintenance/job-cards/new') {
@@ -1293,7 +1298,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
             icon={<CloseOutlined style={{ color: '#ffffff', fontSize: 12 }} />}
             onClick={(e) => {
               e.stopPropagation();
-              handleClose();
+              requestClose();
             }}
             title="Close and discard"
             style={{ padding: '0 4px', height: 24, minWidth: 24 }}
@@ -1302,8 +1307,9 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
       )}
 
       {/* Main Draggable & Resizable Popup Modal */}
+      {closeFormGuard}
       <Modal
-        wrapClassName={`erp-jc-modal-wrap ${isMobile ? 'erp-jc-mobile-view' : ''} ${isMaximized ? 'erp-jc-modal-maximized' : ''} ${customSize ? 'erp-jc-modal-custom-size' : ''}`}
+        wrapClassName={`erp-jc-modal-wrap ${isMobile ? 'erp-jc-mobile-view' : 'erp-jc-bezel erp-jc-bezel--fixed'} ${isMaximized ? 'erp-jc-modal-maximized' : ''} ${customSize ? 'erp-jc-modal-custom-size' : ''}`}
         rootClassName={isMobile ? 'erp-jc-mobile-root' : undefined}
         className={isMaximized ? 'erp-jc-modal-maximized' : undefined}
         open={isModalOpen && !isMinimized}
@@ -1312,6 +1318,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
         zIndex={1250}
         width={isMobile ? '100vw' : isMaximized ? '96vw' : (customSize?.width || DEFAULT_DESKTOP_WIDTH)}
         styles={{
+          wrapper: isMobile ? undefined : frameVars,
           content: {
             height: isMobile ? '100dvh' : isMaximized ? 'min(90vh, calc(100vh - 40px))' : `min(${customSize?.height || DEFAULT_DESKTOP_HEIGHT}px, 82vh)`,
             maxHeight: isMobile ? '100dvh' : isMaximized ? 'min(90vh, calc(100vh - 40px))' : '82vh',
@@ -1441,20 +1448,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                 </Tooltip>
               )}
 
-              {!isMobile && (
-                <Tooltip title={isMaximized ? 'Restore Window Size' : 'Maximize Fullscreen'}>
-                  <button
-                    type="button"
-                    className="erp-jc-header-ctrl-btn"
-                    onClick={toggleMaximize}
-                    aria-label={isMaximized ? 'Restore Window Size' : 'Maximize Fullscreen'}
-                  >
-                    {isMaximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-                  </button>
-                </Tooltip>
-              )}
-
-              <Tooltip title={isMobile ? '' : 'Minimize to bottom dock'}>
+              <Tooltip title={isMobile ? '' : 'Minimize'}>
                 <button
                   type="button"
                   className="erp-jc-header-ctrl-btn"
@@ -1465,11 +1459,24 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                 </button>
               </Tooltip>
 
-              <Tooltip title={isMobile ? '' : 'Close and return to Job Cards list'}>
+              {!isMobile && (
+                <Tooltip title={isMaximized ? 'Restore' : 'Maximize'}>
+                  <button
+                    type="button"
+                    className="erp-jc-header-ctrl-btn"
+                    onClick={toggleMaximize}
+                    aria-label={isMaximized ? 'Restore' : 'Maximize'}
+                  >
+                    <MaximizeGlyph maximized={isMaximized} />
+                  </button>
+                </Tooltip>
+              )}
+
+              <Tooltip title={isMobile ? '' : 'Close'}>
                 <button
                   type="button"
                   className="erp-jc-header-ctrl-btn erp-jc-header-ctrl-btn--close"
-                  onClick={handleClose}
+                  onClick={requestClose}
                   aria-label="Close"
                 >
                   <CloseOutlined />
@@ -2865,7 +2872,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                 flex: isMobile ? '0 0 auto' : undefined,
               }}
             >
-              <Button onClick={handleClose}>
+              <Button onClick={requestClose}>
                 {isMobile ? 'Cancel' : 'Cancel & Return'}
               </Button>
               <Button
@@ -3374,14 +3381,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                   <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {Array.isArray(selectedHistoryCard.technicians) && selectedHistoryCard.technicians.length > 0
                       ? selectedHistoryCard.technicians
-                          .map(
-                            (t: any) =>
-                              t.technician?.technicianName ||
-                              t.technicianUser?.displayName ||
-                              t.technicianUser?.fullName ||
-                              t.technicianUser?.email ||
-                              'Technician',
-                          )
+                          .map((t: any) => jobCardTechnicianName(t))
                           .join(', ')
                       : 'Unassigned'}
                   </div>

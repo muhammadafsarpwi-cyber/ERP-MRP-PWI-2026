@@ -84,6 +84,10 @@ export const ACTIVE_JOB_CARD_OVERRIDE_MARKER = 'An Administrator can open anothe
 
 /** Part stock statuses that record a demand only (nothing is issued from Store yet). */
 const REQUEST_ONLY_STOCK_STATUSES = ['OUT_OF_STOCK', 'PENDING_PROCUREMENT'];
+/** Role of a job card technician row that holds a typed name (external mechanic) instead of a master link. */
+export const EXTERNAL_TECHNICIAN_ROLE = 'EXTERNAL';
+/** Allowed clock drift between the browser and the server for a manually entered action time. */
+const ACTION_TIME_FUTURE_TOLERANCE_MS = 15 * 60 * 1000;
 
 @Injectable()
 export class MaintenanceJobCardService implements OnModuleInit {
@@ -1242,56 +1246,26 @@ export class MaintenanceJobCardService implements OnModuleInit {
     this.validateTransition(jobCard.currentStatus, JobCardStatus.ASSIGNED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
-
-    if (!dto.technicianIds || !dto.technicianIds.length) {
+    const selection = this.readTechnicianSelection(dto);
+    if (!selection.ids.length && !selection.names.length) {
       throw new BadRequestException('At least one technician must be selected');
     }
-    const uniqueIds = Array.from(new Set(dto.technicianIds.map(t => String(t).trim()).filter(Boolean)));
 
+    let assignedCount = 0;
     await withTransaction(this.dataSource, async (manager) => {
-      const technicians = await manager
-        .getRepository(MaintenanceTechnician)
-        .createQueryBuilder('t')
-        .where('t.id IN (:...ids)', { ids: uniqueIds })
-        .getMany();
-
-      if (technicians.length !== uniqueIds.length) {
-        const missing = uniqueIds.filter(u => !technicians.some(t => t.id === u));
-        throw new NotFoundException(`Technician(s) not found: ${missing.join(', ')}`);
-      }
-      const inactive = technicians.filter(t => !t.isActive || t.status !== 'ACTIVE');
-      if (inactive.length) {
-        throw new BadRequestException(`Technician(s) are not active: ${inactive.map(t => `${t.employeeId} ${t.technicianName}`).join(', ')}`);
-      }
-
-      let resolvedTeamId: string | null = jobCard.teamId || null;
-      if (dto.teamCode) {
-        const team = await manager.getRepository(MaintenanceTeam).findOne({ where: { code: dto.teamCode, companyId: jobCard.companyId, isActive: true } });
-        if (!team) throw new NotFoundException(`Maintenance team '${dto.teamCode}' not found for this company`);
-        resolvedTeamId = team.id;
-      }
-
-      await manager.delete(MaintenanceJobCardTechnician, { jobCardId: id });
-
-      for (let i = 0; i < technicians.length; i++) {
-        const t = technicians[i];
-        const tech = manager.create(MaintenanceJobCardTechnician, {
-          jobCardId: id,
-          technicianId: t.id,
-          technicianUserId: t.userId ?? null,
-          role: i === 0 ? 'PRIMARY' : 'SECONDARY',
-          assignedAt: new Date(),
-          createdBy: erpUserId,
-          updatedBy: erpUserId,
-          remarks: dto.remarks || null,
-        });
-        await manager.save(tech);
-      }
+      const assignedAt = new Date();
+      const result = await this.replaceTechnicianAssignments(manager, jobCard, selection, dto.teamCode, {
+        erpUserId,
+        assignedAt,
+        startedAt: null,
+        remarks: dto.remarks || null,
+      });
+      assignedCount = result.count;
 
       this.detachRelations(jobCard);
       jobCard.currentStatus = JobCardStatus.ASSIGNED;
-      jobCard.assignedAt = new Date();
-      jobCard.teamId = resolvedTeamId;
+      jobCard.assignedAt = assignedAt;
+      jobCard.teamId = result.teamId;
       jobCard.updatedBy = erpUserId;
       await manager.save(jobCard);
 
@@ -1300,7 +1274,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         fromStatus: previousStatus,
         toStatus: JobCardStatus.ASSIGNED,
         changedBy: erpUserId,
-        remarks: dto.remarks || `Assigned to ${technicians.length} technician(s)`,
+        remarks: dto.remarks || `Assigned to ${assignedCount} technician(s)`,
       });
       await manager.save(history);
       await syncMachineMaintenanceStatus(manager, jobCard.machineId, { actorId: erpUserId, source: `job card ${jobCard.jobCardNo} assigned` });
@@ -1308,6 +1282,89 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     await this.logActivity(erpUserId, 'JOB_CARD_ASSIGNED', id, jobCard.jobCardNo);
     return this.findOne(id);
+  }
+
+  /** Registered technician IDs and typed names (external mechanics), trimmed and de-duplicated. */
+  private readTechnicianSelection(dto?: { technicianIds?: string[]; customTechnicianNames?: string[] }): { ids: string[]; names: string[] } {
+    const ids = Array.from(new Set((dto?.technicianIds ?? []).map(t => String(t).trim()).filter(Boolean)));
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const raw of dto?.customTechnicianNames ?? []) {
+      const name = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      names.push(name);
+    }
+    return { ids, names };
+  }
+
+  /**
+   * Replaces a job card's technician rows. Registered technicians link to the master;
+   * typed names are saved as EXTERNAL rows (no master link) with the name in remarks.
+   */
+  private async replaceTechnicianAssignments(
+    manager: EntityManager,
+    jobCard: MaintenanceJobCard,
+    selection: { ids: string[]; names: string[] },
+    teamCode: string | undefined,
+    at: { erpUserId: string; assignedAt: Date; startedAt: Date | null; remarks: string | null },
+  ): Promise<{ count: number; teamId: string | null }> {
+    let technicians: MaintenanceTechnician[] = [];
+    if (selection.ids.length) {
+      technicians = await manager
+        .getRepository(MaintenanceTechnician)
+        .createQueryBuilder('t')
+        .where('t.id IN (:...ids)', { ids: selection.ids })
+        .getMany();
+      if (technicians.length !== selection.ids.length) {
+        const missing = selection.ids.filter(u => !technicians.some(t => t.id === u));
+        throw new NotFoundException(`Technician(s) not found: ${missing.join(', ')}`);
+      }
+      const inactive = technicians.filter(t => !t.isActive || t.status !== 'ACTIVE');
+      if (inactive.length) {
+        throw new BadRequestException(`Technician(s) are not active: ${inactive.map(t => `${t.employeeId} ${t.technicianName}`).join(', ')}`);
+      }
+      // Keep the supervisor's tick order: the first ticked technician is PRIMARY.
+      technicians.sort((a, b) => selection.ids.indexOf(a.id) - selection.ids.indexOf(b.id));
+    }
+
+    let teamId: string | null = jobCard.teamId || null;
+    if (teamCode) {
+      const team = await manager.getRepository(MaintenanceTeam).findOne({ where: { code: teamCode, companyId: jobCard.companyId, isActive: true } });
+      if (!team) throw new NotFoundException(`Maintenance team '${teamCode}' not found for this company`);
+      teamId = team.id;
+    }
+
+    await manager.delete(MaintenanceJobCardTechnician, { jobCardId: jobCard.id });
+
+    const base = {
+      jobCardId: jobCard.id,
+      assignedAt: at.assignedAt,
+      startedAt: at.startedAt,
+      createdBy: at.erpUserId,
+      updatedBy: at.erpUserId,
+    };
+    for (let i = 0; i < technicians.length; i++) {
+      const t = technicians[i];
+      await manager.save(manager.create(MaintenanceJobCardTechnician, {
+        ...base,
+        technicianId: t.id,
+        technicianUserId: t.userId ?? null,
+        role: i === 0 ? 'PRIMARY' : 'SECONDARY',
+        remarks: at.remarks,
+      }));
+    }
+    for (const name of selection.names) {
+      await manager.save(manager.create(MaintenanceJobCardTechnician, {
+        ...base,
+        technicianId: null,
+        technicianUserId: null,
+        role: EXTERNAL_TECHNICIAN_ROLE,
+        remarks: name,
+      }));
+    }
+    return { count: technicians.length + selection.names.length, teamId };
   }
 
   async start(id: string, userId: string, dto?: StartJobCardDto): Promise<MaintenanceJobCard> {
@@ -1323,54 +1380,19 @@ export class MaintenanceJobCardService implements OnModuleInit {
       'Reported Date & Time',
     );
 
+    const selection = this.readTechnicianSelection(dto);
+
     await withTransaction(this.dataSource, async (manager) => {
       const now = startedAt;
 
-      if (dto?.technicianIds && dto.technicianIds.length) {
-        const uniqueIds = Array.from(new Set(dto.technicianIds.map(t => String(t).trim()).filter(Boolean)));
-
-        const technicians = await manager
-          .getRepository(MaintenanceTechnician)
-          .createQueryBuilder('t')
-          .where('t.id IN (:...ids)', { ids: uniqueIds })
-          .getMany();
-
-        if (technicians.length !== uniqueIds.length) {
-          const missing = uniqueIds.filter(u => !technicians.some(t => t.id === u));
-          throw new NotFoundException(`Technician(s) not found: ${missing.join(', ')}`);
-        }
-        const inactive = technicians.filter(t => !t.isActive || t.status !== 'ACTIVE');
-        if (inactive.length) {
-          throw new BadRequestException(`Technician(s) are not active: ${inactive.map(t => `${t.employeeId} ${t.technicianName}`).join(', ')}`);
-        }
-
-        let resolvedTeamId: string | null = jobCard.teamId || null;
-        if (dto.teamCode) {
-          const team = await manager.getRepository(MaintenanceTeam).findOne({ where: { code: dto.teamCode, companyId: jobCard.companyId, isActive: true } });
-          if (!team) throw new NotFoundException(`Maintenance team '${dto.teamCode}' not found for this company`);
-          resolvedTeamId = team.id;
-        }
-
-        await manager.delete(MaintenanceJobCardTechnician, { jobCardId: id });
-
-        for (let i = 0; i < technicians.length; i++) {
-          const t = technicians[i];
-          await manager.save(
-            manager.create(MaintenanceJobCardTechnician, {
-              jobCardId: id,
-              technicianId: t.id,
-              technicianUserId: t.userId ?? null,
-              role: i === 0 ? 'PRIMARY' : 'SECONDARY',
-              assignedAt: now,
-              startedAt: now,
-              createdBy: erpUserId,
-              updatedBy: erpUserId,
-              remarks: remarks || null,
-            }),
-          );
-        }
-
-        jobCard.teamId = resolvedTeamId;
+      if (selection.ids.length || selection.names.length) {
+        const result = await this.replaceTechnicianAssignments(manager, jobCard, selection, dto?.teamCode, {
+          erpUserId,
+          assignedAt: now,
+          startedAt: now,
+          remarks: remarks || null,
+        });
+        jobCard.teamId = result.teamId;
         jobCard.assignedAt = jobCard.assignedAt || now;
       } else {
         await manager
@@ -3167,6 +3189,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
     const parsed = new Date(raw);
     if (Number.isNaN(parsed.getTime())) {
       throw new BadRequestException(`Invalid ${fieldLabel}`);
+    }
+    if (parsed.getTime() > Date.now() + ACTION_TIME_FUTURE_TOLERANCE_MS) {
+      throw new BadRequestException(`${fieldLabel} cannot be in the future`);
     }
     if (minDate) {
       const min = new Date(minDate);

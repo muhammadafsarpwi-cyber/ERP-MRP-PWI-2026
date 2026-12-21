@@ -1792,3 +1792,41 @@ html[data-theme='dark'] .erp-jc-dialog-wrap .ant-modal-title,
 }
 
 
+
+/* ── 11px Matte Frame Bezel (Create, Start, Complete / Close windows) ─────────
+   Matches the shared sheet frame: an 11px matte bezel around a rounded inner sheet.
+   Colors come from theme tokens through the --jc-frame-* variables set on the wrap. */
+.erp-jc-modal-wrap.erp-jc-bezel .ant-modal-content {
+  box-sizing: border-box !important;
+  padding: 11px !important;
+  border: 1px solid var(--jc-frame-border) !important;
+  border-radius: 18px !important;
+  background: linear-gradient(var(--jc-frame-fill), var(--jc-frame-fill)), var(--jc-frame-surface) !important;
+  box-shadow: var(--jc-frame-shadow) !important;
+}
+.erp-jc-modal-wrap.erp-jc-bezel .ant-modal-body {
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  background: var(--jc-frame-surface) !important;
+  box-shadow: var(--jc-inner-shadow) !important;
+}
+.erp-jc-modal-wrap.erp-jc-bezel .erp-jc-modal-root-container {
+  border-radius: 12px !important;
+}
+/* Fixed-height windows: the inner sheet fills the frame's inner box instead of overflowing it. */
+.erp-jc-modal-wrap.erp-jc-bezel--fixed .ant-modal-body,
+.erp-jc-modal-wrap.erp-jc-bezel--fixed .erp-jc-modal-root-container {
+  flex: 1 1 0% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
+}
+/* Content-sized windows: keep the maximized sheet plus its bezel inside the viewport. */
+.erp-jc-modal-wrap.erp-jc-bezel--flow.erp-jc-modal-maximized .erp-jc-modal-root-container {
+  height: calc(100vh - 40px) !important;
+  max-height: calc(100vh - 40px) !important;
+}
+.erp-jc-modal-wrap.erp-jc-bezel .erp-jc-header-ctrl-btn:focus-visible {
+  outline: 2px solid var(--jc-frame-border);
+  outline-offset: 2px;
+}

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, Form, Input, Select, Button, Row, Col, Tag } from 'antd';
+import { App as AntApp, Form, Input, Select, Button, Row, Col, Space, Tag, theme } from 'antd';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import { EditOutlined, BuildOutlined } from '@ant-design/icons';
 import apiService from '../../services/api';
 import { JobCard, JOB_CARD_BASE, JOB_CARD_PRIORITIES, MAINTENANCE_TYPES, label, errorText } from './jobCards.types';
@@ -18,6 +20,8 @@ export const EditJobCardModal: React.FC<EditJobCardModalProps> = ({
   onSuccess,
 }) => {
   const [form] = Form.useForm();
+  const { token } = theme.useToken();
+  const { message } = AntApp.useApp();
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -44,70 +48,52 @@ export const EditJobCardModal: React.FC<EditJobCardModalProps> = ({
       await apiService.patch(`${JOB_CARD_BASE}/${card.id}`, values);
       onSuccess(card.id);
       onClose();
-    } catch (e) {
-      alert(errorText(e));
+    } catch (e: any) {
+      // Field validation errors are shown on the form itself.
+      if (e?.errorFields) return;
+      message.error(errorText(e));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <Modal
+    <EngineeringSheetModal
       open={open}
       onCancel={onClose}
-      centered
+      width={640}
+      height={600}
+      minimizedTitle={`Edit ${card.jobCardNo || 'Job Card'}`}
       title={(
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <EditOutlined style={{ color: '#2563eb', fontSize: 18 }} />
-          <span style={{ fontWeight: 700, fontSize: 15 }}>
-            Edit Job Card: {card.jobCardNo || card.id}
-          </span>
+        <div style={{ lineHeight: 1.3 }}>
+          <div style={{ fontSize: token.fontSizeSM, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: token.colorTextSecondary }}>
+            Maintenance Job Card · Edit
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>
+            <EditOutlined style={{ color: token.colorPrimary }} />
+            {card.jobCardNo || card.id}
+          </div>
         </div>
       )}
       footer={(
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, width: '100%' }}>
-          <Button key="cancel" onClick={onClose} style={{ height: 38, borderRadius: 8 }}>
-            Cancel
-          </Button>
-          <Button
-            key="submit"
-            type="primary"
-            loading={submitting}
-            style={{
-              backgroundColor: '#2563eb',
-              borderColor: '#2563eb',
-              color: '#ffffff',
-              fontWeight: 700,
-              height: 38,
-              borderRadius: 8,
-              flex: '1 1 auto',
-              maxWidth: 200,
-            }}
-            onClick={handleSubmit}
-          >
+        <Space>
+          <SheetCancelButton />
+          <Button type="primary" loading={submitting} onClick={handleSubmit} style={{ fontWeight: 700 }}>
             Save Changes
           </Button>
-        </div>
+        </Space>
       )}
-      width={560}
-      styles={{
-        body: {
-          maxHeight: 'calc(100dvh - 140px)',
-          overflowY: 'auto',
-          paddingRight: 4,
-        },
-      }}
     >
       <div
         style={{
           padding: '8px 12px',
           borderRadius: 8,
-          background: 'var(--theme-surface-alt)',
-          border: '1px solid var(--theme-border)',
+          background: token.colorFillAlter,
+          border: `1px solid ${token.colorBorderSecondary}`,
           marginBottom: 14,
           marginTop: 8,
           fontSize: 12,
-          color: 'var(--theme-text-secondary)',
+          color: token.colorTextSecondary,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -116,8 +102,8 @@ export const EditJobCardModal: React.FC<EditJobCardModalProps> = ({
         }}
       >
         <span>
-          <BuildOutlined style={{ marginRight: 6, color: 'var(--maint-info-fg)' }} />
-          <strong style={{ color: 'var(--theme-text)' }}>{machineName}</strong>
+          <BuildOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
+          <strong style={{ color: token.colorText }}>{machineName}</strong>
         </span>
         <Tag color="cyan" style={{ margin: 0, fontWeight: 600 }}>
           {machineCode}
@@ -167,6 +153,6 @@ export const EditJobCardModal: React.FC<EditJobCardModalProps> = ({
           <Input.TextArea rows={3} placeholder="Additional technical notes or symptoms..." />
         </Form.Item>
       </Form>
-    </Modal>
+    </EngineeringSheetModal>
   );
 };

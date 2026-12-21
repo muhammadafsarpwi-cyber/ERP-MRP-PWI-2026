@@ -1,0 +1,114 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Modal, theme } from 'antd';
+
+/** Role of a job card technician row that holds a typed name (external mechanic) instead of a master link. */
+export const EXTERNAL_TECHNICIAN_ROLE = 'EXTERNAL';
+
+/** Display format for manually entered job card action times. */
+export const JOB_CARD_DATE_TIME_FORMAT = 'DD/MM/YYYY HH:mm';
+
+const userName = (u: any) => {
+  if (!u) return '';
+  const full = [u.firstName, u.lastName].filter(Boolean).join(' ').trim();
+  return u.displayName || u.fullName || full || u.username || u.email || '';
+};
+
+/** Name of an assigned technician row: master name, typed external name, or linked ERP user. */
+export function jobCardTechnicianName(row: any): string {
+  if (!row) return 'Technician';
+  if (row.role === EXTERNAL_TECHNICIAN_ROLE) return String(row.remarks || '').trim() || 'External Mechanic';
+  return row.technician?.technicianName || row.technicianName || userName(row.technicianUser) || 'Technician';
+}
+
+export const isExternalTechnicianRow = (row: any) => row?.role === EXTERNAL_TECHNICIAN_ROLE;
+
+/** Typed technician names are trimmed, single-spaced and capped at 100 characters. */
+export const cleanTechnicianName = (raw: string) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+
+/**
+ * Splits a technician selection into registered master IDs and typed names.
+ * A typed name that matches a registered technician (case-insensitive) is treated as that technician.
+ */
+export function splitTechnicianSelection(values: string[], technicians: any[]) {
+  const byId = new Set(technicians.map((t) => t.id));
+  const byName = new Map<string, string>();
+  for (const t of technicians) {
+    const n = cleanTechnicianName(t.technicianName || t.name || '').toLowerCase();
+    if (n && !byName.has(n)) byName.set(n, t.id);
+  }
+  const technicianIds: string[] = [];
+  const customTechnicianNames: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of values) {
+    if (byId.has(raw)) {
+      if (!seen.has(raw)) { seen.add(raw); technicianIds.push(raw); }
+      continue;
+    }
+    const name = cleanTechnicianName(raw);
+    if (!name) continue;
+    const matchId = byName.get(name.toLowerCase());
+    if (matchId) {
+      if (!seen.has(matchId)) { seen.add(matchId); technicianIds.push(matchId); }
+      continue;
+    }
+    const key = `name:${name.toLowerCase()}`;
+    if (!seen.has(key)) { seen.add(key); customTechnicianNames.push(name); }
+  }
+  return { technicianIds, customTechnicianNames };
+}
+
+/** CSS variables for the 11px matte frame bezel, taken from the active theme. */
+export function useJobCardFrameVars(): React.CSSProperties {
+  const { token } = theme.useToken();
+  return useMemo(() => ({
+    '--jc-frame-fill': token.colorFillSecondary,
+    '--jc-frame-border': token.colorBorder,
+    '--jc-frame-surface': token.colorBgContainer,
+    '--jc-frame-shadow': token.boxShadow,
+    '--jc-inner-shadow': token.boxShadowSecondary,
+  } as React.CSSProperties), [token]);
+}
+
+/**
+ * Asks before a job card form closes. `requestClose` shows the question when `enabled`,
+ * otherwise it closes at once. Render `guard` next to the form window.
+ */
+export function useCloseFormGuard(open: boolean, onDiscard: () => void, enabled = true) {
+  const { token } = theme.useToken();
+  const [asking, setAsking] = useState(false);
+  // A save that closes the form while the question is open also clears it.
+  useEffect(() => { if (!open) setAsking(false); }, [open]);
+
+  const requestClose = useCallback(() => {
+    if (enabled) setAsking(true);
+    else onDiscard();
+  }, [enabled, onDiscard]);
+
+  const keepEditing = () => setAsking(false);
+  const guard = (
+    <Modal
+      title="Close Form"
+      open={open && asking}
+      onCancel={keepEditing}
+      centered
+      width={420}
+      zIndex={2500}
+      footer={[
+        <Button key="keep" autoFocus onClick={keepEditing}>Keep Editing</Button>,
+        <Button key="discard" type="primary" danger onClick={() => { setAsking(false); onDiscard(); }}>
+          Discard &amp; Close
+        </Button>,
+      ]}
+    >
+      <span style={{ color: token.colorTextSecondary }}>
+        Are you sure you want to close this form? Any unsaved entries will be lost.
+      </span>
+    </Modal>
+  );
+  return { requestClose, guard };
+}
+
+/** The ⤢ / ⤡ glyph used by the shared sheet frame's maximize control. */
+export const MaximizeGlyph: React.FC<{ maximized: boolean }> = ({ maximized }) => (
+  <span aria-hidden style={{ fontSize: 16, lineHeight: 1 }}>{maximized ? '\u2921' : '\u2922'}</span>
+);

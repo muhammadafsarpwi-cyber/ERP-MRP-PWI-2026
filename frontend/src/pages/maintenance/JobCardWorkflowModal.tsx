@@ -38,8 +38,6 @@ import {
   EyeOutlined,
   FileTextOutlined,
   FilterOutlined,
-  FullscreenExitOutlined,
-  FullscreenOutlined,
   HistoryOutlined,
   LockOutlined,
   MinusOutlined,
@@ -78,16 +76,20 @@ import { askReason } from '../../utils/askReason';
 import { confirmJobCardCost } from './jobCardCost';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
+import {
+  JOB_CARD_DATE_TIME_FORMAT,
+  MaximizeGlyph,
+  cleanTechnicianName,
+  isExternalTechnicianRow,
+  jobCardTechnicianName,
+  splitTechnicianSelection,
+  useCloseFormGuard,
+  useJobCardFrameVars,
+} from './jobCardFrame';
 
 const uName = (u: any) => (u && (u.displayName || u.fullName || u.firstName || u.email || u.userName)) || '—';
 const companyName = (c: any) => (c && (c.legalName || c.tradeName || c.companyCode || c.name)) || 'Company unavailable';
-const techLabel = (r: any) => {
-  const master = r?.technician;
-  if (master) {
-    return master.technicianName || 'Technician';
-  }
-  return uName(r?.technicianUser);
-};
+const techLabel = (r: any) => jobCardTechnicianName(r);
 const fmtDt = (iso?: string) => (iso ? dayjs(iso).format('DD/MM/YYYY, hh:mm a') : '—');
 
 export type WorkflowModalMode = 'start' | 'close' | 'parts' | 'review' | 'rework' | 'view';
@@ -157,6 +159,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   // Active mode state (can switch dynamically between view and action)
   const [currentMode, setCurrentMode] = useState<WorkflowModalMode>(mode);
   const [viewLayout, _setViewLayout] = useState<'detail' | 'split'>('detail');
+  const frameVars = useJobCardFrameVars();
+  // Action forms ask before closing; the read-only view closes at once.
+  const { requestClose, guard: closeFormGuard } = useCloseFormGuard(open, onClose, currentMode !== 'view');
 
   // Active card state (can be switched if mode === 'start' and card wasn't locked)
   const [selectedCardId, setSelectedCardId] = useState<string>(propCard?.id || '');
@@ -232,6 +237,45 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   // ── Mode-Specific Form Fields ──────────────────────────────────────────
   // START MODE:
   const [selectedTechIds, setSelectedTechIds] = useState<string[]>([]);
+  const [customTechDraft, setCustomTechDraft] = useState('');
+  // Technicians already on the card stay registered even when they are no longer in the active list.
+  const [cardMasterTechs, setCardMasterTechs] = useState<{ id: string; technicianName: string }[]>([]);
+  const knownTechnicians = useMemo(() => {
+    const ids = new Set(technicians.map((t: any) => String(t.id)));
+    return [...technicians, ...cardMasterTechs.filter((t) => !ids.has(t.id))];
+  }, [technicians, cardMasterTechs]);
+  const technicianIdSet = useMemo(() => new Set(knownTechnicians.map((t: any) => String(t.id))), [knownTechnicians]);
+  const technicianOptions = useMemo(
+    () =>
+      technicians.map((t: any) => {
+        const empCode = t.employeeId ? ` (${t.employeeId})` : '';
+        const skill = t.skill ? ` — ${t.skill}` : '';
+        const dept = t.department ? ` [${t.department}]` : '';
+        return { value: String(t.id), label: `${t.technicianName || t.name}${empCode}${skill}${dept}` };
+      }),
+    [technicians],
+  );
+  const technicianShortName = useCallback(
+    (id: string) => {
+      const t = knownTechnicians.find((x: any) => String(x.id) === id);
+      return t?.technicianName || t?.name || id;
+    },
+    [knownTechnicians],
+  );
+  /** Keeps registered IDs and cleaned, de-duplicated typed names; a typed registered name selects that technician. */
+  const setTechnicianSelection = useCallback(
+    (vals: string[]) => {
+      const { technicianIds, customTechnicianNames } = splitTechnicianSelection(vals, knownTechnicians);
+      setSelectedTechIds([...technicianIds, ...customTechnicianNames]);
+    },
+    [knownTechnicians],
+  );
+  const addCustomTechnician = () => {
+    const name = cleanTechnicianName(customTechDraft);
+    if (!name) return;
+    setTechnicianSelection([...selectedTechIds, name]);
+    setCustomTechDraft('');
+  };
   const [startingNotes, setStartingNotes] = useState('');
 
   // CLOSE MODE:
@@ -284,6 +328,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   const actionDateTimeError = useMemo(() => {
     if (!['start', 'close', 'rework', 'review'].includes(currentMode)) return '';
     if (!actionDateTime || !actionDateTime.isValid()) return 'Date & Time is required.';
+    if (actionDateTime.isAfter(dayjs().add(15, 'minute'), 'minute')) return 'Date & Time cannot be in the future.';
     if (minAllowedDateInfo && actionDateTime.isBefore(minAllowedDateInfo.date, 'minute')) {
       const fieldLabel =
         currentMode === 'start'
@@ -293,7 +338,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             ? 'Return Date & Time'
             : 'Approval / Closure Date & Time'
           : 'Completion Date & Time';
-      return `${fieldLabel} cannot be earlier than ${minAllowedDateInfo.label} (${minAllowedDateInfo.date.format('YYYY-MM-DD HH:mm')}).`;
+      return `${fieldLabel} cannot be earlier than ${minAllowedDateInfo.label} (${minAllowedDateInfo.date.format(JOB_CARD_DATE_TIME_FORMAT)}).`;
     }
     return '';
   }, [actionDateTime, currentMode, minAllowedDateInfo, reviewAction]);
@@ -306,13 +351,18 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       </label>
       <DatePicker
         showTime={{ format: 'HH:mm' }}
-        format="YYYY-MM-DD HH:mm"
+        format={JOB_CARD_DATE_TIME_FORMAT}
         allowClear={false}
-        style={{ width: '100%' }}
+        needConfirm={false}
+        style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
         value={actionDateTime}
         onChange={(val) => setActionDateTime(val)}
         disabledDate={(current) =>
-          Boolean(minAllowedDateInfo && current && current.isBefore(minAllowedDateInfo.date.startOf('day')))
+          Boolean(
+            current &&
+              ((minAllowedDateInfo && current.isBefore(minAllowedDateInfo.date.startOf('day'))) ||
+                current.isAfter(dayjs().endOf('day'))),
+          )
         }
         status={actionDateTimeError ? 'error' : undefined}
       />
@@ -320,7 +370,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         <div style={{ color: token.colorError, fontSize: 12, marginTop: 4 }}>{actionDateTimeError}</div>
       ) : minAllowedDateInfo ? (
         <div style={{ color: token.colorTextSecondary, fontSize: 11, marginTop: 4 }}>
-          Defaults to current time. Must be on or after {minAllowedDateInfo.label} ({minAllowedDateInfo.date.format('YYYY-MM-DD HH:mm')}).
+          Defaults to the current time; past dates are allowed. Must be on or after {minAllowedDateInfo.label} ({minAllowedDateInfo.date.format(JOB_CARD_DATE_TIME_FORMAT)}).
         </div>
       ) : null}
     </div>
@@ -1701,11 +1751,19 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     // Pre-populate technician IDs if card already has assignments
     if (targetCard && Array.isArray(targetCard.technicians) && targetCard.technicians.length > 0) {
       const existingIds = targetCard.technicians
-        .map((t: any) => t.technicianId || t.technician?.id)
+        .map((t: any) =>
+          isExternalTechnicianRow(t) ? cleanTechnicianName(t.remarks || '') : t.technicianId || t.technician?.id,
+        )
         .filter(Boolean);
-      setSelectedTechIds(existingIds);
+      setSelectedTechIds(Array.from(new Set(existingIds)));
+      setCardMasterTechs(
+        targetCard.technicians
+          .filter((t: any) => !isExternalTechnicianRow(t) && (t.technicianId || t.technician?.id))
+          .map((t: any) => ({ id: String(t.technicianId || t.technician?.id), technicianName: jobCardTechnicianName(t) })),
+      );
     } else {
       setSelectedTechIds([]);
+      setCardMasterTechs([]);
     }
 
     // Reset or pre-populate inputs for rework mode
@@ -2273,8 +2331,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     console.log('[executeSubmission] Submitting mode:', currentMode, 'cardId:', selectedCardId);
     try {
       if (currentMode === 'start') {
+        const { technicianIds, customTechnicianNames } = splitTechnicianSelection(selectedTechIds, knownTechnicians);
         await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/start`, {
-          technicianIds: selectedTechIds,
+          technicianIds,
+          customTechnicianNames,
           remarks: startingNotes.trim(),
           startedAt: actionDateTime?.toISOString(),
         });
@@ -2486,8 +2546,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       )}
 
       {/* Main Draggable & Resizable Window Modal */}
+      {closeFormGuard}
       <Modal
-        wrapClassName={`erp-jc-modal-wrap ${isMobile ? 'erp-jc-mobile-view' : ''} ${isMaximized ? 'erp-jc-modal-maximized' : ''}`}
+        wrapClassName={`erp-jc-modal-wrap ${isMobile ? 'erp-jc-mobile-view' : 'erp-jc-bezel erp-jc-bezel--flow'} ${isMaximized ? 'erp-jc-modal-maximized' : ''}`}
         rootClassName={isMobile ? 'erp-jc-mobile-root' : undefined}
         className={customSize && !isMaximized && !isMobile ? 'erp-jc-modal-custom-size' : undefined}
         open={!isMinimized}
@@ -2518,7 +2579,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                   overflow: 'hidden',
                 },
               }
-            : undefined
+            : { wrapper: frameVars }
         }
         style={
           isMobile
@@ -2607,19 +2668,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 </Tooltip>
               )}
 
-              {!isMobile && (
-                <Tooltip title={isMaximized ? 'Restore Window' : 'Maximize Window'}>
-                  <button
-                    type="button"
-                    className="erp-jc-header-ctrl-btn"
-                    onClick={() => setIsMaximized((v) => !v)}
-                  >
-                    {isMaximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-                  </button>
-                </Tooltip>
-              )}
-
-              <Tooltip title={isMobile ? '' : 'Minimize to floating pill'}>
+              <Tooltip title={isMobile ? '' : 'Minimize'}>
                 <button
                   type="button"
                   className="erp-jc-header-ctrl-btn"
@@ -2630,11 +2679,24 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 </button>
               </Tooltip>
 
+              {!isMobile && (
+                <Tooltip title={isMaximized ? 'Restore' : 'Maximize'}>
+                  <button
+                    type="button"
+                    className="erp-jc-header-ctrl-btn"
+                    onClick={() => setIsMaximized((v) => !v)}
+                    aria-label={isMaximized ? 'Restore' : 'Maximize'}
+                  >
+                    <MaximizeGlyph maximized={isMaximized} />
+                  </button>
+                </Tooltip>
+              )}
+
               <Tooltip title={isMobile ? '' : 'Close'}>
                 <button
                   type="button"
                   className="erp-jc-header-ctrl-btn erp-jc-header-ctrl-btn--close"
-                  onClick={onClose}
+                  onClick={requestClose}
                   aria-label="Close"
                 >
                   <CloseOutlined />
@@ -3293,7 +3355,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                       {
                                         title: 'ERP User',
                                         render: (_: any, r: any) =>
-                                          r.technicianUserId ? (
+                                          isExternalTechnicianRow(r) ? (
+                                            <Tag color="gold">External Mechanic</Tag>
+                                          ) : r.technicianUserId ? (
                                             <Tag color="green">Linked ({uName(r.technicianUser)})</Tag>
                                           ) : (
                                             <Tag color="default">Not Linked</Tag>
@@ -3322,7 +3386,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                         dataIndex: 'assignedAt',
                                         render: (v: string) => (v ? dayjs(v).format('DD/MM/YYYY, hh:mm a') : '—'),
                                       },
-                                      { title: 'Remarks', dataIndex: 'remarks', render: (v) => v || '—' },
+                                      { title: 'Remarks', dataIndex: 'remarks', render: (v, r: any) => (isExternalTechnicianRow(r) ? 'External mechanic' : v || '—') },
                                     ]}
                                   />
                                 ),
@@ -3594,28 +3658,80 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           Select Technicians (Tick 1 or more) <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
                         </label>
                         <Select
-                          mode="multiple"
+                          mode="tags"
                           showSearch
                           allowClear
                           style={{ width: '100%' }}
-                          placeholder="Tick / select technician(s)..."
+                          placeholder="Tick technician(s) or type an external mechanic name and press Enter"
                           value={selectedTechIds}
-                          onChange={(vals: string[]) => setSelectedTechIds(vals)}
+                          onChange={(vals: string[]) => setTechnicianSelection(vals)}
+                          tokenSeparators={[',']}
                           optionFilterProp="label"
                           maxTagCount="responsive"
-                          options={technicians.map((t: any) => {
-                            const empCode = t.employeeId ? ` (${t.employeeId})` : '';
-                            const skill = t.skill ? ` — ${t.skill}` : '';
-                            const dept = t.department ? ` [${t.department}]` : '';
-                            return {
-                              value: t.id,
-                              label: `${t.technicianName || t.name}${empCode}${skill}${dept}`,
-                            };
-                          })}
+                          classNames={{ popup: { root: 'erp-jc-select-dropdown' } }}
+                          options={technicianOptions}
+                          tagRender={(props) => {
+                            const isCustom = !technicianIdSet.has(String(props.value));
+                            return (
+                              <Tag
+                                closable={props.closable}
+                                onClose={props.onClose}
+                                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                                color={isCustom ? 'gold' : 'blue'}
+                                icon={<UserOutlined />}
+                                style={{ marginInlineEnd: 4 }}
+                              >
+                                {isCustom ? `${props.value} · External` : technicianShortName(String(props.value))}
+                              </Tag>
+                            );
+                          }}
+                          popupRender={(menu) => (
+                            <>
+                              {menu}
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  gap: 8,
+                                  padding: '8px 8px 4px',
+                                  marginTop: 4,
+                                  borderTop: `1px solid ${token.colorBorderSecondary}`,
+                                }}
+                                onMouseDown={(e) => e.stopPropagation()}
+                              >
+                                <Input
+                                  size="small"
+                                  value={customTechDraft}
+                                  maxLength={100}
+                                  placeholder="Technician / external mechanic name"
+                                  aria-label="Technician or external mechanic name"
+                                  onChange={(e) => setCustomTechDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      addCustomTechnician();
+                                    }
+                                  }}
+                                />
+                                <Button
+                                  size="small"
+                                  type="primary"
+                                  icon={<PlusOutlined />}
+                                  disabled={!cleanTechnicianName(customTechDraft)}
+                                  onClick={addCustomTechnician}
+                                >
+                                  Add Technician / External Mechanic
+                                </Button>
+                              </div>
+                            </>
+                          )}
                         />
+                        <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, marginTop: 4 }}>
+                          Not in the list? Type the name and press Enter, or use Add Technician / External Mechanic at the bottom of the list.
+                        </div>
                         {!selectedTechIds.length && (
                           <div style={{ color: 'var(--maint-danger-fg)', fontSize: 12, marginTop: 4 }}>
-                            * Please select at least one technician to start the job card.
+                            * Select or add at least one technician to start the job card.
                           </div>
                         )}
                       </div>
@@ -3741,7 +3857,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <h5 className="erp-jc-section-title">Completion Time, Diagnosis &amp; Corrective Action</h5>
                         </div>
 
-                        {renderActionDateTimeField('Completion Date & Time')}
+                        {renderActionDateTimeField('Completion / Close Date & Time')}
 
                         {/* Diagnosis Quick Chips */}
                         <div className="erp-jc-quick-chips-wrapper">
@@ -4775,7 +4891,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                   { title: 'Role', dataIndex: 'role', render: (v) => v ? <Tag color={v === 'PRIMARY' ? 'blue' : 'default'}>{v}</Tag> : '—' },
                                   { title: 'Skill', render: (_, r) => r.technician?.skill || '—' },
                                   { title: 'Shift', render: (_, r) => r.technician?.shift || '—' },
-                                  { title: 'Remarks', dataIndex: 'remarks', render: (v) => v || '—' },
+                                  { title: 'Remarks', dataIndex: 'remarks', render: (v, r: any) => (isExternalTechnicianRow(r) ? 'External mechanic' : v || '—') },
                                 ]}
                               />
                             ),
@@ -5037,10 +5153,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                         <div className="erp-jc-ticket-label">ASSIGNED TECHNICIANS ({selectedTechIds.length})</div>
                         <Space wrap size={4}>
                           {selectedTechIds.map((tid) => {
-                            const tech = technicians.find((t: any) => t.id === tid);
+                            const isCustom = !technicianIdSet.has(tid);
                             return (
-                              <Tag key={tid} color="blue" icon={<UserOutlined />}>
-                                {tech?.technicianName || tech?.name || tid}
+                              <Tag key={tid} color={isCustom ? 'gold' : 'blue'} icon={<UserOutlined />}>
+                                {isCustom ? `${tid} · External` : technicianShortName(tid)}
                               </Tag>
                             );
                           })}
@@ -5167,7 +5283,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           >
             {currentMode !== 'view' && (
               <Button
-                onClick={onClose}
+                onClick={requestClose}
                 disabled={submitting}
                 style={{
                   flex: isMobile ? '0 0 auto' : undefined,
