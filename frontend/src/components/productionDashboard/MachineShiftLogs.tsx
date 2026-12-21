@@ -2,9 +2,9 @@ import React, { useMemo } from 'react';
 import { Alert, App, Button, Drawer, Space, Table, theme } from 'antd';
 import { FileExcelOutlined, PrinterOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { fmt, stamp } from './model';
+import { fmt, stamp, type StopDetail, type TimeRecord } from './model';
 import type { MachineCardData } from './machineData';
-import { hours, loggedDowntime, type Calendar } from './shiftCalendar';
+import { hours, loggedDowntime, loggedRunning, type Calendar } from './shiftCalendar';
 import { exportSheets } from './report';
 
 type Props = {
@@ -16,19 +16,36 @@ const headers = ['Date', 'Shift', 'Status', 'Remarks', 'Actual Qty', 'Downtime /
 const text = (value: unknown) => String(value ?? '').trim();
 const noRemarks = 'No remarks entered';
 
+function shiftRemarks(time: TimeRecord) {
+  const reason = (s: StopDetail) => text(s.reason) || text(s.downtimeReasonText) ||
+    text(typeof s.downtimeReason === 'string' ? s.downtimeReason : s.downtimeReason?.name);
+  const notes = text(time.remarks).split(/\s*\|\s*/).filter(Boolean);
+  const details = (time.downtimes ?? []).flatMap(stop => {
+    const label = reason(stop) || reason(time);
+    const note = text(stop.remarks);
+    return [label, note !== label ? note : ''].filter(Boolean).join(' — ').split(/\s*\|\s*/);
+  }).filter(Boolean);
+  if (!details.length && reason(time)) details.push(reason(time));
+  // Saved main remarks can already include the Step 6 text.
+  return [...new Set([...notes.filter(note => !details.some(d => d.split(' — ').includes(note))), ...details])]
+    .join(' | ') || noRemarks;
+}
+
 function logRows(calendar: Calendar, unavailable: boolean) {
   return calendar.days.flatMap(day => {
     const date = dayjs(day.date).format('ddd, DD MMM YYYY');
     if (day.entries.length) return day.entries.map(({ time, lines }) => {
       const first = lines[0];
       const down = loggedDowntime(time, first);
-      const run = first?.running ?? Number(time.source.runningHours);
-      return [date, time.shift, 'ENTERED', text(time.remarks) || noRemarks,
-        lines.map(l => fmt(l.actual) + ' ' + l.unit).join(' · ') || 'Output unavailable',
+      const run = loggedRunning(time, first);
+      const fallback = Number(time.source.actualQuantity) === 0 ? '0 ' + calendar.unit : 'Output unavailable';
+      return [date, time.shift, 'ENTERED', shiftRemarks(time),
+        lines.map(l => fmt(l.actual) + ' ' + l.unit).join(' · ') || fallback,
         down == null ? 'Not logged' : hours(down), first?.entryNumber || time.source.entryNumber || '—',
-        lines.map(l => l.item).join(' · ') || '—', time.operator,
-        Number.isFinite(run) && (run > 0 || down != null) ? hours(run) : 'Not logged', hours(time.overtime),
-        lines.map(l => fmt(l.scrap) + ' ' + l.unit).join(' · ') || '—', first?.timestamp || '—'];
+        lines.map(l => l.item).join(' · ') || time.source.item?.name || '—', time.operator,
+        run == null ? 'Not logged' : hours(run), hours(time.overtime),
+        lines.map(l => fmt(l.scrap) + ' ' + l.unit).join(' · ') || '—',
+        first?.timestamp || stamp(new Date(time.source.createdAt || ''))];
     });
     const held = day.jobs.length > 0;
     const status = held ? 'ON JOB CARD (' + day.jobs.map(j => j.number).join(', ') + ')'

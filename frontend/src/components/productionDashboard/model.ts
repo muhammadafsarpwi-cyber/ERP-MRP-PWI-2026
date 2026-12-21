@@ -130,7 +130,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal, divi
   const [machines, entries] = await Promise.all([
     pages<Machine>('/machines', { ...scope, limit: 100 }, signal).catch(() => null),
     pages<Entry & ProductionEntryRow>('/production/entries', { ...scope, dateFrom: filters.from, dateTo: filters.to,
-      status: 'COMPLETED', limit: 2000 }, signal),
+      limit: 2000 }, signal),
   ]);
   const codes = new Map<string, string>();
   if (divisionId && filters.division !== 'All') codes.set(divisionId, filters.division);
@@ -140,6 +140,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal, divi
   const equipment = new Map(machines?.map(m => [m.id, m]));
   const lines: Line[] = [];
   const times: TimeRecord[] = [];
+  const machineTimes: TimeRecord[] = [];
   const spokePackingShifts = new Map<string, { hours: number; batches: Line[] }>();
   let excluded = 0;
   for (const row of entries) {
@@ -157,7 +158,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal, divi
     const shiftKey = date + '|' + (row.shiftId || shift);
     const station = !row.machineId && (machineCode === '—' || /^HAND-PACK/i.test(machineCode))
       ? 'Unassigned' : machineCode;
-    times.push({
+    const time: TimeRecord = {
       source: row,
       range: filters, id: row.id, division: code, stage, date, shift, shiftKey, overtime, operator: row.operatorName || '—',
       machine: station, machineKey: code + '|' + (station === 'Unassigned' ? stage + '|unassigned'
@@ -165,7 +166,12 @@ export async function loadProduction(filters: Filters, signal: AbortSignal, divi
       downtimeHours: row.downtimeHours, downtimeMinutes: row.downtimeMinutes,
       downtimeReasonText: row.downtimeReasonText,
       downtimeReason: row.downtimeReason, downtimes: row.downtimes, remarks: row.remarks,
-    });
+    };
+    machineTimes.push(time);
+    // Only the machine calendar includes unposted zero-output slips. Preserve
+    // the list API's COMPLETED predicate for the existing production aggregates.
+    if (row.inventoryReferenceId == null && !(Number(row.actualQuantity) > 0)) continue;
+    times.push(time);
     const children = row.nestedItems || [];
     const unit = normalizeUnit(row.uom?.code || children[0]?.uomCode);
     const childUnits = children.map(item => normalizeUnit(item.uomCode) || unit);
@@ -279,7 +285,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal, divi
     departments.set(division + '|' + stage, { division, stage });
     roster.push({ division, stage, id: m.id, code: m.machineCode, name: m.name });
   }
-  return { filters, lines, times, roster, codes, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
+  return { filters, lines, times, machineTimes, roster, codes, departments: Array.from(departments.values()), warnings, loaded: stamp(new Date()) };
 }
 
 export type Snapshot = Awaited<ReturnType<typeof loadProduction>>;

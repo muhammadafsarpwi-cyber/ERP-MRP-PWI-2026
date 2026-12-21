@@ -350,6 +350,39 @@ const EntryForm: React.FC<EntryFormProps> = ({
   const operatorWatch = Form.useWatch('operatorName', form);
   const supervisorWatch = Form.useWatch('supervisorName', form);
   const downtimeEntriesWatch = Form.useWatch('downtimeEntries', form);
+  // Track generated fragments separately so editing the main textarea never triggers a rewrite.
+  const previousDowntimeNotes = useRef<string[]>([]);
+  const [remarksOverflow, setRemarksOverflow] = useState(false);
+  useEffect(() => {
+    if (loadingEntry) {
+      previousDowntimeNotes.current = [];
+      setRemarksOverflow(false);
+      return;
+    }
+    if (!Array.isArray(downtimeEntriesWatch)) return;
+    const notes = downtimeEntriesWatch.map(line => {
+      const selected = String(line?.downtimeReasonId ?? '').trim();
+      const reason = selected ? reasonFields(selected, lookups.downtimeReasons ?? []).downtimeReason : '';
+      const note = String(line?.remarks ?? '').trim();
+      return [reason, note !== reason ? note : ''].filter(Boolean).join(' — ');
+    }).filter(Boolean);
+    const next = Array.from(new Set<string>(notes.flatMap(note => note.split(/\s*\|\s*/)).filter(Boolean)));
+    const previous = previousDowntimeNotes.current;
+    if (previous.length === next.length && previous.every((value, i) => value === next[i])) {
+      setRemarksOverflow(false);
+      return;
+    }
+    const current = String(form.getFieldValue('remarks') ?? '');
+    const parts = current.split(/\s*\|\s*/).map(part => part.trim()).filter(Boolean);
+    const manual = parts.filter(part => !previous.includes(part) && !next.includes(part));
+    // Respect edits or deletions of a generated note when another row changes.
+    const generated = next.filter(part => !previous.includes(part) || parts.includes(part));
+    const combined = [...manual, ...generated].join(' | ');
+    setRemarksOverflow(combined.length > 500);
+    if (combined.length > 500) return;
+    if (combined !== current) form.setFieldValue('remarks', combined);
+    previousDowntimeNotes.current = next;
+  }, [downtimeEntriesWatch, form, loadingEntry, lookups.downtimeReasons]);
   const productionItemsWatch = Form.useWatch('productionItems', form);
   const machineNoWatch = Form.useWatch('machineNo', form);
   const coilSizeWatch = Form.useWatch('coilSize', form);
@@ -4947,6 +4980,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 <Form.Item
                   name="remarks"
                   label="Remarks / Reason"
+                  help={remarksOverflow ? 'Downtime notes exceed the 500-character limit. Shorten the notes or edit the main remarks manually.' : undefined}
                   style={{ marginTop: 12 }}
                   required={achievement !== null && achievement < 70}
                   extra={achievement !== null && achievement < 70 ? 'Achievement is below 70% of target. Enter the reason before saving.' : undefined}
@@ -4958,7 +4992,8 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     },
                   ]}
                 >
-                  <Input.TextArea rows={2} maxLength={500} showCount placeholder="Notes about this shift's production, or the reason for low output" />
+                  <Input.TextArea rows={2} maxLength={500} showCount onChange={() => setRemarksOverflow(false)}
+                    placeholder="Notes about this shift's production, or the reason for low output" />
                 </Form.Item>
               </Card>
 

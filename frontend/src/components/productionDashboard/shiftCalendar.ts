@@ -1,6 +1,6 @@
 import dayjs from 'dayjs';
 import { datePKT, fmt, type Bucket, type Line, type Snapshot, type TimeRecord } from './model';
-import { departmentKey, type JobWindow, type MachineCardData } from './machineData';
+import { departmentKey, shiftStats, type JobWindow, type MachineCardData } from './machineData';
 
 export function calendarRange(snapshot: Snapshot) {
   const { from, to } = snapshot.filters;
@@ -11,7 +11,7 @@ export function calendarRange(snapshot: Snapshot) {
     dates.push({ date: day.format('YYYY-MM-DD'), sunday: day.day() === 0 });
   }
   const byMachine = new Map<string, TimeRecord[]>();
-  for (const time of snapshot.times) {
+  for (const time of snapshot.machineTimes) {
     if (time.date < from || time.date > end) continue;
     const key = departmentKey(time) + '|' + (time.source.machineId || time.machine.trim().toUpperCase());
     const entries = byMachine.get(key) ?? [];
@@ -41,7 +41,7 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
   }
   const entries = new Map<string, CalendarDay['entries']>();
   const seen = new Set<string>();
-  let downtime = 0;
+  const shifts: Parameters<typeof shiftStats>[0] = [];
   let incomplete = false;
   for (const key of keys) {
     for (const time of range.byMachine.get(prefix + key) ?? []) {
@@ -53,7 +53,8 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
       entries.set(time.date, list);
       const down = loggedDowntime(time, outputs[0]);
       if (down == null) incomplete = true;
-      else downtime += down;
+      shifts.push({ entryId: time.id, shiftKey: time.shiftKey, overtime: time.overtime, operator: time.operator,
+        running: loggedRunning(time, outputs[0]), downtime: down });
     }
   }
   const days: CalendarDay[] = [];
@@ -71,15 +72,25 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
   }
   const unit = machine.outputs[0]?.unit || stage.unit ||
     (stage.division === 'DIV-001-SPI' ? 'PCS' : /flatten/i.test(stage.stage) ? 'KG' : 'M');
-  return { days, logged, held, missing, downtime, incomplete, unit, jobCount: numbers.size,
+  const stats = shiftStats(shifts);
+  const downtime = stats.downtime ?? 0;
+  return { days, logged, held, missing, downtime, stats, incomplete, unit, jobCount: numbers.size,
     total: downtime + (held + missing) * 8, count: seen.size, from: range.from, end: range.end };
 }
 
 export type Calendar = ReturnType<typeof shiftCalendar>;
 export function loggedDowntime(time: TimeRecord, line?: Line) {
-  if (line?.downtime != null) return line.downtime;
+  if (line?.downtime) return line.downtime;
   if (Number(time.downtimeMinutes) > 0) return Number(time.downtimeMinutes) / 60;
   if (Number(time.downtimeHours) > 0) return Number(time.downtimeHours);
+  const minutes = time.downtimes?.reduce((sum, stop) => sum + (Number(stop.minutes ?? stop.downtimeMinutes) ||
+    Number(stop.downtimeHours) * 60 || 0), 0);
+  if (minutes && minutes > 0) return minutes / 60;
   return Number(time.source.runningHours) > 0 && time.downtimeHours != null ? 0 : null;
+}
+export function loggedRunning(time: TimeRecord, line?: Line) {
+  if (line?.running != null) return line.running;
+  const run = Number(time.source.runningHours);
+  return Number.isFinite(run) && (run > 0 || loggedDowntime(time, line) != null) ? run : null;
 }
 export const hours = (n: number) => fmt(n) + ' h';

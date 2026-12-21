@@ -68,8 +68,8 @@ function MachineCard({ machine, stage, jobs, issues, open, calendar }: {
   machine: MachineCardData; stage: string; jobs: 'loading' | 'unavailable' | 'ready'; issues: string; open: () => void; calendar: Calendar;
 }) {
   const { token: t } = theme.useToken();
-  const { code, name, logs, outputs } = machine;
-  const stats = useMemo(() => shiftStats(logs), [logs]);
+  const { code, name, outputs } = machine;
+  const { stats } = calendar;
   const time = (n: number | null, unit: string) => n == null ? 'Not logged' : fmt(n) + ' ' + unit;
   return <article className="pd-surface pd-machine">
     <div className="pd-between">
@@ -80,7 +80,8 @@ function MachineCard({ machine, stage, jobs, issues, open, calendar }: {
     {name && name !== code && <small>{name}</small>}
     <div style={{ display: 'grid', gap: 20, marginBlock: 20 }}>
       {outputs.length ? outputs.map(output => <ProductionBar key={output.unit} output={output} />)
-        : <small>No completed entries for these filters.</small>}
+        : calendar.logged ? <strong>Entered · 0 {calendar.unit}</strong>
+          : <small>No entries for these filters.</small>}
     </div>
     <div className="pd-machine-details">
       <div><span className="pd-label">Scheduled</span>

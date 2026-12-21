@@ -83,6 +83,22 @@ export function machineGroups(snapshot: Snapshot, summary: Summary) {
       group.machines.set(row.id, machine);
     }
   }
+  // A saved all-downtime shift can have no output line and no active roster row.
+  for (const time of snapshot.machineTimes) {
+    const key = departmentKey(time);
+    const id = time.source.machineId || (time.machine === 'Unassigned' ? 'department' : time.division + time.machine);
+    let group = groups.get(key);
+    if (!group) {
+      group = { stage: { division: time.division, stage: time.stage, key, unit: '', days: new Set(),
+        actual: 0, target: 0, scrap: 0 }, machines: new Map() };
+      groups.set(key, group);
+    }
+    if (group.machines.has(id)) continue;
+    if (!time.source.machineId && Array.from(group.machines.values()).some(m =>
+      m.code.trim().toUpperCase() === time.machine.trim().toUpperCase())) continue;
+    group.machines.set(id, { id, code: id === 'department' ? 'Department' : time.machine,
+      name: time.source.machine?.name, outputs: [], logs: [] });
+  }
   for (const group of groups.values()) {
     for (const machine of group.machines.values()) machine.logs.sort((a, b) => b.date.localeCompare(a.date));
   }
@@ -92,7 +108,7 @@ export function machineGroups(snapshot: Snapshot, summary: Summary) {
   }));
 }
 
-export function shiftStats(logs: Line[]) {
+export function shiftStats(logs: Pick<Line, 'entryId' | 'shiftKey' | 'overtime' | 'operator' | 'running' | 'downtime'>[]) {
   const entries = new Map(logs.map(line => [line.entryId, line]));
   const shifts = new Map<string, number>();
   const operators = new Set<string>();
