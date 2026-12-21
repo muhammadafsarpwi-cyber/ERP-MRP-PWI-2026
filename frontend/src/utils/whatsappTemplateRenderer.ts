@@ -473,7 +473,7 @@ export const DEFAULT_FLEET_TEMPLATE = `*{company}*
 {machine_rows}
 ━━━━━━━━━━━━━━━━━━━━
 *{department} TOTALS:*
-• *Total Machines:* {fleet_status}
+• *Total Machines:* {machines_count} Machines
 • *Total Production:* *{total_production}*
 • *Overall Achievement:* *{overall_achievement}*
 
