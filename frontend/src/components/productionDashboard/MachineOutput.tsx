@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { theme } from 'antd';
 import { ArrowRightOutlined } from '@ant-design/icons';
-import { divisions, fmt, pct, ratio, type Snapshot, type Summary } from './model';
+import { divisions, fmt, pct, ratio, summarize, type Snapshot, type Summary } from './model';
 import { issueCounts, jobWindows, machineGroups, shiftStats, type Counts, type JobIndex, type MachineCardData } from './machineData';
-import { calendarRange, hours, shiftCalendar, type Calendar } from './shiftCalendar';
+import { calendarRange, hours, idleDays, shiftCalendar, type Calendar } from './shiftCalendar';
 import { MachineShiftLogs } from './MachineShiftLogs';
 
 function countLabel(counts: Counts | null | undefined, keys: string[]) {
@@ -87,17 +87,17 @@ function MachineCard({ machine, stage, jobs, issues, open, calendar }: {
       <div><span className="pd-label">Scheduled</span>
         <b>{stats.count ? fmt(stats.scheduled) + ' h' : '—'}</b>
         <small>Running · {time(stats.running, 'h')}</small>
-        <small>Downtime · {time(stats.downtime, 'h')}
-          {stats.downtimePercent != null && ' (' + pct(stats.downtimePercent) + ')'}
-        </small>
+        <small>Downtime Rate · {pct(stats.downtimePercent)}</small>
         {(stats.running ?? 0) + (stats.downtime ?? 0) > stats.scheduled + 0.01 &&
           <small style={{ color: t.colorWarningText }}>Logged time exceeds scheduled hours</small>}
         {stats.partial && <small>Partial time logs</small>}
       </div>
       <div><span className="pd-label">Job Cards</span>
         <b>{jobs === 'loading' ? 'Loading…' : jobs === 'unavailable' ? 'Unavailable' : fmt(calendar.jobCount)}</b>
-        <small>Overlapping the period</small>
-        <small style={{ color: t.colorWarningText }}>Maintenance idle · {jobs === 'ready' ? hours(calendar.held * 8) : '—'}</small>
+        <small>Logged Downtime · {hours(calendar.downtime)}{calendar.incomplete && ' (partial)'}</small>
+        <small>Included on job card days · {jobs === 'ready' ? hours(calendar.loggedOnJobs) : '—'}</small>
+        <small style={{ color: t.colorWarningText }}>Unlogged Job Card Idle</small>
+        <strong style={{ color: t.colorWarningText }}>{jobs === 'ready' ? idleDays(calendar.held) : '—'}</strong>
       </div>
       <div><span className="pd-label">Store Issues (SIN)</span><b>{issues}</b><small>Tooling and spares</small></div>
       <div><span className="pd-label">Reject Rate</span>
@@ -152,12 +152,17 @@ export function MachineOutput({ snapshot, summary, selected, select }: {
   snapshot: Snapshot; summary: Summary; selected: string; select: (key: string) => void;
 }) {
   const { token: t } = theme.useToken();
-  const groups = useMemo(() => machineGroups(snapshot, summary), [snapshot, summary]);
+  const range = useMemo(() => calendarRange(snapshot), [snapshot]);
+  const groups = useMemo(() => {
+    if (!range.excluded.size) return machineGroups(snapshot, summary);
+    const lines = snapshot.lines.filter(line => !range.excluded.has(line.entryId));
+    const machineTimes = snapshot.machineTimes.filter(time => !range.excluded.has(time.id));
+    return machineGroups({ ...snapshot, lines, machineTimes }, summarize(lines, snapshot.departments));
+  }, [snapshot, summary, range]);
   const [detail, setDetail] = useState<MachineCardData>();
   const jobs = useSnapshotLookup(snapshot, jobCache, jobWindows);
   const issues = useSnapshotLookup(snapshot, issueCache, issueCounts);
   const calendars = useMemo(() => {
-    const range = calendarRange(snapshot);
     const result = new Map<MachineCardData, Calendar>();
     for (const { stage, machines } of groups) {
       for (const machine of machines) {
@@ -165,7 +170,7 @@ export function MachineOutput({ snapshot, summary, selected, select }: {
       }
     }
     return result;
-  }, [groups, snapshot, jobs]);
+  }, [groups, range, jobs]);
 
   return <div>
     <style>{`
@@ -187,7 +192,7 @@ export function MachineOutput({ snapshot, summary, selected, select }: {
         {snapshot.filters.division === 'All' && stage.division.slice(-3) + ' · '}{stage.stage}
       </button>)}
     </div>
-    <small>Scheduled hours cover logged shifts and overtime. Each day without an entry adds eight idle hours. Sundays require an entry or job card.</small>
+    <small>Scheduled hours cover logged shifts and overtime. Each working day without an entry adds eight idle hours. Sundays count only when the machine produces output.</small>
     {groups.filter(g => !selected || selected === g.key).map(({ key, stage, machines }) =>
       <section key={key} style={{ marginTop: 24 }}>
         <div className="pd-between" style={{ marginBottom: t.margin }}>

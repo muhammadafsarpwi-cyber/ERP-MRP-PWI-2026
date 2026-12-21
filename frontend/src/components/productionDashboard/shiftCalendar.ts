@@ -7,18 +7,36 @@ export function calendarRange(snapshot: Snapshot) {
   const today = datePKT();
   const end = to < today ? to : today;
   const dates = [];
+  const sundays = new Set<string>();
   for (let day = dayjs(from); day.format('YYYY-MM-DD') <= end; day = day.add(1, 'day')) {
-    dates.push({ date: day.format('YYYY-MM-DD'), sunday: day.day() === 0 });
+    const date = day.format('YYYY-MM-DD');
+    if (day.day() === 0) sundays.add(date);
+    dates.push({ date, sunday: day.day() === 0 });
   }
+  // Decide once per machine-day, before either the output bars or time totals are built.
+  // Match legacy code-only slips to the same station as ID-based slips.
+  const roster = new Map(snapshot.roster.map(m => [departmentKey(m) + '|' + m.code.trim().toUpperCase(), m.id]));
+  const machineKey = (time: TimeRecord) => {
+    const prefix = departmentKey(time) + '|';
+    const code = time.machine.trim().toUpperCase();
+    return prefix + (time.source.machineId || roster.get(prefix + code) || code);
+  };
+  const workedSundays = new Set(snapshot.machineTimes
+    .filter(time => sundays.has(time.date) && Number(time.source.actualQuantity) > 0)
+    .map(time => machineKey(time) + '|' + time.date));
+  const excluded = new Set<string>();
   const byMachine = new Map<string, TimeRecord[]>();
   for (const time of snapshot.machineTimes) {
-    if (time.date < from || time.date > end) continue;
-    const key = departmentKey(time) + '|' + (time.source.machineId || time.machine.trim().toUpperCase());
+    const key = machineKey(time);
+    if (time.date < from || time.date > end || (sundays.has(time.date) && !workedSundays.has(key + '|' + time.date))) {
+      excluded.add(time.id);
+      continue;
+    }
     const entries = byMachine.get(key) ?? [];
     entries.push(time);
     byMachine.set(key, entries);
   }
-  return { dates, byMachine, end, from };
+  return { dates, byMachine, end, from, excluded };
 }
 
 export type CalendarDay = {
@@ -59,14 +77,19 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
   }
   const days: CalendarDay[] = [];
   const numbers = new Set<string>();
-  let logged = 0, held = 0, missing = 0;
+  let logged = 0, held = 0, missing = 0, loggedOnJobs = 0;
   for (const { date, sunday } of range.dates) {
     const production = entries.get(date) ?? [];
+    if (sunday && !production.length) continue;
     const jobs = cards.filter(job => job.from <= date && job.to >= date);
     jobs.forEach(job => numbers.add(job.number));
-    if (production.length) logged++;
-    else if (jobs.length) held++;
-    else if (sunday) continue;
+    if (production.length) {
+      logged++;
+      // Overlap is a subset of logged downtime, counted once even for concurrent cards.
+      if (jobs.length) for (const entry of production) {
+        loggedOnJobs += loggedDowntime(entry.time, entry.lines[0]) ?? 0;
+      }
+    } else if (jobs.length) held++;
     else missing++;
     days.push({ date, entries: production, jobs });
   }
@@ -74,7 +97,7 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
     (stage.division === 'DIV-001-SPI' ? 'PCS' : /flatten/i.test(stage.stage) ? 'KG' : 'M');
   const stats = shiftStats(shifts);
   const downtime = stats.downtime ?? 0;
-  return { days, logged, held, missing, downtime, stats, incomplete, unit, jobCount: numbers.size,
+  return { days, logged, held, missing, downtime, loggedOnJobs, stats, incomplete, unit, jobCount: numbers.size,
     total: downtime + (held + missing) * 8, count: seen.size, from: range.from, end: range.end };
 }
 
@@ -94,3 +117,4 @@ export function loggedRunning(time: TimeRecord, line?: Line) {
   return Number.isFinite(run) && (run > 0 || loggedDowntime(time, line) != null) ? run : null;
 }
 export const hours = (n: number) => fmt(n) + ' h';
+export const idleDays = (days: number) => fmt(days) + (days === 1 ? ' day · ' : ' days · ') + hours(days * 8);

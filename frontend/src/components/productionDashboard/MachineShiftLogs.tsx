@@ -4,7 +4,7 @@ import { FileExcelOutlined, PrinterOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { fmt, stamp, type StopDetail, type TimeRecord } from './model';
 import type { MachineCardData } from './machineData';
-import { hours, loggedDowntime, loggedRunning, type Calendar } from './shiftCalendar';
+import { hours, idleDays, loggedDowntime, loggedRunning, type Calendar } from './shiftCalendar';
 import { exportSheets } from './report';
 
 type Props = {
@@ -39,7 +39,9 @@ function logRows(calendar: Calendar, unavailable: boolean) {
       const down = loggedDowntime(time, first);
       const run = loggedRunning(time, first);
       const fallback = Number(time.source.actualQuantity) === 0 ? '0 ' + calendar.unit : 'Output unavailable';
-      return [date, time.shift, 'ENTERED', shiftRemarks(time),
+      const overlap = down && day.jobs.length
+        ? 'Logged during ' + day.jobs.map(job => job.number).join(', ') + ' · ' + hours(down) : '';
+      return [date, time.shift, 'ENTERED', [shiftRemarks(time), overlap].filter(Boolean).join('\n'),
         lines.map(l => fmt(l.actual) + ' ' + l.unit).join(' · ') || fallback,
         down == null ? 'Not logged' : hours(down), first?.entryNumber || time.source.entryNumber || '—',
         lines.map(l => l.item).join(' · ') || time.source.item?.name || '—', time.operator,
@@ -64,8 +66,10 @@ export function MachineShiftLogs({ machine, calendar, shift, loading, unavailabl
   const { logged, held, missing, total, incomplete } = calendar;
   const stats = [
     ['Working Days Logged', fmt(logged), t.colorSuccessText, t.colorSuccessBg],
-    ['On Job Card · Days / Hours', unavailable ? 'Unavailable' : fmt(held) + ' / ' + hours(held * 8), t.colorWarningText, t.colorWarningBg],
-    [unavailable ? 'Unverified Days' : 'Unlogged Missing Days', fmt(missing) + ' days · ' + hours(missing * 8), t.colorErrorText, t.colorErrorBg],
+    ['Logged Downtime', hours(calendar.downtime) + (incomplete ? ' (partial)' : ''), t.colorText, t.colorFillAlter],
+    ['Included on Job Card Days', unavailable ? 'Unavailable' : hours(calendar.loggedOnJobs), t.colorPrimaryText, t.colorPrimaryBg],
+    ['Unlogged Job Card Idle', unavailable ? 'Unavailable' : idleDays(held), t.colorWarningText, t.colorWarningBg],
+    [unavailable ? 'Unverified Days' : 'Unlogged Missing Days', idleDays(missing), t.colorErrorText, t.colorErrorBg],
     ['Total Downtime + Idle', hours(total) + (incomplete || unavailable ? ' (partial)' : ''), t.colorPrimaryText, t.colorPrimaryBg],
   ];
   const caption = [machine.code, calendar.from + ' to ' + calendar.end, shift === 'All' ? 'All Shifts' : shift + ' Shift'].join(' · ');
@@ -89,16 +93,16 @@ export function MachineShiftLogs({ machine, calendar, shift, loading, unavailabl
     </div>}>
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20, fontVariantNumeric: 'tabular-nums' }}>
       <div style={{ color: t.colorTextSecondary }}>{calendar.from > calendar.end ? 'No elapsed dates in this period.' : caption}</div>
-      {unavailable && <Alert type="warning" showIcon message="Job cards are unavailable. Idle days are unverified and maintenance-only Sundays may be missing." />}
-      {!loading && <div style={{ display: 'grid', gap: 20, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))' }}>
+      {unavailable && <Alert type="warning" showIcon message="Job cards are unavailable. Working days without entries are unverified." />}
+      {!loading && <div style={{ display: 'grid', gap: 20, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 175px), 1fr))' }}>
         {stats.map(([label, value, color, background]) => <div key={label} style={{ color, background, padding: '12px 16px', borderRadius: 18 }}>
           <div style={{ fontSize: t.fontSizeSM, fontWeight: 600 }}>{label}</div>
           <strong style={{ fontSize: t.fontSizeLG }}>{value}</strong>
         </div>)}
       </div>}
       <div style={{ color: t.colorTextSecondary }}>
-        Logged downtime · {hours(calendar.downtime)}{incomplete && ' (partial)'} · Each day without production counts once for eight hours.
-        Sundays appear only with production or maintenance.
+        Downtime on job card days is already included in logged downtime. Each working day without an entry adds eight idle hours.
+        Sundays count only when this machine produces output.
       </div>
       <Table size="small" loading={loading} dataSource={loading ? [] : rows.map((cells, key) => ({ cells, key }))} pagination={false}
         scroll={{ x: 1780, y: 'max(240px, calc(100vh - 340px))' }}
