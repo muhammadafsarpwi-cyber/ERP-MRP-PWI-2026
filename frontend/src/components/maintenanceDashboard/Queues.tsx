@@ -48,7 +48,7 @@ export function OpenQueue({ rows, total, critical, openJobCards, inspect }: {
           </div>
           {rows.slice(0, 8).map(r => (
             <button key={r.id} type="button" className="md-tr" role="row" onClick={() => inspect(r)}
-              title={`Open job cards for ${r.machine}`}>
+              title={`Open maintenance history for ${r.machine}`}>
               <span role="cell"><strong>{r.jobCardNo}</strong><small className="md-clip">{r.type}</small></span>
               <span role="cell" className="md-clip">{r.machine}</span>
               <span role="cell"><Tag color={priorityColor[r.priority] ?? 'default'} style={{ margin: 0 }}>{label(r.priority)}</Tag></span>
@@ -62,7 +62,7 @@ export function OpenQueue({ rows, total, critical, openJobCards, inspect }: {
   );
 }
 
-export function PmWatchlist({ rows, openPm }: { rows: PmRow[]; openPm: () => void }) {
+export function PmWatchlist({ rows, openPm, inspect }: { rows: PmRow[]; openPm: () => void; inspect: (machineId: string) => void }) {
   const { token: t } = theme.useToken();
   const color = { Overdue: t.colorError, 'Due Today': t.colorWarning, Upcoming: t.colorTextSecondary };
   return (
@@ -73,6 +73,8 @@ export function PmWatchlist({ rows, openPm }: { rows: PmRow[]; openPm: () => voi
         <ul className="md-list">
           {rows.slice(0, 8).map(r => (
             <li key={r.id}>
+              <button type="button" className="md-row-btn" disabled={!r.machineId}
+                onClick={() => r.machineId && inspect(r.machineId)} title={`Open maintenance history for ${r.machine}`}>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <strong className="md-clip">{r.machine}</strong>
                 <small className="md-clip">{r.plan} · {r.date.split('-').reverse().join('/')}</small>
@@ -80,6 +82,7 @@ export function PmWatchlist({ rows, openPm }: { rows: PmRow[]; openPm: () => voi
               <span style={{ color: color[r.status], fontWeight: 600, whiteSpace: 'nowrap' }}>
                 {r.status === 'Overdue' ? `${fmt(-r.days, 0)} d overdue` : r.status === 'Due Today' ? 'Due today' : `In ${fmt(r.days, 0)} d`}
               </span>
+              </button>
             </li>
           ))}
         </ul>

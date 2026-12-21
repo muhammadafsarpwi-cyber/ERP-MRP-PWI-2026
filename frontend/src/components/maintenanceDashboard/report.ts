@@ -1,9 +1,9 @@
 import { buildZipUint8Array } from '../../utils/openingStockSpreadsheet';
 import { printHtmlContent } from '../../utils/printTemplates';
-import { divisions, fmt, stamp, type Snapshot, type Summary } from './model';
+import { divisions, fmt, stamp, type ReliabilityRow, type Snapshot, type Summary } from './model';
 
-type Cell = string | number;
-type Sheet = { name: string; columns: string[]; rows: Cell[][]; totals: Cell[][] };
+export type Cell = string | number;
+export type Sheet = { name: string; columns: string[]; rows: Cell[][]; totals: Cell[][] };
 export type Mode = 'excel' | 'pdf' | 'print';
 const TITLE = 'Maintenance 2027 Dashboard';
 const FILE = 'Maintenance-2027';
@@ -11,7 +11,7 @@ const FILE = 'Maintenance-2027';
 const show = (v: Cell) => (typeof v === 'number' ? fmt(v) : v);
 const escape = (v: Cell) => String(v).replace(/[\u0000-\u0008\u000b-\u001f]/g, '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const round = (n: number | null) => (n == null ? '—' : Math.round(n * 100) / 100);
+export const round = (n: number | null) => (n == null ? '—' : Math.round(n * 100) / 100);
 const sum = (rows: Cell[][], i: number) => rows.reduce((a, r) => a + (typeof r[i] === 'number' ? (r[i] as number) : 0), 0);
 
 function sheets(s: Summary): Sheet[] {
@@ -49,13 +49,33 @@ function sheets(s: Summary): Sheet[] {
       rows: s.queue.map(q => [q.jobCardNo, q.machine, q.priority, q.status.replace(/_/g, ' '), q.type, round(q.ageHours)]), totals: [] },
     { name: 'PM Watchlist', columns: ['Machine', 'PM Plan', 'Scheduled Date', 'Status', 'Days'],
       rows: s.watchlist.map(w => [w.machine, w.plan, w.date, w.status, w.days]), totals: [] },
+    { name: 'Monthly MTTR & MTBF', columns: ['Month', 'Breakdowns', 'Repairs', 'MTTR (h)', 'MTBF (h)', 'Downtime (h)', 'Availability %'],
+      rows: s.trend.map(r => [r.month, r.breakdowns, r.repairs, round(r.mttr), round(r.mtbf), round(r.downtime), round(r.availability)]),
+      totals: [] },
+    matrixSheet('Department Reliability', s.departments, true),
+    matrixSheet('Machine Reliability', s.reliability, false),
     // Quantities stay per unit; only the PKR cost column is totalled.
     { name: 'Spare Parts', columns: ['Part Code', 'Part', 'Unit', 'Quantity', 'Cost PKR', 'Job Cards'], rows: partRows,
       totals: [['Total', '', '', '', round(sum(partRows, 4)), '']] },
   ];
 }
 
-function excel(data: Sheet[], caption: string) {
+function matrixSheet(name: string, rows: ReliabilityRow[], departments: boolean): Sheet {
+  const body: Cell[][] = rows.map(r => [
+    ...(departments ? [r.name, r.machines ?? 0] : [r.code || '—', r.name, r.department]),
+    r.breakdowns, round(r.downtime), round(r.mttr), round(r.mtbf), round(r.availability), round(r.partsCost),
+  ]);
+  const lead = departments ? 2 : 3;
+  return {
+    name,
+    columns: [...(departments ? ['Department', 'Machines'] : ['Machine Code', 'Machine', 'Department']),
+      'Breakdowns', 'Total Downtime (h)', 'MTTR (h)', 'MTBF (h)', 'Availability %', 'Spare Parts Cost (PKR)'],
+    rows: body,
+    totals: [['Total', ...Array(lead - 1).fill(''), sum(body, lead), round(sum(body, lead + 1)), '', '', '', round(sum(body, lead + 5))]],
+  };
+}
+
+function excel(data: Sheet[], caption: string, file: string) {
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const links = (values: string[]) => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
@@ -94,19 +114,23 @@ function excel(data: Sheet[], caption: string) {
   ]);
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([new Uint8Array(zip)], { type: types + 'sheet' }));
-  link.download = FILE + '.xlsx';
+  link.download = file + '.xlsx';
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
 export async function exportMaintenance(mode: Mode, snapshot: Snapshot, summary: Summary) {
   const f = snapshot.filters;
-  const caption = [f.from + ' to ' + f.to, f.division === 'All' ? 'All Divisions' : divisions[f.division], stamp(new Date())].join(' · ');
-  const data = sheets(summary);
-  if (mode === 'excel') return excel(data, caption);
+  const caption = [f.period + ' · ' + snapshot.from + ' to ' + snapshot.to, f.division === 'All' ? 'All Divisions' : divisions[f.division], stamp(new Date())].join(' · ');
+  return exportSheets(mode, sheets(summary), caption, TITLE, FILE);
+}
+
+/** Excel, PDF or Print View of any set of sheets. */
+export async function exportSheets(mode: Mode, data: Sheet[], caption: string, title: string, file: string) {
+  if (mode === 'excel') return excel(data, caption, file);
   if (mode === 'print') {
     const tr = (cells: Cell[]) => '<tr>' + cells.map(v => '<td>' + escape(show(v)) + '</td>').join('') + '</tr>';
-    return printHtmlContent(TITLE, '<style>@page{size:A4 landscape}table{width:100%;border-collapse:collapse;font-size:10px;font-variant-numeric:tabular-nums}td{padding:4px;border:1px solid currentColor;overflow-wrap:anywhere}thead,.totals{font-weight:700}tr{break-inside:avoid}</style>' +
+    return printHtmlContent(title, '<style>@page{size:A4 landscape}table{width:100%;border-collapse:collapse;font-size:10px;font-variant-numeric:tabular-nums}td{padding:4px;border:1px solid currentColor;overflow-wrap:anywhere}thead,.totals{font-weight:700}tr{break-inside:avoid}</style>' +
       escape(caption) + data.map(d => '<h2>' + escape(d.name) + '</h2><table><thead>' + tr(d.columns) + '</thead><tbody>' +
         d.rows.map(tr).join('') + '</tbody><tbody class="totals">' + d.totals.map(tr).join('') + '</tbody></table>').join(''));
   }
@@ -114,11 +138,11 @@ export async function exportMaintenance(mode: Mode, snapshot: Snapshot, summary:
   const pdf = new jsPDF({ orientation: 'landscape', unit: 'pt' });
   data.forEach((d, i) => {
     if (i) pdf.addPage();
-    pdf.setFontSize(15).text(TITLE + ' · ' + d.name, 24, 28);
+    pdf.setFontSize(15).text(title + ' · ' + d.name, 24, 28);
     pdf.setFontSize(9).text(caption, 24, 46);
     autoTable(pdf, { head: [d.columns], body: d.rows.map(r => r.map(v => String(show(v)))), foot: d.totals.map(r => r.map(v => String(show(v)))),
       theme: 'plain', startY: 58, margin: 24, styles: { fontSize: 8, cellPadding: 4 },
       footStyles: { fontStyle: 'bold' }, showFoot: 'lastPage', rowPageBreak: 'avoid' });
   });
-  pdf.save(FILE + '.pdf');
+  pdf.save(file + '.pdf');
 }

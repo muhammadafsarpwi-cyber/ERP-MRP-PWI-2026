@@ -2,15 +2,19 @@ import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { JOB_CARD_BASE, label, rowsOf } from '../../pages/maintenance/jobCards.types';
 import { isExternalTechnicianRow, jobCardTechnicianName } from '../../pages/maintenance/jobCardFrame';
+import { getCurrentFiscalYearInfo, getFiscalQuarterInfo } from '../../utils/fiscalYear';
 
 export const divisions = { 'DIV-001-SPI': 'Spoke Division', 'DIV-002-CCD': 'Control Cable Division' } as const;
 export type Division = keyof typeof divisions;
-export type Filters = { from: string; to: string; division: Division | 'All' };
+export const PERIODS = ['This Month', 'Last Month', 'This Quarter', 'This Year', 'All Records', 'Custom'] as const;
+export type Period = typeof PERIODS[number];
+/** `from` is empty for All Records (no lower date limit). */
+export type Filters = { period: Period; from: string; to: string; division: Division | 'All' };
 
 /** Unplanned work (CM) and planned work (PM). */
 const CORRECTIVE = new Set(['BREAKDOWN', 'CORRECTIVE', 'EMERGENCY']);
 const PREVENTIVE = new Set(['PREVENTIVE', 'INSPECTION']);
-/** Technician has finished the repair (it may still await supervisor review). */
+/** The repair is finished (closed directly, completed, or awaiting / past supervisor review). */
 const REPAIRED = new Set(['COMPLETED', 'PENDING_VERIFICATION', 'VERIFIED', 'CLOSED', 'APPROVED']);
 const REPORTED = ['OPEN', 'ASSIGNED'];
 const STARTED = ['IN_PROGRESS', 'ON_HOLD', 'WAITING_FOR_PARTS', 'REJECTED'];
@@ -19,6 +23,9 @@ export const OPEN_STATUSES = [...REPORTED, ...STARTED, ...REVIEW];
 const PRIORITY_RANK: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
 const PAGE = 200;
 const CAP = 4000;
+/** The monthly trend always shows at least this many months, ending with the period's last month. */
+const TREND_MONTHS = 6;
+const MAX_TREND_MONTHS = 24;
 
 export const fmt = (n: number, digits = 2) => n.toLocaleString('en-US', { maximumFractionDigits: digits });
 export const datePKT = (date = new Date()) => date.toLocaleDateString('sv-SE', { timeZone: 'Asia/Karachi' });
@@ -26,10 +33,38 @@ export const stamp = (date: Date) => date.toLocaleString('en-GB', {
   timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 }) + ' PKT';
 export const pkr = (n: number) => 'PKR ' + n.toLocaleString('en-US', { maximumFractionDigits: 0 });
+export const showDate = (iso?: string | null) => (iso ? dayjs(iso).format('DD/MM/YYYY') : '—');
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const ms = (v: unknown) => { if (!v) return null; const n = new Date(v as string).getTime(); return Number.isFinite(n) ? n : null; };
 /** Start / end of a PKT calendar day as epoch milliseconds. */
 const pktDay = (date: string, end = false) => dayjs(date + (end ? 'T23:59:59.999+05:00' : 'T00:00:00+05:00')).valueOf();
+const HOUR = 3_600_000;
+
+/** Machine codes in natural order: SPK-2 before SPK-10. */
+export const naturalCompare = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' });
+
+/** Date range of a preset period (fiscal quarter and year run July to June). */
+export function periodRange(period: Period, today = datePKT()): { from: string; to: string } {
+  const d = dayjs(today);
+  switch (period) {
+    case 'Last Month': {
+      const m = d.subtract(1, 'month');
+      return { from: m.startOf('month').format('YYYY-MM-DD'), to: m.endOf('month').format('YYYY-MM-DD') };
+    }
+    case 'This Quarter': {
+      const q = getFiscalQuarterInfo(d.toDate());
+      return { from: q.startDate, to: q.endDate };
+    }
+    case 'This Year': {
+      const y = getCurrentFiscalYearInfo(d.toDate());
+      return { from: y.startDate, to: y.endDate };
+    }
+    case 'All Records':
+      return { from: '', to: today };
+    default:
+      return { from: d.startOf('month').format('YYYY-MM-DD'), to: d.endOf('month').format('YYYY-MM-DD') };
+  }
+}
 
 export function machineName(m: any): string {
   if (!m) return 'Unknown machine';
@@ -38,15 +73,26 @@ export function machineName(m: any): string {
 export function machineCode(m: any): string {
   return m?.machineCode || m?.machineNumber || m?.machineId || '';
 }
+export function machineDepartment(m: any): string {
+  return m?.department?.name || m?.departmentName || m?.section?.name || 'Unassigned';
+}
 
 export type Snapshot = {
   filters: Filters;
+  /** First and last PKT date the figures cover. */
+  from: string;
+  to: string;
   loaded: string;
   windowFrom: number;
   windowTo: number;
+  trendFrom: number;
+  /** Job cards reported inside the period. */
   cards: any[];
+  /** Job cards reported inside the trend window (includes the period). */
+  trendCards: any[];
   open: any[];
   machines: any[];
+  machinesAvailable: boolean;
   schedules: any[];
   failureNames: Map<string, string>;
   rootCauseNames: Map<string, string>;
@@ -54,10 +100,10 @@ export type Snapshot = {
 };
 
 /** Reads every page of a job card list, up to CAP rows. */
-async function allJobCards(params: Record<string, any>, signal: AbortSignal) {
+export async function allJobCards(params: Record<string, any>, signal?: AbortSignal) {
   const rows: any[] = [];
   let truncated = false;
-  for (let page = 1; !signal.aborted; page++) {
+  for (let page = 1; !signal?.aborted; page++) {
     const res: any = await apiService.get<any>(JOB_CARD_BASE, { ...params, page, limit: PAGE }, { signal });
     const batch = rowsOf(res);
     const total = num(res?.total ?? res?.data?.total);
@@ -68,10 +114,17 @@ async function allJobCards(params: Record<string, any>, signal: AbortSignal) {
   return { rows, truncated };
 }
 
+const reportedDate = (c: any) => (c.requestedAt ? datePKT(new Date(c.requestedAt)) : '');
+
 export async function loadMaintenance(filters: Filters, divisionId: string | undefined, scopeIds: string[], signal: AbortSignal): Promise<Snapshot> {
   const base = divisionId ? { divisionId } : {};
+  const today = datePKT();
+  const to = filters.to || today;
+  // Load enough months for the trend even when the period is a single month.
+  const trendStart = dayjs(to).startOf('month').subtract(TREND_MONTHS - 1, 'month').format('YYYY-MM-DD');
+  const loadFrom = filters.from && filters.from < trendStart ? filters.from : filters.from ? trendStart : '';
   const [range, open, machinesRes, schedulesRes, failureRes, rootRes] = await Promise.all([
-    allJobCards({ ...base, dateFrom: filters.from, dateTo: filters.to }, signal),
+    allJobCards({ ...base, ...(loadFrom ? { dateFrom: loadFrom } : {}), dateTo: to }, signal),
     allJobCards({ ...base, statuses: OPEN_STATUSES.join(',') }, signal),
     // Machine master needs its own permission; without it the job card figures still load.
     apiService.get<any>('/machines', { ...base, limit: 1000 }, { signal }).catch(() => null),
@@ -88,18 +141,28 @@ export async function loadMaintenance(filters: Filters, divisionId: string | und
   const machineIds = new Set(machines.map((m: any) => m.id));
   const schedules = rowsOf(schedulesRes).filter((s: any) => s && (machineIds.has(s.machineId) || (s.machine && inScope(s.machine) && !!(s.machine.divisionId ?? s.machine.division?.id))));
   const names = (rows: any[]) => new Map<string, string>(rowsOf(rows).map((r: any) => [String(r.id), r.name || r.code || 'Unnamed']));
+  const trendCards = range.rows.filter((c: any) => c.currentStatus !== 'CANCELLED');
+  // All Records starts at the first job card on file.
+  const earliest = trendCards.reduce((min: string, c: any) => { const d = reportedDate(c); return d && (!min || d < min) ? d : min; }, '');
+  const from = filters.from || earliest || dayjs(today).startOf('month').format('YYYY-MM-DD');
+  const cards = trendCards.filter((c: any) => { const d = reportedDate(c); return !d || d >= from; });
   const warnings: string[] = [];
   if (machinesRes == null) warnings.push('Machine list is unavailable for your account, so MTBF and Fleet Availability cannot be calculated.');
   if (range.truncated || open.truncated) warnings.push(`Only the first ${fmt(CAP, 0)} job cards were loaded. Narrow the date range for complete figures.`);
   const now = Date.now();
+  const trendFirst = dayjs(to).startOf('month').subtract(MAX_TREND_MONTHS - 1, 'month').format('YYYY-MM-DD');
+  const trendFrom = [from < trendStart ? from : trendStart, trendFirst].sort().reverse()[0];
   return {
-    filters,
+    filters, from, to,
     loaded: stamp(new Date()),
-    windowFrom: pktDay(filters.from),
-    windowTo: Math.min(now, pktDay(filters.to, true)),
-    cards: range.rows.filter((c: any) => c.currentStatus !== 'CANCELLED'),
+    windowFrom: pktDay(from),
+    windowTo: Math.min(now, pktDay(to, true)),
+    trendFrom: pktDay(trendFrom),
+    cards,
+    trendCards,
     open: open.rows,
     machines,
+    machinesAvailable: machinesRes != null,
     schedules,
     failureNames: names(failureRes),
     rootCauseNames: names(rootRes),
@@ -109,42 +172,63 @@ export async function loadMaintenance(filters: Filters, divisionId: string | und
 
 export const isCorrective = (c: any) => CORRECTIVE.has(String(c.maintenanceType || 'BREAKDOWN').toUpperCase());
 export const isPreventive = (c: any) => PREVENTIVE.has(String(c.maintenanceType || '').toUpperCase());
+export const isRepaired = (c: any) => REPAIRED.has(String(c.currentStatus || '').toUpperCase());
 
-/** Breakdown downtime of a card inside the dashboard window, in minutes. */
-function downtimeMinutes(c: any, windowTo: number) {
-  const start = ms(c.downtimeStart) ?? ms(c.requestedAt);
-  const ended = ms(c.downtimeEnd) ?? (REPAIRED.has(c.currentStatus) ? ms(c.completedAt) : null);
-  // Still-open breakdowns count until now (or the end of the window).
-  const end = Math.min(ended ?? windowTo, windowTo);
-  return start != null && end > start ? (end - start) / 60000 : 0;
+const breakdownStart = (c: any) => ms(c.downtimeStart) ?? ms(c.requestedAt) ?? ms(c.startedAt);
+/** When the machine was back: downtime end, completion, or — for cards closed directly — closure / approval. */
+export const repairEnd = (c: any) =>
+  ms(c.downtimeEnd) ?? ms(c.completedAt) ?? ms(c.closedAt) ?? ms(c.approvedAt) ?? ms(c.verifiedAt);
+
+/** Breakdown downtime of a card that falls inside [from, to], in minutes. Open breakdowns run until `to`. */
+export function downtimeIn(c: any, from: number, to: number) {
+  const start = breakdownStart(c);
+  if (start == null) return 0;
+  const end = isRepaired(c) ? repairEnd(c) ?? start : to;
+  const a = Math.max(start, from);
+  const b = Math.min(end, to);
+  return b > a ? (b - a) / 60000 : 0;
 }
 
-/** Repair time of a finished breakdown (reported to repaired), in minutes. */
-function repairMinutes(c: any) {
-  const start = ms(c.downtimeStart) ?? ms(c.requestedAt);
-  const end = ms(c.downtimeEnd) ?? ms(c.completedAt);
-  if (c.downtimeMinutes != null && num(c.downtimeMinutes) > 0 && c.downtimeEnd) return num(c.downtimeMinutes);
+/** Repair time of a finished breakdown, reported to repaired, in minutes. */
+export function repairMinutes(c: any) {
+  if (!isRepaired(c)) return null;
+  if (c.downtimeEnd && num(c.downtimeMinutes) > 0) return num(c.downtimeMinutes);
+  const start = breakdownStart(c);
+  const end = repairEnd(c);
   return start != null && end != null && end > start ? (end - start) / 60000 : null;
 }
 
-function partCost(p: any) {
+export function partCost(p: any) {
   if (p.totalCost != null) return num(p.totalCost);
   return num(p.unitCost) * num(p.quantity ?? p.quantityConsumed);
 }
-function cardCost(c: any) {
+export function cardCost(c: any) {
   const parts = (Array.isArray(c.parts) ? c.parts : []).reduce((s: number, p: any) => s + partCost(p), 0);
   return {
     total: c.confirmedTotalCost != null ? num(c.confirmedTotalCost) : parts,
     parts: c.confirmedPartsCost != null ? num(c.confirmedPartsCost) : parts,
   };
 }
+export const partUnit = (p: any) => String(p.uom?.code || p.uomCode || 'Pcs').toUpperCase();
+export const partName = (p: any) => p.item?.name || p.item?.itemName || p.partName || 'Spare Part';
+export const partCode = (p: any) => p.item?.itemCode || p.item?.code || p.partCode || '';
 
 export type MachineRow = { id: string; name: string; code: string; hours: number; count: number };
 export type CategoryRow = { name: string; count: number; hours: number };
 export type WorkloadRow = { key: string; name: string; external: boolean; assigned: number; completed: number; open: number; workHours: number };
 export type PartRow = { key: string; name: string; code: string; unit: string; quantity: number; cost: number; cards: number };
-export type PmRow = { id: string; machine: string; plan: string; date: string; status: 'Overdue' | 'Due Today' | 'Upcoming'; days: number };
+export type PmRow = { id: string; machine: string; machineId?: string; plan: string; date: string; status: 'Overdue' | 'Due Today' | 'Upcoming'; days: number };
 export type QueueRow = { id: string; jobCardNo: string; machine: string; machineId?: string; priority: string; status: string; type: string; ageHours: number };
+export type TrendRow = {
+  key: string; month: string; breakdowns: number; repairs: number;
+  mttr: number | null; mtbf: number | null; availability: number | null; downtime: number;
+};
+/** One row of the reliability matrix: a machine, or a department roll-up when `machines` is set. */
+export type ReliabilityRow = {
+  key: string; machineId?: string; code: string; name: string; department: string;
+  breakdowns: number; downtime: number; repairs: number; repairHours: number; hours: number; partsCost: number;
+  mttr: number | null; mtbf: number | null; availability: number | null; machines?: number;
+};
 
 export type Summary = {
   mttr: number | null; repairs: number;
@@ -161,41 +245,117 @@ export type Summary = {
   parts: PartRow[];
   queue: QueueRow[];
   watchlist: PmRow[];
+  trend: TrendRow[];
+  reliability: ReliabilityRow[];
+  departments: ReliabilityRow[];
 };
 
+const ratios = (r: { breakdowns: number; downtime: number; repairs: number; repairHours: number; hours: number }) => {
+  const uptime = Math.max(0, r.hours - r.downtime);
+  return {
+    mttr: r.repairs ? r.repairHours / r.repairs : null,
+    mtbf: r.breakdowns && r.hours > 0 ? uptime / r.breakdowns : null,
+    availability: r.hours > 0 ? uptime / r.hours * 100 : null,
+  };
+};
+
+function monthlyTrend(s: Snapshot): TrendRow[] {
+  const cm = s.trendCards.filter(isCorrective);
+  const rows: TrendRow[] = [];
+  const fleet = s.machinesAvailable ? s.machines.length : 0;
+  for (let m = dayjs(s.trendFrom).startOf('month'); m.valueOf() <= s.windowTo; m = m.add(1, 'month')) {
+    const from = Math.max(pktDay(m.format('YYYY-MM-DD')), s.trendFrom);
+    const to = Math.min(pktDay(m.endOf('month').format('YYYY-MM-DD'), true), s.windowTo);
+    if (to <= from) continue;
+    const hours = fleet * (to - from) / HOUR;
+    let downtime = 0; let breakdowns = 0; let repairs = 0; let repairHours = 0;
+    for (const c of cm) {
+      downtime += downtimeIn(c, from, to) / 60;
+      const reported = ms(c.requestedAt);
+      if (reported != null && reported >= from && reported <= to) breakdowns += 1;
+      const end = repairEnd(c);
+      const r = repairMinutes(c);
+      if (r != null && end != null && end >= from && end <= to) { repairs += 1; repairHours += r / 60; }
+    }
+    rows.push({ key: m.format('YYYY-MM'), month: m.format('MMM YY'), breakdowns, repairs, downtime,
+      ...ratios({ breakdowns, downtime, repairs, repairHours, hours }) });
+  }
+  return rows;
+}
+
+function reliability(s: Snapshot): { machines: ReliabilityRow[]; departments: ReliabilityRow[] } {
+  const span = Math.max(0, s.windowTo - s.windowFrom) / HOUR;
+  const rows = new Map<string, ReliabilityRow>();
+  const row = (id: string, m: any, fleet: boolean) => {
+    let r = rows.get(id);
+    if (!r) {
+      r = { key: id, machineId: id === 'unknown' ? undefined : id, code: machineCode(m), name: machineName(m), department: machineDepartment(m),
+        breakdowns: 0, downtime: 0, repairs: 0, repairHours: 0, hours: fleet ? span : 0, partsCost: 0, mttr: null, mtbf: null, availability: null };
+      rows.set(id, r);
+    }
+    return r;
+  };
+  for (const m of s.machines) row(m.id, m, true);
+  for (const c of s.cards) {
+    const id = c.machineId || c.machine?.id || 'unknown';
+    const r = row(id, c.machine, false);
+    if (r.department === 'Unassigned' && c.machine) r.department = machineDepartment(c.machine);
+    r.partsCost += cardCost(c).parts;
+    if (!isCorrective(c)) continue;
+    r.breakdowns += 1;
+    r.downtime += downtimeIn(c, s.windowFrom, s.windowTo) / 60;
+    const rep = repairMinutes(c);
+    if (rep != null) { r.repairs += 1; r.repairHours += rep / 60; }
+  }
+  const machines = [...rows.values()].map(r => ({ ...r, ...ratios(r) }))
+    .sort((a, b) => naturalCompare(a.code || a.name, b.code || b.name));
+  const depts = new Map<string, ReliabilityRow>();
+  for (const r of machines) {
+    const d = depts.get(r.department) ?? { key: 'dept:' + r.department, code: '', name: r.department, department: r.department,
+      breakdowns: 0, downtime: 0, repairs: 0, repairHours: 0, hours: 0, partsCost: 0, mttr: null, mtbf: null, availability: null, machines: 0 };
+    d.breakdowns += r.breakdowns; d.downtime += r.downtime; d.repairs += r.repairs; d.repairHours += r.repairHours;
+    d.hours += r.hours; d.partsCost += r.partsCost; d.machines = (d.machines ?? 0) + 1;
+    depts.set(r.department, d);
+  }
+  return {
+    machines,
+    departments: [...depts.values()].map(d => ({ ...d, ...ratios(d) })).sort((a, b) => naturalCompare(a.name, b.name)),
+  };
+}
+
 export function summarize(s: Snapshot): Summary {
-  const fleetHours = s.machines.length * Math.max(0, s.windowTo - s.windowFrom) / 3_600_000;
+  const fleetHours = (s.machinesAvailable ? s.machines.length : 0) * Math.max(0, s.windowTo - s.windowFrom) / HOUR;
   const cm = s.cards.filter(isCorrective);
   const pmCards = s.cards.filter(isPreventive);
-  let downtimeMin = 0;
+  let downtimeHours = 0;
   const machines = new Map<string, MachineRow>();
   const failures = new Map<string, CategoryRow>();
   const roots = new Map<string, CategoryRow>();
-  const repairs: number[] = [];
+  let repairs = 0; let repairHours = 0;
   for (const c of cm) {
-    const minutes = downtimeMinutes(c, s.windowTo);
-    downtimeMin += minutes;
+    const hours = downtimeIn(c, s.windowFrom, s.windowTo) / 60;
+    downtimeHours += hours;
     const id = c.machineId || c.machine?.id || 'unknown';
     const m = machines.get(id) ?? { id, name: machineName(c.machine), code: machineCode(c.machine), hours: 0, count: 0 };
-    m.hours += minutes / 60; m.count += 1; machines.set(id, m);
+    m.hours += hours; m.count += 1; machines.set(id, m);
     const add = (map: Map<string, CategoryRow>, name: string) => {
       const row = map.get(name) ?? { name, count: 0, hours: 0 };
-      row.count += 1; row.hours += minutes / 60; map.set(name, row);
+      row.count += 1; row.hours += hours; map.set(name, row);
     };
     add(failures, (c.failureCategoryId && s.failureNames.get(c.failureCategoryId)) || c.failureCategory?.name || 'Not Categorised');
     add(roots, (c.rootCauseCategoryId && s.rootCauseNames.get(c.rootCauseCategoryId)) || c.rootCauseCategory?.name || 'Not Categorised');
-    if (REPAIRED.has(c.currentStatus)) { const r = repairMinutes(c); if (r != null) repairs.push(r); }
+    const r = repairMinutes(c);
+    if (r != null) { repairs += 1; repairHours += r / 60; }
   }
-  const downtimeHours = downtimeMin / 60;
-  const uptime = Math.max(0, fleetHours - downtimeHours);
+  const fleet = ratios({ breakdowns: cm.length, downtime: downtimeHours, repairs, repairHours, hours: fleetHours });
 
-  // Workload and costs over every job card in the window.
+  // Workload and costs over every job card in the period.
   const work = new Map<string, WorkloadRow>();
   const parts = new Map<string, PartRow>();
   let cost = 0; let partsCost = 0; let costed = 0;
   let cmHours = 0; let pmHours = 0;
   for (const c of s.cards) {
-    const done = REPAIRED.has(c.currentStatus);
+    const done = isRepaired(c);
     const active = num(c.timeMetrics?.activeWorkMinutes) / 60;
     if (isCorrective(c)) cmHours += active; else if (isPreventive(c)) pmHours += active;
     const seen = new Set<string>();
@@ -213,9 +373,9 @@ export function summarize(s: Snapshot): Summary {
     if (value.total > 0) costed += 1;
     cost += value.total; partsCost += value.parts;
     for (const p of Array.isArray(c.parts) ? c.parts : []) {
-      const unit = String(p.uom?.code || p.uomCode || 'Pcs').toUpperCase();
-      const name = p.item?.name || p.item?.itemName || p.partName || 'Spare Part';
-      const code = p.item?.itemCode || p.item?.code || p.partCode || '';
+      const unit = partUnit(p);
+      const name = partName(p);
+      const code = partCode(p);
       // Units are never added together: the same part in another unit is its own row.
       const key = (p.itemId || code || name.toLowerCase()) + '|' + unit;
       const row = parts.get(key) ?? { key, name, code, unit, quantity: 0, cost: 0, cards: 0 };
@@ -224,14 +384,14 @@ export function summarize(s: Snapshot): Summary {
     }
   }
 
-  // Preventive maintenance compliance inside the window (scheduled up to today).
+  // Preventive maintenance compliance inside the period (scheduled up to today).
   const today = datePKT();
-  const last = s.filters.to < today ? s.filters.to : today;
+  const last = s.to < today ? s.to : today;
   let onTime = 0; let late = 0; let overdue = 0;
   for (const sc of s.schedules) {
     const date = String(sc.scheduledDate || '').slice(0, 10);
     const status = String(sc.status || '').toUpperCase();
-    if (!date || date < s.filters.from || date > last || ['CANCELLED', 'SKIPPED'].includes(status)) continue;
+    if (!date || date < s.from || date > last || ['CANCELLED', 'SKIPPED'].includes(status)) continue;
     const doneOn = sc.completedAt ? datePKT(new Date(sc.completedAt)) : null;
     if (status === 'COMPLETED' || doneOn) { if (doneOn && doneOn > date) late += 1; else onTime += 1; }
     else if (date < today) overdue += 1;
@@ -244,7 +404,7 @@ export function summarize(s: Snapshot): Summary {
       const date = String(sc.scheduledDate || '').slice(0, 10);
       const days = dayjs(date).diff(dayjs(today), 'day');
       return {
-        id: sc.id, date, days,
+        id: sc.id, date, days, machineId: sc.machineId || sc.machine?.id,
         machine: machineName(sc.machine), plan: sc.pmPlan?.name || sc.pmPlan?.title || 'PM Plan',
         status: days < 0 ? 'Overdue' : days === 0 ? 'Due Today' : 'Upcoming',
       } as PmRow;
@@ -257,19 +417,18 @@ export function summarize(s: Snapshot): Summary {
     .map(c => ({
       id: c.id, jobCardNo: c.jobCardNo || '—', machine: machineName(c.machine), machineId: c.machineId || c.machine?.id,
       priority: String(c.priority || 'MEDIUM').toUpperCase(), status: c.currentStatus, type: label(c.maintenanceType),
-      ageHours: Math.max(0, (now - (ms(c.requestedAt) ?? now)) / 3_600_000),
+      ageHours: Math.max(0, (now - (ms(c.requestedAt) ?? now)) / HOUR),
     }))
     .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) || b.ageHours - a.ageHours);
 
   const byStatus = (list: string[]) => s.open.filter(c => list.includes(c.currentStatus)).length;
   const sortRows = <T extends { hours: number; count: number }>(rows: Iterable<T>) => [...rows].sort((a, b) => b.hours - a.hours || b.count - a.count);
+  const matrix = reliability(s);
   return {
-    mttr: repairs.length ? repairs.reduce((a, b) => a + b, 0) / repairs.length / 60 : null,
-    repairs: repairs.length,
-    mtbf: cm.length && fleetHours > 0 ? uptime / cm.length : null,
-    breakdowns: cm.length,
-    availability: fleetHours > 0 ? uptime / fleetHours * 100 : null,
-    downtimeHours, fleetHours, machineCount: s.machines.length,
+    mttr: fleet.mttr, repairs,
+    mtbf: fleet.mtbf, breakdowns: cm.length,
+    availability: fleet.availability,
+    downtimeHours, fleetHours, machineCount: s.machinesAvailable ? s.machines.length : 0,
     open: { total: s.open.length, reported: byStatus(REPORTED), started: byStatus(STARTED), review: byStatus(REVIEW),
       critical: s.open.filter(c => ['CRITICAL', 'HIGH'].includes(String(c.priority || '').toUpperCase())).length },
     pm: { compliance: due ? onTime / due * 100 : null, due, onTime, late, overdue },
@@ -282,5 +441,62 @@ export function summarize(s: Snapshot): Summary {
     parts: [...parts.values()].sort((a, b) => b.cost - a.cost || b.quantity - a.quantity).slice(0, 10),
     queue,
     watchlist,
+    trend: monthlyTrend(s),
+    reliability: matrix.machines,
+    departments: matrix.departments,
+  };
+}
+
+/** Everything the machine history modal shows, from all of a machine's job cards. */
+export type MachineHistory = {
+  cards: any[];
+  breakdowns: number; downtime: number; mttr: number | null; repairs: number; cost: number; partsCost: number;
+  rootCauses: CategoryRow[];
+  technicians: { name: string; external: boolean; cards: number }[];
+  parts: PartRow[];
+  truncated: boolean;
+};
+
+export async function loadMachineHistory(machineId: string, rootNames: Map<string, string>, failureNames: Map<string, string>, signal?: AbortSignal): Promise<MachineHistory> {
+  const { rows, truncated } = await allJobCards({ machineId }, signal);
+  const cards = rows.filter((c: any) => c.currentStatus !== 'CANCELLED')
+    .sort((a: any, b: any) => (ms(b.requestedAt) ?? 0) - (ms(a.requestedAt) ?? 0));
+  const now = Date.now();
+  let downtime = 0; let repairs = 0; let repairHours = 0; let cost = 0; let partsCost = 0; let breakdowns = 0;
+  const roots = new Map<string, CategoryRow>();
+  const techs = new Map<string, { name: string; external: boolean; cards: number }>();
+  const parts = new Map<string, PartRow>();
+  for (const c of cards) {
+    const value = cardCost(c);
+    cost += value.total; partsCost += value.parts;
+    for (const t of Array.isArray(c.technicians) ? c.technicians : []) {
+      const name = jobCardTechnicianName(t);
+      const key = name.toLowerCase();
+      const row = techs.get(key) ?? { name, external: isExternalTechnicianRow(t), cards: 0 };
+      row.cards += 1; techs.set(key, row);
+    }
+    for (const p of Array.isArray(c.parts) ? c.parts : []) {
+      const unit = partUnit(p); const name = partName(p); const code = partCode(p);
+      const key = (p.itemId || code || name.toLowerCase()) + '|' + unit;
+      const row = parts.get(key) ?? { key, name, code, unit, quantity: 0, cost: 0, cards: 0 };
+      row.quantity += num(p.quantity ?? p.quantityConsumed); row.cost += partCost(p); row.cards += 1;
+      parts.set(key, row);
+    }
+    if (!isCorrective(c)) continue;
+    breakdowns += 1;
+    const hours = downtimeIn(c, 0, now) / 60;
+    downtime += hours;
+    const r = repairMinutes(c);
+    if (r != null) { repairs += 1; repairHours += r / 60; }
+    const cause = (c.rootCauseCategoryId && rootNames.get(c.rootCauseCategoryId)) || c.rootCauseCategory?.name
+      || (c.failureCategoryId && failureNames.get(c.failureCategoryId)) || 'Not Categorised';
+    const row = roots.get(cause) ?? { name: cause, count: 0, hours: 0 };
+    row.count += 1; row.hours += hours; roots.set(cause, row);
+  }
+  return {
+    cards, breakdowns, downtime, repairs, mttr: repairs ? repairHours / repairs : null, cost, partsCost, truncated,
+    rootCauses: [...roots.values()].sort((a, b) => b.count - a.count || b.hours - a.hours),
+    technicians: [...techs.values()].sort((a, b) => b.cards - a.cards),
+    parts: [...parts.values()].sort((a, b) => b.cost - a.cost || b.quantity - a.quantity),
   };
 }

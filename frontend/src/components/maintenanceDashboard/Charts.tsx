@@ -75,7 +75,7 @@ export function MachineChart({ summary: s, inspect }: { summary: Summary; inspec
   const data = s.machines.map(m => ({ ...m, label: short(m.code ? `${m.code} · ${m.name}` : m.name, 26) }));
   return (
     <ChartPanel number="02" title="Top Problematic Machines (Downtime & Breakdown Count)"
-      subtitle="Breakdown hours per machine · select a bar to inspect its job cards"
+      subtitle="Breakdown hours per machine · select a bar to open its maintenance history"
       context={data[0] ? `Worst: ${short(data[0].name, 18)}` : undefined}>
       {!data.length ? <Empty description="No breakdowns in this period." /> : (
         <ResponsiveContainer width="100%" height={Math.max(240, data.length * 38)}>
