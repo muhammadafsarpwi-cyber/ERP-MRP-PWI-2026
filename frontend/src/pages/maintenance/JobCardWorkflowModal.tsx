@@ -91,6 +91,17 @@ import {
   useCloseFormGuard,
   useJobCardFrameVars,
 } from './jobCardFrame';
+import {
+  STOCK_STATUS_OPTIONS,
+  itemLabel,
+  scopeItems,
+  scopeStores,
+  sinLineLabel,
+  storeLabel,
+  toStoreStock,
+  widePopup,
+  type StoreStock,
+} from './jobCardPartSources';
 
 const uName = (u: any) => (u && (u.displayName || u.fullName || u.firstName || u.email || u.userName)) || '—';
 const companyName = (c: any) => (c && (c.legalName || c.tradeName || c.companyCode || c.name)) || 'Company unavailable';
@@ -626,6 +637,53 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     if (open) loadPartSources();
   }, [open, loadPartSources]);
 
+  // Warehouse → division, so stores can be limited to the job card's division.
+  const [warehouseDivision, setWarehouseDivision] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    apiService.get<any>('/warehouses', { limit: 500 })
+      .then((res: any) => {
+        const list: any[] = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        if (current) setWarehouseDivision(Object.fromEntries(list.map((w) => [w.id, w.divisionId ?? w.division?.id ?? null])));
+      })
+      .catch(() => { /* fall back to store code prefixes */ });
+    return () => { current = false; };
+  }, [open]);
+
+  // Parts may only come from the job card's own division and its General / Maintenance / Main stores.
+  const cardDivisionId: string | undefined =
+    activeCard?.divisionId || activeCard?.division?.id || activeCard?.machine?.divisionId || undefined;
+  const scopedStores = useMemo(
+    () => scopeStores(partStores, cardDivisionId, warehouseDivision, divisionsList),
+    [partStores, cardDivisionId, warehouseDivision, divisionsList],
+  );
+  const noStoreText = partStores.length
+    ? 'No general or maintenance store for this division'
+    : 'No active store with a warehouse';
+  useEffect(() => {
+    setPartStoreId((prev) => {
+      if (prev && scopedStores.some((st) => st.id === prev)) return prev;
+      return scopedStores.length === 1 ? scopedStores[0].id : '';
+    });
+  }, [scopedStores]);
+
+  // Live stock in the selected store, for item labels and the item list.
+  const [storeStock, setStoreStock] = useState<StoreStock | null>(null);
+  const selectedStoreWarehouseId = scopedStores.find((st) => st.id === partStoreId)?.warehouseId;
+  useEffect(() => {
+    setStoreStock(null);
+    if (!open || !selectedStoreWarehouseId) return;
+    let current = true;
+    apiService.get<any>('/inventory/balances', { warehouseId: selectedStoreWarehouseId, consolidate: true, limit: 1000 })
+      .then((res: any) => {
+        const rows: any[] = res?.data || res?.items || (Array.isArray(res) ? res : []);
+        if (current) setStoreStock(toStoreStock(rows));
+      })
+      .catch(() => { if (current) setStoreStock(null); });
+    return () => { current = false; };
+  }, [open, selectedStoreWarehouseId]);
+
   // Synchronize hierarchy filters whenever activeCard changes
   useEffect(() => {
     if (activeCard) {
@@ -687,6 +745,13 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       return true;
     });
   }, [storeItemsList, partItemType, partDivisionId, partSectionId, partDepartmentId]);
+
+  // Items offered for the selected store: the division's Store Items plus anything stocked in that store.
+  const gridItems = useMemo(() => scopeItems(storeItemsList, cardDivisionId, storeStock), [storeItemsList, cardDivisionId, storeStock]);
+  const inlineItems = useMemo(
+    () => scopeItems(filteredItems, partDivisionId || cardDivisionId, storeStock),
+    [filteredItems, partDivisionId, cardDivisionId, storeStock],
+  );
 
   // Handle selecting an item: auto-fills OEM code, UOM, cost, and checks live store stock
   const handleItemSelect = useCallback(async (val?: string) => {
@@ -1033,7 +1098,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       if (defaultCost > 0) {
         setGridUnitCost(defaultCost);
       }
-      const stock = partStockMap[itemId] || {
+      const stock = storeStock?.[itemId] || partStockMap[itemId] || {
         onHand: Number(item.onHand ?? item.currentStock ?? 0),
         available: Number(item.available ?? item.onHand ?? item.currentStock ?? 0),
       };
@@ -1179,15 +1244,13 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               <Select
                 showSearch
                 size="small"
-                placeholder={partStores.length ? 'Select store...' : 'No active store with a warehouse'}
+                placeholder={scopedStores.length ? 'Select store...' : noStoreText}
                 style={{ width: '100%' }}
                 value={partStoreId || undefined}
                 onChange={(v) => setPartStoreId(v || '')}
                 optionFilterProp="label"
-                options={partStores.map((st: any) => ({
-                  value: st.id,
-                  label: `${st.code ? `[${st.code}] ` : ''}${st.name || 'Store'}${st.warehouseName ? ` (${st.warehouseName})` : ''}`,
-                }))}
+                {...widePopup(320)}
+                options={scopedStores.map((st) => ({ value: st.id, label: storeLabel(st) }))}
               />
             </Col>
 
@@ -1206,17 +1269,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 filterOption={(input, option) =>
                   String(option?.label || '').toLowerCase().includes(input.toLowerCase())
                 }
-                options={storeItemsList.map((i: any) => {
-                  const code = i.itemCode || i.code || '';
-                  const name = i.name || i.itemName || '';
-                  const uom = unitText(i.uom);
-                  const onHand = Number(i.onHand ?? i.currentStock ?? 0);
-                  const isOut = onHand <= 0;
-                  return {
-                    value: i.id,
-                    label: `${code ? `[${code}] ` : ''}${name} (${uom || 'Pcs'})${isOut ? ' — OUT OF STOCK' : ` — Avail: ${onHand}`}`,
-                  };
-                })}
+                {...widePopup(420)}
+                options={gridItems.map((i: any) => ({ value: i.id, label: itemLabel(i, storeStock, !!partStoreId) }))}
               />
             </Col>
 
@@ -1243,11 +1297,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 style={{ width: '100%' }}
                 value={gridStockStatus}
                 onChange={(v) => setGridStockStatus(v)}
-                options={[
-                  { value: 'IN_STOCK', label: 'Issue from Store' },
-                  { value: 'OUT_OF_STOCK', label: 'Out of Stock (Hold)' },
-                  { value: 'PENDING_PROCUREMENT', label: 'To Be Purchased (Hold)' },
-                ]}
+                {...widePopup(200)}
+                options={STOCK_STATUS_OPTIONS}
               />
             </Col>
 
@@ -1288,10 +1339,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 value={gridLinkLineId || undefined}
                 onChange={(v) => setGridLinkLineId(v || '')}
                 optionFilterProp="label"
-                options={linkableIssueLines.map((l: any) => ({
-                  value: l.lineId,
-                  label: `${l.issueNumber} • ${l.issueDate ? dayjs(l.issueDate).format('DD-MMM-YYYY') : ''} • ${l.itemCode ? `[${l.itemCode}] ` : ''}${l.itemName} • Qty ${Number(l.quantity)} ${l.uomCode || ''} • Rs. ${Number(l.totalCost || 0).toLocaleString('en-PK')}`,
-                }))}
+                {...widePopup(480)}
+                options={linkableIssueLines.map((l: any) => ({ value: l.lineId, label: sinLineLabel(l) }))}
               />
             </Col>
             <Col xs={24} sm={6} md={4} style={{ display: 'flex', alignItems: 'flex-end', marginTop: 17 }}>
@@ -1580,7 +1629,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       <Row gutter={[10, 10]}>
         <Col xs={24} sm={14}>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-            Select Spare Part ({filteredItems.length} matching) <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
+            Select Spare Part ({inlineItems.length} matching) <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
           </label>
           <Select
             showSearch
@@ -1590,15 +1639,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             value={newPartItemId || undefined}
             onChange={(val) => handleItemSelect(val)}
             optionFilterProp="label"
-            options={filteredItems.map((item) => {
-              const stock = partStockMap[item.id];
-              const stockSuffix = stock !== undefined ? ` • [Stock: ${stock.available}]` : '';
-              const code = item.itemCode || item.code ? `[${item.itemCode || item.code}] ` : '';
-              return {
-                value: item.id,
-                label: `${code}${item.name || item.itemName}${stockSuffix}`,
-              };
-            })}
+            {...widePopup(420)}
+            options={inlineItems.map((item) => ({ value: item.id, label: itemLabel(item, storeStock, !!partStoreId) }))}
           />
           <label style={{ display: 'block', fontSize: 12, fontWeight: 600, margin: '8px 0 4px' }}>
             Issue From Store <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
@@ -1606,14 +1648,12 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           <Select
             showSearch
             style={{ width: '100%' }}
-            placeholder={partStores.length ? 'Select store...' : 'No active store with a warehouse'}
+            placeholder={scopedStores.length ? 'Select store...' : noStoreText}
             value={partStoreId || undefined}
             onChange={(v) => setPartStoreId(v || '')}
             optionFilterProp="label"
-            options={partStores.map((st: any) => ({
-              value: st.id,
-              label: `${st.code ? `[${st.code}] ` : ''}${st.name || 'Store'}${st.warehouseName ? ` (${st.warehouseName})` : ''}`,
-            }))}
+            {...widePopup(320)}
+            options={scopedStores.map((st) => ({ value: st.id, label: storeLabel(st) }))}
           />
 
           {/* Live Store Inventory Stock Display */}
@@ -4816,7 +4856,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                               if (unitText(f.uom)) setNewPartUom(unitText(f.uom));
                                             }
                                           }}
-                                          options={storeItemsList.map((i) => ({ value: i.id, label: `${i.itemCode ? `[${i.itemCode}] ` : ''}${i.name || i.itemName}` }))}
+                                          optionFilterProp="label"
+                                          {...widePopup(420)}
+                                          options={gridItems.map((i) => ({ value: i.id, label: itemLabel(i, storeStock, !!partStoreId) }))}
                                         />
                                       </Col>
                                       <Col xs={24}>
@@ -4824,10 +4866,12 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                         <Select
                                           size="small"
                                           style={{ width: '100%' }}
-                                          placeholder="Select store..."
+                                          placeholder={scopedStores.length ? 'Select store...' : noStoreText}
                                           value={partStoreId || undefined}
                                           onChange={(v) => setPartStoreId(v || '')}
-                                          options={partStores.map((st: any) => ({ value: st.id, label: `${st.code ? `[${st.code}] ` : ''}${st.name || 'Store'}` }))}
+                                          optionFilterProp="label"
+                                          {...widePopup(320)}
+                                          options={scopedStores.map((st) => ({ value: st.id, label: storeLabel(st) }))}
                                         />
                                       </Col>
                                       <Col xs={12} sm={4}>
