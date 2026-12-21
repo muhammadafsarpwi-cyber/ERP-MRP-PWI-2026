@@ -15,6 +15,7 @@ type Props = {
 const headers = ['Date', 'Shift', 'Status', 'Remarks', 'Actual Qty', 'Downtime / Idle', 'Entry', 'Item',
   'Operator', 'Running', 'Overtime', 'Scrap', 'Timestamp PKT'];
 const text = (value: unknown) => String(value ?? '').trim();
+const pendingStatus = 'TODAY · PENDING ENTRY';
 const noRemarks = 'No remarks entered';
 
 function shiftRemarks(time: TimeRecord) {
@@ -51,11 +52,11 @@ function logRows(calendar: Calendar, unavailable: boolean) {
         first?.timestamp || stamp(new Date(time.source.createdAt || ''))];
     });
     const held = day.jobs.length > 0;
-    const status = held ? 'ON JOB CARD (' + day.jobs.map(j => j.number).join(', ') + ')'
+    const status = day.pending ? pendingStatus : held ? 'ON JOB CARD (' + day.jobs.map(j => j.number).join(', ') + ')'
       : unavailable ? 'NO ENTRY · UNVERIFIED' : 'NO ENTRY · NO REMARKS';
     const note = held ? day.jobs.map(j => (day.jobs.length > 1 ? j.number + ' · ' : '') + (j.note || noRemarks)).join('\n')
       : unavailable ? 'Maintenance records unavailable' : '';
-    const idle = hours(day.plannedHours) + (held ? ' maintenance' : unavailable ? ' unverified' : ' unlogged');
+    const idle = day.pending ? '0 h unlogged' : hours(day.plannedHours) + (held ? ' maintenance idle' : unavailable ? ' unverified' : ' unlogged');
     return [[date, '—', status, note, '0 ' + calendar.unit, idle,
       '—', '—', '—', '—', '—', '—', '—']];
   });
@@ -70,7 +71,7 @@ export function MachineShiftLogs({ machine, calendar, shift, loading, unavailabl
   const download = async (mode: 'print' | 'excel') => {
     try {
       await exportSheets(mode, [
-        { name: 'Shift Summary', columns: stats.map(s => s.label), rows: [stats.map(s => s.value)], totals: [stats.map(s => s.note)] },
+        { name: 'Shift Summary', columns: stats.map(s => s.label), rows: [stats.map(s => s.value + ' · ' + s.percent)], totals: [stats.map(s => s.note)] },
         { name: 'Machine Shift Logs', columns: headers, rows, totals: [] },
       ], caption + ' · ' + stamp(new Date()));
     } catch {
@@ -91,7 +92,7 @@ export function MachineShiftLogs({ machine, calendar, shift, loading, unavailabl
       {!loading && <MachineTimeStrip calendar={calendar} unavailable={unavailable} />}
       <div style={{ color: t.colorTextSecondary }}>
         {!loading && <strong>{unavailable ? 'Unverified idle' : 'Missing entry time'} · {hours(calendar.missingHours)}. </strong>}
-        Only unlogged hours are added to downtime. Missing entries use planned shift hours.
+        A pending entry adds no idle time until midnight PKT. Shop-floor downtime includes all past unlogged idle, including job card coverage.
         Sundays count only when this machine produces output.
       </div>
       <Table size="small" loading={loading} dataSource={loading ? [] : rows.map((cells, key) => ({ cells, key }))} pagination={false}
@@ -105,8 +106,8 @@ export function MachineShiftLogs({ machine, calendar, shift, loading, unavailabl
             const job = value.startsWith('ON JOB CARD');
             return <div>
               <span style={{ display: 'inline-block', borderRadius: 12, padding: '3px 9px', fontWeight: 700,
-                fontSize: t.fontSizeSM, color: entered ? t.colorSuccessText : job ? t.colorWarningText : t.colorErrorText,
-                background: entered ? t.colorSuccessBg : job ? t.colorWarningBg : t.colorErrorBg }}>{value}</span>
+                fontSize: t.fontSizeSM, color: value === pendingStatus ? t.colorPrimaryText : entered ? t.colorSuccessText : job ? t.colorWarningText : t.colorErrorText,
+                background: value === pendingStatus ? t.colorPrimaryBg : entered ? t.colorSuccessBg : job ? t.colorWarningBg : t.colorErrorBg }}>{value}</span>
               {row[3] && <div style={{ marginTop: 4, whiteSpace: 'pre-line', overflowWrap: 'anywhere',
                 color: row[3] === noRemarks ? t.colorTextSecondary : t.colorText }}>{row[3]}</div>}
             </div>;

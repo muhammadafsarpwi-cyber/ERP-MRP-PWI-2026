@@ -39,21 +39,20 @@ function dailyPlans(times: TimeRecord[], planned: Map<string, number>) {
     if (seen.has(time.shiftKey)) continue;
     seen.add(time.shiftKey);
     const value = planned.get(time.shiftKey);
-    if (value) dates.set(time.date, (dates.get(time.date) ?? 0) + value);
+    dates.set(time.date, (dates.get(time.date) ?? 0) + (value ?? STANDARD_SHIFT_HOURS));
   }
   return dates;
 }
 
-export function calendarRange(snapshot: Snapshot) {
+export function calendarRange(snapshot: Snapshot, today = datePKT()) {
   const { from, to } = snapshot.filters;
-  const today = datePKT();
   const end = to < today ? to : today;
   const dates = [];
   const sundays = new Set<string>();
   for (let day = dayjs(from); day.format('YYYY-MM-DD') <= end; day = day.add(1, 'day')) {
     const date = day.format('YYYY-MM-DD');
     if (day.day() === 0) sundays.add(date);
-    dates.push({ date, sunday: day.day() === 0 });
+    dates.push({ date, today: date === today, sunday: day.day() === 0 });
   }
   // Decide once per machine-day, before either the output bars or time totals are built.
   // Match legacy code-only slips to the same station as ID-based slips.
@@ -103,6 +102,7 @@ export function calendarRange(snapshot: Snapshot) {
 
 export type CalendarDay = {
   date: string;
+  pending: boolean;
   plannedHours: number;
   entries: { time: TimeRecord; lines: Line[] }[];
   jobs: JobWindow[];
@@ -148,8 +148,8 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
   const first = (plans?: Map<string, number>) => plans?.get(Array.from(plans.keys()).sort()[0]);
   let machinePlan = first(machinePlans);
   let departmentPlan = first(departmentPlans);
-  let logged = 0, jobIdle = 0, missingHours = 0, loggedOnJobs = 0;
-  for (const { date, sunday } of range.dates) {
+  let plannedTime = 0, logged = 0, jobIdle = 0, missingHours = 0, loggedOnJobs = 0;
+  for (const { date, sunday, today } of range.dates) {
     const production = entries.get(date) ?? [];
     if (sunday && !production.length) continue;
     machinePlan = machinePlans.get(date) ?? machinePlan;
@@ -157,6 +157,11 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
     const plannedHours = machinePlan ?? departmentPlan ?? STANDARD_SHIFT_HOURS;
     const jobs = cards.filter(job => job.from <= date && job.to >= date);
     jobs.forEach(job => numbers.add(job.number));
+    // Submitted shifts count immediately. An open date cannot accrue idle time.
+    const pending = today && !production.length;
+    days.push({ date, pending, plannedHours, entries: production, jobs });
+    if (pending) continue;
+    plannedTime += plannedHours;
     if (production.length) {
       logged++;
       // Overlap is a subset of logged downtime, counted once even for concurrent cards.
@@ -165,15 +170,22 @@ export function shiftCalendar(range: ReturnType<typeof calendarRange>, stage: Bu
       }
     } else if (jobs.length) jobIdle += plannedHours;
     else missingHours += plannedHours;
-    days.push({ date, plannedHours, entries: production, jobs });
   }
   const unit = machine.outputs[0]?.unit || stage.unit ||
     (stage.division === 'DIV-001-SPI' ? 'PCS' : /flatten/i.test(stage.stage) ? 'KG' : 'M');
   const stats = shiftStats(shifts, planned);
   const downtime = stats.downtime ?? 0;
-  const total = downtime + jobIdle + missingHours;
+  const available = plannedTime + stats.overtime;
+  const jobHours = loggedOnJobs + jobIdle;
+  const floorLogged = Math.max(0, downtime - loggedOnJobs);
+  // The job-card detail includes idle coverage. Only entered maintenance is
+  // a separate time share; all past unlogged hours belong to the floor share.
+  const idleHours = jobIdle + missingHours;
+  const floorHours = floorLogged + idleHours;
+  const total = loggedOnJobs + floorHours;
+  const difference = available - (stats.running ?? 0) - total;
   return { days, logged, jobIdle, missingHours, downtime, loggedOnJobs, stats, planned, incomplete, unit,
-    jobCount: numbers.size, jobHours: loggedOnJobs + jobIdle, total, totalTime: (stats.running ?? 0) + total,
+    jobCount: numbers.size, jobHours, idleHours, floorLogged, floorHours, total, plannedTime, available, difference,
     count: seen.size, from: range.from, end: range.end };
 }
 
