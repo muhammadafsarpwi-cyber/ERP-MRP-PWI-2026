@@ -34,6 +34,7 @@ import {
   CloseOutlined,
   CopyOutlined,
   DeleteOutlined,
+  UndoOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
   FileTextOutlined,
@@ -81,6 +82,9 @@ import {
   completionClass,
   MaximizeGlyph,
   cleanTechnicianName,
+  fieldText,
+  partUnitText,
+  unitText,
   isExternalTechnicianRow,
   jobCardTechnicianName,
   splitTechnicianSelection,
@@ -186,9 +190,12 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   const departmentName = activeCard?.assignedDepartment?.name || machine.department?.name || '—';
   const jobCardNo = activeCard?.jobCardNo || activeCard?.id?.substring(0, 8) || 'DRAFT';
   const currentStatus = activeCard?.currentStatus || 'OPEN';
-  const { isAdmin } = usePermission();
+  const { isAdmin, can } = usePermission();
   // CLOSED / CANCELLED (and legacy APPROVED) job cards are locked; only an Administrator may change them.
   const cardLocked = ['CLOSED', 'CANCELLED', 'APPROVED'].includes(String(currentStatus).toUpperCase());
+  // Open job cards may have a part removed and its issued stock reversed; locked cards need an Administrator override.
+  const partsOpen = ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'WAITING_FOR_PARTS'].includes(String(currentStatus).toUpperCase());
+  const canReverseParts = (can('maintenance.job_card.update') || can('maintenance.job_card.delete')) && (partsOpen || (cardLocked && isAdmin));
   const priority = (activeCard?.priority || 'MEDIUM').toUpperCase();
   const maintenanceType = activeCard?.maintenanceType || 'BREAKDOWN';
   const complaint = activeCard?.complaint || activeCard?.description || 'No complaint details recorded.';
@@ -692,8 +699,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     if (found) {
       setNewPartName(found.name || found.itemName || '');
       setNewPartCode(found.itemCode || found.code || found.partNumber || found.manufacturerPartNumber || '');
-      if (found.baseUom?.code || found.uom?.code || found.uom) {
-        setNewPartUom(found.baseUom?.code || found.uom?.code || found.uom);
+      if (unitText(found.baseUom) || unitText(found.uom)) {
+        setNewPartUom(unitText(found.baseUom) || unitText(found.uom));
       }
       if (found.costPrice || found.unitCost) {
         setNewPartUnitCost(found.costPrice || found.unitCost);
@@ -953,7 +960,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             partName: resolvedName,
             partCode: resolvedCode,
             quantity: newPartQty,
-            uom: newPartUom || selectedItem?.uom?.code || 'Pcs',
+            uom: newPartUom || unitText(selectedItem?.uom) || 'Pcs',
             stockStatus: 'IN_STOCK',
             remarks: newPartRemarks.trim() || 'Consumed during maintenance repair',
           };
@@ -1202,7 +1209,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 options={storeItemsList.map((i: any) => {
                   const code = i.itemCode || i.code || '';
                   const name = i.name || i.itemName || '';
-                  const uom = i.uom?.code || i.uom || '';
+                  const uom = unitText(i.uom);
                   const onHand = Number(i.onHand ?? i.currentStock ?? 0);
                   const isOut = onHand <= 0;
                   return {
@@ -1338,7 +1345,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               width: 90,
               render: (_: any, r: any) => (
                 <span style={{ fontWeight: 600, fontSize: 12 }}>
-                  {r.quantity ?? r.quantityConsumed ?? r.quantityRequested ?? 1} {r.uom || r.uomCode || r.item?.uom?.code || 'Pcs'}
+                  {r.quantity ?? r.quantityConsumed ?? r.quantityRequested ?? 1} {partUnitText(r)}
                 </span>
               ),
             },
@@ -1398,16 +1405,18 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             {
               title: 'Action',
               key: 'action',
-              width: 55,
-              render: (_: any, r: any) => (
+              width: 150,
+              render: (_: any, r: any) => (canReverseParts || String(r.id).startsWith('temp-')) ? (
                 <Button
                   size="small"
                   danger
-                  type="text"
-                  icon={<DeleteOutlined style={{ fontSize: 12 }} />}
+                  icon={<UndoOutlined style={{ fontSize: 12 }} />}
                   onClick={() => handleRemovePart(r.id)}
-                />
-              ),
+                  aria-label={`Remove or reverse ${fieldText(r.partName) || fieldText(r.item) || 'part'}`}
+                >
+                  {String(r.id).startsWith('temp-') ? 'Remove' : 'Remove / Reverse'}
+                </Button>
+              ) : null,
             },
           ]}
         />
@@ -2209,7 +2218,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         partName: p.partName || p.name || p.item?.name || p.item?.itemName || 'Part',
         partCode: p.partCode || p.code || p.item?.itemCode || p.item?.code || '',
         quantity: p.quantity,
-        uom: p.uom || p.item?.uom?.code || 'Pcs',
+        uom: partUnitText(p),
       })),
     };
 
@@ -2350,7 +2359,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           partName: p.partName || (p as any).name || 'Spare Part',
           partCode: p.partCode || (p as any).code || undefined,
           quantity: Number(p.quantity ?? (p as any).quantityConsumed ?? (p as any).quantityRequested ?? 1),
-          uom: p.uom || (p as any).uomCode || 'Pcs',
+          uom: partUnitText(p),
           unitCost: p.unitCost !== undefined && p.unitCost !== null ? Number(p.unitCost) : undefined,
           totalCost:
             p.totalCost !== undefined && p.totalCost !== null
@@ -2388,7 +2397,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           partName: p.partName || (p as any).name || 'Spare Part',
           partCode: p.partCode || (p as any).code || undefined,
           quantity: Number(p.quantity ?? (p as any).quantityConsumed ?? (p as any).quantityRequested ?? 1),
-          uom: p.uom || (p as any).uomCode || 'Pcs',
+          uom: partUnitText(p),
           unitCost: p.unitCost !== undefined && p.unitCost !== null ? Number(p.unitCost) : undefined,
           totalCost:
             p.totalCost !== undefined && p.totalCost !== null
@@ -4316,7 +4325,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                               width: 110,
                               render: (_: any, r: any) => (
                                 <Tag color="blue" style={{ fontWeight: 600 }}>
-                                  {r.quantity} {r.uom || 'Pcs'}
+                                  {r.quantity} {partUnitText(r)}
                                 </Tag>
                               ),
                             },
@@ -4574,7 +4583,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                       </span>
                                       <Space size={8}>
                                         <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-                                          {q} {p.uom || p.uomCode || 'Pcs'}
+                                          {q} {partUnitText(p)}
                                         </Tag>
                                         <strong style={{ color: '#10b981' }}>Rs. {tot.toLocaleString('en-PK')}</strong>
                                       </Space>
@@ -4804,7 +4813,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                             if (f) {
                                               setNewPartName(f.name || f.itemName || '');
                                               setNewPartCode(f.itemCode || f.code || '');
-                                              if (f.uom?.code || f.uom) setNewPartUom(f.uom?.code || f.uom);
+                                              if (unitText(f.uom)) setNewPartUom(unitText(f.uom));
                                             }
                                           }}
                                           options={storeItemsList.map((i) => ({ value: i.id, label: `${i.itemCode ? `[${i.itemCode}] ` : ''}${i.name || i.itemName}` }))}
@@ -4847,7 +4856,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                   locale={{ emptyText: 'No spare parts logged.' }}
                                   columns={[
                                     { title: 'Part', dataIndex: 'partName', render: (v, r) => <div><strong>{v}</strong>{r.partCode && <div style={{ fontSize: 10, color: 'var(--theme-text-muted)' }}>{r.partCode}</div>}</div> },
-                                    { title: 'Qty', key: 'q', width: 90, render: (_, r) => <Tag color="blue">{r.quantity} {r.uom || 'Pcs'}</Tag> },
+                                    { title: 'Qty', key: 'q', width: 90, render: (_, r) => <Tag color="blue">{r.quantity} {partUnitText(r)}</Tag> },
                                     { title: 'Remarks', dataIndex: 'remarks', render: (v) => v || '—' },
                                     { title: '', key: 'd', width: 40, render: (_, r) => <Button type="text" danger size="small" icon={<DeleteOutlined />} onClick={() => handleRemovePart(r.id)} /> },
                                   ]}
@@ -5164,7 +5173,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             const tot = Number(p.totalCost) > 0 ? Number(p.totalCost) : q * u;
                             return (
                               <Tag key={p.id || idx} color="cyan" style={{ margin: 0, fontSize: 11 }}>
-                                {p.partName || p.item?.name || 'Part'} &times; {q} {p.uom || ''}
+                                {fieldText(p.partName) || fieldText(p.item) || 'Part'} &times; {q} {partUnitText(p, '')}
                                 {tot > 0 ? ` (Rs. ${tot.toLocaleString('en-PK')})` : ''}
                               </Tag>
                             );

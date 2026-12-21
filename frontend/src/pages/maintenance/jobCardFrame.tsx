@@ -26,6 +26,30 @@ export const isExternalTechnicianRow = (row: any) => row?.role === EXTERNAL_TECH
 /** Typed technician names are trimmed, single-spaced and capped at 100 characters. */
 export const cleanTechnicianName = (raw: string) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
 
+/** Text of a unit of measure that may arrive as a code string or as a Uom record ({ code, symbol, name, ... }). */
+export const unitText = (uom: unknown): string => {
+  if (uom == null) return '';
+  if (typeof uom === 'object') {
+    const u = uom as { symbol?: unknown; code?: unknown; name?: unknown };
+    return String(u.symbol || u.code || u.name || '');
+  }
+  return String(uom);
+};
+
+/** A job card part's unit, from whichever field carries it. */
+export const partUnitText = (part: any, fallback = 'Pcs'): string =>
+  unitText(part?.uomCode) || unitText(part?.uom) || unitText(part?.item?.uom) || unitText(part?.item?.baseUom) || fallback;
+
+/** Safe text for any field that may be a string or a record with a name. */
+export const fieldText = (value: unknown): string => {
+  if (value == null) return '';
+  if (typeof value === 'object') {
+    const v = value as { name?: unknown; itemName?: unknown; code?: unknown; itemCode?: unknown };
+    return String(v.name || v.itemName || v.code || v.itemCode || '');
+  }
+  return String(value);
+};
+
 /**
  * Splits a technician selection into registered master IDs and typed names.
  * A typed name that matches a registered technician (case-insensitive) is treated as that technician.

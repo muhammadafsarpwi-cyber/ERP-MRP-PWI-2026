@@ -11,7 +11,7 @@ import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { StatusBadge } from '../../components/shared';
 import { JobCard, JOB_CARD_BASE, label, errorText, rowsOf } from './jobCards.types';
-import { jobCardTechnicianName } from './jobCardFrame';
+import { jobCardTechnicianName, partUnitText } from './jobCardFrame';
 import './maintTheme.css';
 import { TimeMetricsPanel, JobCardTimeMetrics } from './JobCardTimeBreakdown';
 import { fetchJobCardCost, formatRs, sourceTag, JobCardCostSummary } from './jobCardCost';
@@ -376,7 +376,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                         columns={[
                           { title: 'Item Code', dataIndex: ['item', 'itemCode'], key: 'code', render: (v, r) => v || r.partCode || r.itemCode || '—' },
                           { title: 'Part Description', dataIndex: ['item', 'name'], key: 'name', render: (v, r) => v || r.partName || r.description || '—' },
-                          { title: 'Quantity', dataIndex: 'quantity', key: 'qty', width: 100, render: (v, r) => `${Number(v)} ${r.uom?.code || r.uomCode || ''}` },
+                          { title: 'Quantity', dataIndex: 'quantity', key: 'qty', width: 100, render: (v, r) => `${Number(v)} ${partUnitText(r, '')}` },
                           { title: 'Unit Cost', dataIndex: 'unitCost', key: 'unit', width: 110, render: (v) => (v == null ? '—' : formatRs(v)) },
                           { title: 'Total Cost', dataIndex: 'totalCost', key: 'cost', width: 120, render: (v) => formatRs(v) },
                           { title: 'Source', key: 'src', width: 120, render: (_, r) => sourceTag(r.issueSource) },
