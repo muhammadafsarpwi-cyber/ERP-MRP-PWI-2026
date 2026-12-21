@@ -16,7 +16,7 @@ function mttrDirection(rows: TrendRow[]) {
   return { change, last, prev };
 }
 
-/** 05 — Is MTTR improving or rising month over month, next to MTBF, breakdowns and availability. */
+/** Is MTTR improving or rising month over month, next to the number of breakdowns. */
 export function TrendChart({ rows }: { rows: TrendRow[] }) {
   const { token: t } = theme.useToken();
   const axis = { fontSize: t.fontSizeSM, fill: t.colorTextSecondary };
@@ -27,16 +27,16 @@ export function TrendChart({ rows }: { rows: TrendRow[] }) {
   const context = !dir ? 'Needs two months with repairs'
     : steady ? `MTTR steady (${fmt(dir.change, 1)}%) vs ${dir.prev.month}`
       : `MTTR ${improving ? 'improving' : 'rising'} ${fmt(Math.abs(dir.change), 1)}% vs ${dir.prev.month}`;
-  const data = rows.map(r => ({ ...r, mttr: r.mttr ?? undefined, mtbf: r.mtbf ?? undefined, availability: r.availability ?? undefined }));
+  const data = rows.map(r => ({ ...r, mttr: r.mttr ?? undefined, availability: r.availability ?? undefined }));
   return (
-    <ChartPanel number="05" title="Monthly MTTR & MTBF Performance Trend"
-      subtitle="Is MTTR improving or rising month over month? Lower MTTR and higher MTBF are better."
+    <ChartPanel title="Monthly MTTR & Breakdown Trend"
+      subtitle="Average repair time and breakdowns each month. A falling MTTR line is improvement."
       context={<span style={{ color: dirColor, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
         {dir && (steady ? <MinusOutlined /> : improving ? <ArrowDownOutlined /> : <ArrowUpOutlined />)}{context}
       </span>}>
       {!rows.length ? <Empty description="No months to show." /> : (
         <>
-          <ResponsiveContainer width="100%" height={300}>
+          <ResponsiveContainer width="100%" height={340}>
             <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid vertical={false} stroke={t.colorBorderSecondary} />
               <XAxis dataKey="month" tick={axis} />
@@ -53,26 +53,10 @@ export function TrendChart({ rows }: { rows: TrendRow[] }) {
                   return [fmt(Number(v), 1) + ' h' + extra, name];
                 }} />
               <Legend wrapperStyle={{ fontSize: t.fontSizeSM, color: t.colorTextSecondary }} />
-              <Bar yAxisId="n" dataKey="breakdowns" name="Breakdowns" fill={t.colorFillSecondary} stroke={t.colorBorder} radius={[6, 6, 0, 0]} maxBarSize={36} />
+              <Bar yAxisId="n" dataKey="breakdowns" name="Breakdowns" fill={t.colorPrimary} fillOpacity={0.32} radius={[6, 6, 0, 0]} maxBarSize={36} />
               <Line yAxisId="h" type="monotone" dataKey="mttr" name="MTTR (h)" stroke={t.colorError} strokeWidth={2.5} dot={{ r: 3 }} connectNulls />
-              <Line yAxisId="h" type="monotone" dataKey="mtbf" name="MTBF (h)" stroke={t.colorPrimary} strokeWidth={2.5} dot={{ r: 3 }} connectNulls />
             </ComposedChart>
           </ResponsiveContainer>
-          <div className="md-months" role="list" aria-label="Monthly availability">
-            {rows.map((r, i) => {
-              const prev = rows.slice(0, i).reverse().find(p => p.mttr != null);
-              const delta = r.mttr != null && prev?.mttr ? (r.mttr - prev.mttr) / prev.mttr * 100 : null;
-              return (
-                <div key={r.key} role="listitem" className="md-month">
-                  <span className="md-label">{r.month}</span>
-                  <strong>{r.availability == null ? '—' : fmt(r.availability, 1) + '%'}</strong>
-                  <small style={{ color: delta == null || Math.abs(delta) < 5 ? t.colorTextSecondary : delta < 0 ? t.colorSuccess : t.colorError }}>
-                    MTTR {r.mttr == null ? '—' : fmt(r.mttr, 1) + ' h'}{delta != null && ` (${delta > 0 ? '+' : ''}${fmt(delta, 0)}%)`}
-                  </small>
-                </div>
-              );
-            })}
-          </div>
         </>
       )}
     </ChartPanel>
