@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, App, AutoComplete, Button, DatePicker, Empty, Input, Progress, Select, Space, Table, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  CheckCircleOutlined, CheckSquareOutlined, LinkOutlined, LockOutlined, SaveOutlined, ToolOutlined, WarningOutlined,
+  CheckCircleOutlined, CheckSquareOutlined, LinkOutlined, LockOutlined, PlusOutlined, SaveOutlined, ToolOutlined, UnorderedListOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
@@ -13,14 +13,14 @@ import {
   checklistApi, errorMessage, FREQUENCIES, FREQUENCY_LABEL, machineLabel, SHIFTS, showDate, todayPKT,
   type ChecklistItem, type ChecklistLog, type ChecklistMachine, type Frequency, type ItemStatus,
 } from './api';
-import { OverallTag, PillSwitch, StatusTicks } from './shared';
+import { Callout, InlineLoading, OverallTag, PillSwitch, StatusTicks } from './shared';
 
 export type EntryPreset = { machineId: string; divisionId?: string | null; frequency: Frequency; inspectionDate: string; shift: string; nonce: number };
 type Row = { id: string; sequenceNo: number; title: string; standard: string | null; critical: boolean; retired: boolean };
 type Tick = { status?: ItemStatus; note: string };
 const DATE_FORMAT = 'DD/MM/YYYY';
 
-export function InspectionEntry({ machines, divisionId, onDivisionChange, divisionOptions, locked, canRecord, canCreateJobCard, preset, onSaved }: {
+export function InspectionEntry({ machines, divisionId, onDivisionChange, divisionOptions, locked, canRecord, canCreateJobCard, preset, onSaved, onConfigure }: {
   machines: ChecklistMachine[];
   divisionId?: string;
   onDivisionChange: (id?: string) => void;
@@ -30,6 +30,8 @@ export function InspectionEntry({ machines, divisionId, onDivisionChange, divisi
   canCreateJobCard: boolean;
   preset?: EntryPreset;
   onSaved: () => void;
+  /** Opens Machine Checklist Setup on this machine and frequency. */
+  onConfigure: (machine: ChecklistMachine, frequency: Frequency) => void;
 }) {
   const { message } = App.useApp();
   const navigate = useNavigate();
@@ -70,7 +72,7 @@ export function InspectionEntry({ machines, divisionId, onDivisionChange, divisi
 
   // Load the machine's checkpoints and any inspection already saved for this date, frequency and shift.
   useEffect(() => {
-    if (!machineId) { setItems([]); setExisting(null); setTicks({}); return; }
+    if (!machineId) { setItems([]); setExisting(null); setTicks({}); setLoading(false); return; }
     let current = true;
     setLoading(true);
     Promise.all([checklistApi.checklist(machineId), checklistApi.lookup(machineId, date, frequency, shift).catch(() => null)])
@@ -213,8 +215,13 @@ export function InspectionEntry({ machines, divisionId, onDivisionChange, divisi
         <div className="mc-pad" style={{ display: 'grid', gap: 16 }}>
           {!machineId ? <Empty description="Select a division and machine to start the inspection." /> : (
             <>
-              {!loading && !rows.length ? (
-                <Empty description={`This machine has no ${FREQUENCY_LABEL[frequency].toLowerCase()} checkpoints yet. Add them in Machine Checklist Setup.`} />
+              {loading ? <InlineLoading text="Loading checkpoints…" /> : !rows.length ? (
+                <Callout icon={<UnorderedListOutlined />}
+                  title={`No checkpoints configured for ${machine ? machineLabel(machine) : 'this machine'} (${FREQUENCY_LABEL[frequency]}) yet`}
+                  text={`Add the ${FREQUENCY_LABEL[frequency].toLowerCase()} inspection points for this machine in Machine Checklist Setup, or copy them from a similar machine. They appear here as soon as they are saved.`}
+                  action={machine && (
+                    <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => onConfigure(machine, frequency)}>Add Checkpoints in Setup</Button>
+                  )} />
               ) : (
                 <>
                   <div className="mc-between">
@@ -225,7 +232,7 @@ export function InspectionEntry({ machines, divisionId, onDivisionChange, divisi
                     </div>
                     <Button icon={<CheckSquareOutlined />} disabled={!canRecord || !rows.length} onClick={markAllOk}>Mark Remaining OK</Button>
                   </div>
-                  <Table<Row> className="mc-table" rowKey="id" size="middle" loading={loading} columns={columns} dataSource={rows}
+                  <Table<Row> className="mc-table" rowKey="id" size="middle" columns={columns} dataSource={rows}
                     pagination={false} scroll={{ x: 860 }}
                     rowClassName={r => (ticks[r.id]?.status === 'FAIL' ? 'is-fail' : ticks[r.id]?.status === 'ATTENTION' ? 'is-attention' : '')} />
                   <label style={{ display: 'grid', gap: 6 }}>

@@ -5,11 +5,11 @@ import PageHeader from '../../components/shared/PageHeader';
 import { LoadingState } from '../../components/shared/LoadingState';
 import { usePermission } from '../../hooks/usePermission';
 import {
-  CHECKLIST_PERMISSIONS, checklistApi, type ChecklistLog, type ChecklistMachine,
+  CHECKLIST_PERMISSIONS, checklistApi, type ChecklistLog, type ChecklistMachine, type Frequency,
 } from '../../components/maintenanceChecklist/api';
 import { ChecklistStyles, PillSwitch } from '../../components/maintenanceChecklist/shared';
 import { InspectionEntry, type EntryPreset } from '../../components/maintenanceChecklist/InspectionEntry';
-import { ChecklistSetup } from '../../components/maintenanceChecklist/ChecklistSetup';
+import { ChecklistSetup, type SetupPreset } from '../../components/maintenanceChecklist/ChecklistSetup';
 import { InspectionHistory } from '../../components/maintenanceChecklist/InspectionHistory';
 
 type Tab = 'entry' | 'setup' | 'history';
@@ -29,6 +29,7 @@ export default function MachineChecklists() {
   const [divisionId, setDivisionId] = useState<string>();
   const [refreshKey, setRefreshKey] = useState(0);
   const [preset, setPreset] = useState<EntryPreset>();
+  const [setupPreset, setSetupPreset] = useState<SetupPreset>();
 
   const loadMachines = useCallback(async () => {
     try {
@@ -60,6 +61,13 @@ export default function MachineChecklists() {
   const options = divisionOptions.map(({ value, label }) => ({ value, label }));
   const changeDivision = (id?: string) => setDivisionId(locked ? divisionId : id);
 
+  /** From an empty inspection sheet straight to that machine's checklist in Setup. */
+  const configure = (machine: ChecklistMachine, frequency: Frequency) => {
+    if (machine.divisionId && !locked) setDivisionId(machine.divisionId);
+    setSetupPreset({ machineId: machine.id, frequency, nonce: Date.now() });
+    setTab('setup');
+  };
+
   const openInEntry = (log: ChecklistLog) => {
     setPreset({ machineId: log.machineId, divisionId: log.divisionId, frequency: log.frequency, inspectionDate: log.inspectionDate, shift: log.shift, nonce: Date.now() });
     setTab('entry');
@@ -81,11 +89,11 @@ export default function MachineChecklists() {
           <div hidden={tab !== 'entry'}>
             <InspectionEntry machines={machines} divisionId={divisionId} onDivisionChange={changeDivision} divisionOptions={options} locked={locked}
               canRecord={canRecord} canCreateJobCard={canCreateJobCard} preset={preset}
-              onSaved={() => { setRefreshKey(k => k + 1); }} />
+              onSaved={() => { setRefreshKey(k => k + 1); }} onConfigure={configure} />
           </div>
           <div hidden={tab !== 'setup'}>
             <ChecklistSetup machines={machines} divisionId={divisionId} onDivisionChange={changeDivision} divisionOptions={options} locked={locked}
-              canManage={canManage} onChanged={() => void loadMachines()} />
+              canManage={canManage} onChanged={() => void loadMachines()} preset={setupPreset} />
           </div>
           {tab === 'history' && (
             <InspectionHistory machines={machines} divisionId={divisionId} onDivisionChange={changeDivision} divisionOptions={options} locked={locked}

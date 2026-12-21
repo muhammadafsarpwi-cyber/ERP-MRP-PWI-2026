@@ -1,5 +1,6 @@
 import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
@@ -35,12 +36,28 @@ export class MachineChecklistService implements OnModuleInit {
     @InjectRepository(MachineChecklistLogItem) private readonly logItemRepo: Repository<MachineChecklistLogItem>,
   ) {}
 
-  /** Creates the checklist tables when missing; touches nothing else. */
+  private schemaReady: Promise<void> | null = null;
+
+  /**
+   * Creates the checklist tables when missing (idempotent; touches nothing else). A failed attempt is
+   * forgotten, so the next request tries again instead of every query failing on a missing table.
+   */
+  private ensureReady(): Promise<void> {
+    if (!this.schemaReady) {
+      this.schemaReady = ensureMachineChecklistSchema(this.dataSource).catch((err) => {
+        this.schemaReady = null;
+        this.logger.error(`Machine checklist tables could not be verified: ${err}`);
+        throw new ServiceUnavailableException('Machine checklists are not ready yet. Please try again in a moment.');
+      });
+    }
+    return this.schemaReady;
+  }
+
   async onModuleInit(): Promise<void> {
     try {
-      await ensureMachineChecklistSchema(this.dataSource);
-    } catch (err) {
-      this.logger.warn(`Could not verify machine checklist tables: ${err}`);
+      await this.ensureReady();
+    } catch {
+      // Logged above; the first checklist request retries.
     }
   }
 
@@ -48,6 +65,7 @@ export class MachineChecklistService implements OnModuleInit {
 
   /** The machine, when it exists and lies in the caller's divisions (undefined = unrestricted). */
   private async machineInScope(machineId: string, allowedDivisionIds?: string[], manager?: EntityManager): Promise<Machine> {
+    if (!manager) await this.ensureReady();
     const repo = manager ? manager.getRepository(Machine) : this.machineRepo;
     const machine = await repo.findOne({ where: { id: machineId }, relations: ['division'] });
     if (!machine) throw new NotFoundException('Machine not found.');
@@ -71,6 +89,7 @@ export class MachineChecklistService implements OnModuleInit {
 
   /** Active machines in scope with their checkpoint counts per frequency, in natural code order. */
   async listMachines(companyId: string, divisionId: string | undefined, allowedDivisionIds?: string[]) {
+    await this.ensureReady();
     const divisions = this.divisionFilter(divisionId, allowedDivisionIds);
     if (divisions && !divisions.length) return [];
     const qb = this.machineRepo.createQueryBuilder('m')
@@ -144,6 +163,7 @@ export class MachineChecklistService implements OnModuleInit {
   }
 
   async createItem(machineId: string, dto: CreateChecklistItemDto, userId: string | null, allowedDivisionIds?: string[]) {
+    await this.ensureReady();
     return this.dataSource.transaction(async (manager) => {
       const machine = await this.machineInScope(machineId, allowedDivisionIds, manager);
       const template = await this.templateFor(manager, machine, userId);
@@ -171,6 +191,7 @@ export class MachineChecklistService implements OnModuleInit {
   }
 
   async updateItem(machineId: string, itemId: string, dto: UpdateChecklistItemDto, userId: string | null, allowedDivisionIds?: string[]) {
+    await this.ensureReady();
     return this.dataSource.transaction(async (manager) => {
       await this.machineInScope(machineId, allowedDivisionIds, manager);
       const item = await this.itemOf(machineId, itemId, manager);
@@ -199,6 +220,7 @@ export class MachineChecklistService implements OnModuleInit {
   /** Renumbers the given checkpoints 1..n within each frequency, in the order sent. */
   async reorder(machineId: string, dto: ReorderChecklistItemsDto, userId: string | null, allowedDivisionIds?: string[]) {
     const ids = [...new Set(dto.itemIds)];
+    await this.ensureReady();
     return this.dataSource.transaction(async (manager) => {
       await this.machineInScope(machineId, allowedDivisionIds, manager);
       const repo = manager.getRepository(MachineChecklistItem);
@@ -223,6 +245,7 @@ export class MachineChecklistService implements OnModuleInit {
   /** Copies the active checkpoints of a similar machine onto this one. */
   async copyFrom(machineId: string, sourceMachineId: string, dto: CopyChecklistDto, userId: string | null, allowedDivisionIds?: string[]) {
     if (machineId === sourceMachineId) throw new BadRequestException('Choose a different machine to copy from.');
+    await this.ensureReady();
     return this.dataSource.transaction(async (manager) => {
       const target = await this.machineInScope(machineId, allowedDivisionIds, manager);
       const source = await this.machineInScope(sourceMachineId, allowedDivisionIds, manager);
@@ -349,6 +372,7 @@ export class MachineChecklistService implements OnModuleInit {
 
   /** Saves an inspection; a second save for the same machine, date, frequency and shift updates it. */
   async submitLog(machineId: string, dto: SubmitChecklistLogDto, userId: string | null, allowedDivisionIds?: string[]) {
+    await this.ensureReady();
     const id = await this.dataSource.transaction(async (manager) => {
       const machine = await this.machineInScope(machineId, allowedDivisionIds, manager);
       return this.writeLog(manager, machine, dto, userId, null);
@@ -357,6 +381,7 @@ export class MachineChecklistService implements OnModuleInit {
   }
 
   async updateLog(machineId: string, logId: string, dto: SubmitChecklistLogDto, userId: string | null, allowedDivisionIds?: string[]) {
+    await this.ensureReady();
     const id = await this.dataSource.transaction(async (manager) => {
       const machine = await this.machineInScope(machineId, allowedDivisionIds, manager);
       const existing = await manager.getRepository(MachineChecklistLog).findOne({ where: { id: logId, machineId } });
@@ -410,6 +435,7 @@ export class MachineChecklistService implements OnModuleInit {
 
   /** Inspection history, newest first. */
   async listLogs(companyId: string, q: ChecklistLogQueryDto, allowedDivisionIds?: string[]) {
+    await this.ensureReady();
     const limit = Math.min(q.limit ?? 50, MAX_LOG_PAGE);
     const page = q.page ?? 1;
     const qb = this.applyLogFilters(this.logRepo.createQueryBuilder('l'), companyId, q, allowedDivisionIds)
@@ -429,6 +455,7 @@ export class MachineChecklistService implements OnModuleInit {
    * against the distinct machine-days that have a saved daily inspection.
    */
   async summary(companyId: string, q: ChecklistLogQueryDto, allowedDivisionIds?: string[]) {
+    await this.ensureReady();
     const today = todayPkt();
     const dateTo = q.dateTo && q.dateTo < today ? q.dateTo : today;
     const dateFrom = q.dateFrom && q.dateFrom <= dateTo ? q.dateFrom : dateTo;

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Tag, Tooltip, theme } from 'antd';
+import { Spin, Tag, Tooltip, theme } from 'antd';
 import type { ItemStatus, OverallStatus } from './api';
 import { OVERALL_LABEL } from './api';
 
@@ -58,11 +58,35 @@ export function ChecklistStyles() {
       .mc-machine[aria-pressed=true]{background:${t.colorPrimaryBg};border-color:${t.colorPrimaryBorder}}
       .mc-machine:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
       .mc-count{min-width:28px;text-align:center;padding:1px 8px;border-radius:12px;font-size:${t.fontSizeSM}px;font-weight:700;background:${t.colorFillSecondary}}
+      .mc-loading{display:flex;align-items:center;justify-content:center;gap:12px;min-height:180px;width:100%;color:${t.colorTextSecondary};font-size:${t.fontSize}px}
+      .mc-callout{display:grid;justify-items:center;gap:12px;padding:36px 24px;text-align:center;border-radius:14px;
+        border:1px dashed ${t.colorBorder};background:${t.colorFillAlter}}
+      .mc-callout-icon{display:inline-grid;place-items:center;width:48px;height:48px;border-radius:14px;font-size:22px;color:${t.colorPrimary};
+        background:${t.colorPrimaryBg};border:1px solid ${t.colorPrimaryBorder}}
+      .mc-callout h3{margin:0;font-size:${t.fontSizeLG}px;font-weight:700;color:${t.colorText}}
+      .mc-callout p{margin:0;max-width:460px;color:${t.colorTextSecondary}}
       .mc-setup{display:grid;gap:24px;grid-template-columns:minmax(260px,320px) minmax(0,1fr)}
       @media(max-width:1200px){.mc-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
       @media(max-width:960px){.mc-setup{grid-template-columns:minmax(0,1fr)}.mc-machine-list{max-height:280px}}
       @media(max-width:600px){.mc-kpis{grid-template-columns:minmax(0,1fr)}.mc-tick{min-width:0}.mc-tick span{display:none}}
     `}</style>
+  );
+}
+
+/** Centered, inline loading row: never overlays or blocks the rest of the page. */
+export function InlineLoading({ text }: { text: string }) {
+  return <div className="mc-loading" role="status" aria-live="polite"><Spin /><span>{text}</span></div>;
+}
+
+/** Empty-state panel with an icon, a message and an action. */
+export function Callout({ icon, title, text, action }: { icon: React.ReactNode; title: React.ReactNode; text: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="mc-callout">
+      <span className="mc-callout-icon" aria-hidden>{icon}</span>
+      <h3>{title}</h3>
+      <p>{text}</p>
+      {action}
+    </div>
   );
 }
 

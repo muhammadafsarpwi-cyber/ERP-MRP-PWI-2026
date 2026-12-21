@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Empty, Form, Input, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -11,12 +11,14 @@ import {
   checklistApi, errorMessage, FREQUENCIES, FREQUENCY_LABEL, machineLabel,
   type ChecklistItem, type ChecklistMachine, type Frequency,
 } from './api';
-import { PillSwitch, SheetTitle } from './shared';
+import { Callout, InlineLoading, PillSwitch, SheetTitle } from './shared';
 
 type FrequencyFilter = Frequency | 'ALL';
 const FREQUENCY_ORDER: Record<Frequency, number> = { DAILY: 0, WEEKLY: 1, MONTHLY: 2 };
 
-export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisionOptions, locked, canManage, onChanged }: {
+export type SetupPreset = { machineId: string; frequency: Frequency; nonce: number };
+
+export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisionOptions, locked, canManage, onChanged, preset }: {
   machines: ChecklistMachine[];
   divisionId?: string;
   onDivisionChange: (id?: string) => void;
@@ -24,6 +26,8 @@ export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisio
   locked: boolean;
   canManage: boolean;
   onChanged: () => void;
+  /** Opens a machine and frequency, e.g. from the inspection entry empty state. */
+  preset?: SetupPreset;
 }) {
   const { token: t } = theme.useToken();
   const { message } = App.useApp();
@@ -44,19 +48,32 @@ export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisio
   const machine = machines.find(m => m.id === machineId);
   useEffect(() => { if (machineId && machine && divisionId && machine.divisionId !== divisionId) setMachineId(undefined); }, [divisionId, machine, machineId]);
 
+  // Only the latest request may update the list, so quick machine clicks never leave an older list or a stuck spinner.
+  const request = useRef(0);
   const load = async (id = machineId) => {
-    if (!id) { setItems([]); return; }
+    const mine = ++request.current;
+    if (!id) { setItems([]); setLoading(false); return; }
     setLoading(true);
     try {
       const res = await checklistApi.checklist(id);
-      setItems(res?.items ?? []);
+      if (mine === request.current) setItems(res?.items ?? []);
     } catch (e) {
-      setItems([]);
-      message.error(errorMessage(e, 'Unable to load the checklist.'));
+      if (mine === request.current) {
+        setItems([]);
+        message.error(errorMessage(e, 'Unable to load the checklist.'));
+      }
     } finally {
-      setLoading(false);
+      if (mine === request.current) setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!preset) return;
+    setSearch('');
+    setFilter(preset.frequency);
+    setMachineId(preset.machineId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset?.nonce]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { void load(machineId); }, [machineId]);
 
@@ -194,9 +211,20 @@ export function ChecklistSetup({ machines, divisionId, onDivisionChange, divisio
               </Space>
             </div>
             {!canManage && <Alert type="info" showIcon message="You can view checklists. Editing needs the PM manage permission." />}
-            <Table<ChecklistItem> className="mc-table" rowKey="id" size="middle" loading={loading} columns={columns} dataSource={shown}
-              pagination={false} scroll={{ x: 760 }}
-              locale={{ emptyText: <Empty description="No checkpoints yet. Add one or copy them from a similar machine." /> }} />
+            {loading && !items.length ? <InlineLoading text="Loading checkpoints…" /> : !shown.length ? (
+              <Callout icon={<UnorderedListOutlined />}
+                title={`No ${filter === 'ALL' ? '' : `${FREQUENCY_LABEL[filter].toLowerCase()} `}checkpoints configured for ${machineLabel(machine)} yet`}
+                text="Add the inspection points technicians tick for this machine, or copy them from a similar machine."
+                action={canManage && (
+                  <Space wrap style={{ justifyContent: 'center' }}>
+                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing('new')}>Add Checkpoint</Button>
+                    <Button icon={<CopyOutlined />} onClick={() => setCopying(true)}>Copy Checklist From Another Machine</Button>
+                  </Space>
+                )} />
+            ) : (
+              <Table<ChecklistItem> className="mc-table" rowKey="id" size="middle" columns={columns} dataSource={shown}
+                pagination={false} scroll={{ x: 760 }} />
+            )}
           </>}
         </div>
       </section>

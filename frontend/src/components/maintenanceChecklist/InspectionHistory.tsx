@@ -11,7 +11,7 @@ import {
   checklistApi, errorMessage, FREQUENCIES, FREQUENCY_LABEL, ITEM_LABEL, machineLabel, OVERALL_LABEL, shiftLabel, showDate,
   stampPKT, todayPKT, type ChecklistLog, type ChecklistMachine, type ChecklistSummary, type Frequency, type LogFilters, type OverallStatus,
 } from './api';
-import { ItemGlyph, Kpi, OverallTag } from './shared';
+import { InlineLoading, ItemGlyph, Kpi, OverallTag } from './shared';
 
 const DATE_FORMAT = 'DD/MM/YYYY';
 const PAGE_SIZE = 25;
@@ -58,7 +58,7 @@ export function InspectionHistory({ machines, divisionId, onDivisionChange, divi
         setTotal(list?.total ?? 0);
         setSummary(kpis);
       })
-      .catch(() => { if (current) setFailed(true); })
+      .catch(() => { if (current) { setFailed(true); setSummary(undefined); } })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -150,6 +150,8 @@ export function InspectionHistory({ machines, divisionId, onDivisionChange, divi
   ];
 
   const s = summary;
+  // KPI notes while figures load or after a failed load; never a permanent "Loading".
+  const pending = loading ? 'Updating…' : 'Unavailable — use Apply Filters to retry';
   return (
     <div style={{ display: 'grid', gap: 24 }}>
       <section className="mc-surface mc-pad" aria-label="History filters" style={{ display: 'grid', gap: 16 }}>
@@ -202,17 +204,17 @@ export function InspectionHistory({ machines, divisionId, onDivisionChange, divi
       <section className="mc-kpis" aria-label="Compliance figures">
         <Kpi icon={<CheckCircleOutlined />} label="Machines Checked Today" tone={t.colorPrimary}
           value={s ? fmt(s.machinesCheckedToday) : '—'}
-          note={s ? `of ${fmt(s.machinesWithDailyChecklist)} machines with a daily checklist` : 'Loading'} />
+          note={s ? `of ${fmt(s.machinesWithDailyChecklist)} machines with a daily checklist` : pending} />
         <Kpi icon={<SafetyCertificateOutlined />} label="Compliance %"
           tone={s?.compliance == null ? t.colorTextQuaternary : s.compliance >= 90 ? t.colorSuccess : s.compliance >= 70 ? t.colorWarning : t.colorError}
           value={s?.compliance == null ? '—' : `${fmt(s.compliance, 1)}%`}
-          note={s ? `${fmt(s.dailyDone)} of ${fmt(s.dailyExpected)} daily checks done in the period` : 'Loading'} />
+          note={s ? `${fmt(s.dailyDone)} of ${fmt(s.dailyExpected)} daily checks done in the period` : pending} />
         <Kpi icon={<AlertOutlined />} label="Flagged / Failed Points" tone={s?.failedPoints ? t.colorError : s?.attentionPoints ? t.colorWarning : t.colorSuccess}
           value={s ? `${fmt(s.attentionPoints)} / ${fmt(s.failedPoints)}` : '—'}
           note="Attention / Fail checkpoints in the period" />
         <Kpi icon={<ScheduleOutlined />} label="Inspections" tone={t.cyan6}
           value={s ? fmt(s.runs) : '—'}
-          note={s ? `Pass ${fmt(s.passRuns)} · Attention ${fmt(s.attentionRuns)} · Fail ${fmt(s.failRuns)}` : 'Loading'} />
+          note={s ? `Pass ${fmt(s.passRuns)} · Attention ${fmt(s.attentionRuns)} · Fail ${fmt(s.failRuns)}` : pending} />
       </section>
 
       <section className="mc-surface" aria-label="Inspection history">
@@ -220,12 +222,15 @@ export function InspectionHistory({ machines, divisionId, onDivisionChange, divi
           <ScheduleOutlined />
           <div style={{ minWidth: 0, flex: 1 }}>
             <h2>Inspection History & Compliance</h2>
-            <small>{fmt(total)} inspection{total === 1 ? '' : 's'} · select a row for its checkpoints</small>
+            <small>{loading ? 'Updating…' : `${fmt(total)} inspection${total === 1 ? '' : 's'} · select a row for its checkpoints`}</small>
           </div>
         </header>
         <div className="mc-pad">
-          {failed ? <Alert type="error" showIcon message="Unable to load inspection history. Use Apply Filters to retry." /> : (
-            <Table<ChecklistLog> className="mc-table" rowKey="id" size="middle" loading={loading} columns={columns} dataSource={rows}
+          {failed ? <Alert type="error" showIcon message="Unable to load inspection history. Use Apply Filters to retry." />
+            : loading && !rows.length ? <InlineLoading text="Loading inspections…" /> : (
+            // Refreshing keeps the rows visible and dimmed instead of a spinner centered on the wide scroll area.
+            <Table<ChecklistLog> className="mc-table" rowKey="id" size="middle" columns={columns} dataSource={rows}
+              style={{ opacity: loading ? 0.55 : 1, transition: 'opacity 0.2s' }} aria-busy={loading}
               scroll={{ x: 1260 }} locale={{ emptyText: <Empty description="No inspections for these filters." /> }}
               rowClassName={r => (r.overallStatus === 'FAIL' ? 'is-fail' : '')}
               onRow={r => ({ onClick: () => openDetail(r), onKeyDown: e => { if (e.key === 'Enter') void openDetail(r); }, tabIndex: 0, style: { cursor: 'pointer' } })}
