@@ -1922,9 +1922,8 @@ export function resolveWhatsAppTemplate(
     settings.templates?.[canonicalKey] ??
     (def ? settings.templates?.[def.code] : undefined);
   if (typeof saved === 'string' && saved.trim().length > 0) {
-    // Older QC templates may still have the divider above the company name.
     if (canonicalKey === 'qmsInspection' || canonicalKey === 'qmsBatchSummary') {
-      return saved.trim().replace(/^=+[ \t]*\r?\n/, '').trimStart();
+      return cleanQcHeader(saved.trim(), true);
     }
     return saved.trim();
   }
@@ -2069,7 +2068,8 @@ export function renderWhatsAppTemplate(
   }
 
   // Collapse 3+ consecutive blank lines caused by empty optional blocks into at most 2 newlines
-  return out.replace(/\n{3,}/g, '\n\n').trim();
+  const rendered = out.replace(/\n{3,}/g, '\n\n').trim();
+  return cleanQcHeader(rendered, registeredDef?.key === 'qmsInspection' || registeredDef?.key === 'qmsBatchSummary');
 }
 
 /** Renders a repeating list of items using a registered or custom line sub-template. */
@@ -2110,10 +2110,20 @@ export function formatWhatsAppPhoneWithCountryCode(phone?: string): string {
   return cleanPhone;
 }
 
+// Re-shared text may have no template key. Match its QC title before stripping
+// divider lines so other reports with the same company heading stay untouched.
+function cleanQcHeader(text: string, knownQc = false): string {
+  if (!/^\*?[=-]{3}/.test(text)) return text;
+  const body = text.replace(/^(?:\*?[=-]{3,}\*?[ \t]*(?:\r\n?|\n)\s*)+/, '');
+  if (knownQc) return body;
+  const title = body.split(/[\r\n]+\s*/, 2)[1] ?? '';
+  return /(?:\bQUALITY INSPECTION REPORT\b|\bQMS INSPECTION BATCH SUMMARY\b)/i.test(title) ? body : text;
+}
+
 /** Builds a WhatsApp share URL (`api.whatsapp.com/send`) with optional recipient phone. */
 export function buildWhatsAppShareUrl(text: string, phone?: string): string {
   const formattedPhone = formatWhatsAppPhoneWithCountryCode(phone);
-  const encodedText = encodeURIComponent((text || '').trim());
+  const encodedText = encodeURIComponent(cleanQcHeader((text || '').trim()));
   return formattedPhone.length >= 8
     ? `https://api.whatsapp.com/send?phone=${formattedPhone}&text=${encodedText}`
     : `https://api.whatsapp.com/send?text=${encodedText}`;
