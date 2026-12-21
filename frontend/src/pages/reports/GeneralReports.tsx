@@ -1,5 +1,6 @@
 import { LiveReport } from './LiveReport';
 import OperatorTallyModal from '../../components/reports/OperatorTallyModal';
+import DailyProductionTable from '../../components/reports/DailyProductionTable';
 import { LiveId, reportNames } from './liveReportModel';
 import { readPages } from './reportData';
 import { activeDivisions, reportDivisions, rowDivision } from './reportDivisions';
@@ -111,6 +112,7 @@ export interface RealProductionEntry {
   scrapQuantity: number;
   processScrapKg?: number;
   partRejectionPcs?: number;
+  partRejectionUnit?: string;
   partRejectionKg?: number;
   efficiencyPercent: number;
   runningHours: number;
@@ -658,6 +660,7 @@ function ReportWorkspace({ scope, can }: {
             scrapQuantity: sQty,
             processScrapKg: procScrapKg,
             partRejectionPcs: partRejPcs,
+            partRejectionUnit: reportText(partRejInfo.uom).toUpperCase() || uCode,
             partRejectionKg: partRejKg,
             efficiencyPercent: eff,
             runningHours: Number(r.runningHours ?? r.running_hours ?? 0),
@@ -824,7 +827,6 @@ function ReportWorkspace({ scope, can }: {
       target: number;
       actual: number;
       actualKg: number;
-      scrap: number;
       efficiency: number;
       count: number;
       dateRows: RealProductionEntry[];
@@ -841,14 +843,12 @@ function ReportWorkspace({ scope, can }: {
         target: 0,
         actual: 0,
         actualKg: 0,
-        scrap: 0,
         efficiency: 0,
         count: 0,
         dateRows: [],
       };
       curr.actual += r.actualQuantity || 0;
       curr.actualKg += (r.actualKg || calcEntryActualKg(r)) || 0;
-      curr.scrap += r.scrapQuantity || 0;
       curr.count += 1;
       curr.dateRows.push(r);
       map.set(rawDate, curr);
@@ -4215,17 +4215,11 @@ function ReportWorkspace({ scope, can }: {
                   </div>)}
                 </div>
               )}
-              <div className="reports-table-card">
-                <Table className="reports-data-table" size="small" pagination={false} rowKey="date"
-                  dataSource={dailyTimeSeries} columns={[
-                    { title: 'Production date', dataIndex: 'date' },
-                    { title: 'Slips', dataIndex: 'count' },
-                    { title: 'Target (' + outputUnit + ')', dataIndex: 'target', render: v => formatDecimal(v) },
-                    { title: 'Actual (' + outputUnit + ')', dataIndex: 'actual', render: v => formatDecimal(v) },
-                    { title: 'Scrap (KG)', dataIndex: 'scrap', render: v => formatDecimal(v) },
-                    { title: 'Attainment', render: (_, row) => row.target ? formatDecimal(100 * row.actual / row.target) + '%' : 'No target' },
-                  ]} />
-              </div>
+              <DailyProductionTable days={dailyTimeSeries} unit={outputUnit}
+                canPrint={canPrintReports} canExport={canExportReports}
+                scope={[activeDivisionObj.name, machineDeptFilter === 'all' ? 'All Departments' : machineDeptFilter,
+                  fromDate || toDate ? (fromDate?.format('DD/MM/YYYY') ?? 'Start') + ' – ' + (toDate?.format('DD/MM/YYYY') ?? 'Present') : 'All Records',
+                  tableSearchText && 'Search: ' + tableSearchText].filter(Boolean).join(' · ')} />
 
               {/* 5. SLIDE-OUT AUDIT SLIPS DRAWER */}
               <Drawer rootStyle={reportStyle}
