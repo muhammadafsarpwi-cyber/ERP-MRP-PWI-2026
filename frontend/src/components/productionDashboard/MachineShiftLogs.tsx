@@ -4,7 +4,8 @@ import { FileExcelOutlined, PrinterOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { fmt, stamp, type StopDetail, type TimeRecord } from './model';
 import type { MachineCardData } from './machineData';
-import { hours, idleDays, loggedDowntime, loggedRunning, type Calendar } from './shiftCalendar';
+import { hours, loggedDowntime, loggedRunning, type Calendar } from './shiftCalendar';
+import { MachineTimeStrip, timeMetrics } from './MachineTimeStrip';
 import { exportSheets } from './report';
 
 type Props = {
@@ -54,7 +55,8 @@ function logRows(calendar: Calendar, unavailable: boolean) {
       : unavailable ? 'NO ENTRY · UNVERIFIED' : 'NO ENTRY · NO REMARKS';
     const note = held ? day.jobs.map(j => (day.jobs.length > 1 ? j.number + ' · ' : '') + (j.note || noRemarks)).join('\n')
       : unavailable ? 'Maintenance records unavailable' : '';
-    return [[date, '—', status, note, '0 ' + calendar.unit, held ? '8 h maintenance' : unavailable ? '8 h unverified' : '8 h unlogged',
+    const idle = hours(day.plannedHours) + (held ? ' maintenance' : unavailable ? ' unverified' : ' unlogged');
+    return [[date, '—', status, note, '0 ' + calendar.unit, idle,
       '—', '—', '—', '—', '—', '—', '—']];
   });
 }
@@ -63,20 +65,12 @@ export function MachineShiftLogs({ machine, calendar, shift, loading, unavailabl
   const { token: t } = theme.useToken();
   const { message } = App.useApp();
   const rows = useMemo(() => logRows(calendar, unavailable || loading), [calendar, unavailable, loading]);
-  const { logged, held, missing, total, incomplete } = calendar;
-  const stats = [
-    ['Working Days Logged', fmt(logged), t.colorSuccessText, t.colorSuccessBg],
-    ['Logged Downtime', hours(calendar.downtime) + (incomplete ? ' (partial)' : ''), t.colorText, t.colorFillAlter],
-    ['Included on Job Card Days', unavailable ? 'Unavailable' : hours(calendar.loggedOnJobs), t.colorPrimaryText, t.colorPrimaryBg],
-    ['Unlogged Job Card Idle', unavailable ? 'Unavailable' : idleDays(held), t.colorWarningText, t.colorWarningBg],
-    [unavailable ? 'Unverified Days' : 'Unlogged Missing Days', idleDays(missing), t.colorErrorText, t.colorErrorBg],
-    ['Total Downtime + Idle', hours(total) + (incomplete || unavailable ? ' (partial)' : ''), t.colorPrimaryText, t.colorPrimaryBg],
-  ];
+  const stats = timeMetrics(calendar, unavailable);
   const caption = [machine.code, calendar.from + ' to ' + calendar.end, shift === 'All' ? 'All Shifts' : shift + ' Shift'].join(' · ');
   const download = async (mode: 'print' | 'excel') => {
     try {
       await exportSheets(mode, [
-        { name: 'Shift Summary', columns: stats.map(s => s[0]), rows: [], totals: [stats.map(s => s[1])] },
+        { name: 'Shift Summary', columns: stats.map(s => s.label), rows: [stats.map(s => s.value)], totals: [stats.map(s => s.note)] },
         { name: 'Machine Shift Logs', columns: headers, rows, totals: [] },
       ], caption + ' · ' + stamp(new Date()));
     } catch {
@@ -94,14 +88,10 @@ export function MachineShiftLogs({ machine, calendar, shift, loading, unavailabl
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20, fontVariantNumeric: 'tabular-nums' }}>
       <div style={{ color: t.colorTextSecondary }}>{calendar.from > calendar.end ? 'No elapsed dates in this period.' : caption}</div>
       {unavailable && <Alert type="warning" showIcon message="Job cards are unavailable. Working days without entries are unverified." />}
-      {!loading && <div style={{ display: 'grid', gap: 20, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 175px), 1fr))' }}>
-        {stats.map(([label, value, color, background]) => <div key={label} style={{ color, background, padding: '12px 16px', borderRadius: 18 }}>
-          <div style={{ fontSize: t.fontSizeSM, fontWeight: 600 }}>{label}</div>
-          <strong style={{ fontSize: t.fontSizeLG }}>{value}</strong>
-        </div>)}
-      </div>}
+      {!loading && <MachineTimeStrip calendar={calendar} unavailable={unavailable} />}
       <div style={{ color: t.colorTextSecondary }}>
-        Downtime on job card days is already included in logged downtime. Each working day without an entry adds eight idle hours.
+        {!loading && <strong>{unavailable ? 'Unverified idle' : 'Missing entry time'} · {hours(calendar.missingHours)}. </strong>}
+        Only unlogged hours are added to downtime. Missing entries use planned shift hours.
         Sundays count only when this machine produces output.
       </div>
       <Table size="small" loading={loading} dataSource={loading ? [] : rows.map((cells, key) => ({ cells, key }))} pagination={false}

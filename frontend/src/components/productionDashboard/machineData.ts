@@ -1,4 +1,5 @@
 import { pages, pct, ratio, datePKT, type Summary, type Bucket, type Line, type Snapshot } from './model';
+import { STANDARD_SHIFT_HOURS } from '../../pages/production/entries/dailyProductionReport';
 
 export interface MachineProps {
   stage: Bucket;
@@ -108,7 +109,8 @@ export function machineGroups(snapshot: Snapshot, summary: Summary) {
   }));
 }
 
-export function shiftStats(logs: Pick<Line, 'entryId' | 'shiftKey' | 'overtime' | 'operator' | 'running' | 'downtime'>[]) {
+export function shiftStats(logs: Pick<Line, 'entryId' | 'shiftKey' | 'overtime' | 'operator' | 'running' | 'downtime'>[],
+  planned: ReadonlyMap<string, number>) {
   const entries = new Map(logs.map(line => [line.entryId, line]));
   const shifts = new Map<string, number>();
   const operators = new Set<string>();
@@ -120,7 +122,7 @@ export function shiftStats(logs: Pick<Line, 'entryId' | 'shiftKey' | 'overtime' 
     if (line.running != null) { running += line.running; runningCount++; }
     if (line.downtime != null) { downtime += line.downtime; downtimeCount++; }
   }
-  const scheduled = Array.from(shifts.values()).reduce((total, ot) => total + 8 + ot, 0);
+  const scheduled = Array.from(shifts).reduce((total, [key, ot]) => total + (planned.get(key) ?? STANDARD_SHIFT_HOURS) + ot, 0);
   return { scheduled,
     downtimePercent: downtimeCount === entries.size ? ratio(downtime, scheduled) : null,
     runningFraction: runningCount === entries.size && scheduled > 0 && running <= scheduled ? running / scheduled : null,

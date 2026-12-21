@@ -3,7 +3,8 @@ import { theme } from 'antd';
 import { ArrowRightOutlined } from '@ant-design/icons';
 import { divisions, fmt, pct, ratio, summarize, type Snapshot, type Summary } from './model';
 import { issueCounts, jobWindows, machineGroups, shiftStats, type Counts, type JobIndex, type MachineCardData } from './machineData';
-import { calendarRange, hours, idleDays, shiftCalendar, type Calendar } from './shiftCalendar';
+import { calendarRange, hours, shiftCalendar, type Calendar } from './shiftCalendar';
+import { MachineTimeStrip } from './MachineTimeStrip';
 import { MachineShiftLogs } from './MachineShiftLogs';
 
 function countLabel(counts: Counts | null | undefined, keys: string[]) {
@@ -13,13 +14,13 @@ function countLabel(counts: Counts | null | undefined, keys: string[]) {
   return Number.isFinite(value) ? fmt(value) : 'Unavailable';
 }
 
-function ProductionBar({ output }: { output: MachineCardData['outputs'][number] }) {
+function ProductionBar({ output, planned }: { output: MachineCardData['outputs'][number]; planned: Calendar['planned'] }) {
   const { token: t } = theme.useToken();
   const { target, actual, shared, unit } = output;
   const plan = shared ? null : target;
   const gap = plan == null ? null : plan - actual;
   const percent = ratio(actual, plan ?? 0);
-  const { runningFraction, downtimePercent, downtime } = useMemo(() => shiftStats(output.logs), [output.logs]);
+  const { runningFraction, downtimePercent, downtime } = useMemo(() => shiftStats(output.logs, planned), [output.logs, planned]);
   const efficiency = plan && runningFraction ? ratio(actual, plan * runningFraction) : null;
   // Achieved output takes precedence when production has recovered some or all downtime loss.
   const achieved = Math.max(0, Math.min(100, percent ?? 0));
@@ -70,7 +71,6 @@ function MachineCard({ machine, stage, jobs, issues, open, calendar }: {
   const { token: t } = theme.useToken();
   const { code, name, outputs } = machine;
   const { stats } = calendar;
-  const time = (n: number | null, unit: string) => n == null ? 'Not logged' : fmt(n) + ' ' + unit;
   return <article className="pd-surface pd-machine">
     <div className="pd-between">
       <h3 style={{ margin: 0, fontSize: t.fontSizeHeading4 }}>{code}</h3>
@@ -79,25 +79,23 @@ function MachineCard({ machine, stage, jobs, issues, open, calendar }: {
     </div>
     {name && name !== code && <small>{name}</small>}
     <div style={{ display: 'grid', gap: 20, marginBlock: 20 }}>
-      {outputs.length ? outputs.map(output => <ProductionBar key={output.unit} output={output} />)
+      {jobs === 'loading' ? <small>Loading maintenance hours…</small> :
+        <MachineTimeStrip compact calendar={calendar} unavailable={jobs === 'unavailable'} />}
+      {outputs.length ? outputs.map(output => <ProductionBar key={output.unit} output={output} planned={calendar.planned} />)
         : calendar.logged ? <strong>Entered · 0 {calendar.unit}</strong>
           : <small>No entries for these filters.</small>}
     </div>
     <div className="pd-machine-details">
-      <div><span className="pd-label">Scheduled</span>
-        <b>{stats.count ? fmt(stats.scheduled) + ' h' : '—'}</b>
-        <small>Running · {time(stats.running, 'h')}</small>
-        <small>Downtime Rate · {pct(stats.downtimePercent)}</small>
+      <div><span className="pd-label">Downtime Rate</span>
+        <b>{pct(stats.downtimePercent)}</b>
+        <small>{jobs === 'ready' ? 'Missing entry time' : 'Unverified idle'} · {jobs === 'loading' ? '—' : hours(calendar.missingHours)}</small>
         {(stats.running ?? 0) + (stats.downtime ?? 0) > stats.scheduled + 0.01 &&
           <small style={{ color: t.colorWarningText }}>Logged time exceeds scheduled hours</small>}
         {stats.partial && <small>Partial time logs</small>}
       </div>
       <div><span className="pd-label">Job Cards</span>
-        <b>{jobs === 'loading' ? 'Loading…' : jobs === 'unavailable' ? 'Unavailable' : fmt(calendar.jobCount)}</b>
-        <small>Logged Downtime · {hours(calendar.downtime)}{calendar.incomplete && ' (partial)'}</small>
-        <small>Included on job card days · {jobs === 'ready' ? hours(calendar.loggedOnJobs) : '—'}</small>
-        <small style={{ color: t.colorWarningText }}>Unlogged Job Card Idle</small>
-        <strong style={{ color: t.colorWarningText }}>{jobs === 'ready' ? idleDays(calendar.held) : '—'}</strong>
+        <b>{jobs === 'loading' ? 'Loading…' : jobs === 'unavailable' ? 'Unavailable' : hours(calendar.jobHours)}</b>
+        {jobs === 'ready' && <small>{fmt(calendar.jobCount)} {calendar.jobCount === 1 ? 'card' : 'cards'} · {hours(calendar.loggedOnJobs)} logged</small>}
       </div>
       <div><span className="pd-label">Store Issues (SIN)</span><b>{issues}</b><small>Tooling and spares</small></div>
       <div><span className="pd-label">Reject Rate</span>
@@ -108,14 +106,8 @@ function MachineCard({ machine, stage, jobs, issues, open, calendar }: {
         <small>Operators · {stats.operators.join(', ') || '—'}</small>
       </div>
     </div>
-    <div className="pd-between" style={{ marginTop: 16 }}>
-      <small>Downtime + idle</small>
-      <strong>{jobs === 'loading' ? 'Loading…' : hours(calendar.total) + (calendar.incomplete || jobs === 'unavailable' ? ' (partial)' : '')}</strong>
-    </div>
     <div className="pd-between" style={{ marginTop: 8 }}>
-      <small>Logged days · {fmt(calendar.logged)}
-        {jobs !== 'loading' && <> · {jobs === 'ready' ? 'Missing' : 'Unverified'} · {fmt(calendar.missing)} ({hours(calendar.missing * 8)})</>}
-      </small>
+      <small>{fmt(stats.count)} {stats.count === 1 ? 'entry' : 'entries'}</small>
       <button className="pd-link" onClick={open} aria-label={'View shift logs for ' + code}>View Shift Logs <ArrowRightOutlined /></button>
     </div>
   </article>;
@@ -192,7 +184,7 @@ export function MachineOutput({ snapshot, summary, selected, select }: {
         {snapshot.filters.division === 'All' && stage.division.slice(-3) + ' · '}{stage.stage}
       </button>)}
     </div>
-    <small>Scheduled hours cover logged shifts and overtime. Each working day without an entry adds eight idle hours. Sundays count only when the machine produces output.</small>
+    <small>Scheduled hours include overtime. Missing entries use planned shift hours. Sundays count only when the machine produces output.</small>
     {groups.filter(g => !selected || selected === g.key).map(({ key, stage, machines }) =>
       <section key={key} style={{ marginTop: 24 }}>
         <div className="pd-between" style={{ marginBottom: t.margin }}>
