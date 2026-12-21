@@ -82,6 +82,26 @@ export function splitTechnicianSelection(values: string[], technicians: any[]) {
   return { technicianIds, customTechnicianNames };
 }
 
+/** Maximized window: 12px workspace margin on every side, less the 11px bezel and 1px border top and bottom. */
+export const MAXIMIZED_SHEET_HEIGHT = 'calc(100vh - 48px)';
+
+/** Engineering Sheet micro-label: 11px uppercase, tracked, muted; required fields get a danger asterisk. */
+export function SheetFieldLabel({ children, required }: { children: React.ReactNode; required?: boolean }) {
+  const { token } = theme.useToken();
+  return (
+    <div style={{
+      fontSize: 11, fontWeight: 600, letterSpacing: '0.09em', textTransform: 'uppercase',
+      color: token.colorTextSecondary, marginBottom: 6, lineHeight: 1.3,
+    }}>
+      {children}{required && <span style={{ color: token.colorError, marginInlineStart: 4 }} aria-hidden>*</span>}
+    </div>
+  );
+}
+
+/** Optional field: green once filled, never red when empty. */
+export const filledClass = (value: unknown): string | undefined =>
+  completionClass(value) === 'jc-complete' ? 'jc-complete' : undefined;
+
 /** CSS variables for the 11px matte frame bezel, taken from the active theme. */
 export function useJobCardFrameVars(): React.CSSProperties {
   const { token } = theme.useToken();

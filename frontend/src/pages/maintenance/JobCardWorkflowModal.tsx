@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp,
-  Badge,
   Button,
   Col,
   DatePicker,
@@ -74,12 +73,16 @@ import './maintTheme.css';
 import { maintenanceCache } from './maintenanceCache';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
+import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import { confirmJobCardCost } from './jobCardCost';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
 import {
   JOB_CARD_DATE_TIME_FORMAT,
   completionClass,
+  MAXIMIZED_SHEET_HEIGHT,
+  SheetFieldLabel,
+  filledClass,
   MaximizeGlyph,
   cleanTechnicianName,
   fieldText,
@@ -1236,14 +1239,14 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             marginBottom: 12,
           }}
         >
-          <Row gutter={[8, 8]} align="middle">
-            <Col xs={24} sm={8} md={6}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Issue From Store <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-              </div>
+          {/* One full-width entry row: fields grow to fill the card and Add stays on the right edge. */}
+          <style>{'.jc-qty-center .ant-input-number-input{text-align:center}'}</style>
+          <div className="jc-parts-entry" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: token.marginSM }}>
+            <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+              <SheetFieldLabel required>Issue From Store</SheetFieldLabel>
               <Select
                 showSearch
-                size="small"
+                className={completionClass(partStoreId)}
                 placeholder={scopedStores.length ? 'Select store...' : noStoreText}
                 style={{ width: '100%' }}
                 value={partStoreId || undefined}
@@ -1252,16 +1255,14 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 {...widePopup(320)}
                 options={scopedStores.map((st) => ({ value: st.id, label: storeLabel(st) }))}
               />
-            </Col>
+            </div>
 
-            <Col xs={24} sm={8} md={7}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Store Item / Material <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-              </div>
+            <div style={{ flex: '2 1 320px', minWidth: 0 }}>
+              <SheetFieldLabel required>Store Item / Material</SheetFieldLabel>
               <Select
                 showSearch
                 allowClear
-                size="small"
+                className={completionClass(gridItemId)}
                 placeholder="Search Store Items and materials..."
                 style={{ width: '100%' }}
                 value={gridItemId || undefined}
@@ -1272,67 +1273,56 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 {...widePopup(420)}
                 options={gridItems.map((i: any) => ({ value: i.id, label: itemLabel(i, storeStock, !!partStoreId) }))}
               />
-            </Col>
+            </div>
 
-            <Col xs={8} sm={4} md={2}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Qty:
-              </div>
+            <div style={{ flex: '0 0 104px' }}>
+              <SheetFieldLabel>Qty</SheetFieldLabel>
               <InputNumber
-                size="small"
+                className="jc-qty-center"
                 min={0.1}
                 step={1}
                 value={gridQty}
                 onChange={(v) => setGridQty(v ? Number(v) : 1)}
-                style={{ width: '100%' }}
+                aria-label="Quantity"
+                style={{
+                  width: '100%',
+                  borderRadius: 8,
+                  background: gridQty > 0 ? token.colorSuccessBg : token.colorErrorBg,
+                  borderColor: gridQty > 0 ? token.colorSuccessBorder : token.colorErrorBorder,
+                }}
               />
-            </Col>
+            </div>
 
-            <Col xs={12} sm={6} md={3}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Stock Status:
-              </div>
+            <div style={{ flex: '1 1 210px', minWidth: 210 }}>
+              <SheetFieldLabel>Stock Status</SheetFieldLabel>
               <Select
-                size="small"
+                className="jc-complete"
                 style={{ width: '100%' }}
                 value={gridStockStatus}
                 onChange={(v) => setGridStockStatus(v)}
-                {...widePopup(200)}
+                {...widePopup(220)}
                 options={STOCK_STATUS_OPTIONS}
               />
-            </Col>
+            </div>
 
-            <Col xs={12} sm={4} md={2} style={{ display: 'flex', alignItems: 'flex-end', gap: 6, marginTop: 17 }}>
-              <Button
-                type="primary"
-                size="small"
-                icon={<PlusOutlined />}
-                loading={gridAdding}
-                onClick={handleAddPartFromGrid}
-                block
-                style={{
-                  backgroundColor: '#2563eb',
-                  borderColor: '#1d4ed8',
-                  color: '#ffffff',
-                  fontWeight: 700,
-                  height: 28,
-                  padding: '0 8px',
-                  borderRadius: 6,
-                }}
-              >
-                Add
-              </Button>
-            </Col>
-          </Row>
-          <Row gutter={[8, 8]} align="middle" style={{ marginTop: 8 }}>
-            <Col xs={24} sm={18} md={20}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-secondary)', marginBottom: 3 }}>
-                Or Link an Existing Store Issue Note for this Machine ({linkableIssueLines.length} available):
-              </div>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              loading={gridAdding}
+              onClick={handleAddPartFromGrid}
+              style={{ flex: '0 0 auto', marginInlineStart: 'auto', height: 42, minWidth: 104, borderRadius: 8, fontWeight: 700 }}
+            >
+              Add
+            </Button>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: token.marginSM, marginTop: token.marginSM }}>
+            <div style={{ flex: '1 1 360px', minWidth: 0 }}>
+              <SheetFieldLabel>Or Link an Existing Store Issue Note for this Machine ({linkableIssueLines.length} available)</SheetFieldLabel>
               <Select
                 showSearch
                 allowClear
-                size="small"
+                className={filledClass(gridLinkLineId)}
                 style={{ width: '100%' }}
                 placeholder={linkableIssueLines.length ? 'Select a posted SIN line issued to this machine...' : 'No unlinked Store Issue Note lines for this machine'}
                 disabled={!linkableIssueLines.length}
@@ -1342,13 +1332,16 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 {...widePopup(480)}
                 options={linkableIssueLines.map((l: any) => ({ value: l.lineId, label: sinLineLabel(l) }))}
               />
-            </Col>
-            <Col xs={24} sm={6} md={4} style={{ display: 'flex', alignItems: 'flex-end', marginTop: 17 }}>
-              <Button size="small" block loading={gridAdding} disabled={!gridLinkLineId} onClick={handleLinkIssueLine}>
-                Link SIN
-              </Button>
-            </Col>
-          </Row>
+            </div>
+            <Button
+              loading={gridAdding}
+              disabled={!gridLinkLineId}
+              onClick={handleLinkIssueLine}
+              style={{ flex: '0 0 auto', marginInlineStart: 'auto', height: 42, minWidth: 104, borderRadius: 8, fontWeight: 600 }}
+            >
+              Link SIN
+            </Button>
+          </div>
           <div style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginTop: 6 }}>
             Issued parts post a Store Issue Note at valuation cost (Dr Repairs &amp; Maintenance, Cr Inventory). Linking an existing Store Issue Note does not deduct stock again.
           </div>
@@ -2569,46 +2562,29 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     setConfirmModalOpen(true);
   };
 
+  // Minimize docks the window in the shared bottom-right dock, like the Engineering Sheet windows.
+  useModalDock(open && isMinimized, `Job Card #${jobCardNo} · ${modeConfig.title}`, () => setIsMinimized(false), () => {
+    setIsMinimized(false);
+    requestClose();
+  });
+
   if (!open) return null;
 
   return (
     <>
-      {/* Minimized Docked Pill at Bottom-Right */}
-      {isMinimized && (
-        <div
-          className="erp-jc-docked-pill"
-          onClick={() => setIsMinimized(false)}
-          title={`Click to restore ${modeConfig.title}`}
-        >
-          <Badge status="processing" color="#3b82f6" />
-          <span style={{ fontSize: 18, color: '#60a5fa' }}>{modeConfig.icon}</span>
-          <div>
-            <div className="erp-jc-docked-pill-title">
-              {jobCardNo} &bull; {modeConfig.title}
-            </div>
-            <div className="erp-jc-docked-pill-sub">
-              {machineName} ({machineCode})
-            </div>
-          </div>
-          <Button size="small" type="primary" shape="round" style={{ fontWeight: 600 }}>
-            Restore
-          </Button>
-        </div>
-      )}
-
       {/* Main Draggable & Resizable Window Modal */}
       {closeFormGuard}
       <Modal
         wrapClassName={`erp-draggable-modal-wrap erp-jc-modal-wrap jc-sheet erp-jc-bezel ${isMobile ? 'erp-jc-mobile-view erp-jc-bezel--fixed' : 'erp-jc-bezel--flow'} ${isMaximized ? 'erp-jc-modal-maximized' : ''}`}
         rootClassName={isMobile ? 'erp-jc-mobile-root' : undefined}
-        className={customSize && !isMaximized && !isMobile ? 'erp-jc-modal-custom-size' : undefined}
+        className={isMaximized && !isMobile ? 'erp-jc-modal-maximized' : customSize && !isMobile ? 'erp-jc-modal-custom-size' : undefined}
         open={open && !isMinimized}
         closable={false}
         onCancel={requestClose}
         maskClosable={false}
         footer={null}
         zIndex={1250}
-        width={isMobile ? '100vw' : isMaximized ? '100%' : (customSize ? `${customSize.width}px` : '100%')}
+        width={isMobile ? '100vw' : isMaximized ? 'calc(100vw - 24px)' : (customSize ? `${customSize.width}px` : '100%')}
         styles={
           isMobile
             ? {
@@ -2648,7 +2624,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 maxHeight: '100dvh',
               }
             : isMaximized
-            ? { top: 6, padding: 0, margin: 0, maxWidth: '100%' }
+            ? { top: 12, padding: 0, marginInline: 'auto', maxWidth: 'calc(100vw - 24px)' }
             : {
                 top: 14,
                 transform: `translate(${modalPos.x}px, ${modalPos.y}px)`,
@@ -2663,8 +2639,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           style={{
             display: 'flex',
             flexDirection: 'column',
-            height: isMobile ? '100dvh' : isMaximized ? '100vh' : (customSize ? `${customSize.height}px` : 'calc(86vh)'),
-            maxHeight: isMobile ? '100dvh' : isMaximized ? '100vh' : (customSize ? `${customSize.height}px` : '820px'),
+            height: isMobile ? '100dvh' : isMaximized ? MAXIMIZED_SHEET_HEIGHT : (customSize ? `${customSize.height}px` : 'calc(86vh)'),
+            maxHeight: isMobile ? '100dvh' : isMaximized ? MAXIMIZED_SHEET_HEIGHT : (customSize ? `${customSize.height}px` : '820px'),
             minHeight: isMobile ? '100dvh' : undefined,
             overflow: 'hidden',
             position: 'relative',
@@ -2792,12 +2768,12 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               height: isMobile
                 ? 'auto'
                 : isMaximized
-                ? 'calc(100vh - 120px)'
+                ? `calc(${MAXIMIZED_SHEET_HEIGHT} - 120px)`
                 : (customSize ? `calc(${customSize.height}px - 120px)` : 'calc(86vh - 120px)'),
               maxHeight: isMobile
                 ? 'none'
                 : isMaximized
-                ? 'calc(100vh - 120px)'
+                ? `calc(${MAXIMIZED_SHEET_HEIGHT} - 120px)`
                 : (customSize ? `calc(${customSize.height}px - 120px)` : 'calc(86vh - 120px)'),
               display: 'flex',
               flexDirection: isMobile ? 'column' : 'row',
@@ -4001,6 +3977,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <Input.TextArea
                             rows={2}
                             placeholder="Recommended PM checks, greasing intervals, operator vigilance..."
+                            className={filledClass(closePreventiveAction)}
                             value={closePreventiveAction}
                             onChange={(e) => setClosePreventiveAction(e.target.value)}
                           />
@@ -4045,6 +4022,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             <Select
                               allowClear
                               style={{ width: '100%' }}
+                              className={filledClass(closeRootCauseId)}
                               placeholder="Select root cause category..."
                               value={closeRootCauseId || undefined}
                               onChange={(val) => setCloseRootCauseId(val)}
@@ -4061,6 +4039,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             <Select
                               allowClear
                               style={{ width: '100%' }}
+                              className={filledClass(closeFailureId)}
                               placeholder="Select failure category..."
                               value={closeFailureId || undefined}
                               onChange={(val) => setCloseFailureId(val)}
@@ -4079,6 +4058,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <Input.TextArea
                             rows={2}
                             placeholder="Final handover notes or technician sign-off comments..."
+                            className={filledClass(closeRemarks)}
                             value={closeRemarks}
                             onChange={(e) => setCloseRemarks(e.target.value)}
                           />
@@ -4288,6 +4268,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <Input.TextArea
                             rows={2}
                             placeholder="Recommendations to avoid recurrence..."
+                            className={filledClass(closePreventiveAction)}
                             value={closePreventiveAction}
                             onChange={(e) => setClosePreventiveAction(e.target.value)}
                           />
@@ -4409,6 +4390,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             <Select
                               allowClear
                               style={{ width: '100%' }}
+                              className={filledClass(closeRootCauseId)}
                               placeholder="Select root cause category..."
                               value={closeRootCauseId || undefined}
                               onChange={(val) => setCloseRootCauseId(val)}
@@ -4425,6 +4407,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             <Select
                               allowClear
                               style={{ width: '100%' }}
+                              className={filledClass(closeFailureId)}
                               placeholder="Select failure category..."
                               value={closeFailureId || undefined}
                               onChange={(val) => setCloseFailureId(val)}

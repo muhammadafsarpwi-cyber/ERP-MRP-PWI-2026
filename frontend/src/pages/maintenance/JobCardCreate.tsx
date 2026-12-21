@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   App as AntApp,
-  Badge,
   Button,
   Col,
   DatePicker,
@@ -68,6 +67,7 @@ import {
   label,
 } from './jobCards.types';
 import './jobCardCreate.css';
+import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import './maintTheme.css';
 import { JobCardField, MaximizeGlyph, jobCardTechnicianName, useCloseFormGuard, useJobCardFrameVars } from './jobCardFrame';
 
@@ -313,6 +313,11 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
     controlledOpen !== undefined ? controlledOpen : isRouteActive,
     handleClose,
   );
+  // Minimize docks the form in the shared bottom-right dock, like the Engineering Sheet windows.
+  useModalDock(isMinimized && (controlledOpen !== undefined ? controlledOpen : isRouteActive), 'Open Job Card', () => setIsMinimized(false), () => {
+    setIsMinimized(false);
+    requestClose();
+  });
 
   useEffect(() => {
     if (location.pathname === '/maintenance/job-cards/new') {
@@ -1273,39 +1278,6 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
 
   return (
     <div className="erp-jc-page-wrapper">
-      {/* Minimized Docked Pill */}
-      {isMinimized && (
-        <div
-          className="erp-jc-docked-pill"
-          style={{ zIndex: 1300 }}
-          onClick={() => setIsMinimized(false)}
-          title="Click to restore Open Job Card form"
-        >
-          <Badge status="processing" color="#3b82f6" />
-          <ToolOutlined style={{ color: '#60a5fa', fontSize: 18 }} />
-          <div style={{ marginRight: 6 }}>
-            <div className="erp-jc-docked-pill-title">Open Job Card (In Progress)</div>
-            <div className="erp-jc-docked-pill-sub">
-              {selectedMachine ? `Asset: ${selectedMachine.machineName || selectedMachine.machineCode}` : 'Drafting new ticket...'}
-            </div>
-          </div>
-          <Button size="small" type="primary" shape="round" style={{ fontWeight: 600 }} onClick={() => setIsMinimized(false)}>
-            Restore
-          </Button>
-          <Button
-            size="small"
-            type="text"
-            icon={<CloseOutlined style={{ color: '#ffffff', fontSize: 12 }} />}
-            onClick={(e) => {
-              e.stopPropagation();
-              requestClose();
-            }}
-            title="Close and discard"
-            style={{ padding: '0 4px', height: 24, minWidth: 24 }}
-          />
-        </div>
-      )}
-
       {/* Main Draggable & Resizable Popup Modal */}
       {closeFormGuard}
       <Modal

@@ -401,3 +401,27 @@ body .ant-modal-root > .ant-modal-wrap:has(.ant-modal-confirm) {
 .erp-sheet-confirm-wrap:not(.erp-draggable-modal-wrap) .ant-modal-header div:has(> button[aria-label="Minimize"]) {
   display: none !important;
 }
+
+/* ── Maintenance Job Card windows: maximize to the full workspace, confirmations always on top ── */
+@media (min-width: 769px) {
+  .erp-jc-modal-wrap.erp-jc-bezel.erp-jc-modal-maximized .ant-modal.erp-jc-modal-maximized {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    height: calc(100vh - 24px) !important;
+    max-height: calc(100vh - 24px) !important;
+    top: 12px !important;
+    margin-inline: auto !important;
+    padding-bottom: 0 !important;
+    transform: none !important;
+  }
+  .erp-jc-modal-wrap.erp-jc-bezel.erp-jc-bezel--flow.erp-jc-modal-maximized .ant-modal .erp-jc-modal-root-container {
+    height: calc(100vh - 48px) !important;
+    max-height: calc(100vh - 48px) !important;
+  }
+}
+
+/* While a job card window is open, its confirmations and error dialogs (Remove Part, Reason required) sit above it. */
+body:has(.erp-jc-modal-wrap) .ant-modal-root:has(.ant-modal-confirm) .ant-modal-mask,
+body:has(.erp-jc-modal-wrap) .ant-modal-root:has(.ant-modal-confirm) .ant-modal-wrap {
+  z-index: 2700 !important;
+}
