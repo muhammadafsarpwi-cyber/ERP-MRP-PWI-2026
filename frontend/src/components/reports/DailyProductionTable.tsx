@@ -57,19 +57,41 @@ function summarize(days: Day[]) {
 
 const rate = (row: Row) => row.target > 0 ? 100 * row.actual / row.target : null;
 const percent = (row: Row) => row.target > 0 ? fmt(rate(row)) + '%' : 'No target';
-const rejection = (row: Row) => [
+const rejectionQuantities = (row: Row) => [
   row.rejected || (!row.rejectedKg && !row.otherUnits.size) ? fmt(row.rejected) + ' PCS' : '',
   ...Array.from(row.otherUnits, ([unit, qty]) => fmt(qty) + ' ' + unit),
-  row.rejectedKg ? fmt(row.rejectedKg) + ' KG' + (row.missingWeight ? ' (partial)' : '') : '',
-].filter(Boolean).join(' · ');
+].filter(Boolean);
+const rejectionWeight = (row: Row) =>
+  row.rejectedKg ? fmt(row.rejectedKg) + ' KG' + (row.missingWeight ? ' (partial)' : '') : '';
+const rejection = (row: Row) => [...rejectionQuantities(row), rejectionWeight(row)].filter(Boolean).join(' · ');
 const cells = (row: Row) => [row.date, row.count.toLocaleString('en-US'), fmt(row.target), fmt(row.actual),
-  fmt(row.processKg), rejection(row), percent(row)];
+  fmt(row.processKg) + ' KG', rejection(row), percent(row)];
 
 export default function DailyProductionTable({ days, unit, scope, canPrint, canExport }: Props) {
   const { token } = theme.useToken();
   const { rows, total } = useMemo(() => summarize(days), [days]);
   const headers = ['Production Date', 'Slips', 'Target (' + unit + ')', 'Actual (' + unit + ')',
     'Process Scrap (KG)', 'Part Rejection', 'Attainment'];
+
+  const pill: React.CSSProperties = {
+    display: 'inline-block', padding: '3px 9px', borderRadius: 20, whiteSpace: 'nowrap',
+    fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: token.colorText,
+    background: token.colorFillAlter, border: '1px solid ' + token.colorBorderSecondary,
+  };
+  const processScrap = (kg: number) => (
+    <span style={{ whiteSpace: 'nowrap' }}>
+      {fmt(kg)} <span style={{ ...pill, fontSize: token.fontSizeSM, padding: '1px 6px' }}>KG</span>
+    </span>
+  );
+  const rejectionBadges = (row: Row) => (
+    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+      {rejectionQuantities(row).map(value => <span key={value} style={pill}>{value}</span>)}
+      {row.rejectedKg > 0 && <span style={{ ...pill, color: token.colorWarningText,
+        background: token.colorWarningBg, borderColor: token.colorWarningBorder }}>
+        {rejectionWeight(row)}
+      </span>}
+    </span>
+  );
 
   const badge = (row: Row) => {
     const value = rate(row);
@@ -142,14 +164,15 @@ export default function DailyProductionTable({ days, unit, scope, canPrint, canE
           { title: headers[1], dataIndex: 'count', align: 'right', render: v => fmt(v, 0) },
           { title: headers[2], dataIndex: 'target', align: 'right', render: v => fmt(v) },
           { title: headers[3], dataIndex: 'actual', align: 'right', render: v => <strong>{fmt(v)}</strong> },
-          { title: headers[4], dataIndex: 'processKg', align: 'right', render: v => fmt(v) },
-          { title: headers[5], key: 'rejection', align: 'right', render: (_, row) => rejection(row) },
+          { title: headers[4], dataIndex: 'processKg', align: 'right', render: processScrap },
+          { title: headers[5], key: 'rejection', align: 'right', render: (_, row) => rejectionBadges(row) },
           { title: headers[6], key: 'attainment', align: 'right', render: (_, row) => badge(row) },
         ]}
         summary={() => rows.length ? <Table.Summary.Row style={{ background: token.colorFillAlter }}>
-          {cells(total).map((value, i) => <Table.Summary.Cell key={i} index={i} align={i ? 'right' : 'left'}>
-            <strong>{i === headers.length - 1 ? badge(total) : value}</strong>
-          </Table.Summary.Cell>)}
+          {[...cells(total).slice(0, 4), processScrap(total.processKg), rejectionBadges(total), badge(total)]
+            .map((value, i) => <Table.Summary.Cell key={headers[i]} index={i} align={i ? 'right' : 'left'}>
+              <strong>{value}</strong>
+            </Table.Summary.Cell>)}
         </Table.Summary.Row> : null} />
     </section>
   );

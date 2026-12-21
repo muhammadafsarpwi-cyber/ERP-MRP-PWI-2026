@@ -891,6 +891,18 @@ function ReportWorkspace({ scope, can }: {
     return list;
   }, [filteredProduction, deptFilteredProduction, machineDeptFilter]);
 
+  // Grow the plot with the adjacent ranking without stretching the SVG labels.
+  const [trendContainer, setTrendContainer] = useState<HTMLDivElement | null>(null);
+  const [trendHeight, setTrendHeight] = useState(260);
+  useEffect(() => {
+    if (!trendContainer || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setTrendHeight(Math.max(260, Math.round(entry.contentRect.height)));
+    });
+    observer.observe(trendContainer);
+    return () => observer.disconnect();
+  }, [trendContainer]);
+
   // Smooth daily trend and benchmark coordinates
   const trendPoints = useMemo(() => {
     let list = dailyTimeSeries;
@@ -909,7 +921,7 @@ function ReportWorkspace({ scope, can }: {
     const padRight = 30;
     const graphWidth = svgWidth - padX - padRight;
     const topY = 25;
-    const bottomY = 185;
+    const bottomY = trendHeight - 32;
     const graphHeight = bottomY - topY;
 
     const rawMax = Math.max(...list.map((d) => Math.max(d.target, d.actual)), 10000);
@@ -975,7 +987,7 @@ function ReportWorkspace({ scope, can }: {
       padX,
       graphWidth,
     };
-  }, [dailyTimeSeries]);
+  }, [dailyTimeSeries, trendHeight]);
 
   // Departments belonging to current division that are currently NOT in editingSteps
   const excludedDivisionDepartments = useMemo(() => {
@@ -3423,8 +3435,10 @@ function ReportWorkspace({ scope, can }: {
                     </div>
                   </div>
 
-                  <div className="reports-exec-trend-wrap">
-                    <svg width="100%" height="100%" viewBox="0 0 720 220" preserveAspectRatio="none">
+                  <div className="reports-exec-trend-wrap" ref={setTrendContainer}
+                    style={{ flex: '1 0 260px', height: 'auto', minHeight: 260 }}>
+                    <svg width="100%" height="100%" style={{ position: 'absolute', inset: 0 }}
+                      viewBox={`0 0 720 ${trendHeight}`} preserveAspectRatio="none">
                       <defs>
                         <linearGradient id="mockupWaveGrad" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="0%" stopColor="var(--report-cyan)" stopOpacity="0.45" />
@@ -3522,7 +3536,7 @@ function ReportWorkspace({ scope, can }: {
                           </Tooltip>
                           <text
                             x={pt.x}
-                            y="204"
+                            y={trendPoints.bottomY + 20}
                             textAnchor="middle"
                             fontSize="9.5"
                             fontWeight="500"
