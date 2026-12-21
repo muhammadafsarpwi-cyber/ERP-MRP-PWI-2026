@@ -71,7 +71,7 @@ function Dashboard({ scope }: { scope: Map<Division, string> }) {
   const summary = useMemo(() => summarize(snapshot?.lines ?? [], snapshot?.departments), [snapshot]);
   const [logFilters, setLogFilters] = useState<LogFilters>({});
   const analyzing = view === 'Downtime Analysis';
-  const downtime = useDowntime(analyzing && !loading && !failed ? snapshot?.times : undefined, logFilters, snapshot?.departments);
+  const downtime = useDowntime(analyzing && !loading && !failed ? snapshot : undefined, logFilters);
   const month = thisMonth(primary);
 
   useEffect(() => {

@@ -123,6 +123,9 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         </div>
       </div>
       {!!data.fallback && <small>Entry totals used for {fmt(data.fallback)} records without individual downtime lines.</small>}
+      {data.maintenance === undefined && <small>Checking job card dates…</small>}
+      {data.maintenance === null && <small>Job cards unavailable. Only total logged downtime is shown.</small>}
+      {!!data.conflicts && <small>Shift totals used for {fmt(data.conflicts)} entries with conflicting downtime details.</small>}
       <div className="pd-log-filters">
         {field('Department / Stage', filters.stage, stages, selectStage)}
         {field('Machine', filters.machine, data.stations.map(r => ({ value: r.machineKey,
@@ -141,7 +144,9 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
           <b>{r.machine}</b><small>{prefix(r)}{r.stage}</small><small>{r.date} · {r.shift}</small>
         </> },
         { title: 'Reason & Remarks', render: (_, r) => <>
-          <b>{r.category}</b>{r.note && <small>{r.note}</small>}<small>Operator · {r.operator}</small>
+          <b>{r.category}</b>{data.maintenance && <small style={{ color: data.maintenance.has(r.id) ? t.colorWarningText : t.colorPrimaryText }}>
+            {data.maintenance.has(r.id) ? 'Job Card' : 'Shop-Floor'}
+          </small>}{r.note && <small>{r.note}</small>}<small>Operator · {r.operator}</small>
         </> },
         { title: 'Duration', align: 'right', width: '22%', render: (_, r) => <>
           <b>{fmt(r.hours)} h</b><small>{fmt(r.hours * 60)} min</small>
@@ -150,18 +155,27 @@ export function DowntimeAnalysis({ data, filters, change, allDivisions }: Props)
         { title: 'Machine', width: '25%', render: (_, r) => <><b>{r.machine}</b>
           <small>{allDivisions && divisions[r.division] + ' · '}{r.stages}</small>
           <small>{fmt(r.count)} {r.count === 1 ? 'event' : 'events'}</small></> },
-        { title: 'Downtime by Reason', render: (_, r) => r.reasons.map(reason =>
-          <div key={reason.key} className="pd-log-reason">
-            <span>{reason.name}</span>
-            <span className="pd-log-amount">
-              <span aria-hidden="true" style={{ width: 42, height: 5, borderRadius: 6, background: t.colorFillSecondary }}>
-                <span style={{ display: 'block', width: reason.hours / r.hours * 100 + '%', height: '100%',
-                  borderRadius: 6, background: t.colorPrimary }} />
+        { title: 'Downtime by Reason', render: (_, r) => r.breakdown.map(group => {
+          const accent = group.job ? t.colorWarning : t.colorPrimary;
+          return <div key={group.name} style={{ marginBottom: t.marginXS }}>
+            <div className="pd-between" style={{ background: group.job ? t.colorWarningBg : t.colorPrimaryBg,
+              color: group.job ? t.colorWarningText : t.colorPrimaryText, borderRadius: t.borderRadiusSM,
+              padding: '4px 8px', marginBottom: t.marginXXS, fontWeight: 700 }}>
+              <span>{group.name}</span><span style={{ whiteSpace: 'nowrap' }}>{fmt(group.hours)} h</span>
+            </div>
+            {group.reasons.map(reason => <div key={reason.key} className="pd-log-reason">
+              <span>{reason.name}</span>
+              <span className="pd-log-amount">
+                <span aria-hidden="true" style={{ width: 42, height: 5, borderRadius: 6, background: t.colorFillSecondary }}>
+                  <span style={{ display: 'block', width: reason.hours / r.hours * 100 + '%', height: '100%',
+                    borderRadius: 6, background: accent }} />
+                </span>
+                <b>{fmt(reason.hours)} h</b>
               </span>
-              <b>{fmt(reason.hours)} h</b>
-            </span>
-          </div>) },
-        { title: 'Total', align: 'right', width: '21%', render: (_, r) => <>
+            </div>)}
+          </div>;
+        }) },
+        { title: 'Total Logged', align: 'right', width: '21%', render: (_, r) => <>
           <b>{fmt(r.hours)} h</b><small>{fmt(r.hours * 60)} min</small>
         </> },
       ]} />}
