@@ -6,6 +6,10 @@ import { effectiveRunning } from '../../pages/production/entries/downtimeHours';
 
 export const divisions = { 'DIV-001-SPI': 'Spoke Division', 'DIV-002-CCD': 'Control Cable Division' };
 export type Division = keyof typeof divisions;
+export function stageLabel(division: Division, stage: string) {
+  return division === 'DIV-002-CCD' && /^(?:(?:spoke|hand)\s+)?packing$/i.test(stage.trim())
+    ? 'Packing' : stage;
+}
 export type Filters = { division: Division | 'All'; shift: 'All' | 'Day' | 'Night'; from: string; to: string };
 export const views = ['Overview', 'Department Targets', 'Machine Output', 'Downtime Analysis'] as const;
 export type View = typeof views[number];
@@ -121,13 +125,15 @@ export async function pages<T extends { id: string }>(url: string, params: { lim
   return Array.from(rows.values());
 }
 
-export async function loadProduction(filters: Filters, signal: AbortSignal) {
+export async function loadProduction(filters: Filters, signal: AbortSignal, divisionId?: string) {
+  const scope = divisionId ? { divisionId } : {};
   const [machines, entries] = await Promise.all([
-    pages<Machine>('/machines', { limit: 100 }, signal).catch(() => null),
-    pages<Entry & ProductionEntryRow>('/production/entries', { dateFrom: filters.from, dateTo: filters.to,
+    pages<Machine>('/machines', { ...scope, limit: 100 }, signal).catch(() => null),
+    pages<Entry & ProductionEntryRow>('/production/entries', { ...scope, dateFrom: filters.from, dateTo: filters.to,
       status: 'COMPLETED', limit: 2000 }, signal),
   ]);
   const codes = new Map<string, string>();
+  if (divisionId && filters.division !== 'All') codes.set(divisionId, filters.division);
   for (const record of [...(machines ?? []), ...entries]) {
     if (record.divisionId && record.division?.divisionCode) codes.set(record.divisionId, record.division.divisionCode);
   }
@@ -144,7 +150,7 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
     const date = row.entryDate?.slice(0, 10) || '';
     if ((filters.division !== 'All' && code !== filters.division) ||
         (filters.shift !== 'All' && filters.shift !== shift) || date < filters.from || date > filters.to) continue;
-    const stage = row.department?.name || machine?.department?.name || row.section?.name || 'Unassigned';
+    const stage = stageLabel(code, row.department?.name || machine?.department?.name || row.section?.name || 'Unassigned');
     const machineCode = row.machine?.machineCode || machine?.machineCode || row.machineNo || '—';
     // Time belongs to the entry, independent of the number or units of its outputs.
     const overtime = positive(row.overtimeHours);
@@ -267,8 +273,8 @@ export async function loadProduction(filters: Filters, signal: AbortSignal) {
   const roster: { division: Division; stage: string; id: string; code: string; name?: string }[] = [];
   for (const m of machines || []) {
     const division = m.division?.divisionCode || codes.get(m.divisionId || '');
-    const stage = m.department?.name?.trim();
-    if (!stage || m.status !== 'ACTIVE' || (division !== 'DIV-001-SPI' && division !== 'DIV-002-CCD')) continue;
+    if (!m.department?.name?.trim() || m.status !== 'ACTIVE' || (division !== 'DIV-001-SPI' && division !== 'DIV-002-CCD')) continue;
+    const stage = stageLabel(division, m.department.name.trim());
     if (filters.division !== 'All' && filters.division !== division) continue;
     departments.set(division + '|' + stage, { division, stage });
     roster.push({ division, stage, id: m.id, code: m.machineCode, name: m.name });

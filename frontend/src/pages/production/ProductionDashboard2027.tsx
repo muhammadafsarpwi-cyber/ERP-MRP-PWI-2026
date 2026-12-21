@@ -4,7 +4,9 @@ import { DashboardOutlined, FileExcelOutlined, FilePdfOutlined, FilterOutlined, 
 import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { LoadingState } from '../../components/shared/LoadingState';
-import { datePKT, divisions, loadProduction, summarize, views, type Filters, type Snapshot, type View } from '../../components/productionDashboard/model';
+import { datePKT, divisions, loadProduction, summarize, views, type Division, type Filters, type Snapshot, type View } from '../../components/productionDashboard/model';
+import { usePermission } from '../../hooks/usePermission';
+import dashboardService, { type FilterOption } from '../../services/dashboardService';
 import { TargetRings } from '../../components/productionDashboard/Spotlight';
 import { DowntimeAnalysis } from '../../components/productionDashboard/DowntimeAnalysis';
 import { useDowntime, type LogFilters } from '../../components/productionDashboard/downtime';
@@ -13,17 +15,53 @@ import { departmentKey } from '../../components/productionDashboard/machineData'
 import { ProductionOverview } from '../../components/productionDashboard/Output';
 import { exportReport, type Mode } from '../../components/productionDashboard/report';
 
-function thisMonth(): Filters {
+function thisMonth(division: Division): Filters {
   const today = dayjs(datePKT());
   return { from: today.startOf('month').format('YYYY-MM-DD'), to: today.endOf('month').format('YYYY-MM-DD'),
-    division: 'DIV-001-SPI', shift: 'All' };
+    division, shift: 'All' };
 }
 
 export default function ProductionDashboard2027() {
+  const access = usePermission();
+  const { user, allowedDivisions, divisionsUnrestricted, permissionDivisionScopes, isAdmin } = access;
+  const [catalog, setCatalog] = useState<FilterOption[]>();
+  const needsCatalog = divisionsUnrestricted && !allowedDivisions.length;
+  useEffect(() => {
+    if (!needsCatalog || !access.isLoaded) return;
+    let current = true;
+    dashboardService.getFilterDivisions()
+      .then(result => { if (current) setCatalog(result.data ?? []); })
+      .catch(() => { if (current) setCatalog([]); });
+    return () => { current = false; };
+  }, [needsCatalog, access.isLoaded]);
+
+  if (access.isError && !access.isLoaded) return <Alert type="error" message="Unable to verify division access." />;
+  if (!access.isLoaded || (needsCatalog && !catalog)) {
+    return <LoadingState size="large" title="Loading Production" subtitle="Checking division access…" />;
+  }
+  const roleIds = permissionDivisionScopes['manufacturing.dashboard.view'];
+  const assigned = user?.divisionId ?? user?.division_id;
+  const legacy = user?.allowedDivisions ?? user?.allowedDivisionIds ?? (assigned ? [assigned] : null);
+  const scope = new Map<Division, string>();
+  for (const row of needsCatalog ? catalog ?? [] : allowedDivisions) {
+    const code = row.divisionCode || Object.entries(divisions).find(([, name]) => name === row.name)?.[0];
+    if (code !== 'DIV-001-SPI' && code !== 'DIV-002-CCD') continue;
+    if (roleIds && !roleIds.includes(row.id)) continue;
+    if (divisionsUnrestricted && !isAdmin && legacy != null &&
+      (!Array.isArray(legacy) || !legacy.some(ref => [row.id, code].includes(ref?.id ?? ref?.divisionId ?? ref)))) continue;
+    scope.set(code, row.id);
+  }
+  if (!scope.size) return <Alert type="warning" message="No authorized production division is available." />;
+  return <Dashboard key={JSON.stringify([user?.id, ...scope])} scope={scope} />;
+}
+
+function Dashboard({ scope }: { scope: Map<Division, string> }) {
   const { token: t } = theme.useToken();
   const { message } = App.useApp();
-  const [draft, setDraft] = useState(thisMonth);
+  const primary = scope.has('DIV-001-SPI') ? 'DIV-001-SPI' : 'DIV-002-CCD';
+  const [draft, setDraft] = useState(() => thisMonth(primary));
   const [applied, apply] = useState(draft);
+  const divisionId = applied.division === 'All' ? undefined : scope.get(applied.division);
   const [view, setView] = useState<View>('Overview');
   const [department, setDepartment] = useState('');
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -34,7 +72,7 @@ export default function ProductionDashboard2027() {
   const [logFilters, setLogFilters] = useState<LogFilters>({});
   const analyzing = view === 'Downtime Analysis';
   const downtime = useDowntime(analyzing && !loading && !failed ? snapshot?.times : undefined, logFilters, snapshot?.departments);
-  const month = thisMonth();
+  const month = thisMonth(primary);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -45,13 +83,13 @@ export default function ProductionDashboard2027() {
     setFailed(false);
     // Defer until after Strict Mode's synchronous mount / cleanup cycle.
     const timer = window.setTimeout(() => {
-      loadProduction(applied, signal)
+      loadProduction(applied, signal, divisionId)
         .then(data => { if (!signal.aborted) setSnapshot(data); })
         .catch(() => { if (!signal.aborted) setFailed(true); })
         .finally(() => { if (!signal.aborted) setLoading(false); });
     }, 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [applied]);
+  }, [applied, divisionId]);
 
   async function download(mode: Mode) {
     if (!snapshot || loading || failed) return;
@@ -143,8 +181,9 @@ export default function ProductionDashboard2027() {
         </div>
         <div className="pd-filters">
           <label><span className="pd-label">Division</span>
-            <Select aria-label="Division" size="large" value={draft.division}
-              options={[{ label: 'All Divisions', value: 'All' }, ...Object.entries(divisions).map(([value, name]) => ({ value, label: value + ' ' + name }))]}
+            <Select aria-label="Division" size="large" value={draft.division} disabled={scope.size === 1}
+              options={[...(scope.size > 1 ? [{ label: 'All Divisions', value: 'All' }] : []),
+                ...Array.from(scope.keys(), value => ({ value, label: value + ' · ' + divisions[value] }))]}
               onChange={(division: Filters['division']) => setDraft({ ...draft, division })} />
           </label>
           <label><span className="pd-label">Shift</span>
@@ -160,7 +199,9 @@ export default function ProductionDashboard2027() {
               }} />
           </label>
           <Button type="primary" size="large" icon={<FilterOutlined />} loading={loading}
-            onClick={() => apply({ ...draft })}>Apply Filters</Button>
+            onClick={() => {
+              if (draft.division === 'All' ? scope.size > 1 : scope.has(draft.division)) apply({ ...draft });
+            }}>Apply Filters</Button>
         </div>
         {selection && !loading && !failed && (
           <div className="pd-between" style={{ marginTop: t.margin }}>

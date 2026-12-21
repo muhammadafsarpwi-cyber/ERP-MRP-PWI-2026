@@ -8,7 +8,7 @@ import { downtimeTree, hoursFixed, remarksSummary, type DateNode } from '../../p
 import { labelCellStyle, numCellStyle } from '../../pages/production/entries/analyticsUi';
 import { round2 } from '../../pages/production/entries/downtimeHours';
 import { stageKey } from './downtime';
-import type { TimeRecord } from './model';
+import { stageLabel, type TimeRecord } from './model';
 
 function escapeText(value: string) {
   const span = document.createElement('span');
@@ -20,10 +20,31 @@ function escapeText(value: string) {
 // tree and breakdowns on the applied snapshot, including days with no stops.
 export function DateWiseSummary({ times, stage }: { times: TimeRecord[]; stage?: string }) {
   const { token } = theme.useToken();
-  const rows = useMemo(() => times.filter(row => !stage || stageKey(row) === stage)
-    .map(row => row.source), [times, stage]);
+  const scoped = useMemo(() => times.filter(row => !stage || stageKey(row) === stage), [times, stage]);
+  const rows = useMemo(() => scoped.map(row => row.source), [scoped]);
   const { linesById } = useDowntimeBreakdowns(rows, true);
-  const tree = useMemo(() => downtimeTree(rows, linesById), [rows, linesById]);
+  const tree = useMemo(() => {
+    const days = downtimeTree(rows, linesById);
+    // The register groups plain "Packing" and "Spoke Packing" together. Split only
+    // that group on mixed days, retaining the register's time and reason rollups.
+    const cable = new Set(scoped.filter(r => r.division === 'DIV-002-CCD').map(r => r.source));
+    if (!cable.size) return days;
+    return days.map(day => ({
+      ...day,
+      departments: day.departments.flatMap(dept => {
+        const label = stageLabel('DIV-002-CCD', dept.department);
+        if (label === dept.department) return [dept];
+        const logs = dept.machines.flatMap(m => m.logs);
+        const packing = logs.filter(log => cable.has(log));
+        if (!packing.length) return [dept];
+        const split = packing.length !== logs.length;
+        const group = split ? downtimeTree(packing, linesById)[0].departments[0] : dept;
+        const spoke = split ? downtimeTree(logs.filter(log => !cable.has(log)), linesById)[0].departments : [];
+        return [...spoke, { ...group, key: label, department: label,
+          machines: group.machines.map(m => ({ ...m, key: label + '|' + m.key, department: label })) }];
+      }),
+    }));
+  }, [rows, scoped, linesById]);
   const [dateKey, setDateKey] = useState<string | null>(null);
   const selectedDateNode = tree.find(day => day.key === dateKey);
 
