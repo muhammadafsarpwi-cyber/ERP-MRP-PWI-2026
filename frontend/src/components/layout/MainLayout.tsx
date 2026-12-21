@@ -75,6 +75,7 @@ const MAINTENANCE_HEADER_META: Record<string, { title: string }> = {
   '/maintenance/categories': { title: 'Maintenance Categories' },
   '/maintenance/pm-plans': { title: 'Maintenance PM Plans' },
   '/maintenance/pm-schedules': { title: 'Maintenance PM Schedules' },
+  '/maintenance/checklists': { title: 'Machine Checklists' },
   '/maintenance/reports': { title: 'Maintenance Reports' },
 };
 

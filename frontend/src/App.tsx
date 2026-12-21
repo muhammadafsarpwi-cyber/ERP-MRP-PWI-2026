@@ -78,6 +78,7 @@ import {
 import Production from './pages/production/Production';
 import ProductionDashboard2027 from './pages/production/ProductionDashboard2027';
 import MaintenanceDashboard2027 from './pages/maintenance/MaintenanceDashboard2027';
+import MachineChecklists from './pages/maintenance/MachineChecklists';
 import { DispatchPackagesPage } from './pages/dispatch';
 import {
   CompanyManagement,
@@ -338,6 +339,7 @@ const App: React.FC = () => {
                   <Route path="/maintenance/preventive-maintenance" element={<PmPlansList />} />
                   <Route path="/maintenance/pm-plans" element={<PmPlansList />} />
                   <Route path="/maintenance/pm-schedules" element={<PmSchedules />} />
+                  <Route path="/maintenance/checklists" element={<PermissionRoute permissions={['maintenance.pm.view']}><MachineChecklists /></PermissionRoute>} />
                   <Route path="/maintenance/reports" element={<MaintenanceReports />} />
                   <Route path="/finance" element={<FinancePage />} />
                   <Route path="/finance/accounts" element={<ChartOfAccounts />} />

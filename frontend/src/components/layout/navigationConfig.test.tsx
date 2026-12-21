@@ -132,7 +132,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/maintenance', '/maintenance/dashboard-2027', '/maintenance/job-cards', '/maintenance/job-cards/new',
   '/maintenance/teams',
   '/maintenance/categories', '/maintenance/pm-plans',
-  '/maintenance/pm-schedules', '/maintenance/reports',
+  '/maintenance/pm-schedules', '/maintenance/checklists', '/maintenance/reports',
   '/finance', '/finance/accounts', '/finance/journals', '/finance/cash-bank', '/finance/costing-sheet', '/finance/reports',
   '/hr/dashboard', '/hr/my-attendance', '/hr/attendance-register', '/hr/shift-roster',
   '/hr/live-map', '/hr/leaves', '/hr/regularizations', '/hr/overtime-approval',

@@ -25,6 +25,10 @@ import {
   MaintenancePmPlan,
   MaintenancePmSchedule,
   MaintenanceTechnician,
+  MachineChecklistTemplate,
+  MachineChecklistItem,
+  MachineChecklistLog,
+  MachineChecklistLogItem,
 } from './entities';
 import { Machine } from '../production/entities/machine.entity';
 import { Department } from '../organization/entities/department.entity';
@@ -42,6 +46,8 @@ import { MaintenanceTeamController } from './controllers/team.controller';
 import { MaintenanceCategoryController } from './controllers/category.controller';
 import { MaintenancePmController } from './controllers/pm.controller';
 import { MaintenanceTechnicianController } from './controllers/technician.controller';
+import { MachineChecklistController } from './controllers/machine-checklist.controller';
+import { MachineChecklistService } from './services/machine-checklist.service';
 
 @Module({
   imports: [
@@ -74,6 +80,10 @@ import { MaintenanceTechnicianController } from './controllers/technician.contro
       Section,
       ErpUser,
       MaintenanceTechnician,
+      MachineChecklistTemplate,
+      MachineChecklistItem,
+      MachineChecklistLog,
+      MachineChecklistLogItem,
     ]),
   ],
   controllers: [
@@ -82,6 +92,7 @@ import { MaintenanceTechnicianController } from './controllers/technician.contro
     MaintenanceCategoryController,
     MaintenancePmController,
     MaintenanceTechnicianController,
+    MachineChecklistController,
   ],
   providers: [
     MaintenanceJobCardService,
@@ -91,6 +102,7 @@ import { MaintenanceTechnicianController } from './controllers/technician.contro
     MaintenanceUserResolverService,
     MaintenanceTechnicianService,
     MaintenanceCompanyScopeGuard,
+    MachineChecklistService,
   ],
   exports: [
     MaintenanceJobCardService,

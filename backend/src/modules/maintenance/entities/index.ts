@@ -12,3 +12,8 @@ export { MaintenanceRootCauseCategory } from './maintenance-root-cause-category.
 export { MaintenanceFailureCategory } from './maintenance-failure-category.entity';
 export { MaintenancePmPlan } from './maintenance-pm-plan.entity';
 export { MaintenancePmSchedule } from './maintenance-pm-schedule.entity';
+export {
+  MachineChecklistTemplate, MachineChecklistItem, MachineChecklistLog, MachineChecklistLogItem,
+  CHECKLIST_FREQUENCIES, CHECKLIST_ITEM_STATUSES, CHECKLIST_OVERALL_STATUSES,
+} from './machine-checklist.entity';
+export type { ChecklistFrequency, ChecklistItemStatus, ChecklistOverallStatus } from './machine-checklist.entity';
