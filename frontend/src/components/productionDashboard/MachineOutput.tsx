@@ -20,19 +20,16 @@ function ProductionBar({ output, planned }: { output: MachineCardData['outputs']
   const plan = shared ? null : target;
   const gap = plan == null ? null : plan - actual;
   const percent = ratio(actual, plan ?? 0);
-  const { runningFraction, downtimePercent, downtime } = useMemo(() => shiftStats(output.logs, planned), [output.logs, planned]);
+  const { runningFraction } = useMemo(() => shiftStats(output.logs, planned), [output.logs, planned]);
   const efficiency = plan && runningFraction ? ratio(actual, plan * runningFraction) : null;
-  // Achieved output takes precedence when production has recovered some or all downtime loss.
   const achieved = Math.max(0, Math.min(100, percent ?? 0));
-  const loss = Math.min(100 - achieved, downtimePercent ?? 0);
-  const remaining = 100 - achieved - loss;
-  const lostTime = downtimePercent == null || downtime == null ? '—' : fmt(downtime) + ' h · ' + pct(downtimePercent);
+  const remaining = 100 - achieved;
   const segments = [
     { color: t.colorSuccess, width: achieved, label: 'Achieved', value: pct(percent) },
-    { color: t.colorWarning, width: loss, label: 'Shift downtime', value: lostTime },
     { color: t.colorError, width: remaining, label: 'Gap', value: pct(remaining) },
   ];
   return <div>
+    <div className="pd-label" style={{ marginBottom: t.marginXS }}>Production Achievement</div>
     <div className="pd-quantities">
       <div><span className="pd-label">Target Qty</span>{shared ? 'Shared' : plan ? fmt(plan) : '—'}</div>
       <div><span className="pd-label">Actual Produced Qty</span><strong style={{ color: t.colorPrimaryText }}>{fmt(actual)}</strong></div>
@@ -60,8 +57,6 @@ function ProductionBar({ output, planned }: { output: MachineCardData['outputs']
     <div className="pd-between" style={{ marginTop: t.marginXS }}>
       <small>Running Efficiency</small><strong>{pct(efficiency)}</strong>
     </div>
-    {plan && downtimePercent != null && downtimePercent > loss &&
-      <small>Downtime accounts for {pct(loss)} of the target after recovery.</small>}
   </div>;
 }
 

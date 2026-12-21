@@ -125,7 +125,6 @@ export function shiftStats(logs: Pick<Line, 'entryId' | 'shiftKey' | 'overtime' 
   const scheduled = Array.from(shifts).reduce((total, [key, ot]) => total + (planned.get(key) ?? STANDARD_SHIFT_HOURS) + ot, 0);
   const overtime = Array.from(shifts.values()).reduce((sum, value) => sum + value, 0);
   return { scheduled, overtime,
-    downtimePercent: downtimeCount === entries.size ? ratio(downtime, scheduled) : null,
     runningFraction: runningCount === entries.size && scheduled > 0 && running <= scheduled ? running / scheduled : null,
     running: runningCount ? running : null, downtime: downtimeCount ? downtime : null,
     partial: (runningCount > 0 && runningCount < entries.size) || (downtimeCount > 0 && downtimeCount < entries.size),
