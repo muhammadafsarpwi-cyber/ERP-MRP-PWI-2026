@@ -76,7 +76,27 @@ export class AuthService {
     }
   }
 
+  /**
+   * The email behind a typed username. Emails, and usernames that match no
+   * active user or more than one, come back as typed and fail in login().
+   */
+  async resolveLoginEmail(rawIdentifier: string): Promise<string> {
+    const identifier = rawIdentifier.trim();
+    if (identifier.includes('@')) return identifier;
+    const users = await this.dataSource
+      .getRepository(ErpUser)
+      .createQueryBuilder('u')
+      .select(['u.id', 'u.email'])
+      .where('u.status = :status', { status: ErpUserStatus.ACTIVE })
+      .andWhere('LOWER(u.username) = :username', { username: identifier.toLowerCase() })
+      .limit(2)
+      .getMany();
+    return users.length === 1 ? users[0].email : identifier;
+  }
+
   async login(loginDto: LoginDto): Promise<{ token: string; refreshToken: string; user: any }> {
+    // Same answer as a wrong password, so the failure says nothing about the username.
+    if (!loginDto.email.includes('@')) throw new UnauthorizedException('Invalid credentials');
     const result = await this.supabaseAuthService.signInWithPassword(
       loginDto.email,
       loginDto.password,

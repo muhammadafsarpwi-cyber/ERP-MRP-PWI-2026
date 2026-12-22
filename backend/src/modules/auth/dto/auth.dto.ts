@@ -24,9 +24,10 @@ export class InviteUserDto {
 }
 
 export class LoginDto {
-  @ApiProperty({ description: 'Email' })
-  @IsEmail()
+  @ApiProperty({ description: 'Email address or username' })
+  @IsString()
   @IsNotEmpty()
+  @MaxLength(255)
   email: string;
 
   @ApiProperty({ description: 'Password' })

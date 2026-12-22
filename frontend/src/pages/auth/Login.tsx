@@ -423,8 +423,6 @@ const Login: React.FC = () => {
         setError('Sign-in failed. Check your credentials or request a new temporary password.');
       } else if (status === 403) {
         setError('Security restriction: Account deactivated. Contact System Administrator.');
-      } else if (status === 400 && !emailInput.includes('@')) {
-        setError('The server accepts only email addresses for sign-in. Enter your email address instead of your username.');
       } else if (status === 0 || !err.response || err.message?.includes('Network Error')) {
         setError('Unable to reach the ERP server. Please check your connection and try again.');
       } else {
@@ -591,7 +589,7 @@ const Login: React.FC = () => {
               <Input
                 ref={emailRef}
                 prefix={<UserOutlined className="erp-field-icon" />}
-                placeholder="name@pwi.com.pk"
+                placeholder="name@pwi.com.pk or username"
                 size="large"
                 autoComplete="username"
                 autoCapitalize="none"

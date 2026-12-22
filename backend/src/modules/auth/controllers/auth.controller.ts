@@ -22,12 +22,14 @@ export class AuthController {
   @Post('login')
   @Public()
   @UseGuards(AuthRateLimitGuard)
-  @ApiOperation({ summary: 'Login with email and password' })
+  @ApiOperation({ summary: 'Login with email or username and password' })
   @ApiResponse({ status: 200, description: 'Login successful, returns JWT token and user' })
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
   @ApiResponse({ status: 429, description: 'Too many failed attempts; 5-minute cooldown' })
   async login(@Request() req: any, @Body() loginDto: LoginDto) {
-    return this.loginAttempts.run(req, 'password', loginDto.email, () => this.authService.login(loginDto));
+    // Resolve first, so guesses by username and by email share one failed-login limit.
+    const email = await this.authService.resolveLoginEmail(loginDto.email);
+    return this.loginAttempts.run(req, 'password', email, () => this.authService.login({ ...loginDto, email }));
   }
 
   @Get('login-preview')
