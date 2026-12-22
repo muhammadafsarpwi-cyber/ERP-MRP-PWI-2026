@@ -78,22 +78,28 @@ export function MachineHealthGrid({ machines, open, watchlist, inspect }: {
       context={<span>{fmt(countOf('operational'), 0)} operational · {fmt(countOf('repair'), 0)} under repair · {fmt(countOf('pm'), 0)} PM overdue</span>}>
       <style>{`
         .md-mh-tools{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:${t.marginLG}px}
-        .md-mh-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:${t.marginLG}px}
-        .md-mh{display:grid;gap:14px;text-align:left;padding:18px;border-radius:14px;border:1px solid ${t.colorBorderSecondary};
+        .md-mh-tools .md-switch{flex-wrap:wrap;max-width:100%}
+        /* Tiles are at least 290px and never narrower than a quarter of the row, so a row holds four at most. */
+        .md-mh-grid{display:grid;min-width:0;gap:${t.marginLG}px;
+          grid-template-columns:repeat(auto-fill,minmax(min(100%,max(290px,calc((100% - ${3 * t.marginLG + 1}px) / 4))),1fr))}
+        .md-mh{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:14px;width:100%;box-sizing:border-box;text-align:left;padding:18px;border-radius:14px;border:1px solid ${t.colorBorderSecondary};
           background:${t.colorBgContainer};color:${t.colorText};font:inherit;cursor:pointer;min-width:0;
           box-shadow:${t.boxShadowTertiary};transition:border-color .18s,box-shadow .18s,transform .18s}
         .md-mh:hover{border-color:${t.colorPrimaryHover};box-shadow:${t.boxShadowSecondary};transform:translateY(-1px)}
         .md-mh:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
-        .md-mh-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+        .md-mh>*,.md-mh-head>*{min-width:0}
+        .md-mh-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px}
+        .md-mh small{overflow-wrap:anywhere}
         .md-mh-code{font-size:18px;font-weight:700;letter-spacing:-.01em;line-height:1.2}
-        .md-mh-pill{display:inline-flex;align-items:center;gap:6px;flex:none;padding:3px 10px;border-radius:999px;font-size:${t.fontSizeSM}px;font-weight:600;
-          white-space:nowrap;color:var(--md-h);background:color-mix(in srgb,var(--md-h) 12%,transparent);border:1px solid color-mix(in srgb,var(--md-h) 32%,transparent)}
-        .md-mh-pill i{width:7px;height:7px;border-radius:50%;background:var(--md-h)}
+        .md-mh-pill{display:inline-flex;align-items:center;gap:6px;max-width:100%;box-sizing:border-box;padding:3px 10px;border-radius:14px;font-size:${t.fontSizeSM}px;font-weight:600;
+          overflow-wrap:anywhere;color:var(--md-h);background:color-mix(in srgb,var(--md-h) 12%,transparent);border:1px solid color-mix(in srgb,var(--md-h) 32%,transparent)}
+        .md-mh-pill i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--md-h)}
         .md-mh-bar{display:flex;height:8px;border-radius:999px;overflow:hidden;background:${t.colorFillSecondary}}
         .md-mh-bar span{display:block;height:100%}
-        .md-mh-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:12px;border-top:1px solid ${t.colorBorderSecondary}}
+        .md-mh-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;padding-top:12px;border-top:1px solid ${t.colorBorderSecondary}}
         .md-mh-metrics div{display:grid;gap:2px;min-width:0}
-        .md-mh-metrics strong{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .md-mh-metrics .md-mh-wide{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 10px}
+        .md-mh-metrics strong{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
       `}</style>
       <div className="md-mh-tools">
         <Select aria-label="Department" value={department} onChange={setDepartment} style={{ minWidth: 220 }}
@@ -117,14 +123,14 @@ export function MachineHealthGrid({ machines, open, watchlist, inspect }: {
             return (
               <button key={m.machineId} type="button" className="md-mh" onClick={() => inspect(m.machineId)}
                 aria-label={`${m.code || m.name}, ${pill}. Open maintenance history.`}>
-                <div className="md-mh-head">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="md-mh-code">{m.code || m.name}</div>
-                    <small className="md-clip">{m.code && m.name !== m.code ? `${m.name} · ` : ''}{m.department}</small>
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <div className="md-mh-head">
+                    <span className="md-mh-code">{m.code || m.name}</span>
+                    <span className="md-mh-pill" style={{ '--md-h': healthColor[m.health] } as React.CSSProperties}><i aria-hidden />{pill}</span>
                   </div>
-                  <span className="md-mh-pill" style={{ '--md-h': healthColor[m.health] } as React.CSSProperties}><i aria-hidden />{pill}</span>
+                  <small>{m.code && m.name !== m.code ? `${m.name} · ` : ''}{m.department}</small>
                 </div>
-                <div style={{ display: 'grid', gap: 6 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6 }}>
                   <div className="md-between" style={{ gap: 8 }}>
                     <span className="md-label">Availability</span>
                     <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{avail == null ? '—' : `${fmt(avail, 1)}%`}</strong>
@@ -138,12 +144,12 @@ export function MachineHealthGrid({ machines, open, watchlist, inspect }: {
                       </>}
                     </div>
                   </Tooltip>
-                  {m.plan && <small className="md-clip">{m.plan}</small>}
+                  {m.plan && <small>{m.plan}</small>}
                 </div>
                 <div className="md-mh-metrics">
                   <div><span className="md-label">MTTR</span><strong>{hours(m.mttr)}</strong></div>
                   <div><span className="md-label">MTBF</span><strong>{hours(m.mtbf)}</strong></div>
-                  <div>
+                  <div className="md-mh-wide">
                     <span className="md-label">Breakdowns / Cost</span>
                     <strong>{fmt(m.breakdowns, 0)} · {shortPkr(m.partsCost)}</strong>
                   </div>
