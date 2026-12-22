@@ -524,8 +524,14 @@ const PurchaseRequisitionManagement: React.FC = () => {
     try {
       const res = await apiService.get<any>(`/procurement/requisitions/${record.id}`);
       const pr = res?.data || record;
+      // The division and store are saved as note tags, and the store on the lines.
+      const divisionName = String(pr.notes || '').match(/\[Division:\s*([^\]]+)\]/i)?.[1].trim().toLowerCase();
+      const lineStores = new Set<string>((pr.lines || []).map((l: any) => l.warehouseId));
+      const [lineStore] = lineStores;
       form.setFieldsValue({
         ...pr,
+        divisionId: pr.divisionId || formDivisions.find((d) => d.name.toLowerCase() === divisionName)?.id,
+        warehouseId: pr.warehouseId || (lineStores.size === 1 && formWarehouses.some((w) => w.id === lineStore) ? lineStore : undefined),
         notes: withoutNoteTags(pr.notes),
         requestedDeliveryDate: pr.requestedDeliveryDate ? dayjs(pr.requestedDeliveryDate) : undefined,
         expectedEtd: pr.expectedEtd ? dayjs(pr.expectedEtd) : undefined,
@@ -543,6 +549,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
           uomCode: l.uom?.code || l.uomCode,
           rate: Number(l.estimatedUnitPrice || l.unitPrice || 0),
           lineTotal: Number(l.estimatedTotalPrice || l.estimatedAmount || 0),
+          saved: { itemId: l.itemId, supplierId: l.supplierId || undefined, notes: l.notes || undefined },
         })));
       }
     } catch {
@@ -634,6 +641,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
           quantity: Number(l.quantity || 0),
           estimatedUnitPrice: Number(l.rate || 0),
           warehouseId: targetWarehouseId,
+          ...(l.saved?.itemId === l.itemId && { supplierId: l.saved?.supplierId, notes: l.saved?.notes }),
           justification: l.itemName || l.itemCode || undefined,
           requiredDate: values.requestedDeliveryDate ? dayjs(values.requestedDeliveryDate).format('YYYY-MM-DD') : undefined,
         })),
@@ -1938,6 +1946,12 @@ const PurchaseRequisitionManagement: React.FC = () => {
                                 Code: {r.item.itemCode}
                               </div>
                             )}
+                            {r.supplierId && (
+                              <div style={{ fontSize: 12, color: token.colorText }}>
+                                Suggested supplier: {suppliersList.find((s: any) => s.id === r.supplierId)?.name || 'Not in the active supplier list'}
+                              </div>
+                            )}
+                            {r.notes && <div style={{ fontSize: 12, color: token.colorTextSecondary }}>{r.notes}</div>}
                           </div>
                         ),
                       },
@@ -1994,11 +2008,12 @@ const PurchaseRequisitionManagement: React.FC = () => {
                     ]}
                     summary={(pageData) => {
                       let totalAmount = 0;
-                      let totalQty = 0;
+                      const unitTotals = new Map<string, number>();
                       pageData.forEach((r: any) => {
                         const rowTotal = Number(r.estimatedTotalPrice || (Number(r.quantity || 0) * Number(r.estimatedUnitPrice || 0)));
                         totalAmount += rowTotal;
-                        totalQty += Number(r.quantity || 0);
+                        const unit = r.uom?.code || r.uomCode || 'PCS';
+                        unitTotals.set(unit, (unitTotals.get(unit) || 0) + Number(r.quantity || 0));
                       });
                       return (
                         <Table.Summary.Row style={{ background: token.colorFillAlter, fontWeight: 700 }}>
@@ -2007,7 +2022,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={1} align="right">
                             <span style={{ color: token.colorPrimaryText, fontSize: 14 }}>
-                              {totalQty.toLocaleString()}
+                              {Array.from(unitTotals, ([unit, qty]) => `${qty.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${unit}`).join(' · ')}
                             </span>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={2} colSpan={2} align="right">

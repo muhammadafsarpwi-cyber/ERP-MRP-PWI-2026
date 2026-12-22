@@ -24,6 +24,7 @@ import { GoodsReceiptService } from './services/goods-receipt.service';
 import { PurchaseReturnService } from './services/purchase-return.service';
 import { PurchaseInvoiceService } from './services/purchase-invoice.service';
 import { AutomatedPrEngineService } from './services/automated-pr-engine.service';
+import { StoreReorderService } from './services/store-reorder.service';
 import { SupplierController } from './controllers/supplier.controller';
 import { PurchaseRequisitionController } from './controllers/purchase-requisition.controller';
 import { RfqController } from './controllers/rfq.controller';
@@ -33,6 +34,7 @@ import { GoodsReceiptController } from './controllers/goods-receipt.controller';
 import { PurchaseReturnController } from './controllers/purchase-return.controller';
 import { PurchaseInvoiceController } from './controllers/purchase-invoice.controller';
 import { AutomatedPrController } from './controllers/automated-pr.controller';
+import { StoreReorderController } from './controllers/store-reorder.controller';
 import { AuthModule } from '../auth/auth.module';
 import { PermissionModule } from '../permission/permission.module';
 import { UserModule } from '../user/user.module';
@@ -70,6 +72,7 @@ import { InventoryModule } from '../inventory/inventory.module';
     PurchaseReturnController,
     PurchaseInvoiceController,
     AutomatedPrController,
+    StoreReorderController,
   ],
   providers: [
     SupplierService,
@@ -81,6 +84,7 @@ import { InventoryModule } from '../inventory/inventory.module';
     PurchaseReturnService,
     PurchaseInvoiceService,
     AutomatedPrEngineService,
+    StoreReorderService,
     SupplierLedgerService,
     ProcurementAuditInterceptor,
   ],

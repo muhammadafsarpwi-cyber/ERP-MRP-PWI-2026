@@ -48,6 +48,8 @@ import {
   FileExcelOutlined,
   WhatsAppOutlined,
   DownOutlined,
+  TeamOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import ArAdminActions from '../../components/sales/ArAdminActions';
 import type { ColumnsType } from 'antd/es/table';
@@ -58,6 +60,9 @@ import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { NON_STORE_ITEM_TYPES } from '../../utils/storeItemScope';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreFilterBar from './components/StoreFilterBar';
+import PartyBadges from './components/reorder/PartyBadges';
+import StoreItemSheet, { type StoreItemLevels, type StoreItemSheetRecord } from './components/reorder/StoreItemSheet';
+import { fetchItemLinks, fetchParties, partyLabel, UNLINKED, type ItemLink, type Parties } from './components/reorder/reorderData';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 import {
   printStoreItemsReport,
@@ -107,6 +112,9 @@ interface Store {
 }
 
 const EXCLUDED_MANUFACTURING_TYPES = NON_STORE_ITEM_TYPES;
+
+const matchesParty = (id: string | undefined, filter: string | undefined) =>
+  !filter || (filter === UNLINKED ? !id : id === filter);
 
 interface ItemDetail {
   id: string;
@@ -215,7 +223,14 @@ const StoreItems: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [stockHealthFilter, setStockHealthFilter] = useState<'ALL' | 'HEALTHY' | 'LOW' | 'OUT'>('ALL');
+  const [supplierFilter, setSupplierFilter] = useState<string | undefined>();
+  const [customerFilter, setCustomerFilter] = useState<string | undefined>();
   const [exporting, setExporting] = useState<boolean>(false);
+
+  // Optional preferred supplier / linked customer per item. null while the links are not loaded.
+  const [itemLinks, setItemLinks] = useState<Map<string, ItemLink> | null>(null);
+  const [parties, setParties] = useState<Parties>({ suppliers: [], customers: [] });
+  const [sheetItem, setSheetItem] = useState<StoreItemSheetRecord | null>(null);
 
   // Data & loading states
   const [items, setItems] = useState<StoreItemRecord[]>([]);
@@ -339,6 +354,16 @@ const StoreItems: React.FC = () => {
   useEffect(() => {
     loadInitialLookups();
   }, [loadInitialLookups]);
+
+  const loadLinks = useCallback(async () => {
+    const [links, people] = await Promise.allSettled([fetchItemLinks(), fetchParties()]);
+    setItemLinks(links.status === 'fulfilled' ? links.value : null);
+    if (people.status === 'fulfilled') setParties(people.value);
+  }, []);
+
+  useEffect(() => {
+    void loadLinks();
+  }, [loadLinks]);
 
   // 2. Cascaded filtered lists (strictly Store-related Sections & Departments)
   const storeLinkedSectionIds = useMemo(() => {
@@ -488,6 +513,8 @@ const StoreItems: React.FC = () => {
     setCategoryFilter('ALL');
     setStatusFilter('ALL');
     setStockHealthFilter('ALL');
+    setSupplierFilter(undefined);
+    setCustomerFilter(undefined);
   };
 
   const getItemStockHealth = useCallback((item: StoreItemRecord): 'OUT' | 'LOW' | 'HEALTHY' => {
@@ -538,6 +565,10 @@ const StoreItems: React.FC = () => {
         if (statusFilter !== 'ALL' && item.status !== statusFilter) {
           return false;
         }
+        const link = itemLinks?.get(item.itemId);
+        if (!matchesParty(link?.preferredSupplier?.id, supplierFilter) || !matchesParty(link?.linkedCustomer?.id, customerFilter)) {
+          return false;
+        }
         if (!searchText.trim()) return true;
 
         const q = searchText.toLowerCase().trim();
@@ -558,7 +589,9 @@ const StoreItems: React.FC = () => {
           bin.includes(q) ||
           rack.includes(q) ||
           shelf.includes(q) ||
-          loc.includes(q)
+          loc.includes(q) ||
+          Boolean(link?.preferredSupplier?.name.toLowerCase().includes(q)) ||
+          Boolean(link?.linkedCustomer?.name.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => {
@@ -571,7 +604,7 @@ const StoreItems: React.FC = () => {
         const codeB = (b.item?.itemCode || itemMasterMap.get(b.itemId)?.itemCode || '').toLowerCase();
         return codeA.localeCompare(codeB);
       });
-  }, [items, searchText, categoryFilter, statusFilter, itemMasterMap]);
+  }, [items, searchText, categoryFilter, statusFilter, itemMasterMap, itemLinks, supplierFilter, customerFilter]);
 
   const kpiMetrics = useMemo(() => {
     let healthyCount = 0;
@@ -645,6 +678,14 @@ const StoreItems: React.FC = () => {
             : 'Out of Stock';
       activeFilters.push(`Stock Health: ${lbl}`);
     }
+    if (supplierFilter) {
+      const name = parties.suppliers.find((p) => p.id === supplierFilter)?.name;
+      activeFilters.push(`Preferred Supplier: ${supplierFilter === UNLINKED ? 'None' : name || supplierFilter}`);
+    }
+    if (customerFilter) {
+      const name = parties.customers.find((p) => p.id === customerFilter)?.name;
+      activeFilters.push(`Linked Customer: ${customerFilter === UNLINKED ? 'None' : name || customerFilter}`);
+    }
     if (searchText.trim()) {
       activeFilters.push(`Search: "${searchText.trim()}"`);
     }
@@ -704,6 +745,9 @@ const StoreItems: React.FC = () => {
     categoryFilter,
     statusFilter,
     stockHealthFilter,
+    supplierFilter,
+    customerFilter,
+    parties,
     searchText,
     itemMasterMap,
     getItemCostPrice,
@@ -852,6 +896,31 @@ const StoreItems: React.FC = () => {
     }
   };
 
+  const openSheet = (record: StoreItemRecord) => {
+    const master = itemMasterMap.get(record.itemId);
+    const category = record.item?.categoryName || master?.categoryName || record.item?.itemType || master?.itemType;
+    const storeId = selectedStoreId || record.storeId || undefined;
+    setSheetItem({
+      itemId: record.itemId,
+      itemCode: record.item?.itemCode || master?.itemCode || record.itemId,
+      itemName: record.item?.name || master?.name || record.item?.itemCode || 'Store item',
+      uomCode: record.item?.uomCode || master?.uomCode,
+      category: category ? String(category).replace(/_/g, ' ') : undefined,
+      storeId,
+      storeName: stores.find((s) => s.id === storeId)?.storeName,
+      locationDetail: record.locationDetail === 'Auto-linked from Item Master / Ledger' ? null : record.locationDetail,
+      minimumStock: Number(record.minimumStock || 0),
+      reorderLevel: Number(record.reorderLevel || 0),
+      maximumStock: Number(record.maximumStock || 0),
+    });
+  };
+
+  const handleLevelsSaved = (itemId: string, levels: StoreItemLevels) => {
+    const apply = (list: StoreItemRecord[]) => list.map((r) => (r.itemId === itemId ? { ...r, ...levels } : r));
+    setItems(apply);
+    setAllGeneralItems(apply);
+  };
+
   const columns: ColumnsType<StoreItemRecord> = [
     {
       title: '#',
@@ -918,6 +987,15 @@ const StoreItems: React.FC = () => {
         ) : (
           <Text type="secondary" style={{ fontSize: 12 }}>—</Text>
         );
+      },
+    },
+    {
+      title: 'Supplier & Customer',
+      key: 'parties',
+      width: 220,
+      render: (_: any, record: StoreItemRecord) => {
+        const link = itemLinks?.get(record.itemId);
+        return <PartyBadges supplier={link?.preferredSupplier} customer={link?.linkedCustomer} />;
       },
     },
     {
@@ -1136,7 +1214,7 @@ const StoreItems: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 150,
+      width: 210,
       align: 'center',
       render: (_: any, record: StoreItemRecord) => {
         const master = itemMasterMap.get(record.itemId);
@@ -1145,6 +1223,11 @@ const StoreItems: React.FC = () => {
         const inactive = String(record.status || '').toUpperCase() === 'INACTIVE';
         return (
           <Space size={4}>
+            {can('store.item.update') && (
+              <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openSheet(record)}>
+                Edit
+              </Button>
+            )}
             <Button
               type="link"
               size="small"
@@ -1231,6 +1314,7 @@ const StoreItems: React.FC = () => {
               icon={<ReloadOutlined />}
               onClick={() => {
                 loadInitialLookups();
+                void loadLinks();
                 if (selectedStoreId) loadItems(selectedStoreId);
               }}
               loading={lookupsLoading || loading}
@@ -1531,6 +1615,30 @@ const StoreItems: React.FC = () => {
               ],
               value: statusFilter === 'ALL' ? undefined : statusFilter,
             },
+            {
+              key: 'supplier',
+              label: 'Preferred Supplier',
+              icon: <TeamOutlined />,
+              allLabel: 'All Suppliers',
+              options: [
+                { value: UNLINKED, label: 'No preferred supplier' },
+                ...parties.suppliers.map((p) => ({ value: p.id, label: partyLabel(p) })),
+              ],
+              value: supplierFilter,
+              disabled: !itemLinks,
+            },
+            {
+              key: 'customer',
+              label: 'Linked Customer',
+              icon: <UserOutlined />,
+              allLabel: 'All Customers',
+              options: [
+                { value: UNLINKED, label: 'No linked customer' },
+                ...parties.customers.map((p) => ({ value: p.id, label: partyLabel(p) })),
+              ],
+              value: customerFilter,
+              disabled: !itemLinks,
+            },
           ]}
           search={{
             label: 'Search',
@@ -1543,6 +1651,8 @@ const StoreItems: React.FC = () => {
             setSelectedDepartmentId(values.departmentId);
             setCategoryFilter(values.category || 'ALL');
             setStatusFilter(values.status || 'ALL');
+            setSupplierFilter(values.supplier);
+            setCustomerFilter(values.customer);
             setSearchText(text);
           }}
         />
@@ -1622,6 +1732,16 @@ const StoreItems: React.FC = () => {
           />
         </Card>
       </div>
+
+      <StoreItemSheet
+        record={sheetItem}
+        link={sheetItem ? itemLinks?.get(sheetItem.itemId) : undefined}
+        linksReady={itemLinks !== null}
+        parties={parties}
+        onClose={() => setSheetItem(null)}
+        onLevelsSaved={handleLevelsSaved}
+        onLinkSaved={(link) => setItemLinks((current) => new Map(current ?? []).set(link.itemId, link))}
+      />
 
       <StoreMaterialLifecycleModal
         open={Boolean(lifecycleItem)}

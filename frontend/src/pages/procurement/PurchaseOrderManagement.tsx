@@ -1281,12 +1281,23 @@ const PurchaseOrderManagement: React.FC = () => {
         );
         if (found) matchedWarehouseId = found.id;
       }
+      const prLines: any[] = Array.isArray(pr.lines) ? pr.lines : [];
+      if (!matchedWarehouseId && prLines.length && prLines.every((l) => l.warehouseId === prLines[0].warehouseId)) {
+        matchedWarehouseId = warehouses.find((w) => w.id === prLines[0].warehouseId)?.id;
+      }
 
       const updates: any = {};
       if (matchedDivisionId) {
         updates.divisionId = matchedDivisionId;
         const chosen = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
         if (!inDivision(chosen, matchedDivisionId, formDivisions)) updates.supplierId = undefined;
+      }
+      // Fill the supplier only when every line suggests the same one. Mixed or open lines stay for quotation.
+      const suggested = prLines.length > 0 && prLines.every((l) => l.supplierId === prLines[0].supplierId)
+        ? suppliers.find((s) => s.id === prLines[0].supplierId) : undefined;
+      const keepsSupplier = !('supplierId' in updates) && form.getFieldValue('supplierId');
+      if (suggested && !keepsSupplier && inDivision(suggested, matchedDivisionId, formDivisions)) {
+        updates.supplierId = suggested.id;
       }
       if (matchedWarehouseId) {
         updates.warehouseId = matchedWarehouseId;

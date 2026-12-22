@@ -51,7 +51,7 @@ const KPI_PATHS: Record<string, string> = {
   pendingManagerApprovals: '/store/pending-approvals',
   pendingGmApprovals: '/store/pending-approvals',
   pendingReceipts: '/store/material-receipts',
-  overdueDeliveries: '/store/low-stock',
+  overdueDeliveries: '/store/low-stock?view=queue',
 };
 
 const sectionCardTitle = (title: string, subtitle?: string) => (

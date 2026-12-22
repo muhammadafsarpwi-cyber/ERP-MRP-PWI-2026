@@ -25,7 +25,7 @@ interface ReportCard {
 
 const REPORTS: ReportCard[] = [
   { title: 'Pending Approvals', description: 'Items awaiting approval', icon: <ClockCircleOutlined />, path: '/store/pending-approvals', color: '#ff4d4f', critical: true },
-  { title: 'Replenishment Queue', description: 'Low stock items to reorder', icon: <BarChartOutlined />, path: '/store/low-stock', color: '#fa541c', critical: true },
+  { title: 'Replenishment Queue', description: 'Low stock items to reorder', icon: <BarChartOutlined />, path: '/store/low-stock?view=queue', color: '#fa541c', critical: true },
   { title: 'Stock Balance', description: 'Current stock levels per store', icon: <InboxOutlined />, path: '/store/stock-balance', color: '#52c41a' },
   { title: 'Material Requests', description: 'All requests and fulfillment', icon: <FileTextOutlined />, path: '/store/material-requests', color: '#1890ff' },
   { title: 'Store Issue Notes (SIN)', description: 'Issued from store', icon: <ArrowUpOutlined />, path: '/store/material-issues', color: '#f5222d' },

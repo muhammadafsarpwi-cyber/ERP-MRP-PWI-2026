@@ -28,7 +28,11 @@ interface RequisitionItem {
 }
 
 /** `catalogRate` is the item master rate, which is always held in PKR. */
-export type RequisitionLine = ERPLine & { catalogRate?: number };
+export type RequisitionLine = ERPLine & {
+  catalogRate?: number;
+  /** Supplier suggestion and note saved with the line. They apply only while the line keeps this item. */
+  saved?: { itemId: string; supplierId?: string; notes?: string };
+};
 
 interface Props {
   companyId: string;
