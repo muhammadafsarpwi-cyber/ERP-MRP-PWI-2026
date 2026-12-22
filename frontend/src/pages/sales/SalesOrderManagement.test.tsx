@@ -205,13 +205,17 @@ describe('SalesOrderManagement — workflow action safety & Admin Revert to Proc
     fireEvent.click(revertButtons[0]);
 
     await screen.findByText(/Administrator Recovery: Undo Premature Delivery Status/i);
+    // A revert is audited, so it needs a written reason
+    fireEvent.change(screen.getByPlaceholderText(/Explain why this action is being taken/i), {
+      target: { value: 'Delivered by mistake, dispatch still open' },
+    });
     const confirmBtn = await screen.findByRole('button', { name: /Yes, Revert to Processing/i });
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
       expect(mockedApi.patch).toHaveBeenCalledWith(
         '/sales/orders/514969ab-af01-4981-ad78-19f8eaa880c1/revert-delivery',
-        {},
+        expect.objectContaining({ reason: 'Delivered by mistake, dispatch still open' }),
       );
     });
   });

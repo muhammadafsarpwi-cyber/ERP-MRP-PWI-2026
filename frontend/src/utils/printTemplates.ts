@@ -784,6 +784,7 @@ export function printPurchaseOrderDocument(po: any): void {
 export function printSalesOrderDocument(order: any): void {
   if (!order) return;
   const items = order.items || order.lines || [];
+  const currency = String(order.currency || 'PKR').toUpperCase();
   const custName = order.customer?.companyName || order.customer?.name || order.companyName || 'Valued Customer';
   const custCode = order.customer?.customerCode || 'N/A';
 
@@ -842,8 +843,8 @@ export function printSalesOrderDocument(order: any): void {
           <th>#</th>
           <th>Product Description</th>
           <th>Quantity</th>
-          <th>Unit Price (PKR)</th>
-          <th>Line Total (PKR)</th>
+          <th>Unit Price (${currency})</th>
+          <th>Line Total (${currency})</th>
         </tr>
       </thead>
       <tbody>
@@ -855,15 +856,15 @@ export function printSalesOrderDocument(order: any): void {
       <table class="totals-table">
         <tr>
           <td class="total-label">Subtotal:</td>
-          <td class="total-val">Rs ${formatDecimal(order.subtotal || 0)}</td>
+          <td class="total-val">${currency} ${formatDecimal(order.subtotal || 0)}</td>
         </tr>
         <tr>
           <td class="total-label">Sales Tax:</td>
-          <td class="total-val">Rs ${formatDecimal(order.taxAmount || 0)}</td>
+          <td class="total-val">${currency} ${formatDecimal(order.taxAmount || 0)}</td>
         </tr>
         <tr class="grand-total">
           <td class="total-label">Total Amount:</td>
-          <td class="total-val">Rs ${formatDecimal(order.totalAmount || 0)}</td>
+          <td class="total-val">${currency} ${formatDecimal(order.totalAmount || 0)}</td>
         </tr>
       </table>
     </div>
@@ -876,7 +877,7 @@ export function printSalesOrderDocument(order: any): void {
     ${printFooterHtml('salesOrder', 'text-align: center; margin-top: 18px; font-size: 9.5px; color: #64748b;')}
   `;
 
-  printHtmlContent(`Sales Order - ${order.orderNumber || 'Print'}`, bodyHtml);
+  printHtmlContent(`Sales Order Confirmation (SOC) - ${order.orderNumber || 'Print'}`, bodyHtml);
 }
 
 // 3. SALES DELIVERY NOTE / CHALLAN PRINT

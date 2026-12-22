@@ -1,17 +1,15 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Alert, Table, Button, Form, Input, Select, App, InputNumber, Row, Col, Descriptions,
-  Divider, Tooltip, Tag, Modal, Badge, Checkbox, theme,
+  Alert, App, Button, Checkbox, Col, DatePicker, Descriptions, Divider, Dropdown, Form, Input, InputNumber,
+  Modal, Pagination, Row, Select, Table, Tag, Tooltip, theme,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
-  PlusOutlined, EditOutlined, SearchOutlined, EyeOutlined, CheckOutlined, CarOutlined,
-  StopOutlined, ReloadOutlined, FileExcelOutlined, PrinterOutlined, FilterOutlined,
-  CloseCircleOutlined, UserOutlined, BarcodeOutlined, CalendarOutlined,
-  ShoppingCartOutlined, DollarOutlined, CheckCircleOutlined, BuildOutlined,
-  BranchesOutlined, SendOutlined, DownOutlined, UpOutlined, ApartmentOutlined,
-  DatabaseOutlined, CloseOutlined, ClearOutlined, AppstoreOutlined, ClockCircleOutlined,
-  RightCircleOutlined, WhatsAppOutlined, RollbackOutlined,
+  BuildOutlined, CheckCircleOutlined, CheckOutlined, DatabaseOutlined, DeleteOutlined, DownloadOutlined,
+  EditOutlined, EyeOutlined, FileExcelOutlined, FilePdfOutlined, FilterOutlined, MoreOutlined, PlusOutlined,
+  PrinterOutlined, ReloadOutlined, RollbackOutlined, SendOutlined, ShoppingCartOutlined, StopOutlined,
+  WhatsAppOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
@@ -30,8 +28,20 @@ import { usePermission } from '../../hooks/usePermission';
 import dayjs from 'dayjs';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
+import {
+  StatusView, STATUS_VIEWS, buildSalesOrderReport, inStatuses, isCancelled, normalizeSalesUomCode, resolveOrderLineUom,
+  summarizeSalesOrderKpis,
+} from './salesOrderRegister.util';
+import {
+  OrderItemsTable, OrderStatusTag, QuantityCell, SalesOrderDetail, SalesOrderOverview, SocNumberCell, StatusPills,
+  formatOrderDate, useSocVars,
+} from './SalesOrderRegisterParts';
+import {
+  SalesAnalyticsReport, exportSalesAnalyticsExcel, exportSalesAnalyticsPdf, printSalesAnalyticsReport,
+} from './salesAnalyticsExport';
+import { SA_TABLE_EXPANDABLE } from './salesAnalyticsUi';
 import './SalesInvoiceManagement.css';
-import { printSalesOrderDocument, printTableList, printLoadingAdviceSlip } from '../../utils/printTemplates';
+import { printSalesOrderDocument, printLoadingAdviceSlip } from '../../utils/printTemplates';
 import {
   getCompanyName,
   openWhatsAppWithTemplate,
@@ -39,6 +49,8 @@ import {
 
 dayjs.extend(isSameOrBefore);
 dayjs.extend(isSameOrAfter);
+
+export { normalizeSalesUomCode, resolveDivisionDefaultUom, resolveOrderLineUom, resolveOrderUomLabel, summarizeSalesOrderKpis } from './salesOrderRegister.util';
 
 interface SalesOrder {
   id: string;
@@ -113,144 +125,30 @@ interface SalesOrder {
   }>;
 }
 
-const STATUS_OPTIONS = ['All statuses', 'Draft', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Closed', 'Cancelled'];
+const STATUS_OPTIONS = ['Draft', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Closed', 'Cancelled'];
+
+/** The orders API returns at most 500 rows a page. */
+const SUMMARY_PAGE_SIZE = 500;
+
+interface OrderFilters {
+  search?: string;
+  divisionId?: string;
+  currency?: string;
+  customerId?: string;
+  status?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}
+const NO_FILTERS: OrderFilters = {};
+
+/** Query parameters for everything but the status, which the pills also control. */
+const filterParams = ({ status: _status, ...rest }: OrderFilters): Record<string, string> =>
+  Object.fromEntries(Object.entries(rest).filter(([, value]) => Boolean(value))) as Record<string, string>;
 
 export interface ResolvedOrderCustomer {
   name: string;
   code: string;
   displayWithCode: string;
-}
-
-export function normalizeSalesUomCode(raw?: string | null): string {
-  const cleaned = String(raw || '').trim().toUpperCase();
-  if (!cleaned) return '';
-  if (cleaned === 'METER' || cleaned === 'METERS' || cleaned === 'MTR' || cleaned === 'MTRS') return 'M';
-  if (cleaned === 'GROSS') return 'GRS';
-  if (cleaned === 'KILOGRAM' || cleaned === 'KILOGRAMS' || cleaned === 'KGS') return 'KG';
-  return cleaned;
-}
-
-export function resolveDivisionDefaultUom(
-  division?: { divisionCode?: string; name?: string } | null,
-): string {
-  if (!division) return '';
-  const code = String(division.divisionCode || '').trim().toUpperCase();
-  const name = String(division.name || '').trim().toLowerCase();
-  if (code.includes('CCD') || name.includes('control cable') || name.includes('cable')) return 'M';
-  if (code.includes('SPI') || name.includes('spoke')) return 'GRS';
-  if (code.includes('WRD') || name.includes('wire')) return 'KG';
-  return '';
-}
-
-export function resolveOrderLineUom(
-  item: any,
-  division?: { divisionCode?: string; name?: string } | null,
-): string {
-  const fromItem = normalizeSalesUomCode(
-    item?.uom?.code ||
-    item?.uomCode ||
-    item?.item?.salesUom?.code ||
-    item?.item?.baseUom?.code,
-  );
-  if (fromItem) return fromItem;
-  return resolveDivisionDefaultUom(division) || 'Units';
-}
-
-export function resolveOrderUomLabel(
-  record: { divisionId?: string | null; division?: { id?: string; divisionCode?: string; name?: string } | null; items?: any[] } | null | undefined,
-  divisionsList: Array<{ id: string; divisionCode: string; name: string }> = [],
-): string {
-  if (!record) return 'Units';
-  const div = record.division || divisionsList.find((d) => d.id === record.divisionId) || null;
-  const items = record.items || [];
-  const uoms = Array.from(
-    new Set(items.map((it: any) => resolveOrderLineUom(it, div)).filter(Boolean)),
-  );
-  if (uoms.length === 1) return uoms[0];
-  if (uoms.length > 1) return uoms.join('/');
-  return resolveDivisionDefaultUom(div) || 'Units';
-}
-
-export interface UomKpiBucket {
-  uom: string;
-  demand: number;
-  delivered: number;
-  remaining: number;
-}
-
-export interface SalesOrderKpiSummary {
-  totalOrdersCount: number;
-  totalDemandQty: number;
-  totalDeliveredQty: number;
-  remainingBalanceQty: number;
-  dispatchPercentage: string;
-  balancePercentage: string;
-  totalGrossAmount: number;
-  primaryUom: string;
-  isMixedUom: boolean;
-  uomBuckets: UomKpiBucket[];
-}
-
-export function summarizeSalesOrderKpis(
-  orders: Array<Pick<SalesOrder, 'totalAmount' | 'divisionId' | 'division' | 'items'>>,
-  divisionsList: Array<{ id: string; divisionCode: string; name: string }> = [],
-  activeDivisionId?: string,
-  totalCount?: number,
-): SalesOrderKpiSummary {
-  const list = orders || [];
-  const totalOrdersCount = totalCount || list.length;
-  const activeDivision = activeDivisionId
-    ? divisionsList.find((d) => d.id === activeDivisionId) || null
-    : null;
-
-  let totalDemandQty = 0;
-  let totalDeliveredQty = 0;
-  let totalGrossAmount = 0;
-  const bucketMap = new Map<string, UomKpiBucket>();
-
-  list.forEach((ord) => {
-    totalGrossAmount += Number(ord.totalAmount || 0);
-    const ordDiv = ord.division || divisionsList.find((d) => d.id === ord.divisionId) || activeDivision;
-    const items = ord.items || [];
-    items.forEach((it: any) => {
-      const demand = Number(it.quantity || it.orderedQuantity || 0);
-      const delivered = Number(it.deliveredQuantity ?? it.shippedQuantity ?? 0);
-      const remaining = Math.max(0, demand - delivered);
-      totalDemandQty += demand;
-      totalDeliveredQty += delivered;
-
-      const uom = resolveOrderLineUom(it, ordDiv);
-      const existing = bucketMap.get(uom) || { uom, demand: 0, delivered: 0, remaining: 0 };
-      existing.demand += demand;
-      existing.delivered += delivered;
-      existing.remaining += remaining;
-      bucketMap.set(uom, existing);
-    });
-  });
-
-  const uomBuckets = Array.from(bucketMap.values()).sort((a, b) => b.demand - a.demand);
-  const isMixedUom = uomBuckets.length > 1;
-  const primaryUom =
-    uomBuckets.length >= 1
-      ? uomBuckets[0].uom
-      : resolveDivisionDefaultUom(activeDivision) || 'Units';
-
-  const remainingBalanceQty = Math.max(0, totalDemandQty - totalDeliveredQty);
-  const dispatchPercentage = totalDemandQty > 0 ? ((totalDeliveredQty / totalDemandQty) * 100).toFixed(1) : '0.0';
-  const balancePercentage = totalDemandQty > 0 ? ((remainingBalanceQty / totalDemandQty) * 100).toFixed(1) : '100.0';
-
-  return {
-    totalOrdersCount,
-    totalDemandQty,
-    totalDeliveredQty,
-    remainingBalanceQty,
-    dispatchPercentage,
-    balancePercentage,
-    totalGrossAmount,
-    primaryUom,
-    isMixedUom,
-    uomBuckets,
-  };
 }
 
 export function resolveSalesOrderCustomer(
@@ -390,7 +288,6 @@ export interface ChangeDiffItem {
   field: string;
   oldVal: string;
   newVal: string;
-  color?: string;
 }
 
 export function computeOrderChanges(
@@ -408,14 +305,14 @@ export function computeOrderChanges(
   const rawNewSoc = values.socNumber ? String(values.socNumber).trim() : '';
   const newSoc = rawNewSoc ? (rawNewSoc.toUpperCase().startsWith('SOC-') ? rawNewSoc : `SOC-${rawNewSoc}`) : oldSoc;
   if (oldSoc !== newSoc && rawNewSoc) {
-    diffs.push({ field: 'SOC Number', oldVal: oldSoc, newVal: newSoc, color: '#2563eb' });
+    diffs.push({ field: 'SOC Number', oldVal: oldSoc, newVal: newSoc });
   }
 
   // 1b. Customer PO #
   const oldPo = (original.customerPo || '').trim() || '-';
   const newPo = (values.customerPo ? String(values.customerPo).trim() : '') || '-';
   if (oldPo !== newPo) {
-    diffs.push({ field: 'Customer PO #', oldVal: oldPo, newVal: newPo, color: '#0284c7' });
+    diffs.push({ field: 'Customer PO #', oldVal: oldPo, newVal: newPo });
   }
 
   // 2. Customer
@@ -426,7 +323,6 @@ export function computeOrderChanges(
       field: 'Customer',
       oldVal: oldC?.name || oldC?.companyName || original.customer?.companyName || original.customer?.name || 'Previous Customer',
       newVal: newC?.name || newC?.companyName || 'New Customer',
-      color: '#059669',
     });
   }
 
@@ -438,7 +334,6 @@ export function computeOrderChanges(
       field: 'Division',
       oldVal: oldD?.name || original.division?.name || 'None',
       newVal: newD?.name || 'New Division',
-      color: '#7c3aed',
     });
   }
 
@@ -475,9 +370,8 @@ export function computeOrderChanges(
   if (Math.abs(oldTotal - newTotal) > 1) {
     diffs.push({
       field: 'Total Amount',
-      oldVal: `PKR ${oldTotal.toLocaleString()}`,
-      newVal: `PKR ${Math.round(newTotal).toLocaleString()}`,
-      color: '#059669',
+      oldVal: `${original.currency || 'PKR'} ${formatNumber(oldTotal)}`,
+      newVal: `${values.currency || original.currency || 'PKR'} ${formatNumber(newTotal)}`,
     });
   }
 
@@ -485,7 +379,7 @@ export function computeOrderChanges(
 }
 
 const SalesOrderManagement: React.FC = () => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { can, canAny, isAdmin } = usePermission();
   const navigate = useNavigate();
   const canCreate = can('sales.orders.create');
@@ -504,18 +398,19 @@ const SalesOrderManagement: React.FC = () => {
   const [sortBy, setSortBy] = useState<'orderDate' | 'orderNumber' | 'division' | 'customer' | 'totalQty' | 'totalAmount'>('orderNumber');
   const [sortOrder, setSortOrder] = useState<'ASC' | 'DESC'>('ASC');
 
-  // Chevron Process filter state
-  const [activeChevron, setActiveChevron] = useState<string>('ALL');
+  const [statusView, setStatusView] = useState<StatusView>('ALL');
 
-  // Filter States
-  const [filterDivision, setFilterDivision] = useState<string | undefined>(undefined);
-  const [filterCurrency, setFilterCurrency] = useState<string | undefined>(undefined);
-  const [filterCustomer, setFilterCustomer] = useState<string | undefined>(undefined);
-  const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
-  const [filterDateFrom, setFilterDateFrom] = useState<string | undefined>(undefined);
-  const [filterDateTo, setFilterDateTo] = useState<string | undefined>(undefined);
-  const [filtersCollapsed, setFiltersCollapsed] = useState<boolean>(true);
-  const [search, setSearch] = useState('');
+  // Filters are edited as a draft and queried only once applied.
+  const [draft, setDraft] = useState<OrderFilters>(NO_FILTERS);
+  const [applied, setApplied] = useState<OrderFilters>(NO_FILTERS);
+  const [searchText, setSearchText] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  /** All orders matching the applied filters (see loadSummary). */
+  const [matching, setMatching] = useState<SalesOrder[]>([]);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [summaryFailed, setSummaryFailed] = useState(false);
+  const socVars = useSocVars();
 
   // Modals
   const [modalVisible, setModalVisible] = useState(false);
@@ -624,7 +519,6 @@ const SalesOrderManagement: React.FC = () => {
     record: SalesOrder;
     action: string;
     actionLabel: string;
-    color: string;
     items: any[];
   } | null>(null);
   const [confirmActionLoading, setConfirmActionLoading] = useState(false);
@@ -728,185 +622,173 @@ const SalesOrderManagement: React.FC = () => {
     return resolveSalesOrderCustomer(record, customers).displayWithCode;
   }, [customers]);
 
-  const fetchData = useCallback(async (
-    pageNum: number = 1,
-    currentLimit: number = pageSize,
-    currentSortBy: 'orderDate' | 'orderNumber' | 'division' | 'customer' | 'totalQty' | 'totalAmount' = sortBy,
-    currentSortOrder: 'ASC' | 'DESC' = sortOrder,
-  ) => {
+  // The status filter is finer than the pills, so it wins when both could apply.
+  const statuses = useMemo(
+    () => (applied.status ? [applied.status] : STATUS_VIEWS.find((v) => v.key === statusView)?.statuses || []),
+    [applied.status, statusView],
+  );
+
+  // Responses can arrive out of order; only the latest request of each kind counts.
+  const pageRequest = useRef(0);
+  const summaryRequest = useRef(0);
+
+  const loadPage = useCallback(async () => {
+    const request = ++pageRequest.current;
     setLoading(true);
     try {
-      const params: any = {
-        page: pageNum,
-        limit: currentLimit,
-        sortBy: currentSortBy,
-        sortField: currentSortBy,
-        sortOrder: currentSortOrder,
-      };
-      if (search) params.search = search;
-      if (filterCustomer) params.customerId = filterCustomer;
-      if (filterDivision) params.divisionId = filterDivision;
-      if (filterCurrency) params.currency = filterCurrency;
-      if (filterDateFrom) params.dateFrom = filterDateFrom;
-      if (filterDateTo) params.dateTo = filterDateTo;
-      if (filterStatus && filterStatus !== 'All statuses') {
-        params.status = filterStatus;
-      } else if (activeChevron !== 'ALL') {
-        const chevronStatusMap: Record<string, string> = {
-          DRAFT: 'Draft',
-          PROCESSING: 'Confirmed,Processing',
-          DELIVERED: 'Shipped,Delivered',
-          CANCELLED: 'Cancelled,Closed',
-        };
-        if (chevronStatusMap[activeChevron]) {
-          params.status = chevronStatusMap[activeChevron];
-        }
+      const response = await apiService.get<{ data: SalesOrder[]; total: number }>('/sales/orders', {
+        ...filterParams(applied),
+        ...(statuses.length > 0 ? { status: statuses.join(',') } : {}),
+        page,
+        limit: pageSize,
+        sortBy,
+        sortField: sortBy,
+        sortOrder,
+      });
+      if (request !== pageRequest.current) return;
+      // The last order of the last page was removed: step back instead of showing an empty page.
+      if ((response.data || []).length === 0 && page > 1) {
+        setPage(1);
+        return;
       }
-      const response = await apiService.get<{ data: SalesOrder[]; total: number }>('/sales/orders', params);
       setData(response.data || []);
       setTotal(response.total || 0);
     } catch {
-      message.error('Failed to fetch orders');
+      if (request === pageRequest.current) message.error('Orders could not be loaded. Use Refresh to try again.');
     } finally {
-      setLoading(false);
+      if (request === pageRequest.current) setLoading(false);
     }
-  }, [search, filterCustomer, filterStatus, filterDivision, filterCurrency, filterDateFrom, filterDateTo, activeChevron, pageSize, sortBy, sortOrder, message]);
+  }, [applied, statuses, page, pageSize, sortBy, sortOrder, message]);
 
-  useEffect(() => {
-    fetchData(page, pageSize, sortBy, sortOrder);
-  }, [page, pageSize, sortBy, sortOrder, fetchData]);
+  /** Every order matching the filters, whatever its status: the totals, the pill counts and the exports need all pages. */
+  const loadSummary = useCallback(async () => {
+    const request = ++summaryRequest.current;
+    setSummaryLoading(true);
+    try {
+      const all: SalesOrder[] = [];
+      for (let p = 1; ; p += 1) {
+        const response = await apiService.get<{ data: SalesOrder[]; total: number }>('/sales/orders', {
+          ...filterParams(applied), page: p, limit: SUMMARY_PAGE_SIZE, sortBy: 'orderNumber', sortField: 'orderNumber', sortOrder: 'ASC',
+        });
+        if (request !== summaryRequest.current) return;
+        const rows = response.data || [];
+        all.push(...rows);
+        if (rows.length === 0 || all.length >= (response.total || 0)) break;
+      }
+      setMatching(all);
+      setSummaryFailed(false);
+    } catch {
+      if (request === summaryRequest.current) {
+        setMatching([]);
+        setSummaryFailed(true);
+      }
+    } finally {
+      if (request === summaryRequest.current) setSummaryLoading(false);
+    }
+  }, [applied]);
+
+  const fetchData = useCallback(() => {
+    void loadPage();
+    void loadSummary();
+  }, [loadPage, loadSummary]);
+
+  useEffect(() => { void loadPage(); }, [loadPage]);
+  useEffect(() => { void loadSummary(); }, [loadSummary]);
 
   // Global header tab refresh
   useEffect(() => {
     const handleGlobalRefresh = (e: Event) => {
-      if (matchesTabRefresh(e, '/sales/orders')) {
-        void fetchData(page, pageSize);
-      }
+      if (matchesTabRefresh(e, '/sales/orders')) fetchData();
     };
     window.addEventListener(TAB_REFRESH_EVENT, handleGlobalRefresh);
     return () => window.removeEventListener(TAB_REFRESH_EVENT, handleGlobalRefresh);
-  }, [fetchData, page, pageSize]);
+  }, [fetchData]);
 
-  // Chevron status counts
-  const chevronCounts = useMemo(() => {
-    return {
-      all: total || data.length,
-      draft: data.filter(d => (d.status || '').toLowerCase() === 'draft').length,
-      processing: data.filter(d => ['confirmed', 'processing'].includes((d.status || '').toLowerCase())).length,
-      delivered: data.filter(d => ['shipped', 'delivered'].includes((d.status || '').toLowerCase())).length,
-      cancelled: data.filter(d => ['cancelled', 'closed'].includes((d.status || '').toLowerCase())).length,
-    };
-  }, [data, total]);
+  const statusCounts = useMemo(() => {
+    if (summaryFailed || (summaryLoading && matching.length === 0)) return null;
+    return Object.fromEntries(
+      STATUS_VIEWS.map((v) => [v.key, matching.filter((o) => inStatuses(o, v.statuses)).length]),
+    ) as Record<StatusView, number>;
+  }, [matching, summaryFailed, summaryLoading]);
 
-  // Preserve authoritative server-side global multi-page sort order (never re-sort locally)
-  const displayedOrders = useMemo(() => {
-    return data.filter(d => {
-      const status = (d.status || '').toLowerCase();
-      // Chevron filter
-      if (activeChevron === 'DRAFT' && status !== 'draft') return false;
-      if (activeChevron === 'PROCESSING' && !['confirmed', 'processing'].includes(status)) return false;
-      if (activeChevron === 'DELIVERED' && !['shipped', 'delivered'].includes(status)) return false;
-      if (activeChevron === 'CANCELLED' && !['cancelled', 'closed'].includes(status)) return false;
+  const selectedOrders = useMemo(() => matching.filter((o) => inStatuses(o, statuses)), [matching, statuses]);
 
-      // Division filter
-      if (filterDivision && d.divisionId !== filterDivision) return false;
+  // Cancelled orders are not owed to anyone, so they stay out of the totals
+  // unless the user is looking at cancelled orders only.
+  const countedOrders = useMemo(() => {
+    const live = selectedOrders.filter((o) => !isCancelled(o));
+    return live.length > 0 ? live : selectedOrders;
+  }, [selectedOrders]);
+  const cancelledLeftOut = selectedOrders.length - countedOrders.length;
 
-      // Currency filter
-      if (filterCurrency && d.currency?.toUpperCase() !== filterCurrency.toUpperCase()) return false;
-
-      // Customer filter
-      if (filterCustomer && d.customerId !== filterCustomer) return false;
-
-      // Status filter
-      if (filterStatus && filterStatus !== 'All statuses' && status !== filterStatus.toLowerCase()) return false;
-
-      // Date Range filter
-      if (filterDateFrom && d.orderDate && dayjs(d.orderDate).isBefore(dayjs(filterDateFrom), 'day')) return false;
-      if (filterDateTo && d.orderDate && dayjs(d.orderDate).isAfter(dayjs(filterDateTo), 'day')) return false;
-
-      return true;
-    });
-  }, [data, activeChevron, filterDivision, filterCurrency, filterCustomer, filterStatus, filterDateFrom, filterDateTo]);
-
-  // Authoritative Action KPI Metrics for Sales Orders (dynamic division/item UOM)
   const kpiMetrics = useMemo(
-    () => summarizeSalesOrderKpis(displayedOrders, divisions, filterDivision, total),
-    [displayedOrders, divisions, filterDivision, total],
+    () => summarizeSalesOrderKpis(countedOrders, divisions, applied.divisionId),
+    [countedOrders, divisions, applied.divisionId],
   );
 
-  // Available currencies
-  const availableCurrencies = useMemo(() => {
-    const set = new Set<string>(['PKR', 'USD', 'EUR', 'GBP']);
-    data.forEach(d => { if (d.currency) set.add(d.currency); });
-    return Array.from(set);
-  }, [data]);
+  const availableCurrencies = useMemo(
+    () => Array.from(new Set(['PKR', 'USD', 'EUR', 'GBP', ...matching.map((o) => o.currency).filter(Boolean)])),
+    [matching],
+  );
 
-  const activeFilterCount = [filterDivision, filterCurrency, filterCustomer, filterStatus, filterDateFrom, filterDateTo].filter(Boolean).length;
+  const activeFilterCount = [
+    applied.divisionId, applied.currency, applied.customerId, applied.status, applied.dateFrom || applied.dateTo,
+  ].filter(Boolean).length;
 
-  // Clear all filters handler
-  const handleClearAll = () => {
-    setActiveChevron('ALL');
-    setFilterDivision(undefined);
-    setFilterCurrency(undefined);
-    setFilterCustomer(undefined);
-    setFilterStatus(undefined);
-    setFilterDateFrom(undefined);
-    setFilterDateTo(undefined);
-    setSearch('');
+  const applyFilters = (next: OrderFilters) => {
+    if (next.status) setStatusView('ALL');
+    setApplied(next);
     setPage(1);
-    void fetchData(1, pageSize);
-    message.info('All filters reset');
   };
 
-  // CSV Export
-  const handleExportCsv = useCallback(() => {
-    if (displayedOrders.length === 0) {
-      message.warning('No order records to export');
+  const toggleFilters = () => {
+    // Reopening starts from what is applied, not from an abandoned draft.
+    if (!filtersOpen) setDraft(applied);
+    setFiltersOpen(!filtersOpen);
+  };
+
+  const handleStatusView = (view: StatusView) => {
+    setStatusView(view);
+    if (applied.status) setApplied({ ...applied, status: undefined });
+    setDraft((d) => ({ ...d, status: undefined }));
+    setPage(1);
+  };
+
+  const handleClearAll = () => {
+    setStatusView('ALL');
+    setDraft(NO_FILTERS);
+    setSearchText('');
+    applyFilters(NO_FILTERS);
+  };
+
+  /** Excel, PDF and Print View share one report covering every matching order, not just this page. */
+  const runReport = useCallback((output: (report: SalesAnalyticsReport) => boolean) => {
+    if (summaryLoading) {
+      message.info('Orders are still loading. Try again in a moment.');
       return;
     }
-    const headers = ['SOC / Order #', 'Customer', 'Order Date', 'Delivery Date', 'Currency', 'Subtotal', 'Discount', 'Tax', 'Freight', 'Total Amount', 'Status'];
-    const rows = displayedOrders.map(o => {
-      const custName = getCustomerDisplayName(o);
-      return [
-        `"${o.orderNumber}"`,
-        `"${custName}"`,
-        `"${o.orderDate || ''}"`,
-        `"${o.deliveryDate || ''}"`,
-        `"${o.currency || 'PKR'}"`,
-        o.subtotal || 0,
-        o.discountAmount || 0,
-        o.taxAmount || 0,
-        o.freightAmount || 0,
-        o.totalAmount || 0,
-        `"${o.status}"`,
-      ];
+    if (summaryFailed) {
+      message.error('The full order list could not be loaded, so the report would be incomplete. Refresh and try again.');
+      return;
+    }
+    const division = divisions.find((d) => d.id === applied.divisionId);
+    const customer = customers.find((c) => c.id === applied.customerId);
+    const report = buildSalesOrderReport(selectedOrders, {
+      divisions,
+      customerName: getCustomerDisplayName,
+      division: division ? `${division.name} (${division.divisionCode})` : 'All divisions',
+      period: applied.dateFrom || applied.dateTo
+        ? `${applied.dateFrom ? formatOrderDate(applied.dateFrom) : 'Start'} to ${applied.dateTo ? formatOrderDate(applied.dateTo) : 'today'}`
+        : 'All dates',
+      filters: [
+        statuses.length > 0 ? `Status: ${statuses.join(', ')}` : '',
+        customer ? `Customer: ${customer.companyName || customer.name}` : '',
+        applied.currency ? `Currency: ${applied.currency}` : '',
+        applied.search ? `Search: ${applied.search}` : '',
+      ].filter(Boolean),
     });
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `sales_orders_soc_${dayjs().format('YYYYMMDD_HHmmss')}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    message.success('Sales orders (SOC) exported to CSV');
-  }, [displayedOrders, getCustomerDisplayName, message]);
-
-  // Print
-  const handlePrint = useCallback(() => {
-    const headers = ['Order #', 'Customer', 'Date', 'Delivery Date', 'Subtotal', 'Tax', 'Total Amount', 'Status'];
-    const rows = displayedOrders.map(ord => [
-      ord.orderNumber,
-      getCustomerDisplayName(ord),
-      ord.orderDate || '-',
-      ord.deliveryDate || '-',
-      `Rs ${formatDecimal(ord.subtotal || 0)}`,
-      `Rs ${formatDecimal(ord.taxAmount || 0)}`,
-      `Rs ${formatDecimal(ord.totalAmount || 0)}`,
-      ord.status,
-    ]);
-    printTableList('Sales Orders Report', headers, rows);
-  }, [displayedOrders, getCustomerDisplayName]);
+    if (!output(report)) message.warning('No orders to export');
+  }, [summaryLoading, summaryFailed, divisions, customers, applied, selectedOrders, statuses, getCustomerDisplayName, message]);
 
   const handleCreate = useCallback(async () => {
     setEditingItem(null);
@@ -943,6 +825,13 @@ const SalesOrderManagement: React.FC = () => {
     setModalVisible(true);
   }, [form, onlyDivision]);
 
+  // The app header carries this screen's title; without this it falls back to the menu label.
+  useEffect(() => {
+    const { setHeaderTitle, clearHeaderTitle } = useHeaderActions.getState();
+    setHeaderTitle('Sales Order Confirmation (SOC)', undefined, '/sales/orders');
+    return () => clearHeaderTitle('/sales/orders');
+  }, []);
+
   // Register action buttons into Main Header (Top Application Header)
   useEffect(() => {
     const { setHeaderActions, clearHeaderActions } = useHeaderActions.getState();
@@ -950,70 +839,47 @@ const SalesOrderManagement: React.FC = () => {
       {
         key: 'new-order',
         node: canCreate ? (
-          <Button
-            className="btn-new-invoice"
-            icon={<PlusOutlined />}
-            onClick={handleCreate}
-          >
-            Create Sales Order
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+            Create Sales Order Confirmation (SOC)
           </Button>
         ) : null,
       },
       {
         key: 'refresh',
-        node: (
-          <Button
-            className="btn-inv-white"
-            icon={<ReloadOutlined />}
-            onClick={() => fetchData(page, pageSize)}
-          >
-            Refresh
-          </Button>
-        ),
+        node: <Button icon={<ReloadOutlined />} onClick={() => fetchData()}>Refresh</Button>,
       },
       {
-        key: 'csv',
+        key: 'export',
         node: canExport ? (
-          <Button
-            className="btn-inv-white"
-            icon={<FileExcelOutlined />}
-            onClick={handleExportCsv}
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                { key: 'excel', icon: <FileExcelOutlined />, label: 'Export Excel', onClick: () => runReport(exportSalesAnalyticsExcel) },
+                { key: 'pdf', icon: <FilePdfOutlined />, label: 'Export PDF', onClick: () => runReport(exportSalesAnalyticsPdf) },
+              ],
+            }}
           >
-            CSV
-          </Button>
+            <Button icon={<DownloadOutlined />}>Export</Button>
+          </Dropdown>
         ) : null,
-      },
-      {
-        key: 'fg-inventory',
-        node: (
-          <Button
-            className="btn-inv-white"
-            icon={<DatabaseOutlined />}
-            onClick={() => navigate('/sales/finished-goods')}
-          >
-            FG Inventory
-          </Button>
-        ),
       },
       {
         key: 'print',
         node: canPrint ? (
-          <Button
-            className="btn-inv-white"
-            icon={<PrinterOutlined />}
-            onClick={handlePrint}
-          >
-            Print
-          </Button>
+          <Button icon={<PrinterOutlined />} onClick={() => runReport(printSalesAnalyticsReport)}>Print View</Button>
         ) : null,
+      },
+      {
+        key: 'fg-inventory',
+        node: <Button icon={<DatabaseOutlined />} onClick={() => navigate('/sales/finished-goods')}>FG Inventory</Button>,
       },
     ]);
 
     return () => {
       clearHeaderActions();
     };
-  }, [page, pageSize, canCreate, canExport, canPrint, handleCreate, handleExportCsv, handlePrint, fetchData, navigate]);
-
+  }, [canCreate, canExport, canPrint, handleCreate, runReport, fetchData, navigate]);
   const handleEdit = async (record: SalesOrder) => {
     let fullOrder = record;
     try {
@@ -1233,19 +1099,17 @@ const SalesOrderManagement: React.FC = () => {
       const orderNum = saved.orderNumber || payload.orderNumber || editingItem?.orderNumber || 'SO-RECORDED';
 
       const diffSummaryText = diffs.length > 0
-        ? ` Updated fields: ${diffs.map(d => `${d.field} (${d.oldVal} ➔ ${d.newVal})`).join(', ')}.`
+        ? ` Updated fields: ${diffs.map(d => `${d.field} (${d.oldVal} → ${d.newVal})`).join(', ')}.`
         : '';
 
       const diffExtraNode = diffs.length > 0 ? (
-        <div style={{ marginTop: 12, padding: '10px 14px', background: 'rgba(37, 99, 235, 0.05)', border: '1px solid rgba(37, 99, 235, 0.2)', borderRadius: 8, textAlign: 'left' }}>
-          <div style={{ fontSize: 11.5, fontWeight: 700, color: '#2563eb', marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-            🔄 Updated Fields:
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            {diffs.map((d, i) => (
-              <div key={i} style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: '#64748b', fontWeight: 600 }}>{d.field}:</span>
-                <span style={{ fontWeight: 700, color: d.color || '#2563eb' }}>{d.oldVal} ➔ {d.newVal}</span>
+        <div style={{ marginTop: token.marginSM, padding: token.paddingSM, background: token.colorFillAlter, border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadiusLG, textAlign: 'left' }}>
+          <div style={{ fontWeight: 600, color: token.colorText, marginBottom: token.marginXS }}>Updated fields</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginXXS }}>
+            {diffs.map((d) => (
+              <div key={d.field} style={{ display: 'flex', justifyContent: 'space-between', gap: token.margin }}>
+                <span style={{ color: token.colorTextSecondary }}>{d.field}</span>
+                <span style={{ fontWeight: 600, color: token.colorText }}>{d.oldVal} → {d.newVal}</span>
               </div>
             ))}
           </div>
@@ -1253,11 +1117,11 @@ const SalesOrderManagement: React.FC = () => {
       ) : null;
 
       setSaveResultPhase('success');
-      setSaveResultSuccessTitle(isEdit ? 'Sales Order Updated Successfully' : 'Sales Order Created Successfully');
+      setSaveResultSuccessTitle(isEdit ? 'Sales Order Confirmation (SOC) Updated Successfully' : 'Sales Order Confirmation (SOC) Created Successfully');
       setSaveResultData({
-        title: isEdit ? 'Sales Order Updated Successfully' : 'Sales Order Created Successfully',
-        message: `Sales Order ${orderNum} for "${custName}" has been successfully ${isEdit ? 'updated' : 'recorded'}.${diffSummaryText}`,
-        recordType: 'Order Number',
+        title: isEdit ? 'Sales Order Confirmation (SOC) Updated Successfully' : 'Sales Order Confirmation (SOC) Created Successfully',
+        message: `Sales Order Confirmation (SOC) ${orderNum} for "${custName}" has been successfully ${isEdit ? 'updated' : 'recorded'}.${diffSummaryText}`,
+        recordType: 'Sales Order Confirmation (SOC)',
         recordCode: orderNum,
         recordName: custName,
         tags: [
@@ -1269,7 +1133,7 @@ const SalesOrderManagement: React.FC = () => {
       });
       setModalVisible(false);
       setEditingItem(null);
-      fetchData(page, pageSize);
+      fetchData();
     } catch (error) {
       const errData: any = (error as any)?.response?.data;
       if (errData?.code === 'CREDIT_POLICY_VIOLATION') {
@@ -1324,9 +1188,9 @@ const SalesOrderManagement: React.FC = () => {
       setSaveResultData({
         title: isRevert ? 'Order Reverted Successfully' : `Order ${displayLabel} Successfully`,
         message: isRevert
-          ? `Sales order status has been restored to "${revertedStatus}" and item balances recalculated from confirmed Sales Deliveries.`
-          : `The sales order workflow transition to "${displayLabel}" has completed.`,
-        recordType: 'Sales Order',
+          ? `Sales Order Confirmation (SOC) status has been restored to "${revertedStatus}" and item balances recalculated from confirmed Sales Deliveries.`
+          : `The Sales Order Confirmation (SOC) workflow transition to "${displayLabel}" has completed.`,
+        recordType: 'Sales Order Confirmation (SOC)',
         recordCode: updatedOrder?.orderNumber || displayLabel.toUpperCase(),
         tags: [
           {
@@ -1340,7 +1204,7 @@ const SalesOrderManagement: React.FC = () => {
       }
       triggerTabRefresh('/sales/deliveries');
       triggerTabRefresh('/sales/order-command');
-      fetchData(page, pageSize);
+      fetchData();
     } catch (err: any) {
       const errData = err?.response?.data;
       if (errData?.code === 'CREDIT_POLICY_VIOLATION') {
@@ -1364,7 +1228,7 @@ const SalesOrderManagement: React.FC = () => {
     }
   };
 
-  const confirmWorkflowAction = async (record: SalesOrder, action: string, actionLabel: string, color: string) => {
+  const confirmWorkflowAction = async (record: SalesOrder, action: string, actionLabel: string) => {
     let resolvedRecord = record;
     let items = record.items || [];
     const needsCustomerHydration =
@@ -1389,7 +1253,6 @@ const SalesOrderManagement: React.FC = () => {
       record: resolvedRecord,
       action,
       actionLabel,
-      color,
       items,
     });
     setLifecycleReason('');
@@ -1483,7 +1346,7 @@ const SalesOrderManagement: React.FC = () => {
       const res = await apiService.post<any>(`/sales/orders/${deliveryOrder.id}/convert-to-delivery`, payload);
       const deliveryData = (res as any)?.data || res;
       setDeliveryModalVisible(false);
-      fetchData(page, pageSize);
+      fetchData();
 
       const deliveryForPrint = {
         ...deliveryData,
@@ -1501,25 +1364,25 @@ const SalesOrderManagement: React.FC = () => {
         })),
       };
 
-      Modal.success({
+      modal.success({
         title: 'Loading Advice / Delivery Note Generated',
         width: 600,
         centered: true,
         content: (
           <div style={{ marginTop: 12 }}>
-            <div style={{ padding: '12px 16px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, marginBottom: 16 }}>
-              <div style={{ fontSize: 15, fontWeight: 800, color: '#166534', marginBottom: 6 }}>
-                ✅ Loading Advice #{deliveryData.deliveryNumber || 'Created'}
+            <div style={{ padding: token.padding, background: token.colorFillAlter, border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadiusLG, marginBottom: token.margin }}>
+              <div style={{ fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorText, marginBottom: token.marginXS }}>
+                Loading Advice {deliveryData.deliveryNumber || 'Created'}
               </div>
-              <div style={{ fontSize: 12.5, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div><strong>Sales Order / SOC:</strong> {deliveryOrder.orderNumber}</div>
+              <div style={{ color: token.colorTextSecondary, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div><strong>Sales Order Confirmation (SOC):</strong> {deliveryOrder.orderNumber}</div>
                 <div><strong>Customer:</strong> {resolveSalesOrderCustomer(deliveryOrder, customers).displayWithCode}</div>
                 <div><strong>Dispatch Date:</strong> {deliveryDate}</div>
                 {deliveryCarrier && <div><strong>Transporter:</strong> {deliveryCarrier}</div>}
                 {deliveryTracking && <div><strong>Vehicle / Bilty #:</strong> {deliveryTracking}</div>}
               </div>
             </div>
-            <p style={{ fontSize: 13, color: '#475569', margin: 0 }}>
+            <p style={{ color: token.colorTextSecondary, margin: 0 }}>
               The <strong>Loading Advice</strong> is ready for truck loading and gate pass dispatch. You can print the slip immediately or share via WhatsApp.
             </p>
             <div style={{ marginTop: 12 }}>
@@ -1562,8 +1425,7 @@ const SalesOrderManagement: React.FC = () => {
             </div>
           </div>
         ),
-        okText: '🖨️ Print Loading Advice Slip',
-        okButtonProps: { style: { backgroundColor: '#059669', borderColor: '#059669', height: 38, fontWeight: 700 } },
+        okText: 'Print Loading Advice Slip',
         onOk: () => {
           printLoadingAdviceSlip(deliveryForPrint, deliveryOrder);
         },
@@ -1659,7 +1521,7 @@ const SalesOrderManagement: React.FC = () => {
       }
       message.success(`Production Order(s) created: ${createdOrders.join(', ') || 'Successfully'}`);
       setProductionModalVisible(false);
-      fetchData(page, pageSize);
+      fetchData();
       if (detailVisible && detailItem?.id === prodOrder.id) {
         handleViewDetail(prodOrder);
       }
@@ -1700,64 +1562,107 @@ const SalesOrderManagement: React.FC = () => {
     setPage(1);
   };
 
-  // Pixel-Perfect Multi-line Columns mirroring Invoices Design
+  const shareOnWhatsApp = (record: SalesOrder) => {
+    const custMeta = resolveSalesOrderCustomer(record, customers);
+    const custObj = customers.find((c) => c.id === record.customerId);
+    const ordDiv = record.division || divisions.find((d) => d.id === record.divisionId) || null;
+    const itemLines = Array.isArray(record.items) && record.items.length > 0
+      ? record.items
+          .slice(0, 8)
+          .map((it: any, idx: number) => {
+            const desc = it.description || it.item?.name || `Item ${idx + 1}`;
+            const uom = resolveOrderLineUom(it, ordDiv);
+            return `${idx + 1}. *${desc}*: ${formatDecimal(Number(it.quantity || 0))}${uom ? ` ${uom}` : ''}`;
+          })
+          .join('\n')
+      : 'See Sales Order Confirmation (SOC) details.';
+    openWhatsAppWithTemplate(
+      '[SO-CONFIRM]',
+      {
+        company: getCompanyName(),
+        customer: custMeta.displayWithCode,
+        doc_no: record.orderNumber || '',
+        customer_po: record.customerPo || '—',
+        date: record.orderDate || '—',
+        delivery_date: record.deliveryDate || '—',
+        division: ordDiv?.name || '—',
+        status: (record.status || 'Draft').toUpperCase(),
+        amount: `${record.currency || 'PKR'} ${formatDecimal(record.totalAmount || 0)}`,
+        items: itemLines,
+        link: typeof window !== 'undefined' ? window.location.origin : '',
+      },
+      (custObj as any)?.phone,
+    );
+  };
+
+  /** Everything beyond View and the next step, as labelled menu entries. */
+  const moreActions = (record: SalesOrder): NonNullable<MenuProps['items']> => {
+    const s = (record.status || '').toLowerCase();
+    const finished = ['cancelled', 'closed'].includes(s);
+    const routine: NonNullable<MenuProps['items']> = [];
+    const destructive: NonNullable<MenuProps['items']> = [];
+    if (canUpdate && (s === 'draft' || (isAdmin && s !== 'cancelled'))) {
+      routine.push({ key: 'edit', icon: <EditOutlined />, label: s === 'draft' ? 'Edit order' : 'Edit order (Administrator)', onClick: () => handleEdit(record) });
+    }
+    if (canPrint) {
+      routine.push({ key: 'print', icon: <PrinterOutlined />, label: 'Print order', onClick: () => printSalesOrderDocument(record) });
+    }
+    routine.push({ key: 'whatsapp', icon: <WhatsAppOutlined />, label: 'Share via WhatsApp', onClick: () => shareOnWhatsApp(record) });
+    if (canApprove && (s === 'delivered' || (isAdmin && ['confirmed', 'processing', 'shipped'].includes(s)))) {
+      routine.push({
+        key: 'close', icon: <CheckCircleOutlined />, label: s === 'delivered' ? 'Close order' : 'Close early (Administrator)',
+        onClick: () => confirmWorkflowAction(record, 'close', 'Close Order'),
+      });
+    }
+    if (canApprove && isAdmin && finished) {
+      routine.push({ key: 'reopen', icon: <ReloadOutlined />, label: 'Reopen order (Administrator)', onClick: () => confirmWorkflowAction(record, 'reopen', 'Reopen Order') });
+    }
+    if (!finished && canApprove && (isAdmin || !['delivered', 'shipped'].includes(s))) {
+      destructive.push({ key: 'cancel', danger: true, icon: <StopOutlined />, label: 'Cancel order', onClick: () => confirmWorkflowAction(record, 'cancel', 'Cancel Order') });
+    }
+    if (canDelete && (s === 'draft' || isAdmin)) {
+      destructive.push({ key: 'delete', danger: true, icon: <DeleteOutlined />, label: 'Move to Recycle Bin', onClick: () => confirmWorkflowAction(record, 'delete', 'Move to Recycle Bin') });
+    }
+    return destructive.length > 0 ? [...routine, { type: 'divider' }, ...destructive] : routine;
+  };
+
+  /** The step this order is waiting for, if the user may take it. */
+  const nextStep = (record: SalesOrder) => {
+    const s = (record.status || '').toLowerCase();
+    if (s === 'draft' && canApprove) {
+      return { label: 'Confirm order', icon: <CheckOutlined />, run: () => confirmWorkflowAction(record, 'confirm', 'Confirm Order') };
+    }
+    if (['confirmed', 'processing'].includes(s) && canUpdate) {
+      return { label: 'Plan production', icon: <BuildOutlined />, run: () => handleOpenPlanProduction(record) };
+    }
+    if (canRevertDelivery && ['delivered', 'shipped', 'closed'].includes(s)) {
+      return { label: 'Revert to Processing', icon: <RollbackOutlined />, run: () => confirmWorkflowAction(record, 'revert-delivery', 'Revert to Processing') };
+    }
+    return null;
+  };
+
   const columns: ColumnsType<SalesOrder> = [
     {
-      title: 'Order Date / Dates',
-      key: 'dates',
-      width: 195,
-      sorter: true,
-      sortOrder: antdSortOrderFor('orderDate'),
-      render: (_, record) => (
-        <div className="inv-dates-cell" style={{ whiteSpace: 'nowrap' }}>
-          <div className="inv-date-row" style={{ whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span className="badge-inv-date" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
-              <CalendarOutlined style={{ marginRight: 3 }} /> Order
-            </span>
-            <span className="inv-date-val" style={{ whiteSpace: 'nowrap', fontWeight: 700, fontSize: 12.5, color: 'var(--inv-text-primary, #0f172a)' }}>
-              {record.orderDate ? dayjs(record.orderDate).format('DD-MMM-YYYY') : '-'}
-            </span>
-          </div>
-          {record.deliveryDate && (
-            <div className="inv-date-row" style={{ whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span className="badge-inv-due" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
-                <CarOutlined style={{ marginRight: 3 }} /> Delivery
-              </span>
-              <span className="inv-date-val" style={{ whiteSpace: 'nowrap', fontWeight: 600, fontSize: 12, color: 'var(--theme-accent, #0284c7)' }}>
-                {dayjs(record.deliveryDate).format('DD-MMM-YYYY')}
-              </span>
-            </div>
-          )}
-        </div>
-      ),
-    },
-    {
-      title: 'Sales Order / SOC',
+      title: 'Sales Order Confirmation (SOC)',
       key: 'order',
-      width: 180,
+      width: 158,
       sorter: true,
       sortOrder: antdSortOrderFor('orderNumber'),
+      render: (_, record) => <SocNumberCell order={record} divisions={divisions} />,
+    },
+    {
+      title: 'Customer',
+      key: 'customer',
+      width: 150,
+      sorter: true,
+      sortOrder: antdSortOrderFor('customer'),
       render: (_, record) => {
+        const customer = resolveSalesOrderCustomer(record, customers);
+        const phone = (record.customer as any)?.phone || (record as any).phone;
         return (
-          <div className="inv-doc-cell" style={{ whiteSpace: 'nowrap' }}>
-            <div style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--theme-accent, #2563eb)', letterSpacing: 0.3, whiteSpace: 'nowrap' }}>
-              {record.orderNumber}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3, whiteSpace: 'nowrap' }}>
-              <span style={{
-                background: 'var(--inv-filter-card-bg, #f1f5f9)',
-                color: 'var(--inv-text-secondary, #475569)',
-                border: '1px solid var(--inv-filter-card-border, #cbd5e1)',
-                borderRadius: 3,
-                padding: '1px 6px',
-                fontSize: 10.5,
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                whiteSpace: 'nowrap'
-              }}>
-                {record.currency || 'PKR'}
-              </span>
-            </div>
+          <div className="soc-cell">
+            <span className="soc-cell-name" title={customer.name}>{customer.name}</span>
+            <small>{[customer.code, phone].filter(Boolean).join(' · ')}</small>
           </div>
         );
       },
@@ -1765,540 +1670,83 @@ const SalesOrderManagement: React.FC = () => {
     {
       title: 'Division',
       key: 'division',
-      width: 160,
+      width: 112,
       sorter: true,
       sortOrder: antdSortOrderFor('division'),
       render: (_, record) => {
-        const div = record.division || divisions.find(d => d.id === record.divisionId);
-        if (!div) return <span style={{ color: 'var(--inv-text-muted, #64748b)', fontSize: 12 }}>-</span>;
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, whiteSpace: 'nowrap' }}>
-            <div>
-              <span style={{
-                background: 'var(--inv-badge-customer-bg, #f0f9ff)',
-                color: 'var(--inv-badge-customer-text, #0369a1)',
-                border: '1px solid var(--inv-badge-customer-border, #bae6fd)',
-                borderRadius: 3,
-                padding: '1px 6px',
-                fontSize: 11,
-                fontFamily: 'monospace',
-                fontWeight: 800,
-                whiteSpace: 'nowrap'
-              }}>
-                {div.divisionCode}
-              </span>
-            </div>
-            <span style={{ fontWeight: 700, color: 'var(--theme-accent, #0284c7)', fontSize: 12.5, whiteSpace: 'nowrap' }}>
-              <ApartmentOutlined style={{ marginRight: 4 }} />
-              {div.name}
-            </span>
-          </div>
-        );
+        const div = record.division || divisions.find((d) => d.id === record.divisionId);
+        return div ? <div className="soc-cell"><span>{div.name}</span><small>{div.divisionCode}</small></div> : '-';
       },
     },
     {
-      title: 'Customer',
-      key: 'customer',
-      width: 260,
+      title: 'Dates',
+      key: 'dates',
+      width: 132,
       sorter: true,
-      sortOrder: antdSortOrderFor('customer'),
-      render: (_, record) => {
-        const c = record.customer;
-        const resolvedCust = resolveSalesOrderCustomer(record, customers);
-        const custCode = resolvedCust.code;
-        const compName = resolvedCust.name;
-        const phone = (c as any)?.phone || (record as any).phone;
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, whiteSpace: 'nowrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
-              {custCode && (
-                <span style={{
-                  background: 'var(--inv-filter-card-bg, #f1f5f9)',
-                  color: 'var(--inv-text-secondary, #1e293b)',
-                  border: '1px solid var(--inv-filter-card-border, #cbd5e1)',
-                  borderRadius: 3,
-                  padding: '1px 6px',
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                  fontWeight: 800,
-                  whiteSpace: 'nowrap'
-                }}>
-                  <BarcodeOutlined style={{ marginRight: 4, color: 'var(--inv-text-muted, #64748b)' }} />
-                  {custCode}
-                </span>
-              )}
-              {phone && (
-                <span style={{ fontSize: 11, color: 'var(--inv-text-muted, #64748b)', whiteSpace: 'nowrap' }}>
-                  {phone}
-                </span>
-              )}
-            </div>
-            <div
-              style={{
-                fontWeight: 700,
-                fontSize: 13,
-                color: 'var(--inv-text-primary, #0f172a)',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-              }}
-              title={compName}
-            >
-              <UserOutlined style={{ color: 'var(--theme-accent, #0284c7)', fontSize: 12.5, flexShrink: 0 }} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{compName}</span>
-            </div>
-          </div>
-        );
-      },
+      sortOrder: antdSortOrderFor('orderDate'),
+      render: (_, record) => (
+        <div className="soc-cell">
+          <span>{formatOrderDate(record.orderDate)}</span>
+          {record.deliveryDate && <small>Due {formatOrderDate(record.deliveryDate)}</small>}
+        </div>
+      ),
     },
     {
-      title: 'Items & Qty',
+      title: 'Ordered',
       key: 'itemsQty',
-      width: 175,
+      width: 128,
+      align: 'right',
       sorter: true,
       sortOrder: antdSortOrderFor('totalQty'),
-      render: (_, record) => {
-        const items = record.items || [];
-        const itemCount = items.length;
-        const totalQty = items.reduce((sum: number, it: any) => sum + Number(it.quantity || it.orderedQuantity || 0), 0);
-        const deliveredQty = items.reduce((sum: number, it: any) => sum + Number(it.deliveredQuantity || 0), 0);
-        const remainingQty = Math.max(0, totalQty - deliveredQty);
-        const uomLabel = resolveOrderUomLabel(record, divisions);
-
-        const tooltipContent = items.length > 0 ? (
-          <div style={{ maxHeight: 340, overflowY: 'auto', padding: '2px', width: 380, maxWidth: '100%', boxSizing: 'border-box' }}>
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              paddingBottom: 8,
-              marginBottom: 8,
-              borderBottom: '1px solid var(--inv-card-border, #e2e8f0)',
-              fontWeight: 700,
-              fontSize: 12,
-              color: 'var(--inv-text-primary, #0f172a)',
-            }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <AppstoreOutlined style={{ color: '#2563eb', fontSize: 13 }} />
-                <span>Order Items Breakdown</span>
-              </span>
-              <span style={{
-                background: 'var(--inv-badge-customer-bg, #eff6ff)',
-                color: 'var(--inv-badge-customer-text, #1d4ed8)',
-                padding: '1px 8px',
-                borderRadius: 12,
-                fontSize: 10.5,
-                fontWeight: 700,
-                border: '1px solid var(--inv-badge-customer-border, #bfdbfe)'
-              }}>
-                {items.length} {items.length === 1 ? 'Item' : 'Items'}
-              </span>
-            </div>
-            {items.map((it: any, idx: number) => {
-              const name = it.item?.name || it.description || `Item #${idx + 1}`;
-              const code = it.item?.code || it.itemCode;
-              const q = Number(it.quantity || it.orderedQuantity || 0);
-              const del = Number(it.deliveredQuantity || 0);
-              const bal = Math.max(0, q - del);
-              const u = it.uom?.code || it.uomCode || uomLabel;
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    padding: '8px 10px',
-                    marginBottom: 6,
-                    background: 'var(--inv-table-row-even, #f8fafc)',
-                    border: '1px solid var(--inv-table-border, #e2e8f0)',
-                    borderRadius: 6,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    boxSizing: 'border-box',
-                    overflow: 'hidden',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1, overflow: 'hidden' }}>
-                      <span style={{ color: '#2563eb', fontWeight: 800, fontSize: 11, flexShrink: 0 }}>#{idx + 1}</span>
-                      <span style={{
-                        fontWeight: 600,
-                        color: 'var(--inv-text-primary, #1e293b)',
-                        fontSize: 12,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }} title={name}>
-                        {name}
-                      </span>
-                    </div>
-                    {code && (
-                      <span style={{
-                        fontSize: 10,
-                        background: 'var(--inv-badge-type-bg, #f3e8ff)',
-                        color: 'var(--inv-badge-type-text, #7c3aed)',
-                        border: '1px solid var(--inv-badge-type-border, #ddd6fe)',
-                        borderRadius: 4,
-                        padding: '0 5px',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                        flexShrink: 0,
-                      }}>
-                        {code}
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2, gap: 6 }}>
-                    <span style={{
-                      fontSize: 11,
-                      fontWeight: 700,
-                      color: 'var(--inv-badge-customer-text, #1e40af)',
-                      background: 'var(--inv-badge-customer-bg, #eff6ff)',
-                      border: '1px solid var(--inv-badge-customer-border, #bfdbfe)',
-                      padding: '1px 7px',
-                      borderRadius: 4,
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
-                    }}>
-                      Qty: {formatNumber(q, 0)} {u}
-                    </span>
-                    {del > 0 ? (
-                      <div style={{ display: 'flex', gap: 5, fontSize: 10.5, whiteSpace: 'nowrap' }}>
-                        <span style={{ color: '#16a34a', fontWeight: 700 }}>
-                          Del: {formatNumber(del, 0)}
-                        </span>
-                        <span style={{ color: 'var(--inv-text-muted, #94a3b8)' }}>·</span>
-                        <span style={{ color: bal > 0 ? '#ea580c' : '#16a34a', fontWeight: 700 }}>
-                          Bal: {formatNumber(bal, 0)}
-                        </span>
-                      </div>
-                    ) : (
-                      <span style={{ fontSize: 10.5, color: 'var(--inv-text-muted, #64748b)', fontStyle: 'italic', whiteSpace: 'nowrap' }}>Pending Dispatch</span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : null;
-
-        return (
-          <Tooltip
-            title={tooltipContent}
-            placement="top"
-            overlayStyle={{ maxWidth: 420 }}
-            overlayInnerStyle={{
-              backgroundColor: 'var(--inv-card-bg, #ffffff)',
-              color: 'var(--inv-text-primary, #0f172a)',
-              border: '1px solid var(--inv-card-border, #cbd5e1)',
-              borderRadius: 10,
-              padding: '10px 12px',
-              boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.15), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
-              maxWidth: 420,
-            }}
-          >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, cursor: items.length > 0 ? 'pointer' : 'default', whiteSpace: 'nowrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{
-                  background: 'var(--inv-badge-customer-bg, #eff6ff)',
-                  color: 'var(--inv-badge-customer-text, #1d4ed8)',
-                  border: '1px solid var(--inv-badge-customer-border, #bfdbfe)',
-                  borderRadius: 4,
-                  padding: '1px 7px',
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  whiteSpace: 'nowrap'
-                }}>
-                  <AppstoreOutlined />
-                  {itemCount} {itemCount === 1 ? 'Item' : 'Items'}
-                </span>
-              </div>
-              <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--inv-text-primary, #0f172a)', whiteSpace: 'nowrap' }}>
-                {formatNumber(totalQty, 2)} <span style={{ fontSize: 11, color: 'var(--inv-text-muted, #64748b)', fontWeight: 600 }}>{uomLabel}</span>
-              </div>
-              {deliveredQty > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 1, marginTop: 1 }}>
-                  <span style={{
-                    background: 'var(--inv-badge-paid-bg, #ecfdf5)',
-                    color: 'var(--inv-badge-paid-text, #059669)',
-                    border: '1px solid var(--inv-badge-paid-border, #a7f3d0)',
-                    borderRadius: 3,
-                    padding: '0.5px 5px',
-                    fontSize: 9.5,
-                    fontWeight: 700,
-                    whiteSpace: 'nowrap',
-                    display: 'inline-block',
-                    width: 'fit-content',
-                  }}>
-                    Delivered: {formatNumber(deliveredQty, 2)}
-                  </span>
-                  {remainingQty > 0 && (
-                    <span style={{
-                      background: 'var(--inv-badge-due-bg, #fff7ed)',
-                      color: 'var(--inv-badge-due-text, #c2410c)',
-                      border: '1px solid var(--inv-badge-due-border, #fed7aa)',
-                      borderRadius: 3,
-                      padding: '0.5px 5px',
-                      fontSize: 9.5,
-                      fontWeight: 700,
-                      whiteSpace: 'nowrap',
-                      display: 'inline-block',
-                      width: 'fit-content',
-                    }}>
-                      Remaining: {formatNumber(remainingQty, 2)} {uomLabel}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          </Tooltip>
-        );
-      },
+      render: (_, record) => <QuantityCell order={record} divisions={divisions} />,
     },
     {
-      title: 'Amounts',
+      title: 'Amount',
       key: 'amounts',
-      width: 215,
+      width: 138,
+      align: 'right',
       sorter: true,
       sortOrder: antdSortOrderFor('totalAmount'),
-      render: (_, record) => {
-        const curr = record.currency || 'PKR';
-        return (
-          <div className="inv-amounts-cell" style={{ whiteSpace: 'nowrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, whiteSpace: 'nowrap' }}>
-              <span style={{ fontSize: 11, color: 'var(--inv-text-muted, #64748b)', fontWeight: 600 }}>Subtotal:</span>
-              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--inv-text-primary, #334155)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-                {curr} {formatNumber(record.subtotal || 0, 2)}
-              </span>
-            </div>
-            {Number(record.discountAmount || 0) > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, whiteSpace: 'nowrap' }}>
-                <span style={{ fontSize: 11, color: '#ea580c', fontWeight: 600 }}>Discount:</span>
-                <span style={{ fontSize: 12, fontWeight: 600, color: '#ea580c', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-                  -{formatNumber(record.discountAmount, 2)}
-                </span>
-              </div>
-            )}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, whiteSpace: 'nowrap' }}>
-              <span style={{ fontSize: 11, color: 'var(--inv-text-muted, #64748b)', fontWeight: 600 }}>Tax:</span>
-              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--inv-text-primary, #334155)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-                {curr} {formatNumber(record.taxAmount || 0, 2)}
-              </span>
-            </div>
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              marginTop: 3,
-              paddingTop: 4,
-              borderTop: '1px dashed var(--inv-table-border, #cbd5e1)',
-              whiteSpace: 'nowrap'
-            }}>
-              <span style={{
-                fontSize: 11,
-                fontWeight: 800,
-                background: 'var(--inv-badge-paid-bg, #dcfce7)',
-                color: 'var(--inv-badge-paid-text, #15803d)',
-                border: '1px solid var(--inv-badge-paid-border, #bbf7d0)',
-                padding: '1px 6px',
-                borderRadius: 3,
-                whiteSpace: 'nowrap'
-              }}>
-                Total
-              </span>
-              <span style={{
-                fontSize: 13.5,
-                fontWeight: 800,
-                color: '#10b981',
-                fontVariantNumeric: 'tabular-nums',
-                whiteSpace: 'nowrap'
-              }}>
-                {curr} {formatNumber(record.totalAmount || 0, 2)}
-              </span>
-            </div>
-          </div>
-        );
-      },
+      render: (_, record) => (
+        <div className="soc-cell">
+          <strong>{record.currency || 'PKR'} {formatNumber(record.totalAmount || 0)}</strong>
+          {Number(record.discountAmount || 0) > 0 && <small>Discount {formatNumber(record.discountAmount)}</small>}
+          {Number(record.taxAmount || 0) > 0 && <small>Tax {formatNumber(record.taxAmount)}</small>}
+        </div>
+      ),
     },
     {
       title: 'Status',
       key: 'status',
-      width: 130,
-      align: 'center',
-      render: (_, record) => {
-        const s = (record.status || '').toLowerCase();
-        let cls = 'status-pending';
-        if (s === 'delivered' || s === 'closed') cls = 'status-paid';
-        else if (s === 'confirmed' || s === 'processing' || s === 'shipped') cls = 'status-partial';
-        else if (s === 'cancelled') cls = 'status-cancelled';
-
-        return (
-          <span className={`inv-status-pill ${cls}`}>
-            {record.status}
-          </span>
-        );
-      },
+      width: 104,
+      render: (_, record) => <OrderStatusTag status={record.status} />,
     },
     {
       title: 'Actions',
       key: 'actions',
-      width: 270,
+      width: 120,
       align: 'center',
       render: (_, record) => {
-        const s = (record.status || '').toLowerCase();
+        const next = nextStep(record);
         return (
           <div className="inv-actions-wrapper">
-            <Tooltip title="View Details">
-              <button className="inv-action-btn inv-btn-view" onClick={() => handleViewDetail(record)}>
+            <Tooltip title="View details">
+              <button type="button" className="inv-action-btn inv-btn-view" aria-label="View details" onClick={() => handleViewDetail(record)}>
                 <EyeOutlined />
               </button>
             </Tooltip>
-            {canPrint && (
-              <Tooltip title="Print Order">
-                <button className="inv-action-btn inv-btn-print" onClick={() => printSalesOrderDocument(record)}>
-                  <PrinterOutlined />
+            {next && (
+              <Tooltip title={next.label}>
+                <button type="button" className="inv-action-btn inv-btn-view" aria-label={next.label} onClick={next.run}>
+                  {next.icon}
                 </button>
               </Tooltip>
             )}
-            <Tooltip title="Share Sales Order / SOC via WhatsApp">
-              <button
-                className="inv-action-btn inv-btn-wa"
-                onClick={() => {
-                  const custMeta = resolveSalesOrderCustomer(record, customers);
-                  const custObj = customers.find((c) => c.id === record.customerId);
-                  const ordDiv = record.division || divisions.find((d) => d.id === record.divisionId) || null;
-                  const itemLines = Array.isArray(record.items) && record.items.length > 0
-                    ? record.items
-                        .slice(0, 8)
-                        .map((it: any, idx: number) => {
-                          const desc = it.description || it.item?.name || `Item ${idx + 1}`;
-                          const uom = resolveOrderLineUom(it, ordDiv);
-                          return `${idx + 1}. *${desc}*: ${formatDecimal(Number(it.quantity || 0))}${uom ? ` ${uom}` : ''}`;
-                        })
-                        .join('\n')
-                    : 'See Sales Order details.';
-                  openWhatsAppWithTemplate(
-                    '[SO-CONFIRM]',
-                    {
-                      company: getCompanyName(),
-                      customer: custMeta.displayWithCode,
-                      doc_no: record.orderNumber || '',
-                      customer_po: record.customerPo || '—',
-                      date: record.orderDate || '—',
-                      delivery_date: record.deliveryDate || '—',
-                      division: ordDiv?.name || '—',
-                      status: (record.status || 'Draft').toUpperCase(),
-                      amount: `${record.currency || 'Rs'} ${formatDecimal(record.totalAmount || 0)}`,
-                      items: itemLines,
-                      link: typeof window !== 'undefined' ? window.location.origin : '',
-                    },
-                    (custObj as any)?.phone,
-                  );
-                }}
-              >
-                <WhatsAppOutlined />
+            <Dropdown trigger={['click']} placement="bottomRight" menu={{ items: moreActions(record) }}>
+              <button type="button" className="inv-action-btn inv-btn-view" aria-label="More actions" title="More actions">
+                <MoreOutlined />
               </button>
-            </Tooltip>
-            {canUpdate && (
-              <Tooltip title={s !== 'draft' && isAdmin ? 'Admin Override Edit' : 'Edit Order'}>
-                <button
-                  className="inv-action-btn inv-btn-edit"
-                  onClick={() => handleEdit(record)}
-                  disabled={s !== 'draft' && !(isAdmin && s !== 'cancelled')}
-                >
-                  <EditOutlined />
-                </button>
-              </Tooltip>
-            )}
-            {s === 'draft' && canApprove && (
-              <Tooltip title="Confirm Order">
-                <button
-                  className="inv-action-btn inv-btn-pay"
-                  style={{ backgroundColor: '#2563eb', color: '#fff' }}
-                  onClick={() => confirmWorkflowAction(record, 'confirm', 'Confirm Order', '#2563eb')}
-                >
-                  <CheckOutlined />
-                </button>
-              </Tooltip>
-            )}
-            {['confirmed', 'processing'].includes(s) && canUpdate && (
-              <Tooltip title="Plan Production (MRP Requirement)">
-                <button
-                  className="inv-action-btn"
-                  style={{ backgroundColor: '#8b5cf6', color: '#fff' }}
-                  onClick={() => handleOpenPlanProduction(record)}
-                >
-                  <BuildOutlined />
-                </button>
-              </Tooltip>
-            )}
-            {canRevertDelivery && ['delivered', 'shipped', 'closed'].includes(s) && (
-              <Tooltip title="Revert to Processing (Admin Undo)">
-                <button
-                  type="button"
-                  className="inv-action-btn"
-                  aria-label="Revert to Processing"
-                  style={{ backgroundColor: '#d97706', color: '#fff' }}
-                  onClick={() => confirmWorkflowAction(record, 'revert-delivery', 'Revert to Processing', '#d97706')}
-                >
-                  <RollbackOutlined />
-                </button>
-              </Tooltip>
-            )}
-            {canApprove && (s === 'delivered' || (isAdmin && ['confirmed', 'processing', 'shipped'].includes(s))) && (
-              <Tooltip title={s === 'delivered' ? 'Close Order' : 'Short-Close Order (Administrator)'}>
-                <button
-                  type="button"
-                  className="inv-action-btn"
-                  aria-label="Close Order"
-                  style={{ backgroundColor: token.colorSuccess, color: token.colorWhite }}
-                  onClick={() => confirmWorkflowAction(record, 'close', 'Close Order', token.colorSuccess)}
-                >
-                  <CheckCircleOutlined />
-                </button>
-              </Tooltip>
-            )}
-            {canApprove && isAdmin && ['cancelled', 'closed'].includes(s) && (
-              <Tooltip title="Reopen Order (Administrator)">
-                <button
-                  type="button"
-                  className="inv-action-btn"
-                  aria-label="Reopen Order"
-                  style={{ backgroundColor: token.colorPrimary, color: token.colorWhite }}
-                  onClick={() => confirmWorkflowAction(record, 'reopen', 'Reopen Order', token.colorPrimary)}
-                >
-                  <ReloadOutlined />
-                </button>
-              </Tooltip>
-            )}
-            {!['cancelled', 'closed'].includes(s) && canApprove && (isAdmin || !['delivered', 'shipped'].includes(s)) && (
-              <Tooltip title="Cancel Order">
-                <button
-                  className="inv-action-btn inv-btn-cancel"
-                  onClick={() => confirmWorkflowAction(record, 'cancel', 'Cancel Order', token.colorError)}
-                >
-                  <StopOutlined />
-                </button>
-              </Tooltip>
-            )}
-            {canDelete && (s === 'draft' || isAdmin) && (
-              <Tooltip title={s === 'draft' ? 'Move to Recycle Bin' : 'Move to Recycle Bin (Administrator)'}>
-                <button
-                  type="button"
-                  className="inv-action-btn inv-btn-cancel"
-                  aria-label="Move to Recycle Bin"
-                  onClick={() => confirmWorkflowAction(record, 'delete', 'Move to Recycle Bin', token.colorError)}
-                >
-                  <CloseCircleOutlined />
-                </button>
-              </Tooltip>
-            )}
+            </Dropdown>
           </div>
         );
       },
@@ -2307,497 +1755,154 @@ const SalesOrderManagement: React.FC = () => {
 
   const { visibleColumns, selectorProps } = useColumnVisibility('pwi_cols_sales_orders', columns);
 
-  // Pagination calculation
-  const totalEntries = total > 0 ? total : displayedOrders.length;
-  const startEntry = totalEntries === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endEntry = Math.min(page * pageSize, totalEntries);
-  const totalPages = Math.ceil(totalEntries / pageSize) || 1;
-
-  const renderKpiQuantityValue = (
-    totalVal: number,
-    bucketKey: 'demand' | 'delivered' | 'remaining',
-  ) => {
-    if (!kpiMetrics.isMixedUom) {
-      return (
-        <>
-          {formatNumber(totalVal, 2)}{' '}
-          <span style={{ fontSize: 13, opacity: 0.85 }}>{kpiMetrics.primaryUom}</span>
-        </>
-      );
-    }
-    const visibleBuckets = kpiMetrics.uomBuckets.slice(0, 2);
-    const extraCount = kpiMetrics.uomBuckets.length - visibleBuckets.length;
-    const fullBreakdownText = kpiMetrics.uomBuckets
-      .map((b) => `${formatNumber(b[bucketKey], 2)} ${b.uom}`)
-      .join(' · ');
-
-    const content = (
-      <span
-        style={{
-          fontSize: 16,
-          lineHeight: 1.25,
-          display: 'inline-flex',
-          flexWrap: 'wrap',
-          alignItems: 'baseline',
-          gap: '2px 6px',
-        }}
-      >
-        {visibleBuckets.map((b, idx) => (
-          <React.Fragment key={b.uom}>
-            {idx > 0 && <span style={{ opacity: 0.65 }}>·</span>}
-            <span>
-              {formatNumber(b[bucketKey], 2)}{' '}
-              <span style={{ fontSize: 12, opacity: 0.85 }}>{b.uom}</span>
-            </span>
-          </React.Fragment>
-        ))}
-        {extraCount > 0 && (
-          <span style={{ fontSize: 11.5, opacity: 0.85 }}>+{extraCount} more</span>
-        )}
-      </span>
-    );
-
-    return extraCount > 0 ? (
-      <Tooltip title={fullBreakdownText}>{content}</Tooltip>
-    ) : (
-      content
-    );
-  };
-
   return (
-    <div className="inv-page-container">
-      {/* Main Card */}
-      <div className="inv-main-card">
-        {/* Card Header Title */}
-        <div className="inv-card-header">
-          <ShoppingCartOutlined className="inv-card-header-icon" />
-          <h2 className="inv-card-header-title">Sales Orders</h2>
-        </div>
+    <div className="soc soc-page" style={socVars}>
+      <p className="soc-intro">Customer orders and what is still owed to each customer</p>
 
-        {/* Authoritative Action KPI Metric Cards for Sales Orders */}
-        <div className="pipeline-grid-5" style={{ marginBottom: 18 }}>
-          <div
-            className="action-kpi-card"
-            style={{ background: 'linear-gradient(135deg, #4f46e5 0%, #3730a3 100%)', cursor: 'pointer' }}
-            onClick={() => setActiveChevron('ALL')}
-          >
-            <div className="action-kpi-body">
-              <div className="action-kpi-val">{formatNumber(kpiMetrics.totalOrdersCount, 0)}</div>
-              <div className="action-kpi-label">Total Sales Orders / SOCs</div>
-              <div className="action-kpi-watermark"><ShoppingCartOutlined /></div>
-            </div>
-            <div className="action-kpi-footer">
-              <span>All Booked Orders</span>
-              <RightCircleOutlined style={{ fontSize: 13 }} />
-            </div>
-          </div>
+      <SalesOrderOverview summary={kpiMetrics} loading={summaryLoading} failed={summaryFailed} cancelledLeftOut={cancelledLeftOut} />
 
-          <div
-            className="action-kpi-card"
-            style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)' }}
-          >
-            <div className="action-kpi-body">
-              <div className="action-kpi-val">
-                {renderKpiQuantityValue(kpiMetrics.totalDemandQty, 'demand')}
-              </div>
-              <div className="action-kpi-label">Total Demand Quantity</div>
-              <div className="action-kpi-watermark"><AppstoreOutlined /></div>
-            </div>
-            <div className="action-kpi-footer">
-              <span>Customer Order Demand</span>
-            </div>
-          </div>
-
-          <div
-            className="action-kpi-card"
-            style={{ background: 'linear-gradient(135deg, #059669 0%, #047857 100%)' }}
-          >
-            <div className="action-kpi-body">
-              <div className="action-kpi-val">
-                {renderKpiQuantityValue(kpiMetrics.totalDeliveredQty, 'delivered')}
-              </div>
-              <div className="action-kpi-label">Dispatched Quantity</div>
-              <div className="action-kpi-watermark"><SendOutlined /></div>
-            </div>
-            <div className="action-kpi-footer">
-              <span>{kpiMetrics.dispatchPercentage}% Dispatched</span>
-            </div>
-          </div>
-
-          <div
-            className="action-kpi-card"
-            style={{ background: 'linear-gradient(135deg, #d97706 0%, #b45309 100%)' }}
-          >
-            <div className="action-kpi-body">
-              <div className="action-kpi-val">
-                {renderKpiQuantityValue(kpiMetrics.remainingBalanceQty, 'remaining')}
-              </div>
-              <div className="action-kpi-label">Remaining Balance Qty</div>
-              <div className="action-kpi-watermark"><ClockCircleOutlined /></div>
-            </div>
-            <div className="action-kpi-footer">
-              <span>{kpiMetrics.balancePercentage}% Balance to Deliver</span>
-            </div>
-          </div>
-
-          <div
-            className="action-kpi-card"
-            style={{ background: 'linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%)' }}
-          >
-            <div className="action-kpi-body">
-              <div className="action-kpi-val" style={{ fontSize: 20 }}>
-                <span style={{ fontSize: 14, opacity: 0.85, marginRight: 4 }}>PKR</span>
-                {formatNumber(kpiMetrics.totalGrossAmount, 0)}
-              </div>
-              <div className="action-kpi-label">Gross Order Value</div>
-              <div className="action-kpi-watermark"><DollarOutlined /></div>
-            </div>
-            <div className="action-kpi-footer">
-              <span>Total Commercial Bookings</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Process Chevron Ribbon (True Interlocking Arrow Pipeline) */}
-        <div className="inv-chevron-ribbon">
-          <div
-            className={`inv-chevron-item chev-all ${activeChevron === 'ALL' ? 'active' : ''}`}
-            onClick={() => setActiveChevron('ALL')}
-          >
-            ALL ({chevronCounts.all})
-          </div>
-          <div
-            className={`inv-chevron-item chev-pending ${activeChevron === 'DRAFT' ? 'active' : ''}`}
-            onClick={() => setActiveChevron('DRAFT')}
-          >
-            DRAFT ({chevronCounts.draft})
-          </div>
-          <div
-            className={`inv-chevron-item chev-partial ${activeChevron === 'PROCESSING' ? 'active' : ''}`}
-            onClick={() => setActiveChevron('PROCESSING')}
-          >
-            PROCESSING ({chevronCounts.processing})
-          </div>
-          <div
-            className={`inv-chevron-item chev-paid ${activeChevron === 'DELIVERED' ? 'active' : ''}`}
-            onClick={() => setActiveChevron('DELIVERED')}
-          >
-            DELIVERED ({chevronCounts.delivered})
-          </div>
-          <div
-            className={`inv-chevron-item chev-cancelled ${activeChevron === 'CANCELLED' ? 'active' : ''}`}
-            onClick={() => setActiveChevron('CANCELLED')}
-          >
-            CANCELLED ({chevronCounts.cancelled})
-          </div>
-        </div>
-
-        {/* Distinctive Mint Green Accent Line */}
-        <div className="inv-mint-accent-line" />
-
-        {/* Controls Row: Search Bar & Unified Filters Button & Show Entries */}
-        <div className="inv-controls-row" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-          <div className="inv-search-control" style={{ flex: '1 1 240px', maxWidth: 360 }}>
-            <Input
-              className="inv-search-input"
-              placeholder="Search orders, customer..."
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onPressEnter={() => fetchData(1, pageSize)}
+      <section className="soc-card soc-register" aria-label="Order register">
+        <div className="soc-toolbar">
+          <StatusPills value={statusView} counts={statusCounts} onChange={handleStatusView} />
+          <div className="soc-toolbar-end">
+            <Input.Search
+              placeholder="SOC, customer or PO number"
+              aria-label="Search orders"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              onSearch={(value) => applyFilters({ ...applied, search: value.trim() })}
               allowClear
+              style={{ width: 260 }}
             />
-          </div>
-
-          {/* Single Unified "Filters" Button */}
-          <Button
-            icon={<FilterOutlined />}
-            onClick={() => setFiltersCollapsed((prev) => !prev)}
-            type={!filtersCollapsed ? 'primary' : 'default'}
-            style={{ fontWeight: 600 }}
-          >
-            Filters
-            {activeFilterCount > 0 && (
-              <Badge
-                count={activeFilterCount}
-                style={{
-                  marginLeft: 6,
-                  backgroundColor: !filtersCollapsed ? '#ffffff' : 'var(--theme-primary, #3b82f6)',
-                  color: !filtersCollapsed ? 'var(--theme-primary, #3b82f6)' : '#ffffff',
-                }}
-              />
-            )}
-          </Button>
-          <Tooltip title="Toggle global sort direction across all pages (ASC / DESC)">
-            <Button
-              icon={sortOrder === 'ASC' ? <UpOutlined /> : <DownOutlined />}
-              onClick={() => {
-                const nextOrder = sortOrder === 'ASC' ? 'DESC' : 'ASC';
-                setSortOrder(nextOrder);
-                setPage(1);
-              }}
-              style={{ fontWeight: 600 }}
-            >
-              {sortOrder === 'ASC' ? 'Order: First ➔ New (ASC)' : 'Order: New ➔ First (DESC)'}
+            <Button icon={<FilterOutlined />} aria-expanded={filtersOpen} onClick={toggleFilters}>
+              {activeFilterCount > 0 ? `Filters · ${activeFilterCount}` : 'Filters'}
             </Button>
-          </Tooltip>
-
-          <div style={{ flex: 1 }} />
-
-          <TableColumnSelector {...selectorProps} />
-
-          <div className="inv-entries-control">
-            <span>Show</span>
-            <Select
-              className="inv-entries-select"
-              value={pageSize}
-              onChange={(val) => { setPageSize(val); setPage(1); }}
-            >
-              <Select.Option value={10}>10</Select.Option>
-              <Select.Option value={25}>25</Select.Option>
-              <Select.Option value={50}>50</Select.Option>
-              <Select.Option value={100}>100</Select.Option>
-            </Select>
-            <span>entries</span>
+            <TableColumnSelector {...selectorProps} />
           </div>
         </div>
 
-        {/* Collapsible Panel with ALL Filters */}
-        {!filtersCollapsed && (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-              padding: '12px 14px',
-              background: 'var(--theme-surface-subtle, rgba(0, 0, 0, 0.02))',
-              border: '1px solid var(--theme-border, #e2e8f0)',
-              borderRadius: 8,
-              marginBottom: 14,
-            }}
-          >
-            {/* Header: Title + Active Count + Close */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, borderBottom: '1px dashed var(--theme-border, #e2e8f0)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <FilterOutlined style={{ color: 'var(--theme-primary, #3b82f6)', fontSize: 14 }} />
-                <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-text, #1e293b)' }}>
-                  Filter Sales Orders
-                </span>
-                {activeFilterCount > 0 && (
-                  <Tag color="blue" style={{ margin: 0, borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
-                    {activeFilterCount} Active
-                  </Tag>
-                )}
-              </div>
-              <Button
-                type="text"
-                size="small"
-                icon={<CloseOutlined />}
-                onClick={() => setFiltersCollapsed(true)}
-                style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 12 }}
-                title="Close Filters"
-              >
-                Close
-              </Button>
-            </div>
-
-            {/* Grid of the 6 Filter Boxes */}
-            <div className="inv-filter-boxes-grid">
-              {/* Box 1: DIVISION */}
-              <div className="inv-filter-box-item">
-                <div className="inv-filter-box-label">
-                  <ApartmentOutlined /> DIVISION
-                </div>
+        {filtersOpen && (
+          <div className="soc-filters">
+            <div className="soc-filter-grid">
+              <label>
+                <span className="soc-label">Division</span>
                 <Select
                   placeholder="All divisions"
                   allowClear
-                  className="inv-filter-box-select"
-                  value={filterDivision}
-                  onChange={(val) => setFilterDivision(val)}
-                >
-                  {divisions.map(d => (
-                    <Select.Option key={d.id} value={d.id}>{d.name} ({d.divisionCode})</Select.Option>
-                  ))}
-                </Select>
-              </div>
-
-              {/* Box 2: CURRENCY */}
-              <div className="inv-filter-box-item">
-                <div className="inv-filter-box-label">
-                  <DollarOutlined /> CURRENCY
-                </div>
+                  value={draft.divisionId}
+                  onChange={(divisionId) => setDraft((d) => ({ ...d, divisionId, customerId: undefined }))}
+                  options={divisions.map((d) => ({ value: d.id, label: `${d.name} (${d.divisionCode})` }))}
+                />
+              </label>
+              <label>
+                <span className="soc-label">Customer</span>
                 <Select
-                  placeholder="All currencies"
-                  allowClear
-                  className="inv-filter-box-select"
-                  value={filterCurrency}
-                  onChange={(val) => setFilterCurrency(val)}
-                >
-                  {availableCurrencies.map(c => (
-                    <Select.Option key={c} value={c}>{c}</Select.Option>
-                  ))}
-                </Select>
-              </div>
-
-              {/* Box 3: CUSTOMER */}
-              <div className="inv-filter-box-item">
-                <div className="inv-filter-box-label">
-                  <UserOutlined /> CUSTOMER
-                </div>
-                <Select
-                  placeholder={filterDivision ? "Customers of selected division" : "All customers"}
+                  placeholder={draft.divisionId ? 'Customers of this division' : 'All customers'}
                   allowClear
                   showSearch
-                  optionFilterProp="children"
-                  className="inv-filter-box-select"
-                  value={filterCustomer}
-                  onChange={(val) => setFilterCustomer(val)}
-                >
-                  {customers
-                    .filter(c => !filterDivision || c.divisionId === filterDivision)
-                    .map(c => (
-                      <Select.Option key={c.id} value={c.id}>
-                        {c.companyName || c.name}{c.customerCode ? ` (${c.customerCode})` : ''}
-                      </Select.Option>
-                    ))}
-                </Select>
-              </div>
-
-              {/* Box 4: STATUS */}
-              <div className="inv-filter-box-item">
-                <div className="inv-filter-box-label">
-                  <CheckOutlined /> STATUS
-                </div>
+                  optionFilterProp="label"
+                  value={draft.customerId}
+                  onChange={(customerId) => setDraft((d) => ({ ...d, customerId }))}
+                  options={customers
+                    .filter((c) => !draft.divisionId || c.divisionId === draft.divisionId)
+                    .map((c) => ({ value: c.id, label: `${c.companyName || c.name}${c.customerCode ? ` (${c.customerCode})` : ''}` }))}
+                />
+              </label>
+              <label>
+                <span className="soc-label">Status</span>
                 <Select
                   placeholder="All statuses"
                   allowClear
-                  className="inv-filter-box-select"
-                  value={filterStatus}
-                  onChange={(val) => setFilterStatus(val)}
-                >
-                  {STATUS_OPTIONS.map(s => (
-                    <Select.Option key={s} value={s}>{s}</Select.Option>
-                  ))}
-                </Select>
-              </div>
-
-              {/* Box 5: DATE FROM */}
-              <div className="inv-filter-box-item">
-                <div className="inv-filter-box-label">
-                  <CalendarOutlined /> DATE FROM
-                </div>
-                <Input
-                  type="date"
-                  className="inv-filter-date"
-                  value={filterDateFrom || ''}
-                  onChange={(e) => setFilterDateFrom(e.target.value || undefined)}
+                  value={draft.status}
+                  onChange={(status) => setDraft((d) => ({ ...d, status }))}
+                  options={STATUS_OPTIONS.map((status) => ({ value: status, label: status }))}
                 />
-              </div>
-
-              {/* Box 6: DATE TO */}
-              <div className="inv-filter-box-item">
-                <div className="inv-filter-box-label">
-                  <CalendarOutlined /> DATE TO
-                </div>
-                <Input
-                  type="date"
-                  className="inv-filter-date"
-                  value={filterDateTo || ''}
-                  onChange={(e) => setFilterDateTo(e.target.value || undefined)}
+              </label>
+              <label>
+                <span className="soc-label">Currency</span>
+                <Select
+                  placeholder="All currencies"
+                  allowClear
+                  value={draft.currency}
+                  onChange={(currency) => setDraft((d) => ({ ...d, currency }))}
+                  options={availableCurrencies.map((currency) => ({ value: currency, label: currency }))}
                 />
-              </div>
+              </label>
+              <label>
+                <span className="soc-label">Order date</span>
+                <DatePicker.RangePicker
+                  format="DD-MMM-YYYY"
+                  allowEmpty={[true, true]}
+                  value={[draft.dateFrom ? dayjs(draft.dateFrom) : null, draft.dateTo ? dayjs(draft.dateTo) : null]}
+                  onChange={(range) => setDraft((d) => ({
+                    ...d,
+                    dateFrom: range?.[0]?.format('YYYY-MM-DD'),
+                    dateTo: range?.[1]?.format('YYYY-MM-DD'),
+                  }))}
+                />
+              </label>
             </div>
-
-            {/* Footer with Clear Filters and Apply Filters inside */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-                paddingTop: 8,
-                borderTop: '1px solid var(--theme-border, #e2e8f0)',
-              }}
-            >
+            <div className="soc-filter-actions">
+              <Button onClick={handleClearAll}>Clear filters</Button>
               <Button
-                icon={<ClearOutlined />}
-                onClick={handleClearAll}
-                danger={activeFilterCount > 0}
+                type="primary"
+                onClick={() => {
+                  applyFilters({ ...draft, search: searchText.trim() });
+                  setFiltersOpen(false);
+                }}
               >
-                Clear Filters
+                Apply Filters
               </Button>
-
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Button onClick={() => setFiltersCollapsed(true)}>
-                  Close
-                </Button>
-                <Button
-                  type="primary"
-                  icon={<FilterOutlined />}
-                  onClick={() => {
-                    fetchData(1, pageSize);
-                    setFiltersCollapsed(true);
-                  }}
-                  loading={loading}
-                  style={{ fontWeight: 600 }}
-                >
-                  Apply Filters
-                </Button>
-              </div>
             </div>
           </div>
         )}
 
-        {/* Custom ERP Table */}
         <Table
           columns={visibleColumns}
-          dataSource={displayedOrders}
+          dataSource={data}
           rowKey="id"
           loading={loading}
           pagination={false}
           onChange={handleTableChange}
           className="inv-custom-table"
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 1080 }}
+          expandable={{
+            columnWidth: 44,
+            ...SA_TABLE_EXPANDABLE,
+            rowExpandable: (record) => (record.items || []).length > 0,
+            expandedRowRender: (record) => (
+              <div className="soc-items"><OrderItemsTable order={record} divisions={divisions} /></div>
+            ),
+          }}
         />
 
-        {/* Custom Pagination Footer */}
-        <div className="inv-pagination-footer">
-          <div className="inv-pagination-info">
-            Showing {startEntry} to {endEntry} of {totalEntries} entries
-          </div>
-          <div className="inv-pagination-buttons">
-            <button
-              className="inv-page-btn"
-              disabled={page <= 1}
-              onClick={() => setPage(prev => Math.max(1, prev - 1))}
-            >
-              Previous
-            </button>
-            <span className="inv-page-indicator">
-              Page {page} of {totalPages}
-            </span>
-            <button
-              className="inv-page-btn"
-              disabled={page >= totalPages}
-              onClick={() => setPage(prev => Math.min(totalPages, prev + 1))}
-            >
-              Next
-            </button>
-          </div>
+        <div className="soc-pagination">
+          <Pagination
+            current={page}
+            pageSize={pageSize}
+            total={total}
+            showSizeChanger
+            pageSizeOptions={[10, 25, 50, 100]}
+            showTotal={(count, [from, to]) => `${from} to ${to} of ${count}`}
+            onChange={(nextPage, nextSize) => {
+              setPage(nextSize === pageSize ? nextPage : 1);
+              setPageSize(nextSize);
+            }}
+          />
         </div>
-      </div>
+      </section>
 
       {/* Create / Edit Order sheet */}
       <EngineeringSheetModal
         title={
           <SalesSheetTitle
-            document="Sales Order"
+            document="Sales Order Confirmation (SOC)"
             code={editingItem?.orderNumber || (watchedSocNumber ? `SOC-${String(watchedSocNumber).replace(/^SOC-/i, '')}` : undefined)}
             editing={Boolean(editingItem)}
           />
         }
-        minimizedTitle="Sales Order"
+        minimizedTitle="Sales Order Confirmation (SOC)"
         open={modalVisible}
         onCancel={closeOrderSheet}
         width={1160}
@@ -2810,7 +1915,7 @@ const SalesOrderManagement: React.FC = () => {
             <span style={{ display: 'flex', gap: 8 }}>
               <SheetCancelButton />
               <Button type="primary" style={{ fontWeight: 600 }} onClick={handleSubmitForm}>
-                {editingItem ? 'Update Sales Order' : 'Create Sales Order'}
+                {editingItem ? 'Update Sales Order Confirmation (SOC)' : 'Create Sales Order Confirmation (SOC)'}
               </Button>
             </span>
           </div>
@@ -2854,8 +1959,8 @@ const SalesOrderManagement: React.FC = () => {
       <DraggableResizableModal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ShoppingCartOutlined style={{ color: '#2563eb' }} />
-            <span>Sales Order Confirmation (SOC Details): {detailItem?.orderNumber}</span>
+            <ShoppingCartOutlined style={{ color: token.colorTextSecondary }} />
+            <span>Sales Order Confirmation (SOC): {detailItem?.orderNumber}</span>
           </div>
         }
         open={detailVisible}
@@ -2865,7 +1970,7 @@ const SalesOrderManagement: React.FC = () => {
             <Button
               key="planProd"
               icon={<BuildOutlined />}
-              style={{ backgroundColor: '#8b5cf6', borderColor: '#8b5cf6', color: '#fff' }}
+              type="primary"
               onClick={() => detailItem && handleOpenPlanProduction(detailItem)}
             >
               Plan Production
@@ -2875,10 +1980,9 @@ const SalesOrderManagement: React.FC = () => {
             <Button
               key="revertDelivery"
               icon={<RollbackOutlined />}
-              style={{ backgroundColor: '#d97706', borderColor: '#d97706', color: '#fff', fontWeight: 600 }}
               onClick={() =>
                 detailItem &&
-                confirmWorkflowAction(detailItem, 'revert-delivery', 'Revert to Processing', '#d97706')
+                confirmWorkflowAction(detailItem, 'revert-delivery', 'Revert to Processing')
               }
             >
               Revert to Processing
@@ -2886,7 +1990,7 @@ const SalesOrderManagement: React.FC = () => {
           ),
           canPrint && (
             <Button key="print" icon={<PrinterOutlined />} type="default" onClick={() => detailItem && printSalesOrderDocument(detailItem)}>
-              Print SOC Document
+              Print Sales Order Confirmation (SOC)
             </Button>
           ),
           <Button key="close" onClick={() => setDetailVisible(false)}>
@@ -2896,321 +2000,7 @@ const SalesOrderManagement: React.FC = () => {
         width={1020}
       >
         {detailItem && (
-          <>
-            {/* Document Traceability Chain */}
-            <div className="doc-traceability-banner">
-              <div className="doc-traceability-title">
-                <BranchesOutlined style={{ color: '#2563eb' }} />
-                <span>Document Traceability Pipeline</span>
-              </div>
-              <Row gutter={[12, 10]}>
-                <Col span={6}>
-                  <div className="doc-traceability-step">
-                    <div className="doc-step-label">1. ORIGINATING QUOTATION</div>
-                    <div className="doc-step-val" style={{ color: detailItem.relatedQuotation ? '#38bdf8' : 'var(--inv-text-muted, #94a3b8)' }}>
-                      {detailItem.relatedQuotation?.quotationNumber || 'Direct Order'}
-                    </div>
-                    {detailItem.relatedQuotation && (
-                      <div className="doc-step-sub" style={{ color: '#10b981' }}>
-                        Rs {formatDecimal(detailItem.relatedQuotation.totalAmount || 0)}
-                      </div>
-                    )}
-                  </div>
-                </Col>
-                <Col span={6}>
-                  <div className="doc-traceability-step active-step">
-                    <div className="doc-step-label" style={{ color: '#38bdf8' }}>2. SALES ORDER CONFIRMATION (SOC)</div>
-                    <div className="doc-step-val" style={{ color: '#60a5fa' }}>{detailItem.orderNumber}</div>
-                    <div className="doc-step-sub" style={{ color: '#38bdf8' }}>
-                      {detailItem.currency || 'PKR'} {formatSmartCurrency(detailItem.totalAmount || 0)}
-                    </div>
-                  </div>
-                </Col>
-                <Col span={6}>
-                  <div className="doc-traceability-step">
-                    <div className="doc-step-label">3. PRODUCTION ORDERS</div>
-                    {detailItem.linkedProductionOrders && detailItem.linkedProductionOrders.length > 0 ? (
-                      detailItem.linkedProductionOrders.map((po) => (
-                        <div key={po.id} className="doc-step-val" style={{ color: '#a78bfa', fontSize: 12 }}>
-                          {po.orderNumber} ({po.completedQuantity}/{po.plannedQuantity})
-                        </div>
-                      ))
-                    ) : (
-                      <div className="doc-step-sub" style={{ color: 'var(--inv-text-muted, #94a3b8)' }}>Pending Planning</div>
-                    )}
-                  </div>
-                </Col>
-                <Col span={6}>
-                  <div className="doc-traceability-step">
-                    <div className="doc-step-label">4. DELIVERIES / INVOICES</div>
-                    {detailItem.linkedDeliveries && detailItem.linkedDeliveries.length > 0 ? (
-                      detailItem.linkedDeliveries.map((dn) => (
-                        <div key={dn.id} className="doc-step-val" style={{ color: '#34d399', fontSize: 12 }}>
-                          {dn.deliveryNumber} [{dn.status}]
-                        </div>
-                      ))
-                    ) : (
-                      <div className="doc-step-sub" style={{ color: 'var(--inv-text-muted, #94a3b8)' }}>No Deliveries Yet</div>
-                    )}
-                    {detailItem.linkedInvoices && detailItem.linkedInvoices.length > 0 && (
-                      detailItem.linkedInvoices.map((inv) => (
-                        <div key={inv.id} className="doc-step-val" style={{ color: '#fb923c', fontSize: 12 }}>
-                          {inv.invoiceNumber} [{inv.status}]
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </Col>
-              </Row>
-            </div>
-
-            {/* Executive Balanced Header Grid: Even distribution across 4 distinct parameter cards */}
-            <div className="soc-header-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, margin: '14px 0 16px' }}>
-              {/* Card 1: Order & Client Identity */}
-              <div style={{ background: 'var(--theme-surface-2, rgba(255,255,255,0.04))', border: '1px solid var(--theme-border, rgba(148,163,184,0.2))', borderRadius: 8, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>
-                  Order & Client Identity
-                </div>
-                <div>
-                  <div style={{ fontSize: 15, fontWeight: 800, color: '#38bdf8' }}>{detailItem.orderNumber}</div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--theme-text, #f8fafc)', marginTop: 2 }}>{getCustomerDisplayName(detailItem)}</div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                  <span className={`inv-status-pill ${['delivered', 'closed'].includes(detailItem.status?.toLowerCase()) ? 'status-paid' : 'status-pending'}`}>
-                    {detailItem.status}
-                  </span>
-                  <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-                    {detailItem.relatedQuotation?.quotationNumber || 'Direct Order'}
-                  </Tag>
-                </div>
-              </div>
-
-              {/* Card 2: Operational Org & Dates */}
-              <div style={{ background: 'var(--theme-surface-2, rgba(255,255,255,0.04))', border: '1px solid var(--theme-border, rgba(148,163,184,0.2))', borderRadius: 8, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>
-                  Operational Parameters
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Division:</span>
-                  <span style={{ fontWeight: 600, color: '#a855f7' }}>{detailItem.division?.divisionCode || detailItem.division?.name || divisions.find(d => d.id === detailItem.divisionId)?.divisionCode || 'General'}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Order Date:</span>
-                  <span style={{ fontWeight: 600 }}>{detailItem.orderDate ? dayjs(detailItem.orderDate).format('MMM DD, YYYY') : '-'}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Delivery Date:</span>
-                  <span style={{ fontWeight: 600, color: '#f59e0b' }}>{detailItem.deliveryDate ? dayjs(detailItem.deliveryDate).format('MMM DD, YYYY') : '-'}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Customer PO #:</span>
-                  <span style={{ fontWeight: 700, color: detailItem.customerPo ? '#0284c7' : 'var(--theme-text-muted, #94a3b8)' }}>
-                    {detailItem.customerPo || '—'}
-                    {detailItem.customerPoDate ? ` (${dayjs(detailItem.customerPoDate).format('DD-MMM-YY')})` : ''}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Currency:</span>
-                  <span style={{ fontWeight: 600 }}>{detailItem.currency || 'PKR'}</span>
-                </div>
-              </div>
-
-              {/* Card 3: Fulfillment & Production Volumes */}
-              <div style={{ background: 'var(--theme-surface-2, rgba(255,255,255,0.04))', border: '1px solid var(--theme-border, rgba(148,163,184,0.2))', borderRadius: 8, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>
-                  Fulfillment Status
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Total Items:</span>
-                  <span style={{ fontWeight: 700 }}>{detailItem.items?.length || 0} Line Items</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Ordered Volume:</span>
-                  <span style={{ fontWeight: 700, color: '#38bdf8' }}>
-                    {formatDecimal((detailItem.items || []).reduce((s: number, i: any) => s + Number(i.quantity || 0), 0))}{' '}
-                    {resolveOrderUomLabel(detailItem, divisions)}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Delivered Volume:</span>
-                  <span style={{ fontWeight: 700, color: '#10b981' }}>
-                    {formatDecimal(
-                      ['delivered', 'closed'].includes(detailItem.status?.toLowerCase())
-                        ? (detailItem.items || []).reduce((s: number, i: any) => s + Number(i.quantity || 0), 0)
-                        : (detailItem.items || []).reduce((s: number, i: any) => s + Number(i.deliveredQuantity ?? i.shippedQuantity ?? 0), 0)
-                    )}{' '}
-                    {resolveOrderUomLabel(detailItem, divisions)}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Status Health:</span>
-                  <span style={{ fontWeight: 700, color: ['delivered', 'closed'].includes(detailItem.status?.toLowerCase()) ? '#10b981' : '#f59e0b' }}>
-                    {['delivered', 'closed'].includes(detailItem.status?.toLowerCase()) ? '100% Fulfilled' : 'In Pipeline'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Card 4: Commercial Ledger Breakdown */}
-              <div style={{ background: 'var(--theme-surface-2, rgba(255,255,255,0.04))', border: '1px solid var(--theme-border, rgba(148,163,184,0.2))', borderRadius: 8, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>
-                  Financial Ledger
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Subtotal:</span>
-                  <span>{detailItem.currency || 'Rs'} {formatDecimal(detailItem.subtotal)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Tax & Freight:</span>
-                  <span>{detailItem.currency || 'Rs'} {formatDecimal((Number(detailItem.taxAmount) || 0) + (Number(detailItem.freightAmount) || 0))}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Discount:</span>
-                  <span style={{ color: Number(detailItem.discountAmount) > 0 ? '#ef4444' : 'inherit' }}>
-                    {Number(detailItem.discountAmount) > 0 ? `- ${detailItem.currency || 'Rs'} ${formatDecimal(detailItem.discountAmount)}` : 'Rs 0.00'}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px solid var(--theme-border, rgba(148,163,184,0.2))' }}>
-                  <span style={{ fontWeight: 800, fontSize: 12, color: 'var(--theme-text, #f8fafc)' }}>Net Total:</span>
-                  <span style={{ fontWeight: 800, fontSize: 15, color: '#16a34a' }}>
-                    {detailItem.currency || 'Rs'} {formatDecimal(detailItem.totalAmount)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Optional Notes or Ship-to Address Strip */}
-            {(detailItem.notes || detailItem.shipToAddress) && (
-              <div style={{ background: 'var(--theme-surface-2, rgba(255,255,255,0.03))', border: '1px solid var(--theme-border, rgba(148,163,184,0.15))', borderRadius: 6, padding: '8px 12px', fontSize: 12, margin: '0 0 12px', display: 'flex', gap: 16 }}>
-                {detailItem.notes && (
-                  <div><span style={{ color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>Notes: </span><span>{detailItem.notes}</span></div>
-                )}
-                {detailItem.shipToAddress && (
-                  <div><span style={{ color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>Shipping: </span><span>{detailItem.shipToAddress}</span></div>
-                )}
-              </div>
-            )}
-
-            {detailItem.items && detailItem.items.length > 0 && (() => {
-              const isDelivered = String(detailItem.status || '').toLowerCase() === 'delivered' || String(detailItem.status || '').toLowerCase() === 'closed';
-
-              const fulfillmentItems = (detailItem.items || []).map((it: any) => {
-                const ful = (detailItem.itemFulfillment || []).find((f: any) => f.orderItemId === it.id || f.itemId === it.itemId);
-                const ordered = Number(it.quantity || 0);
-                let delivered = Number(it.deliveredQuantity ?? ful?.deliveredQuantity ?? it.shippedQuantity ?? 0);
-                let produced = Number(it.producedQuantity ?? ful?.producedQuantity ?? 0);
-                let available = Number(it.availableStock ?? ful?.availableStock ?? 0);
-                let remaining = it.remainingDeliveryQuantity !== undefined
-                  ? Number(it.remainingDeliveryQuantity)
-                  : (ful?.remainingDeliveryQuantity !== undefined ? Number(ful.remainingDeliveryQuantity) : Math.max(0, ordered - delivered));
-
-                if (isDelivered || String(it.status || '').toLowerCase() === 'delivered') {
-                  delivered = ordered;
-                  produced = Math.max(produced, ordered);
-                  available = 0;
-                  remaining = 0;
-                }
-
-                return {
-                  ...it,
-                  orderedQuantity: ordered,
-                  deliveredQuantity: delivered,
-                  producedQuantity: produced,
-                  availableStock: available,
-                  remainingDeliveryQuantity: remaining,
-                };
-              });
-
-              return (
-                <>
-                  <Divider orientation="left" style={{ margin: '14px 0 10px', fontWeight: 700, fontSize: 13 }}>
-                    Fulfillment & Finished Goods Inventory Breakdown
-                  </Divider>
-                  <Table
-                    rowKey="id"
-                    size="small"
-                    pagination={false}
-                    dataSource={fulfillmentItems}
-                    columns={[
-                      {
-                        title: 'Item Description',
-                        dataIndex: 'description',
-                        key: 'description',
-                        render: (desc, r) => (
-                          <div>
-                            <div style={{ fontWeight: 600 }}>{desc}</div>
-                            {r.itemCode && <div style={{ fontSize: 11, color: '#64748b' }}>Code: {r.itemCode}</div>}
-                          </div>
-                        ),
-                      },
-                      {
-                        title: 'Ordered',
-                        dataIndex: 'orderedQuantity',
-                        key: 'orderedQuantity',
-                        width: 95,
-                        align: 'right',
-                        render: (v) => <span style={{ fontWeight: 700 }}>{formatDecimal(v)}</span>,
-                      },
-                      {
-                        title: 'Produced',
-                        dataIndex: 'producedQuantity',
-                        key: 'producedQuantity',
-                        width: 95,
-                        align: 'right',
-                        render: (v) => <span style={{ color: '#7c3aed', fontWeight: 600 }}>{formatDecimal(v || 0)}</span>,
-                      },
-                      {
-                        title: 'FG Available',
-                        dataIndex: 'availableStock',
-                        key: 'availableStock',
-                        width: 105,
-                        align: 'right',
-                        render: (v) => (
-                          <span style={{ color: Number(v || 0) > 0 ? '#16a34a' : '#64748b', fontWeight: 600 }}>
-                            {formatDecimal(v || 0)}
-                          </span>
-                        ),
-                      },
-                      {
-                        title: 'Delivered',
-                        dataIndex: 'deliveredQuantity',
-                        key: 'deliveredQuantity',
-                        width: 95,
-                        align: 'right',
-                        render: (v) => <span style={{ color: '#059669', fontWeight: 700 }}>{formatDecimal(v || 0)}</span>,
-                      },
-                      {
-                        title: 'Remaining',
-                        dataIndex: 'remainingDeliveryQuantity',
-                        key: 'remainingDeliveryQuantity',
-                        width: 95,
-                        align: 'right',
-                        render: (v) => {
-                          const rem = Number(v || 0);
-                          return <span style={{ color: rem > 0 ? '#ea580c' : '#10b981', fontWeight: 700 }}>{formatDecimal(rem)}</span>;
-                        },
-                      },
-                      {
-                        title: 'Unit Price',
-                        dataIndex: 'unitPrice',
-                        key: 'unitPrice',
-                        width: 110,
-                        align: 'right',
-                        render: (v) => `${detailItem.currency || 'Rs'} ${formatDecimal(v)}`,
-                      },
-                      {
-                        title: 'Line Total',
-                        dataIndex: 'lineTotal',
-                        key: 'lineTotal',
-                        width: 120,
-                        align: 'right',
-                        render: (v) => `${detailItem.currency || 'Rs'} ${formatDecimal(v)}`,
-                      },
-                    ]}
-                  />
-                </>
-              );
-            })()}
-          </>
+          <SalesOrderDetail order={detailItem} customer={getCustomerDisplayName(detailItem)} divisions={divisions} />
         )}
       </DraggableResizableModal>
 
@@ -3218,8 +2008,8 @@ const SalesOrderManagement: React.FC = () => {
       <DraggableResizableModal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <SendOutlined style={{ color: '#059669' }} />
-            <span>Create Loading Advice / Delivery Note — Order #{deliveryOrder?.orderNumber}</span>
+            <SendOutlined style={{ color: token.colorSuccessText }} />
+            <span>Create Loading Advice / Delivery Note — Sales Order Confirmation (SOC): {deliveryOrder?.orderNumber}</span>
           </div>
         }
         open={deliveryModalVisible}
@@ -3235,11 +2025,11 @@ const SalesOrderManagement: React.FC = () => {
             gap: 16,
             marginBottom: 14,
             padding: '10px 14px',
-            background: 'var(--inv-filter-card-bg, rgba(255,255,255,0.04))',
-            border: '1px solid var(--inv-filter-card-border, #e2e8f0)',
+            background: token.colorFillAlter,
+            border: `1px solid ${token.colorBorderSecondary}`,
             borderRadius: 8,
-            fontSize: 12.5,
-            color: 'var(--inv-text-primary, inherit)'
+            fontSize: token.fontSize,
+            color: token.colorText
           }}>
             <div><strong>Customer:</strong> {resolveSalesOrderCustomer(deliveryOrder, customers).displayWithCode}</div>
             <div><strong>Order Date:</strong> {deliveryOrder?.orderDate ? dayjs(deliveryOrder.orderDate).format('DD-MMM-YYYY') : '-'}</div>
@@ -3292,7 +2082,7 @@ const SalesOrderManagement: React.FC = () => {
               rows={2}
               value={deliveryNotes}
               onChange={(e) => setDeliveryNotes(e.target.value)}
-              placeholder="Delivery instructions, driver contact, etc..."
+              placeholder="Delivery instructions or driver contact"
             />
           </Form.Item>
 
@@ -3310,8 +2100,8 @@ const SalesOrderManagement: React.FC = () => {
                 key: 'desc',
                 render: (_, r) => (
                   <div>
-                    <div style={{ fontWeight: 600, color: 'var(--inv-text-primary, #0f172a)' }}>{r.description}</div>
-                    {r.itemCode && <div style={{ fontSize: 11, color: 'var(--inv-text-muted, #64748b)' }}>Code: {r.itemCode}</div>}
+                    <div style={{ fontWeight: 600, color: token.colorText }}>{r.description}</div>
+                    {r.itemCode && <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>Code: {r.itemCode}</div>}
                   </div>
                 ),
               },
@@ -3329,7 +2119,7 @@ const SalesOrderManagement: React.FC = () => {
                 key: 'deliveredQuantity',
                 width: 90,
                 align: 'right',
-                render: (v, r) => <span style={{ color: '#059669', fontWeight: 600 }}>{formatDecimal(v || 0)} {r.uom}</span>,
+                render: (v, r) => <span style={{ color: token.colorSuccessText, fontWeight: 600 }}>{formatDecimal(v || 0)} {r.uom}</span>,
               },
               {
                 title: 'Remaining',
@@ -3337,7 +2127,7 @@ const SalesOrderManagement: React.FC = () => {
                 key: 'remainingQuantity',
                 width: 95,
                 align: 'right',
-                render: (v, r) => <span style={{ color: '#ea580c', fontWeight: 700 }}>{formatDecimal(v)} {r.uom}</span>,
+                render: (v, r) => <span style={{ color: token.colorText, fontWeight: 700 }}>{formatDecimal(v)} {r.uom}</span>,
               },
               {
                 title: 'This Dispatch Qty',
@@ -3355,7 +2145,7 @@ const SalesOrderManagement: React.FC = () => {
                       updated[idx].quantity = Number(val || 0);
                       setDeliveryItems(updated);
                     }}
-                    style={{ width: '100%', fontWeight: 700, color: '#059669' }}
+                    style={{ width: '100%', fontWeight: 700, color: token.colorSuccessText }}
                   />
                 ),
               },
@@ -3367,7 +2157,7 @@ const SalesOrderManagement: React.FC = () => {
                 render: (_, r) => {
                   const after = Math.max(0, r.remainingQuantity - (r.quantity || 0));
                   return (
-                    <span style={{ fontWeight: 600, color: after === 0 ? '#16a34a' : '#64748b' }}>
+                    <span style={{ fontWeight: 600, color: after === 0 ? token.colorSuccessText : token.colorTextSecondary }}>
                       {formatDecimal(after)} {r.uom}
                     </span>
                   );
@@ -3382,8 +2172,8 @@ const SalesOrderManagement: React.FC = () => {
       <DraggableResizableModal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <BuildOutlined style={{ color: '#7c3aed' }} />
-            <span>Plan Production — Order #{prodOrder?.orderNumber}</span>
+            <BuildOutlined style={{ color: token.colorText }} />
+            <span>Plan Production — Sales Order Confirmation (SOC): {prodOrder?.orderNumber}</span>
           </div>
         }
         open={productionModalVisible}
@@ -3399,11 +2189,11 @@ const SalesOrderManagement: React.FC = () => {
             gap: 16,
             marginBottom: 14,
             padding: '10px 14px',
-            background: 'var(--inv-filter-card-bg, rgba(255,255,255,0.04))',
-            border: '1px solid var(--inv-filter-card-border, #e2e8f0)',
+            background: token.colorFillAlter,
+            border: `1px solid ${token.colorBorderSecondary}`,
             borderRadius: 8,
-            fontSize: 12.5,
-            color: 'var(--inv-text-primary, inherit)'
+            fontSize: token.fontSize,
+            color: token.colorText
           }}>
             <div><strong>Customer:</strong> {resolveSalesOrderCustomer(prodOrder, customers).displayWithCode}</div>
             <div><strong>Order Date:</strong> {prodOrder?.orderDate ? dayjs(prodOrder.orderDate).format('DD-MMM-YYYY') : '-'}</div>
@@ -3461,8 +2251,8 @@ const SalesOrderManagement: React.FC = () => {
                 key: 'item',
                 render: (_, r) => (
                   <div>
-                    <div style={{ fontWeight: 600, color: 'var(--inv-text-primary, #0f172a)' }}>{r.description}</div>
-                    {r.itemCode && <div style={{ fontSize: 11, color: 'var(--inv-text-muted, #64748b)' }}>Code: {r.itemCode}</div>}
+                    <div style={{ fontWeight: 600, color: token.colorText }}>{r.description}</div>
+                    {r.itemCode && <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>Code: {r.itemCode}</div>}
                   </div>
                 ),
               },
@@ -3480,7 +2270,7 @@ const SalesOrderManagement: React.FC = () => {
                 key: 'producedQuantity',
                 width: 90,
                 align: 'right',
-                render: (v, r) => <span style={{ color: '#7c3aed', fontWeight: 600 }}>{formatDecimal(v || 0)} {r.uom}</span>,
+                render: (v, r) => <span style={{ color: token.colorText, fontWeight: 600 }}>{formatDecimal(v || 0)} {r.uom}</span>,
               },
               {
                 title: 'FG In-Stock',
@@ -3489,7 +2279,7 @@ const SalesOrderManagement: React.FC = () => {
                 width: 95,
                 align: 'right',
                 render: (v, r) => (
-                  <span style={{ color: Number(v || 0) > 0 ? '#16a34a' : '#64748b', fontWeight: 600 }}>
+                  <span style={{ color: Number(v || 0) > 0 ? token.colorSuccessText : token.colorTextSecondary, fontWeight: 600 }}>
                     {formatDecimal(v || 0)} {r.uom}
                   </span>
                 ),
@@ -3501,7 +2291,7 @@ const SalesOrderManagement: React.FC = () => {
                 width: 110,
                 align: 'right',
                 render: (v, r) => (
-                  <span style={{ color: v > 0 ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
+                  <span style={{ color: v > 0 ? token.colorError : token.colorSuccessText, fontWeight: 700 }}>
                     {formatDecimal(v)} {r.uom}
                   </span>
                 ),
@@ -3535,12 +2325,10 @@ const SalesOrderManagement: React.FC = () => {
       <DraggableResizableModal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {confirmTarget?.action === 'revert-delivery' ? (
-              <RollbackOutlined style={{ color: confirmTarget?.color || '#d97706', fontSize: 18 }} />
-            ) : (
-              <CheckCircleOutlined style={{ color: confirmTarget?.color || '#2563eb', fontSize: 18 }} />
-            )}
-            <span>{confirmTarget?.actionLabel}: Order #{confirmTarget?.record.orderNumber}</span>
+            {confirmTarget?.action === 'revert-delivery'
+              ? <RollbackOutlined style={{ color: token.colorTextSecondary }} />
+              : <CheckCircleOutlined style={{ color: token.colorTextSecondary }} />}
+            <span>{confirmTarget?.actionLabel} — Sales Order Confirmation (SOC): {confirmTarget?.record.orderNumber}</span>
           </div>
         }
         open={confirmModalVisible}
@@ -3568,7 +2356,7 @@ const SalesOrderManagement: React.FC = () => {
             key="confirm"
             type="primary"
             loading={confirmActionLoading}
-            style={{ backgroundColor: confirmTarget?.color || '#2563eb', borderColor: confirmTarget?.color || '#2563eb', fontWeight: 700 }}
+            danger={['cancel', 'delete'].includes(confirmTarget?.action || '')}
             onClick={async () => {
               if (!confirmTarget) return;
               const isLifecycle = LIFECYCLE_ACTIONS.includes(confirmTarget.action);
@@ -3641,7 +2429,7 @@ const SalesOrderManagement: React.FC = () => {
                 description="This action reverts the order from Delivered/Shipped and recalculates each line item's shipped and remaining balance strictly from actual confirmed Sales Deliveries (Gate Passes). The order will return to Processing (when partial deliveries exist) or Confirmed (when zero deliveries exist) so remaining items can be dispatched through Sales -> Deliveries."
               />
             )}
-            <div style={{ fontSize: 13, color: token.colorTextSecondary }}>
+            <div style={{ color: token.colorTextSecondary }}>
               Please verify line items, rates, and tax breakdown below before confirming{' '}
               <strong style={{ color: token.colorText }}>{confirmTarget.actionLabel}</strong>:
             </div>
@@ -3651,7 +2439,7 @@ const SalesOrderManagement: React.FC = () => {
               showSocColumn={false}
               headerItems={[
                 {
-                  label: 'Order #',
+                  label: 'Sales Order Confirmation (SOC)',
                   value: confirmTarget.record.orderNumber || '-',
                 },
                 {
@@ -3680,30 +2468,12 @@ const SalesOrderManagement: React.FC = () => {
       <Modal
         open={confirmOrderVisible}
         title={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 10,
-                background: 'linear-gradient(135deg, #ea580c 0%, #f97316 100%)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#ffffff',
-                fontSize: 18,
-                boxShadow: '0 4px 12px rgba(234, 88, 12, 0.35)',
-              }}
-            >
-              <CheckCircleOutlined />
+          <div>
+            <div style={{ fontSize: token.fontSizeHeading5, fontWeight: 700, color: token.colorText }}>
+              {editingItem ? 'Verify Sales Order Confirmation (SOC) Update' : 'Verify Sales Order Confirmation (SOC) Before Saving'}
             </div>
-            <div>
-              <div style={{ fontSize: 10.5, fontWeight: 900, textTransform: 'uppercase', letterSpacing: '1px', color: '#ea580c' }}>
-                STEP 3 • FINAL PRE-SAVE VERIFICATION
-              </div>
-              <div style={{ fontSize: 17, fontWeight: 900, color: token.colorText }}>
-                {editingItem ? 'Confirm Sales Order / SOC Update' : 'Confirm Sales Order / SOC Before Saving'}
-              </div>
+            <div style={{ fontSize: token.fontSize, fontWeight: 400, color: token.colorTextSecondary }}>
+              Check the customer, items, rates and tax before saving
             </div>
           </div>
         }
@@ -3739,19 +2509,12 @@ const SalesOrderManagement: React.FC = () => {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '6px 0' }}>
             <Button
               onClick={() => setConfirmOrderVisible(false)}
-              style={{
-                height: 46,
-                padding: '0 22px',
-                borderRadius: 10,
-                fontWeight: 700,
-                fontSize: 13.5,
-              }}
             >
-              ← Back to Edit Order
+              Back to edit
             </Button>
             <Button
               type="primary"
-              icon={<CheckCircleOutlined style={{ fontSize: 16 }} />}
+              icon={<CheckCircleOutlined />}
               onClick={() => {
                 if (isAdminOverrideEdit && adminEditReason.trim().length < 10) {
                   message.error('Enter a reason of at least 10 characters for this Administrator override edit.');
@@ -3759,20 +2522,8 @@ const SalesOrderManagement: React.FC = () => {
                 }
                 void executeOrderSave(pendingOrderValues);
               }}
-              style={{
-                height: 48,
-                minWidth: 260,
-                padding: '0 26px',
-                background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
-                borderColor: '#059669',
-                borderRadius: 12,
-                fontSize: 15.5,
-                fontWeight: 900,
-                letterSpacing: '0.4px',
-                boxShadow: '0 6px 18px rgba(5, 150, 105, 0.35)',
-              }}
             >
-              {editingItem ? 'CONFIRM & UPDATE ORDER ➔' : 'CONFIRM & SAVE ORDER ➔'}
+              {editingItem ? 'Confirm and update' : 'Confirm and save'}
             </Button>
           </div>
           </div>
@@ -3815,7 +2566,7 @@ const SalesOrderManagement: React.FC = () => {
                     taxAmount: nextSummary.taxAmount,
                     totalAmount: Math.max(0, Math.round((nextSummary.grandTotal - disc + frt) * 100) / 100),
                   });
-                  message.success('Standard 18% Tax applied to all sales order lines');
+                  message.success('Standard 18% Tax applied to all Sales Order Confirmation (SOC) lines');
                 }}
                 headerItems={[
                   {
@@ -3885,23 +2636,6 @@ const SalesOrderManagement: React.FC = () => {
                 );
               })()}
 
-              <div
-                style={{
-                  padding: '10px 14px',
-                  borderRadius: 10,
-                  backgroundColor: token.colorFillAlter,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: token.colorTextSecondary,
-                  textAlign: 'center',
-                }}
-              >
-                Please confirm that the selected <strong style={{ color: token.colorText }}>Customer</strong>,{' '}
-                <strong style={{ color: token.colorText }}>Items</strong>,{' '}
-                <strong style={{ color: token.colorText }}>Rates</strong>, and{' '}
-                <strong style={{ color: token.colorText }}>Tax</strong> above are correct before saving.
-              </div>
             </div>
           );
         })()}
@@ -3978,16 +2712,16 @@ const SalesOrderManagement: React.FC = () => {
                   </span>
                 </Descriptions.Item>
                 <Descriptions.Item label="Projected Exposure">
-                  <strong style={{ color: '#dc2626', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                  <strong style={{ color: token.colorError, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                     Rs {formatSmartCurrency(creditOverrideModal.policy.projectedBalance || 0)}
                   </strong>
                 </Descriptions.Item>
               </Descriptions>
             )}
             {creditOverrideModal.policy && (
-              <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+              <div style={{ lineHeight: 1.7 }}>
                 <div>Un-invoiced confirmed deliveries: <strong>Rs {formatSmartCurrency(creditOverrideModal.policy.uninvoicedDeliveriesExposure || 0)}</strong></div>
-                <div>Open sales orders (undelivered): <strong>Rs {formatSmartCurrency(creditOverrideModal.policy.openOrdersExposure || 0)}</strong></div>
+                <div>Open Sales Order Confirmations (SOC), undelivered: <strong>Rs {formatSmartCurrency(creditOverrideModal.policy.openOrdersExposure || 0)}</strong></div>
                 <div>Overdue invoices: <strong>{creditOverrideModal.policy.overdueCount || 0}</strong> (Rs {formatSmartCurrency(creditOverrideModal.policy.overdueAmount || 0)})</div>
                 {creditOverrideModal.policy.billToBill && <div>Payment terms are Bill-to-Bill: previous invoices must be settled first.</div>}
               </div>
@@ -4003,7 +2737,7 @@ const SalesOrderManagement: React.FC = () => {
             {isAdmin && (
               <Input.TextArea
                 rows={3}
-                placeholder="Enter authorized finance/director approval note (recorded permanently in Order Audit Notes)..."
+                placeholder="Enter authorized finance/director approval note (recorded permanently in Order Audit Notes)"
                 value={creditOverrideReason}
                 onChange={(e) => setCreditOverrideReason(e.target.value)}
               />
