@@ -1,0 +1,107 @@
+/* Finance additions to the shared engineering sheet. Every color comes from the --fin-* theme variables. */
+.fin-sheet .fin-wide { grid-column: 1 / -1; }
+.fin-sheet textarea.ant-input { min-height: 64px; border-radius: 8px; }
+.fin-sheet .fin-check-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 24px; }
+
+/* A required field is reddish while empty and green once filled. */
+.fin-sheet .fin-empty { --fin-state-bg: var(--fin-empty-bg); --fin-state-border: var(--fin-empty-border); }
+.fin-sheet .fin-filled { --fin-state-bg: var(--fin-filled-bg); --fin-state-border: var(--fin-filled-border); }
+.fin-sheet :is(.fin-empty, .fin-filled) :is(.ant-select-selector, .ant-picker, .ant-input-number, .ant-input) {
+  background: var(--fin-state-bg) !important;
+  transition: background-color 180ms, border-color 180ms, box-shadow 180ms;
+}
+.fin-sheet :is(.fin-empty, .fin-filled):not(:focus-within) :is(.ant-select-selector, .ant-picker, .ant-input-number, .ant-input) {
+  border-color: var(--fin-state-border) !important;
+}
+.fin-sheet :is(.fin-empty, .fin-filled) .ant-select-selection-placeholder,
+.fin-sheet :is(.fin-empty, .fin-filled) :is(input, textarea)::placeholder { color: var(--sheet-muted); opacity: 1; }
+.fin-sheet .fin-filled .ant-select-disabled .ant-select-selection-item { color: var(--sheet-text); }
+
+/* Voucher type switch, following the Store Issues pills. */
+.fin-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 20px;
+  border: 1px solid var(--fin-border);
+  border-radius: 22px;
+  background: var(--sheet-tint);
+}
+.fin-pills > button {
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px solid var(--fin-border);
+  border-radius: 999px;
+  background: var(--sheet-paper);
+  color: var(--sheet-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms, border-color 120ms, box-shadow 120ms;
+}
+.fin-pills > button[aria-pressed="true"] {
+  background: var(--sheet-accent);
+  border-color: var(--sheet-accent);
+  color: var(--sheet-solid);
+  font-weight: 700;
+  box-shadow: var(--fin-pill-shadow);
+}
+.fin-pills > button[aria-pressed="false"]:hover {
+  background: var(--fin-hover-bg);
+  border-color: var(--fin-hover-border);
+  color: var(--fin-hover-text);
+}
+.fin-pills > button:focus-visible { outline: 2px solid var(--sheet-accent); outline-offset: 2px; }
+
+/* Journal lines */
+.fin-lines { display: grid; gap: 12px; margin: 0 0 20px; padding: 0; list-style: none; }
+.fin-line {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1.5fr) minmax(0, 1fr) 150px 150px 42px;
+  gap: 12px;
+  align-items: end;
+}
+.fin-line > div { min-width: 0; }
+.fin-line :is(.ant-select, .ant-input-number) { width: 100%; min-width: 0; }
+.fin-line .ant-input-number-input { text-align: right; font-weight: 600; }
+.fin-line-number { line-height: 42px; font-weight: 600; color: var(--sheet-muted); }
+@container (min-width: 781px) {
+  .fin-line:not(:first-child) .po-sheet-label { display: none; }
+}
+@container (max-width: 780px) {
+  .fin-line {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 16px;
+    border: 1px solid var(--sheet-border);
+    border-radius: 12px;
+  }
+  .fin-line-number { line-height: 32px; }
+  .fin-line > .fin-line-remove { grid-area: 1 / 2; justify-self: end; }
+  .fin-line > .fin-line-wide { grid-column: 1 / -1; }
+}
+@container (max-width: 620px) {
+  .fin-sheet .fin-check-row { grid-template-columns: minmax(0, 1fr); }
+}
+.fin-line-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+
+/* Debit and credit tally */
+.fin-tally {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  margin-bottom: 24px;
+  border: 1px solid var(--fin-state-border);
+  border-radius: 12px;
+  background: var(--fin-state-bg);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 180ms, border-color 180ms;
+}
+.fin-tally > div { padding: 14px 18px; min-width: 0; }
+.fin-tally strong { display: block; font-size: 20px; font-weight: 700; line-height: 1.3; color: var(--sheet-text); overflow-wrap: anywhere; }
+.fin-tally .fin-tally-result { color: var(--fin-empty-text); }
+.fin-tally.fin-filled .fin-tally-result { color: var(--fin-filled-text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .fin-sheet *, .fin-pills > button { transition: none !important; }
+}

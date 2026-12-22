@@ -11,10 +11,7 @@ import {
   Space,
   Tag,
   Typography,
-  Modal,
   Form,
-  InputNumber,
-  Input,
   App,
   theme,
 } from 'antd';
@@ -31,6 +28,16 @@ import dayjs, { Dayjs } from 'dayjs';
 import { useNavigate } from 'react-router-dom';
 import apiService from '../../services/api';
 import { PageHeader } from '../../components/shared';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import {
+  ContraFields,
+  FinanceSheetFrame,
+  FinanceSheetTitle,
+  NarrationField,
+  VoucherHeaderFields,
+  voucherDivisionId,
+} from '../../components/finance/FinanceSheet';
 import { formatPkr, downloadCsvFile, FISCAL_PRESETS, resolveFiscalPresetRange, FiscalPresetKey } from '../../utils/financeHelpers';
 import { printFinancialStatementHtml } from '../../utils/printTemplates';
 import { usePermission } from '../../hooks/usePermission';
@@ -115,7 +122,7 @@ const CashBankBook: React.FC = () => {
         fromAccountId: values.fromAccountId,
         toAccountId: values.toAccountId,
         amount: Number(values.amount),
-        divisionId: values.divisionId || undefined,
+        divisionId: voucherDivisionId(values.divisionId),
         paymentMode: values.paymentMode || 'BANK_TRANSFER',
         chequeNumber: values.chequeNumber || undefined,
         description: values.description || undefined,
@@ -126,6 +133,8 @@ const CashBankBook: React.FC = () => {
       contraForm.resetFields();
       fetchBook();
     } catch (err: any) {
+      // Missing fields are marked on the form.
+      if (err?.errorFields) return;
       message.error(err?.response?.data?.message || 'Failed to create contra transfer');
     } finally {
       setSubmittingContra(false);
@@ -203,6 +212,7 @@ const CashBankBook: React.FC = () => {
                 type="primary"
                 icon={<SwapOutlined />}
                 onClick={() => {
+                  contraForm.resetFields();
                   contraForm.setFieldsValue({ entryDate: dayjs(), paymentMode: 'BANK_TRANSFER' });
                   setContraOpen(true);
                 }}
@@ -410,75 +420,30 @@ const CashBankBook: React.FC = () => {
         />
       </Card>
 
-      <Modal
-        title="New Cash / Bank Contra Transfer (CV)"
+      <EngineeringSheetModal
+        title={<FinanceSheetTitle document="Accounting voucher" name="Contra Transfer" />}
+        minimizedTitle="Contra Transfer"
         open={contraOpen}
-        onOk={handleContraSubmit}
-        confirmLoading={submittingContra}
         onCancel={() => setContraOpen(false)}
-        okText="Post Contra Transfer"
-        width={560}
+        width={960}
+        height={680}
+        destroyOnHidden
+        footer={[
+          <SheetCancelButton key="cancel" />,
+          <Button key="post" type="primary" loading={submittingContra} onClick={handleContraSubmit}>
+            Post Contra Transfer
+          </Button>,
+        ]}
       >
-        <Form form={contraForm} layout="vertical">
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="entryDate" label="Transfer Date" rules={[{ required: true }]}>
-                <DatePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="amount" label="Transfer Amount (PKR)" rules={[{ required: true }]}>
-                <InputNumber min={1} precision={2} prefix="Rs " style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="fromAccountId" label="From (Credit / Source)" rules={[{ required: true }]}>
-                <Select
-                  placeholder="Select source Cash/Bank"
-                  options={accounts.map((a) => ({
-                    value: a.id,
-                    label: `${a.accountCode} - ${a.accountName} (${formatPkr(a.closingBalance)})`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="toAccountId" label="To (Debit / Destination)" rules={[{ required: true }]}>
-                <Select
-                  placeholder="Select destination Cash/Bank"
-                  options={accounts.map((a) => ({
-                    value: a.id,
-                    label: `${a.accountCode} - ${a.accountName}`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="paymentMode" label="Transfer Mode">
-                <Select
-                  options={[
-                    { label: 'Bank Transfer / IBFT', value: 'BANK_TRANSFER' },
-                    { label: 'Cash Deposit / Withdrawal', value: 'CASH' },
-                    { label: 'Cheque Deposit', value: 'CHEQUE' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="chequeNumber" label="Cheque / Slip Reference">
-                <Input placeholder="Optional slip or cheque #" />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="description" label="Narration">
-            <Input.TextArea rows={2} placeholder="e.g. Cash deposited from factory cash desk to primary current bank account" />
-          </Form.Item>
-        </Form>
-      </Modal>
+        <FinanceSheetFrame form={contraForm}>
+          <h3>Transfer details</h3>
+          <div className="sheet-fields">
+            <VoucherHeaderFields dateLabel="Voucher / Posting date" />
+            <ContraFields accounts={accounts} balanceOf={(a) => a.closingBalance} />
+            <NarrationField placeholder="e.g. Cash deposited from factory cash desk to primary current bank account" />
+          </div>
+        </FinanceSheetFrame>
+      </EngineeringSheetModal>
     </div>
   );
 };

@@ -3,7 +3,6 @@ import {
   Card,
   Table,
   Button,
-  Modal,
   Form,
   Input,
   Select,
@@ -32,6 +31,9 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
 import { PageHeader } from '../../components/shared';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { FinanceSheetFrame, FinanceSheetTitle, RequiredField } from '../../components/finance/FinanceSheet';
 import { formatPkr, downloadCsvFile } from '../../utils/financeHelpers';
 import AccountLedgerModal from './AccountLedgerModal';
 import { usePermission } from '../../hooks/usePermission';
@@ -77,6 +79,7 @@ const ChartOfAccounts: React.FC = () => {
   const canExport = can('finance.account.export');
   const [data, setData] = useState<Account[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [companyId, setCompanyId] = useState('');
   const [search, setSearch] = useState('');
@@ -158,6 +161,7 @@ const ChartOfAccounts: React.FC = () => {
 
   const openEditModal = (record: Account) => {
     setEditingAccount(record);
+    form.resetFields();
     form.setFieldsValue({
       accountCode: record.accountCode,
       accountName: record.accountName,
@@ -179,6 +183,7 @@ const ChartOfAccounts: React.FC = () => {
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
+      setSaving(true);
       if (editingAccount) {
         await apiService.patch(`/finance/accounts/${editingAccount.id}`, values);
         message.success('Ledger account updated successfully');
@@ -190,7 +195,11 @@ const ChartOfAccounts: React.FC = () => {
       form.resetFields();
       fetchData();
     } catch (err: any) {
+      // Missing fields are marked on the form.
+      if (err?.errorFields) return;
       message.error(err?.response?.data?.message || 'Failed to save account');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -483,137 +492,116 @@ const ChartOfAccounts: React.FC = () => {
         />
       </Card>
 
-      <Modal
-        title={editingAccount ? `Edit Account: ${editingAccount.accountCode}` : 'Create Ledger / Bank Account'}
+      <EngineeringSheetModal
+        title={
+          <FinanceSheetTitle
+            document="Ledger account"
+            name={editingAccount ? `${editingAccount.accountCode} · ${editingAccount.accountName}` : 'Ledger / Bank Account'}
+            editing={Boolean(editingAccount)}
+          />
+        }
+        minimizedTitle={editingAccount ? `Account ${editingAccount.accountCode}` : 'New Ledger Account'}
         open={modalVisible}
-        onOk={handleSubmit}
         onCancel={() => setModalVisible(false)}
-        width={620}
-        okText={editingAccount ? 'Save Changes' : 'Create Account'}
+        width={960}
+        height={760}
+        destroyOnHidden
+        footer={[
+          <SheetCancelButton key="cancel" />,
+          <Button key="save" type="primary" loading={saving} onClick={handleSubmit}>
+            {editingAccount ? 'Save Changes' : 'Create Account'}
+          </Button>,
+        ]}
       >
-        <Form
-          form={form}
-          layout="vertical"
-          onValuesChange={(changed) => {
-            if (changed.accountType) {
-              const isDr = changed.accountType === 'ASSET' || changed.accountType === 'EXPENSE';
-              form.setFieldValue('normalBalance', isDr ? 'DEBIT' : 'CREDIT');
-            }
-          }}
-        >
-          <Row gutter={12}>
-            <Col span={8}>
-              <Form.Item name="accountCode" label="Account Code" rules={[{ required: true }]}>
-                <Input placeholder="e.g. 1013" />
-              </Form.Item>
-            </Col>
-            <Col span={16}>
-              <Form.Item name="accountName" label="Account Title" rules={[{ required: true }]}>
-                <Input placeholder="e.g. Meezan Bank - Main Collection (PKR)" />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Row gutter={12}>
-            <Col span={8}>
-              <Form.Item name="accountType" label="Account Class" rules={[{ required: true }]}>
-                <Select
-                  options={['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'].map((v) => ({
-                    label: v,
-                    value: v,
+        <FinanceSheetFrame form={form}>
+          <h3>Account details</h3>
+          <div className="sheet-fields">
+            <RequiredField name="accountCode" label="Account code" rules={[{ required: true, whitespace: true, message: 'Enter an account code' }]}>
+              <Input maxLength={50} placeholder="e.g. 1013" />
+            </RequiredField>
+            <RequiredField name="accountName" label="Account title" rules={[{ required: true, whitespace: true, message: 'Enter an account title' }]}>
+              <Input maxLength={255} placeholder="e.g. Meezan Bank - Main Collection (PKR)" />
+            </RequiredField>
+            <RequiredField name="accountType" label="Account class">
+              <Select
+                onChange={(type: string) =>
+                  form.setFieldValue('normalBalance', type === 'ASSET' || type === 'EXPENSE' ? 'DEBIT' : 'CREDIT')
+                }
+                options={['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'].map((v) => ({
+                  label: v,
+                  value: v,
+                }))}
+              />
+            </RequiredField>
+            <RequiredField name="normalBalance" label="Normal balance">
+              <Select
+                options={[
+                  { label: 'DEBIT', value: 'DEBIT' },
+                  { label: 'CREDIT', value: 'CREDIT' },
+                ]}
+              />
+            </RequiredField>
+            <RequiredField name="currency" label="Currency">
+              <Select
+                options={[
+                  { label: 'PKR (Pakistani Rupee)', value: 'PKR' },
+                  { label: 'USD', value: 'USD' },
+                ]}
+              />
+            </RequiredField>
+            <Form.Item name="status" label="Status">
+              <Select
+                options={[
+                  { label: 'ACTIVE', value: 'ACTIVE' },
+                  { label: 'INACTIVE', value: 'INACTIVE' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item name="parentAccountId" label="Parent header account" className="fin-wide">
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="Optional, e.g. 1010 Bank Accounts"
+                options={data
+                  .filter((a) => !editingAccount || a.id !== editingAccount.id)
+                  .map((a) => ({
+                    value: a.id,
+                    label: `${a.accountCode} - ${a.accountName}`,
                   }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="normalBalance" label="Normal Balance" rules={[{ required: true }]}>
-                <Select
-                  options={[
-                    { label: 'DEBIT', value: 'DEBIT' },
-                    { label: 'CREDIT', value: 'CREDIT' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="currency" label="Currency" rules={[{ required: true }]}>
-                <Select
-                  options={[
-                    { label: 'PKR (Pakistani Rupee)', value: 'PKR' },
-                    { label: 'USD', value: 'USD' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
+              />
+            </Form.Item>
+          </div>
 
-          <Row gutter={12}>
-            <Col span={16}>
-              <Form.Item name="parentAccountId" label="Parent Header Account (Optional)">
-                <Select
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="Select parent account (e.g. 1010 Bank Accounts)"
-                  options={data
-                    .filter((a) => !editingAccount || a.id !== editingAccount.id)
-                    .map((a) => ({
-                      value: a.id,
-                      label: `${a.accountCode} - ${a.accountName}`,
-                    }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="status" label="Status">
-                <Select
-                  options={[
-                    { label: 'ACTIVE', value: 'ACTIVE' },
-                    { label: 'INACTIVE', value: 'INACTIVE' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Row gutter={16} style={{ marginBottom: 8 }}>
-            <Col span={8}>
-              <Form.Item name="isBankCash" label="Bank / Cash Account" valuePropName="checked">
+          <h3>Classification</h3>
+          <div className="sheet-fields">
+            <div className="fin-wide fin-check-row">
+              <Form.Item name="isBankCash" label="Bank / Cash account" valuePropName="checked">
                 <Switch />
               </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="isAr" label="AR Control Account" valuePropName="checked">
+              <Form.Item name="isAr" label="AR control account" valuePropName="checked">
                 <Switch />
               </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="isAp" label="AP Control Account" valuePropName="checked">
+              <Form.Item name="isAp" label="AP control account" valuePropName="checked">
                 <Switch />
               </Form.Item>
-            </Col>
-          </Row>
-
-          {isBankCashWatched && (
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="bankName" label="Bank Name & Branch">
-                  <Input placeholder="e.g. Meezan Bank, SITE II Karachi" />
+            </div>
+            {isBankCashWatched && (
+              <>
+                <Form.Item name="bankName" label="Bank name & branch">
+                  <Input maxLength={120} placeholder="e.g. Meezan Bank, SITE II Karachi" />
                 </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="bankAccountNumber" label="Account # / IBAN">
-                  <Input placeholder="e.g. PK45MEZN0002..." />
+                <Form.Item name="bankAccountNumber" label="Account number / IBAN">
+                  <Input maxLength={80} placeholder="e.g. PK45MEZN0002..." />
                 </Form.Item>
-              </Col>
-            </Row>
-          )}
-
-          <Form.Item name="notes" label="Notes / Purpose">
-            <Input.TextArea rows={2} placeholder="Optional accounting description or posting rules" />
-          </Form.Item>
-        </Form>
-      </Modal>
+              </>
+            )}
+            <Form.Item name="notes" label="Notes / Purpose" className="fin-wide">
+              <Input.TextArea rows={2} maxLength={1000} placeholder="Optional accounting description or posting rules" />
+            </Form.Item>
+          </div>
+        </FinanceSheetFrame>
+      </EngineeringSheetModal>
 
       <AccountLedgerModal
         open={Boolean(ledgerModalAccount)}

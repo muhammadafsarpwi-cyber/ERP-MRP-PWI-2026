@@ -3,10 +3,8 @@ import {
   Card,
   Table,
   Button,
-  Modal,
   Form,
   Input,
-  InputNumber,
   Select,
   DatePicker,
   App,
@@ -16,7 +14,6 @@ import {
   Col,
   Statistic,
   Drawer,
-  Tabs,
   Descriptions,
   Typography,
   Switch,
@@ -37,7 +34,21 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs, { Dayjs } from 'dayjs';
 import apiService from '../../services/api';
-import { PageHeader, FinanceJournalLineEditor, TableColumnSelector, useColumnVisibility, type JournalLine } from '../../components/shared';
+import { PageHeader, TableColumnSelector, useColumnVisibility, type JournalLine } from '../../components/shared';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import {
+  AmountField,
+  ContraFields,
+  FinanceSheetFrame,
+  FinanceSheetTitle,
+  NarrationField,
+  PillSwitch,
+  RequiredField,
+  VoucherHeaderFields,
+  voucherDivisionId,
+} from '../../components/finance/FinanceSheet';
+import { JournalLinesSheet, journalProblem } from '../../components/finance/JournalLinesSheet';
 import { formatPkr, downloadCsvFile } from '../../utils/financeHelpers';
 import { printFinanceVoucherDocument } from '../../utils/printTemplates';
 import { usePermission } from '../../hooks/usePermission';
@@ -50,6 +61,15 @@ const VOUCHER_TAG_COLOR: Record<string, string> = {
   RV: 'green',
   CV: 'cyan',
   JV: 'blue',
+};
+
+type VoucherMode = 'PAYMENT' | 'RECEIPT' | 'CONTRA' | 'GENERAL';
+
+const VOUCHER_NAME: Record<VoucherMode, string> = {
+  PAYMENT: 'Payment Voucher',
+  RECEIPT: 'Receipt Voucher',
+  CONTRA: 'Contra Transfer',
+  GENERAL: 'Journal Voucher',
 };
 
 const JournalEntries: React.FC = () => {
@@ -80,7 +100,7 @@ const JournalEntries: React.FC = () => {
 
   // Create Voucher modal
   const [modalVisible, setModalVisible] = useState(false);
-  const [voucherMode, setVoucherMode] = useState<'PAYMENT' | 'RECEIPT' | 'CONTRA' | 'GENERAL'>('PAYMENT');
+  const [voucherMode, setVoucherMode] = useState<VoucherMode>('PAYMENT');
   const [submitting, setSubmitting] = useState(false);
   const [lines, setLines] = useState<JournalLine[]>([
     { key: '1', debit: 0, credit: 0 },
@@ -154,7 +174,7 @@ const JournalEntries: React.FC = () => {
     fetchData();
   }, [fetchData]);
 
-  const openNewVoucherModal = (mode: 'PAYMENT' | 'RECEIPT' | 'CONTRA' | 'GENERAL' = 'PAYMENT') => {
+  const openNewVoucherModal = (mode: VoucherMode = 'PAYMENT') => {
     setVoucherMode(mode);
     form.resetFields();
     form.setFieldsValue({
@@ -170,9 +190,22 @@ const JournalEntries: React.FC = () => {
     setModalVisible(true);
   };
 
+  const changeVoucherMode = (mode: VoucherMode) => {
+    // Contra transfers do not offer pay orders.
+    if (mode === 'CONTRA' && form.getFieldValue('paymentMode') === 'PAY_ORDER') {
+      form.setFieldValue('paymentMode', 'BANK_TRANSFER');
+    }
+    setVoucherMode(mode);
+  };
+
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
+      const problem = voucherMode === 'GENERAL' ? journalProblem(lines) : undefined;
+      if (problem) {
+        message.error(problem);
+        return;
+      }
       setSubmitting(true);
 
       if (voucherMode === 'CONTRA') {
@@ -182,7 +215,7 @@ const JournalEntries: React.FC = () => {
           fromAccountId: values.fromAccountId,
           toAccountId: values.toAccountId,
           amount: Number(values.amount),
-          divisionId: values.divisionId || null,
+          divisionId: voucherDivisionId(values.divisionId),
           paymentMode: values.paymentMode || 'BANK_TRANSFER',
           chequeNumber: values.chequeNumber || null,
           description: values.description || undefined,
@@ -231,7 +264,7 @@ const JournalEntries: React.FC = () => {
           journalType: voucherMode,
           voucherType: voucherMode === 'PAYMENT' ? 'PV' : 'RV',
           entryDate: values.entryDate.format('YYYY-MM-DD'),
-          divisionId: values.divisionId || null,
+          divisionId: voucherDivisionId(values.divisionId),
           paymentMode: values.paymentMode || 'BANK_TRANSFER',
           chequeNumber: values.chequeNumber || null,
           chequeDate: values.chequeDate ? values.chequeDate.format('YYYY-MM-DD') : null,
@@ -252,7 +285,7 @@ const JournalEntries: React.FC = () => {
           journalType: 'GENERAL',
           voucherType: 'JV',
           entryDate: values.entryDate.format('YYYY-MM-DD'),
-          divisionId: values.divisionId || null,
+          divisionId: voucherDivisionId(values.divisionId),
           description: values.description || 'General Journal Voucher',
           postImmediately: values.postImmediately === true,
           lines: cleanLines,
@@ -268,6 +301,8 @@ const JournalEntries: React.FC = () => {
       form.resetFields();
       fetchData();
     } catch (e: any) {
+      // Missing fields are marked on the form.
+      if (e?.errorFields) return;
       message.error(e?.response?.data?.message || 'Failed to save voucher');
     } finally {
       setSubmitting(false);
@@ -573,158 +608,104 @@ const JournalEntries: React.FC = () => {
         />
       </Card>
 
-      <Modal
-        title="Create Accounting Voucher"
+      <EngineeringSheetModal
+        title={<FinanceSheetTitle document="Accounting voucher" name={VOUCHER_NAME[voucherMode]} />}
+        minimizedTitle={VOUCHER_NAME[voucherMode]}
         open={modalVisible}
-        onOk={handleSubmit}
-        confirmLoading={submitting}
         onCancel={() => setModalVisible(false)}
-        width={920}
-        okText="Save Voucher"
+        width={1120}
+        height={800}
+        destroyOnHidden
+        footer={[
+          <SheetCancelButton key="cancel" />,
+          <Button key="save" type="primary" loading={submitting} onClick={handleSubmit}>
+            Save Voucher
+          </Button>,
+        ]}
       >
-        <Tabs
-          activeKey={voucherMode}
-          onChange={(k) => setVoucherMode(k as any)}
-          items={[
-            { key: 'PAYMENT', label: 'Payment Voucher (PV)' },
-            { key: 'RECEIPT', label: 'Receipt Voucher (RV)' },
-            { key: 'CONTRA', label: 'Contra Transfer (CV)' },
-            { key: 'GENERAL', label: 'Multi-Line Journal (JV)' },
-          ]}
-        />
+        <FinanceSheetFrame form={form}>
+          <PillSwitch
+            label="Voucher type"
+            value={voucherMode}
+            onChange={changeVoucherMode}
+            options={[
+              { key: 'PAYMENT', label: 'Payment (PV)' },
+              { key: 'RECEIPT', label: 'Receipt (RV)' },
+              { key: 'CONTRA', label: 'Contra (CV)' },
+              { key: 'GENERAL', label: 'Journal (JV)' },
+            ]}
+          />
+          <h3>Voucher details</h3>
+          <div className="sheet-fields">
+            <VoucherHeaderFields dateLabel="Voucher / Posting date" />
 
-        <Form form={form} layout="vertical">
-          <Row gutter={12}>
-            <Col xs={24} sm={8}>
-              <Form.Item name="entryDate" label="Voucher Date" rules={[{ required: true }]}>
-                <DatePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Form.Item name="divisionId" label="Division / Cost Center">
-                <Select
-                  allowClear
-                  placeholder="Head Office / Shared"
-                  options={divisions.map((d) => ({ value: d.id, label: d.name }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Form.Item
-                name="postImmediately"
-                label="Post to GL Immediately"
-                valuePropName="checked"
-                tooltip={canPost ? undefined : 'Requires posting permission. The voucher is saved as a draft.'}
-              >
-                <Switch checkedChildren="Post Now" unCheckedChildren="Draft" disabled={!canPost} />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          {(voucherMode === 'PAYMENT' || voucherMode === 'RECEIPT') && (
-            <>
-              <Row gutter={12}>
-                <Col xs={24} sm={12}>
-                  <Form.Item
-                    name="cashBankAccountId"
-                    label={voucherMode === 'PAYMENT' ? 'Paid From (Cash / Bank Account)' : 'Deposited To (Cash / Bank Account)'}
-                    rules={[{ required: true, message: 'Select Cash or Bank account' }]}
-                  >
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
-                      placeholder="Select Cash or Bank account"
-                      options={bankCashAccounts.map((a) => ({
-                        value: a.id,
-                        label: `${a.accountCode} - ${a.accountName} (${formatPkr(a.balance || 0)})`,
-                      }))}
-                    />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} sm={12}>
-                  <Form.Item
-                    name="counterAccountId"
-                    label={voucherMode === 'PAYMENT' ? 'Expense / Liability Account (Debit)' : 'Income / Capital / Party Account (Credit)'}
-                    rules={[{ required: true, message: 'Select ledger account' }]}
-                  >
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
-                      placeholder="Select ledger account (e.g. 5400 Utilities, 3000 Capital)"
-                      options={nonBankAccounts.map((a) => ({
-                        value: a.id,
-                        label: `${a.accountCode} - ${a.accountName} (${a.accountType})`,
-                      }))}
-                    />
-                  </Form.Item>
-                </Col>
-              </Row>
-              <Row gutter={12}>
-                <Col xs={24} sm={8}>
-                  <Form.Item name="amount" label="Amount (PKR)" rules={[{ required: true }]}>
-                    <InputNumber min={1} precision={2} prefix="Rs " style={{ width: '100%' }} />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Form.Item name="paymentMode" label="Payment Mode">
-                    <Select
-                      options={[
-                        { label: 'Bank Transfer / IBFT', value: 'BANK_TRANSFER' },
-                        { label: 'Cheque', value: 'CHEQUE' },
-                        { label: 'Cash', value: 'CASH' },
-                        { label: 'Pay Order / PO', value: 'PAY_ORDER' },
-                      ]}
-                    />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Form.Item name="chequeNumber" label="Cheque / Ref #">
-                    <Input placeholder="Optional cheque or ref #" />
-                  </Form.Item>
-                </Col>
-              </Row>
-            </>
-          )}
-
-          {voucherMode === 'CONTRA' && (
-            <Row gutter={12}>
-              <Col xs={24} sm={8}>
-                <Form.Item name="fromAccountId" label="From Account (Credit)" rules={[{ required: true }]}>
+            {(voucherMode === 'PAYMENT' || voucherMode === 'RECEIPT') && (
+              <>
+                <RequiredField
+                  name="cashBankAccountId"
+                  label={voucherMode === 'PAYMENT' ? 'Paid from · Cash / Bank (Credit)' : 'Deposited to · Cash / Bank (Debit)'}
+                  rules={[{ required: true, message: 'Select a cash or bank account' }]}
+                >
                   <Select
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select a cash or bank account"
                     options={bankCashAccounts.map((a) => ({
                       value: a.id,
                       label: `${a.accountCode} - ${a.accountName} (${formatPkr(a.balance || 0)})`,
                     }))}
                   />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={8}>
-                <Form.Item name="toAccountId" label="To Account (Debit)" rules={[{ required: true }]}>
+                </RequiredField>
+                <RequiredField
+                  name="counterAccountId"
+                  label={voucherMode === 'PAYMENT' ? 'Expense / Party account (Debit)' : 'Income / Party account (Credit)'}
+                  rules={[{ required: true, message: 'Select a ledger account' }]}
+                >
                   <Select
-                    options={bankCashAccounts.map((a) => ({
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select a ledger account"
+                    options={nonBankAccounts.map((a) => ({
                       value: a.id,
-                      label: `${a.accountCode} - ${a.accountName}`,
+                      label: `${a.accountCode} - ${a.accountName} (${a.accountType})`,
                     }))}
                   />
+                </RequiredField>
+                <AmountField label="Amount (PKR)" />
+                <Form.Item name="paymentMode" label="Payment mode">
+                  <Select
+                    options={[
+                      { label: 'Bank Transfer / IBFT', value: 'BANK_TRANSFER' },
+                      { label: 'Cheque', value: 'CHEQUE' },
+                      { label: 'Cash', value: 'CASH' },
+                      { label: 'Pay Order / PO', value: 'PAY_ORDER' },
+                    ]}
+                  />
                 </Form.Item>
-              </Col>
-              <Col xs={24} sm={8}>
-                <Form.Item name="amount" label="Transfer Amount (PKR)" rules={[{ required: true }]}>
-                  <InputNumber min={1} precision={2} prefix="Rs " style={{ width: '100%' }} />
+                <Form.Item name="chequeNumber" label="Cheque / Reference number">
+                  <Input placeholder="Optional cheque or reference number" />
                 </Form.Item>
-              </Col>
-            </Row>
-          )}
+              </>
+            )}
 
-          <Form.Item name="description" label="Voucher Narration" rules={[{ required: true, message: 'Enter voucher narration' }]}>
-            <Input.TextArea rows={2} placeholder="Clear accounting description for audit trail..." />
-          </Form.Item>
+            {voucherMode === 'CONTRA' && <ContraFields accounts={bankCashAccounts} balanceOf={(a) => a.balance} />}
+
+            <Form.Item
+              name="postImmediately"
+              label="Post to general ledger"
+              valuePropName="checked"
+              tooltip={canPost ? undefined : 'Requires posting permission. The voucher is saved as a draft.'}
+            >
+              <Switch checkedChildren="Post now" unCheckedChildren="Save as draft" disabled={!canPost} />
+            </Form.Item>
+            <NarrationField placeholder="Describe the transaction for the audit trail" />
+          </div>
 
           {voucherMode === 'GENERAL' && (
-            <FinanceJournalLineEditor companyId={companyId} value={lines} onChange={setLines} />
+            <JournalLinesSheet accounts={nonBankAccounts} value={lines} onChange={setLines} />
           )}
-        </Form>
-      </Modal>
+        </FinanceSheetFrame>
+      </EngineeringSheetModal>
 
       <Drawer
         title={
