@@ -32,6 +32,7 @@ import {
   lineToKg, aggregateProductionTotals, buildDowntimePayload, buildProductionItemsPayload,
   convertProductToComponentQty,
 } from './downtimeHours';
+import { withPackingHours } from './packingHours';
 // STEP 2/3 — the canonical overtime reader (persisted overtime_hours → legacy
 // remarks `OT: X h`). Reading the raw column alone made an entry whose OT only
 // lives in remarks hydrate as 0h, which then drove Total Available back down to
@@ -873,7 +874,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
       setLoadingEntry(true);
       try {
         const res = await apiService.get<{ success: boolean } & { data: EntryDetailData & { productionOrder?: { id: string; orderNumber: string } } }>(`/production/entries/${id}`);
-        const e = res.data;
+        const e = withPackingHours(res.data);
         setEntry(e);
         // ── FIX 4 — snapshot what this document has ALREADY deducted ─────────
         // Read authoritative stock ledger movements for this entry if posted,

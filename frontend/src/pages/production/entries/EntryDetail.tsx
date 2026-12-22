@@ -20,6 +20,7 @@ import { GlobalLoading, DeleteConfirmModal } from '../../../components/shared';
 import PageHeader from '../../../components/shared/PageHeader';
 import { ProductionUnitsPage } from '../units';
 import { convertProductToComponentQty } from './downtimeHours';
+import { withPackingHours } from './packingHours';
 import { entryOvertimeHours } from './overtimeHours';
 import { splitEntryItemLines } from './entryLines';
 import ProductionEntryEditModal from './ProductionEntryEditModal';
@@ -749,7 +750,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
       setLoading(true);
       try {
         const res = await apiService.get<{ success: boolean } & { data: DetailData }>(`/production/entries/${id}`);
-        setEntry(res.data);
+        setEntry(withPackingHours(res.data));
       } catch {
         message.error('Failed to load production entry');
       } finally {

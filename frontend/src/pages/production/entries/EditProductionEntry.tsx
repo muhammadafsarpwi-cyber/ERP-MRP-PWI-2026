@@ -46,6 +46,7 @@ import apiService from '../../../services/api';
 import { DeleteConfirmModal } from '../../../components/shared';
 import { useLookups, ItemLk } from './lookups';
 import { lineToKg } from './downtimeHours';
+import { withPackingHours } from './packingHours';
 import { entryOvertimeHours } from './overtimeHours';
 import { splitEntryItemLines, consumedQuantityFromAuditLines } from './entryLines';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
@@ -122,7 +123,7 @@ export const EditProductionEntry: React.FC = () => {
     setLoading(true);
     try {
       const res = await apiService.get<{ data: any }>(`/production/entries/${id}`);
-      const data = res.data;
+      const data = withPackingHours(res.data);
       setEntry(data);
 
       // Pre-fill form fields.

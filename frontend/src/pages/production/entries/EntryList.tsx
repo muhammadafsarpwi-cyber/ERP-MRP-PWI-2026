@@ -87,6 +87,7 @@ import {
 import { useLookups, ShiftLk } from './lookups';
 import { entryOvertimeHours, sumOvertime } from './overtimeHours';
 import { effectiveRunning } from './downtimeHours';
+import { shiftPlanHours } from './packingHours';
 import {
   buildDailyProductionReport,
   buildDailyProductionCsv,
@@ -836,9 +837,9 @@ export function resolveOutboundWarehouse(
 /** Shift planned hours carried by a grid row; 0 when the row has no shift plan. */
 export function rowPlannedHours(row: ProductionEntryRow, shiftsList?: ShiftLk[]): number {
   const directPlanned = toNum((row.shift as { plannedHours?: number | string } | null | undefined)?.plannedHours);
-  if (directPlanned > 0) return directPlanned;
+  if (directPlanned > 0) return shiftPlanHours(row, directPlanned);
   const resolved = resolveRowShift(row, shiftsList);
-  return toNum((resolved as { plannedHours?: number | string } | null | undefined)?.plannedHours);
+  return shiftPlanHours(row, toNum((resolved as { plannedHours?: number | string } | null | undefined)?.plannedHours));
 }
 
 /**

@@ -1,5 +1,5 @@
 import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
-import { consolidatePackingBatches, PACKING_DOCUMENT_KEY_SQL, SPOKE_PACKING_BATCH_SQL, withPackingShiftHours } from './packing-consolidation.util';
+import { consolidatePackingBatches, PACKING_DOCUMENT_KEY_SQL, packingPlannedHours, SPOKE_PACKING_BATCH_SQL, withPackingShiftHours } from './packing-consolidation.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { exactPackingSocPatterns, isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
 import { normalizeSoc as normalizePackingSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
@@ -1249,7 +1249,7 @@ export class ProductionEntryService {
     }
     // Same locked Target Master rate the grid ships — see hydrateMasterTargetRates.
     await this.hydrateMasterTargetRates([entry]);
-    return entry;
+    return withPackingShiftHours(entry);
   }
 
   /**
@@ -1381,7 +1381,9 @@ export class ProductionEntryService {
          SELECT pe.item_id, pe.uom_id, u.code AS uom_code,
                 pe.target_quantity, pe.actual_quantity, pe.scrap_quantity,
                 COALESCE(pe.process_scrap_kg, 0) AS process_scrap_kg,
-                pe.running_hours, pe.downtime_hours,
+                CASE WHEN ${SPOKE_PACKING_BATCH_SQL} THEN GREATEST(8 + ${OVERTIME_SUM_SQL} - COALESCE(pe.downtime_hours, 0), 0)
+                     ELSE pe.running_hours END AS running_hours,
+                pe.downtime_hours,
                 CASE WHEN ${SPOKE_PACKING_BATCH_SQL} AND sh.planned_hours >= 12 THEN 8 + GREATEST(${OVERTIME_SUM_SQL}, 0)
                      ELSE COALESCE(NULLIF(sh.planned_hours, 0), pe.running_hours + pe.downtime_hours) END AS planned_hours,
                 ${SPOKE_PACKING_BATCH_SQL} AS is_packing,
@@ -4470,7 +4472,7 @@ addToDept(org, {
         `downtimeHours (${v.downtimeHours}) cannot exceed the selected shift's planned hours (${plannedHours})`,
       );
     }
-    return { machineNo, plannedHours, shouldPostInventory, warehouseId: v.warehouseId ?? null };
+    return { machineNo, plannedHours: packingPlannedHours(machineNo, plannedHours), shouldPostInventory, warehouseId: v.warehouseId ?? null };
   }
 
   private async validateDepartment(departmentId: string, divisionId?: string, sectionId?: string): Promise<Department> {

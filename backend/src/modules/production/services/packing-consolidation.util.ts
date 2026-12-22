@@ -115,14 +115,21 @@ const PACKING_SHIFT_HOURS = 8;
 
 /**
  * Hand packing works an 8 hour shift plus its recorded overtime. The "+OT" shift
- * codes plan 12 hours, which already counts 4 hours of overtime nobody recorded,
- * so a normal packing day read as 12 hours running.
+ * codes plan 12 hours, which already counts 4 hours of overtime nobody recorded.
  */
+export function packingPlannedHours(machineNo: unknown, plannedHours: number): number {
+  return /^HAND-PACK/i.test(String(machineNo ?? '')) && plannedHours >= 12 ? PACKING_SHIFT_HOURS : plannedHours;
+}
+
+/** A hand packing entry as every screen shows it: 8 hours + overtime - downtime. For reading only, never saved. */
 export function withPackingShiftHours<T extends ProductionEntry>(entry: T): T {
+  if (!/^HAND-PACK/i.test(String(entry.machineNo ?? ''))) return entry;
   const shift = entry.shift as { plannedHours?: unknown } | null | undefined;
-  if (!/^HAND-PACK/i.test(String(entry.machineNo ?? '')) || num(shift?.plannedHours) < 12) return entry;
-  // The shift object can be shared between entries, so it is replaced, not changed.
-  return Object.assign(entry, { shift: { ...shift, plannedHours: PACKING_SHIFT_HOURS } });
+  return Object.assign(entry, {
+    // The shift object can be shared between entries, so it is replaced, not changed.
+    shift: shift && { ...shift, plannedHours: packingPlannedHours(entry.machineNo, num(shift.plannedHours)) },
+    runningHours: round(Math.max(0, PACKING_SHIFT_HOURS + overtimeOf(entry) - num(entry.downtimeHours)), 2),
+  });
 }
 
 /** Batches of one packing shift, oldest first, as a single Daily Production Entry. */

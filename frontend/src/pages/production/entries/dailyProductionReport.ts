@@ -11,6 +11,7 @@ import {
  * this module unit-testable while guaranteeing the printed OT / running hours
  * are EXACTLY the figures the on-screen grid and its KPIs render. */
 import { effectiveDowntime, effectiveRunning } from './downtimeHours';
+import { shiftPlanHours } from './packingHours';
 import { entryOvertimeHours } from './overtimeHours';
 import { isHandPackingRow, shiftLabelParts } from '../shiftLabel';
 import {
@@ -1157,7 +1158,7 @@ export function buildDailyProductionReport(
 
     /* --- OT (H) + the live runtime summary -------------------- */
     const ot = entryOvertimeHours(row);
-    const planned = toNum(row.shift?.plannedHours);
+    const planned = shiftPlanHours(row, toNum(row.shift?.plannedHours));
     const storedRunning = round2(Math.max(0, toNum(row.runningHours)));
     const downtime = round2(Math.max(0, toNum(row.downtimeHours)));
     // Same resolution the grid renders: running = Planned + OT − Downtime,
