@@ -196,7 +196,7 @@ const DIVISIONS = [
     route: ['Straightener', 'Swagging', 'Spoke', 'Spoke Plating', 'Spoke Packing'],
     Art: SpokeWheel,
   },
-  { name: 'Control Cable', route: ['Flattening', 'Spiral', 'PVC', 'Packing'], Art: CableSection },
+  { name: 'Control Cable', route: ['Flattening', 'Spiral', 'PVC', 'Packing', 'Cutting & Packing'], Art: CableSection },
   { name: 'Wire Rod', route: ['Receiving', 'Stock', 'Issue to Production'], Art: RodCoil },
   { name: 'Outer Casing', route: ['LDP / Casing Extrusion', 'Quality Control'], Art: CasingCutaway },
 ];
