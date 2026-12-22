@@ -1,4 +1,5 @@
 import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
+import { consolidatePackingBatches, PACKING_DOCUMENT_KEY_SQL, SPOKE_PACKING_BATCH_SQL } from './packing-consolidation.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { exactPackingSocPatterns, isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
 import { normalizeSoc as normalizePackingSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
@@ -436,6 +437,8 @@ export class ProductionEntryService {
     /** Packing stock only (Without-Nipple + Safety Stock batches), any date. */
     stockView?: boolean;
     packingSocNo?: string;
+    /** One entry per Spoke Packing date + division + shift (see packing-consolidation.util.ts). */
+    consolidatePacking?: boolean;
   }): Promise<{
     data: ProductionEntry[];
     total: number;
@@ -489,6 +492,7 @@ export class ProductionEntryService {
       allDates,
       stockView,
       packingSocNo,
+      consolidatePacking,
     } = filters || {};
 
     const packingSocFilter = exactPackingSocPatterns(packingSocNo);
@@ -634,6 +638,7 @@ export class ProductionEntryService {
     // aggregate select below so it carries the exact same filters.
     const byUomQb = typeof (summaryQb as any).clone === 'function' ? summaryQb.clone() : null;
     const overtimeQb = typeof (summaryQb as any).clone === 'function' ? summaryQb.clone() : null;
+    const packingShiftQb = typeof (summaryQb as any).clone === 'function' ? summaryQb.clone() : null;
 
     const summaryRow = await summaryQb
       .select([
@@ -664,7 +669,50 @@ export class ProductionEntryService {
       ])
       .getRawOne();
 
-    const totalTarget = Number(summaryRow?.totalTarget || 0);
+    // Each Spoke Packing batch row stores the full shift target. The shift has
+    // one target however many batches it packed, so the repeats come off.
+    const repeated = { target: 0, entries: 0, completed: 0, withScrap: 0, withDowntime: 0, withOvertime: 0 };
+    const repeatedByUom = new Map<string, { target: number; entries: number }>();
+    if (packingShiftQb) {
+      try {
+        const extra = (condition: string) => `GREATEST(COUNT(*) FILTER (WHERE ${condition}) - 1, 0)::int`;
+        const shiftRows = await packingShiftQb
+          .select([
+            `${SQL_UOM_CLASS} AS "uom"`,
+            `(SUM(${PRORATED_TARGET_SQL}) - MAX(${PRORATED_TARGET_SQL}))::float AS "target"`,
+            `((SUM(${PRORATED_TARGET_SQL}) - MAX(${PRORATED_TARGET_SQL})) * MAX(${SQL_UOM_CLASS_FACTOR}))::float AS "targetInClass"`,
+            '(COUNT(*) - 1)::int AS "entries"',
+            `${extra('pe.inventory_reference_id IS NOT NULL OR pe.actual_quantity > 0')} AS "completed"`,
+            `${extra('pe.scrap_quantity > 0 OR COALESCE(pe.process_scrap_kg, 0) > 0')} AS "withScrap"`,
+            `${extra('pe.downtime_hours > 0')} AS "withDowntime"`,
+            `${extra(`${OVERTIME_SUM_SQL} > 0`)} AS "withOvertime"`,
+          ])
+          .andWhere(SPOKE_PACKING_BATCH_SQL)
+          .groupBy(PACKING_DOCUMENT_KEY_SQL)
+          .addGroupBy(SQL_UOM_CLASS)
+          .having('COUNT(*) > 1')
+          .getRawMany();
+        for (const r of shiftRows || []) {
+          repeated.target += Number(r.target || 0);
+          const uom = String(r.uom || 'UNIT');
+          const cur = repeatedByUom.get(uom) ?? { target: 0, entries: 0 };
+          cur.target += Number(r.targetInClass || 0);
+          if (consolidatePacking) {
+            cur.entries += Number(r.entries || 0);
+            repeated.entries += Number(r.entries || 0);
+            repeated.completed += Number(r.completed || 0);
+            repeated.withScrap += Number(r.withScrap || 0);
+            repeated.withDowntime += Number(r.withDowntime || 0);
+            repeated.withOvertime += Number(r.withOvertime || 0);
+          }
+          repeatedByUom.set(uom, cur);
+        }
+      } catch (err) {
+        this.logger.warn(`Packing shift target correction failed: ${(err as Error)?.message}`);
+      }
+    }
+
+    const totalTarget = Math.max(0, Number(summaryRow?.totalTarget || 0) - repeated.target);
     const totalActual = Number(summaryRow?.totalActual || 0);
 
     let byUom: ProductionUomBucket[] = [];
@@ -683,8 +731,8 @@ export class ProductionEntryService {
         byUom = (rows || [])
           .map((r: any) => ({
             uom: String(r.uom || 'UNIT'),
-            entries: Number(r.entries || 0),
-            target: Math.round(Number(r.target || 0) * 100) / 100,
+            entries: Number(r.entries || 0) - (repeatedByUom.get(String(r.uom || 'UNIT'))?.entries || 0),
+            target: Math.round((Number(r.target || 0) - (repeatedByUom.get(String(r.uom || 'UNIT'))?.target || 0)) * 100) / 100,
             actual: Math.round(Number(r.actual || 0) * 100) / 100,
             scrap: Math.round(Number(r.scrap || 0) * 100) / 100,
           }))
@@ -714,7 +762,7 @@ export class ProductionEntryService {
     }
 
     const summary = {
-      total: Number(summaryRow?.totalEntries || 0),
+      total: Number(summaryRow?.totalEntries || 0) - repeated.entries,
       actual: totalActual,
       target: totalTarget,
       scrap: Number(summaryRow?.totalScrap || 0),
@@ -732,15 +780,19 @@ export class ProductionEntryService {
       uniqueOperators: Number(summaryRow?.uniqueOperatorsCount || 0),
       byUom,
       counts: {
-        all: Number(summaryRow?.totalEntries || 0),
-        COMPLETED: Number(summaryRow?.completedCount || 0),
+        all: Number(summaryRow?.totalEntries || 0) - repeated.entries,
+        COMPLETED: Number(summaryRow?.completedCount || 0) - repeated.completed,
         IN_PROGRESS: Number(summaryRow?.inProgressCount || 0),
         DRAFT: Number(summaryRow?.draftCount || 0),
-        WITH_SCRAP: Number(summaryRow?.withScrapCount || 0),
-        WITH_DOWNTIME: Number(summaryRow?.withDowntimeCount || 0),
-        WITH_OVERTIME: Number(summaryRow?.withOvertimeCount || 0),
+        WITH_SCRAP: Number(summaryRow?.withScrapCount || 0) - repeated.withScrap,
+        WITH_DOWNTIME: Number(summaryRow?.withDowntimeCount || 0) - repeated.withDowntime,
+        WITH_OVERTIME: Number(summaryRow?.withOvertimeCount || 0) - repeated.withOvertime,
       },
     };
+
+    // A packing shift found by a chevron or status is shown whole, not only the
+    // batches that match, so its output still compares with the daily target.
+    const wholeDocumentsQb = consolidatePacking ? qb.clone() : null;
 
     // Apply status and chevron filters to the table query
     if (chevronKey === 'COMPLETED' || status === 'COMPLETED') {
@@ -767,6 +819,58 @@ export class ProductionEntryService {
       targetQuantity: 'pe.targetQuantity',
     };
     const orderColumn = sortMap[sortBy ?? 'entryDate'] ?? 'pe.entryDate';
+
+    if (wholeDocumentsQb) {
+      // Page over DOCUMENTS (one per packing shift, one per other entry), then
+      // load every row behind the documents of this page.
+      const direction = sortDir === 'ASC' ? 'ASC' : 'DESC';
+      const documentSort: Record<string, string> = {
+        'pe.createdAt': 'MAX(pe.created_at)',
+        'department.name': 'MAX(department.name)',
+        'pe.machineNo': 'MAX(pe.machine_no)',
+        'item.name': 'MAX(item.name)',
+        'pe.actualQuantity': 'SUM(pe.actual_quantity)',
+        'pe.targetQuantity': 'MAX(pe.target_quantity)',
+      };
+      const documentsQb = qb.clone();
+      const counted = await qb.clone()
+        .select(`COUNT(DISTINCT ${PACKING_DOCUMENT_KEY_SQL})::int`, 'total')
+        .getRawOne();
+      const documents: Array<{ key: string }> = await documentsQb
+        .select(PACKING_DOCUMENT_KEY_SQL, 'key')
+        .groupBy(PACKING_DOCUMENT_KEY_SQL)
+        .orderBy(documentSort[orderColumn] ?? 'MAX(pe.entry_date)', direction)
+        .addOrderBy('MAX(pe.created_at)', 'DESC')
+        .addOrderBy('MIN(pe.id::text)', 'ASC')
+        .offset((page - 1) * limit)
+        .limit(limit)
+        .getRawMany();
+      const members: Array<{ key: string; ids: string }> = documents.length === 0 ? [] : await wholeDocumentsQb.clone()
+        .select(PACKING_DOCUMENT_KEY_SQL, 'key')
+        .addSelect(`STRING_AGG(pe.id::text, ',' ORDER BY pe.created_at, pe.id)`, 'ids')
+        .andWhere(`${PACKING_DOCUMENT_KEY_SQL} = ANY(:documentKeys)`, { documentKeys: documents.map((d) => d.key) })
+        .groupBy(PACKING_DOCUMENT_KEY_SQL)
+        .getRawMany();
+      const idsByKey = new Map(members.map((m) => [m.key, String(m.ids).split(',')]));
+      const groups = documents.map((d) => idsByKey.get(d.key) ?? []);
+      const ids = groups.flat();
+      let entries: ProductionEntry[] = [];
+      if (ids.length > 0) {
+        if (canNarrowSelect) {
+          wholeDocumentsQb.leftJoin('pe.downtimeReason', 'entryReason', 'entryReason.companyId = pe.companyId')
+            .addSelect(['entryReason.id', 'entryReason.name']);
+        }
+        entries = await wholeDocumentsQb.andWhere('pe.id = ANY(:documentRowIds)', { documentRowIds: ids }).getMany();
+        await this.hydrateListEntries(entries, companyId);
+      }
+      const byId = new Map(entries.map((e) => [e.id, e]));
+      const data = groups
+        .map((g) => g.map((entryId) => byId.get(entryId)).filter((e): e is ProductionEntry => !!e))
+        .filter((g) => g.length > 0)
+        .map(consolidatePackingBatches);
+      return { data, total: Number(counted?.total || 0), page, limit, summary };
+    }
+
     qb.orderBy(orderColumn, sortDir === 'ASC' ? 'ASC' : 'DESC');
     if (packingSocFilter) qb.addOrderBy('pe.id', 'DESC');
     if (orderColumn === 'pe.entryDate') qb.addOrderBy('pe.createdAt', 'DESC');
@@ -779,6 +883,11 @@ export class ProductionEntryService {
         .addSelect(['entryReason.id', 'entryReason.name']);
     }
     const [data, total] = await qb.getManyAndCount();
+    await this.hydrateListEntries(data, companyId);
+    return { data, total, page, limit, summary };
+  }
+
+  private async hydrateListEntries(data: ProductionEntry[], companyId: string): Promise<void> {
     await populateAuditNames(this.entryRepo.manager.connection, data);
     await this.hydrateMasterTargetRates(data);
     await this.hydrateNestedItems(data);
@@ -786,7 +895,6 @@ export class ProductionEntryService {
       this.hydrateReceiptWarehouses(data, companyId),
       this.hydrateDowntimes(data, companyId),
     ]);
-    return { data, total, page, limit, summary };
   }
 
   private async hydrateDowntimes(entries: ProductionEntry[], companyId: string) {
@@ -1264,22 +1372,44 @@ export class ProductionEntryService {
       }
     }
 
+    // Batches of one Spoke Packing shift share ONE target and ONE set of shift
+    // hours: each batch carries its share by packed quantity, so the items of a
+    // shift add up to the single daily target.
     const agg = await this.itemRepo.manager.query(
-      `SELECT
-         pe.item_id, pe.uom_id, u.code AS uom_code,
-         SUM(pe.target_quantity) AS target_quantity,
-         SUM(pe.actual_quantity) AS actual_quantity,
-         SUM(pe.scrap_quantity) AS scrap_quantity,
-         SUM(COALESCE(pe.process_scrap_kg, 0)) AS process_scrap_kg,
-         SUM(pe.running_hours) AS running_hours,
-         SUM(pe.downtime_hours) AS downtime_hours,
-         SUM(COALESCE(NULLIF(sh.planned_hours, 0), pe.running_hours + pe.downtime_hours)) AS planned_hours,
-         COUNT(*) AS entry_count
-       FROM production_entries pe
-       LEFT JOIN shifts sh ON sh.id = pe.shift_id
-       LEFT JOIN uoms u ON u.id = pe.uom_id
-       WHERE ${aggWhere.join(' AND ')}
-       GROUP BY pe.item_id, pe.uom_id, u.code`,
+      `WITH scoped AS (
+         SELECT pe.item_id, pe.uom_id, u.code AS uom_code,
+                pe.target_quantity, pe.actual_quantity, pe.scrap_quantity,
+                COALESCE(pe.process_scrap_kg, 0) AS process_scrap_kg,
+                pe.running_hours, pe.downtime_hours,
+                COALESCE(NULLIF(sh.planned_hours, 0), pe.running_hours + pe.downtime_hours) AS planned_hours,
+                ${SPOKE_PACKING_BATCH_SQL} AS is_packing,
+                ${PACKING_DOCUMENT_KEY_SQL} AS document_key
+           FROM production_entries pe
+           LEFT JOIN shifts sh ON sh.id = pe.shift_id
+           LEFT JOIN uoms u ON u.id = pe.uom_id
+          WHERE ${aggWhere.join(' AND ')}
+       ), shared AS (
+         SELECT s.*,
+                CASE WHEN NOT s.is_packing THEN 1
+                     WHEN SUM(s.actual_quantity) OVER w > 0 THEN s.actual_quantity / SUM(s.actual_quantity) OVER w
+                     ELSE 1.0 / COUNT(*) OVER w END AS share,
+                MAX(s.target_quantity) OVER w AS shift_target,
+                MAX(s.running_hours) OVER w AS shift_running,
+                MAX(s.planned_hours) OVER w AS shift_planned
+           FROM scoped s
+         WINDOW w AS (PARTITION BY s.document_key)
+       )
+       SELECT item_id, uom_id, uom_code,
+              SUM(shift_target * share) AS target_quantity,
+              SUM(actual_quantity) AS actual_quantity,
+              SUM(scrap_quantity) AS scrap_quantity,
+              SUM(process_scrap_kg) AS process_scrap_kg,
+              SUM(shift_running * share) AS running_hours,
+              SUM(downtime_hours) AS downtime_hours,
+              SUM(shift_planned * share) AS planned_hours,
+              COUNT(*) AS entry_count
+         FROM shared
+        GROUP BY item_id, uom_id, uom_code`,
       aggParams,
     );
 

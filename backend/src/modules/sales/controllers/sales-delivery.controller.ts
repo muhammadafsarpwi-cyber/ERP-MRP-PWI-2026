@@ -73,6 +73,29 @@ export class SalesDeliveryController {
     return { success: true, data: { enabled, bySoc } };
   }
 
+  @Get('soc-packed-batches')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.deliveries.view', 'sales.deliveries.create')
+  @ApiOperation({ summary: 'Packed batches of the selected SOCs with packing mode, dispatched and remaining cartons' })
+  async getSocPackedBatches(
+    @Req() req: any,
+    @Query('socNos') socNos?: string,
+    @Query('excludeDeliveryId') excludeDeliveryId?: string,
+  ) {
+    const companyId = req.erpUser?.defaultCompanyId;
+    const socs = String(socNos || '')
+      .split(',')
+      .map((s) => s.trim().slice(0, 100))
+      .filter(Boolean)
+      .slice(0, 50);
+    const data = await this.service.getSocPackedBatches(companyId, socs, {
+      excludeDeliveryId,
+      allowedDivisionIds: this.divisionScope(req),
+    });
+    return { success: true, data };
+  }
+
   @Get('packing-styles')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()

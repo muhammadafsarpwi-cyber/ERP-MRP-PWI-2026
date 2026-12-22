@@ -159,7 +159,8 @@ export function computeDeliveryInvoiceTotalsAndLines(delivery: any): {
       lineNumber: Number(l.lineNumber) || idx + 1,
       itemId: isUuid(l.itemId) ? l.itemId : null,
       itemCode,
-      description: String(l.description || itemName),
+      // The packed batch is a loading detail of the Delivery Note, not of the invoice.
+      description: String(l.description || itemName).replace(/\s*\[Batch:[^\]]*\]/gi, ''),
       socNumber,
       quantity: qty,
       uomId: isUuid(l.uomId) ? l.uomId : null,

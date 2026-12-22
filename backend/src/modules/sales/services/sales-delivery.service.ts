@@ -35,6 +35,13 @@ import {
   socItemKey,
   toGrs,
 } from './sales-delivery-packing-gate';
+import {
+  PackedBatchLine,
+  SocPackedBatch,
+  deliveryLineBatchKey,
+  findPackedBatchIssues,
+  loadSocPackedBatches,
+} from './soc-packed-batches.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
@@ -55,6 +62,8 @@ import {
   applyDivisionScopeFilter,
   assertDivisionInScope,
   DivisionAccess,
+  isUnrestricted,
+  toDivisionList,
 } from '../../../common/division-scope.util';
 import {
   computeDeliveryInvoiceTotalsAndLines,
@@ -393,6 +402,93 @@ export class SalesDeliveryService implements OnModuleInit {
     return { socNo, styles: styles.sort((a, b) => b.readyCartons - a.readyCartons || a.packingStyle.localeCompare(b.packingStyle)) };
   }
 
+  /** Packed batches of the selected SOCs: packing mode, cartons, dispatched and remaining (read only). */
+  async getSocPackedBatches(
+    companyId: string,
+    socNos: string[],
+    opts: { excludeDeliveryId?: string; allowedDivisionIds?: DivisionAccess } = {},
+  ): Promise<SocPackedBatch[]> {
+    return loadSocPackedBatches(this.repo.manager, companyId, socNos, {
+      excludeDeliveryId: isUuid(opts.excludeDeliveryId) ? opts.excludeDeliveryId : undefined,
+      allowedDivisionIds: isUnrestricted(opts.allowedDivisionIds) ? undefined : toDivisionList(opts.allowedDivisionIds).map(String),
+    });
+  }
+
+  /**
+   * Packed batch check for Delivery Note lines (save and confirm), before the
+   * packing style check: a named batch must belong to the line's SOC and item,
+   * have its nipples, and still hold the quantity; a SOC item ready in two or
+   * more packing modes must name its batch, so outer-only and inner-only
+   * cartons are never mixed. The line takes the batch's packing style. When a
+   * Super Administrator has overridden the SOC packing shortfall (audited), the
+   * quantity and "must name" rules are lifted too.
+   */
+  async assertPackedBatchLines(params: {
+    companyId: string;
+    lines: Array<{ lineNumber?: number; itemId?: string | null; uomId?: string | null; quantity?: any; description?: string | null; packingStyle?: string | null }>;
+    headerSalesOrderId?: string | null;
+    excludeDeliveryId?: string;
+    packingOverride?: boolean;
+    req?: any;
+    manager?: EntityManager;
+  }): Promise<void> {
+    const manager: any = params.manager || this.repo.manager;
+    if (typeof manager?.query !== 'function') return;
+    const active = (params.lines || [])
+      .map((line, i) => ({ line, lineNumber: line.lineNumber || i + 1 }))
+      .filter(({ line }) => isUuid(line.itemId || undefined) && Number(line.quantity) > 0);
+    if (active.length === 0) return;
+
+    let headerSoc = '';
+    if (isUuid(params.headerSalesOrderId || undefined)) {
+      const order = await this.orderRepo.findOne({ where: { id: params.headerSalesOrderId as string, companyId: params.companyId } });
+      headerSoc = String(order?.orderNumber || '');
+    }
+    const socOf = (l: { description?: string | null }) => deliveryLineSocTag(l.description) || headerSoc;
+    const batches = await loadSocPackedBatches(manager, params.companyId, active.map(({ line }) => socOf(line)), {
+      excludeDeliveryId: params.excludeDeliveryId,
+    });
+    const packedItems = new Set(batches.map((b) => b.itemId));
+    const checked = active.filter(({ line }) => packedItems.has(String(line.itemId)) || deliveryLineBatchKey(line.description));
+    if (checked.length === 0) return;
+
+    const uomIds = Array.from(new Set(checked.map(({ line }) => line.uomId).filter((u): u is string => isUuid(u || undefined))));
+    const itemIds = Array.from(new Set(checked.map(({ line }) => String(line.itemId))));
+    const [items, uoms] = await Promise.all([
+      this.itemRepo.find({ where: itemIds.map((id) => ({ id })) as any, relations: ['salesUom', 'baseUom'] }),
+      uomIds.length ? this.uomRepo.find({ where: uomIds.map((id) => ({ id })) as any }) : Promise.resolve([] as Uom[]),
+    ]);
+    const itemById = new Map((items || []).map((i: any) => [String(i.id), i]));
+    const uomCodeById = new Map((uoms || []).map((u: any) => [String(u.id), String(u.code || '')]));
+
+    const batchLines: PackedBatchLine[] = [];
+    checked.forEach(({ line, lineNumber }) => {
+      const item: any = itemById.get(String(line.itemId));
+      const unit = (line.uomId && uomCodeById.get(String(line.uomId))) || item?.salesUom?.code || item?.baseUom?.code || 'GRS';
+      const grs = toGrs(line.quantity, unit, item?.packagingSize);
+      const socNo = socOf(line);
+      if (grs === null || !socNo) return;
+      batchLines.push({
+        lineNumber, socNo, grs,
+        itemId: String(line.itemId),
+        itemCode: String(item?.itemCode || line.itemId),
+        batchKey: deliveryLineBatchKey(line.description),
+      });
+    });
+    const { blocking, overridable } = findPackedBatchIssues(batchLines, batches);
+    const lifted = overridable.length > 0 && params.packingOverride === true
+      && (await isSuperAdministratorRequest(params.req, this.repo.manager));
+    const errors = lifted ? blocking : [...blocking, ...overridable];
+    if (errors.length > 0) {
+      throw new BadRequestException({ code: 'PACKED_BATCH_REQUIRED', message: errors.join(' ') });
+    }
+    const batchByKey = new Map(batches.map((b) => [b.key, b]));
+    checked.forEach(({ line }) => {
+      const batch = batchByKey.get(deliveryLineBatchKey(line.description));
+      if (batch) line.packingStyle = batch.packingStyle;
+    });
+  }
+
   /**
    * Packing Style check for Delivery Note lines (save and confirm). For each
    * SOC item with ready stock in FGR Available:
@@ -601,6 +697,13 @@ export class SalesDeliveryService implements OnModuleInit {
       headerSalesOrderId: dto.salesOrderId,
       packingOverride: dto.packingOverride,
       packingOverrideReason: dto.packingOverrideReason,
+      req,
+    });
+    await this.assertPackedBatchLines({
+      companyId: dto.companyId,
+      lines: dto.lines || [],
+      headerSalesOrderId: dto.salesOrderId,
+      packingOverride: packingGate.overridden.length > 0,
       req,
     });
     // Packing Style per line (auto-selected when the SOC item has one ready style).
@@ -1684,11 +1787,12 @@ export class SalesDeliveryService implements OnModuleInit {
             (isUuid(l.warehouseId) ? l.warehouseId : delivery.warehouseId) || '',
             (Math.round(Number(l.quantity || 0) * 10000) / 10000).toFixed(4),
             socTag(l.description ?? l.itemName),
+            deliveryLineBatchKey(l.description ?? l.itemName),
           ].join('|');
         const before = existingLines.map(sig).sort();
         const after = dto.lines.map(sig).sort();
         if (before.length !== after.length || before.some((v, i) => v !== after[i])) {
-          blocked.push('line items, quantities, UOM or SOC allocation');
+          blocked.push('line items, quantities, UOM, packed batch or SOC allocation');
         }
       }
       if (blocked.length > 0) {
@@ -1724,6 +1828,14 @@ export class SalesDeliveryService implements OnModuleInit {
       } else {
         dto.lines.forEach((l: any) => {
           if (!l.description && l.itemName) l.description = l.itemName;
+        });
+        await this.assertPackedBatchLines({
+          companyId: delivery.companyId,
+          lines: dto.lines,
+          headerSalesOrderId: dto.salesOrderId !== undefined ? dto.salesOrderId : delivery.salesOrderId,
+          excludeDeliveryId: id,
+          packingOverride: packingGate.overridden.length > 0,
+          req,
         });
         await this.applyPackingStyles({
           companyId: delivery.companyId,
@@ -2067,6 +2179,15 @@ export class SalesDeliveryService implements OnModuleInit {
         });
         // Packing Style: required when the SOC item has 2+ ready styles; capped per style.
         const storedStyles = lines.map((l) => l.packingStyle || null);
+        await this.assertPackedBatchLines({
+          companyId: locked.companyId,
+          lines,
+          headerSalesOrderId: locked.salesOrderId,
+          excludeDeliveryId: delivery.id,
+          packingOverride: packingGate.overridden.length > 0,
+          req,
+          manager,
+        });
         await this.applyPackingStyles({
           companyId: locked.companyId,
           lines,

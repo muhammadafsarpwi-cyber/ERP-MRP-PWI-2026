@@ -61,6 +61,9 @@ export const ANALYSIS_ROW_LIMIT = 5000;
 export interface AnalysisRows {
   /** Seed (current page) until the wide sample resolves, then the sample. */
   rows: ProductionEntryRow[];
+  /** The same sample as production documents: a consolidated Spoke Packing
+   *  shift is ONE row here, and its separate batches in `rows`. */
+  documentRows: ProductionEntryRow[];
   loading: boolean;
   /** True once at least one wide sample has landed. */
   loaded: boolean;
@@ -81,7 +84,8 @@ export function useAnalysisRows(
   buildFilters: () => Record<string, unknown>,
   active: boolean,
 ): AnalysisRows {
-  const [rows, setRows] = useState<ProductionEntryRow[]>(seed);
+  const [documentRows, setRows] = useState<ProductionEntryRow[]>(seed);
+  const rows = useMemo(() => documentRows.flatMap((r) => r.packingBatches ?? [r]), [documentRows]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [scopeTotal, setScopeTotal] = useState(0);
@@ -130,7 +134,7 @@ export function useAnalysisRows(
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
-  return { rows, loading, loaded, scopeTotal, error, refresh };
+  return { rows, documentRows, loading, loaded, scopeTotal, error, refresh };
 }
 
 /* ══════════════════════════════════════════════════════════════════════════

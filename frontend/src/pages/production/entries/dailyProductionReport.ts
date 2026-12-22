@@ -216,6 +216,9 @@ export interface ReportNestedSource {
   scrapQuantity?: number | string | null;
   weightPerPiece?: number | string | null;
   weightPerMeter?: number | string | null;
+  /** Spoke Packing batches only: what was packed and in which batch. */
+  packingModeLabel?: string | null;
+  batchNo?: string | null;
 }
 
 /**
@@ -232,6 +235,8 @@ export interface ReportNestedLine {
   lineNumber: number;
   /** Line 1 of the Item cell — the nested product's full name. */
   item: string;
+  /** Product name without the packing mode, for totals pooled by item. */
+  productName?: string;
   /** Line 2 of the Item cell — the nested Item / WIP code. */
   itemCode: string;
   /** GOOD production pieces recorded against THIS nested line. */
@@ -1071,9 +1076,11 @@ function buildNestedLines(row: ReportRowSource, parentUom: string): ReportNested
     const rejectionKgRounded = rejectionKg == null ? null : round4(rejectionKg);
     const code = blank(n.itemCode);
     const name = blank(n.itemName);
+    const packing = [blank(n.packingModeLabel), blank(n.batchNo)].filter(Boolean).join(', ');
     return {
       lineNumber: toNum(n.lineNumber),
-      item: name || code || '—',
+      item: [name || code || '—', packing && `(${packing})`].filter(Boolean).join(' '),
+      productName: name || code || '—',
       /* Two clean lines, matching the parent cell: a code equal to the name
        * is dropped rather than printed twice. */
       itemCode: code && code !== (name || code) ? code : '',
@@ -1213,9 +1220,13 @@ export function buildDailyProductionReport(
 
     const isPacking = isPackingDepartment(name);
     if (isPacking && lines.length > 0) {
-      for (const kind of ['DAY', 'NIGHT'] as ShiftKind[]) {
-        const groupLines = lines.filter((l) => l.shiftKind === kind);
-        if (groupLines.length === 0) continue;
+      // One packing target per shift of EACH day, so a date range adds up.
+      const shifts = new Map<string, ReportLine[]>();
+      for (const l of lines) {
+        const key = `${l.date}|${l.shiftKind}`;
+        shifts.set(key, [...(shifts.get(key) ?? []), l]);
+      }
+      for (const groupLines of shifts.values()) {
         const hasHours = groupLines.some((l) => l.targetHours > 0 || l.ot > 0);
         const hasBulkTarget = groupLines.some((l) => l.standardTarget >= 50000 || l.target >= 50000);
         if (hasHours || hasBulkTarget) {
@@ -2135,7 +2146,7 @@ export function sectionItemTotals(section: ReportSection): ItemTotal[] {
     if (isMultiItemLine(line)) {
       const subs = nestedLinesOf(line);
       subs.forEach((sub) => {
-        add(sub.itemCode || sub.item, sub.item, sub.actual, sub.actualKg ?? 0, sub.rejection, sub.rejectionKg ?? 0);
+        add(sub.itemCode || sub.item, sub.productName || sub.item, sub.actual, sub.actualKg ?? 0, sub.rejection, sub.rejectionKg ?? 0);
       });
       /* …but the document's own scrap is NOT allocated to those child lines in
        * the database (an entry can hold 12.87 KG while every child reports 0).
@@ -2148,7 +2159,7 @@ export function sectionItemTotals(section: ReportSection): ItemTotal[] {
       const residual = round4(Math.max(0, (line.rejection ?? 0) - childScrap));
       const residualKg = round4(Math.max(0, (line.rejectionKg ?? 0) - childScrapKg));
       if (lead && (residual > 0 || residualKg > 0)) {
-        add(lead.itemCode || lead.item, lead.item, 0, 0, residual, residualKg);
+        add(lead.itemCode || lead.item, lead.productName || lead.item, 0, 0, residual, residualKg);
       }
       continue;
     }

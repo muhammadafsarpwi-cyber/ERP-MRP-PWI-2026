@@ -220,7 +220,7 @@ function canonicalDivisionKey(codeOrName?: string | null, id?: string | null): s
 function stripDeliveryDescMeta(desc?: string | null): string {
   return String(desc || '')
     .replace(/\s*\(\s*\d+(?:\.\d+)?\s*(?:Cartons?|CTN|Coils?)\s*[×x*]\s*\d+(?:\.\d+)?\s*(?:GRS|M|KG)?\s*\)/gi, '')
-    .replace(/\s*\[SOC:[^\]]+\]/gi, '')
+    .replace(/\s*\[(?:SOC|Batch):[^\]]+\]/gi, '')
     .trim();
 }
 

@@ -16,6 +16,20 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import SocPackedBatchPicker, { useSocPackedBatches } from '../../components/sales/SocPackedBatchPicker';
+import {
+  type BatchLine,
+  batchScopeOf,
+  batchTagText,
+  findBatchIssues,
+  lineBatchKey,
+  lineBatchScope,
+  lineBatchTag,
+  orderLineKeyOf,
+  parseBatchTag,
+  scopesNeedingBatch,
+  stripBatchTag,
+} from '../../components/sales/socPackedBatches.util';
 import { AdminOverrideBanner } from '../../components/shared/AdminOverrideNotice';
 import { formatDecimal, formatSmartCurrency } from '../../utils/numberFormat';
 import { ERPLineItems, ERPLine, DraggableResizableModal, PreConfirmVerificationCard, TableColumnSelector, useColumnVisibility } from '../../components/shared';
@@ -721,7 +735,7 @@ const reconcileDeliveriesPointInTime = (
 
       const rawName = sm?.itemName || ln?.item?.name || ln?.itemName || ln?.description || `Item ${idx + 1}`;
       const cleanName = String(rawName)
-        .replace(/\s*\[SOC:\s*[^\]]+\]/gi, '')
+        .replace(/\s*\[(?:SOC|Batch):\s*[^\]]+\]/gi, '')
         .replace(/\s*\(\d+(?:\.\d+)?\s*(?:CTN|Carton|Coil|Coils)[^)]*\)/gi, '')
         .trim();
 
@@ -1435,6 +1449,16 @@ const SalesDeliveryManagement: React.FC = () => {
     });
     if (changed) setLineItems(next);
   }, [readyStyles, lineItems]);
+  // Packed batches of the SOCs on the form. Goods of a posted delivery cannot be changed.
+  const canPickBatches = !editingItem || String(editingItem.status || 'DRAFT').toUpperCase() === 'DRAFT';
+  const packedBatches = useSocPackedBatches(draftSocKey, editingItem?.id, modalVisible && canPickBatches);
+  const batchScopes = useMemo(() => scopesNeedingBatch(packedBatches.batches ?? []), [packedBatches.batches]);
+  const batchIssues = useMemo(() => {
+    if (!canPickBatches || !packedBatches.batches) return [];
+    const issues = findBatchIssues(lineItems as BatchLine[], packedBatches.batches);
+    // The audited packing override also lifts the batch quantity.
+    return isSuperAdmin && draftPackingShortfalls.length > 0 ? issues.filter((i) => !i.overridable) : issues;
+  }, [canPickBatches, packedBatches.batches, lineItems, isSuperAdmin, draftPackingShortfalls]);
   const setLinePackingStyle = (lineId: string, style: string | undefined) => {
     setLineItems((prev) =>
       prev.map((l) =>
@@ -1453,7 +1477,7 @@ const SalesDeliveryManagement: React.FC = () => {
       const label = `${l.itemCode || l.itemName || 'Item'} · ${lineSocNo(l as any)}`;
       const chosen = chosenPackingStyleOf(l);
       if (!chosen) {
-        if (styles.length > 1) {
+        if (styles.length > 1 && !batchScopes.has(lineBatchScope(l as BatchLine))) {
           issues.push({ lineIds: [l.id], message: `${label}: select a Packing Style (${styles.length} styles have ready stock).` });
         }
         return;
@@ -1480,7 +1504,7 @@ const SalesDeliveryManagement: React.FC = () => {
       });
     });
     return issues;
-  }, [lineItems, readyStyles]);
+  }, [lineItems, readyStyles, batchScopes]);
   useEffect(() => {
     let active = true;
     if (!draftSocKey) {
@@ -2197,7 +2221,7 @@ const SalesDeliveryManagement: React.FC = () => {
 
       const rawItemName = it.item?.name || it.itemName || it.description || `Delivered Product ${idx + 1}`;
       const cleanItemName = String(rawItemName)
-        .replace(/\s*\[SOC:\s*[^\]]+\]/gi, '')
+        .replace(/\s*\[(?:SOC|Batch):\s*[^\]]+\]/gi, '')
         .replace(/\s*\(\d+(?:\.\d+)?\s*(?:CTN|Carton|Coil|Coils)[^)]*\)/gi, '')
         .trim();
 
@@ -2229,7 +2253,7 @@ const SalesDeliveryManagement: React.FC = () => {
         packaging: pkgQty != null && pkgQty > 0 ? `${formatQtyClean(pkgQty)} ${pkgUnit}` : (it.packaging || `${formatQtyClean(currentQty)} ${uom}`),
         weightKg: meterWeightKg,
         weightPerMeter: effectiveWpm > 0 ? effectiveWpm : undefined,
-        remarks: it.remarks || it.notes || '-',
+        remarks: [batchTagText(it.description), it.remarks || it.notes].filter(Boolean).join('. ') || '-',
       };
     });
 
@@ -2562,6 +2586,19 @@ const SalesDeliveryManagement: React.FC = () => {
 
   const handleSalesOrderChange = handleSalesOrdersChange;
 
+  // An item added by hand is dispatched against the first linked SOC (the server
+  // applies the same rule), so show that SOC on the line and offer its batches.
+  const handleLineItemsChange = (lines: ERPLine[]) => {
+    const linked = form.getFieldValue('salesOrderIds');
+    const orderId = (Array.isArray(linked) ? linked[0] : linked) || form.getFieldValue('salesOrderId');
+    const order = orderId ? [...allSalesOrders, ...customerSalesOrders].find((o: any) => o.id === orderId) : null;
+    setLineItems(order?.orderNumber
+      ? lines.map((l) => (l.itemId && !lineSocNo(l)
+        ? { ...l, salesOrderId: order.id, salesOrderNumber: order.orderNumber, customerPo: l.customerPo || order.customerPo }
+        : l))
+      : lines);
+  };
+
   const handleCustomerPoChange = (po: string) => {
     form.setFieldValue('customerPo', po);
     const matchedOrders = customerSalesOrders.filter((o: any) => o.customerPo === po);
@@ -2631,7 +2668,8 @@ const SalesDeliveryManagement: React.FC = () => {
           id: l.id || `line-${idx}`,
           itemId: l.itemId,
           itemCode: l.itemCode,
-          description: (l.itemName || (l as any).description || 'Item') + (l.salesOrderNumber ? ` [SOC: ${l.salesOrderNumber}]` : ''),
+          packingStyle: chosenPackingStyleOf(l) || null,
+          description: (l.itemName || (l as any).description || 'Item') + (l.salesOrderNumber ? ` [SOC: ${l.salesOrderNumber}]` : '') + lineBatchTag(l as BatchLine),
           itemName: l.itemName || 'Item',
           salesOrderNumber: l.salesOrderNumber,
           socNumber: l.salesOrderNumber,
@@ -2673,6 +2711,19 @@ const SalesDeliveryManagement: React.FC = () => {
     } catch {
       printable = delivery;
     }
+    // A line that names its batch prints exactly that batch and packing mode.
+    printable = {
+      ...printable,
+      lines: printable?.lines?.map((l: any) => {
+        const batch = batchTagText(l.description);
+        if (!batch) return l;
+        return {
+          ...l,
+          description: stripBatchTag(l.description),
+          packingStyleText: l.packingStyle ? `${l.packingStyle}, ${batch}` : batch,
+        };
+      }),
+    };
     printDeliveryNoteDocument(printable);
   };
 
@@ -2747,7 +2798,7 @@ const SalesDeliveryManagement: React.FC = () => {
     });
     if (fullDelivery.lines && Array.isArray(fullDelivery.lines) && fullDelivery.lines.length > 0) {
       const editUnits = resolveDeliveryUnits(fullDelivery, divisions);
-      setLineItems(fullDelivery.lines.map((l: any, idx: number) => {
+      const editLines: BatchLine[] = fullDelivery.lines.map((l: any, idx: number) => {
         const descSocMatch = String(l.description || '').match(/\[SOC:\s*([^\]]+)\]/i);
         const lineSocNo = l.salesOrderNumber || l.salesOrder?.orderNumber || descSocMatch?.[1]?.trim() || matchedOrder?.orderNumber;
         const lineOrder = (lineSocNo ? loadedOrders.find((o: any) => o.orderNumber === lineSocNo) : undefined) || matchedOrder;
@@ -2756,7 +2807,7 @@ const SalesDeliveryManagement: React.FC = () => {
         );
         const rawItemName = l.item?.name || l.description || 'Item';
         const cleanItemName = String(rawItemName)
-          .replace(/\s*\[SOC:\s*[^\]]+\]/gi, '')
+          .replace(/\s*\[(?:SOC|Batch):\s*[^\]]+\]/gi, '')
           .replace(/\s*\(\d+(?:\.\d+)?\s*(?:CTN|Carton|Coil|Coils)[^)]*\)/gi, '')
           .trim();
         const resolvedUom =
@@ -2791,8 +2842,13 @@ const SalesDeliveryManagement: React.FC = () => {
         const pastShipped = Math.max(priorOtherShipped, isCurrentShipped ? Math.max(0, soDbShipped - resolvedQty) : soDbShipped);
         const preDispatchBalance = lineOrderQty != null ? Math.max(0, lineOrderQty - pastShipped) : undefined;
 
+        const batchTag = parseBatchTag(l.description);
+        const batchFor = batchTag ? lineBatchScope({ itemId: l.itemId, salesOrderNumber: lineSocNo } as BatchLine) : '';
         return {
           id: l.id || `line-${idx}`,
+          ...(batchTag && batchFor
+            ? { packedBatchKey: batchTag.key, packedBatchFor: batchFor, packedBatchTag: batchTag.tag }
+            : {}),
           itemId: l.itemId,
           itemCode: l.item?.itemCode || l.itemCode,
           itemName: cleanItemName,
@@ -2816,7 +2872,10 @@ const SalesDeliveryManagement: React.FC = () => {
           discountPercent: Number(l.discountPercent) || 0,
           lineTotal: Number(l.lineTotal) || ((Number(l.quantity) || 1) * (Number(l.unitPrice ?? l.rate) || 0)),
         };
-      }));
+      });
+      // Lines of a SOC item loaded from batches share one SOC balance.
+      const batchedScopes = new Set(editLines.filter(lineBatchKey).map(lineBatchScope));
+      setLineItems(editLines.map((l) => (batchedScopes.has(lineBatchScope(l)) ? { ...l, orderLineKey: lineBatchScope(l) } : l)));
     } else {
       setLineItems([]);
     }
@@ -2939,6 +2998,10 @@ const SalesDeliveryManagement: React.FC = () => {
         message.error(packingStyleIssues[0].message);
         return;
       }
+      if (batchIssues.length > 0) {
+        message.error(batchIssues[0].message);
+        return;
+      }
 
       const soIds = Array.isArray(values.salesOrderIds) ? values.salesOrderIds : (values.salesOrderId ? [values.salesOrderId] : []);
       const primarySoId = soIds[0] || values.salesOrderId || null;
@@ -2954,9 +3017,19 @@ const SalesDeliveryManagement: React.FC = () => {
         uom: string;
       }> = [];
 
+      // Lines split over packed batches share the balance of their SOC line.
+      const qtyByOrderLine = new Map<string, number>();
       lineItems.forEach((l) => {
+        const key = orderLineKeyOf(l as BatchLine);
+        qtyByOrderLine.set(key, (qtyByOrderLine.get(key) || 0) + Number(l.quantity || 0));
+      });
+      const checkedOrderLines = new Set<string>();
+      lineItems.forEach((l) => {
+        const key = orderLineKeyOf(l as BatchLine);
+        if (checkedOrderLines.has(key)) return;
+        checkedOrderLines.add(key);
         if (l.orderBalance !== undefined && l.orderBalance !== null) {
-          const qty = Number(l.quantity || 0);
+          const qty = qtyByOrderLine.get(key) || 0;
           const bal = Number(l.orderBalance || 0);
           if (qty > bal) {
             excessLines.push({
@@ -2997,7 +3070,7 @@ const SalesDeliveryManagement: React.FC = () => {
             // Existing line id lets the backend keep the row (Sales Returns reference it).
             ...(editingItem && l.id && !String(l.id).startsWith('line-') ? { id: l.id } : {}),
             itemId: l.itemId,
-            description: (l.itemName || (l as any).description || 'Item') + pkgNote + socNote,
+            description: (l.itemName || (l as any).description || 'Item') + pkgNote + socNote + lineBatchTag(l as BatchLine),
             quantity: qty,
             uomId: l.uomId,
             packingStyle: chosenPackingStyleOf(l) || undefined,
@@ -5400,10 +5473,12 @@ const SalesDeliveryManagement: React.FC = () => {
                 type="primary"
                 size="large"
                 loading={isSubmitting}
-                disabled={isSubmitting || (draftPackingShortfalls.length > 0 && !isSuperAdmin) || packingStyleIssues.length > 0}
+                disabled={isSubmitting || (draftPackingShortfalls.length > 0 && !isSuperAdmin) || packingStyleIssues.length > 0 || batchIssues.length > 0}
                 title={
                   packingStyleIssues.length > 0
                     ? 'Select a Packing Style with enough ready cartons on every line'
+                    : batchIssues.length > 0
+                    ? batchIssues[0].message
                     : draftPackingShortfalls.length > 0 && !isSuperAdmin
                     ? 'Delivery quantity exceeds the packed stock available for the SOC'
                     : undefined
@@ -5629,7 +5704,7 @@ const SalesDeliveryManagement: React.FC = () => {
           <ERPLineItems
             companyId={companyId}
             value={lineItems}
-            onChange={setLineItems}
+            onChange={handleLineItemsChange}
             showWarehouse={false}
             label="Delivery Items"
             currency="PKR"
@@ -5642,8 +5717,13 @@ const SalesDeliveryManagement: React.FC = () => {
               const styles = scope ? readyStyles[scope] : undefined;
               const chosen = chosenPackingStyleOf(line);
               const styleIssue = packingStyleIssues.some((i) => i.lineIds.includes(line.id));
+              const batch = lineBatchKey(line as BatchLine) ? batchTagText((line as BatchLine).packedBatchTag) : '';
               const stylePicker =
-                styles === null ? (
+                batch ? (
+                  <span style={{ fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorPrimaryText }}>{batch}</span>
+                ) : canPickBatches && batchScopes.has(lineBatchScope(line as BatchLine)) ? (
+                  <span style={{ fontSize: token.fontSizeSM, color: token.colorErrorText }}>Select the packed batch to load</span>
+                ) : styles === null ? (
                   <span style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>Loading packing styles…</span>
                 ) : styles && styles.length > 0 ? (
                   <Select
@@ -5683,6 +5763,28 @@ const SalesDeliveryManagement: React.FC = () => {
               );
             }}
           />
+          {canPickBatches && (
+            <SocPackedBatchPicker
+              lines={lineItems as BatchLine[]}
+              onChange={setLineItems}
+              state={packedBatches}
+            />
+          )}
+          {batchIssues.length > 0 && (
+            <Alert
+              type="error"
+              showIcon
+              style={{ margin: `${token.marginXS}px 0 ${token.marginSM}px` }}
+              message="Packed batches need attention before this delivery can be saved."
+              description={
+                <ul style={{ margin: 0, paddingLeft: token.paddingMD }}>
+                  {batchIssues.map((i) => (
+                    <li key={i.message}>{i.message}</li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
           {packingStyleIssues.length > 0 && (
             <Alert
               type="error"
@@ -5720,7 +5822,9 @@ const SalesDeliveryManagement: React.FC = () => {
           {(() => {
             const rows = lineItems
               .map((l) => ({ line: l, styles: lookupLinePackingStyles(draftPackingStyles, { ...l, socNumber: l.salesOrderNumber }) }))
-              .filter((r) => r.styles.length > 0);
+              // SOC items listed with their batches above need no second list.
+              .filter((r) => r.styles.length > 0 && !lineBatchKey(r.line as BatchLine)
+                && !(packedBatches.batches ?? []).some((b) => batchScopeOf(b.socNo, b.itemId) === lineBatchScope(r.line as BatchLine)));
             if (rows.length === 0) return null;
             return (
               <div
@@ -6425,9 +6529,10 @@ const SalesDeliveryManagement: React.FC = () => {
                         key: 'description',
                         render: (text: string, row: any) => {
                           const socMatch = text?.match(/\[SOC:\s*([^\]]+)\]/i);
-                          const cleanText = socMatch ? text.replace(socMatch[0], '').trim() : text;
+                          const batchText = batchTagText(text);
+                          const cleanText = stripBatchTag(socMatch ? text.replace(socMatch[0], '').trim() : text);
                           const lineSoc = socMatch ? socMatch[1].trim() : row.socNumber;
-                          const styles = lookupLinePackingStyles(detailPackingStyles, row, detailItem);
+                          const styles = batchText ? [] : lookupLinePackingStyles(detailPackingStyles, row, detailItem);
                           return (
                             <div>
                               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -6438,6 +6543,12 @@ const SalesDeliveryManagement: React.FC = () => {
                                   </Tag>
                                 )}
                               </div>
+                              {batchText && (
+                                <div style={{ marginTop: token.marginXXS, fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+                                  <strong style={{ color: token.colorText }}>{batchText}</strong>
+                                  {row.packingStyle ? `, ${row.packingStyle}` : ''}
+                                </div>
+                              )}
                               {styles.length > 0 && (
                                 <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
                                   <span style={{ fontSize: 11, fontWeight: 700, color: '#64748b' }}>Packing Style:</span>

@@ -108,6 +108,7 @@ export class ProductionEntryController {
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'allDates', required: false })
   @ApiQuery({ name: 'stockView', required: false, description: 'Packing stock only: Without-Nipple and Safety Stock batches' })
+  @ApiQuery({ name: 'consolidatePacking', required: false, description: 'One entry per Spoke Packing date, division and shift, with its batches as lines' })
   @ApiOperation({ summary: 'List daily production entries with organization/date/shift/machine/item/UOM/search filters' })
   async findAll(
     @Req() req: any,
@@ -133,6 +134,7 @@ export class ProductionEntryController {
     @Query('allDates') allDates?: string,
     @Query('stockView') stockView?: string,
     @Query('packingSocNo') packingSocNo?: string,
+    @Query('consolidatePacking') consolidatePacking?: string,
   ) {
     const companyId = this.getCompanyId(req);
     const result = await this.entryService.findAll(companyId, {
@@ -158,6 +160,7 @@ export class ProductionEntryController {
       allDates: allDates === 'true' || allDates === '1',
       stockView: stockView === 'true' || stockView === '1',
       packingSocNo,
+      consolidatePacking: consolidatePacking === 'true' || consolidatePacking === '1',
       allowedDivisionIds: this.divisions(req),
     });
     return { success: true, ...result };

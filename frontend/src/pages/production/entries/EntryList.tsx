@@ -51,7 +51,6 @@ import {
   FilePdfOutlined,
   PrinterOutlined,
   DownOutlined,
-  UpOutlined,
   CarryOutOutlined,
   FieldTimeOutlined,
   DeleteOutlined,
@@ -74,6 +73,8 @@ import apiService from '../../../services/api';
 import { formatNumber, formatCompact, toNum } from '../../../utils/numberFormat';
 import { scrapTotals } from './analyticsModel';
 import { useAnalysisRows } from './analyticsData';
+import PackingBatchLines, { type PackingBatchLine } from './PackingBatchLines';
+import { diagonalExpandIcon } from '../../sales/salesAnalyticsUi';
 import {
   calcActualKg,
   KG_UOMS,
@@ -519,6 +520,9 @@ export interface ProductionEntryRow {
    *  offers its expand (➕) toggle when there are 2 OR MORE of them — a
    *  single-item document has nothing to expand. */
   nestedItems?: NestedProducedItem[];
+  /** The packing batches behind a consolidated Spoke Packing entry (one entry
+   *  per date + division + shift). Absent on every other row. */
+  packingBatches?: ProductionEntryRow[];
   actualQuantity: number | string;
   achievementPercentage: number | string;
   efficiencyPercentage: number | string;
@@ -617,61 +621,6 @@ export function nestedItemsOf(row: ProductionEntryRow | null | undefined): Neste
 export function isMultiItemRow(row: ProductionEntryRow | null | undefined): boolean {
   return nestedItemsOf(row).length >= MULTI_ITEM_THRESHOLD;
 }
-
-/** The ▲ / ▼ trigger at the head of the row (first column). Returns an empty placeholder for
- *  a single-item row so table columns align across rows. */
-const RowExpandIcon: React.FC<{
-  row: ProductionEntryRow;
-  open: boolean;
-  onToggle: () => void;
-}> = ({ row, open, onToggle }) => {
-  const count = nestedItemsOf(row).length;
-  if (count < MULTI_ITEM_THRESHOLD) {
-    return <span style={{ display: 'inline-block', width: 22 }} />;
-  }
-  const label = open
-    ? `Hide the ${count} items produced by this document`
-    : `Show all ${count} items produced by this document`;
-  return (
-    <Tooltip title={label}>
-      <Button
-        type="text"
-        size="small"
-        aria-label={label}
-        aria-expanded={open}
-        className="entry-grid-row-expand-btn"
-        icon={
-          open ? (
-            <UpOutlined style={{ fontSize: 11, fontWeight: 900, color: 'var(--theme-primary, #0284c7)' }} />
-          ) : (
-            <DownOutlined style={{ fontSize: 11, fontWeight: 900, color: 'var(--theme-text-muted, #64748b)' }} />
-          )
-        }
-        style={{
-          width: 22,
-          height: 22,
-          minWidth: 22,
-          padding: 0,
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderRadius: 4,
-          border: open
-            ? '1px solid rgba(2, 132, 199, 0.45)'
-            : '1px solid rgba(148, 163, 184, 0.25)',
-          background: open
-            ? 'rgba(2, 132, 199, 0.14)'
-            : 'rgba(148, 163, 184, 0.08)',
-          cursor: 'pointer',
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggle();
-        }}
-      />
-    </Tooltip>
-  );
-};
 
 /**
  * The compact inline sub-grid: every produced line's name, code, good
@@ -1038,6 +987,8 @@ const EntryList: React.FC = () => {
      keys itself. Rows holding fewer than 2 produced items never enter here
      (the trigger is not rendered for them at all). */
   const [expandedRowKeys, setExpandedRowKeys] = useState<React.Key[]>([]);
+  const toggleExpandedRow = (id: string) =>
+    setExpandedRowKeys((prev) => (prev.includes(id) ? prev.filter((k) => k !== id) : [...prev, id]));
   // Prune on every fetch: an id that has scrolled off this page must not
   // linger (it would silently re-open if that entry reappeared, and the key
   // set would grow without bound across filters and page changes).
@@ -1244,7 +1195,7 @@ const EntryList: React.FC = () => {
         summary?: ServerSummary;
       }>(
         '/production/entries',
-        { page: p, limit: ps, ...buildFilters(chevron, override) },
+        { page: p, limit: ps, consolidatePacking: true, ...buildFilters(chevron, override) },
         { signal: controller.signal },
       );
       if (disposedRef.current || rowsAbortRef.current !== controller) return;
@@ -1479,7 +1430,8 @@ const EntryList: React.FC = () => {
   // Analytical wide sample hook for exact parity with Rejection & Scrap Details
   // Standard Division rule: the wide analytics sample waits for the division
   // (it used to fire on first render with no division — an "All Divisions" query).
-  const analysis = useAnalysisRows(displayedRows, buildFilters, !!fDivision);
+  const buildDocumentFilters = useCallback(() => ({ ...buildFilters(), consolidatePacking: true }), [buildFilters]);
+  const analysis = useAnalysisRows(displayedRows, buildDocumentFilters, !!fDivision);
 
   const rawScrapRollup = useMemo(() => {
     if (analysis.loaded && analysis.rows.length > 0) {
@@ -1653,7 +1605,7 @@ const EntryList: React.FC = () => {
   // ------------------------------------------------------------------
   const buildReportModel = useCallback(() => {
     const sourceRows =
-      analysis.loaded && analysis.rows.length > 0 ? analysis.rows : displayedRows;
+      analysis.loaded && analysis.documentRows.length > 0 ? analysis.documentRows : displayedRows;
     const hydratedRows = sourceRows.map((row) => {
       if (row.department?.name || !row.departmentId) return row;
       const d = lookups.departments.find((x) => x.id === row.departmentId);
@@ -1690,7 +1642,7 @@ const EntryList: React.FC = () => {
           return start || end || '-';
         },
       });
-  }, [analysis.loaded, analysis.rows, displayedRows, fDivision, fShift, dateRange, lookups]);
+  }, [analysis.loaded, analysis.documentRows, displayedRows, fDivision, fShift, dateRange, lookups]);
 
   // Excel (CSV) export — mirrors the print/PDF layout exactly: report header
   // block (Division / Date), department sections, machine ordering, the same
@@ -2313,7 +2265,7 @@ const EntryList: React.FC = () => {
                   whiteSpace: 'nowrap',
                 }}
               >
-                {entryNum}
+                {entryNum}{r.packingBatches && ` +${r.packingBatches.length - 1}`}
               </span>
             ) : null}
             <span
@@ -3128,7 +3080,11 @@ const EntryList: React.FC = () => {
       ),
       fixed: 'right',
       width: 95,
-      render: (_t, r) => (
+      render: (_t, r) => r.packingBatches ? (
+        <Button size="small" aria-expanded={expandedRowKeys.includes(r.id)} onClick={() => toggleExpandedRow(r.id)}>
+          {r.packingBatches.length} batches
+        </Button>
+      ) : (
         <TableActions
           className="erp-table-actions--bordered"
           onView={() => {
@@ -3148,6 +3104,21 @@ const EntryList: React.FC = () => {
       ),
     },
   ];
+
+  /** Batches of a consolidated Spoke Packing entry, or null for any other row. */
+  const packingLines = (r: ProductionEntryRow, compact = false) => r.packingBatches ? (
+    <PackingBatchLines
+      lines={(r.nestedItems ?? []) as unknown as PackingBatchLine[]}
+      target={toNum(r.targetQuantity)}
+      compact={compact}
+      onView={(id) => { setDetailTargetId(id); setDetailModalOpen(true); }}
+      onEdit={(id) => { setEditTargetId(id); setEditModalOpen(true); }}
+      onDelete={(id) => {
+        setDeleteTarget(r.packingBatches?.find((b) => b.id === id) ?? null);
+        setDeleteModalOpen(true);
+      }}
+    />
+  ) : null;
 
   /** Grid headings zip with `columns` by index — see GRID_COLUMN_LABELS. */
   const columnLabel = (i: number) => GRID_COLUMN_LABELS[i] ?? `Column ${i + 1}`;
@@ -4022,7 +3993,7 @@ const EntryList: React.FC = () => {
                                 <article key={r.id} className="pe-record" aria-label={r.entryNumber || 'Production entry'}>
                                   <div>
                                     <div className="pe-line" style={{ flexWrap: 'wrap' }}>
-                                      <span className="pe-id">{r.entryNumber || '—'}</span>
+                                      <span className="pe-id">{r.entryNumber || '—'}{r.packingBatches && ` +${r.packingBatches.length - 1}`}</span>
                                       <span className="pe-badge" style={{
                                         background: completed ? token.colorSuccessBg : active ? token.colorPrimaryBg : token.colorWarningBg,
                                         color: completed ? token.colorSuccessText : active ? token.colorPrimaryText : token.colorWarningText,
@@ -4065,7 +4036,7 @@ const EntryList: React.FC = () => {
                                         width: Math.max(0, Math.min(100, ach ?? 0)) + '%' }} />
                                     </div>
                                   </div>
-                                  {multi && expanded && <NestedItemsPanel row={r} compact />}
+                                  {multi && expanded && (packingLines(r, true) ?? <NestedItemsPanel row={r} compact />)}
                                   <div className="pe-footer">
                                     <div style={{ fontWeight: 600 }} title={r.downtimeReasonText || undefined}>
                                       Run {formatNumber(run)}h · Down {formatNumber(down)}h · Scrap {scrapText}
@@ -4074,13 +4045,15 @@ const EntryList: React.FC = () => {
                                     {r.remarks?.trim() && <div className="pe-clip" title={r.remarks}>{r.remarks}</div>}
                                     <div className="pe-actions">
                                       {multi && <Button aria-expanded={expanded} style={{ marginRight: 'auto', borderRadius: 18 }}
-                                        onClick={() => setExpandedRowKeys(prev => prev.includes(r.id) ? prev.filter(k => k !== r.id) : [...prev, r.id])}>
-                                        ↖↘ {expanded ? 'Hide' : 'Items'}
+                                        onClick={() => toggleExpandedRow(r.id)}>
+                                        ↖↘ {expanded ? 'Hide' : r.packingBatches ? `${r.packingBatches.length} batches` : 'Items'}
                                       </Button>}
-                                      <Button className="pe-action pe-view" onClick={() => { setDetailTargetId(r.id); setDetailModalOpen(true); }}>View</Button>
-                                      <Button onClick={() => { setEditTargetId(r.id); setEditModalOpen(true); }}>Edit</Button>
+                                      {!r.packingBatches && <>
+                                        <Button className="pe-action pe-view" onClick={() => { setDetailTargetId(r.id); setDetailModalOpen(true); }}>View</Button>
+                                        <Button onClick={() => { setEditTargetId(r.id); setEditModalOpen(true); }}>Edit</Button>
+                                      </>}
                                       <Button className="pe-action pe-share" icon={<WhatsAppOutlined />} onClick={share}>WhatsApp</Button>
-                                      <Button className="pe-action pe-delete" onClick={() => { setDeleteTarget(r); setDeleteModalOpen(true); }}>Delete</Button>
+                                      {!r.packingBatches && <Button className="pe-action pe-delete" onClick={() => { setDeleteTarget(r); setDeleteModalOpen(true); }}>Delete</Button>}
                                     </div>
                                   </div>
                                 </article>
@@ -4120,24 +4093,16 @@ const EntryList: React.FC = () => {
                       dense
                       className="entry-grid-compact"
                       containerClassName="erp-table-striped"
-                      /* The ▲ / ▼ expand trigger lives at the very START of the table (column index 0).
+                      /* The ↖↘ expand trigger lives at the very START of the table (column index 0).
                          Only multi-item documents render the interactive arrow button. */
                       expandable={{
                         expandedRowKeys,
                         onExpandedRowsChange: (keys) => setExpandedRowKeys([...keys]),
                         rowExpandable: isMultiItemRow,
-                        expandedRowRender: (r) => <NestedItemsPanel row={r} />,
+                        expandedRowRender: (r) => packingLines(r) ?? <NestedItemsPanel row={r} />,
                         columnWidth: 42,
                         expandIconColumnIndex: 0,
-                        expandIcon: ({ expanded, onExpand, record }) => (
-                          <RowExpandIcon
-                            row={record}
-                            open={expanded}
-                            onToggle={() => {
-                              onExpand(record, {} as any);
-                            }}
-                          />
-                        ),
+                        expandIcon: diagonalExpandIcon,
                       }}
                   pagination={{
                     current: page,
@@ -4172,6 +4137,7 @@ const EntryList: React.FC = () => {
                           .get<{ data: ProductionEntryRow[]; total: number }>('/production/entries', {
                             page,
                             limit: pageSize,
+                            consolidatePacking: true,
                             sortBy,
                             sortDir: sorter.order === 'ascend' ? 'ASC' : 'DESC',
                             ...buildFilters(),
