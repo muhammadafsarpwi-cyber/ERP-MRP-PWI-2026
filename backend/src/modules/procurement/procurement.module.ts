@@ -94,6 +94,7 @@ import { InventoryModule } from '../inventory/inventory.module';
     PurchaseOrderService,
     GoodsReceiptService,
     AutomatedPrEngineService,
+    StoreReorderService,
   ],
 })
 export class ProcurementModule {}

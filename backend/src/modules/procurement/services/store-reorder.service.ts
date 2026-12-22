@@ -19,12 +19,51 @@ export interface ReorderActor {
 
 export interface Party { id: string; code: string; name: string }
 
+/**
+ * SQL condition: material request `mr` still has work open for its line `mrl`.
+ * A request never leaves its converted status, so after conversion it is open
+ * only while a requisition or purchase order raised from it is. A remainder
+ * that was left unconverted does not keep it open after that.
+ */
+export const OPEN_REQUEST_LINE_SQL = `(
+  mr.rejected_at IS NULL AND mr.cancelled_at IS NULL AND mr.deleted_at IS NULL
+  AND CASE
+    WHEN mr.status IN ('DRAFT', 'SUBMITTED', 'APPROVED') THEN
+      COALESCE(mrl.requested_quantity, 0) - COALESCE(mrl.pr_created_qty, 0) - COALESCE(mrl.issued_quantity, 0) > 0
+    WHEN mr.status IN ('PARTIALLY_CONVERTED', 'FULLY_CONVERTED') THEN
+      EXISTS (
+        SELECT 1 FROM purchase_requisitions own
+          JOIN purchase_requisition_lines ownl ON ownl.requisition_id = own.id AND ownl.item_id = mrl.item_id
+         WHERE own.company_id = mr.company_id
+           AND (own.id = mr.pr_id OR own.requisition_code = 'PR-MR-' || mr.request_number
+                OR starts_with(own.requisition_code, 'PR-MR-' || mr.request_number || '-'))
+           AND ((own.status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED')
+                 AND ownl.status IN ('OPEN', 'PARTIALLY_ORDERED')
+                 AND NOT EXISTS (SELECT 1 FROM purchase_orders opo JOIN purchase_order_lines opol ON opol.po_id = opo.id
+                                  WHERE opo.requisition_id = own.id AND opo.status <> 'CANCELLED' AND opol.item_id = mrl.item_id))
+                OR EXISTS (SELECT 1 FROM purchase_orders opo JOIN purchase_order_lines opol ON opol.po_id = opo.id
+                            WHERE opo.requisition_id = own.id AND opol.item_id = mrl.item_id
+                              AND opo.status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_RECEIVED')
+                              AND opol.quantity > COALESCE(opol.received_quantity, 0))))
+      OR EXISTS (
+        SELECT 1 FROM purchase_orders opo JOIN purchase_order_lines opol ON opol.po_id = opo.id
+         WHERE opo.company_id = mr.company_id AND opol.item_id = mrl.item_id
+           AND (opo.id = mr.po_id OR LOWER(opo.po_code) = LOWER(mr.po_number))
+           AND opo.status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_RECEIVED')
+           AND opol.quantity > COALESCE(opol.received_quantity, 0))
+    ELSE false
+  END)`;
+
 export interface OpenOrder {
   type: 'MR' | 'PR' | 'PO';
+  id: string;
   code: string;
   status: string;
   quantity: number;
+  uomId: string | null;
   uomCode: string | null;
+  /** Purchase orders only, YYYY-MM-DD. */
+  expectedDeliveryDate: string | null;
 }
 
 export interface ReorderRow {
@@ -366,24 +405,32 @@ export class StoreReorderService implements OnModuleInit {
    * replenishment requests, requisitions that are not on a purchase order yet,
    * and purchase orders less what was received. Requisitions stay APPROVED after
    * ordering, so once an item is ordered only its purchase order counts.
+   *
+   * With `warehouseId`, requisition and order lines addressed to another active
+   * store's warehouse are left out: they do not cover this store's shortage.
    */
-  private async loadOpenOrders(manager: EntityManager, companyId: string, itemIds: string[]): Promise<Map<string, OpenOrder[]>> {
+  async loadOpenOrders(
+    manager: EntityManager,
+    companyId: string,
+    itemIds: string[],
+    warehouseId: string | null = null,
+  ): Promise<Map<string, OpenOrder[]>> {
     const result = new Map<string, OpenOrder[]>();
     if (!itemIds.length) return result;
     const rows: any[] = await manager.query(
       `SELECT * FROM (
-         SELECT 1 AS rank, 'MR' AS type, mr.request_number AS code, mr.status, mrl.item_id AS "itemId", u.code AS "uomCode",
+         SELECT 1 AS rank, 'MR' AS type, mr.id, mr.request_number AS code, mr.status, mrl.item_id AS "itemId",
+                u.id AS "uomId", u.code AS "uomCode", NULL::text AS "expectedDeliveryDate",
                 SUM(COALESCE(mrl.requested_quantity, 0) - COALESCE(mrl.pr_created_qty, 0) - COALESCE(mrl.issued_quantity, 0)) AS quantity
            FROM material_requests mr
            JOIN material_request_lines mrl ON mrl.request_id = mr.id
            LEFT JOIN uoms u ON u.id = mrl.uom_id
           WHERE mr.company_id = $1 AND mrl.item_id = ANY($2::uuid[])
             AND mr.reference_document LIKE 'REPLENISH-%'
-            AND mr.status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED')
-            AND mr.rejected_at IS NULL AND mr.cancelled_at IS NULL AND mr.deleted_at IS NULL
-          GROUP BY mr.id, mrl.item_id, u.code
+            AND ${OPEN_REQUEST_LINE_SQL}
+          GROUP BY mr.id, mrl.item_id, u.id, u.code
          UNION ALL
-         SELECT 2, 'PR', pr.requisition_code, pr.status, prl.item_id, u.code,
+         SELECT 2, 'PR', pr.id, pr.requisition_code, pr.status, prl.item_id, u.id, u.code, NULL::text,
                 SUM(prl.quantity)
            FROM purchase_requisitions pr
            JOIN purchase_requisition_lines prl ON prl.requisition_id = pr.id
@@ -391,26 +438,33 @@ export class StoreReorderService implements OnModuleInit {
           WHERE pr.company_id = $1 AND prl.item_id = ANY($2::uuid[])
             AND pr.status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED')
             AND prl.status IN ('OPEN', 'PARTIALLY_ORDERED')
+            AND ($3::uuid IS NULL OR prl.warehouse_id IS NULL OR prl.warehouse_id = $3::uuid
+                 OR NOT EXISTS (SELECT 1 FROM stores os WHERE os.company_id = $1 AND os.status = 'ACTIVE' AND os.warehouse_id = prl.warehouse_id))
             AND NOT EXISTS (SELECT 1 FROM purchase_order_lines pol JOIN purchase_orders po ON po.id = pol.po_id
                              WHERE po.requisition_id = pr.id AND po.status <> 'CANCELLED' AND pol.item_id = prl.item_id)
-          GROUP BY pr.id, prl.item_id, prl.uom_id, u.code
+          GROUP BY pr.id, prl.item_id, u.id, u.code
          UNION ALL
-         SELECT 3, 'PO', po.po_code, po.status, pol.item_id, u.code,
+         SELECT 3, 'PO', po.id, po.po_code, po.status, pol.item_id, u.id, u.code, po.expected_delivery_date::text,
                 SUM(GREATEST(pol.quantity - COALESCE(pol.received_quantity, 0), 0))
            FROM purchase_orders po
            JOIN purchase_order_lines pol ON pol.po_id = po.id
            LEFT JOIN uoms u ON u.id = pol.uom_id
           WHERE po.company_id = $1 AND pol.item_id = ANY($2::uuid[])
             AND po.status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_RECEIVED')
-          GROUP BY po.id, pol.item_id, u.code
+            AND ($3::uuid IS NULL OR pol.warehouse_id IS NULL OR pol.warehouse_id = $3::uuid
+                 OR NOT EXISTS (SELECT 1 FROM stores os WHERE os.company_id = $1 AND os.status = 'ACTIVE' AND os.warehouse_id = pol.warehouse_id))
+          GROUP BY po.id, pol.item_id, u.id, u.code
        ) open_orders
        WHERE quantity > 0
        ORDER BY rank, code`,
-      [companyId, itemIds],
+      [companyId, itemIds, warehouseId],
     );
     for (const row of rows) {
       const list = result.get(row.itemId) || [];
-      list.push({ type: row.type, code: row.code, status: row.status, quantity: Number(row.quantity), uomCode: row.uomCode });
+      list.push({
+        type: row.type, id: row.id, code: row.code, status: row.status, quantity: Number(row.quantity),
+        uomId: row.uomId, uomCode: row.uomCode, expectedDeliveryDate: row.expectedDeliveryDate,
+      });
       result.set(row.itemId, list);
     }
     return result;

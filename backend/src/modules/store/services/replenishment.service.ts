@@ -5,7 +5,7 @@ import { Store } from '../entities/store.entity';
 import { StoreItem } from '../entities/store-item.entity';
 import { MaterialRequest } from '../entities/material-request.entity';
 import { StoreReplenishment } from '../entities/store-replenishment.entity';
-import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
+import { OPEN_REQUEST_LINE_SQL, OpenOrder, StoreReorderService } from '../../procurement/services/store-reorder.service';
 import { StoreService } from './store.service';
 import {
   assertDivisionInScope,
@@ -16,25 +16,30 @@ import {
 import { storeItemCondition } from '../../../common/store-item-scope.util';
 import { lowStockThresholdFactor } from '../../../common/utils/company-settings.util';
 
-const ACTIVE_MR_STATUSES = ['DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_CONVERTED', 'FULLY_CONVERTED'];
 const SYSTEM_ACTOR_USERNAME = 'system.replenishment';
-const ACTIVE_PR_STATUSES = ['SUBMITTED', 'APPROVED'];
-const OPEN_PO_STATUSES = ['APPROVED', 'PARTIALLY_RECEIVED', 'FULLY_RECEIVED'];
+/** Purchase orders that are placed. A draft or submitted order still counts as pending purchase. */
+const PLACED_PO_STATUSES = ['APPROVED', 'PARTIALLY_RECEIVED'];
 const PENDING_RECEIPT_GRN_STATUSES = ['RECEIVED', 'INSPECTION', 'ACCEPTED', 'PARTIALLY_ACCEPTED'];
 
-interface PipelineResult {
+/** Open requisitions and purchase orders for one item, in the item's base unit. */
+interface ProcurementCoverage {
+  prOutstanding: number;
+  poOutstanding: number;
+  /** Open orders in another unit. They cannot be compared with the shortage. */
+  otherUnitOrders: OpenOrder[];
+  pr: { id: string; code: string } | null;
+  po: { id: string; code: string; expectedDeliveryDate: string | null } | null;
+}
+
+interface PipelineResult extends ProcurementCoverage {
   onHand: number;
   reserved: number;
   available: number;
   uomId: string | null;
   pendingMrQty: number;
-  prOutstanding: number;
-  poOutstanding: number;
   pendingReceipt: number;
   postedReceiptCount: number;
   hasActiveMr: boolean;
-  prIds: string[];
-  prNumbers: string[];
   mr: {
     id: string;
     status: string;
@@ -47,7 +52,6 @@ interface PipelineResult {
     poId: string | null;
     poExpectedDelivery: string | null;
   } | null;
-  po: { id: string; code: string; expectedDeliveryDate: string | null } | null;
 }
 
 @Injectable()
@@ -63,7 +67,7 @@ export class ReplenishmentService {
     private readonly replenishmentRepo: Repository<StoreReplenishment>,
     @InjectRepository(MaterialRequest)
     private readonly materialRequestRepo: Repository<MaterialRequest>,
-    private readonly balanceService: InventoryBalanceService,
+    private readonly storeReorderService: StoreReorderService,
     private readonly storeService: StoreService,
     private readonly dataSource: DataSource,
   ) {}
@@ -400,28 +404,30 @@ export class ReplenishmentService {
   async createMr(id: string, userId: string, companyId?: string, allowedDivisionIds?: DivisionAccess) {
     const row = await this.requireRow(id, companyId, allowedDivisionIds);
     if (row.cancelled) throw new BadRequestException('Cannot create a request for a cancelled replenishment');
-    if (row.materialRequestId) {
-      throw new BadRequestException(`Material request ${row.materialRequestNumber} already exists for this item`);
-    }
-
+    // A finished, rejected or cancelled request does not stop a new one.
     const activeMr = await this.findActiveMr(row.companyId, row.storeId, row.itemId);
     if (activeMr) {
       throw new BadRequestException(`An active material request (${activeMr.request_number}) already exists for this item`);
     }
 
-    const effectiveRequired = Number(row.adjustedQuantity ?? row.requiredQuantity ?? 0);
-    const qty = Math.max(0, effectiveRequired - Number(row.alreadyInProcurement || 0));
-    if (qty <= 0) {
-      throw new BadRequestException('No remaining requirement to request');
-    }
+    const [item] = await this.dataSource.query<{ base_uom_id: string | null }[]>(
+      `SELECT base_uom_id FROM items WHERE id = $1`,
+      [row.itemId],
+    );
+    const uomId = item?.base_uom_id || null;
 
-    let uomId = row.uomId;
-    if (!uomId) {
-      const itemRow = await this.dataSource.query<{ base_uom_id: string | null }[]>(
-        `SELECT base_uom_id FROM items WHERE id = $1`,
-        [row.itemId],
+    // Read again: a requisition may have been raised since the last check.
+    const procurement = await this.loadProcurement(row.companyId, row.itemId, row.warehouseId, uomId);
+    row.alreadyInProcurement = procurement.prOutstanding + procurement.poOutstanding;
+    const effectiveRequired = Number(row.adjustedQuantity ?? row.requiredQuantity ?? 0);
+    const qty = Number(Math.max(0, effectiveRequired - row.alreadyInProcurement).toFixed(4));
+    row.remainingRequirement = qty;
+    if (qty <= 0) {
+      throw new BadRequestException(
+        row.alreadyInProcurement > 0
+          ? 'The required quantity is already on an open purchase requisition or purchase order'
+          : 'No remaining requirement to request',
       );
-      uomId = itemRow[0]?.base_uom_id || null;
     }
 
     const requestNumber = await this.nextRequestNumber(row.companyId);
@@ -447,13 +453,20 @@ export class ReplenishmentService {
             minimumStock: Number(row.minimumStock || 0),
             maximumStock: Number(row.maximumStock || 0),
             currentShortage: Math.max(0, Number(row.minimumStock || 0) - Number(row.available || 0)),
-            remarks: `Auto-created from replenishment queue (${row.source})`,
+            remarks: `Auto-created from replenishment queue (${row.source})`
+              + (procurement.otherUnitOrders.length
+                ? `. Also on order in another unit: ${this.describeOrders(procurement.otherUnitOrders)}`
+                : ''),
           },
         ],
       } as any,
       userId,
     );
 
+    if (row.materialRequestId) {
+      // These belong to the previous request. The next check fills them again.
+      Object.assign(row, { prId: null, prNumber: null, poId: null, poNumber: null, expectedDeliveryDate: null });
+    }
     row.materialRequestId = created.id;
     row.materialRequestNumber = created.requestNumber;
     row.status = 'PR_PENDING';
@@ -614,15 +627,48 @@ export class ReplenishmentService {
       updatedBy: opts.userId || undefined,
     };
 
+    const status = this.deriveStatus({
+      cancelled: existing?.cancelled === true,
+      deferredActive,
+      available: pipeline.available,
+      minimumStock: Number(storeItem.minimumStock || 0),
+      lowStockFactor,
+      reorderLevel: Number(storeItem.reorderLevel || 0),
+      poOutstanding: pipeline.poOutstanding,
+      poExpectedDelivery: pipeline.po?.expectedDeliveryDate || null,
+      pendingReceipt: pipeline.pendingReceipt,
+      prOutstanding: pipeline.prOutstanding,
+      mr: pipeline.mr,
+      postedReceiptCount: pipeline.postedReceiptCount,
+    });
+
     const mrRef = pipeline.mr;
     if (mrRef) {
       base.materialRequestId = mrRef.id;
       base.materialRequestNumber = mrRef.requestNumber;
       base.prId = mrRef.prId;
       base.prNumber = mrRef.prNumber;
-      base.poId = mrRef.poId;
-      base.poNumber = mrRef.poNumber;
+      // A fully received order is no longer open, so keep the link found earlier for this request.
+      const sameRequest = existing?.materialRequestId === mrRef.id;
+      base.poId = mrRef.poId || (sameRequest ? existing?.poId : null) || null;
+      base.poNumber = mrRef.poNumber || (sameRequest ? existing?.poNumber : null) || null;
       base.expectedDeliveryDate = mrRef.poExpectedDelivery || mrRef.expectedDeliveryDate;
+    } else if (!existing?.materialRequestId || await this.canReleaseRequest(existing.materialRequestId, status)) {
+      if (existing?.materialRequestId) {
+        // The request is finished. A quantity adjusted for it does not apply to the next shortage.
+        Object.assign(base, {
+          materialRequestId: null, materialRequestNumber: null,
+          adjustedQuantity: null, adjustedReason: null, adjustedBy: null, adjustedAt: null,
+          requiredQuantity: autoRequired,
+          remainingRequirement: Math.max(0, autoRequired - alreadyInProcurement),
+        });
+      }
+      // Without a material request the links follow the open requisition and order, and clear when those close.
+      base.prId = pipeline.pr?.id ?? null;
+      base.prNumber = pipeline.pr?.code ?? null;
+      base.poId = null;
+      base.poNumber = null;
+      base.expectedDeliveryDate = null;
     }
     if (pipeline.po) {
       base.poId = pipeline.po.id;
@@ -642,20 +688,6 @@ export class ReplenishmentService {
         base.prNumber = null;
       }
     }
-
-    const status = this.deriveStatus({
-      cancelled: existing?.cancelled === true,
-      deferredActive,
-      available: pipeline.available,
-      minimumStock: Number(storeItem.minimumStock || 0),
-      lowStockFactor,
-      reorderLevel: Number(storeItem.reorderLevel || 0),
-      poOutstanding: pipeline.poOutstanding,
-      pendingReceipt: pipeline.pendingReceipt,
-      prOutstanding: pipeline.prOutstanding,
-      mr: pipeline.mr,
-      postedReceiptCount: pipeline.postedReceiptCount,
-    });
 
     base.status = status;
     if (status === 'OVERDUE' && !existing?.overdueSince) {
@@ -694,7 +726,12 @@ export class ReplenishmentService {
       row.remainingRequirement > 0 &&
       ['LOW_STOCK', 'REORDER_REQUIRED'].includes(row.status)
     ) {
-      if (!opts.userId) {
+      if (pipeline.otherUnitOrders.length) {
+        this.logger.warn(
+          `Skipping auto MR creation for store=${store.id} item=${storeItem.itemId}: ` +
+            `already on order in another unit: ${this.describeOrders(pipeline.otherUnitOrders)}`,
+        );
+      } else if (!opts.userId) {
         this.logger.warn(
           `Skipping auto MR creation for store=${store.id} item=${storeItem.itemId}: ` +
             `no authenticated user and the system service actor ('${SYSTEM_ACTOR_USERNAME}') is unavailable`,
@@ -708,40 +745,30 @@ export class ReplenishmentService {
     return autoCreated;
   }
 
+  /**
+   * Whether a linked request that is no longer open can be dropped from the
+   * queue row. A rejected, cancelled or deleted request stays linked while the
+   * shortage lasts, so the automatic check does not raise again what a person
+   * turned down. A new request can still be created by hand.
+   */
+  private async canReleaseRequest(requestId: string, status: string): Promise<boolean> {
+    if (!['LOW_STOCK', 'REORDER_REQUIRED'].includes(status)) return true;
+    const [request] = await this.dataSource.query<{ refused: boolean }[]>(
+      `SELECT (rejected_at IS NOT NULL OR cancelled_at IS NOT NULL OR deleted_at IS NOT NULL
+               OR status IN ('REJECTED', 'CANCELLED')) AS refused
+         FROM material_requests WHERE id = $1`,
+      [requestId],
+    );
+    return !request?.refused;
+  }
+
   private async computePipeline(companyId: string, store: Store, storeItem: StoreItem): Promise<PipelineResult> {
     const itemId = storeItem.itemId;
     const storeId = store.id;
     const warehouseId = store.warehouseId;
 
     // 1. Real stock from inventory_balances
-    let onHand = 0;
-    let reserved = 0;
-    let available = 0;
-    let uomId: string | null = null;
-
-    if (warehouseId) {
-      const balance = await this.balanceService.findByItemWarehouse(companyId, itemId, warehouseId);
-      if (balance) {
-        onHand = Number(balance.onHand || 0);
-        reserved = Number(balance.reserved || 0);
-        available = onHand - reserved;
-        uomId = balance.uomId || null;
-      }
-    } else {
-      const row = await this.dataSource.query<{ on_hand: number; reserved: number; available: number; uom_id: string | null }[]>(
-        `SELECT COALESCE(SUM(b.on_hand), 0) AS on_hand,
-                COALESCE(SUM(b.reserved), 0) AS reserved,
-                COALESCE(SUM(b.on_hand - b.reserved), 0) AS available,
-                MIN(b.uom_id) AS uom_id
-           FROM inventory_balances b
-          WHERE b.company_id = $1 AND b.item_id = $2 AND b.status = 'ACTIVE'`,
-        [companyId, itemId],
-      );
-      onHand = Number(row[0]?.on_hand || 0);
-      reserved = Number(row[0]?.reserved || 0);
-      available = Number(row[0]?.available || 0);
-      uomId = row[0]?.uom_id || null;
-    }
+    const { onHand, reserved, available, uomId } = await this.loadStock(companyId, itemId, warehouseId);
 
     // 2. Active material requests for this store + item
     const activeMrs = await this.dataSource.query<any[]>(
@@ -758,10 +785,8 @@ export class ReplenishmentService {
          LEFT JOIN purchase_requisitions pr ON pr.id = mr.pr_id
          JOIN material_request_lines mrl ON mrl.request_id = mr.id
         WHERE mr.company_id = $1 AND mr.store_id = $2 AND mrl.item_id = $3
-          AND mr.status = ANY($4)
-          AND mr.rejected_at IS NULL AND mr.cancelled_at IS NULL
-          AND mr.deleted_at IS NULL`,
-      [companyId, storeId, itemId, ACTIVE_MR_STATUSES],
+          AND ${OPEN_REQUEST_LINE_SQL}`,
+      [companyId, storeId, itemId],
     );
 
     const pendingMrQty = activeMrs.reduce(
@@ -769,62 +794,8 @@ export class ReplenishmentService {
       0,
     );
 
-    // 3. Collect linked PR ids; find PO lines for those PRs (or via MR.poNumber direct)
-    const prIds = Array.from(new Set<string>(activeMrs.map((m) => m.prId).filter((pid): pid is string => !!pid)));
-
-    let prOutstanding = 0;
-    let prNumbers: string[] = [];
-    let poRows: any[] = [];
-
-    if (prIds.length) {
-      const prRows = await this.dataSource.query<any[]>(
-        `SELECT pr.id, pr.requisition_code AS "code", pr.status,
-                COALESCE(prl.quantity, 0) AS "qty"
-           FROM purchase_requisitions pr
-           JOIN purchase_requisition_lines prl ON prl.requisition_id = pr.id
-          WHERE pr.id = ANY($1) AND prl.item_id = $2
-            AND pr.status = ANY($3)
-            AND pr.status NOT IN ('CANCELLED', 'REJECTED')`,
-        [prIds, itemId, ACTIVE_PR_STATUSES],
-      );
-      poRows = await this.dataSource.query<any[]>(
-        `SELECT pol.po_id AS "poId", pol.quantity, pol.received_quantity AS "receivedQuantity",
-                po.po_code AS "poCode", po.status AS "poStatus",
-                po.expected_delivery_date AS "expectedDeliveryDate"
-           FROM purchase_order_lines pol
-           JOIN purchase_orders po ON po.id = pol.po_id
-          WHERE po.requisition_id = ANY($1) AND pol.item_id = $2
-            AND po.status = ANY($3)
-            AND po.cancelled_at IS NULL`,
-        [prIds, itemId, OPEN_PO_STATUSES],
-      );
-
-      const prPlanned = prRows.reduce((sum, p) => sum + Number(p.qty || 0), 0);
-      const poOrdered = poRows.reduce((sum, p) => sum + Number(p.quantity || 0), 0);
-      prOutstanding = Math.max(0, prPlanned - poOrdered);
-      prNumbers = Array.from(new Set<string>(prRows.map((p) => p.code)));
-    } else {
-      // Direct POs attached via MR.po_number without a PR requisition_id link
-      const mrPoNumbers = Array.from(new Set(
-        activeMrs.map((m) => m.poNumber).filter((n): n is string => !!n).map((n) => n.toLowerCase()),
-      ));
-      if (mrPoNumbers.length) {
-        poRows = await this.dataSource.query<any[]>(
-          `SELECT pol.po_id AS "poId", pol.quantity, pol.received_quantity AS "receivedQuantity",
-                  po.po_code AS "poCode", po.status AS "poStatus",
-                  po.expected_delivery_date AS "expectedDeliveryDate"
-             FROM purchase_order_lines pol
-             JOIN purchase_orders po ON po.id = pol.po_id
-            WHERE pol.item_id = $1
-              AND po.company_id = $2
-              AND po.requisition_id IS NULL
-              AND po.status = ANY($3)
-              AND po.cancelled_at IS NULL`,
-          [itemId, companyId, OPEN_PO_STATUSES],
-        );
-        poRows = poRows.filter((p) => mrPoNumbers.includes(String(p.poCode || '').toLowerCase()));
-      }
-    }
+    // 3. Open requisitions and purchase orders, however they were raised
+    const procurement = await this.loadProcurement(companyId, itemId, warehouseId, uomId);
 
     // 4. Pending receipts (received but not posted to stock)
     const pendingReceiptRows = await this.dataSource.query<{ pending: number }[]>(
@@ -854,22 +825,11 @@ export class ReplenishmentService {
       ? activeMrs.sort((a: any, b: any) => this.rankMr(b) - this.rankMr(a))[0]
       : null;
 
-    // 7. PO outstanding
-    const poOutstanding = poRows.reduce(
-      (sum: number, p: any) => sum + Math.max(0, Number(p.quantity || 0) - Number(p.receivedQuantity || 0)),
-      0,
-    );
-
-    const po = poRows.length
-      ? { id: String(poRows[0].poId), code: String(poRows[0].poCode), expectedDeliveryDate: (poRows[0].expectedDeliveryDate as string) || null }
-      : null;
-
     return {
       onHand, reserved, available, uomId,
-      pendingMrQty, prOutstanding, poOutstanding,
+      pendingMrQty, ...procurement,
       pendingReceipt, postedReceiptCount,
       hasActiveMr: activeMrs.length > 0,
-      prIds, prNumbers,
       mr: bestMr
         ? {
             id: bestMr.id as string,
@@ -881,11 +841,63 @@ export class ReplenishmentService {
             prId: bestMr.prId || null,
             prNumber: bestMr.prNumber || null,
             poId: bestMr.poId || null,
-            poExpectedDelivery: po?.expectedDeliveryDate || null,
+            poExpectedDelivery: procurement.po?.expectedDeliveryDate || null,
           }
         : null,
-      po,
     };
+  }
+
+  /**
+   * Stock of every ACTIVE balance row (all batches and locations) in the item's
+   * base unit. Rows in another unit are never added. A store without a warehouse
+   * uses the company-wide stock.
+   */
+  private async loadStock(companyId: string, itemId: string, warehouseId: string | null) {
+    const [row] = await this.dataSource.query<{ on_hand: string; reserved: string; uom_id: string | null }[]>(
+      `SELECT i.base_uom_id AS uom_id,
+              COALESCE(SUM(b.on_hand), 0) AS on_hand, COALESCE(SUM(b.reserved), 0) AS reserved
+         FROM items i
+         LEFT JOIN inventory_balances b
+           ON b.item_id = i.id AND b.company_id = $1 AND b.status = 'ACTIVE' AND b.uom_id = i.base_uom_id
+          AND ($3::uuid IS NULL OR b.warehouse_id = $3::uuid)
+        WHERE i.id = $2
+        GROUP BY i.id`,
+      [companyId, itemId, warehouseId],
+    );
+    const onHand = Number(row?.on_hand || 0);
+    const reserved = Number(row?.reserved || 0);
+    return { onHand, reserved, available: Number((onHand - reserved).toFixed(4)), uomId: row?.uom_id || null };
+  }
+
+  /**
+   * Quantities on open requisitions and purchase orders, by the same rules as
+   * Low Stock / Reorder. Material requests are counted per store by the caller.
+   */
+  private async loadProcurement(
+    companyId: string,
+    itemId: string,
+    warehouseId: string | null,
+    baseUomId: string | null,
+  ): Promise<ProcurementCoverage> {
+    const found = await this.storeReorderService.loadOpenOrders(this.dataSource.manager, companyId, [itemId], warehouseId);
+    const orders = (found.get(itemId) || []).filter((o) => o.type !== 'MR');
+    const isPlaced = (o: OpenOrder) => o.type === 'PO' && PLACED_PO_STATUSES.includes(o.status);
+    const sum = (list: OpenOrder[]) => Number(list.reduce((total, o) => total + o.quantity, 0).toFixed(4));
+
+    const sameUnit = orders.filter((o) => o.uomId === baseUomId);
+    const pr = orders.find((o) => o.type === 'PR');
+    const po = orders.find(isPlaced) || orders.find((o) => o.type === 'PO');
+    return {
+      prOutstanding: sum(sameUnit.filter((o) => !isPlaced(o))),
+      poOutstanding: sum(sameUnit.filter(isPlaced)),
+      otherUnitOrders: orders.filter((o) => o.uomId !== baseUomId),
+      pr: pr ? { id: pr.id, code: pr.code } : null,
+      po: po ? { id: po.id, code: po.code, expectedDeliveryDate: po.expectedDeliveryDate } : null,
+    };
+  }
+
+  private describeOrders(orders: OpenOrder[]): string {
+    return orders.map((o) => `${o.code} (${o.quantity} ${o.uomCode || 'no unit'})`).join(', ');
   }
 
   private rankMr(m: any): number {
@@ -905,6 +917,7 @@ export class ReplenishmentService {
     lowStockFactor?: number;
     reorderLevel: number;
     poOutstanding: number;
+    poExpectedDelivery: string | null;
     pendingReceipt: number;
     prOutstanding: number;
     mr: PipelineResult['mr'];
@@ -914,7 +927,7 @@ export class ReplenishmentService {
     if (ctx.deferredActive) return 'DEFERRED';
 
     if (ctx.poOutstanding > 0) {
-      if (ctx.mr?.poExpectedDelivery && ctx.mr.poExpectedDelivery < this.todayIso()) return 'OVERDUE';
+      if (ctx.poExpectedDelivery && ctx.poExpectedDelivery < this.todayIso()) return 'OVERDUE';
       if (ctx.pendingReceipt > 0) return 'PARTIALLY_RECEIVED';
       return 'ORDERED';
     }
@@ -944,11 +957,9 @@ export class ReplenishmentService {
          FROM material_requests mr
          JOIN material_request_lines mrl ON mrl.request_id = mr.id
         WHERE mr.company_id = $1 AND mr.store_id = $2 AND mrl.item_id = $3
-          AND mr.status = ANY($4)
-          AND mr.rejected_at IS NULL AND mr.cancelled_at IS NULL
-          AND mr.deleted_at IS NULL
+          AND ${OPEN_REQUEST_LINE_SQL}
         LIMIT 1`,
-      [companyId, storeId, itemId, ACTIVE_MR_STATUSES],
+      [companyId, storeId, itemId],
     );
     return rows[0] || null;
   }

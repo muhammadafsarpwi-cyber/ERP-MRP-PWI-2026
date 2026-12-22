@@ -398,7 +398,9 @@ const ReplenishmentQueue: React.FC<{ viewSwitch?: React.ReactNode }> = ({ viewSw
 
   const renderActions = (row: ReplenishmentRow) => {
     const items: Array<{ key: string; label: React.ReactNode; disabled?: boolean }> = [];
-    if (can('store.replenishment.create') && !row.cancelled && !row.deferred && !row.materialRequestId) {
+    // A linked request that is still open gives the row a request status, so these two mean it was rejected or cancelled.
+    const canRequest = !row.materialRequestId || ['LOW_STOCK', 'REORDER_REQUIRED'].includes(row.status);
+    if (can('store.replenishment.create') && !row.cancelled && !row.deferred && canRequest) {
       items.push({ key: 'create-mr', label: <span><FileAddOutlined /> Create Material Request</span> });
     }
     if (can('store.replenishment.convert') && !row.cancelled && row.materialRequestId && !row.prId) {

@@ -6,7 +6,7 @@ import { Store } from '../entities/store.entity';
 import { StoreItem } from '../entities/store-item.entity';
 import { StoreReplenishment } from '../entities/store-replenishment.entity';
 import { MaterialRequest } from '../entities/material-request.entity';
-import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
+import { StoreReorderService } from '../../procurement/services/store-reorder.service';
 import { StoreService } from './store.service';
 import { ReplenishmentService } from './replenishment.service';
 
@@ -83,7 +83,7 @@ describe('ReplenishmentService (PF1 convert-to-PR approval gate)', () => {
         { provide: getRepositoryToken(StoreItem), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(StoreReplenishment), useValue: replenishmentRepo },
         { provide: getRepositoryToken(MaterialRequest), useValue: materialRequestRepo },
-        { provide: InventoryBalanceService, useValue: { getAvailableStock: jest.fn() } },
+        { provide: StoreReorderService, useValue: { loadOpenOrders: jest.fn().mockResolvedValue(new Map()) } },
         { provide: StoreService, useValue: storeService },
         { provide: DataSource, useValue: dataSource },
       ],
