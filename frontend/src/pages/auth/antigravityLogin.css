@@ -395,7 +395,6 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   gap: 24px;
   min-width: 0;
   padding: 24px 32px;
-  background: repeating-linear-gradient(90deg, var(--pl-line-soft) 0 1px, transparent 1px 120px);
 }
 
 .pwi-login-tools {
@@ -439,33 +438,42 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   outline-offset: 2px;
 }
 
-.pwi-login-card {
-  width: 100%;
-  max-width: 440px;
-  margin-block: auto 0;
-  overflow: hidden;
-  border-radius: 20px;
-  border: 1px solid var(--pl-line-soft);
-  background: var(--pl-surface);
-  box-shadow: var(--pl-shadow);
+/* Soft-tactile surfaces: one light source at the top left. The shade carries a
+   little of the theme accent; its strength depends on Light or Dark mode. */
+.pwi-login-main {
+  --pl-soft: color-mix(in srgb, var(--pl-surface) 55%, var(--pl-layout));
+  --pl-shade-ink: color-mix(in srgb, var(--pl-accent) 18%, var(--pl-black));
+  --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 60%, transparent);
+  --pl-glint: color-mix(in srgb, var(--pl-white) 8%, transparent);
+  --pl-raised: 4px 4px 10px var(--pl-shade), -4px -4px 10px var(--pl-glint);
+  --pl-recessed: inset 3px 3px 6px var(--pl-shade), inset -3px -3px 6px var(--pl-glint);
 }
 
-/* Navy header with a curved lower edge. The navy leans toward the theme accent
-   but stays dark in every palette, so its text is always white. */
+html[data-theme='light'] .pwi-login-main {
+  --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 16%, transparent);
+  --pl-glint: var(--pl-white);
+}
+
+.pwi-login-card {
+  width: 100%;
+  max-width: 430px;
+  margin-block: auto 0;
+  padding: 36px;
+  border-radius: 24px;
+  background: var(--pl-soft);
+  box-shadow: 12px 12px 32px var(--pl-shade), -12px -12px 32px var(--pl-glint);
+}
+
+/* Tall enough for the role row, so finding a user never moves the fields. */
 .pwi-login-head {
-  display: grid;
-  place-items: center;
-  padding: 28px 32px 44px;
-  border-radius: 0 0 50% 50% / 0 0 36px 36px;
-  background: color-mix(in srgb, var(--pl-accent) 28%, var(--pl-navy));
-  color: var(--pl-white);
+  min-height: 180px;
+  margin-bottom: 20px;
   text-align: center;
 }
 
 .pwi-login-user {
   display: grid;
   justify-items: center;
-  min-width: 0;
   animation: pwi-login-user-in 0.24s cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -476,62 +484,46 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   }
 }
 
-/* Photo and logo share one size and ring, so finding a user never moves the fields. */
-.pwi-login-user .ant-avatar,
-.pwi-login-head-logo {
-  box-shadow: 0 0 0 3px var(--pl-white);
-}
-
-.pwi-login-head-logo {
+.pwi-login-medallion {
   display: grid;
   place-items: center;
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: var(--pl-plate);
-}
-
-.pwi-login-head-logo img {
-  width: 64px;
-  height: 64px;
-  object-fit: contain;
+  background: var(--pl-soft);
+  box-shadow: 6px 6px 14px var(--pl-shade), -6px -6px 14px var(--pl-glint);
+  font-size: 28px;
+  color: var(--pl-accent);
 }
 
 .pwi-login .pwi-login-head h1 {
-  margin-top: 16px;
+  margin-top: 20px;
   font-size: 22px;
   font-weight: 700;
   line-height: 28px;
-  color: var(--pl-white);
+  color: var(--pl-ink);
   overflow-wrap: anywhere;
 }
 
-.pwi-login .pwi-login-user-meta {
+.pwi-login .pwi-login-head p {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--pl-ink-soft);
+}
+
+.pwi-login-user-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 4px 12px;
-  min-height: 24px;
   margin-top: 8px;
-  font-size: 14px;
 }
 
-.pwi-login-user-meta .ant-btn-link,
-.pwi-login-user-meta .ant-btn-link:not(:disabled):hover {
+.pwi-login-user-meta .ant-btn-link {
   padding: 0;
-  color: var(--pl-white);
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-
-.pwi-login-user-meta .ant-btn-link:disabled {
-  opacity: 0.6;
-}
-
-.pwi-login-user-meta .ant-btn-link:focus-visible {
-  outline: 2px solid var(--pl-white);
-  outline-offset: 2px;
+  color: var(--pl-link);
 }
 
 .pwi-login-role {
@@ -540,11 +532,8 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   font-size: 12px;
   font-weight: 600;
   line-height: 24px;
-  background: color-mix(in srgb, var(--pl-white) 18%, transparent);
-}
-
-.pwi-login-form {
-  padding: 24px 40px 32px;
+  background: var(--pl-accent-bg);
+  color: var(--pl-ink);
 }
 
 .pwi-login-card .ant-form-item {
@@ -561,9 +550,16 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 .pwi-login-card .pwi-login-input.ant-input-affix-wrapper {
-  height: 44px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 46px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--pl-soft);
+  box-shadow: var(--pl-recessed);
+}
+
+/* The border stays Ant Design's, so hover and error colors keep working. */
+.pwi-login-card .pwi-login-input.ant-input-affix-wrapper:focus-within:not(.ant-input-status-error) {
+  box-shadow: var(--pl-recessed), 0 0 0 3px color-mix(in srgb, var(--pl-accent) 24%, transparent);
 }
 
 .pwi-login-card .pwi-login-input .erp-field-icon {
@@ -577,7 +573,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 .pwi-login-card input:-webkit-autofill:focus {
   -webkit-text-fill-color: var(--pl-ink);
   caret-color: var(--pl-ink);
-  box-shadow: 0 0 0 1000px var(--pl-surface) inset;
+  box-shadow: 0 0 0 1000px var(--pl-soft) inset;
 }
 
 .pwi-login-caps {
@@ -599,18 +595,57 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   color: var(--pl-link);
 }
 
-.pwi-login-card .pwi-login-submit.ant-btn {
-  height: 44px;
-  border-radius: 8px;
-  font-size: 15px;
-  font-weight: 600;
+.pwi-login-options .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
+  background: var(--pl-soft);
+  box-shadow: inset 1px 1px 3px var(--pl-shade);
 }
 
-/* BiometricLogin sets its size inline; match it to the other controls here. */
+/* Raised at rest, solid accent on hover, focus, press and while signing in */
+.pwi-login-card .pwi-login-submit.ant-btn {
+  height: 46px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--pl-soft);
+  box-shadow: var(--pl-raised);
+  color: var(--pl-link);
+  font-size: 15px;
+  font-weight: 700;
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):hover,
+.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):focus-visible,
+.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):active,
+.pwi-login-card .pwi-login-submit.ant-btn.ant-btn-loading {
+  background: var(--pl-accent);
+  color: var(--pl-on-accent);
+}
+
+.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):active {
+  box-shadow: inset 3px 3px 6px var(--pl-shade);
+}
+
+/* BiometricLogin styles this button inline, so the overrides need !important. */
 .pwi-login-card [data-testid='passkey-login-button'] {
-  height: 44px !important;
-  border-width: 1px !important;
-  border-radius: 8px !important;
+  height: 46px !important;
+  border: 0 !important;
+  border-radius: 23px !important;
+  background: var(--pl-soft) !important;
+  box-shadow: var(--pl-raised);
+}
+
+.pwi-login-card [data-testid='passkey-login-button']:not(:disabled):hover {
+  color: var(--pl-link) !important;
+}
+
+.pwi-login-card [data-testid='passkey-login-button']:not(:disabled):active {
+  box-shadow: var(--pl-recessed);
+}
+
+.pwi-login-card .pwi-login-submit.ant-btn:disabled:not(.ant-btn-loading),
+.pwi-login-card [data-testid='passkey-login-button']:disabled:not(.ant-btn-loading) {
+  box-shadow: none;
+  opacity: 0.5;
 }
 
 .pwi-login-back {
@@ -670,8 +705,8 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 @media (max-width: 479px) {
-  .pwi-login-form {
-    padding: 24px 20px;
+  .pwi-login-card {
+    padding: 28px 20px;
   }
 }
 
