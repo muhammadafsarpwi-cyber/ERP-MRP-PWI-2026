@@ -1,4 +1,6 @@
 import { ReceiptStock, StockBadge } from './StoreEntrySheet';
+import { unitTotals } from '../../../components/sales/SalesSheet';
+import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatOldReturnedSplit, returnQuantities } from '../../../utils/storeIssueExport';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { App, Input, Table, Button, Select, InputNumber, Space, Typography, Tooltip, Popover, Tag, Alert, Card, Row, Col, theme } from 'antd';
@@ -268,6 +270,10 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   const { token } = theme.useToken();
   const incoming = mode === 'return' || mode === 'receipt';
   const enterNav = mode === 'issue' && quickEntry;
+  // Issue and return notes list items by name first. Requests and receipts keep the code first.
+  const nameFirst = mode === 'issue' || mode === 'return';
+  const itemLabel = (item: { itemCode: string; name: string }) =>
+    nameFirst ? nameCode(item.name, item.itemCode) : `${item.itemCode} — ${item.name}`;
 
   // Focus targets for the Enter-key flow, keyed by `${lineKey}:${field}`.
   type NavField = 'item' | 'qty' | 'scrap' | 'holding' | 'remarks';
@@ -621,10 +627,12 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
 
   const removeLine = (key: string) => onChange(value.filter((l) => l.key !== key));
 
-  const count = value.reduce((acc, l) => {
-    const qty = mode === 'request' ? Number(l.requestedQuantity || 0) : Number(l.quantity || 0);
-    return acc + qty;
-  }, 0);
+  // Unlike units are listed side by side, never added together.
+  const totals = unitTotals(value.map(l => ({
+    itemId: l.itemId || '',
+    uomCode: uomOptions.find(u => u.id === l.uomId)?.code || l.uomCode || 'Units',
+    quantity: Number((mode === 'request' ? l.requestedQuantity : l.quantity) || 0),
+  })));
 
   const renderPartHistoryBadge = (itemId: string) => {
     const info = partHistoryMap[itemId];
@@ -749,6 +757,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       : <StockBadge quantity={item.availableStock} unit={item.uomCode} />;
   };
 
+  const qtyClass = (quantity?: number) => `sheet-required sheet-qty${Number(quantity) > 0 ? '' : ' sheet-unfilled'}`;
+
   // Desktop Table Columns
   const itemColumn = {
     title: 'Store Item (Code & Description)',
@@ -757,6 +767,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     render: (_: unknown, record: StoreLineItem) => (
       <div>
         <Select
+          className="sheet-required"
           showSearch
           popupMatchSelectWidth={false}
           dropdownStyle={{ minWidth: isMobile ? 320 : 680, maxWidth: 880, padding: 6 }}
@@ -774,7 +785,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           onKeyDown={enterNav ? handleEnter(record.key, 'item') : undefined}
           options={optionsWithCurrent(record).map((o) => ({
             value: o.id,
-            label: `${o.itemCode} — ${o.name}`,
+            label: itemLabel(o),
             searchValue: `${o.itemCode} ${o.name} ${o.itemType || ''}`,
             itemCode: o.itemCode,
             name: o.name,
@@ -791,10 +802,12 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                 {/* Line 1: Item Code & Full Name */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
                   <div style={{ fontSize: 13, lineHeight: 1.4, color: token.colorText }}>
-                    <span style={{ fontWeight: 700, color: token.colorPrimary, marginRight: 8, fontFamily: 'monospace' }}>
-                      {option.data.itemCode}
-                    </span>
-                    <span style={{ fontWeight: 500 }}>{option.data.name}</span>
+                    {nameFirst ? <span style={{ fontWeight: 600 }}>{option.data.label}</span> : <>
+                      <span style={{ fontWeight: 700, color: token.colorPrimary, marginRight: 8, fontFamily: 'monospace' }}>
+                        {option.data.itemCode}
+                      </span>
+                      <span style={{ fontWeight: 500 }}>{option.data.name}</span>
+                    </>}
                   </div>
                   {option.data.itemType && (
                     <Tag
@@ -916,6 +929,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           <InputNumber
             min={0.01}
             step={1}
+            className={qtyClass(mode === 'request' ? record.requestedQuantity : record.quantity)}
             placeholder={enterNav ? '0' : undefined}
             status={isExceeded || isZero ? 'error' : undefined}
             value={mode === 'request' ? record.requestedQuantity : record.quantity}
@@ -1248,6 +1262,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       Store Item
                     </Typography.Text>
                     <Select
+                      className="sheet-required"
                       showSearch
                       popupMatchSelectWidth={false}
                       dropdownStyle={{ minWidth: '88vw', maxWidth: '94vw', padding: 4 }}
@@ -1265,7 +1280,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       onKeyDown={enterNav ? handleEnter(record.key, 'item') : undefined}
                       options={optionsWithCurrent(record).map((o) => ({
                         value: o.id,
-                        label: `${o.itemCode} — ${o.name}`,
+                        label: itemLabel(o),
                         searchValue: `${o.itemCode} ${o.name} ${o.itemType || ''}`,
                         itemCode: o.itemCode,
                         name: o.name,
@@ -1281,10 +1296,12 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                           <div style={{ padding: '6px 2px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                               <div style={{ fontSize: 13, lineHeight: 1.3, color: token.colorText }}>
-                                <span style={{ fontWeight: 700, color: token.colorPrimary, marginRight: 6 }}>
-                                  {opt.data.itemCode}
-                                </span>
-                                <span style={{ fontWeight: 500 }}>{opt.data.name}</span>
+                                {nameFirst ? <span style={{ fontWeight: 600 }}>{opt.data.label}</span> : <>
+                                  <span style={{ fontWeight: 700, color: token.colorPrimary, marginRight: 6 }}>
+                                    {opt.data.itemCode}
+                                  </span>
+                                  <span style={{ fontWeight: 500 }}>{opt.data.name}</span>
+                                </>}
                               </div>
                               {opt.data.itemType && (
                                 <Tag color={getItemTypeTagColor(opt.data.itemType)} style={{ fontSize: 9, margin: 0, flexShrink: 0 }}>
@@ -1356,6 +1373,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       <InputNumber
                         min={0.01}
                         step={1}
+                        className={qtyClass(record.quantity)}
                         placeholder={enterNav ? '0' : undefined}
                         status={isExceeded || isOut ? 'error' : undefined}
                         value={record.quantity}
@@ -1438,13 +1456,12 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         />
       )}
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12, alignItems: 'center' }}>
-        <Typography.Text type="secondary">Total Line Items: </Typography.Text>
-        <Typography.Text strong style={{ marginLeft: 6, marginRight: 16 }}>{value.length}</Typography.Text>
-        <Typography.Text type="secondary">Total Quantity: </Typography.Text>
-        <Typography.Text strong style={{ marginLeft: 6, color: token.colorPrimary, fontSize: '15px' }}>
-          {count.toLocaleString()}
-        </Typography.Text>
+      <div className="sheet-guide-totals" style={{ marginTop: token.marginSM, color: token.colorTextSecondary }}>
+        <span>Total line items: <strong style={{ color: token.colorText }}>{value.length}</strong></span>
+        <span>
+          Total quantity:{' '}
+          <strong style={{ color: token.colorText, fontSize: token.fontSizeLG, fontWeight: 700 }}>{totals.join(' · ') || '0'}</strong>
+        </span>
       </div>
     </div>
   );

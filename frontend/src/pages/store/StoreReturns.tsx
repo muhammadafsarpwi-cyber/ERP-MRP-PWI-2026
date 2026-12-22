@@ -1,7 +1,8 @@
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { ProcurementSheetFrame } from '../../components/procurement/ProcurementSheet';
+import { SheetGuide, nameCode, useSheetDivisions } from '../../components/sales/SheetGuide';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
-import { useDivisionFilter, ALL_DIVISIONS } from '../../hooks/useDivisionFilter';
+import { useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { StoreSheetTitle } from './components/StoreEntrySheet';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Button, App, Form, Input, Select, DatePicker, Space } from 'antd';
@@ -53,7 +54,8 @@ const StoreReturns: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
-  const { divisions, divisionOptions, ready } = useDivisionFilter();
+  const { divisions, ready } = useDivisionFilter();
+  const { only: onlyDivision, options: divisionOptions } = useSheetDivisions(divisions);
   const [entryDivision, setEntryDivision] = useState<string>();
 
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
@@ -96,7 +98,7 @@ const StoreReturns: React.FC = () => {
   }, [fetchData]);
 
   const handleCreate = () => {
-    setEntryDivision(undefined);
+    setEntryDivision(onlyDivision);
     form.resetFields();
     form.setFieldsValue({ returnDate: dayjs(), conditionCode: 'GOOD' });
     setSelectedReturnStoreId(undefined);
@@ -323,12 +325,13 @@ const StoreReturns: React.FC = () => {
           <Button key="save" type="primary" onClick={handleSave}>Create Material Return</Button>,
         ]}
       >
-        <ProcurementSheetFrame form={form}>
-          <h3>Material Return details</h3>
+        <ProcurementSheetFrame form={form}><SheetGuide>
+          <h3>Return details</h3>
           <div className="sheet-fields">
-            <Form.Item label="Division" required>
-              <Select showSearch optionFilterProp="label" placeholder="Select a division" loading={!ready}
-                value={entryDivision} options={divisionOptions.filter(d => d.value !== ALL_DIVISIONS)}
+            <Form.Item label="Division" required className="sheet-required">
+              <Select showSearch optionFilterProp="label" placeholder="Select a division" loading={!ready} aria-label="Division"
+                popupMatchSelectWidth={false} disabled={!!onlyDivision && entryDivision === onlyDivision}
+                value={entryDivision} options={divisionOptions}
                 onChange={id => {
                   setEntryDivision(id);
                   form.setFieldValue('storeId', undefined);
@@ -336,49 +339,51 @@ const StoreReturns: React.FC = () => {
                   setLineItems([]);
                 }} />
             </Form.Item>
-            <Form.Item name="storeId" label="Store" rules={[{ required: true }]}>
+            <Form.Item name="storeId" label="Store" className="sheet-required" rules={[{ required: true, message: 'Select a store.' }]}>
               <Select
+                popupMatchSelectWidth={false}
                 showSearch
                 optionFilterProp="label"
-                placeholder="Select store"
+                placeholder={entryDivision ? 'Select a store' : 'Select a division first'}
                 onChange={handleStoreChange}
-                disabled={!entryDivision} options={stores.filter(s => !s.divisionId || s.divisionId === entryDivision).map((s) => ({ value: s.id, label: `${s.storeCode} — ${s.storeName}` }))}
+                disabled={!entryDivision} options={stores.filter(s => !s.divisionId || s.divisionId === entryDivision).map((s) => ({ value: s.id, label: nameCode(s.storeName, s.storeCode) }))}
               />
             </Form.Item>
-            <Form.Item name="returnNumber" label="Return Number" rules={[{ required: true }]}>
-              <Input placeholder="MRT-2026-0001" />
+            <Form.Item name="returnDate" label="Return date" className="sheet-required" rules={[{ required: true, message: 'Select the return date.' }]}>
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
             </Form.Item>
-            <Form.Item name="returnDate" label="Return Date" rules={[{ required: true }]}>
-              <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} />
+            <Form.Item name="returnNumber" label="Return number" className="sheet-required" rules={[{ required: true, whitespace: true, message: 'Enter the return number.' }]}>
+              <Input placeholder="e.g. MRT-2026-0001" />
             </Form.Item>
             <Form.Item name="conditionCode" label="Condition">
               <Select
-                options={['GOOD', 'DAMAGED', 'DEFECTIVE', 'EXPIRED'].map((c) => ({ value: c, label: c }))}
+                options={['GOOD', 'DAMAGED', 'DEFECTIVE', 'EXPIRED'].map((c) => ({ value: c, label: c[0] + c.slice(1).toLowerCase() }))}
               />
             </Form.Item>
-            <Form.Item name="departmentId" label="From Department">
+            <Form.Item name="departmentId" label="From department">
               <Select
+                popupMatchSelectWidth={false}
                 showSearch
                 optionFilterProp="label"
                 allowClear
                 placeholder="Select production department"
                 options={filteredReturnDepartments.map((d) => ({
                   value: d.id,
-                  label: `${d.departmentCode ? `${d.departmentCode} — ` : ''}${d.name}`,
+                  label: nameCode(d.name, d.departmentCode),
                 }))}
               />
             </Form.Item>
-            <Form.Item name="reason" label="Reason">
+            <Form.Item name="reason" label="Reason / Purpose" className="sheet-required">
               <Input placeholder="Reason for return" />
             </Form.Item>
             <Form.Item name="remarks" label="Remarks">
-          <Input.TextArea style={{ minHeight: 42 }} autoSize={{ minRows: 1, maxRows: 4 }} />
-        </Form.Item>
+              <Input.TextArea style={{ minHeight: 42 }} placeholder="Optional" autoSize={{ minRows: 1, maxRows: 4 }} />
+            </Form.Item>
           </div>
           <StoreLineItemsEditor mode="return" key={selectedReturnStoreId || entryDivision}
             divisionName={divisions.find(d => d.id === entryDivision)?.name} storeId={selectedReturnStoreId} divisionId={entryDivision} disabled={!selectedReturnStoreId}
             value={lineItems} onChange={setLineItems} label="Returned Items" />
-        </ProcurementSheetFrame>
+        </SheetGuide></ProcurementSheetFrame>
       </EngineeringSheetModal>
 
       <ConfirmAndSuccessModal

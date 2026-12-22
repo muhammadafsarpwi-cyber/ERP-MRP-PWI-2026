@@ -16,6 +16,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
+import { useSheetDivisions } from '../../components/sales/SheetGuide';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { SalesOrderSheetForm } from '../../components/sales/SalesOrderSheetForm';
 import { SalesSheetTitle, unitTotals } from '../../components/sales/SalesSheet';
@@ -542,6 +543,7 @@ const SalesOrderManagement: React.FC = () => {
   const [sections, setSections] = useState<Array<{ id: string; name: string; sectionCode?: string; divisionId?: string }>>([]);
   const { token } = theme.useToken();
   const [selectedDivision, setSelectedDivision] = useState<string | undefined>(undefined);
+  const { only: onlyDivision } = useSheetDivisions(divisions);
   const selectedCustomerId = Form.useWatch('customerId', form);
   const watchedOrderDate = Form.useWatch('orderDate', form);
   const watchedSocNumber = Form.useWatch('socNumber', form);
@@ -908,7 +910,7 @@ const SalesOrderManagement: React.FC = () => {
 
   const handleCreate = useCallback(async () => {
     setEditingItem(null);
-    setSelectedDivision(undefined);
+    setSelectedDivision(onlyDivision);
     form.resetFields();
 
     let nextNum = `${dayjs().format('YYYY')}-00001`;
@@ -923,6 +925,7 @@ const SalesOrderManagement: React.FC = () => {
     }
 
     form.setFieldsValue({
+      divisionId: onlyDivision,
       socNumber: nextNum,
       customerPo: undefined,
       customerPoDate: undefined,
@@ -938,7 +941,7 @@ const SalesOrderManagement: React.FC = () => {
     });
     setLineItems([]);
     setModalVisible(true);
-  }, [form]);
+  }, [form, onlyDivision]);
 
   // Register action buttons into Main Header (Top Application Header)
   useEffect(() => {

@@ -16,6 +16,11 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { SalesSheetFrame, SalesSheetLines, SalesSheetTitle, unitTotals } from '../../components/sales/SalesSheet';
+import { DeliveryNoteSheetFields } from '../../components/sales/DeliveryNoteSheetFields';
+import { SheetGuide, useSheetDivisions } from '../../components/sales/SheetGuide';
 import SocPackedBatchPicker, { useSocPackedBatches } from '../../components/sales/SocPackedBatchPicker';
 import {
   type BatchLine,
@@ -1245,6 +1250,7 @@ const SalesDeliveryManagement: React.FC = () => {
     return divisions;
   }, [divisions, divisionsUnrestricted, allowedDivisionIds, allowedDivisions]);
 
+  const { only: onlyDivision } = useSheetDivisions(divisions);
   const isDivisionRestricted = !divisionsUnrestricted && selectableDivisions.length > 0;
   const isDivisionLocked = isDivisionRestricted && selectableDivisions.length === 1;
 
@@ -2304,10 +2310,11 @@ const SalesDeliveryManagement: React.FC = () => {
     setCustomerCreditStatus(null);
     setCustomerSalesOrders([]);
     setCustomerPos([]);
-    setModalDivisionId(filterDivision || undefined);
+    const startDivision = onlyDivision || filterDivision || undefined;
+    setModalDivisionId(startDivision);
     form.resetFields();
     form.setFieldsValue({
-      divisionId: filterDivision || undefined,
+      divisionId: startDivision,
       subtotal: 0, taxAmount: 0, totalAmount: 0,
       deliveryDate: dayjs().format('YYYY-MM-DD'),
       expectedDate: dayjs().add(3, 'day').format('YYYY-MM-DD'),
@@ -2329,7 +2336,7 @@ const SalesDeliveryManagement: React.FC = () => {
         }
       }
     } catch { /* ignore */ }
-  }, [ensureSalesOrdersLoaded, form, filterDivision, nextGatePassSuggestion]);
+  }, [ensureSalesOrdersLoaded, form, filterDivision, onlyDivision, nextGatePassSuggestion]);
 
   // Register action buttons into Main Header (Top Application Header)
   useEffect(() => {
@@ -5332,146 +5339,25 @@ const SalesDeliveryManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Create / Edit Delivery Modal — Daily Production Entry Wizard Style with 7px Outer Translucent Frame */}
-      <DraggableResizableModal
-        title={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingRight: 8 }}>
-            <div
-              style={{
-                width: 42,
-                height: 42,
-                borderRadius: 10,
-                background: 'linear-gradient(135deg, #ea580c 0%, #f97316 100%)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 4px 14px rgba(234, 88, 12, 0.38)',
-                color: '#ffffff',
-                fontSize: 20,
-                flexShrink: 0,
-              }}
-            >
-              <CarOutlined />
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <div
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 900,
-                  textTransform: 'uppercase',
-                  letterSpacing: '1.1px',
-                  color: '#ea580c',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
-              >
-                <span>SALES &amp; DISPATCH · DELIVERY CHALLAN &amp; GATE PASS</span>
-                <span
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 700,
-                    color: token.colorTextSecondary,
-                    backgroundColor: token.colorFillAlter,
-                    padding: '1px 8px',
-                    borderRadius: 6,
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    letterSpacing: 'normal',
-                    textTransform: 'none',
-                  }}
-                >
-                  Drag to Move
-                </span>
-              </div>
-              <div style={{ fontSize: 19, fontWeight: 900, color: token.colorText, marginTop: 1 }}>
-                {editingItem ? `Edit Delivery Note — ${editingItem.deliveryNumber || ''}` : 'Create Sales Delivery'}
-              </div>
-            </div>
-          </div>
-        }
+      {/* Create / Edit Delivery Note sheet */}
+      <EngineeringSheetModal
+        title={<SalesSheetTitle document="Delivery Note" code={editingItem?.deliveryNumber} editing={Boolean(editingItem)} />}
+        minimizedTitle={editingItem?.deliveryNumber ? `Delivery Note · ${editingItem.deliveryNumber}` : 'Delivery Note'}
         open={modalVisible}
         onCancel={() => setModalVisible(false)}
-        minimizedTitle={editingItem ? `Edit Delivery Note — ${editingItem.deliveryNumber || ''}` : 'Create Sales Delivery'}
-        width={1100}
-        styles={{
-          content: {
-            padding: 7,
-            borderRadius: 22,
-            background: 'color-mix(in srgb, var(--theme-primary, #ea580c) 8%, rgba(148, 163, 184, 0.22))',
-            backdropFilter: 'blur(12px)',
-            border: '1px solid rgba(255, 255, 255, 0.25)',
-            boxShadow: '0 24px 64px rgba(0, 0, 0, 0.28)',
-          },
-          header: {
-            backgroundColor: token.colorBgContainer,
-            borderRadius: '16px 16px 0 0',
-            borderBottom: `1px solid ${token.colorBorderSecondary}`,
-            padding: '14px 20px',
-            marginBottom: 0,
-          },
-          body: {
-            backgroundColor: token.colorBgLayout,
-            padding: '16px 20px',
-            maxHeight: 'calc(100vh - 220px)',
-            overflowY: 'auto',
-          },
-          footer: {
-            backgroundColor: token.colorBgContainer,
-            borderRadius: '0 0 16px 16px',
-            borderTop: `1px solid ${token.colorBorderSecondary}`,
-            padding: '12px 20px',
-            marginTop: 0,
-          },
-        }}
+        width={1160}
+        height={800}
         footer={
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+            <span style={{ color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+              {[`${lineItems.filter((l) => l.itemId).length} items`, ...unitTotals(lineItems)].join(' · ')}
+            </span>
+            <span style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <Button icon={<SafetyCertificateOutlined />} onClick={handleModalPreviewGatePass}>Preview Gate Pass</Button>
+              {canPrint && <Button icon={<PrinterOutlined />} onClick={handleModalPrintChallan}>Print Delivery Challan</Button>}
+              <SheetCancelButton />
               <Button
-                key="preview-gp"
-                size="large"
-                icon={<SafetyCertificateOutlined />}
-                style={{
-                  backgroundColor: '#0284c7',
-                  borderColor: '#0284c7',
-                  color: '#ffffff',
-                  fontWeight: 600,
-                  borderRadius: 10,
-                }}
-                onClick={handleModalPreviewGatePass}
-              >
-                Preview Gate Pass
-              </Button>
-              {canPrint && (
-                <Button
-                  key="preview-dc"
-                  size="large"
-                  icon={<PrinterOutlined />}
-                  style={{
-                    backgroundColor: '#475569',
-                    borderColor: '#475569',
-                    color: '#ffffff',
-                    fontWeight: 600,
-                    borderRadius: 10,
-                  }}
-                  onClick={handleModalPrintChallan}
-                >
-                  Print Delivery Challan
-                </Button>
-              )}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Button
-                key="cancel"
-                size="large"
-                onClick={() => setModalVisible(false)}
-                style={{ minWidth: 100, borderRadius: 10, fontWeight: 600 }}
-              >
-                Cancel
-              </Button>
-              <Button
-                key="submit"
                 type="primary"
-                size="large"
                 loading={isSubmitting}
                 disabled={isSubmitting || (draftPackingShortfalls.length > 0 && !isSuperAdmin) || packingStyleIssues.length > 0 || batchIssues.length > 0}
                 title={
@@ -5484,21 +5370,15 @@ const SalesDeliveryManagement: React.FC = () => {
                     : undefined
                 }
                 onClick={handleSubmitForm}
-                style={{
-                  minWidth: 180,
-                  borderRadius: 10,
-                  fontWeight: 700,
-                  border: 'none',
-                  background: 'linear-gradient(135deg, #ea580c 0%, #f97316 100%)',
-                  boxShadow: '0 4px 14px rgba(234, 88, 12, 0.35)',
-                }}
+                style={{ fontWeight: 600 }}
               >
-                {editingItem ? 'Update Delivery' : 'Save & Create Delivery'}
+                {editingItem ? 'Update Delivery Note' : 'Create Delivery Note'}
               </Button>
-            </div>
+            </span>
           </div>
         }
       >
+        <SalesSheetFrame form={form}><SheetGuide className="sheet-delivery">
         <AdminOverrideBanner
           show={Boolean(editingItem) && String(editingItem?.status || 'DRAFT').toUpperCase() !== 'DRAFT'}
           status={editingItem?.status}
@@ -5508,205 +5388,30 @@ const SalesDeliveryManagement: React.FC = () => {
               : 'Stock has not been deducted yet, so lines can still be changed. Stock and SOC shipped quantities are posted when the delivery is confirmed.'
           }
         />
-        <Form form={form} layout="vertical">
-          <Row gutter={16}>
-            <Col span={8}>
-              <Form.Item name="divisionId" label="Division" rules={[{ required: true, message: 'Please select division' }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="Select division"
-                  onChange={handleModalDivisionChange}
-                  options={divisions.map((d) => ({ value: d.id, label: `${d.divisionCode ? `[${d.divisionCode}] ` : ''}${d.name}` }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Please select customer' }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder={modalDivisionId ? "Select customer" : "Select Division first"}
-                  onChange={handleCustomerChange}
-                  options={modalCustomers.map((c) => ({ value: c.id, label: `${c.customerCode ? `[${c.customerCode}] ` : ''}${c.companyName || c.name}` }))}
-                />
-              </Form.Item>
-              {customerCreditStatus && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: -12, marginBottom: 8 }}>
-                  <Tag color={customerCreditStatus.creditHold ? 'red' : customerCreditStatus.exceedsCreditLimit ? 'orange' : 'blue'} style={{ margin: 0 }}>
-                    Limit: {customerCreditStatus.creditLimit > 0 ? `Rs ${formatDecimal(customerCreditStatus.creditLimit)}` : 'Unlimited'}
-                  </Tag>
-                  <Tag color={customerCreditStatus.currentBalance > 0 ? 'volcano' : 'green'} style={{ margin: 0 }}>
-                    Bal: Rs {formatDecimal(Math.abs(customerCreditStatus.currentBalance || 0))} {customerCreditStatus.currentBalance > 0 ? 'DR' : ''}
-                  </Tag>
-                  <Tag style={{ margin: 0 }}>{customerCreditStatus.paymentTerms || 'Cash / Immediate'}</Tag>
-                  {customerCreditStatus.creditHold && <Tag color="error" style={{ margin: 0 }}>CREDIT HOLD</Tag>}
-                </div>
-              )}
-            </Col>
-            <Col span={8}>
-              <Form.Item name="warehouseId" label="Warehouse">
-                <Select
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder={modalDivisionId ? "Select warehouse" : "Select Division first"}
-                  options={modalWarehouses.map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
+          <DeliveryNoteSheetFields
+            form={form}
+            divisions={divisions}
+            divisionId={modalDivisionId}
+            onDivision={handleModalDivisionChange}
+            customers={modalCustomers}
+            onCustomer={handleCustomerChange}
+            credit={customerCreditStatus}
+            warehouses={modalWarehouses}
+            customerPos={customerPos}
+            onCustomerPo={handleCustomerPoChange}
+            orders={customerSalesOrders}
+            onOrders={(ids) => handleSalesOrdersChange(ids)}
+            linked={selectedSoInfo}
+          />
 
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item name="customerPo" label="Customer PO #">
-                <Select
-                  allowClear
-                  showSearch
-                  placeholder={customerPos.length > 0 ? "Select Customer PO" : "Select Customer first (or type PO)"}
-                  onChange={handleCustomerPoChange}
-                  options={customerPos.map(po => ({ value: po, label: po }))}
-                  notFoundContent={customerPos.length === 0 ? "No active POs found for customer" : undefined}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="salesOrderIds" label="Sales Order Confirmation(s) (SOC #) — Multi-Select Allowed">
-                <Select
-                  mode="multiple"
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder={customerSalesOrders.length > 0 ? "Select one or more SOCs..." : "Select Customer first"}
-                  onChange={(val) => handleSalesOrdersChange(val)}
-                  options={customerSalesOrders.map((so) => ({
-                    value: so.id,
-                    label: `${so.orderNumber}${so.customerPo ? ` (PO: ${so.customerPo})` : ''} — ${so.items?.length || 0} items`,
-                  }))}
-                  notFoundContent={customerSalesOrders.length === 0 ? "No pending sales orders for customer" : undefined}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          {/* Active Order Banner */}
-          {selectedSoInfo && (
-            <div style={{
-              marginBottom: 16,
-              padding: '10px 14px',
-              borderRadius: 6,
-              background: 'rgba(37, 99, 235, 0.12)',
-              border: '1px solid rgba(59, 130, 246, 0.35)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-                <BranchesOutlined style={{ color: '#38bdf8', fontSize: 16 }} />
-                <span>
-                  Linked SOC: <strong style={{ color: '#38bdf8' }}>{selectedSoInfo.orderNumber}</strong>
-                  {selectedSoInfo.customerPo ? <span> (Customer PO: <strong style={{ color: '#fbbf24' }}>{selectedSoInfo.customerPo}</strong>)</span> : null}
-                </span>
-              </div>
-              <Tag color="cyan" style={{ fontWeight: 700, margin: 0 }}>
-                {selectedSoInfo.pendingCount} Balance Item(s) Auto-Loaded
-              </Tag>
-            </div>
-          )}
-
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item name="deliveryDate" label="Delivery Date (Dispatch Date)" rules={[{ required: true, message: 'Please specify delivery date' }]}>
-                <Input type="date" />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="expectedDate" label="Expected Date (from Order / Agreement)">
-                <Input type="date" />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          {/* Dynamic Early / On-Time / Delayed Dispatch Tag */}
-          <Form.Item
-            noStyle
-            shouldUpdate={(prevValues, currentValues) =>
-              prevValues.deliveryDate !== currentValues.deliveryDate ||
-              prevValues.expectedDate !== currentValues.expectedDate
-            }
-          >
-            {({ getFieldValue }) => {
-              const dDate = getFieldValue('deliveryDate');
-              const eDate = getFieldValue('expectedDate');
-              if (!dDate || !eDate) return null;
-              const diffDays = dayjs(eDate).diff(dayjs(dDate), 'day');
-              return (
-                <div style={{
-                  marginBottom: 16,
-                  padding: '8px 14px',
-                  borderRadius: 6,
-                  background: 'rgba(15, 23, 42, 0.6)',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                }}>
-                  <span style={{ fontSize: 12, color: 'var(--inv-text-muted, #94a3b8)', fontWeight: 600 }}>
-                    DISPATCH TIMELINE:
-                  </span>
-                  {diffDays > 0 ? (
-                    <Tag color="cyan" style={{ fontSize: 13, padding: '4px 12px', borderRadius: 4, fontWeight: 700 }}>
-                      🎉 {diffDays} {diffDays === 1 ? 'Day' : 'Days'} Early Dispatch (Ahead of Schedule)
-                    </Tag>
-                  ) : diffDays === 0 ? (
-                    <Tag color="green" style={{ fontSize: 13, padding: '4px 12px', borderRadius: 4, fontWeight: 700 }}>
-                      ⏱️ On-Time Dispatch (Matches Expected Delivery Date)
-                    </Tag>
-                  ) : (
-                    <Tag color="volcano" style={{ fontSize: 13, padding: '4px 12px', borderRadius: 4, fontWeight: 700 }}>
-                      ⚠️ Delayed Dispatch by {Math.abs(diffDays)} {Math.abs(diffDays) === 1 ? 'Day' : 'Days'}
-                    </Tag>
-                  )}
-                  <span style={{ fontSize: 12, color: 'var(--inv-text-muted, #94a3b8)', marginLeft: 'auto' }}>
-                    Delivery: {dayjs(dDate).format('DD/MM/YYYY')} vs Expected: {dayjs(eDate).format('DD/MM/YYYY')}
-                  </span>
-                </div>
-              );
-            }}
-          </Form.Item>
-
-          <Row gutter={16}>
-            <Col xs={24} sm={8}>
-              <Form.Item
-                name="gatePassNumber"
-                label="Gate Pass # (Book Serial)"
-                tooltip="Auto-filled with the next sequential Gate Pass Book serial number. You may edit or enter any custom book serial anytime."
-              >
-                <Input
-                  prefix={<SafetyCertificateOutlined style={{ color: token.colorPrimary }} />}
-                  placeholder="e.g. GP-1046 or 1046"
-                  style={{ fontFamily: 'monospace', fontWeight: 700 }}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Form.Item name="carrier" label="Carrier / Transport">
-                <Input placeholder="e.g. TCS / Cargo / Pakistan Railway / PWI Fleet" />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Form.Item name="trackingNumber" label="Tracking Number / Bilty #">
-                <Input placeholder="e.g. TRK-892147 / BL-4412" />
-              </Form.Item>
-            </Col>
-          </Row>
-
+          <h3>Delivery lines · {String(lineItems.length).padStart(2, '0')}</h3>
+          <SalesSheetLines lines={lineItems}>
           <ERPLineItems
             companyId={companyId}
             value={lineItems}
             onChange={handleLineItemsChange}
             showWarehouse={false}
-            label="Delivery Items"
+            label=""
             currency="PKR"
             context="delivery"
             customerId={form.getFieldValue('customerId')}
@@ -5763,6 +5468,7 @@ const SalesDeliveryManagement: React.FC = () => {
               );
             }}
           />
+          </SalesSheetLines>
           {canPickBatches && (
             <SocPackedBatchPicker
               lines={lineItems as BatchLine[]}
@@ -5830,14 +5536,13 @@ const SalesDeliveryManagement: React.FC = () => {
               <div
                 style={{
                   margin: '8px 0 16px',
-                  padding: '10px 12px',
-                  border: '1px solid #fed7aa',
-                  borderLeft: '4px solid #ea580c',
-                  borderRadius: 8,
-                  background: 'rgba(255, 237, 213, 0.35)',
+                  padding: token.paddingSM,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  borderRadius: token.borderRadiusLG,
+                  background: token.colorFillAlter,
                 }}
               >
-                <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 6, color: '#c2410c' }}>
+                <div style={{ fontWeight: 700, marginBottom: token.marginXS, color: token.colorText }}>
                   Packing Style to Load (from Daily Packing Entry)
                 </div>
                 {rows.map(({ line, styles }) => (
@@ -5848,24 +5553,24 @@ const SalesDeliveryManagement: React.FC = () => {
                     </span>
                     {styles.map((st) => (
                       <Tooltip key={st.style} title={st.batchNos.length ? `Batches: ${st.batchNos.join(', ')}` : undefined}>
-                        <Tag color="orange" style={{ margin: 0, fontSize: 11, fontWeight: 600 }}>
+                        <Tag style={{ margin: 0, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
                           {formatPackingStyle(st)}
                         </Tag>
                       </Tooltip>
                     ))}
                   </div>
                 ))}
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
+                <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary, marginTop: token.marginXXS }}>
                   Quantities are the total packed against the SOC, including cartons already dispatched.
                 </div>
               </div>
             );
           })()}
-          <Form.Item name="notes" label="Dispatch & Delivery Notes">
-            <Input.TextArea rows={3} placeholder="Add any special handling or delivery instructions..." />
+          <Form.Item name="notes" label="Dispatch & delivery notes">
+            <Input.TextArea rows={2} placeholder="Handling or delivery instructions" />
           </Form.Item>
-        </Form>
-      </DraggableResizableModal>
+        </SheetGuide></SalesSheetFrame>
+      </EngineeringSheetModal>
 
       {/* ── PROMINENT CONFIRMATION & WARNING MODAL ── */}
       <Modal

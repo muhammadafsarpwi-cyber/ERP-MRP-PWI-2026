@@ -1,0 +1,80 @@
+/* Required-field guidance for the Sales and Store sheets. Colors come from the --guide-* theme variables. */
+
+/* The shared line editor has no class for its cells: item select, quantity and rate. */
+.sheet-guide :is(
+  .sheet-required,
+  .sheet-lines .ant-table-row > td:first-child > div > .ant-select,
+  .sheet-lines .ant-table-row > td:nth-child(4),
+  .sheet-lines .ant-table-row > td:nth-child(5)
+) {
+  --guide-bg: var(--guide-filled-bg);
+  --guide-border: var(--guide-filled-border);
+}
+.sheet-guide :is(
+  .sheet-required,
+  .sheet-lines .ant-table-row > td:first-child > div > .ant-select,
+  .sheet-lines .ant-table-row > td:nth-child(4),
+  .sheet-lines .ant-table-row > td:nth-child(5)
+):is(
+  .sheet-unfilled,
+  [class*="-status-error"],
+  :has(:placeholder-shown, .ant-select-selection-placeholder, [class*="-status-error"])
+) {
+  --guide-bg: var(--guide-empty-bg);
+  --guide-border: var(--guide-empty-border);
+}
+
+.sheet-guide :is(
+  .sheet-required,
+  .sheet-lines .ant-table-row > td:first-child > div > .ant-select,
+  .sheet-lines .ant-table-row > td:nth-child(4),
+  .sheet-lines .ant-table-row > td:nth-child(5)
+) :is(.ant-select-selector, .ant-picker, .ant-input-number, .ant-input-affix-wrapper, .ant-input:not(.ant-input-affix-wrapper > .ant-input)) {
+  background: var(--guide-bg) !important;
+  transition: background-color 180ms, border-color 180ms, box-shadow 180ms;
+}
+.sheet-guide :is(
+  .sheet-required,
+  .sheet-lines .ant-table-row > td:first-child > div > .ant-select,
+  .sheet-lines .ant-table-row > td:nth-child(4),
+  .sheet-lines .ant-table-row > td:nth-child(5)
+):not(:focus-within) :is(.ant-select-selector, .ant-picker, .ant-input-number, .ant-input-affix-wrapper, .ant-input:not(.ant-input-affix-wrapper > .ant-input)) {
+  border-color: var(--guide-border) !important;
+}
+.sheet-guide .sheet-required .ant-select-selection-placeholder,
+.sheet-guide .sheet-required input::placeholder { color: var(--sheet-muted); opacity: 1; }
+/* A quantity box carries the class itself. */
+.sheet-guide .ant-input-number.sheet-required {
+  background: var(--guide-bg) !important;
+  transition: background-color 180ms, border-color 180ms, box-shadow 180ms;
+}
+.sheet-guide .ant-input-number.sheet-required:not(:focus-within) { border-color: var(--guide-border) !important; }
+/* A fixed division stays readable. */
+.sheet-guide .sheet-required .ant-select-disabled .ant-select-selection-item { color: var(--sheet-text); }
+
+.sheet-guide :is(.sheet-qty, .sheet-lines .ant-table-row > td:is(:nth-child(3), :nth-child(4))) .ant-input-number-input {
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-guide-totals {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 8px 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A delivery line shows its order tags and its stock card, each on its own row. */
+.sheet-delivery .sheet-lines .ant-table-row > td:first-child > div > div:nth-child(2) { grid-column: 2 / -1; grid-row: 3; }
+.sheet-delivery .sheet-lines .ant-table-row > td:first-child > div > div:nth-child(3) { grid-column: 2 / -1; grid-row: 4; }
+@container (max-width: 880px) {
+  .sheet-delivery .sheet-lines .ant-table-row > td:first-child > div > div:nth-child(2) { grid-area: 6 / 1 / auto / -1; }
+  .sheet-delivery .sheet-lines .ant-table-row > td:first-child > div > div:nth-child(3) { grid-area: 7 / 1 / auto / -1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet-guide * { transition: none !important; }
+}

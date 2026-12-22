@@ -235,6 +235,7 @@ const SocPackedBatchPicker: React.FC<SocPackedBatchPickerProps> = ({ lines, onCh
                             {line ? (
                               <InputNumber
                                 size="small"
+                                className="sheet-qty"
                                 min={0}
                                 value={lineCartons(line, b)}
                                 status={over ? 'error' : undefined}

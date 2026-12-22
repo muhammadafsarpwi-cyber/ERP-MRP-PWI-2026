@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { create } from 'zustand';
-import { SheetCloseGuard } from '../../components/procurement/SheetCloseGuard';
+import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
+import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
+import { SheetGuide, nameCode, useSheetDivisions } from '../../components/sales/SheetGuide';
+import { useModalDock } from '../../components/shared/GlobalModalWindows';
+import { StoreSheetTitle } from './components/StoreEntrySheet';
 import '../../components/procurement/EngineeringSheetForm.css';
 import {
   Card,
@@ -41,7 +45,6 @@ import {
   InfoCircleOutlined,
   CalendarOutlined,
   FileTextOutlined,
-  MinusOutlined,
   PrinterOutlined,
   FilePdfOutlined,
   EyeOutlined,
@@ -431,7 +434,6 @@ function SinPillGroup<T extends string>({ label, options, value, onChange }: {
   );
 }
 
-type SinSize = { width?: number; height?: number };
 type SinDraft = {
   owner?: string;
   company?: string | null;
@@ -448,8 +450,6 @@ type SinDraft = {
   destSectionId?: string;
   destDepartmentId?: string;
   machines: MachineOption[];
-  size: SinSize;
-  maximized: boolean;
 };
 
 // The router unmounts the register. Keep only one in-memory draft for this login.
@@ -459,31 +459,17 @@ const useSinDock = create<{ draft: SinDraft | null; restoring: boolean }>(() => 
 const dockKey = 'store-issue-draft';
 const clearSinDock = () => useSinDock.setState({ draft: null, restoring: false });
 
-function SinRestoreButton() {
+/** Keeps the minimized note in the shared window dock on every route. */
+function SinDockEntry() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { token } = theme.useToken();
   const draft = useSinDock(state => state.draft);
-  if (!draft) return null;
-  const book = String(draft.fields.bookNo || '');
-  return (
-    <Button
-      type="primary"
-      shape="round"
-      icon={<FileTextOutlined />}
-      style={{
-        background: token.colorPrimary, boxShadow: token.boxShadowSecondary,
-        maxWidth: '90vw', height: 'auto', minHeight: 44, whiteSpace: 'normal',
-        paddingBlock: token.paddingXS, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
-      }}
-      onClick={() => {
-        useSinDock.setState({ restoring: true });
-        if (location.pathname !== '/store/material-issues') navigate('/store/material-issues');
-      }}
-    >
-      {draft.editingIssueId ? 'SIN Edit' : 'SIN Draft'}{book && ` · Book #${book}`} · Click to Restore
-    </Button>
-  );
+  const book = String(draft?.fields.bookNo || '');
+  useModalDock(Boolean(draft), `Store Issue Note${book && ` · Book ${book}`}`, () => {
+    useSinDock.setState({ restoring: true });
+    if (location.pathname !== '/store/material-issues') navigate('/store/material-issues');
+  });
+  return null;
 }
 
 const StoreIssues: React.FC = () => {
@@ -529,13 +515,6 @@ const StoreIssues: React.FC = () => {
   const watchedBookNo = Form.useWatch('bookNo', form);
   /** False for legacy SIN numbers that do not follow `SIN-YYYYMMDD-<BookNo>`: those stay untouched on edit. */
   const [sinNumberSynced, setSinNumberSynced] = useState(true);
-  // Live completion shading for the required SIN Header fields: empty = light red, filled = light green.
-  const watchedHeader = Form.useWatch([], form) as Record<string, unknown> | undefined;
-  const sinFill = (name: string): string => {
-    const v = watchedHeader?.[name];
-    const filled = v !== undefined && v !== null && String(v).trim() !== '';
-    return filled ? 'sin-fill-ok' : 'sin-fill-empty';
-  };
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
   const [lifecycleModalItem, setLifecycleModalItem] = useState<{ itemId: string; itemCode?: string; itemName?: string } | null>(null);
   const [operatorSuggestions, setOperatorSuggestions] = useState<string[]>([]);
@@ -566,19 +545,8 @@ const StoreIssues: React.FC = () => {
 
   // Responsive state
   const [isMobile, setIsMobile] = useState<boolean>(() => typeof window !== 'undefined' && window.innerWidth <= 768);
-  const [isMaximized, setIsMaximized] = useState<boolean>(false);
-  const [size, setSize] = useState<SinSize>({});
-  const frameRef = React.useRef<HTMLDivElement>(null);
-  const drag = React.useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const { draft, restoring } = useSinDock();
   const minimized = Boolean(draft);
-
-  useEffect(() => {
-    if (!modalOpen) {
-      setSize({});
-      setIsMaximized(false);
-    }
-  }, [modalOpen]);
 
   const minimize = () => {
     useSinDock.setState({ draft: {
@@ -586,10 +554,9 @@ const StoreIssues: React.FC = () => {
       fields: form.getFieldsValue(true), lineItems, editingIssueId, editingIssueStatus,
       editingOriginalLineQtyMap, postedEditReason, sinNumberSynced, selectedSourceStoreId,
       activeDivisionId, destDivisionId, destSectionId, destDepartmentId, machines,
-      size, maximized: isMaximized,
     }, restoring: false });
 
-    // Ant App owns the dock across routes. Drop the draft when the login or company changes.
+    // Ant App keeps the dock entry mounted across routes. Drop the draft when the login or company changes.
     const unsubscribe = useUserStore.subscribe(({ user }) => {
       if (user?.id !== currentUser?.id || user?.defaultCompanyId !== currentUser?.defaultCompanyId) {
         setModalOpen(false);
@@ -598,10 +565,8 @@ const StoreIssues: React.FC = () => {
       }
     });
     notification.open({
-      key: dockKey, placement: 'bottomLeft', duration: 0, closable: false,
-      role: 'status', message: <SinRestoreButton />, onClose: unsubscribe,
-      style: { padding: 0, width: 'fit-content', maxWidth: '90vw', borderRadius: token.borderRadiusLG,
-        boxShadow: 'none', background: 'transparent' },
+      key: dockKey, placement: 'bottomRight', duration: 0, closable: false,
+      message: <SinDockEntry />, onClose: unsubscribe, style: { display: 'none' },
     });
   };
 
@@ -744,7 +709,7 @@ const StoreIssues: React.FC = () => {
   useEffect(() => {
     if (!draft || !restoring) return;
     if (draft.owner !== currentUser?.id || draft.company !== currentUser?.defaultCompanyId) return;
-    // On this route the hidden form is still mounted. Rehydrate only after a route change.
+    // On this route the page still holds the note. Rehydrate only after a route change.
     if (!modalOpen) {
       form.setFieldsValue(draft.fields);
       setLineItems(draft.lineItems);
@@ -760,8 +725,6 @@ const StoreIssues: React.FC = () => {
       setDestDepartmentId(draft.destDepartmentId);
       setMachines(draft.machines);
       if (draft.destDepartmentId && !draft.machines.length) void loadMachinesForDepartment(draft.destDepartmentId);
-      setSize(draft.size);
-      setIsMaximized(draft.maximized);
       setModalOpen(true);
     }
     clearSinDock();
@@ -840,12 +803,14 @@ const StoreIssues: React.FC = () => {
 
   // Keep the locked SIN Number in step with SIN Date + Book / Slip No.
   useEffect(() => {
-    if (!modalOpen || !sinNumberSynced) return;
+    if (!modalOpen || minimized || !sinNumberSynced) return;
     const next = buildSinNumber(watchedIssueDate, watchedBookNo);
     if (next !== form.getFieldValue('issueNumber')) {
       form.setFieldsValue({ issueNumber: next });
     }
-  }, [modalOpen, sinNumberSynced, watchedIssueDate, watchedBookNo, form]);
+  }, [modalOpen, minimized, sinNumberSynced, watchedIssueDate, watchedBookNo, form]);
+
+  const { only: onlyDivision, options: divisionOptions } = useSheetDivisions(divisions);
 
   // Open Create Dialog
   const handleCreate = () => {
@@ -859,18 +824,22 @@ const StoreIssues: React.FC = () => {
     form.resetFields();
     // Book / Slip No. and Machine start blank and are required, so no default is ever saved by accident.
     setSinNumberSynced(true);
+    // A user with one division starts in it, with a store of that division like any division change.
+    const startStore = onlyDivision ? stores.find((s) => !s.divisionId || s.divisionId === onlyDivision)?.id : undefined;
     form.setFieldsValue({
+      divisionId: onlyDivision,
+      storeId: startStore,
       bookNo: undefined,
       issueNumber: '',
       issueDate: dayjs(),
       machineSelection: undefined,
       issuedByName: currentUserDisplayName,
     });
-    setDestDivisionId(undefined);
+    setDestDivisionId(onlyDivision);
     setDestSectionId(undefined);
     setDestDepartmentId(undefined);
-    setSelectedSourceStoreId(undefined);
-    setActiveDivisionId(undefined);
+    setSelectedSourceStoreId(startStore);
+    setActiveDivisionId(onlyDivision);
     setMachines([]);
     setLineItems([]);
     setModalOpen(true);
@@ -2523,175 +2492,88 @@ const StoreIssues: React.FC = () => {
   
     </div>
 
-      {/* The sheet wrapper also raises the shared Close Form guard to 2600 via index.css. */}
-      <SheetCloseGuard open={modalOpen && !minimized} onClose={() => {
-        setModalOpen(false);
-        setEditingIssueId(null);
-      }}>{requestClose => <Modal
-        title={null}
-        footer={null}
-        closable={false}
-        wrapClassName="erp-draggable-modal-wrap engineering-sheet-window sin-sheet-window"
-        classNames={{ body: 'erp-draggable-modal' }}
+      {/* Minimizing stores the note, so it survives a change of page. */}
+      <EngineeringSheetModal
+        title={<StoreSheetTitle form={form} field="issueNumber" name="Store Issue Note" editing={Boolean(editingIssueId)} />}
+        extra={editingIssueId && !isMobile ? (
+          <Tag style={badgeStyle(editingIssueStatus || 'DRAFT')}>
+            {editingIssueStatus === 'POSTED' ? 'EDITING POSTED SIN' : 'EDITING DRAFT'}
+          </Tag>
+        ) : undefined}
         open={modalOpen && !minimized}
-        zIndex={1060}
-        onCancel={requestClose}
-        width={isMaximized ? '98vw' : isMobile ? '96vw' : size.width ?? 1080}
-        style={{
-          top: isMaximized ? '1dvh' : '3dvh',
-          margin: '0 auto',
-          maxWidth: isMaximized || (!isMobile && size.width) ? '98vw' : '96vw',
-          padding: 0,
+        onMinimize={minimize}
+        onCancel={() => {
+          setModalOpen(false);
+          setEditingIssueId(null);
         }}
-        styles={{
-          content: {
-            padding: 0,
-            background: 'transparent',
-            boxShadow: 'none',
-          },
-          body: {
-            padding: 0,
-          },
-        }}
-        destroyOnHidden={!minimized}
+        width={1160}
+        height={800}
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', textAlign: 'start' }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              Issued By: <strong style={{ color: token.colorText }}>{currentUserDisplayName}</strong> · Line Items:{' '}
+              <strong style={{ color: token.colorPrimaryText }}>{lineItems.length}</strong>
+            </Typography.Text>
+            <Space className="sin-actions" size={10} wrap>
+              <Button
+                icon={<WhatsAppOutlined />}
+                onClick={handleShareFormWhatsApp}
+                loading={Boolean(draftStore && draftCatalog?.store !== draftStore)}
+                disabled={lineItems.length === 0}
+                style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
+              >
+                WhatsApp
+              </Button>
+              <SheetCancelButton />
+              <Button
+                type="primary"
+                loading={submitting}
+                onClick={handleSave}
+                icon={editingIssueId ? <EditOutlined /> : <CheckOutlined />}
+                style={{
+                  fontWeight: 700,
+                  paddingInline: 20,
+                }}
+              >
+                {editingIssueId
+                  ? editingIssueStatus === 'POSTED'
+                    ? 'Save & Reconcile Stock'
+                    : 'Save Draft Changes'
+                  : 'Create Store Issue Note'}
+              </Button>
+            </Space>
+          </div>
+        }
       >
-        <div
-          ref={frameRef}
-          className="sin-window erp-draggable-modal-inner"
-          style={{
-            position: 'relative',
-            '--sheet-frame-fill': token.colorFillSecondary,
-            '--sheet-frame-border': token.colorBorder,
-            '--sheet-frame-surface': token.colorBgContainer,
-            '--sheet-frame-shadow': token.boxShadow,
-          } as React.CSSProperties}
-        >
-          <div
-            className="sin-window-content"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              boxSizing: 'border-box',
-              // The bezel takes 11px of padding and a 1px border on each side.
-              height: isMaximized ? 'calc(98dvh - 24px)' : isMobile ? 'calc(94dvh - 24px)'
-                : size.height ? size.height - 24 : undefined,
-              maxHeight: isMaximized ? undefined : 'calc(94dvh - 24px)',
-              minHeight: isMobile ? undefined : 'min(396px, 94dvh - 24px)',
-              borderRadius: 12,
-              background: token.colorBgContainer,
-              boxShadow: token.boxShadowSecondary,
-              overflow: 'hidden',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {/* WIZARD HEADER */}
-            <div
-              style={{
-                padding: isMobile ? token.paddingSM : token.paddingLG,
-                borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                background: token.colorBgContainer,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                flexShrink: 0,
-              }}
-            >
-              <div className="sheet-title" style={{ lineHeight: 1.3 }}>
-                <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.09em', color: token.colorTextSecondary }}>
-                  STORE DEPARTMENT · STORE ISSUE NOTE
-                </div>
-                <div style={{
-                  marginTop: token.marginXXS, fontSize: isMobile ? token.fontSizeLG : token.fontSizeHeading3,
-                  fontWeight: 700, color: token.colorTextHeading, overflowWrap: 'anywhere',
-                }}>
-                  {editingIssueId ? String(watchedHeader?.issueNumber || 'Edit Store Issue Note') : 'Create Store Issue Note'}
-                </div>
-              </div>
-
-              <Space size={isMobile ? 0 : 8}>
-                {editingIssueId && !isMobile && (
-                  <Tag style={badgeStyle(editingIssueStatus || 'DRAFT')}>
-                    {editingIssueStatus === 'POSTED' ? 'EDITING POSTED SIN' : 'EDITING DRAFT'}
-                  </Tag>
-                )}
-                <Tooltip title="Minimize">
-                  <Button type="text" size="small" aria-label="Minimize" icon={<MinusOutlined />}
-                    onClick={minimize} style={{ color: token.colorTextSecondary }} />
-                </Tooltip>
-                <Tooltip title={isMaximized ? 'Restore Default Size' : 'Maximize / Fullscreen'}>
-                  <Button
-                    type="text"
-                    size="small"
-                    className="erp-btn-maximize"
-                    aria-label={isMaximized ? 'Restore' : 'Maximize'}
-                    onClick={() => {
-                      setSize({});
-                      setIsMaximized(!isMaximized);
-                    }}
-                    style={{ color: token.colorTextSecondary }}
-                  />
-                </Tooltip>
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label="Close"
-                  icon={<CloseOutlined />}
-                  onClick={requestClose}
-                  style={{ color: token.colorTextSecondary }}
-                />
-              </Space>
-            </div>
-
-            {/* WIZARD BODY */}
-            <div
-              className="sin-window-body"
-              style={{
-                padding: isMobile ? token.paddingSM : token.padding,
-                flex: '1 1 auto',
-                overflowY: 'auto',
-              }}
-            >
               <Form form={form} layout="vertical" className="engineering-sheet" style={{
                 '--sheet-muted': token.colorTextSecondary,
                 '--sheet-text': token.colorText,
                 '--sheet-border': token.colorBorderSecondary,
                 '--sheet-focus': token.colorWarning,
                 '--sheet-warm': token.colorWarningBg,
-              } as React.CSSProperties}>
+              } as React.CSSProperties}><SheetGuide className="sin-sheet">
                 <style>{`
-                  .sin-sheet-window .ant-modal-body.erp-draggable-modal,
-                  .sin-sheet-window .sin-window.erp-draggable-modal-inner {
-                    width: 100% !important;
-                    height: auto !important;
-                  }
-                  .sin-window { container-type: inline-size; }
-                  .sin-sheet-window .erp-btn-maximize { width: 32px; padding-inline: 0; }
                   @container (max-width: 895px) {
-                    .sin-window-columns > .ant-col { flex: 0 0 100%; max-width: 100%; }
-                  }
-                  @media (max-height: 480px) {
-                    .sin-window > .sin-window-content { overflow-y: auto !important; }
-                    .sin-window .sin-window-body { flex-shrink: 0 !important; }
+                    .sin-columns > .ant-col { flex: 0 0 100%; max-width: 100%; }
                   }
                   @media (max-width: 767px) {
-                    .sin-window .sin-header-fields > .ant-form-item { grid-column: 1 / -1; }
-                    .sin-window .ant-btn,
-                    .sin-window .ant-picker,
-                    .sin-window .ant-input-affix-wrapper,
-                    .sin-window .ant-input:not(.ant-input-affix-wrapper > .ant-input),
-                    .sin-window .ant-select,
-                    .sin-window .ant-select .ant-select-selector,
-                    .sin-window .ant-input-number,
-                    .sin-window .ant-input-number-input { min-height: 40px; }
-                    .sin-window .ant-btn { min-width: 40px; }
-                    .sin-window .sin-actions {
+                    .sin-sheet .sin-header-fields > .ant-form-item { grid-column: 1 / -1; }
+                    .sin-sheet .ant-btn,
+                    .sin-sheet .ant-picker,
+                    .sin-sheet .ant-input-affix-wrapper,
+                    .sin-sheet .ant-input:not(.ant-input-affix-wrapper > .ant-input),
+                    .sin-sheet .ant-select,
+                    .sin-sheet .ant-select .ant-select-selector,
+                    .sin-sheet .ant-input-number,
+                    .sin-sheet .ant-input-number-input { min-height: 40px; }
+                    .sin-sheet .ant-btn { min-width: 40px; }
+                    .sin-actions {
                       display: grid;
                       grid-template-columns: repeat(2, minmax(0, 1fr));
                       width: 100%;
                     }
-                    .sin-window .sin-actions .ant-space-item:last-child { grid-column: 1 / -1; }
-                    .sin-window .sin-actions .ant-btn {
+                    .sin-actions .ant-space-item:last-child { grid-column: 1 / -1; }
+                    .sin-actions .ant-btn {
                       width: 100%;
                       padding-inline: ${token.paddingXS}px;
                       height: auto;
@@ -2718,7 +2600,7 @@ const StoreIssues: React.FC = () => {
                     margin-inline-end: ${token.marginXS}px;
                     color: ${token.colorPrimary};
                   }
-                  .sin-window .sin-header-fields {
+                  .sin-sheet .sin-header-fields {
                     margin-bottom: 0;
                     grid-template-columns: repeat(6, minmax(0, 1fr));
                     gap: 20px;
@@ -2741,40 +2623,26 @@ const StoreIssues: React.FC = () => {
                   .sin-header-fields :is(input, textarea, .ant-select-selection-item) {
                     font-variant-numeric: tabular-nums;
                   }
-                  .sin-window .sin-header-fields .ant-form-item .ant-input-affix-wrapper > input.ant-input {
+                  .sin-sheet .sin-header-fields .ant-form-item .ant-input-affix-wrapper > input.ant-input {
                     min-height: 0;
                     border-radius: 0;
                     box-shadow: none !important;
                   }
                   .sin-header-fields textarea.ant-input { min-height: 42px !important; }
-                  .sin-header-fields .sin-fill-empty {
-                    --sin-bg: ${token.colorErrorBg};
-                    --sin-border: ${token.colorErrorBorder};
-                  }
-                  .sin-header-fields .sin-fill-ok {
-                    --sin-bg: ${token.colorSuccessBg};
-                    --sin-border: ${token.colorSuccessBorder};
-                  }
-                  .sin-header-fields .ant-form-item:is(.sin-fill-empty, .sin-fill-ok)
-                    :is(.ant-input-outlined, .ant-picker-outlined, .ant-select-outlined .ant-select-selector) {
-                    background-color: var(--sin-bg);
-                    border-color: var(--sin-border);
-                    transition: background-color ${token.motionDurationMid}, border-color ${token.motionDurationMid};
-                  }
                   .sin-header-fields .ant-form-item:focus-within :is(.ant-input-affix-wrapper, textarea.ant-input) {
                     border-color: var(--sheet-focus) !important;
                     box-shadow: 0 0 0 3px var(--sheet-warm) !important;
                   }
                 `}</style>
                 <ConfigProvider theme={{ token: { controlHeight: 42, borderRadius: 8 } }}>
-                <Row className="sin-window-columns" gutter={[token.marginLG, token.marginLG]} style={{ marginBottom: token.marginLG }}>
+                <Row className="sin-columns" gutter={[token.marginLG, token.marginLG]} style={{ marginBottom: token.marginLG }}>
                   <Col xs={24} lg={12}>
                     <section className="sin-header-card">
                       <h3><ShopOutlined />Voucher &amp; Store</h3>
                       <div className="sheet-fields sin-header-fields">
                         <Form.Item
                           name="divisionId"
-                          className={`sin-wide ${sinFill('divisionId')}`}
+                          className="sin-wide sheet-required"
                           label="Division"
                           rules={[{ required: true, message: 'Please select division' }]}
                         >
@@ -2782,37 +2650,38 @@ const StoreIssues: React.FC = () => {
                             showSearch
                             allowClear
                             optionFilterProp="label"
-                            placeholder="Select Division"
+                            placeholder="Select a division"
+                            popupMatchSelectWidth={false}
+                            disabled={!!onlyDivision && activeDivisionId === onlyDivision}
                             onChange={handleDivisionChange}
-                            options={divisions.map((d) => ({
-                              value: d.id,
-                              label: `${d.code || d.divisionCode || 'DIV'} — ${d.name || d.divisionName}`,
-                            }))}
+                            options={divisionOptions}
+                            labelRender={({ label, value }) => label ?? divisionMap[String(value)] ?? 'Saved division'}
                           />
                         </Form.Item>
 
                         <Form.Item
                           name="storeId"
-                          className={`sin-wide ${sinFill('storeId')}`}
+                          className="sin-wide sheet-required"
                           label="Source Store"
                           rules={[{ required: true, message: 'Select source store' }]}
                         >
                           <Select
                             showSearch
                             optionFilterProp="label"
-                            placeholder={activeDivisionId ? 'Select Store' : 'Select Division first'}
+                            popupMatchSelectWidth={false}
+                            placeholder={activeDivisionId ? 'Select a store' : 'Select a division first'}
                             onChange={handleSourceStoreChange}
                             disabled={!activeDivisionId && stores.length > 0}
                             options={filteredStores.map((s) => ({
                               value: s.id,
-                              label: `${s.storeCode} — ${s.storeName}`,
+                              label: nameCode(s.storeName, s.storeCode),
                             }))}
                           />
                         </Form.Item>
 
                         <Form.Item
                           name="issueDate"
-                          className={sinFill('issueDate')}
+                          className="sheet-required"
                           label="SIN Date"
                           rules={[{ required: true, message: 'Date is required' }]}
                         >
@@ -2820,13 +2689,14 @@ const StoreIssues: React.FC = () => {
                             prefix={<CalendarOutlined style={{ color: token.colorTextTertiary }} />}
                             style={{ width: '100%' }}
                             format="DD/MM/YYYY"
+                            placeholder="DD/MM/YYYY"
                             allowClear={false}
                           />
                         </Form.Item>
 
                         <Form.Item
                           name="bookNo"
-                          className={sinNumberSynced ? sinFill('bookNo') : undefined}
+                          className={sinNumberSynced ? 'sheet-required' : undefined}
                           label="Book / Slip No."
                           tooltip={
                             sinNumberSynced
@@ -2894,44 +2764,46 @@ const StoreIssues: React.FC = () => {
                         <Form.Item
                           name="sectionId"
                           label="Destination Section"
-                          className={sinFill('sectionId')}
+                          className="sheet-required"
                         >
                           <Select
                             showSearch
                             allowClear
                             optionFilterProp="label"
-                            placeholder="Select Section"
+                            popupMatchSelectWidth={false}
+                            placeholder="Select a section"
                             onChange={handleSectionChange}
                             disabled={!activeDivisionId && filteredSections.length === 0}
                             options={filteredSections.map((s) => ({
                               value: s.id,
-                              label: `${s.code || s.sectionCode || 'SEC'} — ${s.name || s.sectionName}`,
+                              label: nameCode(s.name || s.sectionName, s.code || s.sectionCode),
                             }))}
                           />
                         </Form.Item>
 
                         <Form.Item
                           name="departmentId"
-                          className={sinFill('departmentId')}
+                          className="sheet-required"
                           label="Issued To Department"
                           rules={[{ required: true, message: 'Please select destination department' }]}
                         >
                           <Select
                             showSearch
                             optionFilterProp="label"
-                            placeholder="Select Department"
+                            popupMatchSelectWidth={false}
+                            placeholder="Select a department"
                             onChange={handleDepartmentChange}
                             disabled={!activeDivisionId && filteredDepartments.length === 0}
                             options={filteredDepartments.map((d) => ({
                               value: d.id,
-                              label: `${d.code || d.departmentCode || 'DEPT'} — ${d.name || d.departmentName}`,
+                              label: nameCode(d.name || d.departmentName, d.code || d.departmentCode),
                             }))}
                           />
                         </Form.Item>
 
                         <Form.Item
                           name="machineSelection"
-                          className={`sin-wide ${sinFill('machineSelection')}`}
+                          className="sin-wide sheet-required"
                           label={
                             <Space size={6}>
                               <SettingOutlined style={{ color: token.colorPrimary }} />
@@ -2944,6 +2816,7 @@ const StoreIssues: React.FC = () => {
                           <Select
                             showSearch
                             loading={loadingMachines}
+                            popupMatchSelectWidth={false}
                             placeholder="Select a machine or general allocation"
                             optionFilterProp="label"
                             options={[
@@ -2955,9 +2828,7 @@ const StoreIssues: React.FC = () => {
                                 const mName = (m as any).machineName || (m as any).name || '';
                                 return {
                                   value: m.id,
-                                  label: mName
-                                    ? `${m.machineCode} — ${mName} (${m.machineType || 'Machine'})`
-                                    : `${m.machineCode} (${m.machineType || 'Machine'})`,
+                                  label: `${nameCode(mName, m.machineCode)} · ${m.machineType || 'Machine'}`,
                                 };
                               }),
                             ]}
@@ -2966,7 +2837,7 @@ const StoreIssues: React.FC = () => {
 
                         <Form.Item
                           name="operatorName"
-                          className={`sin-person ${sinFill('operatorName')}`}
+                          className="sin-person sheet-required"
                           label="Operator Name"
                         >
                           <AutoComplete
@@ -2983,7 +2854,7 @@ const StoreIssues: React.FC = () => {
 
                         <Form.Item
                           name="shiftInchargeName"
-                          className={`sin-person ${sinFill('shiftInchargeName')}`}
+                          className="sin-person sheet-required"
                           label="Shift Incharge"
                         >
                           <AutoComplete
@@ -3000,7 +2871,7 @@ const StoreIssues: React.FC = () => {
 
                         <Form.Item
                           name="issuedByName"
-                          className={`sin-person ${sinFill('issuedByName')}`}
+                          className="sin-person sheet-required"
                           label="Issued By"
                         >
                           <Input
@@ -3012,7 +2883,7 @@ const StoreIssues: React.FC = () => {
                         <Form.Item
                           name="purpose"
                           label="Purpose"
-                          className={sinFill('purpose')}
+                          className="sheet-required"
                         >
                           <Input placeholder="Reason for issue" />
                         </Form.Item>
@@ -3024,7 +2895,6 @@ const StoreIssues: React.FC = () => {
                     </section>
                   </Col>
                 </Row>
-                </ConfigProvider>
 
                 {/* SECTION 4: ISSUED ITEMS STRICTLY FILTERED BY DIVISION */}
                 <StoreLineItemsEditor
@@ -3043,95 +2913,10 @@ const StoreIssues: React.FC = () => {
                   quickEntry
                   priorIssuedQtyByItem={editingIssueStatus === 'POSTED' ? editingOriginalLineQtyMap : undefined}
                 />
-              </Form>
-            </div>
+                </ConfigProvider>
+              </SheetGuide></Form>
+      </EngineeringSheetModal>
 
-            {/* WIZARD FOOTER */}
-            <div
-              style={{
-                padding: token.paddingSM,
-                flexShrink: 0,
-                borderTop: `1px solid ${token.colorBorderSecondary}`,
-                background: token.colorFillAlter,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 12,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                Issued By: <strong style={{ color: token.colorText }}>{currentUserDisplayName}</strong> · Line Items:{' '}
-                <strong style={{ color: token.colorPrimaryText }}>{lineItems.length}</strong>
-              </Typography.Text>
-              <Space className="sin-actions" size={10} wrap>
-                <Button
-                  icon={<WhatsAppOutlined />}
-                  onClick={handleShareFormWhatsApp}
-                  loading={Boolean(draftStore && draftCatalog?.store !== draftStore)}
-                  disabled={lineItems.length === 0}
-                  style={{ color: token.colorSuccessText, borderColor: token.colorSuccessBorder, fontWeight: 600 }}
-                >
-                  WhatsApp
-                </Button>
-                <Button onClick={requestClose}>Cancel</Button>
-                <Button
-                  type="primary"
-                  loading={submitting}
-                  onClick={handleSave}
-                  icon={editingIssueId ? <EditOutlined /> : <CheckOutlined />}
-                  style={{
-                    fontWeight: 700,
-                    paddingInline: 20,
-                  }}
-                >
-                  {editingIssueId
-                    ? editingIssueStatus === 'POSTED'
-                      ? 'Save & Reconcile Stock'
-                      : 'Save Draft Changes'
-                    : 'Create Store Issue Note'}
-                </Button>
-              </Space>
-            </div>
-          </div>
-          {!isMobile && !isMaximized && (['ew', 'ns', 'nwse'] as const).map(axis => (
-            <div
-              key={axis}
-              aria-hidden="true"
-              style={{
-                position: 'absolute', right: 0, bottom: 0, touchAction: 'none', userSelect: 'none',
-                cursor: `${axis}-resize`, width: axis === 'ns' ? '100%' : axis === 'ew' ? 8 : 18,
-                height: axis === 'ew' ? '100%' : axis === 'ns' ? 8 : 18,
-              }}
-              onPointerDown={event => {
-                if (!event.isPrimary || event.button !== 0 || !frameRef.current) return;
-                event.preventDefault();
-                event.currentTarget.setPointerCapture(event.pointerId);
-                const { width, height } = frameRef.current.getBoundingClientRect();
-                drag.current = { x: event.clientX, y: event.clientY, width, height };
-              }}
-              onPointerMove={event => {
-                const start = drag.current;
-                if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-                // The centered window expands equally on both sides.
-                const width = start.width + 2 * (event.clientX - start.x);
-                const height = start.height + event.clientY - start.y;
-                setSize(previous => ({
-                  width: axis === 'ns' ? previous.width : Math.min(window.innerWidth * 0.98, Math.max(680, width)),
-                  height: axis === 'ew' ? previous.height : Math.min(window.innerHeight * 0.94, Math.max(420, height)),
-                }));
-              }}
-              onLostPointerCapture={() => { drag.current = null; }}
-            >
-              {axis === 'nwse' && (
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                  <path d="M3 13L13 3M8 13L13 8" stroke={token.colorPrimary} strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
-              )}
-            </div>
-          ))}
-        </div>
-      </Modal>}</SheetCloseGuard>
 
       <StoreMaterialLifecycleModal
         open={Boolean(lifecycleModalItem)}
