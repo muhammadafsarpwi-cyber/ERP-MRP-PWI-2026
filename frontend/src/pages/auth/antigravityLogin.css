@@ -130,7 +130,6 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
    --------------------------------------------------------------------- */
 .pwi-login {
   --pl-porcelain: color-mix(in srgb, var(--pl-ink) 3%, var(--pl-surface));
-  --pl-steel: color-mix(in srgb, var(--pl-ink) 10%, var(--pl-surface));
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   min-height: 100vh;
@@ -140,46 +139,39 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 .pwi-login p,
-.pwi-login dl,
-.pwi-login dd,
 .pwi-login ol,
-.pwi-login h1 {
+.pwi-login h1,
+.pwi-login h2 {
   margin: 0;
   padding: 0;
 }
 
-/* Brand panel */
+/* Brand panel: dark navy steel in every theme, with fine plate seams */
 .pwi-login-brand-panel {
+  --pl-steel: color-mix(in srgb, var(--pl-white) 7%, color-mix(in srgb, var(--pl-navy) 42%, var(--pl-black)));
+  --pl-on-steel: color-mix(in srgb, var(--pl-white) 78%, transparent);
+  --pl-steel-line: color-mix(in srgb, var(--pl-white) 16%, transparent);
   position: relative;
   isolation: isolate;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 40px;
-  padding: 48px;
-  background: var(--pl-steel);
-  border-inline-end: 1px solid var(--pl-line);
-}
-
-/* The wheel runs off the right edge; its hub sits outside the text column. */
-.pwi-login-wheel {
-  position: absolute;
-  z-index: -1;
-  top: 50%;
-  right: -440px;
-  width: 760px;
-  height: 760px;
-  transform: translateY(-50%);
-  color: var(--pl-heading);
-  opacity: 0.26;
+  gap: 32px;
+  padding: 40px 48px;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--pl-white) 5%, transparent) 0 1px,
+      transparent 1px 120px
+    ),
+    var(--pl-steel);
+  color: var(--pl-on-steel);
 }
 
 .pwi-login .pwi-login-brand {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 24px;
+  align-items: center;
+  gap: 16px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -190,80 +182,197 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   flex: none;
   display: grid;
   place-items: center;
-  width: 88px;
-  height: 88px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
   background: var(--pl-plate);
-  border: 1px solid var(--pl-line);
 }
 
 .pwi-login-plate .erp-brand-mark {
-  width: 80px;
-  height: 80px;
+  width: 58px;
+  height: 58px;
   margin: 0;
   object-fit: contain;
 }
 
 .pwi-login .pwi-login-company {
-  max-width: 12em;
-  font-size: clamp(28px, 3vw, 44px);
+  font-size: 20px;
   font-weight: 700;
-  line-height: 1.12;
-  letter-spacing: -0.02em;
-  color: var(--pl-heading);
+  line-height: 28px;
+  color: var(--pl-white);
 }
 
 .pwi-login .pwi-login-scope {
-  max-width: 26em;
-  margin-top: 16px;
-  font-size: 16px;
-  line-height: 1.5;
-  color: var(--pl-ink);
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--pl-on-steel);
 }
 
-/* Production routes: one wire per product line, one stop per stage */
-.pwi-login-lines {
+/* Division slideshow */
+.pwi-login-showcase {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 32px;
+}
+
+.pwi-login-slides {
   display: grid;
-  gap: 20px;
 }
 
-.pwi-login-line dt {
-  margin-bottom: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--pl-heading);
+/* Slides share one grid cell, so they crossfade without moving the controls. */
+.pwi-login-slide {
+  grid-area: 1 / 1;
+  align-self: end;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.9s ease, visibility 0s linear 0.9s;
 }
 
-.pwi-login-line ol {
+.pwi-login-slide.is-active {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.9s ease, visibility 0s;
+}
+
+/* The drawing fades out before it reaches the text below it. */
+.pwi-login-art {
+  position: absolute;
+  z-index: -1;
+  top: 104px;
+  right: -120px;
+  width: min(640px, 72vh);
+  height: min(640px, 72vh);
+  color: color-mix(in srgb, var(--pl-white) 62%, transparent);
+  -webkit-mask-image: linear-gradient(to bottom, black 40%, transparent 72%);
+  mask-image: linear-gradient(to bottom, black 40%, transparent 72%);
+}
+
+.pwi-login-art .is-lit {
+  stroke: var(--pl-amber);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--pl-amber) 60%, transparent));
+}
+
+.pwi-login .pwi-login-slide h2 {
+  font-size: clamp(32px, 3.2vw, 48px);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--pl-white);
+}
+
+.pwi-login-slide-no {
+  margin-inline-end: 8px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pl-amber);
+}
+
+.pwi-login .pwi-login-slide ol {
   display: flex;
   flex-wrap: wrap;
   row-gap: 4px;
+  margin-top: 16px;
   list-style: none;
 }
 
-.pwi-login-line li {
+.pwi-login-slide li {
   display: flex;
   align-items: center;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--pl-ink);
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--pl-white);
 }
 
-.pwi-login-line li + li::before {
+.pwi-login-slide li + li::before {
   content: '';
   width: 20px;
-  height: 1px;
-  margin: 0 8px;
-  background: currentColor;
-  opacity: 0.5;
+  height: 2px;
+  margin: 0 12px;
+  background: var(--pl-amber);
 }
 
-.pwi-login-status {
+.pwi-login-slide-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) 32px;
+  gap: 12px;
+}
+
+.pwi-login-slide-nav button {
+  padding: 0 0 4px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: start;
+  color: var(--pl-on-steel);
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.pwi-login-slide-nav button:hover,
+.pwi-login-slide-nav button.is-active {
+  color: var(--pl-white);
+}
+
+.pwi-login-slide-nav button.is-active {
+  font-weight: 600;
+}
+
+.pwi-login-slide-nav button:focus-visible {
+  outline: 2px solid var(--pl-amber);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+/* The track fills over the time the slide stays on screen. */
+.pwi-login-slide-track {
+  display: block;
+  height: 4px;
+  margin: 12px 0 8px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--pl-steel-line);
+}
+
+.pwi-login-slide-track > span {
+  display: block;
+  height: 100%;
+  background: var(--pl-amber);
+  transform-origin: left;
+}
+
+.pwi-login-slide-track > .is-running {
+  animation: pwi-login-slide-fill var(--pl-slide-time) linear;
+}
+
+@keyframes pwi-login-slide-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.pwi-login-slide-nav .pwi-login-slide-pause {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  align-self: center;
+  border: 1px solid var(--pl-steel-line);
+  border-radius: 8px;
+}
+
+.pwi-login .pwi-login-status {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--pl-steel-line);
   font-size: 13px;
-  color: var(--pl-ink);
+  color: var(--pl-on-steel);
 }
 
 .pwi-login-status-dot {
@@ -271,6 +380,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   height: 8px;
   border-radius: 50%;
   background: var(--pl-status);
+  box-shadow: 0 0 8px var(--pl-status);
 }
 
 .pwi-login-clock {
@@ -482,10 +592,10 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 
 @media (max-width: 1199px) {
   .pwi-login-brand-panel {
-    padding: 40px 32px;
+    padding: 32px;
   }
-  .pwi-login-wheel {
-    right: -560px;
+  .pwi-login-art {
+    right: -240px;
   }
 }
 
@@ -497,17 +607,12 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   }
   .pwi-login-brand-panel {
     padding: 16px 20px;
-    border-inline-end: 0;
-    border-bottom: 1px solid var(--pl-line);
   }
-  .pwi-login-wheel,
-  .pwi-login-lines,
-  .pwi-login-status {
+  .pwi-login-showcase,
+  .pwi-login .pwi-login-status {
     display: none;
   }
   .pwi-login .pwi-login-brand {
-    flex-direction: row;
-    align-items: center;
     gap: 12px;
   }
   .pwi-login-plate {
@@ -519,13 +624,10 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
     height: 44px;
   }
   .pwi-login .pwi-login-company {
-    max-width: none;
     font-size: 16px;
     line-height: 20px;
-    letter-spacing: 0;
   }
   .pwi-login .pwi-login-scope {
-    margin-top: 4px;
     font-size: 12px;
     line-height: 16px;
   }
@@ -541,7 +643,12 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pwi-login-user {
+  .pwi-login-user,
+  .pwi-login-slide-track > .is-running {
     animation: none;
+  }
+  .pwi-login-slide,
+  .pwi-login-slide.is-active {
+    transition: none;
   }
 }

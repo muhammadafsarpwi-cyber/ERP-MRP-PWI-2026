@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, Checkbox, theme } from 'antd';
 import type { InputRef } from 'antd';
-import { UserOutlined, WarningOutlined } from '@ant-design/icons';
+import { CaretRightOutlined, PauseOutlined, UserOutlined, WarningOutlined } from '@ant-design/icons';
 import { BARCODE_SCAN_PATH } from '../../utils/barcodeUrl';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
@@ -90,12 +90,6 @@ const sameIdentifier = (a: string, b: string) => a.trim().toLowerCase() === b.tr
 const canPreview = (identifier: string) =>
   !PORTAL_LOGIN_PATTERN.test(identifier) && (EMAIL_PATTERN.test(identifier) || USERNAME_PATTERN.test(identifier));
 
-const PRODUCT_LINES = [
-  { name: 'Spoke', route: ['Straightener', 'Swagging', 'Spoke', 'Spoke Plating', 'Spoke Packing'] },
-  { name: 'Control Cable', route: ['Flattening', 'Spiral', 'PVC', 'Packing', 'Cutting & Packing'] },
-  { name: 'Wire Rod', route: ['Receiving', 'Stock', 'Issue to production'] },
-];
-
 /** A 36-spoke wheel laced three-cross, drawn the way the finished spokes are used. */
 const WHEEL_SPOKES = Array.from({ length: 36 }, (_, i) => {
   const rim = (i * 10 * Math.PI) / 180;
@@ -111,21 +105,182 @@ const WHEEL_SPOKES = Array.from({ length: 36 }, (_, i) => {
 });
 
 const SpokeWheel = React.memo(() => (
-  <svg className="pwi-login-wheel" viewBox="0 0 800 800" fill="none" stroke="currentColor" aria-hidden="true">
+  <svg className="pwi-login-art" viewBox="0 0 800 800" fill="none" stroke="currentColor" aria-hidden="true">
     <circle cx="400" cy="400" r="392" strokeWidth="5" />
-    <circle cx="400" cy="400" r="364" strokeWidth="2" />
-    {WHEEL_SPOKES.map(({ start, end, nipple }, i) => (
-      <g key={i}>
-        <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} strokeWidth="1.6" />
-        <line x1={nipple.x} y1={nipple.y} x2={end.x} y2={end.y} strokeWidth="5" />
-      </g>
+    <circle cx="400" cy="400" r="364" strokeWidth="2" className="is-lit" />
+    {WHEEL_SPOKES.map(({ start, end }, i) => (
+      <line key={i} x1={start.x} y1={start.y} x2={end.x} y2={end.y} strokeWidth="1.6" />
     ))}
+    <g className="is-lit" strokeWidth="5">
+      {WHEEL_SPOKES.map(({ end, nipple }, i) => (
+        <line key={i} x1={nipple.x} y1={nipple.y} x2={end.x} y2={end.y} />
+      ))}
+    </g>
     <circle cx="400" cy="400" r="58" strokeWidth="3" />
     <circle cx="400" cy="400" r="30" strokeWidth="2" />
     <circle cx="400" cy="400" r="12" strokeWidth="6" />
   </svg>
 ));
 SpokeWheel.displayName = 'SpokeWheel';
+
+/** Strand centers of a 1 + 6 + 12 inner wire. */
+const CABLE_STRANDS = [
+  { x: 400, y: 400 },
+  ...[6, 12].flatMap((count, layer) =>
+    Array.from({ length: count }, (_, i) => {
+      const angle = (i * 2 * Math.PI) / count;
+      const radius = 62 * (layer + 1);
+      return { x: 400 + radius * Math.cos(angle), y: 400 + radius * Math.sin(angle) };
+    }),
+  ),
+];
+const range = (count: number) => Array.from({ length: count }, (_, i) => i);
+
+/** Cross-section, from the inside: stranded wire, liner, flat spiral, PVC jacket. */
+const CableSection = React.memo(() => (
+  <svg className="pwi-login-art" viewBox="0 0 800 800" fill="none" stroke="currentColor" aria-hidden="true">
+    <circle cx="400" cy="400" r="392" strokeWidth="5" />
+    <circle cx="400" cy="400" r="312" strokeWidth="2" />
+    <circle cx="400" cy="400" r="284" strokeWidth="20" strokeDasharray="58 8" className="is-lit" />
+    <circle cx="400" cy="400" r="256" strokeWidth="2" />
+    <circle cx="400" cy="400" r="196" strokeWidth="3" />
+    {CABLE_STRANDS.map(({ x, y }) => (
+      <circle key={`${x}-${y}`} cx={x} cy={y} r="30" strokeWidth="2.5" />
+    ))}
+  </svg>
+));
+CableSection.displayName = 'CableSection';
+
+/** A laid coil of wire rod: overlapping loops, the leading end lit. */
+const RodCoil = React.memo(() => (
+  <svg className="pwi-login-art" viewBox="0 0 800 800" fill="none" stroke="currentColor" aria-hidden="true">
+    {range(22).map((i) => {
+      const angle = (i * 137.5 * Math.PI) / 180;
+      return (
+        <circle
+          key={i}
+          cx={400 + 46 * Math.cos(angle)}
+          cy={400 + 46 * Math.sin(angle)}
+          r={250 + (i % 6) * 18}
+          strokeWidth="3"
+        />
+      );
+    })}
+    <path d="M400 54 A346 346 0 1 0 746 400" strokeWidth="7" strokeLinecap="round" className="is-lit" />
+  </svg>
+));
+RodCoil.displayName = 'RodCoil';
+
+/** Outer casing cut back in steps: jacket, spiral, liner bore. */
+const CasingCutaway = React.memo(() => (
+  <svg className="pwi-login-art" viewBox="0 0 800 800" fill="none" stroke="currentColor" aria-hidden="true">
+    <g transform="translate(56 -40) rotate(-24 400 400)">
+      <path d="M800 240 H380 M800 560 H380" strokeWidth="5" />
+      <ellipse cx="380" cy="400" rx="62" ry="160" strokeWidth="5" />
+      <g className="is-lit" strokeWidth="9" strokeLinecap="round">
+        {range(9).map((i) => (
+          <path key={i} d={`M${352 - i * 26} 286 q-44 114 0 228`} />
+        ))}
+      </g>
+      <path d="M118 330 H-60 M118 470 H-60" strokeWidth="3" />
+      <ellipse cx="-60" cy="400" rx="28" ry="70" strokeWidth="3" />
+      <path d="M800 300 H440 M800 500 H440" strokeWidth="1.6" />
+    </g>
+  </svg>
+));
+CasingCutaway.displayName = 'CasingCutaway';
+
+const DIVISIONS = [
+  {
+    name: 'Spoke',
+    route: ['Straightener', 'Swagging', 'Spoke', 'Spoke Plating', 'Spoke Packing'],
+    Art: SpokeWheel,
+  },
+  { name: 'Control Cable', route: ['Flattening', 'Spiral', 'PVC', 'Packing'], Art: CableSection },
+  { name: 'Wire Rod', route: ['Receiving', 'Stock', 'Issue to Production'], Art: RodCoil },
+  { name: 'Outer Casing', route: ['LDP / Casing Extrusion', 'Quality Control'], Art: CasingCutaway },
+];
+const DIVISION_SLIDE_MS = 7000;
+
+/** Auto-advancing tour of the divisions; pauses on hover, on request and for reduced motion. */
+const DivisionShowcase = React.memo(() => {
+  const [active, setActive] = useState(0);
+  const [paused, setPaused] = useState(
+    () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false,
+  );
+  const [hovered, setHovered] = useState(false);
+  const running = !paused && !hovered;
+
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = window.setTimeout(() => setActive((active + 1) % DIVISIONS.length), DIVISION_SLIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [running, active]);
+
+  return (
+    <section
+      className="pwi-login-showcase"
+      aria-roledescription="carousel"
+      aria-label="Manufacturing divisions"
+      style={{ '--pl-slide-time': `${DIVISION_SLIDE_MS}ms` } as React.CSSProperties}
+      onPointerEnter={(e) => e.pointerType === 'mouse' && setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+    >
+      <div className="pwi-login-slides">
+        {DIVISIONS.map(({ name, route, Art }, i) => (
+          <article
+            key={name}
+            className={`pwi-login-slide${i === active ? ' is-active' : ''}`}
+            aria-hidden={i !== active}
+          >
+            <Art />
+            <h2>
+              <span className="pwi-login-slide-no">0{i + 1}</span> {name} Division
+            </h2>
+            <ol>
+              {route.map((stage) => (
+                <li key={stage}>{stage}</li>
+              ))}
+            </ol>
+          </article>
+        ))}
+      </div>
+
+      <div className="pwi-login-slide-nav">
+        {DIVISIONS.map(({ name }, i) => (
+          <button
+            key={name}
+            type="button"
+            className={i === active ? 'is-active' : undefined}
+            aria-current={i === active}
+            aria-label={`Show ${name} Division`}
+            onClick={() => setActive(i)}
+          >
+            <span className="pwi-login-slide-track">
+              {i === active && <span className={running ? 'is-running' : undefined} />}
+            </span>
+            {name}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="pwi-login-slide-pause"
+          aria-label={paused ? 'Play slideshow' : 'Pause slideshow'}
+          onClick={() => setPaused(!paused)}
+        >
+          {paused ? <CaretRightOutlined /> : <PauseOutlined />}
+        </button>
+      </div>
+    </section>
+  );
+});
+DivisionShowcase.displayName = 'DivisionShowcase';
+
+/**
+ * The brand panel stays dark steel in every theme, so it reads Ant Design's
+ * default palette instead of the active one, which inverts in dark mode.
+ */
+const steelToken = theme.getDesignToken();
 
 const Login: React.FC = () => {
   const [loading, setLoading] = useState(false);
@@ -460,16 +615,18 @@ const Login: React.FC = () => {
     '--pl-link': token.colorLink,
     '--pl-plate': token.colorWhite,
     '--pl-shadow': token.boxShadowTertiary,
+    '--pl-navy': steelToken.blue10,
+    '--pl-black': steelToken.colorTextBase,
+    '--pl-white': steelToken.colorWhite,
+    '--pl-amber': steelToken.gold5,
     '--pl-status':
-      serverOnline === null ? token.colorTextQuaternary : serverOnline ? token.colorSuccess : token.colorWarning,
+      serverOnline === null ? steelToken.colorWhite : serverOnline ? steelToken.colorSuccess : steelToken.colorError,
     fontFamily: token.fontFamily,
   } as React.CSSProperties;
 
   return (
     <div className="pwi-login" style={tokenVars}>
       <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd">
-        <SpokeWheel />
-
         <div className="erp-auth-panel-brand pwi-login-brand" data-testid="login-organization">
           <span className="pwi-login-plate">
             <img className="erp-brand-mark" src={logoSrc} alt="" />
@@ -477,25 +634,12 @@ const Login: React.FC = () => {
           <div>
             <p className="pwi-login-company">Pakistan Wire Industries (Pvt.) Ltd</p>
             <p className="pwi-login-scope" data-testid="login-core-tagline">
-              Spoke, Control Cable &amp; Wire Rod Enterprise Resource Planning
+              Spoke, Control Cable, Wire Rod &amp; Outer Casing Enterprise Resource Planning
             </p>
           </div>
         </div>
 
-        <dl className="pwi-login-lines">
-          {PRODUCT_LINES.map((line) => (
-            <div key={line.name} className="pwi-login-line">
-              <dt>{line.name}</dt>
-              <dd>
-                <ol>
-                  {line.route.map((stage) => (
-                    <li key={stage}>{stage}</li>
-                  ))}
-                </ol>
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <DivisionShowcase />
 
         <p className="pwi-login-status">
           <span className="pwi-login-status-dot" aria-hidden="true" />
