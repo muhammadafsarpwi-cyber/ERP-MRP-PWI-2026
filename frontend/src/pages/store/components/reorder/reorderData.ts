@@ -41,11 +41,13 @@ export interface ReorderRow {
   suggestedQuantity: number;
   preferredSupplier: Party | null;
   linkedCustomer: Party | null;
+  /** Whole days from ordering to delivery. 0 when not set. */
+  leadTimeDays: number;
   openOrders: OpenOrder[];
   hold: { type: 'DEFERRED' | 'CANCELLED'; until: string | null; reason: string | null } | null;
 }
 
-export interface ItemLink { itemId: string; preferredSupplier: Party | null; linkedCustomer: Party | null }
+export interface ItemLink { itemId: string; preferredSupplier: Party | null; linkedCustomer: Party | null; leadTimeDays: number }
 export interface Parties { suppliers: Party[]; customers: Party[] }
 
 /** Filter value for items without a preferred supplier or linked customer. */
@@ -102,7 +104,7 @@ export async function fetchItemLinks(): Promise<Map<string, ItemLink>> {
 }
 
 export async function saveItemLinks(
-  itemId: string, links: { preferredSupplierId?: string | null; linkedCustomerId?: string | null },
+  itemId: string, links: { preferredSupplierId?: string | null; linkedCustomerId?: string | null; leadTimeDays?: number },
 ): Promise<ItemLink> {
   const res = await apiService.put<{ data: ItemLink }>(`${BASE}/item-links/${itemId}`, links);
   return res.data;

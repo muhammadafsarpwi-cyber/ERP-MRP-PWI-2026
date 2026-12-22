@@ -22,6 +22,7 @@ import {
   describeOpenOrder, errorText, fetchParties, fetchWorkbench, formatQty, formatTotals, partyLabel, totalsByUnit, UNLINKED,
   type Parties, type ReorderRow,
 } from './reorderData';
+import { formatLeadTime, LEAD_TIME_LABEL, requiredByDate } from '../stockLevels/stockLevelModel';
 import { downloadReorderExcel, downloadReorderPdf, printReorder } from './reorderExport';
 
 type View = 'TO_ORDER' | 'ON_ORDER' | 'ALL';
@@ -134,6 +135,8 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
       title: `Store Reorder - ${store.storeName}`,
       description: `Stock at or below the reorder level in ${store.storeName}.`,
       department: store.departmentName || undefined,
+      // Without any lead time the form keeps its own default date.
+      requiredDate: requiredByDate(list),
       division: store.divisionId
         ? { id: store.divisionId, code: store.divisionCode || '', name: store.divisionName || 'Division' } : undefined,
       warehouse: store.warehouseId ? {
@@ -149,6 +152,7 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
         notes: [
           `Available ${formatQty(row.available)} ${row.uomCode}, minimum stock ${formatQty(row.minimumStock)}, `
             + `reorder level ${formatQty(row.reorderLevel)}, maximum stock ${formatQty(row.maximumStock)}.`,
+          row.leadTimeDays > 0 && `Lead time ${formatLeadTime(row.leadTimeDays).toLowerCase()}.`,
           mixedCustomers && row.linkedCustomer && `For customer ${partyLabel(row.linkedCustomer)}.`,
         ].filter(Boolean).join(' '),
       })),
@@ -160,6 +164,11 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
       edited: Object.fromEntries(Object.entries(edited).filter(([key]) => !moved.has(key))),
     });
     navigate('/procurement/requisitions', { state: { storeRequisitionDraft: draft } });
+  };
+  /** The date the requisition form will suggest, for one store's rows. */
+  const requiredText = (list: ReorderRow[]) => {
+    const date = requiredByDate(list);
+    return date ? `, required by ${dayjs(date).format('DD/MM/YYYY')}` : '';
   };
   const orderTotals = (list: ReorderRow[]) =>
     formatTotals(totalsByUnit(list.map((r) => ({ quantity: quantityOf(r), uomCode: r.uomCode }))));
@@ -230,6 +239,12 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
           style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
           onChange={(value) => setEdited((current) => ({ ...current, [row.key]: value }))} />
       ),
+    },
+    {
+      title: LEAD_TIME_LABEL, key: 'leadTime', width: 125, align: 'right', sorter: (a, b) => a.leadTimeDays - b.leadTimeDays,
+      render: (_, row) => <span style={{ fontVariantNumeric: 'tabular-nums', color: row.leadTimeDays > 0 ? token.colorText : token.colorTextSecondary }}>
+        {formatLeadTime(row.leadTimeDays)}
+      </span>,
     },
     {
       title: 'Supplier & Customer', key: 'parties', width: 230,
@@ -344,14 +359,15 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
               {canCreate && <Space wrap size={12}>
                 <span aria-live="polite" style={{ color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
                   {selected.length
-                    ? <><strong style={{ color: token.colorText }}>{selected.length} selected</strong> · {orderTotals(selected)}</>
+                    ? <><strong style={{ color: token.colorText }}>{selected.length} selected</strong> · {orderTotals(selected)}
+                      {selectedStores.length === 1 && requiredText(selected)}</>
                     : 'Select items to order'}
                 </span>
                 <Dropdown trigger={['click']} disabled={selectedStores.length < 2 || loading || !partiesReady} menu={{ items: [{
                   key: 'stores', type: 'group', label: 'Each store needs its own requisition',
                   children: selectedStores.map((list) => ({
                     key: list[0].storeId, icon: <ShopOutlined />,
-                    label: `${list[0].storeName} (${list.length} ${list.length === 1 ? 'item' : 'items'})`,
+                    label: `${list[0].storeName} (${list.length} ${list.length === 1 ? 'item' : 'items'}${requiredText(list)})`,
                     onClick: () => void openRequisition(list),
                   })),
                 }] }}>
@@ -363,7 +379,7 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
               </Space>}
             </div>
             <Table<ReorderRow>
-              rowKey="key" columns={columns} dataSource={visible} loading={loading} size="middle" scroll={{ x: 1400 }}
+              rowKey="key" columns={columns} dataSource={visible} loading={loading} size="middle" scroll={{ x: 1525 }}
               rowSelection={canCreate ? {
                 selectedRowKeys: selected.map((r) => r.key),
                 // Keep rows selected in another view or page.

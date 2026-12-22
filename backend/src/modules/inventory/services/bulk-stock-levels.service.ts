@@ -18,6 +18,8 @@ export interface StockLevelValues {
   reorderLevel: number;
   /** The Maximum Stock. */
   targetStock: number;
+  /** Whole days. 0 when not set. */
+  leadTimeDays: number;
   supplierCode: string | null;
 }
 
@@ -40,13 +42,14 @@ export interface BulkStockLevelsResponse {
   rows: BulkStockLevelResult[];
 }
 
-/** A row to write. A null level or supplier is left as it is. */
+/** A row to write. A null level, lead time or supplier is left as it is. */
 interface Change {
   itemId: string;
   itemCode: string;
   minStock: number | null;
   reorderLevel: number | null;
   targetStock: number | null;
+  leadTimeDays: number | null;
   supplierId: string | null;
   details: string;
 }
@@ -60,6 +63,7 @@ interface ItemRow {
   minStock: string | null;
   reorderLevel: string | null;
   targetStock: string | null;
+  leadTimeDays: number | null;
   supplierId: string | null;
   supplierCode: string | null;
 }
@@ -68,13 +72,15 @@ interface SupplierRow { id: string; code: string; active: boolean }
 
 /** The level columns are numeric(15,4). */
 const MAX_LEVEL = 99_999_999_999;
+const MAX_LEAD_TIME_DAYS = 3650;
 
 const round = (value: number) => Math.round(value * 10000) / 10000;
 const keyOf = (code?: string | null) => String(code ?? '').trim().toUpperCase();
 
 /**
- * Minimum stock, reorder level, maximum stock and preferred supplier of many store items in one
- * save. Only `items` and `store_items` are written: stock balances and the stock
+ * Minimum stock, reorder level, maximum stock, lead time and preferred supplier of
+ * many store items in one save. The lead time and supplier belong to the item, so
+ * they are the same in every store. Only `items` and `store_items` are written: stock balances and the stock
  * ledger are never touched.
  */
 @Injectable()
@@ -149,12 +155,14 @@ export class BulkStockLevelsService {
       minStock: Number(item.minStock ?? 0),
       reorderLevel: Number(item.reorderLevel ?? 0),
       targetStock: Number(item.targetStock ?? 0),
+      leadTimeDays: Number(item.leadTimeDays ?? 0),
       supplierCode: item.supplierCode,
     };
     const next: StockLevelValues = {
       minStock: row.minStock == null ? current.minStock : round(row.minStock),
       reorderLevel: row.reorderLevel == null ? current.reorderLevel : round(row.reorderLevel),
       targetStock: row.targetStock == null ? current.targetStock : round(row.targetStock),
+      leadTimeDays: row.leadTimeDays ?? current.leadTimeDays,
       supplierCode: current.supplierCode,
     };
 
@@ -184,8 +192,12 @@ export class BulkStockLevelsService {
       if (next.targetStock < next.reorderLevel) errors.push('Maximum Stock cannot be below the Reorder Level.');
       if (Math.max(next.minStock, next.reorderLevel, next.targetStock) > MAX_LEVEL) errors.push('The level is too large.');
     }
+    const leadTimeChanged = next.leadTimeDays !== current.leadTimeDays;
+    if (leadTimeChanged && !(Number.isInteger(next.leadTimeDays) && next.leadTimeDays >= 0 && next.leadTimeDays <= MAX_LEAD_TIME_DAYS)) {
+      errors.push(`Lead Time (Days) must be a whole number from 0 to ${MAX_LEAD_TIME_DAYS}.`);
+    }
     if (errors.length) return { result: result('INVALID', current, next) };
-    if (!levelsChanged && !supplierId) return { result: result('UNCHANGED', current, next) };
+    if (!levelsChanged && !leadTimeChanged && !supplierId) return { result: result('UNCHANGED', current, next) };
 
     const details = [
       ...(levelsChanged ? [
@@ -193,6 +205,7 @@ export class BulkStockLevelsService {
         `reorder level ${current.reorderLevel} to ${next.reorderLevel}`,
         `maximum stock ${current.targetStock} to ${next.targetStock}`,
       ] : []),
+      ...(leadTimeChanged ? [`lead time ${current.leadTimeDays} to ${next.leadTimeDays} days`] : []),
       ...(supplierId ? [`preferred supplier ${current.supplierCode ?? 'none'} to ${next.supplierCode}`] : []),
     ].join(', ');
     return {
@@ -204,6 +217,7 @@ export class BulkStockLevelsService {
         minStock: levelsChanged ? next.minStock : null,
         reorderLevel: levelsChanged ? next.reorderLevel : null,
         targetStock: levelsChanged ? next.targetStock : null,
+        leadTimeDays: leadTimeChanged ? next.leadTimeDays : null,
         supplierId,
         details: `Store item ${item.itemCode} (Excel import): ${details}.`,
       },
@@ -228,7 +242,7 @@ export class BulkStockLevelsService {
               CASE WHEN si.id IS NULL THEN i.minimum_stock_level ELSE si.minimum_stock END AS "minStock",
               CASE WHEN si.id IS NULL THEN i.reorder_level ELSE si.reorder_level END AS "reorderLevel",
               CASE WHEN si.id IS NULL THEN i.maximum_stock_level ELSE si.maximum_stock END AS "targetStock",
-              i.preferred_supplier_id AS "supplierId", sup.supplier_code AS "supplierCode"
+              i.lead_time_days AS "leadTimeDays", i.preferred_supplier_id AS "supplierId", sup.supplier_code AS "supplierCode"
          FROM public.items i
          LEFT JOIN public.uoms u ON u.id = i.base_uom_id
          LEFT JOIN public.divisions d ON d.id = i.division_id
@@ -267,12 +281,13 @@ export class BulkStockLevelsService {
           SET reorder_level = COALESCE(v.reorder_level, i.reorder_level),
               maximum_stock_level = COALESCE(v.target_stock, i.maximum_stock_level),
               minimum_stock_level = COALESCE(v.min_stock, i.minimum_stock_level),
+              lead_time_days = COALESCE(v.lead_time_days, i.lead_time_days),
               preferred_supplier_id = COALESCE(v.supplier_id, i.preferred_supplier_id),
               updated_by = COALESCE($5::uuid, i.updated_by), updated_at = NOW()
-         FROM unnest($1::uuid[], $2::numeric[], $3::numeric[], $4::uuid[], $6::numeric[])
-              AS v(id, reorder_level, target_stock, supplier_id, min_stock)
+         FROM unnest($1::uuid[], $2::numeric[], $3::numeric[], $4::uuid[], $6::numeric[], $7::int[])
+              AS v(id, reorder_level, target_stock, supplier_id, min_stock, lead_time_days)
         WHERE i.id = v.id`,
-      [ids, reorder, target, changes.map((c) => c.supplierId), actor.userId, minimum],
+      [ids, reorder, target, changes.map((c) => c.supplierId), actor.userId, minimum, changes.map((c) => c.leadTimeDays)],
     );
     // Same reach as the single-item edit: the chosen store, or every store that holds the item.
     await manager.query(

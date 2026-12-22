@@ -29,6 +29,11 @@ export class BulkStockLevelRowDto {
   @IsNumber()
   targetStock?: number | null;
 
+  @IsOptional()
+  @AsSent('leadTimeDays')
+  @IsNumber()
+  leadTimeDays?: number | null;
+
   /** Leave out or send empty to keep the current supplier. */
   @IsOptional()
   @IsString()

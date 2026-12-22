@@ -48,7 +48,7 @@ export class StoreReorderController {
 
   @Get('item-links')
   @RequirePermission('store.item.view')
-  @ApiOperation({ summary: 'Preferred supplier and linked customer of store items' })
+  @ApiOperation({ summary: 'Preferred supplier, linked customer and lead time of store items' })
   async itemLinks(@Req() req: any) {
     const { companyId, scope } = this.actor(req);
     return { success: true, data: await this.service.getItemLinks(companyId, scope) };
@@ -56,7 +56,7 @@ export class StoreReorderController {
 
   @Put('item-links/:itemId')
   @RequirePermission('store.item.update')
-  @ApiOperation({ summary: 'Set or clear the preferred supplier and linked customer of a store item' })
+  @ApiOperation({ summary: 'Set or clear the preferred supplier, linked customer and lead time of a store item' })
   async updateItemLinks(@Param('itemId') itemId: string, @Body() dto: UpdateItemLinksDto, @Req() req: any) {
     return { success: true, data: await this.service.updateItemLinks(itemId, dto, this.actor(req)) };
   }

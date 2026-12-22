@@ -64,9 +64,11 @@ import PageHeader from '../../components/shared/PageHeader';
 import StoreFilterBar from './components/StoreFilterBar';
 import PartyBadges from './components/reorder/PartyBadges';
 import StoreItemSheet, { type StoreItemLevels, type StoreItemSheetRecord } from './components/reorder/StoreItemSheet';
-import { fetchItemLinks, fetchParties, formatQty, partyLabel, UNLINKED, type ItemLink, type Parties } from './components/reorder/reorderData';
+import { errorText, fetchItemLinks, fetchParties, formatQty, partyLabel, saveItemLinks, UNLINKED, type ItemLink, type Parties } from './components/reorder/reorderData';
 import PillSwitch from './components/reorder/PillSwitch';
-import { STOCK_LEVEL_LABELS, hasOrderLevels, stockLevelErrors, suggestedOrderQty } from './components/stockLevels/stockLevelModel';
+import {
+  formatLeadTime, hasOrderLevels, LEAD_TIME_LABEL, MAX_LEAD_TIME_DAYS, STOCK_LEVEL_LABELS, stockLevelErrors, suggestedOrderQty,
+} from './components/stockLevels/stockLevelModel';
 import StockLevelImportSheet from './components/stockLevels/StockLevelImportSheet';
 import {
   downloadStockLevelsXlsx,
@@ -252,7 +254,7 @@ const StoreItems: React.FC = () => {
   const [lifecycleItem, setLifecycleItem] = useState<{ itemId: string; itemCode?: string; itemName?: string } | null>(null);
   const [editingCell, setEditingCell] = useState<{
     itemId: string;
-    field: 'locationDetail' | 'minimumStock' | 'reorderLevel' | 'maximumStock';
+    field: 'locationDetail' | 'minimumStock' | 'reorderLevel' | 'maximumStock' | 'leadTimeDays';
   } | null>(null);
   const [editingValue, setEditingValue] = useState<string | number | null>(null);
   const [savingCell, setSavingCell] = useState<boolean>(false);
@@ -832,6 +834,7 @@ const StoreItems: React.FC = () => {
           minimumStock: Number(r.minimumStock || 0),
           reorderLevel: Number(r.reorderLevel || 0),
           maximumStock: Number(r.maximumStock || 0),
+          leadTimeDays: itemLinks?.get(r.itemId)?.leadTimeDays ?? 0,
           supplierCode: itemLinks?.get(r.itemId)?.preferredSupplier?.code || '',
         };
       }), levelStatusFilter);
@@ -910,12 +913,28 @@ const StoreItems: React.FC = () => {
 
   const handleInlineSave = async (
     record: StoreItemRecord,
-    field: 'locationDetail' | 'minimumStock' | 'reorderLevel' | 'maximumStock',
+    field: 'locationDetail' | 'minimumStock' | 'reorderLevel' | 'maximumStock' | 'leadTimeDays',
     rawVal: string | number | null,
   ) => {
     const itemId = record.itemId;
     if (!itemId) {
       setEditingCell(null);
+      return;
+    }
+
+    // The lead time belongs to the item, not to a store, so it is saved with the supplier link.
+    if (field === 'leadTimeDays') {
+      setSavingCell(true);
+      try {
+        const link = await saveItemLinks(itemId, { leadTimeDays: Number(rawVal || 0) });
+        setItemLinks((current) => new Map(current ?? []).set(link.itemId, link));
+        message.success('Lead time saved.');
+        setEditingCell(null);
+      } catch (error) {
+        message.error(errorText(error, 'The lead time could not be saved.'));
+      } finally {
+        setSavingCell(false);
+      }
       return;
     }
 
@@ -1202,13 +1221,16 @@ const StoreItems: React.FC = () => {
         );
       },
     },
-    ...(['minimumStock', 'reorderLevel', 'maximumStock'] as const).map((fieldKey) => {
+    ...(['minimumStock', 'reorderLevel', 'maximumStock', 'leadTimeDays'] as const).map((fieldKey) => {
       const meta =
         fieldKey === 'minimumStock'
           ? { title: STOCK_LEVEL_LABELS.minimumStock, width: 130, color: undefined, weight: 500 }
           : fieldKey === 'reorderLevel'
           ? { title: STOCK_LEVEL_LABELS.reorderLevel, width: 125, color: token.colorWarningText, weight: 600 }
-          : { title: STOCK_LEVEL_LABELS.maximumStock, width: 135, color: undefined, weight: 500 };
+          : fieldKey === 'maximumStock'
+          ? { title: STOCK_LEVEL_LABELS.maximumStock, width: 135, color: undefined, weight: 500 }
+          : { title: LEAD_TIME_LABEL, width: 145, color: undefined, weight: 500 };
+      const isLeadTime = fieldKey === 'leadTimeDays';
 
       return {
         title: meta.title,
@@ -1216,7 +1238,9 @@ const StoreItems: React.FC = () => {
         key: fieldKey,
         width: meta.width,
         align: 'right' as const,
-        render: (v: number, record: StoreItemRecord) => {
+        render: (value: number, record: StoreItemRecord) => {
+          const v = isLeadTime ? itemLinks?.get(record.itemId)?.leadTimeDays ?? 0 : value;
+          if (isLeadTime && !itemLinks) return <Text type="secondary">—</Text>;
           const isEditing =
             editingCell?.itemId === record.itemId && editingCell?.field === fieldKey;
 
@@ -1227,6 +1251,8 @@ const StoreItems: React.FC = () => {
                   autoFocus
                   size="small"
                   min={0}
+                  max={isLeadTime ? MAX_LEAD_TIME_DAYS : undefined}
+                  precision={isLeadTime ? 0 : undefined}
                   controls={false}
                   style={{ width: 72 }}
                   value={typeof editingValue === 'number' ? editingValue : Number(v || 0)}
@@ -1266,7 +1292,7 @@ const StoreItems: React.FC = () => {
                 style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
               >
                 <Text style={{ fontWeight: meta.weight, color: meta.color, fontVariantNumeric: 'tabular-nums' }}>
-                  {formatQty(Number(v || 0))}
+                  {isLeadTime ? formatLeadTime(v) : formatQty(Number(v || 0))}
                 </Text>
                 <EditOutlined style={{ fontSize: 10, color: token.colorTextTertiary }} />
               </span>

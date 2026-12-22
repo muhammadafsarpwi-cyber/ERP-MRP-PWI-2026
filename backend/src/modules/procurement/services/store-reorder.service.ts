@@ -97,13 +97,16 @@ export interface ReorderRow {
   suggestedQuantity: number;
   preferredSupplier: Party | null;
   linkedCustomer: Party | null;
+  /** Whole days from ordering to delivery. 0 when not set. */
+  leadTimeDays: number;
   openOrders: OpenOrder[];
   hold: { type: 'DEFERRED' | 'CANCELLED'; until: string | null; reason: string | null } | null;
 }
 
 const LINK_COLUMNS = [
-  { name: 'preferred_supplier_id', references: 'public.suppliers(id)' },
-  { name: 'linked_customer_id', references: 'public.customers(id)' },
+  { name: 'preferred_supplier_id', definition: 'uuid NULL REFERENCES public.suppliers(id) ON DELETE SET NULL' },
+  { name: 'linked_customer_id', definition: 'uuid NULL REFERENCES public.customers(id) ON DELETE SET NULL' },
+  { name: 'lead_time_days', definition: 'integer NULL' },
 ];
 
 const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -116,7 +119,7 @@ const label = (p: Party) => `${p.name} [${p.code}]`;
  * Store Department reorder workbench: optional supplier / customer links on
  * store items, the live low-stock list, and purchase requisitions raised from it.
  *
- * The two link columns live on `items` but are deliberately not mapped on the
+ * The two party columns live on `items` but are deliberately not mapped on the
  * Item entity. A mapped column that is missing would break every item query in
  * the ERP; here only this workbench would report it.
  */
@@ -131,7 +134,7 @@ export class StoreReorderService implements OnModuleInit {
     await this.verifySchema();
   }
 
-  /** Adds the two optional columns when they are missing. Existing rows are not updated. */
+  /** Adds the optional columns when they are missing. Existing rows are not updated. */
   private async verifySchema(): Promise<void> {
     try {
       const missing = await this.missingColumns(this.dataSource.manager);
@@ -141,13 +144,13 @@ export class StoreReorderService implements OnModuleInit {
           await manager.query(`SET LOCAL lock_timeout = '5s'`);
           for (const column of missing) {
             await manager.query(
-              `ALTER TABLE public.items ADD COLUMN IF NOT EXISTS ${column.name} uuid NULL REFERENCES ${column.references} ON DELETE SET NULL`,
+              `ALTER TABLE public.items ADD COLUMN IF NOT EXISTS ${column.name} ${column.definition}`,
             );
           }
         });
       }
       this.ready = true;
-      this.logger.log('Verified items.preferred_supplier_id and items.linked_customer_id.');
+      this.logger.log(`Verified items.${LINK_COLUMNS.map((c) => c.name).join(', items.')}.`);
     } catch (e: any) {
       this.logger.error(`Could not verify the store item link columns: ${e?.message || e}`);
     }
@@ -190,18 +193,18 @@ export class StoreReorderService implements OnModuleInit {
     return { suppliers, customers };
   }
 
-  /** Every store item that has a preferred supplier or a linked customer. */
+  /** Every store item that has a preferred supplier, a linked customer or a lead time. */
   async getItemLinks(companyId: string, scope: DivisionScope) {
     await this.ensureReady();
     const rows: any[] = await this.dataSource.query(
-      `SELECT i.id AS "itemId",
+      `SELECT i.id AS "itemId", COALESCE(i.lead_time_days, 0) AS "leadTimeDays",
               sup.id AS "supplierId", sup.supplier_code AS "supplierCode", sup.name AS "supplierName",
               cus.id AS "customerId", cus.customer_code AS "customerCode", cus.name AS "customerName"
          FROM public.items i
          LEFT JOIN public.suppliers sup ON sup.id = i.preferred_supplier_id
          LEFT JOIN public.customers cus ON cus.id = i.linked_customer_id
         WHERE i.company_id = $1 AND ${storeItemCondition()}
-          AND (i.preferred_supplier_id IS NOT NULL OR i.linked_customer_id IS NOT NULL)
+          AND (i.preferred_supplier_id IS NOT NULL OR i.linked_customer_id IS NOT NULL OR i.lead_time_days > 0)
           AND ($2::uuid[] IS NULL OR i.division_id IS NULL OR i.division_id = ANY($2::uuid[]))`,
       [companyId, this.scopeParam(scope)],
     );
@@ -209,6 +212,7 @@ export class StoreReorderService implements OnModuleInit {
       itemId: r.itemId as string,
       preferredSupplier: party(r.supplierId, r.supplierCode, r.supplierName),
       linkedCustomer: party(r.customerId, r.customerCode, r.customerName),
+      leadTimeDays: Number(r.leadTimeDays),
     }));
   }
 
@@ -217,7 +221,7 @@ export class StoreReorderService implements OnModuleInit {
     await this.ensureReady();
     return this.dataSource.transaction(async (manager) => {
       const [item] = await manager.query(
-        `SELECT i.id, i.item_code, i.division_id, i.preferred_supplier_id, i.linked_customer_id
+        `SELECT i.id, i.item_code, i.division_id, i.preferred_supplier_id, i.linked_customer_id, i.lead_time_days
            FROM public.items i WHERE i.id = $1 AND i.company_id = $2 AND ${storeItemCondition()} FOR UPDATE`,
         [itemId, actor.companyId],
       );
@@ -240,8 +244,9 @@ export class StoreReorderService implements OnModuleInit {
         if (!customer) throw new BadRequestException('Select an active customer.');
       }
       await manager.query(
-        `UPDATE public.items SET preferred_supplier_id = $2, linked_customer_id = $3, updated_by = $4, updated_at = NOW() WHERE id = $1`,
-        [itemId, supplierId || null, customerId || null, actor.userId],
+        `UPDATE public.items SET preferred_supplier_id = $2, linked_customer_id = $3, updated_by = $4, updated_at = NOW(),
+                lead_time_days = COALESCE($5::int, lead_time_days) WHERE id = $1`,
+        [itemId, supplierId || null, customerId || null, actor.userId, dto.leadTimeDays ?? null],
       );
       const [saved] = await manager.query(
         `SELECT sup.id AS "supplierId", sup.supplier_code AS "supplierCode", sup.name AS "supplierName",
@@ -256,11 +261,13 @@ export class StoreReorderService implements OnModuleInit {
         itemId,
         preferredSupplier: party(saved.supplierId, saved.supplierCode, saved.supplierName),
         linkedCustomer: party(saved.customerId, saved.customerCode, saved.customerName),
+        leadTimeDays: Number(dto.leadTimeDays ?? item.lead_time_days ?? 0),
       };
       await this.audit(manager, actor, {
         action: 'STORE_ITEM_LINKS_UPDATE', targetType: 'ITEM', targetId: itemId, targetName: item.item_code,
         details: `Store item ${item.item_code}: preferred supplier ${result.preferredSupplier ? label(result.preferredSupplier) : 'none'}, `
-          + `linked customer ${result.linkedCustomer ? label(result.linkedCustomer) : 'none'}.`,
+          + `linked customer ${result.linkedCustomer ? label(result.linkedCustomer) : 'none'}, `
+          + `lead time ${Number(item.lead_time_days ?? 0)} to ${result.leadTimeDays} days.`,
       });
       return result;
     });
@@ -339,7 +346,7 @@ export class StoreReorderService implements OnModuleInit {
               w.id AS "warehouseId", w.warehouse_code AS "warehouseCode", w.name AS "warehouseName",
               d.id AS "divisionId", d.division_code AS "divisionCode", d.name AS "divisionName",
               i.id AS "itemId", i.item_code AS "itemCode", i.name AS "itemName", i.item_type AS "itemType",
-              u.id AS "uomId", u.code AS "uomCode",
+              u.id AS "uomId", u.code AS "uomCode", COALESCE(i.lead_time_days, 0) AS "leadTimeDays",
               COALESCE(bal.on_hand, 0) AS "onHand", COALESCE(bal.reserved, 0) AS reserved,
               l.minimum_stock AS "minimumStock", l.reorder_level AS "reorderLevel", l.maximum_stock AS "maximumStock",
               (SELECT string_agg(trim_scale(ROUND(o.on_hand, 2)) || ' ' || ou.code, ', ' ORDER BY ou.code)
@@ -392,6 +399,7 @@ export class StoreReorderService implements OnModuleInit {
         suggestedQuantity: round(Math.max(0, targetStock - available)),
         preferredSupplier: party(r.supplierId, r.supplierCode, r.supplierName),
         linkedCustomer: party(r.customerId, r.customerCode, r.customerName),
+        leadTimeDays: Number(r.leadTimeDays),
         openOrders: openOrders.get(r.itemId) || [],
         hold: r.cancelled
           ? { type: 'CANCELLED' as const, until: null, reason: r.cancelReason || null }

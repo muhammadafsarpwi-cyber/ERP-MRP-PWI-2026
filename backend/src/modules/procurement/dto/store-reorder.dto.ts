@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min,
   ValidateIf, ValidateNested,
 } from 'class-validator';
 import { IsUUID } from '../../../common/uuid-loose.validator';
@@ -39,6 +39,13 @@ export class UpdateItemLinksDto {
   @ValidateIf((_, value) => value !== null && value !== undefined)
   @IsUUID()
   linkedCustomerId?: string | null;
+
+  /** Whole days from ordering to delivery. 0 means not set; leave out to keep it. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  leadTimeDays?: number;
 }
 
 export class ReorderRequisitionLineDto {

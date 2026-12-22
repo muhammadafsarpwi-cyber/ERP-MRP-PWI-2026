@@ -8,6 +8,20 @@ export const STOCK_LEVEL_LABELS: Record<StockLevelField, string> = {
   minimumStock: 'Minimum Stock', reorderLevel: 'Reorder Level', maximumStock: 'Maximum Stock',
 };
 
+export const LEAD_TIME_LABEL = 'Lead Time (Days)';
+export const MAX_LEAD_TIME_DAYS = 3650;
+
+export const formatLeadTime = (days: number) => (days > 0 ? `${days} ${days === 1 ? 'Day' : 'Days'}` : '—');
+
+/** Today in Pakistan plus the longest lead time, as YYYY-MM-DD. Undefined when no item has a lead time. */
+export function requiredByDate(items: Array<{ leadTimeDays: number }>): string | undefined {
+  const days = Math.max(0, ...items.map((i) => i.leadTimeDays));
+  if (!days) return undefined;
+  const date = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' })}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 /** An item is ordered automatically only when both its trigger and its target are set. 0 means not set. */
 export const hasOrderLevels = (levels: Pick<StockLevels, 'reorderLevel' | 'maximumStock'>) =>
   Number(levels.reorderLevel) > 0 && Number(levels.maximumStock) > 0;

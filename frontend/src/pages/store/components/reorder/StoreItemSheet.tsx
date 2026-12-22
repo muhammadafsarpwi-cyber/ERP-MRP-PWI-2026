@@ -6,7 +6,7 @@ import { SheetCancelButton } from '../../../../components/procurement/SheetClose
 import apiService from '../../../../services/api';
 import StockLevelBar from './StockLevelBar';
 import {
-  STOCK_LEVEL_FIELDS, STOCK_LEVEL_LABELS, stockLevelErrors, suggestedOrderQty, type StockLevelField, type StockLevels,
+  LEAD_TIME_LABEL, MAX_LEAD_TIME_DAYS, STOCK_LEVEL_FIELDS, STOCK_LEVEL_LABELS, stockLevelErrors, suggestedOrderQty, type StockLevelField, type StockLevels,
 } from '../stockLevels/stockLevelModel';
 import { errorText, formatQty, partyLabel, saveItemLinks, type ItemLink, type Parties, type Party } from './reorderData';
 
@@ -31,6 +31,7 @@ interface FormValues {
   minimumStock?: number | null;
   reorderLevel?: number | null;
   maximumStock?: number | null;
+  leadTimeDays?: number | null;
   preferredSupplierId?: string;
   linkedCustomerId?: string;
 }
@@ -69,7 +70,7 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
   const orderQty = suggestedOrderQty(available, levels);
   const [saving, setSaving] = useState(false);
   /** The links the pickers were filled with. Undefined until they are loaded. */
-  const [savedLinks, setSavedLinks] = useState<{ supplierId: string | null; customerId: string | null }>();
+  const [savedLinks, setSavedLinks] = useState<{ supplierId: string | null; customerId: string | null; leadTimeDays: number }>();
 
   // Fill the form when an item is opened. Later refreshes must not overwrite what the user typed.
   useEffect(() => {
@@ -87,8 +88,10 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
   // The links may finish loading after the sheet opens. Fill the pickers once, then leave them to the user.
   useEffect(() => {
     if (!record || !linksReady || savedLinks) return;
-    form.setFieldsValue({ preferredSupplierId: link?.preferredSupplier?.id, linkedCustomerId: link?.linkedCustomer?.id });
-    setSavedLinks({ supplierId: link?.preferredSupplier?.id || null, customerId: link?.linkedCustomer?.id || null });
+    form.setFieldsValue({ preferredSupplierId: link?.preferredSupplier?.id, linkedCustomerId: link?.linkedCustomer?.id, leadTimeDays: link?.leadTimeDays ?? 0 });
+    setSavedLinks({
+      supplierId: link?.preferredSupplier?.id || null, customerId: link?.linkedCustomer?.id || null, leadTimeDays: link?.leadTimeDays ?? 0,
+    });
   }, [record, linksReady, link, savedLinks, form]);
 
   // The levels limit each other, so an edit to one checks all three.
@@ -118,9 +121,11 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
     };
     const supplierId = values.preferredSupplierId || null;
     const customerId = values.linkedCustomerId || null;
+    const leadTimeDays = Number(values.leadTimeDays || 0);
     const linkChanges = savedLinks ? {
       ...(supplierId !== savedLinks.supplierId && { preferredSupplierId: supplierId }),
       ...(customerId !== savedLinks.customerId && { linkedCustomerId: customerId }),
+      ...(leadTimeDays !== savedLinks.leadTimeDays && { leadTimeDays }),
     } : {};
 
     setSaving(true);
@@ -128,14 +133,14 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
       // Links first: they are validated on the server, so a rejected supplier leaves the levels unchanged.
       if (Object.keys(linkChanges).length) {
         onLinkSaved(await saveItemLinks(record.itemId, linkChanges));
-        setSavedLinks({ supplierId, customerId });
+        setSavedLinks({ supplierId, customerId, leadTimeDays });
       }
       if (Object.keys(levelChanges).length) {
         try {
           await apiService.put(`/store/items/${record.itemId}/inline-sync`, { storeId: record.storeId, ...levelChanges });
         } catch (error) {
           const reason = errorText(error, 'Stock levels could not be saved.');
-          throw new Error(Object.keys(linkChanges).length ? `Supplier and customer saved, but the stock levels were not: ${reason}` : reason);
+          throw new Error(Object.keys(linkChanges).length ? `Supplier, customer and lead time saved, but the stock levels were not: ${reason}` : reason);
         }
         onLevelsSaved(record.itemId, {
           ...('locationDetail' in levelChanges && { locationDetail: levels.locationDetail }),
@@ -200,7 +205,13 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
         {level('minimumStock', 'The safety floor. Stock should not fall below it.')}
         {level('reorderLevel', 'Low Stock lists the item at or below this level.')}
         {level('maximumStock', 'Orders are suggested up to this level.')}
-        <Form.Item label="Order Qty"
+        <Form.Item name="leadTimeDays" label={LEAD_TIME_LABEL}
+          extra={savedLinks ? 'From ordering to delivery, for every store. It sets the required date of a requisition.'
+            : 'The lead time could not be loaded. Reload the page to edit it.'}>
+          <InputNumber min={0} max={MAX_LEAD_TIME_DAYS} precision={0} controls={false} addonAfter="Days" disabled={!savedLinks}
+            style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }} />
+        </Form.Item>
+        <Form.Item label="Order Qty" style={{ gridColumn: '1 / -1' }}
           extra={orderQty > 0 ? `Maximum Stock ${formatQty(levels.maximumStock)} less available ${formatQty(available)}.`
             : levels.reorderLevel > 0 && levels.maximumStock > 0
               ? 'No order is needed at the current stock.' : 'Set a Reorder Level and a Maximum Stock to get an order quantity.'}>

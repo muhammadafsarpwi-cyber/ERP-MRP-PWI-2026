@@ -19,7 +19,7 @@ export class BulkStockLevelsController {
   @Post('bulk-stock-levels')
   @RequirePermission('store.item.update')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Set reorder level, target stock and preferred supplier of many store items; validateOnly checks without saving' })
+  @ApiOperation({ summary: 'Set stock levels, lead time and preferred supplier of many store items; validateOnly checks without saving' })
   async bulkStockLevels(@Body() dto: BulkStockLevelsDto, @Req() req: any) {
     const data = await this.service.apply(dto, {
       companyId: resolveScopedCompanyId(req),
