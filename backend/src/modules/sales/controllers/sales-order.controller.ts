@@ -121,6 +121,29 @@ export class SalesOrderController {
     return { success: true, data: overview };
   }
 
+  @Get('month-activity')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('sales.orders.view')
+  @ApiOperation({ summary: 'Opening pending, ordered and dispatched quantities of the current month, per unit' })
+  async getMonthActivity(
+    @Req() req: any,
+    @Query('divisionId') divisionId?: string,
+    @Query('customerId') customerId?: string,
+    @Query('currency') currency?: string,
+    @Query('search') search?: string,
+  ) {
+    const data = await this.service.getMonthActivity({
+      companyId: req.erpUser?.defaultCompanyId,
+      divisionId,
+      customerId,
+      currency,
+      search,
+      allowedDivisionIds: this.divisionScope(req),
+    });
+    return { success: true, data };
+  }
+
   @Get(':id')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()

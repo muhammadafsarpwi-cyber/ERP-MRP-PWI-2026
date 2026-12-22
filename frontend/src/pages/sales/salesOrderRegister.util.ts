@@ -182,6 +182,74 @@ export function summarizeSalesOrderKpis(
   };
 }
 
+// ===================== DIVISION SCOPE =====================
+
+const SPOKE_DIVISION_CODE = 'DIV-001-SPI';
+
+export interface DivisionScope {
+  /** Divisions the user may pick. */
+  options: DivisionOption[];
+  /** The division the register opens on. */
+  defaultId?: string;
+  /** One division only (or none assigned): the filter is fixed and "All divisions" is not offered. */
+  locked: boolean;
+}
+
+/** Opens on Spoke Division where the user has it, otherwise on the first division by code. */
+export function resolveDivisionScope(opts: {
+  unrestricted: boolean;
+  allowed: DivisionOption[];
+  /** The division master, used when an unrestricted user has no list of their own. */
+  master: DivisionOption[];
+  /** Divisions the user's role limits this screen to, if it does. */
+  roleDivisionIds?: string[];
+}): DivisionScope {
+  const own = opts.unrestricted && opts.allowed.length === 0 ? opts.master : opts.allowed;
+  const options = own
+    .filter((d) => !opts.roleDivisionIds || opts.roleDivisionIds.includes(d.id))
+    .sort((a, b) => (a.divisionCode || '').localeCompare(b.divisionCode || ''));
+  const spoke = options.find((d) => (d.divisionCode || '').toUpperCase() === SPOKE_DIVISION_CODE)
+    || options.find((d) => /spoke/i.test(d.name || ''));
+  return { options, defaultId: (spoke || options[0])?.id, locked: options.length === 1 || (options.length === 0 && !opts.unrestricted) };
+}
+
+// ===================== AMOUNT ACCESS =====================
+
+/**
+ * Permissions that open sales amounts to a role other than Administrator or
+ * Director. `finance.journal.view` and `finance.account.view` are left out on
+ * purpose: shop-floor roles hold them too.
+ */
+const AMOUNT_PERMISSIONS = ['sales.orders.view_amounts', 'finance.report.ar'];
+const DIRECTOR_ROLE = /^(managing[ _])?director$/i;
+
+export function canViewSalesAmounts(user: any, permissions: string[], isAdmin: boolean): boolean {
+  if (isAdmin || AMOUNT_PERMISSIONS.some((code) => permissions.includes(code))) return true;
+  const links = [user?.role, ...(Array.isArray(user?.roles) ? user.roles : []), ...(Array.isArray(user?.userRoles) ? user.userRoles : [])];
+  return links.some((link: any) => {
+    if (!link) return false;
+    if (typeof link === 'string') return DIRECTOR_ROLE.test(link.trim());
+    if (link.isActive === false || (link.status && String(link.status).toUpperCase() !== 'ACTIVE')) return false;
+    return [link, link.role].some((r: any) => r && [r.name, r.code, r.roleCode].some((v) => DIRECTOR_ROLE.test(String(v || '').trim())));
+  });
+}
+
+// ===================== THIS MONTH =====================
+
+export interface MonthUnitActivity {
+  uom: string;
+  openingPending: number;
+  orderedThisMonth: number;
+  totalLoad: number;
+  dispatchedThisMonth: number;
+}
+
+export interface MonthActivity {
+  /** YYYY-MM-DD, Pakistan time. */
+  monthStart: string;
+  units: MonthUnitActivity[];
+}
+
 // ===================== STATUS VIEWS =====================
 
 export type StatusView = 'ALL' | 'DRAFT' | 'PROCESSING' | 'DELIVERED' | 'CLOSED' | 'CANCELLED';
@@ -207,6 +275,8 @@ export function buildSalesOrderReport(
     customerName: (order: any) => string;
     division: string;
     period: string;
+    /** False leaves every money column and value total out of the report. */
+    includeAmounts: boolean;
     filters?: string[];
   },
 ): SalesAnalyticsReport {
@@ -234,7 +304,7 @@ export function buildSalesOrderReport(
       const money = (name: string): ReportColumn => ({ title: `${name} (${currency})`, format: 'money', total: 'sum' });
       const columns = [
         ...head, qty('Ordered'), qty('Dispatched'), qty('Balance'), ...(hasShortClosed ? [qty('Closed early')] : []),
-        money('Subtotal'), money('Discount'), money('Tax'), money('Freight'), money('Total'),
+        ...(opts.includeAmounts ? ['Subtotal', 'Discount', 'Tax', 'Freight', 'Total'].map(money) : []),
       ];
       const rows = list.flatMap((o) => {
         const parts = orderQuantities(o, opts.divisions);
@@ -245,7 +315,7 @@ export function buildSalesOrderReport(
         return perUnit.map((b, i): ReportCell[] => [
           o.orderNumber, opts.customerName(o), divisionOf(o, opts.divisions)?.name || '', o.orderDate, o.deliveryDate,
           o.status, b.uom, b.demand, b.delivered, b.remaining, ...(hasShortClosed ? [b.shortClosed || 0] : []),
-          ...[o.subtotal, o.discountAmount, o.taxAmount, o.freightAmount, o.totalAmount]
+          ...(opts.includeAmounts ? [o.subtotal, o.discountAmount, o.taxAmount, o.freightAmount, o.totalAmount] : [])
             .map((v) => (i === 0 ? Number(v || 0) : '')),
         ]);
       });
@@ -262,7 +332,9 @@ export function buildSalesOrderReport(
       `Orders: ${formatNumber(orders.length, 0)}`,
       ...live.uomBuckets.map((b) =>
         `${b.uom}: ${formatNumber(b.demand)} ordered, ${formatNumber(b.delivered)} dispatched, ${formatNumber(b.remaining)} balance${b.shortClosed ? `, ${formatNumber(b.shortClosed)} closed early` : ''}`),
-      ...live.amounts.map((a) => `Order value: ${a.currency} ${formatNumber(a.amount)}`),
+      ...(opts.includeAmounts
+        ? live.amounts.map((a) => `Order value: ${a.currency} ${formatNumber(a.amount)}`)
+        : ['Amounts: hidden']),
       ...(opts.filters || []),
     ],
     sections,

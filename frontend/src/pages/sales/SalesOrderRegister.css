@@ -36,6 +36,35 @@
 .soc-stat-value small { font-size: 14px; font-weight: 600; color: var(--soc-muted); }
 .soc-note { margin-top: 4px; color: var(--soc-muted); }
 
+.soc-label-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 24px; }
+.soc-label-row .soc-note { margin: 0; }
+.soc-masked { letter-spacing: 0.04em; color: var(--soc-muted); }
+.soc-restricted { font-size: var(--soc-fs-sm); font-weight: 600; color: var(--soc-muted); }
+.soc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---------- This month ----------
+   Reads as the sum it is: opening + ordered = load, then what left the gate. */
+.soc-month { margin-bottom: 24px; }
+/* Figures on screen still belong to the previous filters. */
+.soc-month[aria-busy='true'] .soc-flow { opacity: 0.45; }
+.soc-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 40px; margin: 12px 0 0; }
+.soc-flow + .soc-flow { padding-top: 16px; border-top: 1px solid var(--soc-hairline); }
+.soc-flow > div { position: relative; }
+.soc-flow dt {
+  font-size: var(--soc-fs-sm); line-height: 16px; font-weight: 600; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--soc-muted);
+}
+.soc-flow dd { margin: 4px 0 0; font-size: 20px; line-height: 28px; font-weight: 700; overflow-wrap: anywhere; }
+.soc-flow dd small { font-size: 14px; font-weight: 600; color: var(--soc-muted); }
+.soc-flow .soc-flow-share { margin: 0; font-size: var(--soc-fs-sm); line-height: 20px; font-weight: 400; color: var(--soc-muted); }
+.soc-flow > .is-plus::before, .soc-flow > .is-equals::before {
+  position: absolute; inset-inline-start: -28px; bottom: 0; width: 16px; text-align: center;
+  font-size: 20px; line-height: 28px; font-weight: 600; color: var(--soc-muted);
+}
+.soc-flow > .is-plus::before { content: '+'; }
+.soc-flow > .is-equals::before { content: '='; }
+.soc-flow > .is-dispatched { padding-inline-start: 20px; border-inline-start: 3px solid var(--soc-accent); }
+
 /* ---------- Register ---------- */
 .soc-register { overflow: hidden; }
 .soc-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 20px; }
@@ -98,6 +127,8 @@
   .soc-overview { grid-template-columns: 1fr; }
   .soc-chain, .soc-facts { grid-template-columns: 1fr; }
   .soc-chain > div + div { border-inline-start: 0; border-top: 1px solid var(--soc-hairline); }
+  .soc-flow { grid-template-columns: 1fr; padding-inline-start: 28px; }
+  .soc-flow > .is-dispatched { margin-inline-start: -28px; }
 }
 @media (max-width: 576px) {
   .soc-page { padding: 16px; }

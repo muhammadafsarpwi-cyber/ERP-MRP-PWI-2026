@@ -29,11 +29,13 @@ import dayjs from 'dayjs';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import {
-  StatusView, STATUS_VIEWS, buildSalesOrderReport, inStatuses, isCancelled, normalizeSalesUomCode, resolveOrderLineUom,
+  MonthActivity, StatusView, STATUS_VIEWS, buildSalesOrderReport, canViewSalesAmounts, inStatuses, isCancelled,
+  normalizeSalesUomCode, resolveDivisionScope, resolveOrderLineUom,
   summarizeSalesOrderKpis,
 } from './salesOrderRegister.util';
 import {
-  OrderItemsTable, OrderStatusTag, QuantityCell, SalesOrderDetail, SalesOrderOverview, SocNumberCell, StatusPills,
+  Amount, AmountAccess, MonthActivityStrip, OrderItemsTable, OrderStatusTag, QuantityCell, SalesOrderDetail,
+  SalesOrderOverview, SocNumberCell, StatusPills,
   formatOrderDate, useSocVars,
 } from './SalesOrderRegisterParts';
 import {
@@ -140,6 +142,8 @@ interface OrderFilters {
   dateTo?: string;
 }
 const NO_FILTERS: OrderFilters = {};
+/** Select value for "All divisions"; the filter itself stores no division. */
+const ALL_DIVISIONS = 'ALL';
 
 /** Query parameters for everything but the status, which the pills also control. */
 const filterParams = ({ status: _status, ...rest }: OrderFilters): Record<string, string> =>
@@ -380,7 +384,9 @@ export function computeOrderChanges(
 
 const SalesOrderManagement: React.FC = () => {
   const { message, modal } = App.useApp();
-  const { can, canAny, isAdmin } = usePermission();
+  const {
+    can, isAdmin, user, permissions, isLoaded, divisionsUnrestricted, allowedDivisions, permissionDivisionScopes,
+  } = usePermission();
   const navigate = useNavigate();
   const canCreate = can('sales.orders.create');
   const canUpdate = can('sales.orders.update');
@@ -391,7 +397,7 @@ const SalesOrderManagement: React.FC = () => {
   const canRevertDelivery = can('sales.orders.revert_delivery');
 
   const [data, setData] = useState<SalesOrder[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -410,6 +416,18 @@ const SalesOrderManagement: React.FC = () => {
   const [matching, setMatching] = useState<SalesOrder[]>([]);
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [summaryFailed, setSummaryFailed] = useState(false);
+  const [monthActivity, setMonthActivity] = useState<MonthActivity | null>(null);
+  const [monthLoading, setMonthLoading] = useState(true);
+  const [monthFailed, setMonthFailed] = useState(false);
+
+  // Amounts start masked on every visit; the choice is never stored.
+  const amountsAllowed = canViewSalesAmounts(user, permissions || [], isAdmin);
+  const [amountsShown, setAmountsShown] = useState(false);
+  const amounts: AmountAccess = {
+    allowed: amountsAllowed,
+    visible: amountsAllowed && amountsShown,
+    onToggle: () => setAmountsShown((shown) => !shown),
+  };
   const socVars = useSocVars();
 
   // Modals
@@ -435,6 +453,7 @@ const SalesOrderManagement: React.FC = () => {
   const [customers, setCustomers] = useState<Array<{ id: string; name?: string; companyName?: string; contactPerson?: string; customerCode?: string; divisionId?: string | null }>>([]);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string }>>([]);
   const [divisions, setDivisions] = useState<Array<{ id: string; divisionCode: string; name: string }>>([]);
+  const [divisionsLoaded, setDivisionsLoaded] = useState(false);
   const [sections, setSections] = useState<Array<{ id: string; name: string; sectionCode?: string; divisionId?: string }>>([]);
   const { token } = theme.useToken();
   const [selectedDivision, setSelectedDivision] = useState<string | undefined>(undefined);
@@ -610,6 +629,7 @@ const SalesOrderManagement: React.FC = () => {
         const list = divRes.data || divRes;
         setDivisions(Array.isArray(list) ? list.filter((d: any) => d.status === 'ACTIVE' || d.isActive !== false) : []);
       } catch { /* ignore */ }
+      setDivisionsLoaded(true);
       try {
         const secRes = await apiService.get<any>('/sections', { limit: 100 });
         const list = secRes.data || secRes;
@@ -628,12 +648,51 @@ const SalesOrderManagement: React.FC = () => {
     [applied.status, statusView],
   );
 
+  const divisionScope = useMemo(() => resolveDivisionScope({
+    unrestricted: divisionsUnrestricted !== false,
+    allowed: allowedDivisions || [],
+    master: divisions,
+    roleDivisionIds: permissionDivisionScopes?.['sales.orders.view'],
+  }), [divisionsUnrestricted, allowedDivisions, divisions, permissionDivisionScopes]);
+  const defaultFilters = useMemo<OrderFilters>(
+    () => (divisionScope.defaultId ? { divisionId: divisionScope.defaultId } : NO_FILTERS),
+    [divisionScope.defaultId],
+  );
+
+  // Nothing is queried until the user's divisions are known. A different user, or
+  // a changed scope, starts over: default division, no other filters, amounts masked.
+  const scopeKnown = isLoaded !== false && (divisionsUnrestricted === false || (allowedDivisions || []).length > 0 || divisionsLoaded);
+  const divisionLabel = divisionScope.options.find((d) => d.id === applied.divisionId)?.name
+    || (divisionScope.locked ? 'No division assigned' : 'All divisions');
+  const scopeKey = scopeKnown
+    ? [user?.id, divisionScope.defaultId, ...divisionScope.options.map((d) => d.id)].join('|')
+    : null;
+  const [activeScopeKey, setActiveScopeKey] = useState<string | null>(null);
+  const scopeReady = scopeKey !== null && activeScopeKey === scopeKey;
+  useEffect(() => {
+    if (scopeKey === null || scopeKey === activeScopeKey) return;
+    setActiveScopeKey(scopeKey);
+    setDraft(defaultFilters);
+    setApplied(defaultFilters);
+    setSearchText('');
+    setStatusView('ALL');
+    setPage(1);
+    setData([]);
+    setTotal(0);
+    setMatching([]);
+    setMonthActivity(null);
+    setAmountsShown(false);
+    setDetailVisible(false);
+  }, [scopeKey, activeScopeKey, defaultFilters]);
+
   // Responses can arrive out of order; only the latest request of each kind counts.
   const pageRequest = useRef(0);
   const summaryRequest = useRef(0);
+  const monthRequest = useRef(0);
 
   const loadPage = useCallback(async () => {
     const request = ++pageRequest.current;
+    if (!scopeReady) return;
     setLoading(true);
     try {
       const response = await apiService.get<{ data: SalesOrder[]; total: number }>('/sales/orders', {
@@ -658,11 +717,12 @@ const SalesOrderManagement: React.FC = () => {
     } finally {
       if (request === pageRequest.current) setLoading(false);
     }
-  }, [applied, statuses, page, pageSize, sortBy, sortOrder, message]);
+  }, [scopeReady, applied, statuses, page, pageSize, sortBy, sortOrder, message]);
 
   /** Every order matching the filters, whatever its status: the totals, the pill counts and the exports need all pages. */
   const loadSummary = useCallback(async () => {
     const request = ++summaryRequest.current;
+    if (!scopeReady) return;
     setSummaryLoading(true);
     try {
       const all: SalesOrder[] = [];
@@ -685,15 +745,41 @@ const SalesOrderManagement: React.FC = () => {
     } finally {
       if (request === summaryRequest.current) setSummaryLoading(false);
     }
-  }, [applied]);
+  }, [scopeReady, applied]);
+
+  /** The month is fixed, so the status and order-date filters do not apply to it. */
+  const { divisionId: monthDivision, customerId: monthCustomer, currency: monthCurrency, search: monthSearch } = applied;
+  const loadMonthActivity = useCallback(async () => {
+    const request = ++monthRequest.current;
+    if (!scopeReady) return;
+    setMonthLoading(true);
+    try {
+      const response = await apiService.get<{ data: MonthActivity }>('/sales/orders/month-activity', filterParams({
+        divisionId: monthDivision, customerId: monthCustomer, currency: monthCurrency, search: monthSearch,
+      }));
+      if (request !== monthRequest.current) return;
+      if (!Array.isArray(response?.data?.units)) throw new Error('Unexpected month activity response');
+      setMonthActivity(response.data);
+      setMonthFailed(false);
+    } catch {
+      if (request === monthRequest.current) {
+        setMonthActivity(null);
+        setMonthFailed(true);
+      }
+    } finally {
+      if (request === monthRequest.current) setMonthLoading(false);
+    }
+  }, [scopeReady, monthDivision, monthCustomer, monthCurrency, monthSearch]);
 
   const fetchData = useCallback(() => {
     void loadPage();
     void loadSummary();
-  }, [loadPage, loadSummary]);
+    void loadMonthActivity();
+  }, [loadPage, loadSummary, loadMonthActivity]);
 
   useEffect(() => { void loadPage(); }, [loadPage]);
   useEffect(() => { void loadSummary(); }, [loadSummary]);
+  useEffect(() => { void loadMonthActivity(); }, [loadMonthActivity]);
 
   // Global header tab refresh
   useEffect(() => {
@@ -732,12 +818,12 @@ const SalesOrderManagement: React.FC = () => {
   );
 
   const activeFilterCount = [
-    applied.divisionId, applied.currency, applied.customerId, applied.status, applied.dateFrom || applied.dateTo,
+    applied.divisionId !== defaultFilters.divisionId, applied.currency, applied.customerId, applied.status, applied.dateFrom || applied.dateTo,
   ].filter(Boolean).length;
 
   const applyFilters = (next: OrderFilters) => {
     if (next.status) setStatusView('ALL');
-    setApplied(next);
+    setApplied(divisionScope.locked ? { ...next, divisionId: divisionScope.defaultId } : next);
     setPage(1);
   };
 
@@ -756,9 +842,9 @@ const SalesOrderManagement: React.FC = () => {
 
   const handleClearAll = () => {
     setStatusView('ALL');
-    setDraft(NO_FILTERS);
+    setDraft(defaultFilters);
     setSearchText('');
-    applyFilters(NO_FILTERS);
+    applyFilters(defaultFilters);
   };
 
   /** Excel, PDF and Print View share one report covering every matching order, not just this page. */
@@ -771,15 +857,16 @@ const SalesOrderManagement: React.FC = () => {
       message.error('The full order list could not be loaded, so the report would be incomplete. Refresh and try again.');
       return;
     }
-    const division = divisions.find((d) => d.id === applied.divisionId);
+    const division = divisionScope.options.find((d) => d.id === applied.divisionId);
     const customer = customers.find((c) => c.id === applied.customerId);
     const report = buildSalesOrderReport(selectedOrders, {
       divisions,
       customerName: getCustomerDisplayName,
-      division: division ? `${division.name} (${division.divisionCode})` : 'All divisions',
+      division: division ? `${division.name} (${division.divisionCode})` : divisionLabel,
       period: applied.dateFrom || applied.dateTo
         ? `${applied.dateFrom ? formatOrderDate(applied.dateFrom) : 'Start'} to ${applied.dateTo ? formatOrderDate(applied.dateTo) : 'today'}`
         : 'All dates',
+      includeAmounts: amounts.visible,
       filters: [
         statuses.length > 0 ? `Status: ${statuses.join(', ')}` : '',
         customer ? `Customer: ${customer.companyName || customer.name}` : '',
@@ -788,7 +875,7 @@ const SalesOrderManagement: React.FC = () => {
       ].filter(Boolean),
     });
     if (!output(report)) message.warning('No orders to export');
-  }, [summaryLoading, summaryFailed, divisions, customers, applied, selectedOrders, statuses, getCustomerDisplayName, message]);
+  }, [summaryLoading, summaryFailed, divisions, divisionScope, divisionLabel, customers, applied, selectedOrders, statuses, amounts.visible, getCustomerDisplayName, message]);
 
   const handleCreate = useCallback(async () => {
     setEditingItem(null);
@@ -1705,13 +1792,14 @@ const SalesOrderManagement: React.FC = () => {
       key: 'amounts',
       width: 138,
       align: 'right',
-      sorter: true,
+      // Sorting by a hidden amount would still rank the orders by value.
+      sorter: amountsAllowed,
       sortOrder: antdSortOrderFor('totalAmount'),
       render: (_, record) => (
         <div className="soc-cell">
-          <strong>{record.currency || 'PKR'} {formatNumber(record.totalAmount || 0)}</strong>
-          {Number(record.discountAmount || 0) > 0 && <small>Discount {formatNumber(record.discountAmount)}</small>}
-          {Number(record.taxAmount || 0) > 0 && <small>Tax {formatNumber(record.taxAmount)}</small>}
+          <strong><Amount currency={record.currency || 'PKR'} value={record.totalAmount} visible={amounts.visible} /></strong>
+          {amounts.visible && Number(record.discountAmount || 0) > 0 && <small>Discount {formatNumber(record.discountAmount)}</small>}
+          {amounts.visible && Number(record.taxAmount || 0) > 0 && <small>Tax {formatNumber(record.taxAmount)}</small>}
         </div>
       ),
     },
@@ -1757,9 +1845,13 @@ const SalesOrderManagement: React.FC = () => {
 
   return (
     <div className="soc soc-page" style={socVars}>
-      <p className="soc-intro">Customer orders and what is still owed to each customer</p>
+      <p className="soc-intro">
+        <strong>{scopeReady ? `${divisionLabel}:` : 'Loading division:'}</strong>
+        {' '}customer orders and what is still owed
+      </p>
 
-      <SalesOrderOverview summary={kpiMetrics} loading={summaryLoading} failed={summaryFailed} cancelledLeftOut={cancelledLeftOut} />
+      <SalesOrderOverview summary={kpiMetrics} loading={summaryLoading} failed={summaryFailed} cancelledLeftOut={cancelledLeftOut} amounts={amounts} />
+      <MonthActivityStrip activity={monthActivity} loading={monthLoading} failed={monthFailed} />
 
       <section className="soc-card soc-register" aria-label="Order register">
         <div className="soc-toolbar">
@@ -1787,11 +1879,16 @@ const SalesOrderManagement: React.FC = () => {
               <label>
                 <span className="soc-label">Division</span>
                 <Select
-                  placeholder="All divisions"
-                  allowClear
-                  value={draft.divisionId}
-                  onChange={(divisionId) => setDraft((d) => ({ ...d, divisionId, customerId: undefined }))}
-                  options={divisions.map((d) => ({ value: d.id, label: `${d.name} (${d.divisionCode})` }))}
+                  disabled={divisionScope.locked}
+                  placeholder="No division assigned"
+                  value={draft.divisionId || (divisionScope.locked ? undefined : ALL_DIVISIONS)}
+                  onChange={(value) => setDraft((d) => ({
+                    ...d, divisionId: value === ALL_DIVISIONS ? undefined : value, customerId: undefined,
+                  }))}
+                  options={[
+                    ...divisionScope.options.map((d) => ({ value: d.id, label: `${d.name} (${d.divisionCode})` })),
+                    ...(divisionScope.locked ? [] : [{ value: ALL_DIVISIONS, label: 'All divisions' }]),
+                  ]}
                 />
               </label>
               <label>
@@ -2000,7 +2097,7 @@ const SalesOrderManagement: React.FC = () => {
         width={1020}
       >
         {detailItem && (
-          <SalesOrderDetail order={detailItem} customer={getCustomerDisplayName(detailItem)} divisions={divisions} />
+          <SalesOrderDetail order={detailItem} customer={getCustomerDisplayName(detailItem)} divisions={divisions} amounts={amounts} />
         )}
       </DraggableResizableModal>
 

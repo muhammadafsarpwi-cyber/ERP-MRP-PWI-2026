@@ -40,6 +40,7 @@ import {
   recomputeSocFulfilment,
   socLineTaxRate,
 } from './soc-fulfilment.util';
+import { SocMonthActivity, SocMonthFilter, loadSocMonthActivity } from './soc-month-activity.util';
 import { documentNumberSqlPattern, documentNumberStem, formatDocumentNumber, loadDocumentNumberRule } from '../../../common/utils/document-number.util';
 
 const round4 = (n: number) => Math.round((Number(n) || 0) * 10000) / 10000;
@@ -1922,6 +1923,12 @@ export class SalesOrderService implements OnModuleInit {
       .getRawOne();
     const maxNum = Number(result?.maxNum || result?.maxnum || 0);
     return formatDocumentNumber(prefix, maxNum + 1, rule);
+  }
+
+  /** This month's opening pending, new orders and dispatches, per unit. */
+  async getMonthActivity(filter: SocMonthFilter): Promise<SocMonthActivity> {
+    if (filter.divisionId) assertDivisionInScope(filter.divisionId, filter.allowedDivisionIds);
+    return loadSocMonthActivity(this.repo.manager, filter);
   }
 
   /**
