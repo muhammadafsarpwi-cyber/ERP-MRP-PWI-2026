@@ -36,6 +36,7 @@ import apiService from '../../services/api';
 import { LoadingState } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
 import { label, OrgOption } from './jobCards.types';
+import { formatHoursMinutes } from './machineShiftPlan';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { JobCardCreate } from './JobCardCreate';
 import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
@@ -122,16 +123,7 @@ const USER_PERMISSIONS = {
 
 const formatDuration = (minutes: number | null | undefined): string => {
   if (minutes === null || minutes === undefined || minutes < 0) return 'Insufficient data';
-  if (minutes === 0) return '0m';
-  const d = Math.floor(minutes / 1440);
-  const rem = minutes % 1440;
-  const h = Math.floor(rem / 60);
-  const m = rem % 60;
-  const parts: string[] = [];
-  if (d > 0) parts.push(`${d}d`);
-  if (h > 0) parts.push(`${h}h`);
-  if (m > 0) parts.push(`${m}m`);
-  return parts.join(' ') || '0m';
+  return formatHoursMinutes(minutes);
 };
 
 const metricValue = (minutes: number | null | undefined): string => {

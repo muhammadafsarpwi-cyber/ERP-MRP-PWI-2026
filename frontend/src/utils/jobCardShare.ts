@@ -59,10 +59,7 @@ function formatDuration(minutes?: number): string {
   if (minutes < 60) return `${minutes}m`;
   const hrs = Math.floor(minutes / 60);
   const mins = minutes % 60;
-  if (hrs < 24) return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
-  const days = Math.floor(hrs / 24);
-  const remHrs = hrs % 24;
-  return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`;
+  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
 }
 
 export function buildJobCardWhatsAppMessage(card: JobCardShareData): string {

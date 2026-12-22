@@ -8,6 +8,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import apiService from '../../services/api';
+import { formatHoursMinutes } from './machineShiftPlan';
 
 const { Text } = Typography;
 
@@ -47,11 +48,7 @@ const hours = (min: number | null | undefined): number | null =>
 
 const fmtDuration = (min: number | null | undefined): string => {
   if (min === null || min === undefined) return 'No data';
-  if (min === 0) return '0m';
-  const d = Math.floor(min / 1440);
-  const h = Math.floor((min % 1440) / 60);
-  const m = Math.round(min % 60);
-  return [d ? `${d}d` : '', h ? `${h}h` : '', m && !d ? `${m}m` : ''].filter(Boolean).join(' ') || '0m';
+  return formatHoursMinutes(min);
 };
 const fmtMoney = (v: number | null | undefined): string =>
   v === null || v === undefined ? 'No data' : `Rs. ${Math.round(v).toLocaleString('en-PK')}`;
