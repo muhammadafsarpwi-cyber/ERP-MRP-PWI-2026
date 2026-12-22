@@ -3,7 +3,7 @@ import { Alert, App, Button, Card, Dropdown, Empty, InputNumber, Space, Table, T
 import type { ColumnsType } from 'antd/es/table';
 import {
   ApartmentOutlined, DownOutlined, FileAddOutlined, FileExcelOutlined, FilePdfOutlined, PrinterOutlined, ReloadOutlined, ShopOutlined,
-  StockOutlined, TeamOutlined, UserOutlined,
+  StockOutlined, TeamOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
@@ -14,6 +14,7 @@ import { tabSessionCache } from '../../../../services/tabSessionCache';
 import { useUserStore } from '../../../../store/userStore';
 import type { StoreRequisitionDraft } from '../../../procurement/PurchaseRequisitionManagement';
 import StoreFilterBar, { type StoreFilterValues } from '../StoreFilterBar';
+import type { LowStockViewProps } from '../../LowStockQueue';
 import PartyBadges from './PartyBadges';
 import PillSwitch from './PillSwitch';
 import StockLevelBar from './StockLevelBar';
@@ -25,16 +26,15 @@ import { downloadReorderExcel, downloadReorderPdf, printReorder } from './reorde
 
 type View = 'TO_ORDER' | 'ON_ORDER' | 'ALL';
 interface StoreOption { id: string; storeCode: string; storeName: string; divisionId?: string | null; status?: string }
-interface DivisionOption { id: string; name: string }
 
 /** Selections and typed quantities of the other stores, kept while a requisition form is open. */
-interface PendingOrder { keys: React.Key[]; edited: Record<string, number | null> }
+interface PendingOrder { scopeKey: string; keys: React.Key[]; edited: Record<string, number | null> }
 const PENDING_KEY = '/store/low-stock';
 
 const inView = (row: ReorderRow, view: View) => view === 'ALL'
   || (view === 'ON_ORDER' ? row.openOrders.length > 0 : row.openOrders.length === 0 && !row.hold);
 
-export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.ReactNode }) {
+export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisionId, locked, scopeKey }: LowStockViewProps) {
   const { token } = theme.useToken();
   const { message, modal } = App.useApp();
   const navigate = useNavigate();
@@ -45,17 +45,19 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
   const [itemsWithoutLevel, setItemsWithoutLevel] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [filters, setFilters] = useState<StoreFilterValues>({});
+  const [filters, setFilters] = useState<StoreFilterValues>({ divisionId: initialDivisionId });
   const [search, setSearch] = useState('');
   const [view, setView] = useState<View>('TO_ORDER');
-  const [pending] = useState(() => tabSessionCache.get<PendingOrder>(PENDING_KEY));
+  const [pending] = useState(() => {
+    const saved = tabSessionCache.get<PendingOrder>(PENDING_KEY);
+    return saved?.scopeKey === scopeKey ? saved : undefined;
+  });
   useEffect(() => { tabSessionCache.remove(PENDING_KEY); }, []);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>(pending?.keys ?? []);
   /** Edited order quantities. A row that is not here uses its suggested quantity. */
   const [edited, setEdited] = useState<Record<string, number | null>>(pending?.edited ?? {});
 
   const [stores, setStores] = useState<StoreOption[]>([]);
-  const [divisions, setDivisions] = useState<DivisionOption[]>([]);
   const [parties, setParties] = useState<Parties>({ suppliers: [], customers: [] });
   const [partiesReady, setPartiesReady] = useState(false);
 
@@ -63,9 +65,6 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
     apiService.get<StoreOption[]>('/store/stores')
       .then((res) => setStores((Array.isArray(res) ? res : []).filter((s) => !s.status || s.status === 'ACTIVE')))
       .catch(() => setStores([]));
-    apiService.get<{ data: DivisionOption[] }>('/divisions', { limit: 100, status: 'ACTIVE' })
-      .then((res) => setDivisions(res?.data || []))
-      .catch(() => setDivisions([]));
     fetchParties().then(setParties)
       .catch(() => message.warning('Supplier and customer names could not be loaded. Items will open for quotation.'))
       .finally(() => setPartiesReady(true));
@@ -155,6 +154,7 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
     };
     const moved = new Set<React.Key>(list.map((r) => r.key));
     tabSessionCache.set(PENDING_KEY, {
+      scopeKey,
       keys: selectedKeys.filter((key) => !moved.has(key)),
       edited: Object.fromEntries(Object.entries(edited).filter(([key]) => !moved.has(key))),
     });
@@ -170,7 +170,6 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
       filters.divisionId && `Division: ${divisions.find((d) => d.id === filters.divisionId)?.name || filters.divisionId}`,
       filters.storeId && `Store: ${stores.find((s) => s.id === filters.storeId)?.storeName || filters.storeId}`,
       filters.supplierId && `Supplier: ${party(parties.suppliers, filters.supplierId, 'No preferred supplier')}`,
-      filters.customerId && `Customer: ${party(parties.customers, filters.customerId, 'No linked customer')}`,
       search && `Search: ${search}`,
       `View: ${{ TO_ORDER: 'To Order', ON_ORDER: 'On Order', ALL: 'All Low Stock' }[view]}`,
     ].filter(Boolean).join(' | ');
@@ -298,11 +297,13 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
             fields={[
               {
                 key: 'divisionId', label: 'Division', icon: <ApartmentOutlined />, allLabel: 'All Divisions', clears: ['storeId'],
+                required: locked, disabled: locked,
                 options: divisions.map((d) => ({ value: d.id, label: d.name })), value: filters.divisionId,
               },
               {
                 key: 'storeId', label: 'Store', icon: <ShopOutlined />, allLabel: 'All Stores',
-                options: (draft) => stores.filter((s) => !draft.divisionId || !s.divisionId || s.divisionId === draft.divisionId)
+                options: (draft) => stores.filter((s) => !s.divisionId || (draft.divisionId
+                  ? s.divisionId === draft.divisionId : divisions.some(d => d.id === s.divisionId)))
                   .map((s) => ({ value: s.id, label: `${s.storeName} · [${s.storeCode}]` })),
                 value: filters.storeId,
               },
@@ -312,18 +313,13 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
                   ...parties.suppliers.map((p) => ({ value: p.id, label: partyLabel(p) }))],
                 value: filters.supplierId,
               },
-              {
-                key: 'customerId', label: 'Linked Customer', icon: <UserOutlined />, allLabel: 'All Customers',
-                options: [{ value: UNLINKED, label: 'No linked customer' },
-                  ...parties.customers.map((p) => ({ value: p.id, label: partyLabel(p) }))],
-                value: filters.customerId,
-              },
             ]}
             search={{ label: 'Search', placeholder: 'Item, code, supplier or document', value: search }}
             onApply={(values, text) => {
               setSearch(text);
               // Search works on the loaded rows. Only a changed filter asks the server again.
-              if (JSON.stringify(values) !== JSON.stringify(filters)) setFilters(values);
+              const next = locked ? { ...values, divisionId: initialDivisionId } : values;
+              if (JSON.stringify(next) !== JSON.stringify(filters)) setFilters(next);
             }}
           />
 

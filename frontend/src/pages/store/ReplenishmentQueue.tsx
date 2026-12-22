@@ -40,6 +40,7 @@ import { usePermission } from '../../hooks/usePermission';
 import PageHeader from '../../components/shared/PageHeader';
 import StoreExportButtons from './components/StoreExportButtons';
 import StoreFilterBar from './components/StoreFilterBar';
+import type { LowStockViewProps } from './LowStockQueue';
 import type { StoreRequisitionDraft } from '../procurement/PurchaseRequisitionManagement';
 
 interface Kpi {
@@ -102,6 +103,7 @@ interface ReplenishmentRow {
 }
 
 interface StoreOption {
+  divisionId?: string | null;
   id: string;
   storeCode: string;
   storeName: string;
@@ -150,7 +152,7 @@ function sameDestination(first: ReplenishmentRow, second: ReplenishmentRow): boo
 }
 
 /** Automatic replenishment requests raised by the replenishment check. */
-const ReplenishmentQueue: React.FC<{ viewSwitch?: React.ReactNode }> = ({ viewSwitch }) => {
+const ReplenishmentQueue: React.FC<LowStockViewProps> = ({ viewSwitch, divisions, initialDivisionId, locked }) => {
   const { token } = theme.useToken();
   const { can } = usePermission();
   const { message } = App.useApp();
@@ -171,9 +173,8 @@ const ReplenishmentQueue: React.FC<{ viewSwitch?: React.ReactNode }> = ({ viewSw
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<string | undefined>();
   const [storeId, setStoreId] = useState<string | undefined>();
-  const [divisionId, setDivisionId] = useState<string | undefined>();
+  const [divisionId, setDivisionId] = useState<string | undefined>(initialDivisionId);
   const [stores, setStores] = useState<StoreOption[]>([]);
-  const [divisions, setDivisions] = useState<Array<{ id: string; name: string; divisionCode?: string }>>([]);
 
   const [adjustRow, setAdjustRow] = useState<ReplenishmentRow | null>(null);
   const [deferRow, setDeferRow] = useState<ReplenishmentRow | null>(null);
@@ -189,22 +190,16 @@ const ReplenishmentQueue: React.FC<{ viewSwitch?: React.ReactNode }> = ({ viewSw
     } catch {
       setStores([]);
     }
-    try {
-      const divRes = await apiService.get<{ data: Array<{ id: string; name: string; divisionCode?: string }> }>('/divisions', { limit: 100, status: 'ACTIVE' });
-      setDivisions(divRes.data || []);
-    } catch {
-      setDivisions([]);
-    }
   }, []);
 
   const loadKpis = useCallback(async () => {
     try {
-      const res = await apiService.get<{ kpis: Kpi[] }>('/store/replenishment/kpis');
+      const res = await apiService.get<{ kpis: Kpi[] }>('/store/replenishment/kpis', { divisionId });
       setKpis(res.kpis || []);
     } catch {
       setKpis([]);
     }
-  }, []);
+  }, [divisionId]);
 
   const fetchQueue = useCallback(
     async (pageNum: number = 1) => {
@@ -668,7 +663,9 @@ const ReplenishmentQueue: React.FC<{ viewSwitch?: React.ReactNode }> = ({ viewSw
               label: 'Store',
               icon: <ShopOutlined />,
               allLabel: 'All Stores',
-              options: stores.map((st) => ({ value: st.id, label: `${st.storeCode} - ${st.storeName}` })),
+              options: draft => stores.filter(st => !st.divisionId || (draft.divisionId
+                ? st.divisionId === draft.divisionId : divisions.some(d => d.id === st.divisionId)))
+                .map((st) => ({ value: st.id, label: `${st.storeCode} - ${st.storeName}` })),
               value: storeId,
             },
             {
@@ -676,6 +673,7 @@ const ReplenishmentQueue: React.FC<{ viewSwitch?: React.ReactNode }> = ({ viewSw
               label: 'Division',
               icon: <ApartmentOutlined />,
               allLabel: 'All Divisions',
+              required: locked, disabled: locked, clears: ['storeId'],
               options: divisions.map((d) => ({ value: d.id, label: d.name })),
               value: divisionId,
             },
@@ -684,7 +682,7 @@ const ReplenishmentQueue: React.FC<{ viewSwitch?: React.ReactNode }> = ({ viewSw
           onApply={(values, text) => {
             setStatus(values.status);
             setStoreId(values.storeId);
-            setDivisionId(values.divisionId);
+            setDivisionId(locked ? initialDivisionId : values.divisionId);
             setSearch(text);
           }}
           extraRight={
