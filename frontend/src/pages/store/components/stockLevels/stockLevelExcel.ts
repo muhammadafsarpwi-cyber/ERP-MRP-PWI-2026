@@ -1,6 +1,7 @@
 import apiService from '../../../../services/api';
 import { buildZipUint8Array, parseOpeningStockFile } from '../../../../utils/openingStockSpreadsheet';
 import { triggerDownloadBlob } from '../../../../utils/storeIssueExport';
+import { hasOrderLevels, suggestedOrderQty } from './stockLevelModel';
 
 // ==================== STATUS ====================
 
@@ -8,7 +9,7 @@ export type StockLevelStatus = 'ALL' | 'MISSING' | 'CONFIGURED';
 
 export const STOCK_LEVEL_STATUS_LABELS: Record<StockLevelStatus, string> = {
   ALL: 'All Items',
-  MISSING: 'Missing Reorder / Target',
+  MISSING: 'Missing Reorder / Maximum',
   CONFIGURED: 'Configured',
 };
 
@@ -17,7 +18,7 @@ interface Levels { reorderLevel: number; maximumStock: number; status: string }
 /** Missing counts active items only. An inactive item without levels needs no attention. */
 export function matchesStockLevelStatus(item: Levels, status: StockLevelStatus): boolean {
   if (status === 'ALL') return true;
-  const configured = Number(item.reorderLevel) > 0 && Number(item.maximumStock) > 0;
+  const configured = hasOrderLevels(item);
   return status === 'CONFIGURED' ? configured : !configured && item.status === 'ACTIVE';
 }
 
@@ -29,12 +30,14 @@ export interface StockLevelExportRow {
   division: string;
   uom: string;
   availableStock: number;
+  minimumStock: number;
   reorderLevel: number;
-  targetStock: number;
+  maximumStock: number;
   supplierCode: string;
 }
 
-const HEADERS = ['Item Code', 'Item Name', 'Division', 'UOM', 'Available Stock', 'Reorder Level', 'Target / Max Stock', 'Preferred Supplier Code'];
+const HEADERS = ['Item Code', 'Item Name', 'Division', 'UOM', 'Available Stock', 'Minimum Stock', 'Reorder Level',
+  'Maximum Stock', 'Order Qty', 'Preferred Supplier Code'];
 
 const escapeXml = (value: string) => value.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -48,7 +51,8 @@ const fileStamp = () => new Intl.DateTimeFormat('sv-SE', {
 
 /**
  * Template for the import below: one header row, then one row per item. Only the
- * last three columns can be edited in Excel. A level that is not set is left blank.
+ * three levels and the supplier code can be edited in Excel. A level that is not set
+ * is left blank. Order Qty is a formula, so it follows the levels as they are typed.
  */
 export function buildStockLevelsXlsx(rows: StockLevelExportRow[]): Uint8Array {
   const ns = 'http://schemas.openxmlformats.org/';
@@ -62,10 +66,16 @@ export function buildStockLevelsXlsx(rows: StockLevelExportRow[]): Uint8Array {
   const number = (value: number, style: number) => `<c s="${style}"><v>${value}</v></c>`;
   const level = (value: number) => (value > 0 ? number(value, STYLE.numberInput) : `<c s="${STYLE.numberInput}"/>`);
 
+  // The rule of suggestedOrderQty: E is Available Stock, G the Reorder Level and H the Maximum Stock.
+  const orderQty = (r: StockLevelExportRow, row: number) =>
+    `<c s="${STYLE.number}"><f>IF(AND(G${row}&gt;0,H${row}&gt;0,E${row}&lt;=G${row}),MAX(0,H${row}-E${row}),0)</f>`
+    + `<v>${suggestedOrderQty(r.availableStock, r)}</v></c>`;
+
   const last = rows.length + 1;
-  const body = rows.map((r) => `<row>${[
+  const body = rows.map((r, i) => `<row>${[
     text(r.itemCode, STYLE.text), text(r.itemName, STYLE.text), text(r.division, STYLE.text), text(r.uom, STYLE.text),
-    number(r.availableStock, STYLE.number), level(r.reorderLevel), level(r.targetStock), text(r.supplierCode, STYLE.textInput),
+    number(r.availableStock, STYLE.number), level(r.minimumStock), level(r.reorderLevel), level(r.maximumStock),
+    orderQty(r, i + 2), text(r.supplierCode, STYLE.textInput),
   ].join('')}</row>`).join('');
 
   const contents = rows.map((r) => [r.itemCode, r.itemName, r.division, r.uom]);
@@ -73,7 +83,7 @@ export function buildStockLevelsXlsx(rows: StockLevelExportRow[]): Uint8Array {
     Math.min(60, contents.reduce((width, row) => Math.max(width, row[i]?.length ?? 0), header.length) + 4));
 
   const rule = (column: string, minimum: string, message: string) =>
-    `<dataValidation type="decimal" operator="greaterThanOrEqual" allowBlank="1" showErrorMessage="1" errorTitle="${HEADERS[column === 'F' ? 5 : 6]}" `
+    `<dataValidation type="decimal" operator="greaterThanOrEqual" allowBlank="1" showErrorMessage="1" errorTitle="${HEADERS[column.charCodeAt(0) - 65]}" `
     + `error="${message}" sqref="${column}2:${column}${last}"><formula1>${minimum}</formula1></dataValidation>`;
 
   const relation = (id: string, kind: string, target: string) => `<Relationship Id="${id}" Type="${rel}/${kind}" Target="${target}"/>`;
@@ -102,8 +112,9 @@ export function buildStockLevelsXlsx(rows: StockLevelExportRow[]): Uint8Array {
       + `<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`
       + `<sheetData><row>${HEADERS.map((h) => text(h, STYLE.header)).join('')}</row>${body}</sheetData>`
       + '<sheetProtection sheet="1" formatCells="0" formatColumns="0" formatRows="0" autoFilter="0"/>'
-      + `<autoFilter ref="A1:H${last}"/>`
-      + `<dataValidations count="2">${rule('F', '0', 'Enter a number of 0 or more.')}${rule('G', 'F2', 'Enter a number that is not below the Reorder Level.')}</dataValidations>`
+      + `<autoFilter ref="A1:J${last}"/>`
+      + `<dataValidations count="3">${rule('F', '0', 'Enter a number of 0 or more.')}${rule('G', 'F2', 'Enter a number that is not below the Minimum Stock.')}`
+      + `${rule('H', 'G2', 'Enter a number that is not below the Reorder Level.')}</dataValidations>`
       + '</worksheet>' },
   ]);
 }
@@ -120,12 +131,14 @@ export function downloadStockLevelsXlsx(rows: StockLevelExportRow[], status: Sto
 
 export interface StockLevelInput {
   itemCode: string;
+  minStock?: number;
   reorderLevel?: number;
   targetStock?: number;
   preferredSupplierCode?: string;
 }
 
-export interface StockLevelValues { reorderLevel: number; targetStock: number; supplierCode: string | null }
+/** targetStock is the Maximum Stock. */
+export interface StockLevelValues { minStock: number; reorderLevel: number; targetStock: number; supplierCode: string | null }
 
 export interface StockLevelPreviewRow {
   key: string;
@@ -138,7 +151,7 @@ export interface StockLevelPreviewRow {
   /** Saved values. null when the item was not found or the row could not be read. */
   current: StockLevelValues | null;
   /** Values as they would be saved, or as typed when the row could not be read. */
-  next: { reorderLevel: number | string; targetStock: number | string; supplierCode: string };
+  next: { minStock: number | string; reorderLevel: number | string; targetStock: number | string; supplierCode: string };
   input: StockLevelInput;
 }
 
@@ -149,6 +162,8 @@ export interface StockLevelPreview {
   rows: StockLevelPreviewRow[];
   /** Rows without a level or supplier code. */
   blankRows: number;
+  /** A file exported before Minimum Stock was added. The saved minimums are kept. */
+  noMinimumColumn: boolean;
 }
 
 interface ServerRow {
@@ -175,8 +190,9 @@ const COLUMN_NAMES = {
   itemName: ['itemname'],
   division: ['division'],
   uom: ['uom'],
+  minStock: ['minimumstock', 'minstock'],
   reorderLevel: ['reorderlevel'],
-  targetStock: ['targetmaxstock', 'targetstock', 'maxstock', 'maximumstock'],
+  targetStock: ['maximumstock', 'maxstock', 'targetmaxstock', 'targetstock'],
   supplierCode: ['preferredsuppliercode', 'suppliercode'],
 };
 
@@ -191,7 +207,7 @@ function readNumber(text: string, label: string, errors: string[]): number | und
 }
 
 /** Reads the sheet. Rows with an unreadable number or a repeated code are marked INVALID here; the server checks the rest. */
-export function readStockLevelRows(grid: string[][]): { rows: StockLevelPreviewRow[]; blankRows: number } {
+export function readStockLevelRows(grid: string[][]): Pick<StockLevelPreview, 'rows' | 'blankRows' | 'noMinimumColumn'> {
   const find = (cells: string[], names: string[]) => cells.findIndex((c) => names.includes(normalize(c)));
   const headerIndex = grid.slice(0, 10).findIndex((cells) => find(cells, COLUMN_NAMES.itemCode) >= 0);
   if (headerIndex < 0) throw new Error('The file has no Item Code column. Use the file from Export Stock Levels Excel.');
@@ -200,7 +216,7 @@ export function readStockLevelRows(grid: string[][]): { rows: StockLevelPreviewR
     Object.entries(COLUMN_NAMES).map(([key, names]) => [key, find(header, names)]),
   ) as Record<keyof typeof COLUMN_NAMES, number>;
   const absent = [
-    ...(column.reorderLevel < 0 ? ['Reorder Level'] : []), ...(column.targetStock < 0 ? ['Target / Max Stock'] : []),
+    ...(column.reorderLevel < 0 ? ['Reorder Level'] : []), ...(column.targetStock < 0 ? ['Maximum Stock'] : []),
   ];
   if (absent.length) throw new Error(`The file has no ${absent.join(' or ')} column. Use the file from Export Stock Levels Excel.`);
 
@@ -209,22 +225,25 @@ export function readStockLevelRows(grid: string[][]): { rows: StockLevelPreviewR
   grid.slice(headerIndex + 1).forEach((cells, index) => {
     const cell = (key: keyof typeof COLUMN_NAMES) => (column[key] < 0 ? '' : (cells[column[key]] ?? '').trim());
     const itemCode = cell('itemCode');
-    const [reorder, target, supplierCode] = [cell('reorderLevel'), cell('targetStock'), cell('supplierCode')];
-    if (!reorder && !target && !supplierCode) {
+    const [minimum, reorder, target, supplierCode] = [cell('minStock'), cell('reorderLevel'), cell('targetStock'), cell('supplierCode')];
+    if (!minimum && !reorder && !target && !supplierCode) {
       blankRows += 1;
       return;
     }
     const errors: string[] = itemCode ? [] : ['Item Code is missing.'];
     const input: StockLevelInput = {
       itemCode,
+      minStock: readNumber(minimum, 'Minimum Stock', errors),
       reorderLevel: readNumber(reorder, 'Reorder Level', errors),
-      targetStock: readNumber(target, 'Target / Max Stock', errors),
+      targetStock: readNumber(target, 'Maximum Stock', errors),
       preferredSupplierCode: supplierCode || undefined,
     };
     rows.push({
       key: String(index), itemCode, itemName: cell('itemName'), divisionName: cell('division'), uomCode: cell('uom'),
       status: errors.length ? 'INVALID' : 'READY', errors, current: null,
-      next: { reorderLevel: input.reorderLevel ?? reorder, targetStock: input.targetStock ?? target, supplierCode },
+      next: {
+        minStock: input.minStock ?? minimum, reorderLevel: input.reorderLevel ?? reorder, targetStock: input.targetStock ?? target, supplierCode,
+      },
       input,
     });
   });
@@ -235,7 +254,7 @@ export function readStockLevelRows(grid: string[][]): { rows: StockLevelPreviewR
     r.status = 'INVALID';
     r.errors.push('Item Code appears more than once in the file.');
   });
-  return { rows, blankRows };
+  return { rows, blankRows, noMinimumColumn: column.minStock < 0 };
 }
 
 const post = async (rows: StockLevelInput[], storeId: string | undefined, validateOnly: boolean) =>
@@ -251,7 +270,7 @@ export async function previewStockLevels(file: File, storeId?: string): Promise<
   } catch {
     throw new Error('The file could not be read. Save it again in Excel as .xlsx, without a password.');
   }
-  const { rows, blankRows } = readStockLevelRows(grid);
+  const { rows, blankRows, noMinimumColumn } = readStockLevelRows(grid);
   if (rows.length > MAX_ROWS) throw new Error(`The file has more than ${MAX_ROWS.toLocaleString('en-US')} filled rows. Split it into smaller files.`);
 
   const readable = rows.filter((r) => r.status === 'READY');
@@ -260,7 +279,7 @@ export async function previewStockLevels(file: File, storeId?: string): Promise<
   const results = new Map(readable.map((r, i) => [r.key, checked[i]]));
 
   return {
-    fileName: file.name, storeId, blankRows,
+    fileName: file.name, storeId, blankRows, noMinimumColumn,
     rows: rows.map((row) => {
       const result = results.get(row.key);
       if (!result) return row;

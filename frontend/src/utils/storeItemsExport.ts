@@ -17,6 +17,8 @@ export interface StoreItemExportRow {
   minStock: number;
   reorderLevel: number;
   maxStock: number;
+  /** Maximum Stock less available, when available is at or below the Reorder Level. */
+  orderQty: number;
   stockHealth: 'OUT' | 'LOW' | 'HEALTHY';
   status: string;
   costPrice: number;
@@ -108,6 +110,7 @@ export function printStoreItemsReport(opts: StoreItemsExportOptions): void {
           <td style="text-align:right;">${fmtNum(r.minStock)}</td>
           <td style="text-align:right;">${fmtNum(r.reorderLevel)}</td>
           <td style="text-align:right;">${fmtNum(r.maxStock)}</td>
+          <td style="text-align:right;font-weight:700;">${fmtNum(r.orderQty)}</td>
           <td style="text-align:center;${healthStyle}">${fmtHealth(r.stockHealth)}</td>
           ${includeValue ? `<td style="text-align:right;">Rs ${fmtNum(r.stockValue, 0)}</td>` : ''}
         </tr>`;
@@ -171,9 +174,10 @@ export function printStoreItemsReport(opts: StoreItemsExportOptions): void {
         <th style="width:110px;">Category</th>
         <th style="width:120px;">Storage Location</th>
         <th style="width:90px;text-align:right;">In-Hand Qty</th>
-        <th style="width:58px;text-align:right;">Min</th>
-        <th style="width:62px;text-align:right;">Reorder</th>
-        <th style="width:58px;text-align:right;">Max</th>
+        <th style="width:62px;text-align:right;">Minimum Stock</th>
+        <th style="width:62px;text-align:right;">Reorder Level</th>
+        <th style="width:62px;text-align:right;">Maximum Stock</th>
+        <th style="width:62px;text-align:right;">Order Qty</th>
         <th style="width:82px;text-align:center;">Stock Health</th>
         ${includeValue ? '<th style="width:95px;text-align:right;">Stock Value</th>' : ''}
       </tr>
@@ -265,9 +269,10 @@ export async function downloadStoreItemsPdf(opts: StoreItemsExportOptions): Prom
       'Category',
       'Storage Location',
       'In-Hand Qty',
-      'Min',
-      'Reorder',
-      'Max',
+      'Minimum Stock',
+      'Reorder Level',
+      'Maximum Stock',
+      'Order Qty',
       'Stock Health',
       ...(includeValue ? ['Stock Value'] : []),
     ],
@@ -283,6 +288,7 @@ export async function downloadStoreItemsPdf(opts: StoreItemsExportOptions): Prom
     fmtNum(r.minStock),
     fmtNum(r.reorderLevel),
     fmtNum(r.maxStock),
+    fmtNum(r.orderQty),
     fmtHealth(r.stockHealth),
     ...(includeValue ? [`Rs ${fmtNum(r.stockValue, 0)}`] : []),
   ]);
@@ -300,8 +306,9 @@ export async function downloadStoreItemsPdf(opts: StoreItemsExportOptions): Prom
       6: { halign: 'right' },
       7: { halign: 'right' },
       8: { halign: 'right' },
-      9: { halign: 'center' },
-      ...(includeValue ? { 10: { halign: 'right' } } : {}),
+      9: { halign: 'right' },
+      10: { halign: 'center' },
+      ...(includeValue ? { 11: { halign: 'right' } } : {}),
     },
     margin: { left: 12, right: 12 },
   });
@@ -332,9 +339,10 @@ export function downloadStoreItemsXlsx(opts: StoreItemsExportOptions): void {
     'UOM',
     'Storage Location',
     'In-Hand Qty',
-    'Min Stock',
+    'Minimum Stock',
     'Reorder Level',
-    'Max Stock',
+    'Maximum Stock',
+    'Order Qty',
     'Stock Health',
     'Status',
     ...(includeValue ? ['Unit Cost (PKR)', 'Stock Value (PKR)'] : []),
@@ -370,6 +378,7 @@ export function downloadStoreItemsXlsx(opts: StoreItemsExportOptions): void {
       { type: 'num', val: r.minStock },
       { type: 'num', val: r.reorderLevel },
       { type: 'num', val: r.maxStock },
+      { type: 'num', val: r.orderQty },
       { type: 'str', val: fmtHealth(r.stockHealth) },
       { type: 'str', val: r.status },
       ...(includeValue
@@ -391,7 +400,7 @@ export function downloadStoreItemsXlsx(opts: StoreItemsExportOptions): void {
     sheetRows.push(`<row r="${rowNum}">${cells}</row>`);
   });
 
-  const colWidths = [6, 16, 36, 18, 8, 22, 14, 12, 14, 12, 15, 11, ...(includeValue ? [15, 18] : [])];
+  const colWidths = [6, 16, 36, 18, 8, 22, 14, 16, 14, 16, 12, 15, 11, ...(includeValue ? [15, 18] : [])];
   const colsXml = colWidths
     .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
     .join('');

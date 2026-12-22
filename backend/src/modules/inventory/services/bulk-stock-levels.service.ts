@@ -14,7 +14,9 @@ export interface BulkStockLevelsActor {
 }
 
 export interface StockLevelValues {
+  minStock: number;
   reorderLevel: number;
+  /** The Maximum Stock. */
   targetStock: number;
   supplierCode: string | null;
 }
@@ -42,6 +44,7 @@ export interface BulkStockLevelsResponse {
 interface Change {
   itemId: string;
   itemCode: string;
+  minStock: number | null;
   reorderLevel: number | null;
   targetStock: number | null;
   supplierId: string | null;
@@ -54,6 +57,7 @@ interface ItemRow {
   itemName: string;
   uomCode: string | null;
   divisionName: string | null;
+  minStock: string | null;
   reorderLevel: string | null;
   targetStock: string | null;
   supplierId: string | null;
@@ -69,7 +73,7 @@ const round = (value: number) => Math.round(value * 10000) / 10000;
 const keyOf = (code?: string | null) => String(code ?? '').trim().toUpperCase();
 
 /**
- * Reorder level, target stock and preferred supplier of many store items in one
+ * Minimum stock, reorder level, maximum stock and preferred supplier of many store items in one
  * save. Only `items` and `store_items` are written: stock balances and the stock
  * ledger are never touched.
  */
@@ -142,11 +146,13 @@ export class BulkStockLevelsService {
     if (!item) return { result: result('INVALID', null, null) };
 
     const current: StockLevelValues = {
+      minStock: Number(item.minStock ?? 0),
       reorderLevel: Number(item.reorderLevel ?? 0),
       targetStock: Number(item.targetStock ?? 0),
       supplierCode: item.supplierCode,
     };
     const next: StockLevelValues = {
+      minStock: row.minStock == null ? current.minStock : round(row.minStock),
       reorderLevel: row.reorderLevel == null ? current.reorderLevel : round(row.reorderLevel),
       targetStock: row.targetStock == null ? current.targetStock : round(row.targetStock),
       supplierCode: current.supplierCode,
@@ -169,22 +175,23 @@ export class BulkStockLevelsService {
       }
     }
 
-    const levelsChanged = next.reorderLevel !== current.reorderLevel || next.targetStock !== current.targetStock;
+    const levelsChanged = next.minStock !== current.minStock || next.reorderLevel !== current.reorderLevel
+      || next.targetStock !== current.targetStock;
     // Levels nobody edited are not checked, so an old mismatch does not block a supplier change.
     if (levelsChanged) {
-      if (next.reorderLevel < 0) errors.push('Reorder Level cannot be below 0.');
-      if (next.targetStock < next.reorderLevel) {
-        errors.push('Target / Max Stock cannot be below the Reorder Level.');
-      }
-      if (next.reorderLevel > MAX_LEVEL || next.targetStock > MAX_LEVEL) errors.push('The level is too large.');
+      if (next.minStock < 0) errors.push('Minimum Stock cannot be below 0.');
+      if (next.reorderLevel < next.minStock) errors.push('Reorder Level cannot be below the Minimum Stock.');
+      if (next.targetStock < next.reorderLevel) errors.push('Maximum Stock cannot be below the Reorder Level.');
+      if (Math.max(next.minStock, next.reorderLevel, next.targetStock) > MAX_LEVEL) errors.push('The level is too large.');
     }
     if (errors.length) return { result: result('INVALID', current, next) };
     if (!levelsChanged && !supplierId) return { result: result('UNCHANGED', current, next) };
 
     const details = [
       ...(levelsChanged ? [
+        `minimum stock ${current.minStock} to ${next.minStock}`,
         `reorder level ${current.reorderLevel} to ${next.reorderLevel}`,
-        `target stock ${current.targetStock} to ${next.targetStock}`,
+        `maximum stock ${current.targetStock} to ${next.targetStock}`,
       ] : []),
       ...(supplierId ? [`preferred supplier ${current.supplierCode ?? 'none'} to ${next.supplierCode}`] : []),
     ].join(', ');
@@ -193,7 +200,8 @@ export class BulkStockLevelsService {
       change: {
         itemId: item.id,
         itemCode: item.itemCode,
-        // Written as a pair, so a store that had other levels never ends up with a target below its reorder level.
+        // Written together, so a store that had other levels never ends up with levels out of order.
+        minStock: levelsChanged ? next.minStock : null,
         reorderLevel: levelsChanged ? next.reorderLevel : null,
         targetStock: levelsChanged ? next.targetStock : null,
         supplierId,
@@ -217,6 +225,7 @@ export class BulkStockLevelsService {
     if (!keys.length) return new Map();
     const rows: ItemRow[] = await manager.query(
       `SELECT i.id, i.item_code AS "itemCode", i.name AS "itemName", u.code AS "uomCode", d.name AS "divisionName",
+              CASE WHEN si.id IS NULL THEN i.minimum_stock_level ELSE si.minimum_stock END AS "minStock",
               CASE WHEN si.id IS NULL THEN i.reorder_level ELSE si.reorder_level END AS "reorderLevel",
               CASE WHEN si.id IS NULL THEN i.maximum_stock_level ELSE si.maximum_stock END AS "targetStock",
               i.preferred_supplier_id AS "supplierId", sup.supplier_code AS "supplierCode"
@@ -250,26 +259,29 @@ export class BulkStockLevelsService {
     manager: EntityManager, changes: Change[], storeId: string | undefined, actor: BulkStockLevelsActor,
   ): Promise<void> {
     const ids = changes.map((c) => c.itemId);
+    const minimum = changes.map((c) => c.minStock);
     const reorder = changes.map((c) => c.reorderLevel);
     const target = changes.map((c) => c.targetStock);
     await manager.query(
       `UPDATE public.items i
           SET reorder_level = COALESCE(v.reorder_level, i.reorder_level),
               maximum_stock_level = COALESCE(v.target_stock, i.maximum_stock_level),
+              minimum_stock_level = COALESCE(v.min_stock, i.minimum_stock_level),
               preferred_supplier_id = COALESCE(v.supplier_id, i.preferred_supplier_id),
               updated_by = COALESCE($5::uuid, i.updated_by), updated_at = NOW()
-         FROM unnest($1::uuid[], $2::numeric[], $3::numeric[], $4::uuid[]) AS v(id, reorder_level, target_stock, supplier_id)
+         FROM unnest($1::uuid[], $2::numeric[], $3::numeric[], $4::uuid[], $6::numeric[])
+              AS v(id, reorder_level, target_stock, supplier_id, min_stock)
         WHERE i.id = v.id`,
-      [ids, reorder, target, changes.map((c) => c.supplierId), actor.userId],
+      [ids, reorder, target, changes.map((c) => c.supplierId), actor.userId, minimum],
     );
     // Same reach as the single-item edit: the chosen store, or every store that holds the item.
     await manager.query(
       `UPDATE public.store_items si
-          SET reorder_level = v.reorder_level, maximum_stock = v.target_stock,
+          SET minimum_stock = v.min_stock, reorder_level = v.reorder_level, maximum_stock = v.target_stock,
               updated_by = COALESCE($4::uuid, si.updated_by), updated_at = NOW()
-         FROM unnest($1::uuid[], $2::numeric[], $3::numeric[]) AS v(id, reorder_level, target_stock)
+         FROM unnest($1::uuid[], $2::numeric[], $3::numeric[], $6::numeric[]) AS v(id, reorder_level, target_stock, min_stock)
         WHERE si.item_id = v.id AND v.reorder_level IS NOT NULL AND ($5::uuid IS NULL OR si.store_id = $5::uuid)`,
-      [ids, reorder, target, actor.userId, storeId ?? null],
+      [ids, reorder, target, actor.userId, storeId ?? null, minimum],
     );
     await manager.query(
       `INSERT INTO activity_logs (actor_user_id, actor_email, action, target_type, target_id, target_name, details, created_by)

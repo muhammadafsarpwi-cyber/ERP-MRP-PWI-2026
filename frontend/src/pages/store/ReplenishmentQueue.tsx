@@ -481,9 +481,9 @@ const ReplenishmentQueue: React.FC<LowStockViewProps> = ({ viewSwitch, divisions
       sorter: (a, b) => a.available - b.available,
       defaultSortOrder: 'ascend',
     },
-    { title: 'Reorder', dataIndex: 'reorderLevel', key: 'reorderLevel', width: 85, align: 'right', render: fmt },
-    { title: 'Minimum', dataIndex: 'minimumStock', key: 'minimumStock', width: 85, align: 'right', render: fmt },
-    { title: 'Maximum', dataIndex: 'maximumStock', key: 'maximumStock', width: 85, align: 'right', render: fmt },
+    { title: 'Minimum Stock', dataIndex: 'minimumStock', key: 'minimumStock', width: 100, align: 'right', render: fmt },
+    { title: 'Reorder Level', dataIndex: 'reorderLevel', key: 'reorderLevel', width: 100, align: 'right', render: fmt },
+    { title: 'Maximum Stock', dataIndex: 'maximumStock', key: 'maximumStock', width: 100, align: 'right', render: fmt },
     {
       title: 'Required',
       dataIndex: 'requiredQuantity',

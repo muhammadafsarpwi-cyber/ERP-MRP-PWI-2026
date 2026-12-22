@@ -147,7 +147,8 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
         supplier: parties.suppliers.find((s) => s.id === row.preferredSupplier?.id),
         customer: row.linkedCustomer || undefined,
         notes: [
-          `Available ${formatQty(row.available)} ${row.uomCode}, reorder level ${formatQty(row.reorderLevel)}, target ${formatQty(row.targetStock)}.`,
+          `Available ${formatQty(row.available)} ${row.uomCode}, minimum stock ${formatQty(row.minimumStock)}, `
+            + `reorder level ${formatQty(row.reorderLevel)}, maximum stock ${formatQty(row.maximumStock)}.`,
           mixedCustomers && row.linkedCustomer && `For customer ${partyLabel(row.linkedCustomer)}.`,
         ].filter(Boolean).join(' '),
       })),
@@ -196,25 +197,30 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
       </div>,
     },
     {
-      title: 'Stock Level', key: 'level', width: 310,
-      sorter: (a, b) => a.available / (a.targetStock || 1) - b.available / (b.targetStock || 1),
+      title: 'Stock Levels', key: 'level', width: 360,
+      sorter: (a, b) => a.available / (a.maximumStock || 1) - b.available / (b.maximumStock || 1),
       render: (_, row) => <>
-        <StockLevelBar row={row} orderQuantity={quantityOf(row)} />
+        <StockLevelBar available={row.available} levels={row} uomCode={row.uomCode} orderQuantity={quantityOf(row)} />
         {row.reserved > 0 && (
           <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
             {formatQty(row.onHand)} on hand, {formatQty(row.reserved)} reserved
           </div>
         )}
-        {row.hasTarget && row.targetStock < row.reorderLevel && (
+        {row.maximumStock < row.reorderLevel && (
           <div style={{ fontSize: token.fontSizeSM, color: token.colorWarningText }}>
-            Target is below the reorder level. Correct it in Store Items.
+            {row.maximumStock > 0 ? 'Maximum Stock is below the Reorder Level. Correct it in Store Items.'
+              : 'Set a Maximum Stock in Store Items to get an order quantity.'}
           </div>
         )}
       </>,
     },
     {
-      title: 'Suggested Order', key: 'suggested', width: 140, align: 'right',
-      render: (_, row) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatQty(row.suggestedQuantity)} {row.uomCode}</span>,
+      title: 'Suggested Order Qty', key: 'suggested', width: 150, align: 'right',
+      render: (_, row) => (
+        <Tooltip title={row.suggestedQuantity > 0 && `Maximum Stock ${formatQty(row.maximumStock)} less available ${formatQty(row.available)}`}>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatQty(row.suggestedQuantity)} {row.uomCode}</span>
+        </Tooltip>
+      ),
     },
     {
       title: 'Order Qty', key: 'quantity', width: 160,
@@ -357,7 +363,7 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
               </Space>}
             </div>
             <Table<ReorderRow>
-              rowKey="key" columns={columns} dataSource={visible} loading={loading} size="middle" scroll={{ x: 1340 }}
+              rowKey="key" columns={columns} dataSource={visible} loading={loading} size="middle" scroll={{ x: 1400 }}
               rowSelection={canCreate ? {
                 selectedRowKeys: selected.map((r) => r.key),
                 // Keep rows selected in another view or page.

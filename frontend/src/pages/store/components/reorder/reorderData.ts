@@ -1,4 +1,5 @@
 import apiService from '../../../../services/api';
+import { suggestedOrderQty } from '../stockLevels/stockLevelModel';
 
 export interface Party { id: string; code: string; name: string }
 
@@ -35,8 +36,8 @@ export interface ReorderRow {
   otherUnitStock: string | null;
   minimumStock: number;
   reorderLevel: number;
-  targetStock: number;
-  hasTarget: boolean;
+  /** 0 when the item has no Maximum Stock. */
+  maximumStock: number;
   suggestedQuantity: number;
   preferredSupplier: Party | null;
   linkedCustomer: Party | null;
@@ -79,8 +80,14 @@ export function errorText(error: unknown, fallback: string): string {
 }
 
 export async function fetchWorkbench(params: Record<string, string | undefined>) {
-  const res = await apiService.get<{ data: { rows: ReorderRow[]; itemsWithoutLevel: number } }>(BASE, params);
-  return res.data;
+  type ServerRow = Omit<ReorderRow, 'maximumStock'> & { targetStock: number; hasTarget: boolean };
+  const { data } = await apiService.get<{ data: { rows: ServerRow[]; itemsWithoutLevel: number } }>(BASE, params);
+  // Without a Maximum Stock the server falls back to the Reorder Level. Here the order follows the Maximum Stock only.
+  const rows = data.rows.map(({ targetStock, hasTarget, ...row }): ReorderRow => {
+    const maximumStock = hasTarget ? targetStock : 0;
+    return { ...row, maximumStock, suggestedQuantity: suggestedOrderQty(row.available, { reorderLevel: row.reorderLevel, maximumStock }) };
+  });
+  return { rows, itemsWithoutLevel: data.itemsWithoutLevel };
 }
 
 export async function fetchParties(): Promise<Parties> {

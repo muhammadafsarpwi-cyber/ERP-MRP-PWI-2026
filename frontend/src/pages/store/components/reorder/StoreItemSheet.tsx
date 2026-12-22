@@ -4,9 +4,13 @@ import { EngineeringSheetModal } from '../../../../components/procurement/Engine
 import { ProcurementSheetFrame } from '../../../../components/procurement/ProcurementSheet';
 import { SheetCancelButton } from '../../../../components/procurement/SheetCloseGuard';
 import apiService from '../../../../services/api';
-import { errorText, partyLabel, saveItemLinks, type ItemLink, type Parties, type Party } from './reorderData';
+import StockLevelBar from './StockLevelBar';
+import {
+  STOCK_LEVEL_FIELDS, STOCK_LEVEL_LABELS, stockLevelErrors, suggestedOrderQty, type StockLevelField, type StockLevels,
+} from '../stockLevels/stockLevelModel';
+import { errorText, formatQty, partyLabel, saveItemLinks, type ItemLink, type Parties, type Party } from './reorderData';
 
-export interface StoreItemSheetRecord {
+export interface StoreItemSheetRecord extends StockLevels {
   itemId: string;
   itemCode: string;
   itemName: string;
@@ -16,9 +20,8 @@ export interface StoreItemSheetRecord {
   storeId?: string;
   storeName?: string;
   locationDetail: string | null;
-  minimumStock: number;
-  reorderLevel: number;
-  maximumStock: number;
+  /** On hand less reserved, in the stores being shown. */
+  availableStock: number;
 }
 
 export type StoreItemLevels = Partial<Pick<StoreItemSheetRecord, 'locationDetail' | 'minimumStock' | 'reorderLevel' | 'maximumStock'>>;
@@ -31,6 +34,12 @@ interface FormValues {
   preferredSupplierId?: string;
   linkedCustomerId?: string;
 }
+
+const levelsOf = (values: Partial<Record<StockLevelField, number | null>>): StockLevels => ({
+  minimumStock: Number(values.minimumStock || 0),
+  reorderLevel: Number(values.reorderLevel || 0),
+  maximumStock: Number(values.maximumStock || 0),
+});
 
 /** Active parties, plus the saved one when it has since become inactive. */
 const partyOptions = (list: Party[], saved?: Party | null) =>
@@ -51,6 +60,13 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
   const { token } = theme.useToken();
   const { message } = App.useApp();
   const [form] = Form.useForm<FormValues>();
+  const levels = levelsOf({
+    minimumStock: Form.useWatch('minimumStock', form),
+    reorderLevel: Form.useWatch('reorderLevel', form),
+    maximumStock: Form.useWatch('maximumStock', form),
+  });
+  const available = record?.availableStock ?? 0;
+  const orderQty = suggestedOrderQty(available, levels);
   const [saving, setSaving] = useState(false);
   /** The links the pickers were filled with. Undefined until they are loaded. */
   const [savedLinks, setSavedLinks] = useState<{ supplierId: string | null; customerId: string | null }>();
@@ -75,6 +91,11 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
     setSavedLinks({ supplierId: link?.preferredSupplier?.id || null, customerId: link?.linkedCustomer?.id || null });
   }, [record, linksReady, link, savedLinks, form]);
 
+  // The levels limit each other, so an edit to one checks all three.
+  useEffect(() => {
+    if (record) form.validateFields(STOCK_LEVEL_FIELDS).catch(() => undefined);
+  }, [record, form, levels.minimumStock, levels.reorderLevel, levels.maximumStock]);
+
   const save = async () => {
     if (!record) return;
     let values: FormValues;
@@ -85,16 +106,15 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
     }
     const levels = {
       locationDetail: values.locationDetail?.trim() || null,
-      minimumStock: Number(values.minimumStock || 0),
-      reorderLevel: Number(values.reorderLevel || 0),
-      maximumStock: Number(values.maximumStock || 0),
+      ...levelsOf(values),
     };
     // Send only what changed, so an open sheet does not undo someone else's edit.
     const levelChanges = {
       ...(levels.locationDetail !== (record.locationDetail || null) && { locationDetail: levels.locationDetail }),
-      ...(levels.minimumStock !== record.minimumStock && { minStock: levels.minimumStock }),
-      ...(levels.reorderLevel !== record.reorderLevel && { reorderLevel: levels.reorderLevel }),
-      ...(levels.maximumStock !== record.maximumStock && { maxStock: levels.maximumStock }),
+      // The three levels go together, so a store that had other levels never ends up with them out of order.
+      ...(STOCK_LEVEL_FIELDS.some((f) => levels[f] !== record[f]) && {
+        minStock: levels.minimumStock, reorderLevel: levels.reorderLevel, maxStock: levels.maximumStock,
+      }),
     };
     const supplierId = values.preferredSupplierId || null;
     const customerId = values.linkedCustomerId || null;
@@ -134,15 +154,18 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
   };
 
   const unit = record?.uomCode;
-  const level = (name: 'minimumStock' | 'reorderLevel' | 'maximumStock', label: string, extra?: string, below?: 'minimumStock' | 'reorderLevel') => (
-    <Form.Item name={name} label={label} extra={extra} dependencies={below ? [below] : undefined}
-      rules={below ? [({ getFieldValue }) => ({
-        warningOnly: true,
-        validator: (_, value) => (Number(value) > 0 && Number(value) < Number(getFieldValue(below) || 0)
-          ? Promise.reject(new Error(below === 'reorderLevel' ? 'Target is below the reorder level.' : 'Reorder level is below the minimum stock.'))
-          : Promise.resolve()),
-      })] : undefined}>
-      <InputNumber min={0} controls={false} addonAfter={unit || undefined} style={{ width: '100%' }} />
+  const level = (name: StockLevelField, extra: string) => (
+    <Form.Item name={name} label={STOCK_LEVEL_LABELS[name]} extra={extra}
+      rules={[({ getFieldsValue }) => ({
+        validator: () => {
+          const typed = levelsOf(getFieldsValue(STOCK_LEVEL_FIELDS));
+          // Levels nobody edited are not checked, so an old mismatch does not block a supplier change.
+          if (!record || STOCK_LEVEL_FIELDS.every((f) => typed[f] === record[f])) return Promise.resolve();
+          const reason = stockLevelErrors(typed)[name];
+          return reason ? Promise.reject(new Error(reason)) : Promise.resolve();
+        },
+      })]}>
+      <InputNumber min={0} controls={false} addonAfter={unit || undefined} style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }} />
     </Form.Item>
   );
 
@@ -171,12 +194,22 @@ export default function StoreItemSheet({ record, link, linksReady, parties, onCl
       <h3>Stock levels</h3>
       <p className="sheet-note">
         {record?.storeName ? `These levels apply to ${record.storeName} and the Item Master.` : 'These levels apply to every store that holds this item.'}
-        {' '}Leave a level at 0 to turn it off.
+        {' '}Set all three to 0 to turn them off.
       </p>
       <div className="sheet-fields">
-        {level('minimumStock', 'Minimum Stock')}
-        {level('reorderLevel', 'Reorder Level', 'Low Stock lists the item at this level.', 'minimumStock')}
-        {level('maximumStock', 'Target / Max Stock', 'Orders are suggested up to this level.', 'reorderLevel')}
+        {level('minimumStock', 'The safety floor. Stock should not fall below it.')}
+        {level('reorderLevel', 'Low Stock lists the item at or below this level.')}
+        {level('maximumStock', 'Orders are suggested up to this level.')}
+        <Form.Item label="Order Qty"
+          extra={orderQty > 0 ? `Maximum Stock ${formatQty(levels.maximumStock)} less available ${formatQty(available)}.`
+            : levels.reorderLevel > 0 && levels.maximumStock > 0
+              ? 'No order is needed at the current stock.' : 'Set a Reorder Level and a Maximum Stock to get an order quantity.'}>
+          <Input value={formatQty(orderQty)} addonAfter={unit || undefined} readOnly aria-live="polite"
+            style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }} />
+        </Form.Item>
+      </div>
+      <div style={{ marginBottom: token.marginLG }}>
+        <StockLevelBar available={available} levels={levels} uomCode={unit} orderQuantity={orderQty} />
       </div>
       <h3>Supplier and customer</h3>
       <p className="sheet-note">

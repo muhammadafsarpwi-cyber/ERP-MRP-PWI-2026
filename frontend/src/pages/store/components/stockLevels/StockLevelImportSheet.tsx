@@ -7,6 +7,7 @@ import { ProcurementSheetFrame } from '../../../../components/procurement/Procur
 import { SheetCancelButton } from '../../../../components/procurement/SheetCloseGuard';
 import PillSwitch from '../reorder/PillSwitch';
 import { errorText, formatQty } from '../reorder/reorderData';
+import { suggestedOrderQty } from './stockLevelModel';
 import { previewStockLevels, saveStockLevels, type StockLevelPreview, type StockLevelPreviewRow } from './stockLevelExcel';
 
 const { Text } = Typography;
@@ -22,21 +23,37 @@ const RESULT: Record<Status, { label: string; color: string }> = {
 const show = (value: number | string | null | undefined) =>
   (typeof value === 'number' ? formatQty(value) : value || '—');
 
-/** The new value, with the saved one beside it when they differ. */
-function Change({ from, to }: { from?: number | string | null; to: number | string }) {
-  const changed = from !== undefined && show(from) !== show(to);
-  return <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-    {changed && <Text type="secondary" style={{ marginInlineEnd: 6 }}>{show(from)} →</Text>}
-    <Text strong={changed}>{show(to)}</Text>
-  </span>;
-}
+type Value = number | string | null | undefined;
+
+/** Old and New side by side under one heading. The new value is bold when it differs. */
+const compare = (
+  title: string, key: string, width: number, align: 'left' | 'right',
+  read: (row: StockLevelPreviewRow) => { from: Value; to: Value },
+): ColumnsType<StockLevelPreviewRow>[number] => {
+  const figure: React.CSSProperties = { fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  return {
+    title, key, align: 'center',
+    children: [
+      { title: 'Old', key: `${key}-old`, width, align, render: (_, r) => <Text type="secondary" style={figure}>{show(read(r).from)}</Text> },
+      {
+        title: 'New', key: `${key}-new`, width, align,
+        render: (_, r) => {
+          const { from, to } = read(r);
+          return <Text strong={show(from) !== show(to)} style={figure}>{show(to)}</Text>;
+        },
+      },
+    ],
+  };
+};
 
 /** Import Stock Levels Excel: choose the file, review every row, then save the valid ones together. */
-export default function StockLevelImportSheet({ open, storeId, storeName, onClose, onSaved }: {
+export default function StockLevelImportSheet({ open, storeId, storeName, availableByCode, onClose, onSaved }: {
   open: boolean;
   /** Set when Store Items shows one store: the levels are then that store's own. */
   storeId?: string;
   storeName?: string;
+  /** Available stock of the items in view, by upper-case item code. Order Qty is worked out from it. */
+  availableByCode: Map<string, number>;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -103,28 +120,30 @@ export default function StockLevelImportSheet({ open, storeId, storeName, onClos
     }
   };
 
+  const orderQty = (r: StockLevelPreviewRow) => {
+    const available = availableByCode.get(r.itemCode.trim().toUpperCase());
+    const quantity = (levels: StockLevelPreviewRow['current'] | StockLevelPreviewRow['next']) =>
+      (available === undefined || !levels || typeof levels.reorderLevel !== 'number' || typeof levels.targetStock !== 'number'
+        ? null : suggestedOrderQty(available, { reorderLevel: levels.reorderLevel, maximumStock: levels.targetStock }));
+    return { from: quantity(r.current), to: r.errors.length ? null : quantity(r.next) };
+  };
+
   const columns: ColumnsType<StockLevelPreviewRow> = [
     {
-      title: 'Item', key: 'item', width: 280,
+      title: 'Item', key: 'item', width: 260, fixed: 'left',
       render: (_, r) => <div>
         <Text strong>{r.itemCode || 'No Item Code'}</Text>
-        <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{r.itemName}</div>
+        <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
+          {[r.itemName, r.divisionName].filter(Boolean).join(', ')}
+        </div>
       </div>,
     },
-    { title: 'Division', dataIndex: 'divisionName', width: 140, render: show },
-    { title: 'UOM', dataIndex: 'uomCode', width: 80, render: show },
-    {
-      title: 'Reorder Level', key: 'reorderLevel', width: 160, align: 'right',
-      render: (_, r) => <Change from={r.current?.reorderLevel} to={r.next.reorderLevel} />,
-    },
-    {
-      title: 'Target / Max Stock', key: 'targetStock', width: 170, align: 'right',
-      render: (_, r) => <Change from={r.current?.targetStock} to={r.next.targetStock} />,
-    },
-    {
-      title: 'Preferred Supplier Code', key: 'supplier', width: 190,
-      render: (_, r) => <Change from={r.current ? r.current.supplierCode : undefined} to={r.next.supplierCode} />,
-    },
+    { title: 'UOM', dataIndex: 'uomCode', width: 70, render: show },
+    compare('Minimum Stock', 'minStock', 90, 'right', (r) => ({ from: r.current?.minStock, to: r.next.minStock })),
+    compare('Reorder Level', 'reorderLevel', 90, 'right', (r) => ({ from: r.current?.reorderLevel, to: r.next.reorderLevel })),
+    compare('Maximum Stock', 'targetStock', 90, 'right', (r) => ({ from: r.current?.targetStock, to: r.next.targetStock })),
+    compare('Order Qty', 'orderQty', 90, 'right', orderQty),
+    compare('Preferred Supplier Code', 'supplier', 110, 'left', (r) => ({ from: r.current?.supplierCode, to: r.next.supplierCode })),
     {
       title: 'Result', key: 'result', width: 260,
       render: (_, r) => (r.errors.length
@@ -136,6 +155,7 @@ export default function StockLevelImportSheet({ open, storeId, storeName, onClos
   const notes = preview ? [
     preview.fileName,
     ...(preview.blankRows ? [`${preview.blankRows.toLocaleString('en-US')} rows without a level or supplier code were skipped.`] : []),
+    ...(preview.noMinimumColumn ? ['The file has no Minimum Stock column, so the saved minimums are kept.'] : []),
     ...(counts.INVALID && counts.READY ? ['Rows that need attention will not be saved.'] : []),
   ] : [];
 
@@ -160,7 +180,8 @@ export default function StockLevelImportSheet({ open, storeId, storeName, onClos
       <h3>Excel file</h3>
       <p className="sheet-note">
         {storeName ? `Levels are saved for ${storeName} and the Item Master.` : 'Levels are saved for every store that holds the item.'}
-        {' '}A blank cell keeps the saved value, and 0 turns a level off. Stock balances do not change.
+        {' '}A blank cell keeps the saved value. Levels must run from Minimum Stock up to
+        Reorder Level and Maximum Stock. Set all three to 0 to turn them off. Stock balances do not change.
       </p>
       <Upload.Dragger accept=".xlsx" showUploadList={false} disabled={checking || saving}
         beforeUpload={(file) => { void check(file); return Upload.LIST_IGNORE; }}>
@@ -182,7 +203,7 @@ export default function StockLevelImportSheet({ open, storeId, storeName, onClos
             }))} />
         </div>
         <Table key={view} size="small" rowKey="key" columns={columns} dataSource={preview.rows.filter((r) => r.status === view)}
-          scroll={{ x: 1280 }} pagination={{ defaultPageSize: 20, showSizeChanger: true, showTotal: (total) => `${total.toLocaleString('en-US')} rows` }}
+          scroll={{ x: 1530 }} bordered pagination={{ defaultPageSize: 20, showSizeChanger: true, showTotal: (total) => `${total.toLocaleString('en-US')} rows` }}
           locale={{ emptyText: preview.rows.length ? 'No rows in this group.' : 'No row has a level or supplier code filled in.' }} />
       </div>}
     </ProcurementSheetFrame>

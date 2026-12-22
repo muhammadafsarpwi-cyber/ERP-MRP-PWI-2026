@@ -14,10 +14,16 @@ export class BulkStockLevelRowDto {
 
   /** Leave out to keep the current level. Rules on the value itself are reported per row by the service. */
   @IsOptional()
+  @AsSent('minStock')
+  @IsNumber()
+  minStock?: number | null;
+
+  @IsOptional()
   @AsSent('reorderLevel')
   @IsNumber()
   reorderLevel?: number | null;
 
+  /** The Maximum Stock. */
   @IsOptional()
   @AsSent('targetStock')
   @IsNumber()

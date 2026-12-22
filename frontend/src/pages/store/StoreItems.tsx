@@ -64,8 +64,9 @@ import PageHeader from '../../components/shared/PageHeader';
 import StoreFilterBar from './components/StoreFilterBar';
 import PartyBadges from './components/reorder/PartyBadges';
 import StoreItemSheet, { type StoreItemLevels, type StoreItemSheetRecord } from './components/reorder/StoreItemSheet';
-import { fetchItemLinks, fetchParties, partyLabel, UNLINKED, type ItemLink, type Parties } from './components/reorder/reorderData';
+import { fetchItemLinks, fetchParties, formatQty, partyLabel, UNLINKED, type ItemLink, type Parties } from './components/reorder/reorderData';
 import PillSwitch from './components/reorder/PillSwitch';
+import { STOCK_LEVEL_LABELS, hasOrderLevels, stockLevelErrors, suggestedOrderQty } from './components/stockLevels/stockLevelModel';
 import StockLevelImportSheet from './components/stockLevels/StockLevelImportSheet';
 import {
   downloadStockLevelsXlsx,
@@ -741,6 +742,7 @@ const StoreItems: React.FC = () => {
         minStock: Number(r.minimumStock || 0),
         reorderLevel: Number(r.reorderLevel || 0),
         maxStock: Number(r.maximumStock || 0),
+        orderQty: suggestedOrderQty(Number(r.availableStock || 0), r),
         stockHealth: getItemStockHealth(r),
         status: r.status || 'ACTIVE',
         costPrice,
@@ -827,8 +829,9 @@ const StoreItems: React.FC = () => {
           division: divisionName.get(masterDivision.get(r.itemId) || '') || '',
           uom: r.item?.uomCode || master?.uomCode || '',
           availableStock: Number(r.availableStock || 0),
+          minimumStock: Number(r.minimumStock || 0),
           reorderLevel: Number(r.reorderLevel || 0),
-          targetStock: Number(r.maximumStock || 0),
+          maximumStock: Number(r.maximumStock || 0),
           supplierCode: itemLinks?.get(r.itemId)?.preferredSupplier?.code || '',
         };
       }), levelStatusFilter);
@@ -838,6 +841,10 @@ const StoreItems: React.FC = () => {
       message.error('The stock levels could not be exported.');
     }
   };
+
+  const availableByCode = useMemo(() => new Map(items.map((r) => [
+    (r.item?.itemCode || itemMasterMap.get(r.itemId)?.itemCode || '').trim().toUpperCase(), Number(r.availableStock || 0),
+  ])), [items, itemMasterMap]);
 
   const refreshAll = () => {
     loadInitialLookups();
@@ -924,12 +931,22 @@ const StoreItems: React.FC = () => {
 
     if (field === 'locationDetail') {
       payload.locationDetail = typeof rawVal === 'string' ? rawVal.trim() || null : null;
-    } else if (field === 'minimumStock') {
-      payload.minStock = Number(rawVal || 0);
-    } else if (field === 'reorderLevel') {
-      payload.reorderLevel = Number(rawVal || 0);
-    } else if (field === 'maximumStock') {
-      payload.maxStock = Number(rawVal || 0);
+    } else {
+      const levels = {
+        minimumStock: Number(record.minimumStock || 0),
+        reorderLevel: Number(record.reorderLevel || 0),
+        maximumStock: Number(record.maximumStock || 0),
+        [field]: Number(rawVal || 0),
+      };
+      const [reason] = Object.values(stockLevelErrors(levels));
+      if (reason) {
+        message.error(`${reason} Use Edit to change all three levels together.`);
+        return;
+      }
+      // Saved together, so a store that had other levels never ends up with them out of order.
+      payload.minStock = levels.minimumStock;
+      payload.reorderLevel = levels.reorderLevel;
+      payload.maxStock = levels.maximumStock;
     }
 
     setSavingCell(true);
@@ -970,6 +987,7 @@ const StoreItems: React.FC = () => {
       storeId,
       storeName: stores.find((s) => s.id === storeId)?.storeName,
       locationDetail: record.locationDetail === 'Auto-linked from Item Master / Ledger' ? null : record.locationDetail,
+      availableStock: Number(record.availableStock || 0),
       minimumStock: Number(record.minimumStock || 0),
       reorderLevel: Number(record.reorderLevel || 0),
       maximumStock: Number(record.maximumStock || 0),
@@ -1187,10 +1205,10 @@ const StoreItems: React.FC = () => {
     ...(['minimumStock', 'reorderLevel', 'maximumStock'] as const).map((fieldKey) => {
       const meta =
         fieldKey === 'minimumStock'
-          ? { title: 'Min Stock', width: 115, color: undefined, weight: 500 }
+          ? { title: STOCK_LEVEL_LABELS.minimumStock, width: 130, color: undefined, weight: 500 }
           : fieldKey === 'reorderLevel'
-          ? { title: 'Reorder Level', width: 120, color: token.colorWarningText, weight: 600 }
-          : { title: 'Max Stock', width: 115, color: undefined, weight: 500 };
+          ? { title: STOCK_LEVEL_LABELS.reorderLevel, width: 125, color: token.colorWarningText, weight: 600 }
+          : { title: STOCK_LEVEL_LABELS.maximumStock, width: 135, color: undefined, weight: 500 };
 
       return {
         title: meta.title,
@@ -1247,8 +1265,8 @@ const StoreItems: React.FC = () => {
                 }}
                 style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
               >
-                <Text style={{ fontWeight: meta.weight, color: meta.color }}>
-                  {Number(v || 0).toLocaleString()}
+                <Text style={{ fontWeight: meta.weight, color: meta.color, fontVariantNumeric: 'tabular-nums' }}>
+                  {formatQty(Number(v || 0))}
                 </Text>
                 <EditOutlined style={{ fontSize: 10, color: token.colorTextTertiary }} />
               </span>
@@ -1257,6 +1275,31 @@ const StoreItems: React.FC = () => {
         },
       };
     }),
+    {
+      title: 'Order Qty',
+      key: 'orderQty',
+      width: 130,
+      align: 'right',
+      sorter: (a: StoreItemRecord, b: StoreItemRecord) =>
+        suggestedOrderQty(Number(a.availableStock || 0), a) - suggestedOrderQty(Number(b.availableStock || 0), b),
+      render: (_: unknown, record: StoreItemRecord) => {
+        if (!hasOrderLevels(record)) {
+          return <Tooltip title="Set a Reorder Level and a Maximum Stock to get an order quantity"><Text type="secondary">—</Text></Tooltip>;
+        }
+        const available = Number(record.availableStock || 0);
+        const quantity = suggestedOrderQty(available, record);
+        const uomCode = record.item?.uomCode || itemMasterMap.get(record.itemId)?.uomCode || '';
+        return (
+          <Tooltip title={quantity > 0
+            ? `Maximum Stock ${formatQty(record.maximumStock)} less available ${formatQty(available)}`
+            : `No order needed: ${formatQty(available)} available`}>
+            <Text strong={quantity > 0} type={quantity > 0 ? undefined : 'secondary'} style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+              {formatQty(quantity)}{quantity > 0 && uomCode ? ` ${uomCode}` : ''}
+            </Text>
+          </Tooltip>
+        );
+      },
+    },
     {
       title: 'Status',
       dataIndex: 'status',
@@ -1857,6 +1900,7 @@ const StoreItems: React.FC = () => {
         open={importOpen}
         storeId={currentStore?.id}
         storeName={currentStore?.storeName}
+        availableByCode={availableByCode}
         onClose={() => setImportOpen(false)}
         onSaved={refreshAll}
       />

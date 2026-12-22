@@ -9,10 +9,10 @@ import { formatQty, totalsByUnit, type ReorderRow } from './reorderData';
 export interface ReorderReport { rows: ReorderRow[]; quantityOf: (row: ReorderRow) => number; filters: string }
 
 const TITLE = 'Low Stock / Reorder';
-const HEADERS = ['Item Name', 'Item Code', 'Store', 'Unit', 'Available', 'Reorder Level', 'Target Stock', 'Suggested Qty',
-  'Order Qty', 'Preferred Supplier', 'Linked Customer', 'On Order'];
+const HEADERS = ['Item Name', 'Item Code', 'Store', 'Unit', 'Available', 'Minimum Stock', 'Reorder Level', 'Maximum Stock',
+  'Suggested Order Qty', 'Order Qty', 'Preferred Supplier', 'Linked Customer', 'On Order'];
 /** Available to Order Qty. */
-const isNumeric = (column: number) => column >= 4 && column <= 8;
+const isNumeric = (column: number) => column >= 4 && column <= 9;
 
 type Cell = string | number;
 
@@ -26,14 +26,15 @@ const fileName = (extension: string) =>
 /** Body rows, then one bold total row per unit. Different units are never added together. */
 function table({ rows, quantityOf }: ReorderReport): { body: Cell[][]; totals: Cell[][] } {
   const body = rows.map((r): Cell[] => [
-    r.itemName, r.itemCode, r.storeName, r.uomCode, r.available, r.reorderLevel, r.targetStock, r.suggestedQuantity, quantityOf(r),
+    r.itemName, r.itemCode, r.storeName, r.uomCode, r.available, r.minimumStock, r.reorderLevel, r.maximumStock,
+    r.suggestedQuantity, quantityOf(r),
     r.preferredSupplier?.name || 'Open for quotation', r.linkedCustomer?.name || '',
     r.openOrders.map((o) => `${o.code} (${formatQty(o.quantity)} ${o.uomCode || ''})`).join(', '),
   ]);
   const order = new Map(totalsByUnit(rows.map((r) => ({ quantity: quantityOf(r), uomCode: r.uomCode }))).map((t) => [t.uomCode, t.quantity]));
   const suggested = new Map(totalsByUnit(rows.map((r) => ({ quantity: r.suggestedQuantity, uomCode: r.uomCode }))).map((t) => [t.uomCode, t.quantity]));
   const totals = [...new Set([...suggested.keys(), ...order.keys()])].map((unit): Cell[] => [
-    `Total ${unit}`, '', '', unit, '', '', '', suggested.get(unit) ?? 0, order.get(unit) ?? 0, '', '', '',
+    `Total ${unit}`, '', '', unit, '', '', '', '', suggested.get(unit) ?? 0, order.get(unit) ?? 0, '', '', '',
   ]);
   return { body, totals };
 }
