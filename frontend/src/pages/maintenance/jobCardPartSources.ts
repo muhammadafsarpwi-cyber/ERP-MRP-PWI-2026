@@ -4,15 +4,46 @@
  * - Stores: only the job card's division (by the store's warehouse division, else its code prefix such as
  *   SPI- / CCD-) plus company-wide stores, and only General / Maintenance / Main stores. Raw material,
  *   WIP and finished goods stores never appear.
- * - Items: the division's Store Items, plus any material actually stocked in the selected store.
+ * - Items: the division's and company-wide Store Items, plus any other material stocked in the store. Never
+ *   production codes (RM-, WIP-, FG-) or items that belong to another division.
  * - Every label reads name first, then the code in brackets.
  */
 import dayjs from 'dayjs';
+import apiService from '../../services/api';
 import { isStoreScopedItem } from '../../utils/storeItemScope';
 import { unitText } from './jobCardFrame';
 
 export type PartStore = { id: string; code?: string; name?: string; warehouseId?: string; warehouseName?: string };
-export type StoreStock = Record<string, { onHand: number; available: number }>;
+export type StoreStock = Record<string, { onHand: number; available: number; unitCost?: number }>;
+
+const ITEM_PAGE = 5000;
+const ITEM_TTL_MS = 10 * 60 * 1000;
+let itemCache: { at: number; items: any[] } | null = null;
+let itemRequest: Promise<any[]> | null = null;
+
+/**
+ * Every active item, in the lean directory view. The shared maintenance cache holds only the newest 1,000 items,
+ * which hid older Store Items from the search. Rejects when the list cannot be read in full.
+ */
+export const loadAllPartItems = (): Promise<any[]> => {
+  if (itemCache && Date.now() - itemCache.at < ITEM_TTL_MS) return Promise.resolve(itemCache.items);
+  if (itemRequest) return itemRequest;
+  itemRequest = (async () => {
+    const items: any[] = [];
+    for (let page = 1; ; page++) {
+      const res: any = await apiService.get<any>('/master-data/items', {
+        view: 'directory', status: 'ACTIVE', sortField: 'itemCode', sortOrder: 'ASC', page, limit: ITEM_PAGE,
+      });
+      const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : null;
+      if (!rows) throw new Error('Invalid item list response');
+      items.push(...rows);
+      if (rows.length < ITEM_PAGE) break;
+    }
+    itemCache = { at: Date.now(), items };
+    return items;
+  })().finally(() => { itemRequest = null; });
+  return itemRequest;
+};
 
 const tokens = (...parts: unknown[]) =>
   parts.map((p) => String(p ?? '').toUpperCase()).join(' ').split(/[^A-Z0-9]+/).filter(Boolean);
@@ -73,7 +104,7 @@ export const storeLabel = (st: PartStore): string => {
   return st.code ? `${name} · [${st.code}]` : name;
 };
 
-/** Stock in one store, summed per item from inventory balances. */
+/** Stock per item, summed over the given inventory balances. */
 export const toStoreStock = (balances: any[]): StoreStock => {
   const out: StoreStock = {};
   for (const b of balances) {
@@ -81,8 +112,9 @@ export const toStoreStock = (balances: any[]): StoreStock => {
     if (!id) continue;
     const onHand = Number(b.onHand ?? b.quantityOnHand ?? 0) || 0;
     const available = Number(b.available ?? b.availableQuantity ?? onHand) || 0;
-    const prev = out[id] ?? { onHand: 0, available: 0 };
-    out[id] = { onHand: prev.onHand + onHand, available: prev.available + available };
+    const prev: StoreStock[string] = out[id] ?? { onHand: 0, available: 0 };
+    const unitCost = Number(b.averageCost ?? b.unitCost ?? 0) || prev.unitCost;
+    out[id] = { onHand: prev.onHand + onHand, available: prev.available + available, unitCost };
   }
   return out;
 };
@@ -90,17 +122,16 @@ export const toStoreStock = (balances: any[]): StoreStock => {
 const PRODUCTION_CODE = /^(RM|WIP|FG|SFG)[-_]/i;
 
 /**
- * Items a job card may take from the selected store: the division's Store Items (never production codes),
- * plus anything actually stocked in that store. Stocked items come first.
+ * Items a job card may take: the division's own and company-wide Store Items, plus anything else in stock.
+ * Production codes and items of another division are never offered. Stocked items come first.
  */
 export const scopeItems = (items: any[], divisionId: string | undefined, stock: StoreStock | null): any[] => {
   const inStore = (i: any) => (stock?.[i.id]?.onHand ?? 0) > 0;
   return items
     .filter((i) => {
-      if (inStore(i)) return true;
       if (divisionId && i.divisionId && i.divisionId !== divisionId) return false;
       if (PRODUCTION_CODE.test(String(i.itemCode ?? i.code ?? ''))) return false;
-      return isStoreScopedItem(i);
+      return inStore(i) || isStoreScopedItem(i);
     })
     .sort((a, b) => Number(inStore(b)) - Number(inStore(a))
       || String(a.name ?? a.itemName ?? '').localeCompare(String(b.name ?? b.itemName ?? '')));
@@ -108,14 +139,14 @@ export const scopeItems = (items: any[], divisionId: string | undefined, stock: 
 
 const qty = (n: number) => Number(n.toFixed(2)).toLocaleString('en-PK');
 
-/** `Item Name · [Code] — Stock: 12 Pcs` (stock from the selected store when it is known). */
-export const itemLabel = (i: any, stock: StoreStock | null, storeChosen: boolean): string => {
+/** `Item Name · [Code] — Stock: 12 PCS`: the selected store's stock, or the total of the division's stores when none is selected. */
+export const itemLabel = (i: any, stock: StoreStock | null): string => {
   const name = i.name || i.itemName || 'Item';
   const code = i.itemCode || i.code;
   const head = code ? `${name} · [${code}]` : name;
-  if (!storeChosen || !stock) return head;
+  if (!stock) return head;
   const s = stock[i.id];
-  const uom = unitText(i.baseUom) || unitText(i.uom);
+  const uom = i.baseUom?.code || unitText(i.baseUom) || unitText(i.uom);
   return s && s.available > 0 ? `${head} — Stock: ${qty(s.available)}${uom ? ` ${uom}` : ''}` : `${head} — Out of stock`;
 };
 

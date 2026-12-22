@@ -100,6 +100,7 @@ import {
 import {
   STOCK_STATUS_OPTIONS,
   itemLabel,
+  loadAllPartItems,
   scopeItems,
   scopeStores,
   sinLineLabel,
@@ -417,6 +418,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
   // Consumed Spare Parts Entry State (Close & View Mode)
   const [itemsList, setItemsList] = useState<any[]>([]);
+  const [itemListState, setItemListState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const noItemText = itemListState === 'loading' ? 'Loading all store items…'
+    : itemListState === 'failed' ? 'The full item list could not be loaded. Close and reopen this job card to retry.'
+      : 'No matching store item for this division';
   const [showAddPartInline, setShowAddPartInline] = useState(false);
   const [addingPart, setAddingPart] = useState(false);
   const [newPartItemId, setNewPartItemId] = useState('');
@@ -624,10 +629,20 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   // Master Items & Org Options fetching for Spare Parts (via Singleton Cache for 0ms loading)
   useEffect(() => {
     if (!open) return;
-    maintenanceCache.getMasterItems().then((items) => setItemsList(items || [])).catch(() => setItemsList([]));
+    // The cached list (newest items) shows at once; the complete list replaces it when it arrives.
+    let current = true;
+    let complete = false;
+    setItemListState('loading');
+    maintenanceCache.getMasterItems()
+      .then((items) => { if (current && !complete) setItemsList(items || []); })
+      .catch(() => { /* the complete list follows */ });
+    loadAllPartItems()
+      .then((items) => { if (current) { complete = true; setItemsList(items); setItemListState('ready'); } })
+      .catch(() => { if (current) setItemListState('failed'); });
     maintenanceCache.getDivisions().then((divs) => setDivisionsList(divs || [])).catch(() => {});
     maintenanceCache.getSections().then((secs) => setSectionsList(secs || [])).catch(() => {});
     maintenanceCache.getDepartments().then((depts) => setDepartmentsList(depts || [])).catch(() => {});
+    return () => { current = false; };
   }, [open]);
 
   // Store Items, plus raw material and fabricated (semi-finished) material, can be issued to a job card.
@@ -687,21 +702,24 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     });
   }, [scopedStores]);
 
-  // Live stock in the selected store, for item labels and the item list.
+  // Live stock in the selected store, or in all of the division's stores while none is selected.
   const [storeStock, setStoreStock] = useState<StoreStock | null>(null);
-  const selectedStoreWarehouseId = scopedStores.find((st) => st.id === partStoreId)?.warehouseId;
+  const stockWarehouseIds = [...new Set(
+    (partStoreId ? scopedStores.filter((st) => st.id === partStoreId) : scopedStores).map((st) => st.warehouseId).filter(Boolean),
+  )].join(',');
   useEffect(() => {
     setStoreStock(null);
-    if (!open || !selectedStoreWarehouseId) return;
+    if (!open || !stockWarehouseIds) return;
     let current = true;
-    apiService.get<any>('/inventory/balances', { warehouseId: selectedStoreWarehouseId, consolidate: true, limit: 1000 })
-      .then((res: any) => {
-        const rows: any[] = res?.data || res?.items || (Array.isArray(res) ? res : []);
+    Promise.all(stockWarehouseIds.split(',').map((warehouseId) =>
+      apiService.get<any>('/inventory/balances', { warehouseId, consolidate: true, limit: 5000 })))
+      .then((results: any[]) => {
+        const rows = results.flatMap((res) => res?.data || res?.items || (Array.isArray(res) ? res : []));
         if (current) setStoreStock(toStoreStock(rows));
       })
       .catch(() => { if (current) setStoreStock(null); });
     return () => { current = false; };
-  }, [open, selectedStoreWarehouseId]);
+  }, [open, stockWarehouseIds]);
 
   // Synchronize hierarchy filters whenever activeCard changes
   useEffect(() => {
@@ -786,8 +804,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       if (unitText(found.baseUom) || unitText(found.uom)) {
         setNewPartUom(unitText(found.baseUom) || unitText(found.uom));
       }
-      if (found.costPrice || found.unitCost) {
-        setNewPartUnitCost(found.costPrice || found.unitCost);
+      const cost = found.costPrice || found.unitCost || storeStock?.[val]?.unitCost;
+      if (cost) {
+        setNewPartUnitCost(cost);
       }
     }
 
@@ -824,7 +843,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     } finally {
       setLoadingItemStock(false);
     }
-  }, [itemsList]);
+  }, [itemsList, storeStock]);
 
 
   // ── 4-Component Timing Calculation ──────────────────────────────────────
@@ -1102,7 +1121,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     const item = storeItemsList.find((i) => i.id === itemId);
     if (item) {
       setGridCustomPartName(item.name || item.itemName || '');
-      const defaultCost = Number(item.standardCost ?? item.costPrice ?? item.unitCost ?? item.purchasePrice ?? 0);
+      const defaultCost = Number(item.standardCost ?? item.costPrice ?? item.unitCost ?? item.purchasePrice ?? storeStock?.[itemId]?.unitCost ?? 0);
       if (defaultCost > 0) {
         setGridUnitCost(defaultCost);
       }
@@ -1276,7 +1295,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                   String(option?.label || '').toLowerCase().includes(input.toLowerCase())
                 }
                 {...widePopup(420)}
-                options={gridItems.map((i: any) => ({ value: i.id, label: itemLabel(i, storeStock, !!partStoreId) }))}
+                loading={itemListState === 'loading'}
+                notFoundContent={noItemText}
+                options={gridItems.map((i: any) => ({ value: i.id, label: itemLabel(i, storeStock) }))}
               />
             </div>
 
@@ -1638,7 +1659,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             onChange={(val) => handleItemSelect(val)}
             optionFilterProp="label"
             {...widePopup(420)}
-            options={inlineItems.map((item) => ({ value: item.id, label: itemLabel(item, storeStock, !!partStoreId) }))}
+            notFoundContent={noItemText}
+            options={inlineItems.map((item) => ({ value: item.id, label: itemLabel(item, storeStock) }))}
           />
           <label style={{ display: 'block', fontSize: 12, fontWeight: 600, margin: '8px 0 4px' }}>
             Issue From Store <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
@@ -4858,7 +4880,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                           }}
                                           optionFilterProp="label"
                                           {...widePopup(420)}
-                                          options={gridItems.map((i) => ({ value: i.id, label: itemLabel(i, storeStock, !!partStoreId) }))}
+                                          notFoundContent={noItemText}
+                                          options={gridItems.map((i) => ({ value: i.id, label: itemLabel(i, storeStock) }))}
                                         />
                                       </Col>
                                       <Col xs={24}>
