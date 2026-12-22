@@ -53,12 +53,16 @@ export class PurchaseOrderController {
     @Query('status') status?: string, @Query('origin') origin?: string,
     @Query('sortField') sortField?: string, @Query('sortOrder') sortOrder?: string,
     @Req() req?: any,
+    @Query('divisionId') divisionId?: string, @Query('stage') stage?: string, @Query('payment') payment?: string,
+    @Query('dateFrom') dateFrom?: string, @Query('dateTo') dateTo?: string,
+    @Query('includeSummary') includeSummary?: string,
   ) {
     const result = await this.service.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20, search,
       companyId: resolveScopedCompanyId(req, companyId),
       allowedDivisionIds: req?.allowedDivisionIds,
       supplierId, status, origin, sortField, sortOrder,
+      divisionId, stage, payment, dateFrom, dateTo, includeSummary: includeSummary === 'true',
     });
     return { success: true, ...result };
   }

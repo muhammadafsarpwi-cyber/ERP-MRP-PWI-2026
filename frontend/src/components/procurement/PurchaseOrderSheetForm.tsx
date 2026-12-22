@@ -152,8 +152,8 @@ export function PurchaseOrderSheetForm(props: Props) {
         </Form.Item>
         <Form.Item name="orderDate" label="Date" rules={[{ required: true, message: 'Select the order date.' }]}>{date}</Form.Item>
         <Form.Item name="expectedDeliveryDate" label="Expected delivery">{date}</Form.Item>
-        <Form.Item name="supplierBillNo" label="Supplier bill no">
-          <Input maxLength={100} placeholder="Invoice number from the supplier" />
+        <Form.Item name="paymentTerms" label="Payment terms">
+          <Input maxLength={100} placeholder="e.g. Net 30" />
         </Form.Item>
         <Form.Item name="discountPercent" label="Discount %">
           <InputNumber min={0} max={100} onChange={value => props.onDiscount(Number(value) || 0)} />

@@ -2,35 +2,32 @@ import { inDivision } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import {
-  Table, Button, Checkbox, Dropdown, Select, DatePicker, App, Modal, Tooltip,
-  Row, Col, Form, Tag, Progress, Spin, Card, theme,
-  Typography,
+  Table, Button, Checkbox, Dropdown, DatePicker, App, Modal, Tooltip, Descriptions,
+  Form, theme, Typography,
 } from 'antd';
 import {
   PlusOutlined, ReloadOutlined, FileTextOutlined, PrinterOutlined,
-  DeleteOutlined, EditOutlined, EyeOutlined,
-  ShoppingCartOutlined, SyncOutlined, MailOutlined, InfoCircleOutlined,
-  FilterOutlined, CalendarOutlined,
-  WarningOutlined,
-  CarOutlined, WalletOutlined, UserOutlined,
-  ClearOutlined, ApartmentOutlined, SafetyCertificateOutlined,
-  ShopOutlined, CheckCircleOutlined, GlobalOutlined, WhatsAppOutlined,
-  DownloadOutlined, DownOutlined, FileExcelOutlined, FilePdfOutlined, NumberOutlined,
+  EditOutlined, EyeOutlined, MailOutlined, InfoCircleOutlined,
+  CalendarOutlined, WarningOutlined, CarOutlined, WalletOutlined,
+  ClearOutlined, ApartmentOutlined, SafetyCertificateOutlined, GlobalOutlined, WhatsAppOutlined,
+  DownloadOutlined, DownOutlined, FileExcelOutlined, FilePdfOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { useItemScan } from '../../components/shared/itemScan';
-import { ProcurementAdminActions, ProcurementDocActions, useProcurementErrorDialog } from '../../components/procurement/procurementActions';
+import { ProcurementAdminActions, useProcurementErrorDialog } from '../../components/procurement/procurementActions';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { PurchaseOrderSheetForm, PurchaseOrderSheetTitle, type PoSheetLine as PurchaseOrderLineForm } from '../../components/procurement/PurchaseOrderSheetForm';
 import ProcurementSaveSuccess from '../../components/procurement/ProcurementSaveSuccess';
 import PoSaveConfirmSummary, { PoSaveSummary } from '../../components/procurement/PoSaveConfirmSummary';
 import { divisionPoPrefix } from '../../utils/poNumber';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
+import { downloadProcurementPdf } from '../../utils/procurementDocExport';
 import { formatDecimal } from '../../utils/numberFormat';
 import { usePermission } from '../../hooks/usePermission';
+import { useAllowedDivisions } from '../../hooks/useAllowedDivisions';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
 import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
@@ -44,7 +41,7 @@ import {
   type PurchaseOrderListExportRow,
   type PurchaseOrderListExportOptions,
 } from '../../utils/purchaseOrderListExport';
-import { printPurchaseOrderDocument, printTableList, printGatePassDocument } from '../../utils/printTemplates';
+import { printPurchaseOrderDocument, printGatePassDocument } from '../../utils/printTemplates';
 import {
   getCompanyName,
   renderWhatsAppTemplate,
@@ -52,6 +49,14 @@ import {
 } from '../../utils/whatsappTemplateRenderer';
 import { DraggableResizableModal } from '../../components/shared';
 import PoImportTrackingModal, { IMPORT_STAGES } from './components/PoImportTrackingModal';
+import PoFulfillmentLedger from './components/PoFulfillmentLedger';
+import PoRegisterSummary from './components/PoRegisterSummary';
+import {
+  EMPTY_PO_FILTERS, PO_DATE_PRESETS, PO_PAYMENTS, PO_STAGES, formatMoney, formatPoDate, getPoSettlement, getPoStatusMeta, presetRange,
+  type PoDatePreset, type PoFilters, type PoListSummary, type PoPayment, type PoStage,
+} from './components/purchaseOrderRegister';
+import PillSwitch from '../store/components/reorder/PillSwitch';
+import { diagonalExpandIcon } from '../sales/salesAnalyticsUi';
 import './PurchaseOrderManagement.css';
 import './procurementResponsive.css';
 import { getDefaultPurchaseTaxRate } from '../../utils/businessSettings';
@@ -63,13 +68,8 @@ interface DivisionOption {
   name: string;
 }
 
-const DEFAULT_DIVISIONS: DivisionOption[] = [
-  { id: 'div-wd', code: 'WD', name: 'Wire Drawing Division' },
-  { id: 'div-galv', code: 'GALV', name: 'Galvanizing Division' },
-  { id: 'div-ccd', code: 'CCD', name: 'Control Cable Division' },
-  { id: 'div-nail', code: 'NAIL', name: 'Nail & Fastener Division' },
-  { id: 'div-corp', code: 'CORP', name: 'Corporate & Master Division' },
-];
+/** Stable reference, so the division hook does not recompute on every render. */
+const NO_DIVISIONS: [] = [];
 
 interface PurchaseOrderItem {
   id: string;
@@ -105,40 +105,6 @@ function repriceLines(lines: PurchaseOrderLineForm[], currency?: string): Purcha
   });
 }
 
-/**
- * Single source of truth for Purchase Order status labels and badge colours.
- * APPROVED is an approved, not-yet-received order - it must never read as "Received".
- */
-const PO_STATUS_META: Record<string, { label: string; className: string }> = {
-  DRAFT: { label: 'Draft', className: 'po-status-draft' },
-  SUBMITTED: { label: 'Submitted', className: 'po-status-submitted' },
-  APPROVED: { label: 'Approved', className: 'po-status-approved' },
-  PARTIALLY_RECEIVED: { label: 'Partially Received', className: 'po-status-partial' },
-  PARTIAL: { label: 'Partially Received', className: 'po-status-partial' },
-  FULLY_RECEIVED: { label: 'Received', className: 'po-status-received' },
-  RECEIVED: { label: 'Received', className: 'po-status-received' },
-  FULLY_INVOICED: { label: 'Invoiced', className: 'po-status-invoiced' },
-  CLOSED: { label: 'Closed', className: 'po-status-closed' },
-  CANCELLED: { label: 'Cancelled', className: 'po-status-cancelled' },
-};
-
-export const getPoStatusMeta = (status?: string | null): { label: string; className: string } => {
-  const norm = String(status || 'DRAFT').toUpperCase();
-  return (
-    PO_STATUS_META[norm] || {
-      label: norm.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()),
-      className: 'po-status-pending',
-    }
-  );
-};
-
-/** Real settlement: Paid = supplier payments against the PO's invoices; Due = Total - Paid. */
-const getPoSettlement = (po: { totalAmount?: number; paidAmount?: number; currencyCode?: string }) => {
-  const total = Number(po.totalAmount || 0);
-  const paid = Number(po.paidAmount || 0);
-  return { currency: po.currencyCode || 'PKR', total, paid, due: Math.max(0, Math.round((total - paid) * 100) / 100) };
-};
-
 /** Import shipment milestones are only meaningful once the order is approved/placed. */
 const isPoAwaitingApproval = (status?: string | null): boolean =>
   ['DRAFT', 'SUBMITTED', 'PENDING'].includes(String(status || 'DRAFT').toUpperCase());
@@ -148,7 +114,7 @@ interface PurchaseOrder {
   companyId?: string;
   poCode: string;
   supplierId?: string;
-  supplier?: { id: string; name: string; supplierCode: string };
+  supplier?: { id: string; name: string; supplierCode: string; email?: string | null };
   supplierName?: string;
   orderDate?: string;
   expectedDeliveryDate?: string;
@@ -163,8 +129,14 @@ interface PurchaseOrder {
   shippingCost?: number;
   totalAmount: number;
   status: string;
-  orderedQty?: number;
-  receivedQty?: number;
+  /** Ordered and received quantity per unit of measure. */
+  quantities?: Array<{ uomCode: string; ordered: number; received: number }>;
+  purchaseOrigin?: string;
+  importCargoType?: string | null;
+  importStage?: string | null;
+  etaDate?: string | null;
+  etaRevisionCount?: number;
+  requisition?: { id: string; requisitionCode: string; title?: string } | null;
   receivedAmount?: number;
   /** Money actually paid against this PO's supplier invoices (PO currency). */
   paidAmount?: number;
@@ -191,258 +163,37 @@ interface ConfirmModalState {
   isDanger?: boolean;
 }
 
-interface ResultModalState {
-  open: boolean;
-  title: string;
-  subtitle: string;
-}
-
-interface PoFulfillmentLedgerProps {
-  poId: string;
-  poCode: string;
-}
-
-export const PoFulfillmentLedger: React.FC<PoFulfillmentLedgerProps> = ({ poId, poCode }) => {
-  const { token } = theme.useToken();
-  const [loading, setLoading] = useState(true);
-  const [poDetails, setPoDetails] = useState<any>(null);
-  const [receipts, setReceipts] = useState<any[]>([]);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      setLoading(true);
-      try {
-        const [poRes, grRes]: any = await Promise.all([
-          apiService.get(`/procurement/orders/${poId}`).catch(() => null),
-          apiService.get('/procurement/receipts', { poId, limit: 100 }).catch(() => null),
-        ]);
-        if (!active) return;
-        setPoDetails(poRes?.data || poRes);
-        const grList = grRes?.data || (Array.isArray(grRes) ? grRes : []);
-        setReceipts(grList);
-      } catch (err) {
-        console.warn('Failed to load PO ledger', err);
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => { active = false; };
-  }, [poId]);
-
-  if (loading) {
-    return (
-      <div
-        style={{
-          padding: '16px 24px',
-          textAlign: 'center',
-          background: token.colorFillAlter,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          borderRadius: 8,
-        }}
-      >
-        <Spin size="small" />{' '}
-        <span style={{ marginLeft: 8, color: token.colorTextSecondary, fontSize: 12 }}>
-          Loading Inbound Receiving Ledger for #{poCode}...
-        </span>
-      </div>
-    );
-  }
-
-  const lines = poDetails?.items || poDetails?.lines || [];
-  if (lines.length === 0) {
-    return (
-      <div
-        style={{
-          padding: '12px 20px',
-          background: token.colorFillAlter,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          borderRadius: 8,
-          color: token.colorTextSecondary,
-          fontSize: 12,
-        }}
-      >
-        No items recorded for Purchase Order #{poCode}.
-      </div>
-    );
-  }
-
-  return (
-    <div
-      style={{
-        padding: '14px 18px',
-        background: token.colorBgContainer,
-        border: `1px solid ${token.colorBorderSecondary}`,
-        borderLeft: `3px solid ${token.colorPrimary}`,
-        borderRadius: 8,
-        margin: '6px 0',
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 13.5, fontWeight: 800, color: token.colorPrimary }}>
-            📦 Inbound Receiving Ledger & Fulfillment History:
-          </span>
-          <Tag color="blue" style={{ fontWeight: 700 }}>PO #{poCode}</Tag>
-          <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
-            Supplier: <strong style={{ color: token.colorText }}>{poDetails?.supplier?.name || poDetails?.supplierName || 'Supplier'}</strong>
-          </span>
-        </div>
-        <div>
-          <Tag color={receipts.length > 0 ? 'purple' : 'default'} style={{ fontWeight: 700 }}>
-            {receipts.length} Goods Receipt(s) Linked
-          </Tag>
-        </div>
-      </div>
-
-      {/* Item-wise Fulfillment Summary Table */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, marginBottom: 16 }}>
-        <thead>
-          <tr
-            style={{
-              background: token.colorFillAlter,
-              borderTop: `1px solid ${token.colorBorderSecondary}`,
-              borderBottom: `1px solid ${token.colorBorder}`,
-              color: token.colorTextSecondary,
-              textAlign: 'left',
-            }}
-          >
-            <th style={{ padding: '8px 10px' }}>Item Code</th>
-            <th style={{ padding: '8px 10px' }}>Item Description</th>
-            <th style={{ padding: '8px 10px', textAlign: 'right' }}>Ordered Qty</th>
-            <th style={{ padding: '8px 10px', textAlign: 'right' }}>Total Received</th>
-            <th style={{ padding: '8px 10px', textAlign: 'right' }}>Remaining Balance</th>
-            <th style={{ padding: '8px 10px', textAlign: 'center' }}>Fulfillment Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {lines.map((l: any, idx: number) => {
-            const ord = Number(l.quantity || 0);
-            const rec = Number(l.receivedQuantity || 0);
-            const bal = Math.max(0, ord - rec);
-            const uom = l.uom?.code || l.uomCode || 'PCS';
-            const pct = ord > 0 ? Math.min(100, Math.round((rec / ord) * 100)) : 0;
-            const isFull = (ord > 0 && rec >= ord);
-
-            return (
-              <tr
-                key={l.id || idx}
-                style={{
-                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                  background: idx % 2 === 0 ? 'transparent' : token.colorFillAlter,
-                }}
-              >
-                <td style={{ padding: '8px 10px', fontWeight: 700, color: token.colorPrimary }}>{l.item?.itemCode || l.itemCode || 'ITEM'}</td>
-                <td style={{ padding: '8px 10px', color: token.colorText }}>{l.item?.name || l.itemName || l.name || '—'}</td>
-                <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, color: token.colorText }}>{ord.toLocaleString()} {uom}</td>
-                <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, color: isFull ? token.colorSuccess : token.colorPrimary }}>{rec.toLocaleString()} {uom}</td>
-                <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, color: isFull ? token.colorSuccess : token.colorWarning }}>
-                  {isFull ? `0 ${uom} (Fulfilled)` : `${bal.toLocaleString()} ${uom} Left`}
-                </td>
-                <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                    <Progress
-                      percent={pct}
-                      size="small"
-                      status={isFull ? 'success' : 'active'}
-                      style={{ width: 90, margin: 0 }}
-                      strokeColor={isFull ? token.colorSuccess : token.colorPrimary}
-                    />
-                    <Tag color={isFull ? 'success' : (rec > 0 ? 'warning' : 'default')} style={{ margin: 0, fontWeight: 700, fontSize: 10 }}>
-                      {isFull ? '✅ FULLY RECEIVED' : (rec > 0 ? 'PARTIAL' : 'PENDING')}
-                    </Tag>
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-
-      {/* Receipts Chronological Inbound History */}
-      {receipts.length > 0 && (
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: token.colorTextSecondary, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>🚚 Chronological Inbound Receipts Audit Trail ({receipts.length} Receipt Entry):</span>
-          </div>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
-            <thead>
-              <tr
-                style={{
-                  background: token.colorFillAlter,
-                  borderTop: `1px solid ${token.colorBorderSecondary}`,
-                  borderBottom: `1px solid ${token.colorBorder}`,
-                  color: token.colorTextSecondary,
-                  textAlign: 'left',
-                }}
-              >
-                <th style={{ padding: '6px 8px' }}>#</th>
-                <th style={{ padding: '6px 8px' }}>Receipt Code</th>
-                <th style={{ padding: '6px 8px' }}>GRN #</th>
-                <th style={{ padding: '6px 8px' }}>Receipt Date</th>
-                <th style={{ padding: '6px 8px' }}>Target Warehouse</th>
-                <th style={{ padding: '6px 8px' }}>Status</th>
-                <th style={{ padding: '6px 8px', textAlign: 'right' }}>Received Qty</th>
-              </tr>
-            </thead>
-            <tbody>
-              {receipts.map((gr: any, gIdx: number) => {
-                const grLines = gr.lines || gr.items || [];
-                const totReceived = grLines.reduce((sum: number, gl: any) => sum + Number(gl.quantityReceived || gl.quantity || 0), 0);
-                const isPosted = gr.status === 'POSTED';
-
-                return (
-                  <tr key={gr.id || gIdx} style={{ borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
-                    <td style={{ padding: '6px 8px', color: token.colorTextTertiary }}>{gIdx + 1}</td>
-                    <td style={{ padding: '6px 8px', fontWeight: 700, color: token.colorPrimary }}>{gr.receiptCode}</td>
-                    <td style={{ padding: '6px 8px', color: token.colorText }}>{gr.grnNumber || '—'}</td>
-                    <td style={{ padding: '6px 8px', color: token.colorTextSecondary }}>
-                      {gr.receiptDate ? dayjs(gr.receiptDate).format('DD/MM/YYYY') : '—'}
-                    </td>
-                    <td style={{ padding: '6px 8px', color: token.colorText }}>{gr.warehouse?.name || gr.warehouseName || '—'}</td>
-                    <td style={{ padding: '6px 8px' }}>
-                      <Tag color={isPosted ? 'purple' : 'blue'} style={{ fontSize: 10, fontWeight: 700 }}>
-                        {gr.status}
-                      </Tag>
-                    </td>
-                    <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 700, color: token.colorSuccess }}>
-                      {totReceived.toLocaleString()} GRS
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  );
-};
-
 const PurchaseOrderManagement: React.FC = () => {
   const { message } = App.useApp();
   const { can, isAdmin } = usePermission();
   const canCreate = can('procurement.order.create');
+  const canUpdate = can('procurement.order.update');
+  const canApprove = can('procurement.order.approve');
 
   // List view state
   const [data, setData] = useState<PurchaseOrder[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState<PoListSummary | null>(null);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
-  const [search, setSearch] = useState('');
-  const [activeChevron, setActiveChevron] = useState<'ALL' | 'PENDING' | 'PARTIAL' | 'RECEIVED' | 'CANCELLED'>('ALL');
+  const [pageSize, setPageSize] = useState(25);
+  const [sort, setSort] = useState<{ field: string; order: 'ascend' | 'descend' } | null>(null);
+  const [stage, setStage] = useState<PoStage>('ALL');
 
-  // Filters state
+  // Typing and picking only change the draft. The list is queried with the applied values.
+  const [searchDraft, setSearchDraft] = useState('');
+  const [search, setSearch] = useState('');
   const [showFilters, setShowFilters] = useState(false);
-  const [filterPoCode, setFilterPoCode] = useState<string | undefined>(undefined);
-  const [filterDivision, setFilterDivision] = useState<string | undefined>(undefined);
-  const [filterSupplier, setFilterSupplier] = useState<string | undefined>(undefined);
-  const [filterPayment, setFilterPayment] = useState<string | undefined>(undefined);
-  const [datePreset, setDatePreset] = useState<'ALL' | 'THIS_WEEK' | 'THIS_MONTH' | 'TODAY' | 'LAST_MONTH' | 'CUSTOM'>('ALL');
-  const [filterDateFrom, setFilterDateFrom] = useState<dayjs.Dayjs | null>(null);
-  const [filterDateTo, setFilterDateTo] = useState<dayjs.Dayjs | null>(null);
+  const [filters, setFilters] = useState<PoFilters>(EMPTY_PO_FILTERS);
+  const [draftFilters, setDraftFilters] = useState<PoFilters>(EMPTY_PO_FILTERS);
   const [exportingList, setExportingList] = useState(false);
+
+  // One division at a time: the user's own default, else Spoke. Fixed when only one is allowed.
+  const {
+    divisions: allowedDivisions, loading: divisionsLoading, defaultDivisionId, locked: divisionLocked,
+  } = useAllowedDivisions(NO_DIVISIONS);
+  const activeDivisionId = filters.divisionId || defaultDivisionId;
+  const activeDivision = allowedDivisions.find((d) => d.id === activeDivisionId);
 
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -463,13 +214,12 @@ const PurchaseOrderManagement: React.FC = () => {
   // Reference data
   const [suppliers, setSuppliers] = useState<Array<{ id: string; supplierCode: string; name: string }>>([]);
   const [itemsCatalog, setItemsCatalog] = useState<PurchaseOrderItem[]>([]);
-  const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
+  const [divisions, setDivisions] = useState<DivisionOption[]>([]);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseName?: string; divisionId?: string | null; division_id?: string | null; division?: { id?: string } | null }>>([]);
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('');
   const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
   const [latestRatesMap, setLatestRatesMap] = useState<Map<string, number>>(new Map());
   const [companyId, setCompanyId] = useState('');
-  const [currentUserName, setCurrentUserName] = useState('admin');
 
   // Create / Edit Modal state
   const [modalVisible, setModalVisible] = useState(false);
@@ -481,7 +231,6 @@ const PurchaseOrderManagement: React.FC = () => {
   const [formDiscount, setFormDiscount] = useState<number>(0);
   /** An order stores one tax rate for all of its lines. */
   const [formTaxRate, setFormTaxRate] = useState<number>(getDefaultPurchaseTaxRate);
-  const [originFilter, setOriginFilter] = useState<'ALL' | 'LOCAL' | 'IMPORT'>('ALL');
   const [importTrackPo, setImportTrackPo] = useState<any | null>(null);
   const [modalOrigin, setModalOrigin] = useState<'LOCAL' | 'IMPORT'>('LOCAL');
   const [linkedPrId, setLinkedPrId] = useState<string | undefined>(undefined);
@@ -520,8 +269,12 @@ const PurchaseOrderManagement: React.FC = () => {
       </Typography.Text>
     );
   };
-  const formDivisions = useMemo(() => plannerDraft && !divisions.some((d) => d.id === plannerDraft.division.id)
-    ? [plannerDraft.division, ...divisions] : divisions, [divisions, plannerDraft]);
+  const formDivisions = useMemo(() => {
+    const permitted = allowedDivisions.length
+      ? divisions.filter((d) => allowedDivisions.some((a) => a.id === d.id)) : divisions;
+    const list = permitted.length ? permitted : allowedDivisions.map((d) => ({ id: d.id, name: d.name, code: d.divisionCode || undefined }));
+    return plannerDraft && !list.some((d) => d.id === plannerDraft.division.id) ? [plannerDraft.division, ...list] : list;
+  }, [allowedDivisions, divisions, plannerDraft]);
   const formWarehouses = useMemo(() => plannerDraft
     ? [plannerDraft.warehouse, ...warehouses.filter((w) => w.id !== plannerDraft.warehouse.id)]
     : warehouses, [warehouses, plannerDraft]);
@@ -747,13 +500,6 @@ const PurchaseOrderManagement: React.FC = () => {
     onConfirm: () => { },
   });
 
-  // Framed Green Checkmark Result Dialog State
-  const [resultModal, setResultModal] = useState<ResultModalState>({
-    open: false,
-    title: '',
-    subtitle: '',
-  });
-
   // Load User and Master Data
   useEffect(() => {
     const erpUser = localStorage.getItem('erp_user');
@@ -761,7 +507,6 @@ const PurchaseOrderManagement: React.FC = () => {
       try {
         const parsed = JSON.parse(erpUser);
         if (parsed?.defaultCompanyId) setCompanyId(parsed.defaultCompanyId);
-        if (parsed?.name || parsed?.username) setCurrentUserName(parsed.name || parsed.username);
       } catch { /* ignore */ }
     }
 
@@ -777,7 +522,7 @@ const PurchaseOrderManagement: React.FC = () => {
             name: item.name || item.divisionName,
           })));
         }
-      } catch { /* fallback to default */ }
+      } catch { /* the allowed divisions are used instead */ }
 
       try {
         const supRes = await apiService.get<{ data: Array<{ id: string; supplierCode: string; name: string }> }>('/procurement/suppliers', { limit: 200 });
@@ -889,13 +634,13 @@ const PurchaseOrderManagement: React.FC = () => {
 
   const renderProductOptionLabel = (itemCode: string, name: string, stockText: string) => (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, lineHeight: 1.3, padding: '2px 0' }}>
-      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--theme-primary, #10b981)', letterSpacing: '0.3px' }}>
+      <span style={{ fontSize: 11, fontWeight: 700, color: token.colorPrimaryText, letterSpacing: '0.3px' }}>
         {itemCode}
       </span>
-      <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--theme-text)', wordBreak: 'break-word' }}>
+      <span style={{ fontSize: 13, fontWeight: 600, color: token.colorText, wordBreak: 'break-word' }}>
         {name}
       </span>
-      <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>
+      <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
         {stockText}
       </span>
     </div>
@@ -936,262 +681,181 @@ const PurchaseOrderManagement: React.FC = () => {
       }
     });
     return Array.from(map.values());
-  }, [itemsCatalog, lines, stockMap, watchedDivisionId, formDivisions]);
+  }, [itemsCatalog, lines, stockMap, watchedDivisionId, formDivisions, token]);
 
-  // Fetch Purchase Orders
-  const fetchData = useCallback(async (pageNum: number = 1) => {
+  const listParams = useMemo(() => {
+    const params: Record<string, string> = {};
+    if (activeDivisionId) params.divisionId = activeDivisionId;
+    if (search) params.search = search;
+    if (stage !== 'ALL') params.stage = stage;
+    if (filters.origin) params.origin = filters.origin;
+    if (filters.supplierId) params.supplierId = filters.supplierId;
+    if (filters.payment) params.payment = filters.payment;
+    if (filters.dateFrom) params.dateFrom = filters.dateFrom.format('YYYY-MM-DD');
+    if (filters.dateTo) params.dateTo = filters.dateTo.format('YYYY-MM-DD');
+    if (sort) {
+      params.sortField = sort.field;
+      params.sortOrder = sort.order === 'ascend' ? 'ASC' : 'DESC';
+    }
+    return params;
+  }, [activeDivisionId, search, stage, filters, sort]);
+
+  // Only the latest request may fill the table. Responses can arrive out of order.
+  const listRequest = useRef(0);
+  const fetchData = useCallback(async () => {
+    if (divisionsLoading) return;
+    const request = ++listRequest.current;
     setLoading(true);
     try {
-      const params: any = { page: pageNum, limit: pageSize };
-      if (search) params.search = search;
-      if (filterSupplier) params.supplierId = filterSupplier;
-      if (originFilter !== 'ALL') params.origin = originFilter;
-
-      if (activeChevron === 'PENDING') {
-        params.status = 'PENDING';
-      } else if (activeChevron === 'PARTIAL') {
-        params.status = 'PARTIALLY_RECEIVED';
-      } else if (activeChevron === 'RECEIVED') {
-        params.status = 'FULLY_RECEIVED';
-      } else if (activeChevron === 'CANCELLED') {
-        params.status = 'CANCELLED';
+      const response = await apiService.get<{ data: PurchaseOrder[]; total: number; summary?: PoListSummary }>(
+        '/procurement/orders', { ...listParams, page, limit: pageSize, includeSummary: true },
+      );
+      if (request !== listRequest.current) return;
+      const rows = response.data || [];
+      const count = response.total ?? rows.length;
+      // The last row of the last page was deleted or cancelled.
+      if (!rows.length && count > 0 && page > 1) {
+        setPage(Math.max(1, Math.ceil(count / pageSize)));
+        return;
       }
-
-      const response = await apiService.get<{ data: PurchaseOrder[]; total: number }>('/procurement/orders', params);
-      let loaded = response.data || [];
-
-      // Client-side PO #, division, date, and payment filtering if specified
-      if (filterPoCode) {
-        loaded = loaded.filter((po) => String(po.poCode || '').toUpperCase() === filterPoCode.toUpperCase());
-      }
-      if (filterDivision) {
-        const divObj = divisions.find((d) => d.id === filterDivision);
-        loaded = loaded.filter((po) => {
-          const poDivId = resolvePoDivisionId(po);
-          if (poDivId) return poDivId === filterDivision;
-          if (divObj?.name && po.divisionName) {
-            return po.divisionName.toLowerCase().includes(divObj.name.toLowerCase());
-          }
-          return false;
-        });
-      }
-      if (filterDateFrom) {
-        loaded = loaded.filter((po) => po.orderDate && dayjs(po.orderDate).isAfter(filterDateFrom.subtract(1, 'day')));
-      }
-      if (filterDateTo) {
-        loaded = loaded.filter((po) => po.orderDate && dayjs(po.orderDate).isBefore(filterDateTo.add(1, 'day')));
-      }
-      if (filterPayment) {
-        if (filterPayment === 'Paid') {
-          loaded = loaded.filter((po) => getPoSettlement(po).due <= 0.005 && Number(po.totalAmount) > 0);
-        } else if (filterPayment === 'Due') {
-          loaded = loaded.filter((po) => getPoSettlement(po).due > 0.005);
-        } else if (filterPayment === 'Partial') {
-          loaded = loaded.filter((po) => getPoSettlement(po).paid > 0 && getPoSettlement(po).due > 0.005);
-        }
-      }
-
-      setData(loaded);
-      setTotal(response.total ?? loaded.length);
-    } catch (error) {
-      message.error('Failed to fetch purchase orders');
+      setData(rows);
+      setTotal(count);
+      setSummary(response.summary || null);
+    } catch {
+      if (request === listRequest.current) message.error('Purchase orders could not be loaded. Refresh to try again.');
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
-  }, [search, filterPoCode, filterDivision, filterSupplier, filterPayment, filterDateFrom, filterDateTo, activeChevron, originFilter, pageSize, divisions, message]);
+  }, [divisionsLoading, listParams, page, pageSize, message]);
 
   useEffect(() => {
-    fetchData(page);
-  }, [page, fetchData]);
+    void fetchData();
+  }, [fetchData]);
 
-  const handleDatePresetChange = useCallback(
-    (val?: string) => {
-      const preset = (val as 'ALL' | 'THIS_WEEK' | 'THIS_MONTH' | 'TODAY' | 'LAST_MONTH' | 'CUSTOM') || 'ALL';
-      setDatePreset(preset);
-      const now = dayjs();
-      if (preset === 'TODAY') {
-        setFilterDateFrom(now.startOf('day'));
-        setFilterDateTo(now.endOf('day'));
-      } else if (preset === 'THIS_WEEK') {
-        setFilterDateFrom(now.startOf('week'));
-        setFilterDateTo(now.endOf('day'));
-      } else if (preset === 'THIS_MONTH') {
-        setFilterDateFrom(now.startOf('month'));
-        setFilterDateTo(now.endOf('day'));
-      } else if (preset === 'LAST_MONTH') {
-        const prev = now.subtract(1, 'month');
-        setFilterDateFrom(prev.startOf('month'));
-        setFilterDateTo(prev.endOf('month'));
-      } else if (preset === 'ALL') {
-        setFilterDateFrom(null);
-        setFilterDateTo(null);
-      }
-      setPage(1);
-    },
-    [],
-  );
+  const updateDraft = (patch: Partial<PoFilters>) => setDraftFilters((prev) => ({ ...prev, ...patch }));
 
-  const availablePoNumbers = useMemo(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    data.forEach((po) => {
-      const code = String(po.poCode || '').trim();
-      if (code && !seen.has(code)) {
-        seen.add(code);
-        out.push(code);
-      }
-    });
-    return out;
-  }, [data]);
+  const applyFilters = () => {
+    setFilters(draftFilters);
+    setSearch(searchDraft.trim());
+    setPage(1);
+    setShowFilters(false);
+  };
+
+  const toggleFilters = () => {
+    if (!showFilters) setDraftFilters({ ...filters, divisionId: activeDivisionId });
+    setShowFilters(!showFilters);
+  };
 
   const filterChips = useMemo(() => {
     const chips: Array<{ key: string; label: string; value: string }> = [];
-    if (filterPoCode) chips.push({ key: 'poCode', label: 'PO #', value: filterPoCode });
-    if (originFilter !== 'ALL') chips.push({ key: 'origin', label: 'Origin', value: originFilter === 'LOCAL' ? 'Local' : 'Import' });
-    if (filterSupplier) {
-      const s = suppliers.find((x) => x.id === filterSupplier);
-      chips.push({ key: 'supplier', label: 'Supplier', value: s?.name || filterSupplier });
+    if (filters.origin) chips.push({ key: 'origin', label: 'Origin', value: filters.origin === 'LOCAL' ? 'Local' : 'Import' });
+    if (filters.supplierId) {
+      chips.push({ key: 'supplier', label: 'Supplier', value: suppliers.find((s) => s.id === filters.supplierId)?.name || 'Selected supplier' });
     }
-    if (filterDivision) {
-      const d = divisions.find((x) => x.id === filterDivision);
-      chips.push({ key: 'division', label: 'Division', value: d?.name || filterDivision });
+    if (filters.payment) {
+      chips.push({ key: 'payment', label: 'Payment', value: PO_PAYMENTS.find((p) => p.id === filters.payment)?.name || filters.payment });
     }
-    if (filterPayment) {
-      chips.push({ key: 'payment', label: 'Payment', value: filterPayment === 'Partial' ? 'Partially Paid' : filterPayment });
-    }
-    if (datePreset !== 'ALL') {
-      const presetLabels: Record<string, string> = {
-        THIS_WEEK: 'This Week',
-        THIS_MONTH: 'This Month',
-        TODAY: 'Today',
-        LAST_MONTH: 'Last Month',
-        CUSTOM: 'Custom',
-      };
-      const rangeVal =
-        datePreset === 'CUSTOM' && (filterDateFrom || filterDateTo)
-          ? `${filterDateFrom ? filterDateFrom.format('DD-MMM') : '...'} to ${filterDateTo ? filterDateTo.format('DD-MMM') : '...'}`
-          : presetLabels[datePreset] || datePreset;
-      chips.push({ key: 'date', label: 'Date', value: rangeVal });
-    } else if (filterDateFrom || filterDateTo) {
+    if (filters.dateFrom || filters.dateTo) {
+      const preset = PO_DATE_PRESETS.find((p) => p.id === filters.datePreset);
       chips.push({
         key: 'date',
-        label: 'Date',
-        value: `${filterDateFrom ? filterDateFrom.format('DD-MMM') : '...'} to ${filterDateTo ? filterDateTo.format('DD-MMM') : '...'}`,
+        label: 'Order date',
+        value: preset && preset.id !== 'CUSTOM'
+          ? preset.name
+          : `${filters.dateFrom ? filters.dateFrom.format('DD MMM YYYY') : 'Start'} to ${filters.dateTo ? filters.dateTo.format('DD MMM YYYY') : 'today'}`,
       });
     }
     return chips;
-  }, [filterPoCode, originFilter, filterSupplier, filterDivision, filterPayment, datePreset, filterDateFrom, filterDateTo, suppliers, divisions]);
-
-  const activeFilterCount = filterChips.length;
+  }, [filters, suppliers]);
 
   const handleRemoveFilterChip = (key: string) => {
-    if (key === 'poCode') setFilterPoCode(undefined);
-    else if (key === 'origin') setOriginFilter('ALL');
-    else if (key === 'supplier') setFilterSupplier(undefined);
-    else if (key === 'division') setFilterDivision(undefined);
-    else if (key === 'payment') setFilterPayment(undefined);
-    else if (key === 'date') {
-      setDatePreset('ALL');
-      setFilterDateFrom(null);
-      setFilterDateTo(null);
-    }
+    const cleared: Record<string, Partial<PoFilters>> = {
+      origin: { origin: undefined },
+      supplier: { supplierId: undefined },
+      payment: { payment: undefined },
+      date: { datePreset: 'ALL', dateFrom: null, dateTo: null },
+    };
+    setFilters((prev) => ({ ...prev, ...cleared[key] }));
+    setDraftFilters((prev) => ({ ...prev, ...cleared[key] }));
     setPage(1);
   };
 
-  // Compute status counts for Chevrons
-  const statusCounts = useMemo(() => {
-    const counts = { ALL: data.length, PENDING: 0, PARTIAL: 0, RECEIVED: 0, CANCELLED: 0 };
-    data.forEach((po) => {
-      const st = (po.status || '').toUpperCase();
-      if (st === 'PENDING' || st === 'DRAFT' || st === 'SUBMITTED' || st === 'APPROVED') {
-        counts.PENDING += 1;
-      } else if (st === 'PARTIALLY_RECEIVED' || st === 'PARTIAL') {
-        counts.PARTIAL += 1;
-      } else if (st === 'FULLY_RECEIVED' || st === 'RECEIVED') {
-        counts.RECEIVED += 1;
-      } else if (st === 'CANCELLED') {
-        counts.CANCELLED += 1;
-      }
-    });
-    return counts;
-  }, [data]);
-
-  // Reset all filters
+  /** Back to the default division with nothing else filtered. */
   const handleClearFilters = () => {
-    setFilterPoCode(undefined);
-    setFilterDivision(undefined);
-    setOriginFilter('ALL');
-    setFilterSupplier(undefined);
-    setFilterPayment(undefined);
-    setDatePreset('ALL');
-    setFilterDateFrom(null);
-    setFilterDateTo(null);
+    setFilters(EMPTY_PO_FILTERS);
+    setDraftFilters({ ...EMPTY_PO_FILTERS, divisionId: defaultDivisionId });
+    setSearchDraft('');
     setSearch('');
-    setActiveChevron('ALL');
+    setStage('ALL');
     setPage(1);
   };
 
-  const buildPoListExportOptions = useCallback((): PurchaseOrderListExportOptions => {
-    const activeFilters: string[] = [];
-    if (activeChevron !== 'ALL') activeFilters.push(`Stage: ${activeChevron}`);
-    filterChips.forEach((c) => activeFilters.push(`${c.label}: ${c.value}`));
-    if (search.trim()) activeFilters.push(`Search: "${search.trim()}"`);
+  /** Every filtered order, not only the page on screen. */
+  const buildPoListExportOptions = useCallback(async (): Promise<PurchaseOrderListExportOptions> => {
+    const orders: PurchaseOrder[] = [];
+    const limit = 200;
+    for (let next = 1; ; next += 1) {
+      const response = await apiService.get<{ data: PurchaseOrder[]; total: number }>('/procurement/orders', { ...listParams, page: next, limit });
+      const rows = response.data || [];
+      orders.push(...rows);
+      if (rows.length < limit || orders.length >= (response.total ?? 0)) break;
+    }
 
-    const rows: PurchaseOrderListExportRow[] = data.map((po) => {
+    const activeFilters: string[] = [];
+    if (activeDivision) activeFilters.push(`Division: ${activeDivision.name}`);
+    if (stage !== 'ALL') activeFilters.push(`Stage: ${PO_STAGES.find((s) => s.value === stage)?.label}`);
+    filterChips.forEach((c) => activeFilters.push(`${c.label}: ${c.value}`));
+    if (search) activeFilters.push(`Search: "${search}"`);
+
+    const rows: PurchaseOrderListExportRow[] = orders.map((po) => {
       const st = getPoSettlement(po);
-      const paymentStatus =
-        st.due <= 0.005 && Number(po.totalAmount || 0) > 0
-          ? 'Paid'
-          : st.paid > 0
-            ? 'Partially Paid'
-            : 'Due';
       return {
         poCode: po.poCode || '—',
         orderDate: po.orderDate ? dayjs(po.orderDate).format('DD-MMM-YYYY') : '—',
         expectedDeliveryDate: po.expectedDeliveryDate ? dayjs(po.expectedDeliveryDate).format('DD-MMM-YYYY') : '—',
         supplierName: po.supplier?.name || po.supplierName || '—',
         divisionName: resolvePoDivisionName(po, divisions),
-        origin: String((po as any).purchaseOrigin || (po as any).purchaseType || 'LOCAL').toUpperCase(),
-        status: String(po.status || 'DRAFT').replace(/_/g, ' '),
-        currencyCode: po.currencyCode || 'PKR',
-        totalAmount: Number(po.totalAmount || 0),
+        origin: po.purchaseOrigin === 'IMPORT' ? 'Import' : 'Local',
+        status: getPoStatusMeta(po.status).label,
+        currencyCode: st.currency,
+        totalAmount: st.total,
         paidAmount: st.paid,
         dueAmount: st.due,
-        paymentStatus,
+        paymentStatus: st.due <= 0.005 && st.total > 0 ? 'Paid' : st.paid > 0 ? 'Partially Paid' : 'Due',
       };
     });
     return { rows, activeFilters };
-  }, [data, activeChevron, filterChips, search, divisions]);
+  }, [listParams, activeDivision, stage, filterChips, search, divisions]);
 
   const handlePoListExport = useCallback(
     async (kind: 'print' | 'pdf' | 'xlsx' | 'csv') => {
-      if (data.length === 0) {
-        message.warning('No purchase orders match the current filters to export.');
-        return;
-      }
       setExportingList(true);
       try {
-        const opts = buildPoListExportOptions();
+        const opts = await buildPoListExportOptions();
+        if (opts.rows.length === 0) {
+          message.warning('No purchase orders match the current filters.');
+          return;
+        }
         if (kind === 'print') {
           printPurchaseOrdersReport(opts);
         } else if (kind === 'pdf') {
           await downloadPurchaseOrdersPdf(opts);
-          message.success('Purchase Orders PDF downloaded.');
+          message.success('Purchase orders PDF downloaded');
         } else if (kind === 'xlsx') {
           downloadPurchaseOrdersXlsx(opts);
-          message.success('Purchase Orders Excel (.xlsx) downloaded.');
+          message.success('Purchase orders Excel file downloaded');
         } else {
           downloadPurchaseOrdersCsv(opts);
-          message.success('Purchase Orders CSV downloaded.');
+          message.success('Purchase orders CSV downloaded');
         }
       } catch (err) {
         console.error('PO list export error:', err);
-        message.error('Failed to export Purchase Orders.');
+        message.error('Purchase orders could not be exported. Try again.');
       } finally {
         setExportingList(false);
       }
     },
-    [data.length, buildPoListExportOptions, message],
+    [buildPoListExportOptions, message],
   );
 
   const handleQuotationSelect = async (quotationId: string | null) => {
@@ -1210,7 +874,7 @@ const PurchaseOrderManagement: React.FC = () => {
         updates.warehouseId = q.warehouseId;
         setSelectedWarehouseId(q.warehouseId);
       }
-      updates.supplierBillNo = `QT/${q.quotationCode}`;
+      if (q.paymentTerms) updates.paymentTerms = q.paymentTerms;
       updates.notes = `Generated from Quotation ${q.quotationCode} [RFQ: ${q.rfqCode || 'N/A'}]`;
       form.setFieldsValue(updates);
       if (warehouses.length) alignWarehouse(form.getFieldValue('divisionId'));
@@ -1244,7 +908,7 @@ const PurchaseOrderManagement: React.FC = () => {
         });
 
         setLines(mappedLines);
-        message.success(`Quotation ${q.quotationCode} linked! Auto-filled ${mappedLines.length} item(s) with supplier rates.`);
+        message.success(`Quotation ${q.quotationCode} linked. Filled ${mappedLines.length} item(s) with supplier rates.`);
       }
     } catch {
       message.error('Failed to load quotation items');
@@ -1351,7 +1015,7 @@ const PurchaseOrderManagement: React.FC = () => {
         });
 
         setLines(mappedLines);
-        message.success(`Requisition ${pr.requisitionCode} linked! Auto-filled ${mappedLines.length} item(s).`);
+        message.success(`Requisition ${pr.requisitionCode} linked. Filled ${mappedLines.length} item(s).`);
       }
     } catch {
       message.error('Failed to load requisition items');
@@ -1359,6 +1023,8 @@ const PurchaseOrderManagement: React.FC = () => {
   };
 
   useEffect(() => {
+    // The form opens on the active division, so wait until it is known.
+    if (divisionsLoading) return;
     const qId = searchParams.get('quotationId');
     const rId = searchParams.get('requisitionId');
     const sId = searchParams.get('supplierId');
@@ -1372,7 +1038,7 @@ const PurchaseOrderManagement: React.FC = () => {
       handleOpenCreateModal();
       form.setFieldsValue({ supplierId: sId });
     }
-  }, [searchParams]);
+  }, [searchParams, divisionsLoading]);
 
   // Open Create PO Modal
   /** Fill the PO Number with the next division-prefixed number, unless the user has edited it. */
@@ -1407,17 +1073,19 @@ const PurchaseOrderManagement: React.FC = () => {
     setPlannerDraft(draft);
     form.resetFields();
     poNumberEditedRef.current = false;
-    const defaultWh = warehouses.find(w => w.name?.toLowerCase().includes('spi main') || w.warehouseCode === 'WH-002') || warehouses[0];
+    const initialDivisionId = draft?.division.id || activeDivisionId || formDivisions[0]?.id;
+    const divisionStores = warehouses.filter((w) => warehouseBelongsToDivision(w, initialDivisionId));
+    const defaultWh = divisionStores.find((w) => w.name?.toLowerCase().includes('spi main') || w.warehouseCode === 'WH-002')
+      || (divisionStores.length === 1 ? divisionStores[0] : undefined);
     const whId = draft?.warehouse.id || defaultWh?.id || '';
     setSelectedWarehouseId(whId);
     setModalOrigin(draft ? 'IMPORT' : 'LOCAL');
     setLinkedPrId(undefined);
     setLinkedQtId(undefined);
-    const initialDivisionId = draft?.division.id || defaultWh?.divisionId || divisions[0]?.id || 'div-wd';
     void suggestPoNumber(initialDivisionId, draft ?? null);
     form.setFieldsValue({
       divisionId: initialDivisionId,
-      warehouseId: whId,
+      warehouseId: whId || undefined,
       poCode: '',
       purchaseOrigin: draft ? 'IMPORT' : 'LOCAL',
       currencyCode: draft ? undefined : 'PKR',
@@ -1427,7 +1095,7 @@ const PurchaseOrderManagement: React.FC = () => {
       expectedDeliveryDate: draft ? dayjs(draft.requiredDate) : dayjs().add(7, 'day'),
       etaDate: draft ? dayjs(draft.requiredDate) : undefined,
       paymentDue: dayjs().add(30, 'day'),
-      supplierBillNo: `SUP/${dayjs().format('YYYY')}/${String(Math.floor(1000 + Math.random() * 9000))}`,
+      paymentTerms: '',
       discountPercent: 0,
       notes: draft?.title || '',
     });
@@ -1449,7 +1117,7 @@ const PurchaseOrderManagement: React.FC = () => {
       },
     ]);
     setModalVisible(true);
-  }, [divisions, form, suggestPoNumber, warehouses]);
+  }, [activeDivisionId, form, formDivisions, suggestPoNumber, warehouseBelongsToDivision, warehouses]);
 
   useEffect(() => {
     const draft = (location.state as PlannerProcurementRouteState | null)?.plannerImportDraft;
@@ -1461,130 +1129,73 @@ const PurchaseOrderManagement: React.FC = () => {
 
   // Open Edit PO Modal
   const handleOpenEditModal = async (record: PurchaseOrder) => {
-    setPlannerDraft(undefined);
-    setEditingItem(record);
-    const recordWh = (record as any).warehouseId || (record as any).warehouse?.id || (record as any).lines?.[0]?.warehouseId;
-    const defaultWh = warehouses.find(w => w.id === recordWh)
-      || warehouses.find(w => w.name?.toLowerCase().includes('spi main') || w.warehouseCode === 'WH-002')
-      || warehouses[0];
-    const whId = defaultWh?.id || '';
-    setSelectedWarehouseId(whId);
-    const recOrigin = ((record as any).purchaseOrigin || 'LOCAL').toUpperCase() === 'IMPORT' ? 'IMPORT' : 'LOCAL';
-    setModalOrigin(recOrigin);
-    setLinkedPrId((record as any).requisitionId || undefined);
-    setLinkedQtId((record as any).quotationId || undefined);
-    poNumberEditedRef.current = true;
-    form.setFieldsValue({
-      divisionId: (record as any).divisionId || (defaultWh as any)?.divisionId || divisions[0]?.id || 'div-wd',
-      warehouseId: whId,
-      poCode: record.poCode,
-      supplierId: record.supplierId || record.supplier?.id,
-      purchaseOrigin: recOrigin,
-      importCargoType: (record as any).importCargoType || undefined,
-      incoterm: (record as any).incoterm || undefined,
-      portOfLoading: (record as any).portOfLoading || '',
-      portOfDischarge: (record as any).portOfDischarge || 'Karachi Port (KICT / PICT / QICT)',
-      shippingLine: (record as any).shippingLine || '',
-      vesselName: (record as any).vesselName || '',
-      blAwbNumber: (record as any).blAwbNumber || '',
-      containerNumber: (record as any).containerNumber || '',
-      lcTtNumber: (record as any).lcTtNumber || '',
-      currencyCode: record.currencyCode || 'PKR',
-      exchangeRate: (record as any).exchangeRate != null ? Number((record as any).exchangeRate) : undefined,
-      importStage: (record as any).importStage || 'ORDER_PLACED',
-      productionReadyDate: (record as any).productionReadyDate ? dayjs((record as any).productionReadyDate) : null,
-      etdDate: (record as any).etdDate ? dayjs((record as any).etdDate) : null,
-      etaDate: (record as any).etaDate ? dayjs((record as any).etaDate) : null,
-      orderDate: record.orderDate ? dayjs(record.orderDate) : dayjs(),
-      expectedDeliveryDate: record.expectedDeliveryDate ? dayjs(record.expectedDeliveryDate) : null,
-      supplierBillNo: record.paymentTerms || '',
-      discountPercent: record.discountPercent || 0,
-      notes: record.notes || '',
-    });
-    setFormDiscount(Number(record.discountPercent) || 0);
-    setFormTaxRate(Number(record.taxPercent ?? getDefaultPurchaseTaxRate()));
-
+    let po: any;
     try {
       const res = await apiService.get<any>(`/procurement/orders/${record.id}`);
-      const poData = res.data || res;
-      if (poData?.taxPercent != null) setFormTaxRate(Number(poData.taxPercent));
-      const fetchedWhId = poData?.warehouseId || poData?.warehouse?.id || poData?.lines?.[0]?.warehouseId || whId;
-      if (poData?.warehouseId || poData?.warehouse?.id || poData?.lines?.[0]?.warehouseId) {
-        setSelectedWarehouseId(fetchedWhId);
-        form.setFieldValue('warehouseId', fetchedWhId);
-      }
-      const resolvedWh = warehouses.find(w => w.id === fetchedWhId);
-      const resolvedDivId = poData?.divisionId || (record as any).divisionId || (resolvedWh as any)?.divisionId || divisions[0]?.id || 'div-wd';
-      const fetchedOrigin = ((poData?.purchaseOrigin || recOrigin) as string).toUpperCase() === 'IMPORT' ? 'IMPORT' : 'LOCAL';
-      setModalOrigin(fetchedOrigin);
-      form.setFieldsValue({
-        divisionId: resolvedDivId,
-        purchaseOrigin: fetchedOrigin,
-      });
-      if (poData?.lines && Array.isArray(poData.lines) && poData.lines.length > 0) {
-        setLines(
-          poData.lines.map((ln: any, idx: number) => {
-            const itId = ln.itemId || ln.item?.id;
-            const matched = itemsCatalog.find((it) => it.id === itId);
-            const purUom = ln.uom || matched?.purchaseUom || matched?.baseUom;
-            const uomCode = purUom?.code || ln.uomCode || matched?.uomCode || 'GRS';
-            const uomName = purUom?.name || 'Gross';
-            return {
-              id: ln.id || String(idx + 1),
-              itemId: itId,
-              itemCode: ln.item?.itemCode || ln.itemCode || matched?.itemCode || `SKU-00${idx + 1}`,
-              itemName: ln.item?.name || ln.item?.itemName || ln.itemName || matched?.itemName || `Item ${idx + 1}`,
-              uomId: ln.uomId || matched?.purchaseUomId || matched?.baseUomId,
-              uomCode,
-              uomName,
-              previousRate: knownPkrRate(itId),
-              quantity: Number(ln.quantity) || 1,
-              unitPrice: Number(ln.unitPrice) || 0,
-              gstPercent: getDefaultPurchaseTaxRate(),
-              lineTotal: Number(ln.totalPrice) || (Number(ln.quantity) || 1) * (Number(ln.unitPrice) || 0),
-            };
-          })
-        );
-      } else {
-        const defaultItem = itemsCatalog[0];
-        const purUom = defaultItem?.purchaseUom || defaultItem?.baseUom;
-        setLines([
-          {
-            id: '1',
-            itemId: defaultItem?.id,
-            itemCode: defaultItem?.itemCode,
-            itemName: defaultItem?.itemName || defaultItem?.name,
-            uomId: defaultItem?.purchaseUomId || defaultItem?.baseUomId,
-            uomCode: purUom?.code || 'GRS',
-            uomName: purUom?.name || 'Gross',
-            previousRate: knownPkrRate(defaultItem?.id),
-            quantity: 1,
-            unitPrice: Number(record.subtotal || record.totalAmount || 0),
-            gstPercent: getDefaultPurchaseTaxRate(),
-            lineTotal: Number(record.subtotal || record.totalAmount || 0),
-          },
-        ]);
-      }
-    } catch {
-      const defaultItem = itemsCatalog[0];
-      const purUom = defaultItem?.purchaseUom || defaultItem?.baseUom;
-      setLines([
-        {
-          id: '1',
-          itemId: defaultItem?.id,
-          itemCode: defaultItem?.itemCode,
-          itemName: defaultItem?.itemName || defaultItem?.name,
-          uomId: defaultItem?.purchaseUomId || defaultItem?.baseUomId,
-          uomCode: purUom?.code || 'GRS',
-          uomName: purUom?.name || 'Gross',
-          previousRate: knownPkrRate(defaultItem?.id),
-          quantity: 1,
-          unitPrice: Number(record.subtotal || record.totalAmount || 0),
-          gstPercent: getDefaultPurchaseTaxRate(),
-          lineTotal: Number(record.subtotal || record.totalAmount || 0),
-        },
-      ]);
+      po = res?.data || res;
+    } catch (error) {
+      // Never open the form with guessed lines: saving them would replace the real order.
+      showSaveError(`Purchase order ${record.poCode} could not be opened`, error, 'The order could not be loaded. Please try again.');
+      return;
     }
+    setPlannerDraft(undefined);
+    setEditingItem({ ...record, ...po });
+    const whId: string = po.warehouseId || po.warehouse?.id || po.lines?.[0]?.warehouseId || '';
+    setSelectedWarehouseId(whId);
+    const origin = String(po.purchaseOrigin || 'LOCAL').toUpperCase() === 'IMPORT' ? 'IMPORT' : 'LOCAL';
+    setModalOrigin(origin);
+    setLinkedPrId(po.requisitionId || undefined);
+    setLinkedQtId(po.quotationId || undefined);
+    poNumberEditedRef.current = true;
+    form.resetFields();
+    form.setFieldsValue({
+      divisionId: po.divisionId || warehouses.find((w) => w.id === whId)?.divisionId || undefined,
+      warehouseId: whId || undefined,
+      poCode: po.poCode,
+      supplierId: po.supplierId || po.supplier?.id,
+      purchaseOrigin: origin,
+      importCargoType: po.importCargoType || undefined,
+      incoterm: po.incoterm || undefined,
+      portOfLoading: po.portOfLoading || '',
+      portOfDischarge: po.portOfDischarge || 'Karachi Port (KICT / PICT / QICT)',
+      shippingLine: po.shippingLine || '',
+      vesselName: po.vesselName || '',
+      blAwbNumber: po.blAwbNumber || '',
+      containerNumber: po.containerNumber || '',
+      lcTtNumber: po.lcTtNumber || '',
+      currencyCode: po.currencyCode || 'PKR',
+      exchangeRate: po.exchangeRate != null ? Number(po.exchangeRate) : undefined,
+      importStage: po.importStage || 'ORDER_PLACED',
+      productionReadyDate: po.productionReadyDate ? dayjs(po.productionReadyDate) : null,
+      etdDate: po.etdDate ? dayjs(po.etdDate) : null,
+      etaDate: po.etaDate ? dayjs(po.etaDate) : null,
+      orderDate: po.orderDate ? dayjs(po.orderDate) : dayjs(),
+      expectedDeliveryDate: po.expectedDeliveryDate ? dayjs(po.expectedDeliveryDate) : null,
+      paymentTerms: po.paymentTerms || '',
+      discountPercent: Number(po.discountPercent) || 0,
+      notes: po.notes || '',
+    });
+    setFormDiscount(Number(po.discountPercent) || 0);
+    setFormTaxRate(Number(po.taxPercent ?? getDefaultPurchaseTaxRate()));
+    setLines(po.lines?.length ? po.lines.map((ln: any, idx: number) => {
+      const itId = ln.itemId || ln.item?.id;
+      const matched = itemsCatalog.find((it) => it.id === itId);
+      const unit = ln.uom || matched?.purchaseUom || matched?.baseUom;
+      return {
+        id: ln.id || String(idx + 1),
+        itemId: itId,
+        itemCode: ln.item?.itemCode || ln.itemCode || matched?.itemCode,
+        itemName: ln.item?.name || ln.itemName || matched?.itemName || matched?.name,
+        uomId: ln.uomId || matched?.purchaseUomId || matched?.baseUomId,
+        uomCode: unit?.code || ln.uomCode,
+        uomName: unit?.name,
+        previousRate: knownPkrRate(itId),
+        quantity: Number(ln.quantity) || 1,
+        unitPrice: Number(ln.unitPrice) || 0,
+        gstPercent: getDefaultPurchaseTaxRate(),
+        lineTotal: Number(ln.totalPrice) || (Number(ln.quantity) || 1) * (Number(ln.unitPrice) || 0),
+      };
+    }) : [blankLine()]);
     setModalVisible(true);
   };
 
@@ -1595,26 +1206,11 @@ const PurchaseOrderManagement: React.FC = () => {
   };
 
   // Line item manipulation
-  const handleAddLine = () => {
-    const firstItem = itemsCatalog[0];
-    const purUom = firstItem?.purchaseUom || firstItem?.baseUom;
-    const rate = prefillRate(firstItem?.id);
-    const newLine: PurchaseOrderLineForm = {
-      id: String(Date.now()),
-      itemId: firstItem?.id,
-      itemCode: firstItem?.itemCode,
-      itemName: firstItem?.itemName || firstItem?.name,
-      uomId: firstItem?.purchaseUomId || firstItem?.baseUomId,
-      uomCode: purUom?.code || 'GRS',
-      uomName: purUom?.name || 'Gross',
-      quantity: 1,
-      previousRate: knownPkrRate(firstItem?.id),
-      unitPrice: rate,
-      gstPercent: getDefaultPurchaseTaxRate(),
-      lineTotal: rate,
-    };
-    setLines([...lines, newLine]);
-  };
+  const blankLine = (): PurchaseOrderLineForm => ({
+    id: String(Date.now()), quantity: 1, unitPrice: 0, gstPercent: getDefaultPurchaseTaxRate(), lineTotal: 0,
+  });
+
+  const handleAddLine = () => setLines([...lines, blankLine()]);
 
   const handleRemoveLine = (lineId: string) => {
     if (lines.length <= 1) {
@@ -1730,39 +1326,56 @@ const PurchaseOrderManagement: React.FC = () => {
     });
   };
 
-  // 3. Fill Low Stock Confirmation & Pop-up (Image media_1790356963164)
+  // 3. Low stock: the shortages of the selected warehouse from the Store reorder workbench
   const handleFillLowStockClick = () => {
+    const warehouse = formWarehouses.find((w) => w.id === watchedWarehouseId);
+    if (!watchedDivisionId || !warehouse) {
+      message.warning('Select the division and the target warehouse first.');
+      return;
+    }
     setConfirmModal({
       open: true,
-      title: 'Fill Low Stock Items',
-      message: 'Do you want to draft low stock items up to their reorder level?',
-      confirmText: 'Draft Low Stock Items',
+      title: 'Add low stock items',
+      message: `Add the items of ${warehouse.name} that are at or below their reorder level? Items already requested, ordered or on hold are left out.`,
+      confirmText: 'Add Items',
       cancelText: 'Cancel',
       isDanger: false,
-      onConfirm: () => {
+      onConfirm: async () => {
         setConfirmModal((prev) => ({ ...prev, open: false }));
-
-        // Generate or pull low-stock items (items where current stock is low)
-        const lowStockSample: PurchaseOrderLineForm = {
-          id: String(Date.now()),
-          itemId: itemsCatalog[0]?.id || 'item-sample-low',
-          itemCode: itemsCatalog[0]?.itemCode || 'SKU-0004',
-          itemName: itemsCatalog[0]?.itemName || 'Product 4 [SKU-0004]',
-          quantity: 8,
-          previousRate: knownPkrRate(itemsCatalog[0]?.id),
-          unitPrice: prefillRate(itemsCatalog[0]?.id),
-          gstPercent: getDefaultPurchaseTaxRate(),
-          lineTotal: 8 * prefillRate(itemsCatalog[0]?.id),
-        };
-
-        setLines([lowStockSample]);
-
-        // Show framed green checkmark result popup matching media_1790356963164.png!
-        setResultModal({
-          open: true,
-          title: '1 item(s) drafted',
-          subtitle: 'Quantities top each product back up to its reorder level — adjust before saving.',
-        });
+        try {
+          const res = await apiService.get<any>('/procurement/store-reorder', { divisionId: watchedDivisionId });
+          const rows: any[] = (res?.data?.rows || res?.rows || []).filter((r: any) =>
+            r.warehouseId === warehouse.id && !r.hold && !r.openOrders?.length && Number(r.suggestedQuantity) > 0);
+          const listed = new Set(lines.map((l) => l.itemId).filter(Boolean));
+          const additions: PurchaseOrderLineForm[] = rows.filter((r) => !listed.has(r.itemId)).map((r) => {
+            const item = itemsCatalog.find((it) => it.id === r.itemId);
+            // Shortages are in the stock unit. The known rate fits only when the item is also bought in it.
+            const sameUnit = !item?.purchaseUomId || item.purchaseUomId === r.uomId;
+            const quantity = Number(r.suggestedQuantity);
+            const unitPrice = sameUnit ? prefillRate(r.itemId) : 0;
+            return {
+              id: `new-low-stock-${r.itemId}`,
+              itemId: r.itemId,
+              itemCode: r.itemCode,
+              itemName: r.itemName,
+              uomId: r.uomId,
+              uomCode: r.uomCode,
+              previousRate: sameUnit ? knownPkrRate(r.itemId) : undefined,
+              quantity,
+              unitPrice,
+              gstPercent: getDefaultPurchaseTaxRate(),
+              lineTotal: quantity * unitPrice,
+            };
+          });
+          if (!additions.length) {
+            message.info(`No further low stock items to order for ${warehouse.name}.`);
+            return;
+          }
+          setLines((current) => [...current.filter((l) => l.itemId), ...additions]);
+          message.success(`${additions.length} low stock ${additions.length === 1 ? 'item' : 'items'} added. Check quantities and rates before saving.`);
+        } catch (error) {
+          showSaveError('Low stock items could not be loaded', error, 'Please try again.');
+        }
       },
     });
   };
@@ -1855,7 +1468,7 @@ const PurchaseOrderManagement: React.FC = () => {
         } catch { /* ignore */ }
       }
 
-      const selectedSupplierId = values.supplierId || editingItem?.supplierId || suppliers[0]?.id;
+      const selectedSupplierId = values.supplierId || editingItem?.supplierId;
       // Blank PO Number: the server generates the division-prefixed number.
       const enteredPoNumber = String(values.poCode || '').trim();
       const finalPoCode = enteredPoNumber || editingItem?.poCode || undefined;
@@ -1877,7 +1490,7 @@ const PurchaseOrderManagement: React.FC = () => {
         expectedDeliveryDate: values.expectedDeliveryDate
           ? dayjs(values.expectedDeliveryDate).format('YYYY-MM-DD')
           : (isImport && values.etaDate ? dayjs(values.etaDate).format('YYYY-MM-DD') : undefined),
-        paymentTerms: values.supplierBillNo || '',
+        paymentTerms: values.paymentTerms?.trim() || '',
         taxPercent: formTaxRate,
         discountPercent: formDiscount,
         notes: values.notes || '',
@@ -1924,7 +1537,7 @@ const PurchaseOrderManagement: React.FC = () => {
 
       setPendingPoSave(null);
       setModalVisible(false);
-      fetchData(page);
+      fetchData();
       setSavedPoSuccess({
         isEdit: Boolean(editingItem),
         poNumber: savedPo.poCode || finalPoCode || '',
@@ -1957,30 +1570,8 @@ const PurchaseOrderManagement: React.FC = () => {
     }
   };
 
-  // 5. Delete Action Confirmation & Execution
-  const handleDeleteClick = (record: PurchaseOrder) => {
-    setConfirmModal({
-      open: true,
-      title: 'Delete Purchase Order',
-      message: `Are you sure you want to permanently delete purchase order ${record.poCode}? This action cannot be undone.`,
-      confirmText: 'Delete PO',
-      cancelText: 'Cancel',
-      isDanger: true,
-      onConfirm: async () => {
-        setConfirmModal((prev) => ({ ...prev, open: false }));
-        try {
-          await apiService.delete(`/procurement/orders/${record.id}`);
-          message.success(`Purchase order ${record.poCode} deleted`);
-          fetchData(page);
-        } catch {
-          message.error('Failed to delete purchase order');
-        }
-      },
-    });
-  };
-
-  // 6. Receive Goods Shortcut Confirmation
-  const handleReceiveClick = (record: PurchaseOrder) => {
+  // 5. Approve Confirmation
+  const handleApproveClick = (record: PurchaseOrder) => {
     setConfirmModal({
       open: true,
       title: 'Approve Purchase Order',
@@ -1993,64 +1584,13 @@ const PurchaseOrderManagement: React.FC = () => {
         try {
           await apiService.patch(`/procurement/orders/${record.id}/approve`);
           message.success(`Purchase order ${record.poCode} approved`);
-          fetchData(page);
+          fetchData();
         } catch (err: any) {
           message.error(err?.response?.data?.message || err?.message || `Purchase order ${record.poCode} could not be approved`);
-          fetchData(page);
+          fetchData();
         }
       },
     });
-  };
-
-  // CSV Export utility
-  const handleExportCSV = () => {
-    if (data.length === 0) {
-      message.warning('No purchase orders to export');
-      return;
-    }
-    const headers = ['PO Code', 'Supplier', 'Order Date', 'Delivery Date', 'Status', 'Currency', 'Total Amount', 'Paid', 'Due', 'Notes'];
-    const rows = data.map((po) => [
-      po.poCode,
-      po.supplier?.name || po.supplierName || 'Supplier',
-      po.orderDate || '',
-      po.expectedDeliveryDate || '',
-      po.status,
-      po.currencyCode || 'PKR',
-      po.totalAmount,
-      getPoSettlement(po).paid,
-      getPoSettlement(po).due,
-      `"${(po.notes || '').replace(/"/g, '""')}"`,
-    ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Purchase_Orders_${dayjs().format('YYYYMMDD')}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    message.success('Purchase orders exported to CSV');
-  };
-
-  // Print Table List utility
-  const handlePrintList = () => {
-    if (data.length === 0) {
-      message.warning('No purchase orders to print');
-      return;
-    }
-    const headers = ['PO Code', 'Supplier', 'Order Date', 'Delivery Date', 'Status', 'Total', 'Paid', 'Due'];
-    const rows = data.map((po) => [
-      po.poCode,
-      po.supplier?.name || po.supplierName || 'Supplier',
-      po.orderDate || 'N/A',
-      po.expectedDeliveryDate || 'N/A',
-      po.status,
-      `${po.currencyCode || 'PKR'} ${formatDecimal(po.totalAmount)}`,
-      `${po.currencyCode || 'PKR'} ${formatDecimal(getPoSettlement(po).paid)}`,
-      `${po.currencyCode || 'PKR'} ${formatDecimal(getPoSettlement(po).due)}`,
-    ]);
-    printTableList('Purchase Orders Report', headers, rows);
   };
 
   // Formal Purchase Order Document Print (matching reference screenshot)
@@ -2066,319 +1606,181 @@ const PurchaseOrderManagement: React.FC = () => {
 
   // Inward Delivery Gate Pass Print (for PO material arrivals)
   const handlePrintGatePass = async (record: PurchaseOrder) => {
-    let fullPo = record;
+    let po: any;
     try {
       const res = await apiService.get<any>(`/procurement/orders/${record.id}`);
-      fullPo = res.data || res || record;
+      po = res?.data || res;
     } catch {
-      // fallback to current record
+      message.error(`The gate pass of ${record.poCode} could not be prepared. Try again.`);
+      return;
     }
-
-    const items = fullPo.items || lines;
+    const poLines: any[] = po.lines || [];
+    if (!poLines.length) {
+      message.warning(`${record.poCode} has no items to print on a gate pass.`);
+      return;
+    }
+    // Arrival, vehicle and driver are not known yet: the template leaves them blank for the gate.
     printGatePassDocument({
       passType: 'INWARD',
-      gatePassNo: `GP-IN-${fullPo.poCode?.replace(/[^a-zA-Z0-9]/g, '') || Date.now().toString().slice(-6)}`,
-      referenceNo: fullPo.poCode,
-      date: fullPo.expectedDeliveryDate ? dayjs(fullPo.expectedDeliveryDate).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
-      time: dayjs().format('hh:mm A'),
-      partyName: fullPo.supplier?.name || fullPo.supplierName || 'Authorized Vendor',
-      divisionName: resolvePoDivisionName(fullPo, divisions),
-      vehicleNumber: 'Truck / Logistics Carrier',
-      driverName: 'Driver on Duty',
-      transporter: 'Vendor Logistics / Freight Service',
-      remarks: fullPo.notes || 'Inward PO materials delivery for physical inspection and store verification',
-      items: items.map((it: any, idx: number) => ({
-        itemCode: it.item?.itemCode || it.itemCode || `SKU-00${idx + 1}`,
-        itemName: it.item?.name || it.itemName || `Item ${idx + 1}`,
-        quantity: it.quantity || 1,
-        uom: 'Units',
-        packaging: 'Standard Bundles / Coils',
-        remarks: 'Physical check verified',
+      gatePassNo: `GP-IN-${String(po.poCode || '').replace(/[^a-zA-Z0-9]/g, '')}`,
+      referenceNo: po.poCode,
+      partyName: po.supplier?.name || record.supplier?.name || '—',
+      divisionName: resolvePoDivisionName(po, divisions),
+      remarks: po.notes || '',
+      items: poLines.map((line) => ({
+        itemCode: line.item?.itemCode || '—',
+        itemName: line.item?.name || line.description || '—',
+        quantity: Number(line.quantity) || 0,
+        uom: line.uom?.code || '',
       })),
     });
   };
 
-  // Table Columns Matching Exactly Image media_1790356757915.png
+  const handleDownloadPdf = async (record: PurchaseOrder) => {
+    try {
+      downloadProcurementPdf(await loadProcurementDoc('orders', record.id));
+    } catch {
+      message.error(`The PDF of ${record.poCode} could not be prepared. Try again.`);
+    }
+  };
+
+  /** Opens a draft in the user's own mail program. Nothing is sent from here. */
+  const handleEmailSupplier = (record: PurchaseOrder) => {
+    const subject = `Purchase Order ${record.poCode} - ${getCompanyName()}`;
+    const body = `Dear ${record.supplier?.name || 'Supplier'},\n\nPlease find our purchase order ${record.poCode} dated ${formatPoDate(record.orderDate)}.\n\nRegards,\n${getCompanyName()}`;
+    window.location.href = `mailto:${record.supplier?.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  };
+
+  const sortable = (field: string) => ({ key: field, sorter: true, sortOrder: sort?.field === field ? sort.order : null });
+
   const columns: ColumnsType<PurchaseOrder> = [
     {
-      title: 'Purchase Order',
-      key: 'poCode',
-      sorter: (a, b) => a.poCode.localeCompare(b.poCode),
-      width: 310,
+      title: 'PO Number',
+      ...sortable('poCode'),
+      width: 230,
+      render: (_, record) => (
+        <>
+          <div className="po-code">{record.poCode}</div>
+          {record.requisition?.requisitionCode && <div className="po-sub">From {record.requisition.requisitionCode}</div>}
+        </>
+      ),
+    },
+    {
+      title: 'Supplier',
+      key: 'supplier',
+      width: 220,
+      ellipsis: true,
+      render: (_, record) => record.supplier?.name || record.supplierName || '—',
+    },
+    { title: 'Order Date', ...sortable('orderDate'), width: 150, render: (_, record) => formatPoDate(record.orderDate) },
+    { title: 'Expected', ...sortable('expectedDeliveryDate'), width: 140, render: (_, record) => formatPoDate(record.expectedDeliveryDate) },
+    {
+      title: 'Origin',
+      key: 'origin',
+      width: 220,
       render: (_, record) => {
-        const supplierDisplay = record.supplier?.name || record.supplierName || 'Supplier 1';
-        const formattedDate = record.orderDate ? dayjs(record.orderDate).format('MMM DD, YYYY') : 'Aug 04, 2026';
-        const raisedBy = record.createdByName || 'admin';
-
+        if (record.purchaseOrigin !== 'IMPORT') return 'Local';
+        const progress = isPoAwaitingApproval(record.status)
+          ? 'Awaiting approval'
+          : IMPORT_STAGES.find((s) => s.key === record.importStage)?.label || 'Order Placed';
+        const revisions = Number(record.etaRevisionCount || 0);
+        // The shipment stage is no longer news once everything has arrived.
+        const arrived = ['FULLY_RECEIVED', 'FULLY_INVOICED', 'CLOSED', 'CANCELLED'].includes(String(record.status).toUpperCase());
         return (
-          <div className="po-details-col">
-            <div className="po-code-title">{record.poCode}</div>
-            <div className="po-badge-stack">
-              <span className="po-badge-pill po-badge-supplier" style={{ whiteSpace: 'nowrap', width: 'max-content' }}>
-                <CarOutlined /> {supplierDisplay}
-              </span>
-              {record.warehouse?.name && (
-                <span className="po-badge-pill po-badge-wh" style={{ whiteSpace: 'nowrap', color: '#38bdf8', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.25)' }}>
-                  <ShopOutlined /> {record.warehouse.name}
-                </span>
-              )}
-              <Tag color={(record as any).purchaseOrigin === 'IMPORT' ? 'purple' : 'cyan'} style={{ margin: 0, fontWeight: 700 }}>
-                {(record as any).purchaseOrigin === 'IMPORT'
-                  ? `IMPORT${(record as any).importCargoType ? ` • ${(record as any).importCargoType}` : ''}`
-                  : 'LOCAL'}
-              </Tag>
-              {(record as any).purchaseOrigin === 'IMPORT' && isPoAwaitingApproval(record.status) && (
-                <Tooltip title="Shipment tracking starts once this purchase order is approved.">
-                  <span className="po-badge-pill" style={{ whiteSpace: 'nowrap', width: 'max-content', color: '#64748b', background: 'rgba(100, 116, 139, 0.1)', border: '1px solid rgba(100, 116, 139, 0.25)' }}>
-                    <GlobalOutlined /> Awaiting Approval
-                  </span>
-                </Tooltip>
-              )}
-              {(record as any).purchaseOrigin === 'IMPORT' && !isPoAwaitingApproval(record.status) && (
-                <span className="po-badge-pill" style={{ whiteSpace: 'nowrap', width: 'max-content', color: '#f59e0b', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.25)' }}>
-                  <GlobalOutlined />{' '}
-                  {IMPORT_STAGES.find((s) => s.key === (record as any).importStage)?.label || 'Order Placed'}
-                  {(record as any).etaDate ? ` • ETA ${dayjs((record as any).etaDate).format('DD MMM')}` : ''}
-                  {Number((record as any).etaRevisionCount || 0) > 0 ? ` (Rev ${(record as any).etaRevisionCount}x)` : ''}
-                </span>
-              )}
-              {(record as any).requisition?.requisitionCode && (
-                <Tooltip title={(record as any).requisition?.title || 'Source purchase requisition'}>
-                  <span className="po-badge-pill" style={{ whiteSpace: 'nowrap', width: 'max-content', color: '#6366f1', background: 'rgba(99, 102, 241, 0.1)', border: '1px solid rgba(99, 102, 241, 0.25)' }}>
-                    <FileTextOutlined /> PR # {(record as any).requisition.requisitionCode}
-                  </span>
-                </Tooltip>
-              )}
-            </div>
-          </div>
+          <>
+            <div>Import{record.importCargoType ? ` · ${record.importCargoType.replace('_', ' ')}` : ''}</div>
+            {!arrived && <div className="po-sub">
+              {progress}{record.etaDate ? `, ETA ${dayjs(record.etaDate).format('DD MMM')}` : ''}{revisions ? ` (revised ${revisions}×)` : ''}
+            </div>}
+          </>
         );
       },
     },
     {
-      title: 'Qty & Amounts',
-      key: 'amounts',
-      sorter: (a, b) => (a.totalAmount || 0) - (b.totalAmount || 0),
-      width: 225,
-      render: (_, record) => {
-        const listCurrency = !record.currencyCode || record.currencyCode === 'PKR' ? 'Rs' : record.currencyCode;
-        const rawTotal = Number(record.totalAmount || 0);
-        const calcSubtotal = Number(record.subtotal || rawTotal * 0.85);
-        const calcGst = Number(record.taxAmount || rawTotal - calcSubtotal);
-        const orderedQty = Number((record as any).orderedQty ?? 0);
-        const receivedQty = Number((record as any).receivedQty ?? 0);
-        const uomCode = (record as any).uomCode || '';
-
+      title: 'Received / Ordered',
+      key: 'quantity',
+      width: 210,
+      align: 'right',
+      render: (_, record) => record.quantities?.length ? record.quantities.map((q) => {
+        const percent = q.ordered > 0 ? Math.min(100, Math.round((q.received / q.ordered) * 100)) : 0;
         return (
-          <div className="po-amounts-box">
-            <div className="po-amount-row">
-              <span className="po-amount-label">
-                <ShoppingCartOutlined /> Qty
-              </span>
-              <span style={{ fontWeight: 700, color: '#2dd4bf' }}>
-                {formatQty(orderedQty)} {uomCode}
-                {receivedQty > 0 ? (
-                  <span style={{ color: '#22c55e', fontWeight: 600, fontSize: 11, marginLeft: 4 }}>
-                    (Rcvd: {formatQty(receivedQty)})
-                  </span>
-                ) : null}
-              </span>
-            </div>
-            <div className="po-amount-row">
-              <span className="po-amount-label">
-                <FileTextOutlined /> Subtotal
-              </span>
-              <span>{listCurrency} {formatDecimal(calcSubtotal)}</span>
-            </div>
-            <div className="po-amount-row">
-              <span className="po-amount-label">% GST</span>
-              <span>{listCurrency} {formatDecimal(calcGst)} IGST</span>
-            </div>
-            <div className="po-amount-row total">
-              <span className="po-amount-label">
-                <WalletOutlined /> Total
-              </span>
-              <span>{listCurrency} {formatDecimal(rawTotal)}</span>
+          <div key={q.uomCode} className="po-progress">
+            <div>{formatDecimal(q.received)} / <strong>{formatDecimal(q.ordered)}</strong> {q.uomCode}</div>
+            <div className="po-progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}
+              aria-label={`${percent}% of ${record.poCode} received${q.uomCode ? ` in ${q.uomCode}` : ''}`}>
+              <span style={{ transform: `scaleX(${percent / 100})` }} />
             </div>
           </div>
         );
-      },
+      }) : '—',
     },
-    {
-      title: 'Settlement',
-      key: 'settlement',
-      width: 260,
-      render: (_, record) => {
-        const { currency, paid, due } = getPoSettlement(record);
-        const noteText = record.notes || '';
-
-        return (
-          <div className="po-settlement-stack">
-            <Tooltip title="Payments recorded against this purchase order's supplier invoices">
-              <span className="po-settlement-pill po-settlement-paid">
-                ● Paid {currency} {formatDecimal(paid)}
-              </span>
-            </Tooltip>
-            <Tooltip title="Order total less payments made">
-              <span className="po-settlement-pill po-settlement-due">
-                ⌛ Due {currency} {formatDecimal(due)}
-              </span>
-            </Tooltip>
-            {noteText && (
-              <Tooltip title={noteText}>
-                <span className="po-settlement-pill po-settlement-note">
-                  📝 {noteText}
-                </span>
-              </Tooltip>
-            )}
-          </div>
-        );
-      },
-    },
+    { title: 'Currency', key: 'currency', width: 110, align: 'center', render: (_, record) => getPoSettlement(record).currency },
+    { title: 'Total', ...sortable('totalAmount'), width: 150, align: 'right', render: (_, record) => <strong>{formatMoney(record.totalAmount)}</strong> },
+    { title: 'Paid', key: 'paid', width: 140, align: 'right', render: (_, record) => formatMoney(getPoSettlement(record).paid) },
+    { title: 'Due', key: 'due', width: 150, align: 'right', render: (_, record) => <strong>{formatMoney(getPoSettlement(record).due)}</strong> },
     {
       title: 'Status',
-      dataIndex: 'status',
-      key: 'status',
-      sorter: (a, b) => (a.status || '').localeCompare(b.status || ''),
-      width: 150,
-      render: (st: string, record: PurchaseOrder) => {
-        const { label, className: badgeClass } = getPoStatusMeta(st);
-
-        const raisedBy = record.createdByName || 'admin';
-        const formattedDate = record.orderDate ? dayjs(record.orderDate).format('MMM DD, YYYY') : 'Aug 04, 2026';
-
-        return (
-          <div className="po-badge-stack" style={{ alignItems: 'flex-start', gap: 4 }}>
-            <span className="po-badge-pill po-badge-user">
-              <UserOutlined /> {raisedBy}
-            </span>
-            <span className="po-badge-pill po-badge-date">
-              <CalendarOutlined /> {formattedDate}
-            </span>
-            <span className={`po-status-badge ${badgeClass}`}>{label}</span>
-          </div>
-        );
+      ...sortable('status'),
+      width: 160,
+      render: (_, record) => {
+        const { label, tone } = getPoStatusMeta(record.status);
+        return <span className={`po-status po-status-${tone}`}>{label}</span>;
       },
     },
     {
       title: 'Actions',
       key: 'actions',
-      width: 250,
-      render: (_, record) => (
-        <div className="po-actions-group">
-          <Tooltip title="View Details">
-            <Button
-              className="btn-po-action-icon"
-              icon={<EyeOutlined />}
-              onClick={() => handleOpenViewModal(record)}
-            />
-          </Tooltip>
-          <Tooltip title="Print Slip">
-            <Button
-              className="btn-po-action-icon"
-              icon={<PrinterOutlined />}
-              onClick={() => handlePrintPO(record)}
-            />
-          </Tooltip>
-          <Tooltip title="Share Purchase Order via WhatsApp">
-            <Button
-              className="btn-po-action-icon"
-              icon={<WhatsAppOutlined />}
-              loading={waLoadingId === record.id}
-              onClick={() => void handleOpenPoWhatsApp(record)}
-            />
-          </Tooltip>
-          <Tooltip title="Print Inward Gate Pass (Delivery)">
-            <Button
-              className="btn-po-action-icon"
-              icon={<SafetyCertificateOutlined />}
-              onClick={() => handlePrintGatePass(record)}
-            />
-          </Tooltip>
-          {['APPROVED', 'PARTIALLY_RECEIVED', 'PARTIAL'].includes((record.status || '').toUpperCase()) && (
-            <Tooltip title="Receive Goods (Create GRN)">
-              <Button
-                size="small"
-                type="primary"
-                style={{ background: '#10b981', borderColor: '#10b981', fontWeight: 600 }}
-                icon={<ShoppingCartOutlined />}
-                onClick={() => navigate(`/procurement/receipts?poId=${record.id}`)}
-              >
-                Receive Goods (GRN)
-              </Button>
+      width: 180,
+      render: (_, record) => {
+        const status = String(record.status || 'DRAFT').toUpperCase();
+        const canEdit = canUpdate && (status === 'DRAFT' || (isAdmin && status !== 'CANCELLED'));
+        return (
+          <div className="po-actions">
+            <Tooltip title="View details">
+              <Button icon={<EyeOutlined />} aria-label={`View ${record.poCode}`} onClick={() => handleOpenViewModal(record)} />
             </Tooltip>
-          )}
-          {['DRAFT', 'SUBMITTED'].includes((record.status || 'DRAFT').toUpperCase()) && (
-            <Tooltip title="Approve Purchase Order">
-              <Button
-                className="btn-po-action-icon"
-                icon={<CheckCircleOutlined />}
-                onClick={() => handleReceiveClick(record)}
-              />
-            </Tooltip>
-          )}
-          <Tooltip title="Sync / Refresh">
-            <Button
-              className="btn-po-action-icon"
-              icon={<SyncOutlined />}
-              onClick={() => {
-                message.success(`Synced ${record.poCode}`);
-                fetchData(page);
-              }}
+            {(status === 'DRAFT' || status === 'SUBMITTED') && canApprove && (
+              <Button size="small" type="primary" onClick={() => handleApproveClick(record)}>Approve</Button>
+            )}
+            {(status === 'APPROVED' || status === 'PARTIALLY_RECEIVED') && (
+              <Button size="small" type="primary" onClick={() => navigate(`/procurement/receipts?poId=${record.id}`)}>Receive</Button>
+            )}
+            <ProcurementAdminActions
+              documentLabel="Purchase order"
+              code={record.poCode}
+              status={status}
+              endpoint={`/procurement/orders/${record.id}`}
+              cancelStatuses={['DRAFT', 'SUBMITTED', 'APPROVED']}
+              deleteStatuses={['DRAFT', 'CANCELLED']}
+              reopenStatuses={['CANCELLED', 'CLOSED', 'FULLY_INVOICED', 'APPROVED', 'SUBMITTED']}
+              canCancel={can('procurement.order.cancel')}
+              canDelete={can('procurement.order.delete')}
+              onDone={() => void fetchData()}
+              leadingItems={[
+                ...(canEdit ? [{
+                  key: 'edit', icon: <EditOutlined />, label: status === 'DRAFT' ? 'Edit' : 'Edit (Administrator)',
+                  onClick: () => void handleOpenEditModal(record),
+                }] : []),
+                ...(record.purchaseOrigin === 'IMPORT' ? [{
+                  key: 'track', icon: <GlobalOutlined />, label: 'Track Shipment', onClick: () => setImportTrackPo(record),
+                }] : []),
+                { key: 'print', icon: <PrinterOutlined />, label: 'Print', onClick: () => void handlePrintPO(record) },
+                { key: 'pdf', icon: <FilePdfOutlined />, label: 'Download PDF', onClick: () => void handleDownloadPdf(record) },
+                { key: 'gatepass', icon: <SafetyCertificateOutlined />, label: 'Print Inward Gate Pass', onClick: () => void handlePrintGatePass(record) },
+                {
+                  key: 'whatsapp', icon: <WhatsAppOutlined />, label: 'Share on WhatsApp', disabled: waLoadingId === record.id,
+                  onClick: () => void handleOpenPoWhatsApp(record),
+                },
+                {
+                  key: 'email', icon: <MailOutlined />, disabled: !record.supplier?.email,
+                  label: record.supplier?.email ? 'Email Supplier' : 'Email Supplier (no address saved)',
+                  onClick: () => handleEmailSupplier(record),
+                },
+              ]}
             />
-          </Tooltip>
-          <Tooltip
-            title={
-              String(record.status || 'DRAFT').toUpperCase() !== 'DRAFT' && isAdmin
-                ? 'Admin Override Edit'
-                : 'Edit PO'
-            }
-          >
-            <Button
-              className="btn-po-action-icon"
-              icon={<EditOutlined />}
-              disabled={
-                String(record.status || 'DRAFT').toUpperCase() !== 'DRAFT' &&
-                !(isAdmin && String(record.status || 'DRAFT').toUpperCase() !== 'CANCELLED')
-              }
-              onClick={() => handleOpenEditModal(record)}
-            />
-          </Tooltip>
-          <Tooltip title="Import Shipment Tracker & Date Revisions">
-            <Button
-              className="btn-po-action-icon"
-              type={(record as any).purchaseOrigin === 'IMPORT' ? 'primary' : 'default'}
-              ghost={(record as any).purchaseOrigin === 'IMPORT'}
-              icon={<GlobalOutlined />}
-              onClick={() => setImportTrackPo(record)}
-            />
-          </Tooltip>
-          <Tooltip title="Email PO">
-            <Button
-              className="btn-po-action-icon"
-              icon={<MailOutlined />}
-              onClick={() => message.info(`Email sent to supplier for ${record.poCode}`)}
-            />
-          </Tooltip>
-          <ProcurementDocActions hidePrint hideWhatsApp load={() => loadProcurementDoc('orders', record.id)} />
-          <ProcurementAdminActions
-            documentLabel="Purchase order"
-            code={record.poCode}
-            status={record.status || 'DRAFT'}
-            endpoint={`/procurement/orders/${record.id}`}
-            cancelStatuses={['DRAFT', 'SUBMITTED', 'APPROVED']}
-            deleteStatuses={[]}
-            reopenStatuses={['CANCELLED', 'CLOSED', 'FULLY_INVOICED', 'APPROVED', 'SUBMITTED']}
-            onDone={() => fetchData(page)}
-          />
-          <Tooltip title="Delete PO">
-            <Button
-              className="btn-po-action-icon delete"
-              icon={<DeleteOutlined />}
-              onClick={() => handleDeleteClick(record)}
-            />
-          </Tooltip>
-        </div>
-      ),
+          </div>
+        );
+      },
     },
   ];
 
@@ -2409,7 +1811,7 @@ const PurchaseOrderManagement: React.FC = () => {
           <Button
             icon={<ReloadOutlined />}
             loading={loading}
-            onClick={() => void fetchData(page)}
+            onClick={() => void fetchData()}
           >
             Refresh
           </Button>
@@ -2419,7 +1821,7 @@ const PurchaseOrderManagement: React.FC = () => {
         key: 'po-export',
         node: (
           <Dropdown
-            disabled={data.length === 0 || exportingList}
+            disabled={total === 0 || exportingList}
             menu={{
               items: [
                 {
@@ -2430,19 +1832,19 @@ const PurchaseOrderManagement: React.FC = () => {
                 },
                 {
                   key: 'pdf',
-                  label: 'Download PDF',
+                  label: 'Export PDF',
                   icon: <FilePdfOutlined />,
                   onClick: () => void handlePoListExport('pdf'),
                 },
                 {
                   key: 'xlsx',
-                  label: 'Download Excel (.xlsx)',
+                  label: 'Export Excel',
                   icon: <FileExcelOutlined />,
                   onClick: () => void handlePoListExport('xlsx'),
                 },
                 {
                   key: 'csv',
-                  label: 'Download CSV',
+                  label: 'Export CSV',
                   icon: <FileTextOutlined />,
                   onClick: () => void handlePoListExport('csv'),
                 },
@@ -2452,7 +1854,7 @@ const PurchaseOrderManagement: React.FC = () => {
             <Button
               icon={<DownloadOutlined />}
               loading={exportingList}
-              disabled={data.length === 0}
+              disabled={total === 0}
             >
               Export <DownOutlined style={{ fontSize: 11 }} />
             </Button>
@@ -2461,331 +1863,142 @@ const PurchaseOrderManagement: React.FC = () => {
       },
     ], routeTabId);
     return () => clearHeaderActions(routeTabId);
-  }, [routeTabId, canCreate, loading, page, data.length, exportingList, fetchData, handlePoListExport]);
+  }, [routeTabId, canCreate, loading, total, exportingList, fetchData, handleOpenCreateModal, handlePoListExport]);
+
+  const cssVars = {
+    '--po-gap': `${token.marginLG}px`, '--po-surface': token.colorBgContainer, '--po-border': token.colorBorderSecondary,
+    '--po-text': token.colorText, '--po-muted': token.colorTextSecondary, '--po-track': token.colorFillSecondary,
+    '--po-accent': token.colorPrimary, '--po-tint': token.colorFillAlter, '--po-small': `${token.fontSizeSM}px`,
+    '--po-radius': `${token.borderRadiusLG}px`, '--po-warning': token.colorWarning, '--po-info': token.colorInfo,
+    '--po-success': token.colorSuccess, '--po-error': token.colorError, '--po-neutral': token.colorTextQuaternary,
+  } as React.CSSProperties;
+  const draftDivisionId = draftFilters.divisionId || defaultDivisionId;
+  const customDate = (field: 'dateFrom' | 'dateTo', placeholder: string) => (
+    <DatePicker
+      size="small"
+      format="DD MMM YYYY"
+      placeholder={placeholder}
+      aria-label={`Order date ${placeholder.toLowerCase()}`}
+      value={draftFilters[field]}
+      onChange={(value) => {
+        const other = field === 'dateFrom' ? draftFilters.dateTo : draftFilters.dateFrom;
+        updateDraft({ [field]: value, datePreset: value || other ? 'CUSTOM' : 'ALL' });
+      }}
+    />
+  );
 
   return (
-    <div className="po-page-container">
-      {/* 1. Process Chevrons Workflow Tracker */}
-      <div className="po-chevron-container">
-        <div
-          className={`po-chevron-step po-chevron-all ${activeChevron === 'ALL' ? 'active' : ''}`}
-          onClick={() => { setActiveChevron('ALL'); setPage(1); }}
-        >
-          ALL ({statusCounts.ALL})
-        </div>
-        <div
-          className={`po-chevron-step po-chevron-pending ${activeChevron === 'PENDING' ? 'active' : ''}`}
-          onClick={() => { setActiveChevron('PENDING'); setPage(1); }}
-        >
-          PENDING ({statusCounts.PENDING})
-        </div>
-        <div
-          className={`po-chevron-step po-chevron-partial ${activeChevron === 'PARTIAL' ? 'active' : ''}`}
-          onClick={() => { setActiveChevron('PARTIAL'); setPage(1); }}
-        >
-          PARTIAL ({statusCounts.PARTIAL})
-        </div>
-        <div
-          className={`po-chevron-step po-chevron-received ${activeChevron === 'RECEIVED' ? 'active' : ''}`}
-          onClick={() => { setActiveChevron('RECEIVED'); setPage(1); }}
-        >
-          RECEIVED ({statusCounts.RECEIVED})
-        </div>
-        <div
-          className={`po-chevron-step po-chevron-cancelled ${activeChevron === 'CANCELLED' ? 'active' : ''}`}
-          onClick={() => { setActiveChevron('CANCELLED'); setPage(1); }}
-        >
-          CANCELLED ({statusCounts.CANCELLED})
-        </div>
-      </div>
+    <div className="po-page" style={cssVars}>
+      <PillSwitch
+        label="Order stage"
+        value={stage}
+        options={PO_STAGES.map((s) => ({
+          value: s.value,
+          label: summary ? `${s.label} (${(summary.stageCounts[s.value] || 0).toLocaleString('en-US')})` : s.label,
+        }))}
+        onChange={(value) => { setStage(value); setPage(1); }}
+      />
 
-      {/* 2. Table Section Container */}
-      <div className="po-table-card">
-        {/* Standardized Command Center Filter Toolbar (Search First -> Filters Button Second) */}
-        <section
-          aria-label="Purchase Order Filters"
-          style={{
-            background: token.colorBgContainer,
-            borderBottom: `1px solid ${token.colorBorderSecondary}`,
-            padding: '12px 16px',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 10,
-              paddingBottom: showFilters ? 10 : 0,
-              borderBottom: showFilters ? `1px solid ${token.colorBorderSecondary}` : 'none',
-              marginBottom: showFilters ? 12 : 0,
+      <PoRegisterSummary summary={summary} divisionName={activeDivision?.name} loading={loading || divisionsLoading} />
+
+      <div className="po-card">
+        <section aria-label="Purchase order filters" className="po-toolbar">
+          <FilterToolbarLead
+            search={{
+              value: searchDraft,
+              onChange: (value) => {
+                setSearchDraft(value);
+                if (!value && search) { setSearch(''); setPage(1); }
+              },
+              onPressEnter: () => { setSearch(searchDraft.trim()); setPage(1); },
+              placeholder: 'PO number or supplier, then Enter',
+              ariaLabel: 'Search purchase orders by number or supplier',
+              width: 300,
             }}
-          >
-            <FilterToolbarLead
-              search={{
-                value: search,
-                onChange: (val) => {
-                  setSearch(val);
-                  setPage(1);
-                },
-                placeholder: 'Search purchase orders, PO #, supplier...',
-                width: 300,
-              }}
-              toggle={{
-                open: showFilters,
-                onToggle: () => setShowFilters((prev) => !prev),
-                count: activeFilterCount,
-              }}
-              chips={filterChips}
-              onRemoveChip={handleRemoveFilterChip}
-              onClearAll={handleClearFilters}
-              showClearAll={activeFilterCount > 0 || Boolean(search.trim())}
-            />
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <div style={{ minWidth: 195 }}>
-                <CardSelectDropdown
-                  label="Date Range"
-                  title="Select Date Range"
-                  allLabel="All Dates"
-                  icon={<CalendarOutlined />}
-                  options={[
-                    { id: 'THIS_WEEK', name: 'This Week' },
-                    { id: 'THIS_MONTH', name: 'This Month' },
-                    { id: 'TODAY', name: 'Today' },
-                    { id: 'LAST_MONTH', name: 'Last Month' },
-                    { id: 'CUSTOM', name: 'Custom' },
-                  ]}
-                  activeId={datePreset === 'ALL' ? undefined : datePreset}
-                  onSelect={handleDatePresetChange}
-                  badgeBg={token.colorInfoBg}
-                  badgeColor={token.colorInfoText}
-                />
-              </div>
-
-              <div className="po-entries-control">
-                <span>Show</span>
-                <Select
-                  value={pageSize}
-                  onChange={(val) => { setPageSize(val); setPage(1); }}
-                  options={[
-                    { value: 10, label: '10' },
-                    { value: 25, label: '25' },
-                    { value: 50, label: '50' },
-                    { value: 100, label: '100' },
-                  ]}
-                  style={{ width: 72 }}
-                />
-                <span>entries</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Expandable Card-Style Filter Grid */}
+            toggle={{ open: showFilters, onToggle: toggleFilters, count: filterChips.length }}
+            chips={filterChips}
+            onRemoveChip={handleRemoveFilterChip}
+            onClearAll={handleClearFilters}
+            showClearAll={filterChips.length > 0 || Boolean(search)}
+          />
           {showFilters && (
             <>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-                  gap: 10,
-                  alignItems: 'stretch',
-                }}
-              >
+              <div className="po-filter-grid">
                 <CardSelectDropdown
-                  label="PO Number"
-                  title="Select PO Number"
-                  allLabel="All PO Numbers"
-                  icon={<NumberOutlined />}
-                  options={availablePoNumbers.map((code) => ({ id: code, name: code }))}
-                  activeId={filterPoCode}
-                  onSelect={(val) => {
-                    setFilterPoCode(val || undefined);
-                    setPage(1);
+                  label="Division"
+                  title="Select Division"
+                  hideAllOption
+                  placeholder="Select a division"
+                  icon={<ApartmentOutlined />}
+                  options={allowedDivisions.map((d) => ({ id: d.id, name: d.name, code: d.divisionCode || undefined }))}
+                  activeId={draftDivisionId}
+                  loading={divisionsLoading}
+                  disabled={divisionLocked}
+                  disabledReason="You have access to this division only"
+                  onSelect={(id) => {
+                    const supplier = suppliers.find((s) => s.id === draftFilters.supplierId);
+                    updateDraft({
+                      divisionId: id || defaultDivisionId,
+                      supplierId: supplier && inDivision(supplier, id, divisions) ? supplier.id : undefined,
+                    });
                   }}
                   badgeBg={token.colorPrimaryBg}
                   badgeColor={token.colorPrimaryText}
                 />
-
-                <CardSelectDropdown
-                  label="Origin"
-                  title="Select Purchase Origin"
-                  allLabel="All POs"
-                  icon={<GlobalOutlined />}
-                  options={[
-                    { id: 'LOCAL', name: 'Local' },
-                    { id: 'IMPORT', name: 'Import' },
-                  ]}
-                  activeId={originFilter === 'ALL' ? undefined : originFilter}
-                  onSelect={(val) => {
-                    setOriginFilter((val as 'LOCAL' | 'IMPORT') || 'ALL');
-                    setPage(1);
-                  }}
-                  badgeBg={token.colorInfoBg}
-                  badgeColor={token.colorInfoText}
-                />
-
                 <CardSelectDropdown
                   label="Supplier"
                   title="Select Supplier"
                   allLabel="All Suppliers"
                   icon={<CarOutlined />}
-                  options={suppliers.map((s) => ({
-                    id: s.id,
-                    name: s.name,
-                    code: s.supplierCode,
-                  }))}
-                  activeId={filterSupplier}
-                  onSelect={(val) => {
-                    setFilterSupplier(val || undefined);
-                    setPage(1);
-                  }}
-                  badgeBg={token.colorWarningBg}
-                  badgeColor={token.colorWarningText}
+                  options={suppliers.filter((s) => inDivision(s, draftDivisionId, divisions)).map((s) => ({ id: s.id, name: s.name, code: s.supplierCode }))}
+                  activeId={draftFilters.supplierId}
+                  onSelect={(id) => updateDraft({ supplierId: id || undefined })}
+                  badgeBg={token.colorPrimaryBg}
+                  badgeColor={token.colorPrimaryText}
                 />
-
                 <CardSelectDropdown
-                  label="Division"
-                  title="Select Division"
-                  allLabel="All Divisions"
-                  icon={<ApartmentOutlined />}
-                  options={divisions.map((d) => ({
-                    id: d.id,
-                    name: d.name,
-                    code: d.code,
-                  }))}
-                  activeId={filterDivision}
-                  onSelect={(val) => {
-                    setFilterDivision(val || undefined);
-                    setPage(1);
+                  label="Origin"
+                  title="Select Purchase Origin"
+                  allLabel="Local and Import"
+                  icon={<GlobalOutlined />}
+                  options={[{ id: 'LOCAL', name: 'Local' }, { id: 'IMPORT', name: 'Import' }]}
+                  activeId={draftFilters.origin}
+                  onSelect={(id) => updateDraft({ origin: (id as 'LOCAL' | 'IMPORT') || undefined })}
+                  badgeBg={token.colorPrimaryBg}
+                  badgeColor={token.colorPrimaryText}
+                />
+                <CardSelectDropdown
+                  label="Payment"
+                  title="Select Payment Status"
+                  allLabel="Any Payment Status"
+                  icon={<WalletOutlined />}
+                  options={PO_PAYMENTS}
+                  activeId={draftFilters.payment}
+                  onSelect={(id) => updateDraft({ payment: (id as PoPayment) || undefined })}
+                  badgeBg={token.colorPrimaryBg}
+                  badgeColor={token.colorPrimaryText}
+                />
+                <CardSelectDropdown
+                  label="Order Date"
+                  title="Select Date Range"
+                  allLabel="All Dates"
+                  icon={<CalendarOutlined />}
+                  options={PO_DATE_PRESETS}
+                  activeId={draftFilters.datePreset === 'ALL' ? undefined : draftFilters.datePreset}
+                  onSelect={(id) => {
+                    const datePreset = (id as PoDatePreset) || 'ALL';
+                    updateDraft(datePreset === 'CUSTOM' ? { datePreset } : { datePreset, ...presetRange(datePreset) });
                   }}
                   badgeBg={token.colorPrimaryBg}
                   badgeColor={token.colorPrimaryText}
                 />
-
-                <CardSelectDropdown
-                  label="Payment / Settlement"
-                  title="Select Payment Status"
-                  allLabel="Any Settlement"
-                  icon={<WalletOutlined />}
-                  options={[
-                    { id: 'Paid', name: 'Paid' },
-                    { id: 'Due', name: 'Due' },
-                    { id: 'Partial', name: 'Partially Paid' },
-                  ]}
-                  activeId={filterPayment}
-                  onSelect={(val) => {
-                    setFilterPayment(val || undefined);
-                    setPage(1);
-                  }}
-                  badgeBg={token.colorSuccessBg}
-                  badgeColor={token.colorSuccessText}
-                />
-
-                {/* Card 6: DATE FROM / DATE TO */}
-                <div
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'center',
-                    gap: 4,
-                    padding: '8px 12px',
-                    borderRadius: 10,
-                    background: token.colorBgContainer,
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                  }}
-                >
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      letterSpacing: '0.06em',
-                      textTransform: 'uppercase',
-                      color: token.colorTextSecondary,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                    }}
-                  >
-                    <CalendarOutlined style={{ color: token.colorInfo }} />
-                    DATE FROM / DATE TO
-                  </span>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <DatePicker
-                      size="small"
-                      format="DD-MMM-YYYY"
-                      placeholder="From"
-                      value={filterDateFrom}
-                      onChange={(d) => {
-                        setDatePreset(d || filterDateTo ? 'CUSTOM' : 'ALL');
-                        setFilterDateFrom(d);
-                        setPage(1);
-                      }}
-                      style={{ flex: 1, minWidth: 0 }}
-                    />
-                    <DatePicker
-                      size="small"
-                      format="DD-MMM-YYYY"
-                      placeholder="To"
-                      value={filterDateTo}
-                      onChange={(d) => {
-                        setDatePreset(d || filterDateFrom ? 'CUSTOM' : 'ALL');
-                        setFilterDateTo(d);
-                        setPage(1);
-                      }}
-                      style={{ flex: 1, minWidth: 0 }}
-                    />
-                  </div>
-                </div>
+                {draftFilters.datePreset === 'CUSTOM' && (
+                  <div className="po-date-range">{customDate('dateFrom', 'From')}{customDate('dateTo', 'To')}</div>
+                )}
               </div>
-
-              {/* Single Clean Bottom Action Row */}
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                  paddingTop: 10,
-                  marginTop: 10,
-                  borderTop: `1px solid ${token.colorBorderSecondary}`,
-                }}
-              >
-                <Button
-                  icon={<ClearOutlined />}
-                  onClick={handleClearFilters}
-                  disabled={activeFilterCount === 0 && !search.trim()}
-                  style={{ borderRadius: 8 }}
-                >
-                  Clear Filters
-                </Button>
-
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Button onClick={() => setShowFilters(false)} style={{ borderRadius: 8 }}>
-                    Close
-                  </Button>
-                  <Button
-                    type="primary"
-                    icon={<FilterOutlined />}
-                    onClick={() => {
-                      void fetchData(1);
-                      setShowFilters(false);
-                    }}
-                    loading={loading}
-                    style={{
-                      fontWeight: 600,
-                      borderRadius: 8,
-                      minWidth: 130,
-                      background: token.colorSuccess,
-                      borderColor: token.colorSuccess,
-                      color: token.colorTextLightSolid,
-                    }}
-                  >
-                    Apply Filters
-                  </Button>
-                </div>
+              <div className="po-filter-actions">
+                <Button icon={<ClearOutlined />} onClick={handleClearFilters}>Clear Filters</Button>
+                <Button type="primary" onClick={applyFilters}>Apply Filters</Button>
               </div>
             </>
           )}
@@ -2795,52 +2008,35 @@ const PurchaseOrderManagement: React.FC = () => {
           columns={columns}
           dataSource={data}
           rowKey="id"
-          loading={loading}
-          pagination={false}
-          scroll={{ x: 'max-content' }}
-          className="po-custom-table"
+          loading={loading || divisionsLoading}
+          scroll={{ x: 2020 }}
+          className="po-table"
+          locale={{ emptyText: filterChips.length || search || stage !== 'ALL' ? 'No purchase orders match these filters' : 'No purchase orders in this division yet' }}
           expandable={{
-            expandedRowRender: (record) => (
-              <PoFulfillmentLedger poId={record.id} poCode={record.poCode} />
-            ),
-            rowExpandable: () => true,
+            columnWidth: 48,
+            expandIcon: diagonalExpandIcon,
+            expandedRowRender: (record) => <PoFulfillmentLedger poId={record.id} poCode={record.poCode} />,
           }}
-          rowClassName={(record) => {
-            const st = (record.status || '').toUpperCase();
-            if (st === 'PENDING' || st === 'DRAFT' || st === 'SUBMITTED' || st === 'APPROVED') return 'po-row-pending';
-            if (st === 'FULLY_RECEIVED' || st === 'RECEIVED') return 'po-row-received';
-            if (st === 'PARTIALLY_RECEIVED' || st === 'PARTIAL') return 'po-row-partial';
-            if (st === 'CANCELLED') return 'po-row-cancelled';
-            return '';
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: [10, 25, 50, 100],
+            showTotal: (count, range) => `${range[0]} to ${range[1]} of ${count.toLocaleString('en-US')} orders`,
+          }}
+          onChange={(pagination, _filters, sorter, extra) => {
+            if (extra.action === 'sort') {
+              const next = Array.isArray(sorter) ? sorter[0] : sorter;
+              setSort(next?.order ? { field: String(next.columnKey), order: next.order } : null);
+              setPage(1);
+              return;
+            }
+            const size = pagination.pageSize || pageSize;
+            setPage(size === pageSize ? pagination.current || 1 : 1);
+            setPageSize(size);
           }}
         />
-
-        <div className="po-table-footer">
-          <div>
-            Showing {data.length > 0 ? (page - 1) * pageSize + 1 : 0} to{' '}
-            {Math.min(page * pageSize, total)} of {total} entries
-          </div>
-          <div>
-            <Button
-              size="small"
-              disabled={page <= 1}
-              onClick={() => setPage(page - 1)}
-              style={{ marginRight: 6 }}
-            >
-              Previous
-            </Button>
-            <Button size="small" type="primary" style={{ marginRight: 6 }}>
-              {page}
-            </Button>
-            <Button
-              size="small"
-              disabled={page * pageSize >= total}
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
       </div>
 
       {/* 5. Create / Edit Purchase Order sheet */}
@@ -2890,7 +2086,7 @@ const PurchaseOrderManagement: React.FC = () => {
             if (!poNumberEditedRef.current && !editingItem) void suggestPoNumber(form.getFieldValue('divisionId'));
           }}
           divisions={formDivisions}
-          defaultDivisionId={divisions[0]?.id || 'div-wd'}
+          defaultDivisionId={activeDivisionId || formDivisions[0]?.id || ''}
           suppliers={suppliers.filter(s => inDivision(s, watchedDivisionId, formDivisions)).map((s) => ({ value: s.id, label: `${s.supplierCode} · ${s.name}` }))}
           warehouses={filteredWarehouses.map((w) => ({ value: w.id, label: warehouseLabel(w) }))}
           warehouseName={(id) => {
@@ -2953,11 +2149,10 @@ const PurchaseOrderManagement: React.FC = () => {
             icon={<PrinterOutlined />}
             onClick={() => viewingItem && handlePrintPO(viewingItem)}
           >
-            Print Slip
+            Print
           </Button>,
           <Button
             key="gatePass"
-            style={{ backgroundColor: '#047857', borderColor: '#047857', color: '#fff' }}
             icon={<SafetyCertificateOutlined />}
             onClick={() => viewingItem && handlePrintGatePass(viewingItem)}
           >
@@ -2967,38 +2162,40 @@ const PurchaseOrderManagement: React.FC = () => {
         width={780}
         height={580}
         title={
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <EyeOutlined style={{ color: '#10b981' }} /> Purchase Order Details — {viewingItem?.poCode}
-          </span>
+          <span>Purchase order {viewingItem?.poCode}</span>
         }
       >
         {viewingItem && (
-          <div style={{ padding: '8px 0' }}>
-            <Row gutter={[16, 16]}>
-              <Col span={12}>
-                <p><strong>PO Code:</strong> {viewingItem.poCode}</p>
-                <p><strong>Supplier:</strong> {viewingItem.supplier?.name || viewingItem.supplierName || 'Supplier 1'}</p>
-                <p><strong>Order Date:</strong> {viewingItem.orderDate || 'N/A'}</p>
-                <p><strong>Delivery Date:</strong> {viewingItem.expectedDeliveryDate || 'N/A'}</p>
-              </Col>
-              <Col span={12}>
-                <p><strong>Status:</strong> <Tag color="blue">{viewingItem.status}</Tag></p>
-                <p><strong>Total Amount:</strong> {viewingItem.currencyCode || 'PKR'} {formatDecimal(viewingItem.totalAmount)}</p>
-                <p><strong>Paid Amount:</strong> {viewingItem.currencyCode || 'PKR'} {formatDecimal(getPoSettlement(viewingItem).paid)}</p>
-                <p><strong>Due Amount:</strong> {viewingItem.currencyCode || 'PKR'} {formatDecimal(getPoSettlement(viewingItem).due)}</p>
-                {viewingItem.currencyCode && viewingItem.currencyCode !== 'PKR' && (
-                  <p><strong>Exchange Rate:</strong> {viewingItem.exchangeRate ? `1 ${viewingItem.currencyCode} = PKR ${formatDecimal(Number(viewingItem.exchangeRate))}` : 'Not set'}</p>
-                )}
-              </Col>
-              <Col span={24}>
-                <p><strong>Notes:</strong> {viewingItem.notes || 'None'}</p>
-              </Col>
-            </Row>
-
-            {/* Inbound Item Receiving Ledger */}
-            <div style={{ marginTop: 12 }}>
-              <PoFulfillmentLedger poId={viewingItem.id} poCode={viewingItem.poCode} />
-            </div>
+          <div className="po-view" style={cssVars}>
+            <Descriptions
+              size="small"
+              column={{ xs: 1, sm: 2 }}
+              items={[
+                { key: 'supplier', label: 'Supplier', children: viewingItem.supplier?.name || viewingItem.supplierName || '—' },
+                { key: 'status', label: 'Status', children: getPoStatusMeta(viewingItem.status).label },
+                { key: 'date', label: 'Order date', children: formatPoDate(viewingItem.orderDate) },
+                { key: 'expected', label: 'Expected', children: formatPoDate(viewingItem.expectedDeliveryDate) },
+                { key: 'division', label: 'Division', children: resolvePoDivisionName(viewingItem, divisions) },
+                { key: 'warehouse', label: 'Warehouse', children: viewingItem.warehouse?.name || '—' },
+                { key: 'raised', label: 'Raised by', children: viewingItem.createdByName || '—' },
+                { key: 'terms', label: 'Payment terms', children: viewingItem.paymentTerms || '—' },
+                ...([
+                  ['Subtotal', viewingItem.subtotal], ['GST', viewingItem.taxAmount],
+                  ...(Number(viewingItem.discountAmount) ? [['Discount', viewingItem.discountAmount]] : []),
+                  ...(Number(viewingItem.shippingCost) ? [['Shipping', viewingItem.shippingCost]] : []),
+                  ['Total', viewingItem.totalAmount],
+                  ['Paid', getPoSettlement(viewingItem).paid], ['Due', getPoSettlement(viewingItem).due],
+                ] as Array<[string, unknown]>).map(([label, amount]) => ({
+                  key: label, label, children: `${viewingItem.currencyCode || 'PKR'} ${formatMoney(amount)}`,
+                })),
+                ...(viewingItem.currencyCode && viewingItem.currencyCode !== 'PKR' ? [{
+                  key: 'rate', label: 'Exchange rate',
+                  children: viewingItem.exchangeRate ? `1 ${viewingItem.currencyCode} = PKR ${formatDecimal(viewingItem.exchangeRate)}` : 'Not set',
+                }] : []),
+                { key: 'notes', label: 'Notes', span: 'filled' as const, children: viewingItem.notes || '—' },
+              ]}
+            />
+            <PoFulfillmentLedger poId={viewingItem.id} poCode={viewingItem.poCode} />
           </div>
         )}
       </DraggableResizableModal>
@@ -3015,9 +2212,9 @@ const PurchaseOrderManagement: React.FC = () => {
       >
         <div className="po-confirm-title">
           {confirmModal.isDanger ? (
-            <WarningOutlined style={{ color: '#ef4444', fontSize: 20 }} />
+            <WarningOutlined style={{ color: token.colorError, fontSize: 20 }} />
           ) : (
-            <InfoCircleOutlined style={{ color: '#3b82f6', fontSize: 20 }} />
+            <InfoCircleOutlined style={{ color: token.colorInfo, fontSize: 20 }} />
           )}
           <span>{confirmModal.title}</span>
         </div>
@@ -3052,56 +2249,11 @@ const PurchaseOrderManagement: React.FC = () => {
         details={savedPoSuccess?.details || []}
       />
 
-      {/* 8. Framed Green Checkmark Result Dialog (Matches media_1790356963164 & 1790357129841) */}
-      <Modal
-        open={resultModal.open}
-        closable={false}
-        footer={null}
-        centered
-        width={400}
-        zIndex={2600}
-        wrapClassName="po-result-dialog-wrap"
-        onCancel={() => setResultModal((prev) => ({ ...prev, open: false }))}
-      >
-        <div className="po-result-icon-box">
-          <svg className="po-result-corner-svg" viewBox="0 0 64 64" fill="none">
-            {/* Top-Left Corner Bracket */}
-            <path d="M 14 24 V 14 H 24" stroke="#86efac" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-            {/* Top-Right Corner Bracket */}
-            <path d="M 40 14 H 50 V 24" stroke="#86efac" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-            {/* Bottom-Left Corner Bracket */}
-            <path d="M 14 40 V 50 H 24" stroke="#86efac" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-            {/* Bottom-Right Corner Bracket */}
-            <path d="M 40 50 H 50 V 40" stroke="#86efac" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-            {/* Center Green Checkmark */}
-            <path d="M 22 33 L 29 40 L 43 25" stroke="#22c55e" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </div>
-
-        <div className="po-result-title">{resultModal.title}</div>
-        <div className="po-result-subtitle">{resultModal.subtitle}</div>
-
-        <Button
-          type="primary"
-          style={{
-            backgroundColor: '#10b981',
-            borderColor: '#10b981',
-            borderRadius: 6,
-            height: 36,
-            padding: '0 24px',
-            fontWeight: 600,
-          }}
-          onClick={() => setResultModal((prev) => ({ ...prev, open: false }))}
-        >
-          OK
-        </Button>
-      </Modal>
-
       <PoImportTrackingModal
         open={!!importTrackPo}
         po={importTrackPo}
         onClose={() => setImportTrackPo(null)}
-        onUpdated={() => fetchData(page)}
+        onUpdated={() => fetchData()}
       />
 
       {/* Centered Purchase Order WhatsApp Preview & Rate Toggle Modal */}

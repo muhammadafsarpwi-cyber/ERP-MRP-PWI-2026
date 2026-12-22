@@ -487,6 +487,35 @@ export class PurchaseOrderFilterDto {
   @IsOptional()
   origin?: string;
 
+  @ApiPropertyOptional({ description: 'Division of the order, or of its warehouse when the order has none' })
+  @IsUUID()
+  @IsOptional()
+  divisionId?: string;
+
+  @ApiPropertyOptional({ description: 'Progress group', enum: ['PENDING', 'PARTIAL', 'RECEIVED', 'CANCELLED'] })
+  @IsIn(['PENDING', 'PARTIAL', 'RECEIVED', 'CANCELLED'])
+  @IsOptional()
+  stage?: string;
+
+  @ApiPropertyOptional({ description: 'Settlement against supplier invoices', enum: ['PAID', 'PARTIAL', 'DUE'] })
+  @IsIn(['PAID', 'PARTIAL', 'DUE'])
+  @IsOptional()
+  payment?: string;
+
+  @ApiPropertyOptional({ description: 'Order date from (YYYY-MM-DD)' })
+  @IsString()
+  @IsOptional()
+  dateFrom?: string;
+
+  @ApiPropertyOptional({ description: 'Order date to (YYYY-MM-DD)' })
+  @IsString()
+  @IsOptional()
+  dateTo?: string;
+
+  /** Also return counts per stage and totals per currency for the whole filtered list. */
+  @IsOptional()
+  includeSummary?: boolean;
+
   @ApiPropertyOptional({ description: 'Sort field' })
   @IsString()
   @IsOptional()

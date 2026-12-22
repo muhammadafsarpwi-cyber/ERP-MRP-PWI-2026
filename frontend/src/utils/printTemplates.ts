@@ -580,62 +580,110 @@ export function printInvoiceDocument(inv: any): void {
   printHtmlContent(`Tax Invoice - ${inv.invoiceNo || 'Print'}`, bodyHtml);
 }
 
-// 1B. PURCHASE ORDER PRINT (Exact Match to User Reference Screenshot)
+/** Whole number in words: Lakh / Crore grouping for PKR, Million / Billion for every other currency. */
+function wholeNumberToWords(value: number, southAsian: boolean): string {
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const scales: Array<[number, string]> = southAsian
+    ? [[1e7, 'Crore'], [1e5, 'Lakh'], [1e3, 'Thousand'], [100, 'Hundred']]
+    : [[1e9, 'Billion'], [1e6, 'Million'], [1e3, 'Thousand'], [100, 'Hundred']];
+  const words = (n: number): string => {
+    if (n < 20) return ones[n];
+    if (n < 100) return [tens[Math.floor(n / 10)], ones[n % 10]].filter(Boolean).join(' ');
+    const [size, label] = scales.find(([s]) => n >= s) as [number, string];
+    return [words(Math.floor(n / size)), label, words(n % size)].filter(Boolean).join(' ');
+  };
+  return words(value) || 'Zero';
+}
+
+/** e.g. `PKR One Lakh Twenty Thousand and 50/100 Only`. States the currency code, so it is right for import orders too. */
+function currencyAmountToWords(amount: number, currency: string): string {
+  const hundredths = Math.round(Math.abs(amount) * 100);
+  const fraction = hundredths % 100;
+  return [
+    currency,
+    amount < 0 && hundredths ? 'Minus' : '',
+    wholeNumberToWords(Math.floor(hundredths / 100), currency === 'PKR'),
+    fraction ? `and ${String(fraction).padStart(2, '0')}/100` : '',
+    'Only',
+  ].filter(Boolean).join(' ');
+}
+
+// 1B. PURCHASE ORDER PRINT
+// This goes to suppliers: print only what the order record holds, and an em dash where a value is missing.
+// Payments are left out: `receivedAmount` is goods received, and the order detail carries no paid figure.
 export function printPurchaseOrderDocument(po: any): void {
   if (!po) return;
-  const items = po.items || po.lines || [];
-  const supName = po.supplier?.name || po.supplier?.companyName || po.supplierName || 'Valued Supplier';
-  const supAddress = po.supplier?.addressLine1 || po.supplier?.address || po.deliveryAddress || 'Industrial Area';
-  const supPhone = po.supplier?.phone || po.supplier?.contactPhone || '-';
-  const supNtn = po.supplier?.taxNumber || po.supplier?.ntn || po.supplier?.gstin || '-';
-  const supState = po.supplier?.state || 'Punjab';
+  const DASH = '—';
+  const text = (v: unknown): string => escapePrintHtml(v).trim() || DASH;
+  const toNumber = (v: unknown): number | null =>
+    v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
+  const date = (v: unknown): string => {
+    const d = v ? dayjs(v as string) : null;
+    return d?.isValid() ? d.format('DD MMM YYYY') : DASH;
+  };
+  const figure = (v: number | null): string => (v === null ? DASH : formatDecimal(v));
+  const currency = String(po.currencyCode || '').trim().toUpperCase();
+  const currencyHtml = escapePrintHtml(currency);
+  const money = (v: number | null): string => (v === null ? DASH : `${currencyHtml} ${formatDecimal(v)}`.trim());
+  const perCurrency = currency ? ` (${currencyHtml})` : '';
 
-  let totalQty = 0;
-  const rowsHtml = (items.length > 0 ? items : [
-    {
-      description: 'Industrial Raw Material Product',
-      hsnCode: '8505',
-      quantity: 1,
-      rate: Number(po.totalAmount || 1260),
-      taxableAmount: Number(po.subtotal || po.totalAmount || 1200),
-      taxAmount: Number(po.taxAmount || 60),
-      amount: Number(po.totalAmount || 1260),
-    }
-  ]).map((it: any, idx: number) => {
-    const pName = it.product || it.item?.name || it.description || it.productName || it.itemName || it.name || 'Raw Material / Wire Product';
-    const hsn = it.hsnCode || it.item?.itemCode || it.itemCode || '8505';
-    const qty = it.quantity || it.qty || 1;
-    const rate = it.rate ?? it.unitPrice ?? 0;
-    const taxable = it.taxableAmount ?? (qty * rate);
-    const taxAmt = it.gstAmount ?? it.taxAmount ?? (taxable * 0.18);
-    const halfTax = taxAmt / 2;
-    const taxPct = it.gstPercent ? `${it.gstPercent}%` : (it.taxPercent ? `${it.taxPercent}%` : '18%');
-    const total = it.amount ?? it.totalPrice ?? it.lineTotal ?? it.total ?? (taxable + taxAmt);
-    totalQty += Number(qty) || 0;
+  const supplier = po.supplier || {};
+  const supplierAddress = [supplier.addressLine1, supplier.addressLine2, supplier.city, supplier.state, supplier.postalCode, supplier.country]
+    .filter((v) => v && String(v).trim())
+    .join(', ');
+  const status = String(po.status || '').replace(/_/g, ' ').toLowerCase();
+
+  const lines: any[] = [...(po.lines || [])].sort((a, b) => Number(a.lineNumber || 0) - Number(b.lineNumber || 0));
+  const hasLineDiscount = lines.some((l) => Number(l.discountPercent) > 0);
+  const quantityByUnit = new Map<string, number>();
+  let linesTotal: number | null = lines.length ? 0 : null;
+
+  const rowsHtml = lines.map((l, idx) => {
+    const unit = String(l.uom?.code || '').trim();
+    const qty = toNumber(l.quantity);
+    const rate = toNumber(l.unitPrice);
+    const discount = toNumber(l.discountPercent) || 0;
+    const amount = toNumber(l.totalPrice) ?? (qty !== null && rate !== null ? qty * rate * (1 - discount / 100) : null);
+    if (qty !== null) quantityByUnit.set(unit, (quantityByUnit.get(unit) || 0) + qty);
+    linesTotal = linesTotal === null || amount === null ? null : linesTotal + amount;
 
     return `
       <tr style="border-bottom: 1px solid #e2e8f0; font-size: 10px;">
         <td style="text-align: center; padding: 6px 4px; width: 26px;">${idx + 1}</td>
-        <td style="padding: 6px 8px;"><strong>${pName}</strong></td>
-        <td style="text-align: center; padding: 6px 4px; color: #475569;">${hsn}</td>
-        <td style="text-align: right; padding: 6px 6px;">${formatQty(qty)}</td>
-        <td style="text-align: right; padding: 6px 6px;">${formatDecimal(rate)}</td>
-        <td style="text-align: right; padding: 6px 6px;">${formatDecimal(taxable)}</td>
-        <td style="text-align: center; padding: 6px 4px;">${taxPct}</td>
-        <td style="text-align: right; padding: 6px 6px;">${formatDecimal(halfTax)}</td>
-        <td style="text-align: right; padding: 6px 6px;">${formatDecimal(halfTax)}</td>
-        <td style="text-align: right; padding: 6px 8px; font-weight: 700;">${formatDecimal(total)}</td>
+        <td style="padding: 6px 6px; white-space: nowrap;">${text(l.item?.itemCode)}</td>
+        <td style="padding: 6px 8px;"><strong>${text(l.item?.name)}</strong></td>
+        <td style="text-align: right; padding: 6px 6px;">${figure(qty)}</td>
+        <td style="text-align: center; padding: 6px 4px;">${text(unit)}</td>
+        <td style="text-align: right; padding: 6px 6px;">${figure(rate)}</td>
+        ${hasLineDiscount ? `<td style="text-align: right; padding: 6px 6px;">${formatDecimal(discount)}%</td>` : ''}
+        <td style="text-align: right; padding: 6px 8px; font-weight: 700;">${figure(amount)}</td>
       </tr>
     `;
   }).join('');
 
-  const subtotal = Number(po.subtotal || po.totalAmount || 1200);
-  const totalTax = Number(po.taxAmount || (subtotal * 0.18));
-  const halfTax = totalTax / 2;
-  const grandTotal = Number(po.totalAmount || (subtotal + totalTax));
-  const paidAmount = Number(po.receivedAmount || 0);
-  const balanceDue = Number(po.outstandingAmount ?? (grandTotal - paidAmount));
-  const words = amountToWords(grandTotal);
+  // Quantities in different units are listed side by side, never added together.
+  const totalQtyHtml = [...quantityByUnit]
+    .map(([unit, qty]) => `${formatQty(qty)} ${escapePrintHtml(unit)}`.trim())
+    .join(' · ') || DASH;
+
+  const taxPercent = toNumber(po.taxPercent);
+  const discountPercent = toNumber(po.discountPercent);
+  const discountAmount = toNumber(po.discountAmount);
+  const shippingCost = toNumber(po.shippingCost);
+  const grandTotal = toNumber(po.totalAmount);
+  const words = grandTotal === null ? DASH : escapePrintHtml(currencyAmountToWords(grandTotal, currency));
+
+  const summaryRow = (label: string, valueHtml: string): string => `
+        <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 10.5px; margin-bottom: 3px;">
+          <span style="color: #64748b; white-space: nowrap;">${label}:</span>
+          <span style="font-weight: 700; color: #0f172a; text-align: right;">${valueHtml}</span>
+        </div>`;
+  const totalRow = (label: string, valueHtml: string): string => `
+          <tr>
+            <td style="padding: 3px 0; color: #64748b;">${label}</td>
+            <td style="padding: 3px 0; text-align: right; font-weight: 600;">${valueHtml}</td>
+          </tr>`;
 
   const bodyHtml = `
     <!-- Top Header -->
@@ -644,74 +692,60 @@ export function printPurchaseOrderDocument(po: any): void {
         <img data-company-logo="1" src="${getLogoUrl()}" alt="${getCompanyNameHtml()}" style="height: 54px; width: auto; max-width: 120px; object-fit: contain;" onerror="this.style.display='none'" />
         <div>
           <div style="font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2;">${getCompanyNameHtml()}</div>
-          <div style="font-size: 11px; color: #475569; margin-top: 2px;">State: ${supState}</div>
+          <div style="font-size: 10.5px; color: #475569; margin-top: 2px;">${getCompanyAddressHtml()}</div>
+          <div style="font-size: 10px; color: #475569; margin-top: 2px;">${printTaxLineHtml()}</div>
         </div>
       </div>
       <div style="text-align: right;">
-        <div style="display: inline-block; background: #181f2c; color: #ffffff; padding: 4px 14px; font-size: 13px; font-weight: 800; letter-spacing: 0.8px; border-radius: 2px; text-transform: uppercase;">
+        <div style="display: inline-block; background: #181f2c; color: #ffffff; padding: 4px 14px; font-size: 13px; font-weight: 800; letter-spacing: 0.8px; border-radius: 2px; text-transform: uppercase; white-space: nowrap;">
           PURCHASE ORDER
         </div>
-        <div style="font-size: 12px; font-weight: 800; color: #0f172a; margin-top: 4px; font-family: monospace;">${po.poCode || 'PO-0003'}</div>
-        <div style="font-size: 10px; color: #475569; margin-top: 1px;">Date: ${po.orderDate || '30 Jul 2026'}</div>
-        <div style="font-size: 10px; color: #475569;">Due: ${po.expectedDeliveryDate || '19 Aug 2026'}</div>
+        <div style="font-size: 12px; font-weight: 800; color: #0f172a; margin-top: 4px; font-family: monospace; white-space: nowrap;">${text(po.poCode)}</div>
+        <div style="font-size: 10px; color: #475569; margin-top: 1px; white-space: nowrap;">Order date: ${date(po.orderDate)}</div>
+        <div style="font-size: 10px; color: #475569; white-space: nowrap;">Expected delivery: ${date(po.expectedDeliveryDate)}</div>
       </div>
     </div>
 
-    <!-- 2-Column Details: VENDOR / SUPPLIER & SUMMARY -->
+    <!-- 2-Column Details: SUPPLIER & SUMMARY -->
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
       <div style="border: 1px solid #e2e8f0; border-radius: 4px; padding: 10px 12px; background: #fafafa;">
-        <div style="font-size: 10.5px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">VENDOR / SUPPLIER</div>
-        <div style="font-size: 13px; font-weight: 800; color: #0f172a;">${supName}</div>
-        <div style="font-size: 10.5px; color: #334155; margin-top: 2px;">${supAddress}</div>
-        <div style="font-size: 10.5px; color: #334155; margin-top: 2px;">Phone: ${supPhone}</div>
-        <div style="font-size: 10.5px; color: #334155;">GSTIN/NTN: <span style="font-family: monospace;">${supNtn}</span></div>
-        <div style="font-size: 10.5px; color: #334155;">State: ${supState}</div>
+        <div style="font-size: 10.5px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">SUPPLIER</div>
+        <div style="font-size: 13px; font-weight: 800; color: #0f172a;">${text(supplier.name || po.supplierName)}</div>
+        <div style="font-size: 10.5px; color: #334155; margin-top: 2px;">Address: ${text(supplierAddress)}</div>
+        <div style="font-size: 10.5px; color: #334155; margin-top: 2px;">Phone: ${text(supplier.phone)}</div>
+        <div style="font-size: 10.5px; color: #334155;">NTN / STRN: <span style="font-family: monospace;">${text(supplier.taxNumber)}</span></div>
       </div>
 
       <div style="border: 1px solid #e2e8f0; border-radius: 4px; padding: 10px 12px; background: #fafafa;">
         <div style="font-size: 10.5px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 6px; letter-spacing: 0.5px;">SUMMARY</div>
-        <div style="display: flex; justify-content: space-between; font-size: 10.5px; margin-bottom: 3px;">
-          <span style="color: #64748b;">Place of supply:</span>
-          <span style="font-weight: 700; color: #0f172a;">${supState}</span>
-        </div>
-        <div style="display: flex; justify-content: space-between; font-size: 10.5px; margin-bottom: 3px;">
-          <span style="color: #64748b;">Tax treatment:</span>
-          <span style="font-weight: 700; color: #0f172a;">Intra-state (SGST + CGST)</span>
-        </div>
-        <div style="display: flex; justify-content: space-between; font-size: 10.5px; margin-bottom: 3px;">
-          <span style="color: #64748b;">Payment terms:</span>
-          <span style="font-weight: 700; color: #0f172a;">${po.paymentTerms || 'net 30'}</span>
-        </div>
-        <div style="display: flex; justify-content: space-between; font-size: 10.5px;">
-          <span style="color: #64748b;">Status:</span>
-          <span style="font-weight: 800; color: ${po.status === 'FULLY_RECEIVED' || po.status === 'APPROVED' ? '#16a34a' : '#d97706'}; text-transform: capitalize;">${po.status || 'Pending'}</span>
-        </div>
+        ${summaryRow('Deliver to', text(po.deliveryAddress || po.warehouse?.name))}
+        ${summaryRow('Currency', text(currency))}
+        ${summaryRow('Payment terms', text(po.paymentTerms))}
+        ${po.incoterm ? summaryRow('Incoterm', text(po.incoterm)) : ''}
+        ${summaryRow('Status', `<span style="text-transform: capitalize;">${text(status)}</span>`)}
       </div>
     </div>
 
     <!-- Items Table -->
-    <table class="print-table" style="width: 100%; border-collapse: collapse; margin-bottom: 12px;">
+    <table class="print-table" style="width: 100%; border-collapse: collapse; margin-bottom: 12px; font-variant-numeric: tabular-nums;">
       <thead>
         <tr style="background: #181f2c; color: #ffffff; font-size: 10px;">
           <th style="padding: 6px 4px; text-align: center; width: 26px;">#</th>
+          <th style="padding: 6px 6px; text-align: left;">ITEM CODE</th>
           <th style="padding: 6px 8px; text-align: left;">DESCRIPTION</th>
-          <th style="padding: 6px 4px; text-align: center;">HSN</th>
           <th style="padding: 6px 6px; text-align: right;">QTY</th>
-          <th style="padding: 6px 6px; text-align: right;">RATE</th>
-          <th style="padding: 6px 6px; text-align: right;">TAXABLE</th>
-          <th style="padding: 6px 4px; text-align: center;">GST %</th>
-          <th style="padding: 6px 6px; text-align: right;">SGST</th>
-          <th style="padding: 6px 6px; text-align: right;">CGST</th>
-          <th style="padding: 6px 8px; text-align: right;">AMOUNT</th>
+          <th style="padding: 6px 4px; text-align: center;">UNIT</th>
+          <th style="padding: 6px 6px; text-align: right;">RATE${perCurrency}</th>
+          ${hasLineDiscount ? '<th style="padding: 6px 6px; text-align: right;">DISC.</th>' : ''}
+          <th style="padding: 6px 8px; text-align: right;">AMOUNT${perCurrency}</th>
         </tr>
       </thead>
       <tbody>
-        ${rowsHtml}
+        ${rowsHtml || `<tr><td colspan="7" style="text-align: center; padding: 14px;">No line items</td></tr>`}
         <tr style="border-top: 2px solid #181f2c; font-weight: 800; background: #f8fafc; font-size: 10.5px;">
-          <td colspan="3" style="padding: 6px 8px;">Total</td>
-          <td style="padding: 6px 6px; text-align: right;">${formatQty(totalQty)}</td>
-          <td colspan="5"></td>
-          <td style="padding: 6px 8px; text-align: right;">Rs ${formatDecimal(grandTotal)}</td>
+          <td colspan="3" style="padding: 6px 8px; font-weight: 800;">Total before order discount, GST and shipping</td>
+          <td colspan="${hasLineDiscount ? 4 : 3}" style="padding: 6px 6px; font-weight: 800;">${totalQtyHtml}</td>
+          <td style="padding: 6px 8px; text-align: right; font-weight: 800;">${money(linesTotal)}</td>
         </tr>
       </tbody>
     </table>
@@ -720,40 +754,23 @@ export function printPurchaseOrderDocument(po: any): void {
     <div style="display: flex; justify-content: space-between; gap: 16px; margin-top: 10px;">
       <div style="flex: 1; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 12px; background: #ffffff;">
         <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase;">AMOUNT IN WORDS</div>
-        <div style="font-size: 11px; font-weight: 700; color: #0f172a; margin-top: 4px; margin-bottom: 12px;">
+        <div style="font-size: 11px; font-weight: 700; color: #0f172a; margin-top: 4px;">
           ${words}
         </div>
-        <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase;">NOTES:</div>
-        <div style="font-size: 10.5px; color: #475569; margin-top: 4px;">
-          ${po.notes || `Sample note for ${po.poCode || 'PO-0003'}`}
-        </div>
+        ${String(po.notes || '').trim() ? `
+        <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-top: 12px;">NOTES</div>
+        <div style="font-size: 10.5px; color: #475569; margin-top: 4px;">${text(po.notes).replace(/\n/g, '<br/>')}</div>` : ''}
       </div>
 
       <div style="width: 250px;">
-        <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
-          <tr>
-            <td style="padding: 3px 0; color: #64748b;">Subtotal</td>
-            <td style="padding: 3px 0; text-align: right; font-weight: 600;">Rs ${formatDecimal(subtotal)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 3px 0; color: #64748b;">SGST (9%)</td>
-            <td style="padding: 3px 0; text-align: right; font-weight: 600;">Rs ${formatDecimal(halfTax)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 3px 0; color: #64748b;">CGST (9%)</td>
-            <td style="padding: 3px 0; text-align: right; font-weight: 600;">Rs ${formatDecimal(halfTax)}</td>
-          </tr>
+        <table style="width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums;">
+          ${totalRow('Subtotal', money(toNumber(po.subtotal)))}
+          ${discountAmount ? totalRow(`Discount${discountPercent ? ` (${formatDecimal(discountPercent)}%)` : ''}`, money(-discountAmount)) : ''}
+          ${totalRow(`GST${taxPercent ? ` (${formatDecimal(taxPercent)}%)` : ''}`, money(toNumber(po.taxAmount)))}
+          ${shippingCost ? totalRow('Shipping', money(shippingCost)) : ''}
           <tr style="border-top: 1px solid #0f172a; border-bottom: 1px solid #0f172a; font-weight: 800;">
             <td style="padding: 5px 0; font-size: 12px; color: #0f172a;">Total</td>
-            <td style="padding: 5px 0; text-align: right; font-size: 12px;">Rs ${formatDecimal(grandTotal)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 4px 0; color: #64748b;">Paid</td>
-            <td style="padding: 4px 0; text-align: right; font-weight: 600; color: #16a34a;">Rs ${formatDecimal(paidAmount)}</td>
-          </tr>
-          <tr style="font-weight: 800;">
-            <td style="padding: 4px 0; color: #dc2626; font-size: 12px;">Balance Due</td>
-            <td style="padding: 4px 0; text-align: right; color: #dc2626; font-size: 12px;">Rs ${formatDecimal(balanceDue)}</td>
+            <td style="padding: 5px 0; text-align: right; font-size: 12px;">${money(grandTotal)}</td>
           </tr>
         </table>
       </div>
@@ -775,9 +792,12 @@ export function printPurchaseOrderDocument(po: any): void {
 
     <!-- Footer Disclaimer -->
     ${printFooterHtml('purchaseOrder', 'text-align: center; margin-top: 24px; font-size: 9.5px; color: #94a3b8;')}
+    <div style="text-align: center; margin-top: 6px; font-size: 9px; color: #94a3b8;">
+      Printed: ${new Date().toLocaleString('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })} PKT
+    </div>
   `;
 
-  printHtmlContent(`Purchase Order - ${po.poCode || 'Print'}`, bodyHtml);
+  printHtmlContent(`Purchase Order - ${escapePrintHtml(po.poCode) || 'Print'}`, bodyHtml);
 }
 
 // 2. SALES ORDER PRINT
@@ -1130,6 +1150,8 @@ export function printGatePassDocument(data: {
 }): void {
   if (!data) return;
   const isOutward = data.passType === 'OUTWARD';
+  // An inward pass is printed before the goods arrive: unknown details stay blank for the gate to fill in.
+  const gateBlank = '____________________';
   const passTitle = isOutward ? 'OUTWARD GATE PASS' : 'INWARD GATE PASS';
   const passNo = data.gatePassNo || `GP-${isOutward ? 'OUT' : 'IN'}-${Date.now().toString().slice(-6)}`;
   const items = data.items || [];
@@ -1196,7 +1218,7 @@ export function printGatePassDocument(data: {
     const rawPkgUnit = String(it.packagingUnit || '').trim();
     const isCartonLike =
       /^(ctn|carton|cartons)$/i.test(rawPkgUnit) ||
-      (!rawPkgUnit && (uomUpper === 'GRS' || uomUpper === 'GROSS'));
+      (isOutward && !rawPkgUnit && (uomUpper === 'GRS' || uomUpper === 'GROSS'));
 
     let rowPkgQty = Number(it.packageQuantity || 0);
     if (rowPkgQty <= 0 && isCartonLike && qty > 0) {
@@ -1221,11 +1243,11 @@ export function printGatePassDocument(data: {
 
   const physicalQtyTotalStr = Object.entries(uomTotals)
     .map(([uom, q]) => `${formatQty(q)} ${uom}`)
-    .join(' + ') || '0 Units';
+    .join(isOutward ? ' + ' : ' · ') || '0 Units';
 
   const packagingTotalStr = Object.keys(pkgSummary).length > 0
     ? Object.entries(pkgSummary).map(([unit, q]) => `${formatQty(q)} ${unit}`).join(', ')
-    : (totalPackageCount > 0 ? `${formatQty(totalPackageCount)} Packages` : 'Standard Packages');
+    : (totalPackageCount > 0 ? `${formatQty(totalPackageCount)} Packages` : (isOutward ? 'Standard Packages' : '—'));
 
   // Find unique SOCs and POs across line items and header without ever repeating duplicates
   const lineSocTokens = items.map((i: any) => {
@@ -1264,7 +1286,7 @@ export function printGatePassDocument(data: {
     const rawPkgUnit = String(it.packagingUnit || '').trim();
     const isCartonLike =
       /^(ctn|carton|cartons)$/i.test(rawPkgUnit) ||
-      (!rawPkgUnit && (uomUpper === 'GRS' || uomUpper === 'GROSS'));
+      (isOutward && !rawPkgUnit && (uomUpper === 'GRS' || uomUpper === 'GROSS'));
 
     let cartonsCount = Number(it.packageQuantity || 0);
     if (cartonsCount <= 0 && isCartonLike && qty > 0) {
@@ -1280,7 +1302,7 @@ export function printGatePassDocument(data: {
     const pkgCellHtml = isCartonLike && cartonsCount > 0
       ? `<div style="font-weight: 700; color: #0f172a; white-space: nowrap;">${formatQty(cartonsCount)} Carton</div>
          <div style="font-size: 10px; font-weight: 700; color: #0369a1; margin-top: 2px; white-space: nowrap;">${formatQty(packetsCount)} Packets</div>`
-      : `<div>${it.packaging || (cartonsCount > 0 ? `${formatQty(cartonsCount)} ${normalizePkgUnit(rawPkgUnit || 'Coils')}` : 'Pallets / Bundles')}</div>`;
+      : `<div>${it.packaging || (cartonsCount > 0 ? `${formatQty(cartonsCount)} ${normalizePkgUnit(rawPkgUnit || 'Coils')}` : (isOutward ? 'Pallets / Bundles' : '—'))}</div>`;
 
     const seqFromHeader = (Array.isArray(data.dispatchSequences) ? data.dispatchSequences : []).find(
       (s) => s.socNumber && s.socNumber.toUpperCase() === String(rowSoc || '').toUpperCase(),
@@ -1299,7 +1321,7 @@ export function printGatePassDocument(data: {
     return `
       <tr>
         <td style="text-align: center; vertical-align: top; padding-left: 2px; padding-right: 2px;">${idx + 1}</td>
-        <td style="text-align: left; vertical-align: top; overflow: hidden;">
+        ${isOutward ? `<td style="text-align: left; vertical-align: top; overflow: hidden;">
           <div style="display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; white-space: nowrap;">
             <span style="font-size: 11px; font-weight: 800; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 4px; padding: 2px 6px; display: inline-block; white-space: nowrap;">
               ${rowSoc}
@@ -1313,7 +1335,7 @@ export function printGatePassDocument(data: {
               <div style="white-space: nowrap;">Remaining Balance: <strong style="color: ${balanceQty && balanceQty > 0 ? '#ea580c' : '#16a34a'};">${formatQty(balanceQty ?? 0)} ${uom}</strong></div>
             </div>
           ` : ''}
-        </td>
+        </td>` : ''}
         <td style="vertical-align: top; text-align: left;">
           <div style="margin-bottom: 3px;">
             <span style="color: #EA580C; background: #FFF7ED; border: 1px solid #FED7AA; border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700; white-space: nowrap; display: inline-block; font-family: monospace;">${code}</span>
@@ -1402,48 +1424,50 @@ export function printGatePassDocument(data: {
       <div class="info-card">
         <div class="info-card-title">GATE PASS IDENTIFICATION</div>
         <div class="info-row"><span class="info-label">Gate Pass #:</span><span class="info-val font-bold" style="font-size: 12px; color: #0f172a;">${passNo}</span></div>
-        <div class="info-row"><span class="info-label">Date & Time:</span><span class="info-val">${data.date || new Date().toISOString().split('T')[0]} ${data.time || new Date().toLocaleTimeString()}</span></div>
-        <div class="info-row"><span class="info-label">Delivery Note Ref #:</span><span class="info-val font-bold">${data.referenceNo || '-'}</span></div>
-        <div class="info-row"><span class="info-label">SOC # / Sales Order:</span><span class="info-val font-bold" style="color: #1d4ed8;">${effectiveSoc}</span></div>
-        <div class="info-row"><span class="info-label">Dispatch Sequence:</span><span class="info-val">${dispatchSequencePillsHtml}</span></div>
+        <div class="info-row"><span class="info-label">Date & Time:</span><span class="info-val">${isOutward
+          ? `${data.date || new Date().toISOString().split('T')[0]} ${data.time || new Date().toLocaleTimeString()}`
+          : [data.date, data.time].filter(Boolean).join(' ') || gateBlank}</span></div>
+        <div class="info-row"><span class="info-label">${isOutward ? 'Delivery Note Ref #:' : 'Purchase Order #:'}</span><span class="info-val font-bold">${data.referenceNo || '-'}</span></div>
+        ${isOutward ? `<div class="info-row"><span class="info-label">SOC # / Sales Order:</span><span class="info-val font-bold" style="color: #1d4ed8;">${effectiveSoc}</span></div>` : ''}
+        ${isOutward ? `<div class="info-row"><span class="info-label">Dispatch Sequence:</span><span class="info-val">${dispatchSequencePillsHtml}</span></div>` : ''}
         <div class="info-row"><span class="info-label">Movement:</span><span class="info-val font-bold" style="color: #1d4ed8;">${passTitle}</span></div>
       </div>
       <div class="info-card">
         <div class="info-card-title">VEHICLE & TRANSPORTER DETAILS</div>
-        <div class="info-row"><span class="info-label">${isOutward ? 'Customer / Consignee:' : 'Supplier / Consignor:'}</span><span class="info-val font-bold" style="font-size: 12.5px; color: #1d4ed8; font-weight: 800;">${data.partyName || 'Authorized Vendor'}</span></div>
-        <div class="info-row"><span class="info-label">Customer PO #:</span><span class="info-val font-bold" style="color: #b45309; background: #fef3c7; padding: 1px 6px; border-radius: 3px; display: inline-block;">${effectivePo}</span></div>
-        <div class="info-row"><span class="info-label">Vehicle / Truck #:</span><span class="info-val font-bold">${data.vehicleNumber || 'Pending Entry'}</span></div>
-        <div class="info-row"><span class="info-label">Driver Name & CNIC:</span><span class="info-val">${data.driverName || 'Driver on Duty'} ${data.driverCnic ? `(${data.driverCnic})` : ''}</span></div>
-        <div class="info-row"><span class="info-label">Transporter / Carrier:</span><span class="info-val">${data.transporter || 'Self / Company Logistics'}</span></div>
+        <div class="info-row"><span class="info-label">${isOutward ? 'Customer / Consignee:' : 'Supplier / Consignor:'}</span><span class="info-val font-bold" style="font-size: 12.5px; color: #1d4ed8; font-weight: 800;">${data.partyName || (isOutward ? 'Authorized Vendor' : '—')}</span></div>
+        ${isOutward ? `<div class="info-row"><span class="info-label">Customer PO #:</span><span class="info-val font-bold" style="color: #b45309; background: #fef3c7; padding: 1px 6px; border-radius: 3px; display: inline-block;">${effectivePo}</span></div>` : ''}
+        <div class="info-row"><span class="info-label">Vehicle / Truck #:</span><span class="info-val font-bold">${data.vehicleNumber || (isOutward ? 'Pending Entry' : gateBlank)}</span></div>
+        <div class="info-row"><span class="info-label">Driver Name & CNIC:</span><span class="info-val">${data.driverName || (isOutward ? 'Driver on Duty' : gateBlank)} ${data.driverCnic ? `(${data.driverCnic})` : ''}</span></div>
+        <div class="info-row"><span class="info-label">Transporter / Carrier:</span><span class="info-val">${data.transporter || (isOutward ? 'Self / Company Logistics' : gateBlank)}</span></div>
       </div>
     </div>
 
     <table class="print-table" style="margin-top: 10px; table-layout: fixed; width: 100%;">
       <colgroup>
         <col style="width: 4%;" />
-        <col style="width: 23%;" />
-        <col style="width: 33%;" />
-        <col style="width: 13%;" />
+        ${isOutward ? '<col style="width: 23%;" />' : ''}
+        <col style="width: ${isOutward ? 33 : 46}%;" />
+        <col style="width: ${isOutward ? 13 : 15}%;" />
         <col style="width: 15%;" />
-        <col style="width: 12%;" />
+        <col style="width: ${isOutward ? 12 : 20}%;" />
       </colgroup>
       <thead>
         <tr>
           <th style="text-align: center;">#</th>
-          <th style="text-align: left;">SOC #</th>
+          ${isOutward ? '<th style="text-align: left;">SOC #</th>' : ''}
           <th style="text-align: left;">MATERIAL / PRODUCT DESCRIPTION</th>
-          <th style="text-align: center; white-space: nowrap;">Physical Qty</th>
-          <th style="text-align: center;">PACKAGING (CARTONS / PACKETS)</th>
+          <th style="text-align: center; white-space: nowrap;">${isOutward ? 'Physical Qty' : 'Ordered Qty'}</th>
+          <th style="text-align: center;">${isOutward ? 'PACKAGING (CARTONS / PACKETS)' : 'PACKAGING'}</th>
           <th style="text-align: left;">Inspection / Security Remarks</th>
         </tr>
       </thead>
       <tbody>
-        ${rowsHtml || '<tr><td colspan="6" style="text-align: center; padding: 16px;">No line items specified</td></tr>'}
+        ${rowsHtml || '<tr><td colspan="${isOutward ? 6 : 5}" style="text-align: center; padding: 16px;">No line items specified</td></tr>'}
       </tbody>
       <tfoot>
         <tr style="background: #f8fafc; border-top: 2px solid #0f172a; border-bottom: 2px solid #0f172a;">
-          <td colspan="3" style="text-align: right; font-weight: 800; font-size: 12px; padding: 8px 10px; letter-spacing: 0.5px;">
-            TOTAL DISPATCHED
+          <td colspan="${isOutward ? 3 : 2}" style="text-align: right; font-weight: 800; font-size: 12px; padding: 8px 10px; letter-spacing: 0.5px;">
+            ${isOutward ? 'TOTAL DISPATCHED' : 'TOTAL ORDERED'}
           </td>
           <td style="text-align: center; font-weight: 800; font-size: 12.5px; color: #0f172a; padding: 8px 4px; box-sizing: border-box; background: #ffffff; border: 2px solid #0f172a; white-space: nowrap;">
             ${physicalQtyTotalStr}
@@ -1454,13 +1478,13 @@ export function printGatePassDocument(data: {
             ${totalPackets > 0 ? `<div style="font-size: 10.5px; font-weight: 700; color: #0369a1; margin-top: 2px; white-space: nowrap;">${formatQty(totalPackets)} Packets</div>` : ''}
           </td>
           <td style="text-align: center; font-size: 10px; color: #64748b; font-weight: 600;">
-            Security Verified
+            ${isOutward ? 'Security Verified' : ''}
           </td>
         </tr>
       </tfoot>
     </table>
 
-    <!-- ORDER FULFILLMENT & SOC PROGRESS SUMMARY CARD -->
+    ${isOutward ? `<!-- ORDER FULFILLMENT & SOC PROGRESS SUMMARY CARD -->
     <div style="margin-top: 12px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; background: #f8fafc;">
       <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">
         <span style="font-size: 11px; font-weight: 800; color: #0f172a; text-transform: uppercase;">
@@ -1477,18 +1501,18 @@ export function printGatePassDocument(data: {
         ${totalMeterWeightKg > 0 ? `<span><strong>Total Weight:</strong> ${formatQty(Math.round(totalMeterWeightKg * 1000) / 1000)} Kg</span> &nbsp;&nbsp;|&nbsp;&nbsp;` : ''}
         <span><strong>Total Packaging:</strong> ${packagingTotalStr}${totalPackets > 0 ? ` (${formatQty(totalPackets)} Packets)` : ''}</span>
       </div>
-    </div>
+    </div>` : ''}
 
     ${data.remarks ? `<div style="margin-top: 10px; font-size: 11px; padding: 8px 12px; background: #ffffff; border: 1px solid #e2e8f0; border-left: 3px solid #3b82f6; border-radius: 4px;"><strong>Remarks:</strong> ${data.remarks}</div>` : ''}
 
     <div class="signatures" style="margin-top: 32px;">
-      <div class="sig-box">Prepared By (Dispatch)<br/><small style="color: #64748b;">(Sales / Dispatch Desk)</small></div>
-      <div class="sig-box">Store / Warehouse Incharge<br/><small style="color: #64748b;">(Material Count &amp; Loading Verified)</small></div>
-      <div class="sig-box">Gate Security Officer<br/><small style="color: #64748b;">(Exit Stamp &amp; Vehicle Check)</small></div>
+      <div class="sig-box">${isOutward ? 'Prepared By (Dispatch)' : 'Prepared By (Procurement)'}<br/><small style="color: #64748b;">${isOutward ? '(Sales / Dispatch Desk)' : '(Purchase Desk)'}</small></div>
+      <div class="sig-box">Store / Warehouse Incharge<br/><small style="color: #64748b;">${isOutward ? '(Material Count &amp; Loading Verified)' : '(Material Count &amp; Unloading)'}</small></div>
+      <div class="sig-box">Gate Security Officer<br/><small style="color: #64748b;">${isOutward ? '(Exit Stamp &amp; Vehicle Check)' : '(Entry Stamp &amp; Vehicle Check)'}</small></div>
     </div>
 
     <div style="text-align: center; margin-top: 18px; font-size: 9.5px; color: #94a3b8;">
-      Original Copy: Gate Security | 2nd Copy: Receiving Store / Customer | 3rd Copy: Accounts Audit
+      Original Copy: Gate Security | 2nd Copy: ${isOutward ? 'Receiving Store / Customer' : 'Receiving Store'} | 3rd Copy: Accounts Audit
     </div>
   `;
 

@@ -80,6 +80,51 @@ const escXml = (v: unknown): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
 
+/** Wall-clock time in Pakistan, whatever the time zone of the computer is. */
+export function nowPkt(): { label: string; stamp: string } {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date()).map((part) => [part.type, part.value]),
+  );
+  const local = dayjs(`${parts.day} ${parts.month.slice(0, 3)} ${parts.year} ${parts.hour}:${parts.minute}`);
+  return { label: `${local.format('DD-MMM-YYYY hh:mm A')} PKT`, stamp: local.format('YYYYMMDD-HHmm') };
+}
+
+export interface CurrencyTotal {
+  currencyCode: string;
+  orders: number;
+  total: number;
+  paid: number;
+  due: number;
+}
+
+/**
+ * One total per currency, PKR first. Cancelled orders are listed but not
+ * totalled, unless the export holds only cancelled orders.
+ */
+export function totalsByCurrency(rows: PurchaseOrderListExportRow[]): CurrencyTotal[] {
+  const isCancelled = (row: PurchaseOrderListExportRow) => row.status.toUpperCase() === 'CANCELLED';
+  const counted = rows.every(isCancelled) ? rows : rows.filter((row) => !isCancelled(row));
+  const totals = new Map<string, CurrencyTotal>();
+  counted.forEach((row) => {
+    const sum = totals.get(row.currencyCode) || { currencyCode: row.currencyCode, orders: 0, total: 0, paid: 0, due: 0 };
+    sum.orders += 1;
+    sum.total += Number(row.totalAmount) || 0;
+    sum.paid += Number(row.paidAmount) || 0;
+    sum.due += Number(row.dueAmount) || 0;
+    totals.set(row.currencyCode, sum);
+  });
+  return [...totals.values()].sort((a, b) =>
+    Number(b.currencyCode === 'PKR') - Number(a.currencyCode === 'PKR') || a.currencyCode.localeCompare(b.currencyCode));
+}
+
+const totalLabel = (t: CurrencyTotal, rows: PurchaseOrderListExportRow[]) => {
+  const cancelled = rows.filter((row) => row.status.toUpperCase() === 'CANCELLED').length;
+  const note = cancelled && cancelled < rows.length ? ', cancelled excluded' : '';
+  return `Total (${t.orders} ${t.orders === 1 ? 'order' : 'orders'}${note})`;
+};
+
 const fmtNum = (n: number, decimals = 2): string =>
   Number(n || 0).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
@@ -107,15 +152,13 @@ export async function loadLogoAsDataUrl(): Promise<string | null> {
 /* ── 1. Print View ──────────────────────────────────────────────────────── */
 export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions): void {
   const logoUrl = getLogoUrl();
-  const generatedAt = dayjs().format('DD-MMM-YYYY hh:mm A');
+  const generatedAt = nowPkt().label;
   const filterText =
     opts.activeFilters.length > 0
       ? opts.activeFilters.join('  |  ')
       : 'All Purchase Orders (No Active Filters)';
 
-  const totalAmountSum = opts.rows.reduce((s, r) => s + Number(r.totalAmount || 0), 0);
-  const totalPaidSum = opts.rows.reduce((s, r) => s + Number(r.paidAmount || 0), 0);
-  const totalDueSum = opts.rows.reduce((s, r) => s + Number(r.dueAmount || 0), 0);
+  const totals = totalsByCurrency(opts.rows);
 
   const rowsHtml = opts.rows
     .map(
@@ -128,7 +171,8 @@ export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions):
         <td>${escHtml(r.divisionName)}</td>
         <td style="text-align:center;">${escHtml(r.origin)}</td>
         <td style="text-align:center;font-weight:600;">${escHtml(r.status)}</td>
-        <td style="text-align:right;font-weight:700;">${escHtml(r.currencyCode)} ${fmtNum(r.totalAmount)}</td>
+        <td style="text-align:center;">${escHtml(r.currencyCode)}</td>
+        <td style="text-align:right;font-weight:700;">${fmtNum(r.totalAmount)}</td>
         <td style="text-align:right;">${fmtNum(r.paidAmount)}</td>
         <td style="text-align:right;font-weight:600;">${fmtNum(r.dueAmount)}</td>
         <td style="text-align:center;">${escHtml(r.paymentStatus)}</td>
@@ -159,6 +203,8 @@ export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions):
     th { background: #0f172a; color: #ffffff; font-weight: 700; text-align: left; padding: 6px 7px; font-size: 9.5px; border: 1px solid #0f172a; }
     td { padding: 5px 7px; border: 1px solid #cbd5e1; vertical-align: middle; }
     tr:nth-child(even) td { background: #f8fafc; }
+    td { font-variant-numeric: tabular-nums; }
+    tr.total td { font-weight: 700; background: #e2e8f0; border-top: 2px solid #0f172a; }
     .ftr { margin-top: 10px; font-size: 9px; color: #64748b; display: flex; justify-content: space-between; }
   </style>
 </head>
@@ -179,9 +225,7 @@ export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions):
   <div class="filters-box"><strong>Active Filters:</strong> ${escHtml(filterText)}</div>
   <div class="kpi-row">
     <div class="kpi-pill"><strong>Total Orders:</strong> ${opts.rows.length}</div>
-    <div class="kpi-pill"><strong>Total Value:</strong> ${fmtNum(totalAmountSum)}</div>
-    <div class="kpi-pill"><strong>Total Paid:</strong> ${fmtNum(totalPaidSum)}</div>
-    <div class="kpi-pill"><strong>Total Due:</strong> ${fmtNum(totalDueSum)}</div>
+    ${totals.map((t) => `<div class="kpi-pill"><strong>${escHtml(t.currencyCode)}:</strong> Value ${fmtNum(t.total)} &nbsp;|&nbsp; Paid ${fmtNum(t.paid)} &nbsp;|&nbsp; Due ${fmtNum(t.due)}</div>`).join('')}
   </div>
   <table>
     <thead>
@@ -193,13 +237,26 @@ export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions):
         <th style="width:125px;">Division</th>
         <th style="width:55px;text-align:center;">Origin</th>
         <th style="width:92px;text-align:center;">Status</th>
-        <th style="width:105px;text-align:right;">Total Amount</th>
+        <th style="width:52px;text-align:center;">Currency</th>
+        <th style="width:100px;text-align:right;">Total Amount</th>
         <th style="width:88px;text-align:right;">Paid</th>
         <th style="width:88px;text-align:right;">Due</th>
         <th style="width:72px;text-align:center;">Settlement</th>
       </tr>
     </thead>
-    <tbody>${rowsHtml}</tbody>
+    <tbody>${rowsHtml}${totals
+      .map(
+        (t) => `
+      <tr class="total">
+        <td colspan="7" style="text-align:right;">${escHtml(totalLabel(t, opts.rows))}</td>
+        <td style="text-align:center;">${escHtml(t.currencyCode)}</td>
+        <td style="text-align:right;">${fmtNum(t.total)}</td>
+        <td style="text-align:right;">${fmtNum(t.paid)}</td>
+        <td style="text-align:right;">${fmtNum(t.due)}</td>
+        <td></td>
+      </tr>`,
+      )
+      .join('')}</tbody>
   </table>
   <div class="ftr">
     <span>Procurement Department · PWI ERP System</span>
@@ -213,6 +270,7 @@ export function printPurchaseOrdersReport(opts: PurchaseOrderListExportOptions):
 
 /* ── 2. Professional PDF (jsPDF + Company Logo) ─────────────────────────── */
 export async function downloadPurchaseOrdersPdf(opts: PurchaseOrderListExportOptions): Promise<void> {
+  const generated = nowPkt();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const logoDataUrl = await loadLogoAsDataUrl();
@@ -246,7 +304,7 @@ export async function downloadPurchaseOrdersPdf(opts: PurchaseOrderListExportOpt
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `Generated: ${dayjs().format('DD-MMM-YYYY hh:mm A')}  |  Records: ${opts.rows.length}`,
+    `Generated: ${generated.label}  |  Records: ${opts.rows.length}`,
     pageWidth - 12,
     18,
     { align: 'right' },
@@ -266,7 +324,7 @@ export async function downloadPurchaseOrdersPdf(opts: PurchaseOrderListExportOpt
   autoTable(doc, {
     startY,
     head: [
-      ['#', 'PO Number', 'Date', 'Supplier', 'Division', 'Origin', 'Status', 'Total Amount', 'Paid', 'Due', 'Settlement'],
+      ['#', 'PO Number', 'Date', 'Supplier', 'Division', 'Origin', 'Status', 'Currency', 'Total Amount', 'Paid', 'Due', 'Settlement'],
     ],
     body: opts.rows.map((r, i) => [
       String(i + 1),
@@ -276,11 +334,22 @@ export async function downloadPurchaseOrdersPdf(opts: PurchaseOrderListExportOpt
       r.divisionName,
       r.origin,
       r.status,
-      `${r.currencyCode} ${fmtNum(r.totalAmount)}`,
+      r.currencyCode,
+      fmtNum(r.totalAmount),
       fmtNum(r.paidAmount),
       fmtNum(r.dueAmount),
       r.paymentStatus,
     ]),
+    foot: totalsByCurrency(opts.rows).map((t) => [
+      { content: totalLabel(t, opts.rows), colSpan: 7, styles: { halign: 'right' as const } },
+      { content: t.currencyCode, styles: { halign: 'center' as const } },
+      { content: fmtNum(t.total), styles: { halign: 'right' as const } },
+      { content: fmtNum(t.paid), styles: { halign: 'right' as const } },
+      { content: fmtNum(t.due), styles: { halign: 'right' as const } },
+      '',
+    ]),
+    showFoot: 'lastPage',
+    footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
     styles: { fontSize: 7.5, cellPadding: 1.8, textColor: [15, 23, 42] },
     headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
     alternateRowStyles: { fillColor: [248, 250, 252] },
@@ -288,15 +357,16 @@ export async function downloadPurchaseOrdersPdf(opts: PurchaseOrderListExportOpt
       0: { halign: 'center', cellWidth: 9 },
       5: { halign: 'center' },
       6: { halign: 'center' },
-      7: { halign: 'right' },
+      7: { halign: 'center' },
       8: { halign: 'right' },
       9: { halign: 'right' },
-      10: { halign: 'center' },
+      10: { halign: 'right' },
+      11: { halign: 'center' },
     },
     margin: { left: 12, right: 12 },
   });
 
-  doc.save(`Purchase-Orders-Register-${dayjs().format('YYYYMMDD-HHmm')}.pdf`);
+  doc.save(`Purchase-Orders-Register-${generated.stamp}.pdf`);
 }
 
 /* ── 3. Formatted Excel (.xlsx) ─────────────────────────────────────────── */
@@ -330,7 +400,7 @@ export function downloadPurchaseOrdersXlsx(opts: PurchaseOrderListExportOptions)
 
   const filterSummary =
     opts.activeFilters.length > 0 ? opts.activeFilters.join(' | ') : 'All Purchase Orders';
-  const generatedStr = dayjs().format('DD-MMM-YYYY hh:mm A');
+  const generated = nowPkt();
 
   const sheetRows: string[] = [];
   const addTextRow = (rowNum: number, values: string[], styleIdx: number) => {
@@ -345,7 +415,7 @@ export function downloadPurchaseOrdersXlsx(opts: PurchaseOrderListExportOptions)
 
   addTextRow(1, [`${getCompanyName().toUpperCase()} — PURCHASE ORDERS REGISTER`], 1);
   addTextRow(2, [companySubtitle()], 2);
-  addTextRow(3, [`Generated: ${generatedStr} | Records: ${opts.rows.length} | Filters: ${filterSummary}`], 2);
+  addTextRow(3, [`Generated: ${generated.label} | Records: ${opts.rows.length} | Filters: ${filterSummary}`], 2);
   addTextRow(4, [''], 0);
   addTextRow(5, headers, 3);
 
@@ -378,7 +448,40 @@ export function downloadPurchaseOrdersXlsx(opts: PurchaseOrderListExportOptions)
     sheetRows.push(`<row r="${rowNum}">${cells}</row>`);
   });
 
-  const colWidths = [6, 20, 14, 16, 30, 22, 10, 16, 10, 16, 16, 16, 14];
+  // Bold total row per currency, directly under the data.
+  totalsByCurrency(opts.rows).forEach((t, idx) => {
+    const rowNum = 6 + opts.rows.length + idx;
+    const values: Array<string | number> = ['', totalLabel(t, opts.rows), '', '', '', '', '', '', t.currencyCode, t.total, t.paid, t.due, ''];
+    const cells = values
+      .map((v, c) => {
+        const ref = `${colLetters(c)}${rowNum}`;
+        return typeof v === 'number'
+          ? `<c r="${ref}" s="6"><v>${Math.round(v * 100) / 100}</v></c>`
+          : `<c r="${ref}" t="inlineStr" s="7"><is><t>${escXml(v)}</t></is></c>`;
+      })
+      .join('');
+    sheetRows.push(`<row r="${rowNum}">${cells}</row>`);
+  });
+
+  // Fit every column to its longest value.
+  const fitted = (header: string, values: string[]) =>
+    Math.min(48, Math.max(header.length, ...values.map((v) => v.length)) + 3);
+  const totalsForWidth = totalsByCurrency(opts.rows);
+  const colWidths = [
+    6,
+    fitted(headers[1], opts.rows.map((r) => r.poCode)),
+    fitted(headers[2], opts.rows.map((r) => r.orderDate)),
+    fitted(headers[3], opts.rows.map((r) => r.expectedDeliveryDate)),
+    fitted(headers[4], opts.rows.map((r) => r.supplierName)),
+    fitted(headers[5], opts.rows.map((r) => r.divisionName)),
+    fitted(headers[6], opts.rows.map((r) => r.origin)),
+    fitted(headers[7], opts.rows.map((r) => r.status)),
+    fitted(headers[8], opts.rows.map((r) => r.currencyCode)),
+    fitted(headers[9], [...opts.rows.map((r) => fmtNum(r.totalAmount)), ...totalsForWidth.map((t) => fmtNum(t.total))]),
+    fitted(headers[10], [...opts.rows.map((r) => fmtNum(r.paidAmount)), ...totalsForWidth.map((t) => fmtNum(t.paid))]),
+    fitted(headers[11], [...opts.rows.map((r) => fmtNum(r.dueAmount)), ...totalsForWidth.map((t) => fmtNum(t.due))]),
+    fitted(headers[12], opts.rows.map((r) => r.paymentStatus)),
+  ];
   const colsXml = colWidths
     .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
     .join('');
@@ -388,25 +491,28 @@ export function downloadPurchaseOrdersXlsx(opts: PurchaseOrderListExportOptions)
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <cols>${colsXml}</cols>
   <sheetData>${sheetRows.join('')}</sheetData>
-  <mergeCells count="3">
+  <mergeCells count="${3 + totalsForWidth.length}">
     <mergeCell ref="A1:${lastCol}1"/>
     <mergeCell ref="A2:${lastCol}2"/>
     <mergeCell ref="A3:${lastCol}3"/>
+    ${totalsForWidth.map((_, i) => `<mergeCell ref="B${6 + opts.rows.length + i}:H${6 + opts.rows.length + i}"/>`).join('')}
   </mergeCells>
 </worksheet>`;
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="4">
+  <fonts count="5">
     <font><sz val="10"/><name val="Calibri"/></font>
     <font><b/><sz val="13"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
     <font><sz val="9"/><color rgb="FF475569"/><name val="Calibri"/></font>
     <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
   </fonts>
-  <fills count="3">
+  <fills count="4">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -418,13 +524,15 @@ export function downloadPurchaseOrdersXlsx(opts: PurchaseOrderListExportOptions)
     </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="6">
+  <cellXfs count="8">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
     <xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyNumberFormat="1"/>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+    <xf numFmtId="4" fontId="4" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"/>
+    <xf numFmtId="0" fontId="4" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
   </cellXfs>
 </styleSheet>`;
 
@@ -465,7 +573,7 @@ export function downloadPurchaseOrdersXlsx(opts: PurchaseOrderListExportOptions)
   const blob = new Blob([zipBytes as BlobPart], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
-  triggerDownloadBlob(blob, `Purchase-Orders-Register-${dayjs().format('YYYYMMDD-HHmm')}.xlsx`);
+  triggerDownloadBlob(blob, `Purchase-Orders-Register-${generated.stamp}.xlsx`);
 }
 
 /* ── 4. Download CSV ────────────────────────────────────────────────────── */
@@ -507,5 +615,5 @@ export function downloadPurchaseOrdersCsv(opts: PurchaseOrderListExportOptions):
     ),
   ];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-  triggerDownloadBlob(blob, `Purchase-Orders-Register-${dayjs().format('YYYYMMDD-HHmm')}.csv`);
+  triggerDownloadBlob(blob, `Purchase-Orders-Register-${nowPkt().stamp}.csv`);
 }

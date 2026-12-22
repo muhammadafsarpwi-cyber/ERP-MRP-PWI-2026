@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { Repository, In, SelectQueryBuilder } from 'typeorm';
 import { PurchaseOrder, PurchaseOrderLine, PurchaseOrderImportUpdate } from '../entities';
 import { CreatePurchaseOrderDto, UpdatePurchaseOrderDto, PurchaseOrderFilterDto, AddPoImportUpdateDto } from '../dto';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
@@ -43,6 +43,25 @@ export function computePurchaseOrderTotals(
   const totalAmount = round2(sub + taxAmount - discountAmount + shipping);
   return { subtotal: sub, taxAmount, discountAmount, totalAmount };
 }
+
+/** Progress groups of the purchase order register. Every status belongs to exactly one. */
+export const PO_STAGE_STATUSES: Record<string, string[]> = {
+  PENDING: ['DRAFT', 'SUBMITTED', 'APPROVED'],
+  PARTIAL: ['PARTIALLY_RECEIVED'],
+  RECEIVED: ['FULLY_RECEIVED', 'FULLY_INVOICED', 'CLOSED'],
+  CANCELLED: ['CANCELLED'],
+};
+
+export interface PurchaseOrderListSummary {
+  /** Orders per stage, with every filter applied except the stage itself. */
+  stageCounts: Record<string, number>;
+  /** One entry per currency. Amounts of different currencies are never added together. */
+  currencies: Array<{ currencyCode: string; orders: number; total: number; paid: number; due: number }>;
+}
+
+/** Money paid against the supplier invoices of a PO, in the PO currency. */
+const PO_PAID_SQL = `(SELECT COALESCE(SUM(pi.paid_amount), 0) FROM purchase_invoices pi
+  WHERE pi.po_id = po.id AND pi.status <> 'CANCELLED')`;
 
 @Injectable()
 export class PurchaseOrderService {
@@ -434,27 +453,104 @@ export class PurchaseOrderService {
     }
   }
 
-  async findAll(filter: PurchaseOrderFilterDto): Promise<{ data: PurchaseOrder[]; total: number }> {
-    const { page = 1, limit = 20, companyId, supplierId, status, origin, search, sortField = 'createdAt', sortOrder = 'DESC' } = filter;
+  /** Filters shared by the list and its summary. The query must join `supplier` and `warehouse`. */
+  private applyListFilters(qb: SelectQueryBuilder<PurchaseOrder>, filter: PurchaseOrderFilterDto, withStage = true): void {
+    const { companyId, supplierId, status, origin, search, divisionId, stage, payment, dateFrom, dateTo } = filter;
+    for (const date of [dateFrom, dateTo]) {
+      if (date && !(/^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date)))) {
+        throw new BadRequestException('Dates must be valid and use the format YYYY-MM-DD.');
+      }
+    }
+    if (stage && !PO_STAGE_STATUSES[stage]) throw new BadRequestException(`Unknown purchase order stage '${stage}'.`);
+    if (payment && !['PAID', 'PARTIAL', 'DUE'].includes(payment)) {
+      throw new BadRequestException(`Unknown settlement filter '${payment}'.`);
+    }
+
+    qb.where('1 = 1');
+    if (companyId) qb.andWhere('po.companyId = :companyId', { companyId });
+    if (supplierId) qb.andWhere('po.supplierId = :supplierId', { supplierId });
+    if (status) qb.andWhere('po.status = :status', { status });
+    if (stage && withStage) qb.andWhere('po.status IN (:...stageStatuses)', { stageStatuses: PO_STAGE_STATUSES[stage] });
+    if (origin && origin !== 'ALL') qb.andWhere('po.purchaseOrigin = :origin', { origin: origin.toUpperCase() });
+    if (search) {
+      qb.andWhere('(po.poCode ILIKE :search OR supplier.name ILIKE :search OR supplier.supplierCode ILIKE :search)', { search: `%${search}%` });
+    }
+    // Older orders have no division of their own, so their warehouse decides.
+    // Orders with neither stay visible: hiding them would lose them from every division.
+    if (divisionId) {
+      qb.andWhere('(COALESCE(po.divisionId, warehouse.divisionId) = :divisionId OR COALESCE(po.divisionId, warehouse.divisionId) IS NULL)', { divisionId });
+    }
+    if (dateFrom) qb.andWhere('po.orderDate >= :dateFrom', { dateFrom });
+    if (dateTo) qb.andWhere('po.orderDate <= :dateTo', { dateTo });
+    if (payment === 'PAID') qb.andWhere(`po.totalAmount > 0 AND po.totalAmount - ${PO_PAID_SQL} <= 0.005`);
+    if (payment === 'DUE') qb.andWhere(`po.totalAmount - ${PO_PAID_SQL} > 0.005`);
+    if (payment === 'PARTIAL') qb.andWhere(`${PO_PAID_SQL} > 0 AND po.totalAmount - ${PO_PAID_SQL} > 0.005`);
+    // H5: hide other divisions' POs. Division is optional on a PO, so POs with
+    // no division stay visible company-wide. Applied after all other filters.
+    applyDivisionScopeFilter(qb, 'po.divisionId', filter.allowedDivisionIds, 'allowedDivisionIds', { includeUnassigned: true });
+  }
+
+  /** Stage counts and per-currency totals over every filtered order, not only one page. */
+  private async summarizeList(filter: PurchaseOrderFilterDto): Promise<PurchaseOrderListSummary> {
+    const base = (withStage: boolean) => {
+      const qb = this.repo.createQueryBuilder('po').leftJoin('po.supplier', 'supplier').leftJoin('po.warehouse', 'warehouse');
+      this.applyListFilters(qb, filter, withStage);
+      return qb;
+    };
+    const statusRows: Array<{ status: string; count: string }> = await base(false)
+      .select('po.status', 'status').addSelect('COUNT(*)', 'count').groupBy('po.status').getRawMany();
+
+    const money = base(true);
+    // A cancelled order is no commitment, so it counts only when cancelled orders are what was asked for.
+    if (filter.stage !== 'CANCELLED') money.andWhere(`po.status <> 'CANCELLED'`);
+    const moneyRows: Array<{ currency: string; orders: string; total: string; paid: string; due: string }> = await money
+      .select('po.currencyCode', 'currency')
+      .addSelect('COUNT(*)', 'orders')
+      .addSelect('COALESCE(SUM(po.totalAmount), 0)', 'total')
+      .addSelect(`COALESCE(SUM(${PO_PAID_SQL}), 0)`, 'paid')
+      .addSelect(`COALESCE(SUM(GREATEST(po.totalAmount - ${PO_PAID_SQL}, 0)), 0)`, 'due')
+      .groupBy('po.currencyCode')
+      .getRawMany();
+
+    const stageCounts: Record<string, number> = { ALL: 0, PENDING: 0, PARTIAL: 0, RECEIVED: 0, CANCELLED: 0 };
+    for (const row of statusRows) {
+      const count = Number(row.count) || 0;
+      stageCounts.ALL += count;
+      const stage = Object.keys(PO_STAGE_STATUSES).find((key) => PO_STAGE_STATUSES[key].includes(row.status));
+      if (stage) stageCounts[stage] += count;
+    }
+    const byCurrency = new Map<string, PurchaseOrderListSummary['currencies'][number]>();
+    for (const row of moneyRows) {
+      const currencyCode = normalizeCurrency(row.currency);
+      const sum = byCurrency.get(currencyCode) || { currencyCode, orders: 0, total: 0, paid: 0, due: 0 };
+      sum.orders += Number(row.orders) || 0;
+      sum.total = round2(sum.total + Number(row.total));
+      sum.paid = round2(sum.paid + Number(row.paid));
+      sum.due = round2(sum.due + Number(row.due));
+      byCurrency.set(currencyCode, sum);
+    }
+    const currencies = [...byCurrency.values()].sort((a, b) =>
+      Number(b.currencyCode === BASE_CURRENCY) - Number(a.currencyCode === BASE_CURRENCY) || a.currencyCode.localeCompare(b.currencyCode));
+    return { stageCounts, currencies };
+  }
+
+  async findAll(filter: PurchaseOrderFilterDto): Promise<{ data: PurchaseOrder[]; total: number; summary?: PurchaseOrderListSummary }> {
+    const { page = 1, limit = 20, sortField = 'createdAt', sortOrder = 'DESC' } = filter;
     const qb = this.repo.createQueryBuilder('po')
       .leftJoinAndSelect('po.supplier', 'supplier')
       .leftJoinAndSelect('po.warehouse', 'warehouse')
       // Source PR reference (code + title only) for the list "PR #" badge.
       .leftJoin('po.requisition', 'requisition')
       .addSelect(['requisition.id', 'requisition.requisitionCode', 'requisition.title', 'requisition.status']);
-    let hasWhere = false;
-    if (companyId) { qb.where('po.companyId = :companyId', { companyId }); hasWhere = true; }
-    if (supplierId) { qb[hasWhere ? 'andWhere' : 'where']('po.supplierId = :supplierId', { supplierId }); hasWhere = true; }
-    if (status) { qb[hasWhere ? 'andWhere' : 'where']('po.status = :status', { status }); hasWhere = true; }
-    if (origin && origin !== 'ALL') { qb[hasWhere ? 'andWhere' : 'where']('po.purchaseOrigin = :origin', { origin: origin.toUpperCase() }); hasWhere = true; }
-    if (search) { qb[hasWhere ? 'andWhere' : 'where']('(po.poCode ILIKE :search)', { search: `%${search}%` }); hasWhere = true; }
-    // H5: hide other divisions' POs. Division is optional on a PO, so POs with
-    // no division stay visible company-wide. Applied after all other filters.
-    applyDivisionScopeFilter(qb, 'po.divisionId', filter.allowedDivisionIds, 'allowedDivisionIds', { includeUnassigned: true });
-    const validSortFields = ['createdAt', 'poCode', 'orderDate', 'status', 'totalAmount'];
+    this.applyListFilters(qb, filter);
+    const validSortFields = ['createdAt', 'poCode', 'orderDate', 'expectedDeliveryDate', 'status', 'totalAmount'];
     const field = validSortFields.includes(sortField) ? sortField : 'createdAt';
     const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-    qb.orderBy(`po.${field}`, order);
+    // Amounts are only comparable inside one currency.
+    if (field === 'totalAmount') qb.orderBy('po.currencyCode', 'ASC').addOrderBy('po.totalAmount', order);
+    else qb.orderBy(`po.${field}`, order);
+    // Equal values must not move between pages.
+    qb.addOrderBy('po.id', 'ASC');
     qb.skip((page - 1) * limit).take(limit);
     const [data, total] = await qb.getManyAndCount();
 
@@ -503,6 +599,15 @@ export class PurchaseOrderService {
         linesByPo.set(l.poId, list);
       }
 
+      const creatorIds = [...new Set(data.map((po) => po.createdBy).filter(Boolean))];
+      const creators: Array<{ id: string; name: string }> = creatorIds.length
+        ? await this.repo.manager.query(
+            `SELECT id, COALESCE(NULLIF(display_name, ''), username) AS name FROM erp_users WHERE id = ANY($1::uuid[])`,
+            [creatorIds],
+          )
+        : [];
+      const creatorById = new Map((creators || []).map((c) => [c.id, c.name]));
+
       for (const po of data) {
         const a = map.get(po.id) || { orderedQty: 0, receivedQty: 0, lineCount: 0, uomCode: null };
         (po as any).orderedQty = a.orderedQty;
@@ -511,6 +616,17 @@ export class PurchaseOrderService {
         (po as any).uomCode = a.uomCode;
         (po as any).paidAmount = paidByPo.get(po.id) || 0;
         po.lines = linesByPo.get(po.id) || [];
+        (po as any).createdByName = (po.createdBy && creatorById.get(po.createdBy)) || null;
+        // Quantities per unit. `orderedQty` above adds units together, so it is only safe for one-unit orders.
+        const byUnit = new Map<string, { uomCode: string; ordered: number; received: number }>();
+        for (const l of po.lines) {
+          const uomCode = l.uom?.code || '';
+          const q = byUnit.get(uomCode) || { uomCode, ordered: 0, received: 0 };
+          q.ordered += Number(l.quantity) || 0;
+          q.received += Number(l.receivedQuantity) || 0;
+          byUnit.set(uomCode, q);
+        }
+        (po as any).quantities = [...byUnit.values()];
       }
     } else {
       for (const po of data) {
@@ -521,7 +637,8 @@ export class PurchaseOrderService {
       }
     }
 
-    return { data, total };
+    if (!filter.includeSummary) return { data, total };
+    return { data, total, summary: await this.summarizeList(filter) };
   }
 
   async findOne(id: string): Promise<PurchaseOrder> {

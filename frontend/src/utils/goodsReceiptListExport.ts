@@ -5,7 +5,7 @@ import { getCompanyAddressTaxLine } from './companyProfile';
 import { receiptCurrency, receiptDivision, receiptPurchaseType, receiptReference } from './goodsReceiptPrint';
 import { buildZipUint8Array } from './openingStockSpreadsheet';
 import { getLogoUrl } from './printTemplates';
-import { colLetters, loadLogoAsDataUrl } from './purchaseOrderListExport';
+import { colLetters, loadLogoAsDataUrl, nowPkt } from './purchaseOrderListExport';
 import { triggerDownloadBlob } from './storeIssueExport';
 import { getCompanyName } from './whatsappTemplateRenderer';
 
@@ -41,17 +41,6 @@ export interface ReceiptRegister {
   filters: string;
   generatedAt: string;
   fileStamp: string;
-}
-
-/** Wall-clock time in Pakistan, whatever the time zone of the computer is. */
-function nowPkt(): { label: string; stamp: string } {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).formatToParts(new Date()).map((part) => [part.type, part.value]),
-  );
-  const local = dayjs(`${parts.day} ${parts.month.slice(0, 3)} ${parts.year} ${parts.hour}:${parts.minute}`);
-  return { label: `${local.format('DD-MMM-YYYY hh:mm A')} PKT`, stamp: local.format('YYYYMMDD-HHmm') };
 }
 
 const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;

@@ -21,7 +21,7 @@ export interface AllowedDivision {
 }
 
 /** Spoke Division — the same default the Main Dashboard uses. */
-export const PRIMARY_DIVISION_CODE = 'DIV-SPD';
+export const PRIMARY_DIVISION_CODES = ['DIV-001-SPI', 'DIV-SPD'];
 
 let cached: AllowedDivision[] | null = null;
 let inflight: Promise<AllowedDivision[] | null> | null = null;
@@ -78,7 +78,7 @@ export function resolveDefaultDivisionId(
   if (allowed.length === 0) return undefined;
   if (allowed.length === 1) return allowed[0].id;
   if (userDefaultDivisionId && allowed.some((d) => d.id === userDefaultDivisionId)) return userDefaultDivisionId;
-  const primary = allowed.find((d) => (d.divisionCode || '').toUpperCase() === PRIMARY_DIVISION_CODE);
+  const primary = allowed.find((d) => PRIMARY_DIVISION_CODES.includes((d.divisionCode || '').trim().toUpperCase()));
   if (primary) return primary.id;
   const sorted = [...allowed].sort((a, b) =>
     (a.divisionCode || '').localeCompare(b.divisionCode || '') || a.name.localeCompare(b.name));

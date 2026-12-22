@@ -177,6 +177,8 @@ export interface AdminActionsProps {
   onDone: () => void;
   canCancel?: boolean;
   canDelete?: boolean;
+  /** Document actions listed above Cancel / Reopen / Delete in the same menu. Each has its own `onClick`. */
+  leadingItems?: NonNullable<MenuProps['items']>;
 }
 
 /**
@@ -187,7 +189,7 @@ export interface AdminActionsProps {
  */
 export const ProcurementAdminActions: React.FC<AdminActionsProps> = ({
   documentLabel, code, status, endpoint, cancelStatuses = [], deleteStatuses = [],
-  reopenStatuses = [], noDelete, query = '', onDone, canCancel = true, canDelete = true,
+  reopenStatuses = [], noDelete, query = '', onDone, canCancel = true, canDelete = true, leadingItems = [],
 }) => {
   const { isAdmin } = usePermission();
   const confirm = useProcurementConfirm();
@@ -262,16 +264,21 @@ export const ProcurementAdminActions: React.FC<AdminActionsProps> = ({
     }
   };
 
-  const items: MenuProps['items'] = [
+  const statusItems: NonNullable<MenuProps['items']> = [
     ...(showCancel ? [{ key: 'cancel', icon: <StopOutlined />, label: isAdmin && !cancelStatuses.includes(st) ? 'Cancel (Administrator)' : 'Cancel', danger: true }] : []),
     ...(showReopen ? [{ key: 'reopen', icon: <RollbackOutlined />, label: 'Reopen (Administrator)' }] : []),
     ...(showDelete ? [{ key: 'delete', icon: <DeleteOutlined />, label: isAdmin && !deleteStatuses.includes(st) ? 'Delete (Administrator)' : 'Delete', danger: true }] : []),
+  ];
+  const items: NonNullable<MenuProps['items']> = [
+    ...leadingItems,
+    ...(leadingItems.length && statusItems.length ? [{ type: 'divider' as const, key: 'status-divider' }] : []),
+    ...statusItems,
   ];
   if (!items.length) return null;
   return (
     <Dropdown
       trigger={['click']}
-      menu={{ items, onClick: ({ key }) => void run(key as 'cancel' | 'reopen' | 'delete') }}
+      menu={{ items, onClick: ({ key }) => { if (key === 'cancel' || key === 'reopen' || key === 'delete') void run(key); } }}
     >
       <Tooltip title="More actions">
         <Button size="small" icon={<MoreOutlined />} loading={busy} aria-label={`More actions for ${code}`} />
