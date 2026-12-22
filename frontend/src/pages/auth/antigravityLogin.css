@@ -129,12 +129,11 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
    Ant Design theme tokens.
    --------------------------------------------------------------------- */
 .pwi-login {
-  --pl-porcelain: color-mix(in srgb, var(--pl-ink) 3%, var(--pl-surface));
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   min-height: 100vh;
   min-height: 100dvh;
-  background: var(--pl-porcelain);
+  background: var(--pl-layout);
   color: var(--pl-ink);
 }
 
@@ -396,6 +395,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   gap: 24px;
   min-width: 0;
   padding: 24px 32px;
+  background: repeating-linear-gradient(90deg, var(--pl-line-soft) 0 1px, transparent 1px 120px);
 }
 
 .pwi-login-tools {
@@ -441,41 +441,30 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 
 .pwi-login-card {
   width: 100%;
-  max-width: 448px;
+  max-width: 440px;
   margin-block: auto 0;
-  padding: 40px;
-  border-radius: 18px;
+  overflow: hidden;
+  border-radius: 20px;
   border: 1px solid var(--pl-line-soft);
   background: var(--pl-surface);
   box-shadow: var(--pl-shadow);
 }
 
-/* Both states share one height, so finding a user never moves the fields. */
+/* Navy header with a curved lower edge. The navy leans toward the theme accent
+   but stays dark in every palette, so its text is always white. */
 .pwi-login-head {
-  display: flex;
-  align-items: center;
-  min-height: 64px;
-  margin-bottom: 32px;
-}
-
-.pwi-login .pwi-login-head h1 {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 28px;
-  color: var(--pl-heading);
-  overflow-wrap: anywhere;
-}
-
-.pwi-login .pwi-login-intro p {
-  margin-top: 4px;
-  font-size: 14px;
-  color: var(--pl-ink-soft);
+  display: grid;
+  place-items: center;
+  padding: 28px 32px 44px;
+  border-radius: 0 0 50% 50% / 0 0 36px 36px;
+  background: color-mix(in srgb, var(--pl-accent) 28%, var(--pl-navy));
+  color: var(--pl-white);
+  text-align: center;
 }
 
 .pwi-login-user {
-  display: flex;
-  align-items: center;
-  gap: 16px;
+  display: grid;
+  justify-items: center;
   min-width: 0;
   animation: pwi-login-user-in 0.24s cubic-bezier(0.2, 0, 0, 1);
 }
@@ -487,21 +476,62 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   }
 }
 
-.pwi-login-user-text {
-  min-width: 0;
+/* Photo and logo share one size and ring, so finding a user never moves the fields. */
+.pwi-login-user .ant-avatar,
+.pwi-login-head-logo {
+  box-shadow: 0 0 0 3px var(--pl-white);
 }
 
-.pwi-login-user-meta {
+.pwi-login-head-logo {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--pl-plate);
+}
+
+.pwi-login-head-logo img {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+}
+
+.pwi-login .pwi-login-head h1 {
+  margin-top: 16px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 28px;
+  color: var(--pl-white);
+  overflow-wrap: anywhere;
+}
+
+.pwi-login .pwi-login-user-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 4px 12px;
-  margin-top: 4px;
+  min-height: 24px;
+  margin-top: 8px;
+  font-size: 14px;
 }
 
-.pwi-login-user-meta .ant-btn-link {
+.pwi-login-user-meta .ant-btn-link,
+.pwi-login-user-meta .ant-btn-link:not(:disabled):hover {
   padding: 0;
-  color: var(--pl-link);
+  color: var(--pl-white);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.pwi-login-user-meta .ant-btn-link:disabled {
+  opacity: 0.6;
+}
+
+.pwi-login-user-meta .ant-btn-link:focus-visible {
+  outline: 2px solid var(--pl-white);
+  outline-offset: 2px;
 }
 
 .pwi-login-role {
@@ -509,9 +539,12 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
-  line-height: 20px;
-  background: var(--pl-accent-bg);
-  color: var(--pl-heading);
+  line-height: 24px;
+  background: color-mix(in srgb, var(--pl-white) 18%, transparent);
+}
+
+.pwi-login-form {
+  padding: 24px 40px 32px;
 }
 
 .pwi-login-card .ant-form-item {
@@ -637,7 +670,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 @media (max-width: 479px) {
-  .pwi-login-card {
+  .pwi-login-form {
     padding: 24px 20px;
   }
 }

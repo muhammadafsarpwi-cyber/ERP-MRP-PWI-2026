@@ -605,16 +605,15 @@ const Login: React.FC = () => {
   const tokenVars = {
     '--pl-surface': token.colorBgContainer,
     '--pl-ink': token.colorText,
-    '--pl-heading': token.colorTextHeading,
     '--pl-ink-soft': token.colorTextSecondary,
     '--pl-line': token.colorBorder,
     '--pl-line-soft': token.colorBorderSecondary,
     '--pl-fill-hover': token.colorFillSecondary,
     '--pl-accent': token.colorPrimary,
-    '--pl-accent-bg': token.colorPrimaryBg,
+    '--pl-layout': token.colorBgLayout,
     '--pl-link': token.colorLink,
     '--pl-plate': token.colorWhite,
-    '--pl-shadow': token.boxShadowTertiary,
+    '--pl-shadow': token.boxShadowSecondary,
     '--pl-navy': steelToken.blue10,
     '--pl-black': steelToken.colorTextBase,
     '--pl-white': steelToken.colorWhite,
@@ -659,137 +658,140 @@ const Login: React.FC = () => {
           <header className="pwi-login-head" aria-live="polite">
             {preview ? (
               <div key={preview.identifier} className="pwi-login-user" data-testid="login-user-preview">
-                <UserAvatar avatarUrl={preview.avatarUrl} displayName={preview.displayName} size={64} />
-                <div className="pwi-login-user-text">
-                  <h1 id="login-heading">Welcome back, {preview.displayName}</h1>
-                  <div className="pwi-login-user-meta">
-                    {preview.roleLabel && <span className="pwi-login-role">{preview.roleLabel}</span>}
-                    <Button type="link" size="small" onClick={switchAccount} disabled={busy}>
-                      Switch account
-                    </Button>
-                  </div>
+                <UserAvatar avatarUrl={preview.avatarUrl} displayName={preview.displayName} size={72} />
+                <h1 id="login-heading">Welcome back, {preview.displayName}</h1>
+                <div className="pwi-login-user-meta">
+                  {preview.roleLabel && <span className="pwi-login-role">{preview.roleLabel}</span>}
+                  <Button type="link" size="small" onClick={switchAccount} disabled={busy}>
+                    Switch account
+                  </Button>
                 </div>
               </div>
             ) : (
-              <div className="pwi-login-intro">
-                <h1 id="login-heading">Sign in</h1>
-                <p>Use the account issued by your system administrator</p>
+              <div className="pwi-login-user">
+                <span className="pwi-login-head-logo">
+                  <img src={logoSrc} alt="" />
+                </span>
+                <h1 id="login-heading">PWI ERP Portal</h1>
+                <p className="pwi-login-user-meta">Sign in with your company account</p>
               </div>
             )}
           </header>
 
-          {cooldownSeconds > 0 && (
-            <Alert
-              role="alert"
-              type="error"
-              showIcon
-              message="Too many failed login attempts"
-              description={`Please wait ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')} before trying again.`}
-              style={{ marginBottom: 20 }}
-              data-testid="login-cooldown"
-            />
-          )}
-
-          {showQuickShift && (
-            <QuickShiftLogin
-              enrollments={enrollments}
-              busyId={passkeyBusy}
-              disabled={busy}
-              error={quickError}
-              onSelect={onPasskeySignIn}
-            />
-          )}
-
-          <AuthError message={error} onClose={() => setError(null)} />
-
-          <Form
-            form={form}
-            name="login"
-            onValuesChange={onValuesChange}
-            onFinish={onFinish}
-            layout="vertical"
-            initialValues={{ email: lastUser?.identifier ?? '', remember: true }}
-            requiredMark={false}
-            disabled={busy}
-            onKeyDown={handleKeyDown}
-          >
-            <Form.Item
-              name="email"
-              label="Email or username"
-              rules={[
-                { required: true, message: 'Operator credentials required' },
-                {
-                  validator: (_, value) => {
-                    const trimmed = (value || '').trim();
-                    if (!trimmed) return Promise.resolve();
-                    if (EMAIL_PATTERN.test(trimmed) || USERNAME_PATTERN.test(trimmed)) {
-                      return Promise.resolve();
-                    }
-                    return Promise.reject(new Error('Enter a valid email address or username'));
-                  },
-                },
-              ]}
-            >
-              <Input
-                ref={emailRef}
-                prefix={<UserOutlined className="erp-field-icon" />}
-                placeholder="name@pwi.com.pk or username"
-                size="large"
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                autoFocus={!showQuickShift && !lastUser} // keep the phone keyboard off the quick cards
-                onBlur={(e) => void loadPreview(e.target.value)}
-                className="pwi-login-input"
-              />
-            </Form.Item>
-
-            <PasswordField
-              name="password"
-              label="Password"
-              placeholder="Enter your password"
-              autoComplete="current-password"
-              className="pwi-login-input"
-              extra={
-                capsLockActive ? (
-                  <span className="pwi-login-caps" role="alert">
-                    <WarningOutlined /> Caps Lock is on
-                  </span>
-                ) : undefined
-              }
-              rules={[{ required: true, message: 'Security key required' }]}
-            />
-
-            {activate && (
-              <PasswordField
-                name="newPassword"
-                label="Choose your portal password"
-                autoComplete="new-password"
-                className="pwi-login-input"
-                placeholder="At least 12 characters"
-                extra="Your temporary password must be replaced before you can view the statement."
-                rules={[{ required: true, min: 12, message: 'Enter at least 12 characters.' }]}
+          <div className="pwi-login-form">
+            {cooldownSeconds > 0 && (
+              <Alert
+                role="alert"
+                type="error"
+                showIcon
+                message="Too many failed login attempts"
+                description={`Please wait ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')} before trying again.`}
+                style={{ marginBottom: 20 }}
+                data-testid="login-cooldown"
               />
             )}
 
-            <div className="pwi-login-options">
-              <Form.Item name="remember" valuePropName="checked" noStyle>
-                <Checkbox>Remember me on this workstation</Checkbox>
-              </Form.Item>
-              <Link to="/forgot-password">Forgot password?</Link>
-            </div>
+            {showQuickShift && (
+              <QuickShiftLogin
+                enrollments={enrollments}
+                busyId={passkeyBusy}
+                disabled={busy}
+                error={quickError}
+                onSelect={onPasskeySignIn}
+              />
+            )}
 
-            <Button className="pwi-login-submit" type="primary" htmlType="submit" block loading={loading}>
-              {loading ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
-            </Button>
+            <AuthError message={error} onClose={() => setError(null)} />
 
-            <PasskeyLoginButton
-              support={passkeySupport}
-              loading={passkeyBusy === ANY_PASSKEY}
+            <Form
+              form={form}
+              name="login"
+              onValuesChange={onValuesChange}
+              onFinish={onFinish}
+              layout="vertical"
+              initialValues={{ email: lastUser?.identifier ?? '', remember: true }}
+              requiredMark={false}
               disabled={busy}
-              onClick={() => onPasskeySignIn()}
-            />
-          </Form>
+              onKeyDown={handleKeyDown}
+            >
+              <Form.Item
+                name="email"
+                label="Email or username"
+                rules={[
+                  { required: true, message: 'Operator credentials required' },
+                  {
+                    validator: (_, value) => {
+                      const trimmed = (value || '').trim();
+                      if (!trimmed) return Promise.resolve();
+                      if (EMAIL_PATTERN.test(trimmed) || USERNAME_PATTERN.test(trimmed)) {
+                        return Promise.resolve();
+                      }
+                      return Promise.reject(new Error('Enter a valid email address or username'));
+                    },
+                  },
+                ]}
+              >
+                <Input
+                  ref={emailRef}
+                  prefix={<UserOutlined className="erp-field-icon" />}
+                  placeholder="name@pwi.com.pk or username"
+                  size="large"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoFocus={!showQuickShift && !lastUser} // keep the phone keyboard off the quick cards
+                  onBlur={(e) => void loadPreview(e.target.value)}
+                  className="pwi-login-input"
+                />
+              </Form.Item>
+
+              <PasswordField
+                name="password"
+                label="Password"
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                className="pwi-login-input"
+                extra={
+                  capsLockActive ? (
+                    <span className="pwi-login-caps" role="alert">
+                      <WarningOutlined /> Caps Lock is on
+                    </span>
+                  ) : undefined
+                }
+                rules={[{ required: true, message: 'Security key required' }]}
+              />
+
+              {activate && (
+                <PasswordField
+                  name="newPassword"
+                  label="Choose your portal password"
+                  autoComplete="new-password"
+                  className="pwi-login-input"
+                  placeholder="At least 12 characters"
+                  extra="Your temporary password must be replaced before you can view the statement."
+                  rules={[{ required: true, min: 12, message: 'Enter at least 12 characters.' }]}
+                />
+              )}
+
+              <div className="pwi-login-options">
+                <Form.Item name="remember" valuePropName="checked" noStyle>
+                  <Checkbox>Remember me</Checkbox>
+                </Form.Item>
+                <Link to="/forgot-password">Forgot password?</Link>
+              </div>
+
+              <Button className="pwi-login-submit" type="primary" htmlType="submit" block loading={loading}>
+                {loading ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
+              </Button>
+
+              <PasskeyLoginButton
+                support={passkeySupport}
+                loading={passkeyBusy === ANY_PASSKEY}
+                disabled={busy}
+                onClick={() => onPasskeySignIn()}
+              />
+            </Form>
+          </div>
         </section>
 
         <Link className="pwi-login-back" to="/">
