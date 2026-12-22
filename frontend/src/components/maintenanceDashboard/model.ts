@@ -2,7 +2,7 @@ import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import { JOB_CARD_BASE, label, rowsOf } from '../../pages/maintenance/jobCards.types';
 import { isExternalTechnicianRow, jobCardTechnicianName } from '../../pages/maintenance/jobCardFrame';
-import { loadShiftPlans, mergeSpans, plannedHours, planOf, planText, type ShiftPlans } from '../../pages/maintenance/machineShiftPlan';
+import { mergeSpans, plannedHours, planOf, planText, type ShiftPlans } from '../../pages/maintenance/machineShiftPlan';
 import { getCurrentFiscalYearInfo, getFiscalQuarterInfo } from '../../utils/fiscalYear';
 
 export const divisions = { 'DIV-001-SPI': 'Spoke Division', 'DIV-002-CCD': 'Control Cable Division' } as const;
@@ -94,7 +94,7 @@ export type Snapshot = {
   open: any[];
   machines: any[];
   machinesAvailable: boolean;
-  /** Planned daily schedule of each machine, from its active Machine Targets. */
+  /** Planned daily schedule of each machine, from its active Machine Targets. Null until loaded: every machine then uses the 8 h default. */
   plans: ShiftPlans | null;
   schedules: any[];
   failureNames: Map<string, string>;
@@ -102,13 +102,27 @@ export type Snapshot = {
   warnings: string[];
 };
 
+/** Rows of a list response; anything that is not a list counts as empty. */
+const listOf = (res: any): any[] => { const rows = rowsOf(res); return Array.isArray(rows) ? rows : []; };
+
+/** Retries once when the server was unreachable or failed (5xx). Refusals such as 403 are final. */
+async function withRetry<T>(run: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  try { return await run(); } catch (err: any) {
+    const status = Number(err?.response?.status) || 0;
+    if (signal.aborted || (status && status < 500)) throw err;
+    await new Promise(resolve => { setTimeout(resolve, 1500); });
+    if (signal.aborted) throw err;
+    return run();
+  }
+}
+
 /** Reads every page of a job card list, up to CAP rows. */
 export async function allJobCards(params: Record<string, any>, signal?: AbortSignal) {
   const rows: any[] = [];
   let truncated = false;
   for (let page = 1; !signal?.aborted; page++) {
     const res: any = await apiService.get<any>(JOB_CARD_BASE, { ...params, page, limit: PAGE }, { signal });
-    const batch = rowsOf(res);
+    const batch = listOf(res);
     const total = num(res?.total ?? res?.data?.total);
     rows.push(...batch);
     if (batch.length < PAGE || (total && rows.length >= total)) break;
@@ -119,6 +133,11 @@ export async function allJobCards(params: Record<string, any>, signal?: AbortSig
 
 const reportedDate = (c: any) => (c.requestedAt ? datePKT(new Date(c.requestedAt)) : '');
 
+/**
+ * Job cards are the only data the dashboard cannot do without. Machines, PM schedules and categories each need
+ * their own permission, so any of them may be refused without stopping the rest. Machine Targets are slow to
+ * read and are loaded separately, after this.
+ */
 export async function loadMaintenance(filters: Filters, divisionId: string | undefined, scopeIds: string[], signal: AbortSignal): Promise<Snapshot> {
   const base = divisionId ? { divisionId } : {};
   const today = datePKT();
@@ -126,33 +145,38 @@ export async function loadMaintenance(filters: Filters, divisionId: string | und
   // Load enough months for the trend even when the period is a single month.
   const trendStart = dayjs(to).startOf('month').subtract(TREND_MONTHS - 1, 'month').format('YYYY-MM-DD');
   const loadFrom = filters.from && filters.from < trendStart ? filters.from : filters.from ? trendStart : '';
-  const [range, open, machinesRes, schedulesRes, failureRes, rootRes, plans] = await Promise.all([
-    allJobCards({ ...base, ...(loadFrom ? { dateFrom: loadFrom } : {}), dateTo: to }, signal),
-    allJobCards({ ...base, statuses: OPEN_STATUSES.join(',') }, signal),
-    // Machine master needs its own permission; without it the job card figures still load.
-    apiService.get<any>('/machines', { ...base, limit: 1000 }, { signal }).catch(() => null),
-    apiService.get<any>('/master-data/maintenance/pm/schedules', undefined, { signal }).catch(() => []),
-    apiService.get<any>('/master-data/maintenance/categories/failure', undefined, { signal }).catch(() => []),
-    apiService.get<any>('/master-data/maintenance/categories/root-cause', undefined, { signal }).catch(() => []),
-    loadShiftPlans(true),
+  const [rangeRes, openRes, machinesRes, schedulesRes, failureRes, rootRes] = await Promise.allSettled([
+    withRetry(() => allJobCards({ ...base, ...(loadFrom ? { dateFrom: loadFrom } : {}), dateTo: to }, signal), signal),
+    withRetry(() => allJobCards({ ...base, statuses: OPEN_STATUSES.join(',') }, signal), signal),
+    apiService.get<any>('/machines', { ...base, limit: 1000 }, { signal }),
+    apiService.get<any>('/master-data/maintenance/pm/schedules', undefined, { signal }),
+    apiService.get<any>('/master-data/maintenance/categories/failure', undefined, { signal }),
+    apiService.get<any>('/master-data/maintenance/categories/root-cause', undefined, { signal }),
   ]);
+  if (rangeRes.status === 'rejected') throw rangeRes.reason;
+  const range = rangeRes.value;
+  // Without the open list, fall back to the open cards among those already loaded.
+  const open = openRes.status === 'fulfilled' ? openRes.value
+    : { rows: range.rows.filter((c: any) => OPEN_STATUSES.includes(c.currentStatus)), truncated: false };
+  const optional = (r: PromiseSettledResult<any>) => (r.status === 'fulfilled' ? listOf(r.value) : []);
+  const machinesAvailable = machinesRes.status === 'fulfilled';
   const allowed = new Set(divisionId ? [divisionId] : scopeIds);
   const inScope = (m: any) => {
     const id = m?.divisionId ?? m?.division?.id;
     return !id || allowed.has(id);
   };
-  const machines = rowsOf(machinesRes).filter((m: any) => m?.id && m.isActive !== false && inScope(m));
+  const machines = optional(machinesRes).filter((m: any) => m?.id && m.isActive !== false && inScope(m));
   const machineIds = new Set(machines.map((m: any) => m.id));
-  const schedules = rowsOf(schedulesRes).filter((s: any) => s && (machineIds.has(s.machineId) || (s.machine && inScope(s.machine) && !!(s.machine.divisionId ?? s.machine.division?.id))));
-  const names = (rows: any[]) => new Map<string, string>(rowsOf(rows).map((r: any) => [String(r.id), r.name || r.code || 'Unnamed']));
+  const schedules = optional(schedulesRes).filter((s: any) => s && (machineIds.has(s.machineId) || (s.machine && inScope(s.machine) && !!(s.machine.divisionId ?? s.machine.division?.id))));
+  const names = (res: PromiseSettledResult<any>) => new Map<string, string>(optional(res).map((r: any) => [String(r.id), r.name || r.code || 'Unnamed']));
   const trendCards = range.rows.filter((c: any) => c.currentStatus !== 'CANCELLED');
   // All Records starts at the first job card on file.
   const earliest = trendCards.reduce((min: string, c: any) => { const d = reportedDate(c); return d && (!min || d < min) ? d : min; }, '');
   const from = filters.from || earliest || dayjs(today).startOf('month').format('YYYY-MM-DD');
   const cards = trendCards.filter((c: any) => { const d = reportedDate(c); return !d || d >= from; });
   const warnings: string[] = [];
-  if (machinesRes == null) warnings.push('Machine list is unavailable for your account, so MTBF and Fleet Availability cannot be calculated.');
-  else if (!plans) warnings.push('Machine Targets are unavailable for your account, so MTBF and Fleet Availability use the default 8 h day for every machine.');
+  if (openRes.status === 'rejected') warnings.push('The full list of open job cards could not be loaded. Only open cards reported in the loaded period are shown.');
+  if (!machinesAvailable) warnings.push('The machine list could not be loaded, so MTBF and Fleet Availability cannot be calculated.');
   if (range.truncated || open.truncated) warnings.push(`Only the first ${fmt(CAP, 0)} job cards were loaded. Narrow the date range for complete figures.`);
   const now = Date.now();
   const trendFirst = dayjs(to).startOf('month').subtract(MAX_TREND_MONTHS - 1, 'month').format('YYYY-MM-DD');
@@ -167,8 +191,8 @@ export async function loadMaintenance(filters: Filters, divisionId: string | und
     trendCards,
     open: open.rows,
     machines,
-    machinesAvailable: machinesRes != null,
-    plans,
+    machinesAvailable,
+    plans: null,
     schedules,
     failureNames: names(failureRes),
     rootCauseNames: names(rootRes),

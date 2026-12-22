@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Card, DatePicker, Select, Space, Tooltip, theme } from 'antd';
 import {
   FileExcelOutlined, FilePdfOutlined, FilterOutlined, LockOutlined, PrinterOutlined, ToolOutlined, UnorderedListOutlined,
@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom';
 import PageHeader from '../../components/shared/PageHeader';
 import { LoadingState } from '../../components/shared/LoadingState';
 import { usePermission } from '../../hooks/usePermission';
+import { describeRequestError } from '../../services/api';
 import dashboardService, { type FilterOption } from '../../services/dashboardService';
 import {
   datePKT, divisions, loadMaintenance, periodRange, PERIODS, summarize, type Division, type Filters, type Period, type Snapshot,
@@ -18,9 +19,11 @@ import { MachineHealthGrid } from '../../components/maintenanceDashboard/Machine
 import { TrendChart } from '../../components/maintenanceDashboard/TrendChart';
 import { FailureWorkload } from '../../components/maintenanceDashboard/FailureWorkload';
 import { MachineHistoryModal, type MachineRef } from '../../components/maintenanceDashboard/MachineHistoryModal';
+import { loadShiftPlans, type ShiftPlans } from './machineShiftPlan';
 import { exportMaintenance, type Mode } from '../../components/maintenanceDashboard/report';
 
 const PERMISSION = 'maintenance.job_card.view';
+const TARGET_PERMISSION = 'manufacturing.machine_target.view';
 const JOB_CARDS = '/maintenance/job-cards';
 const DATE_FORMAT = 'DD/MM/YYYY';
 
@@ -60,10 +63,13 @@ export default function MaintenanceDashboard2027() {
     scope.set(code, row.id);
   }
   if (!scope.size) return <Alert type="warning" showIcon message="No authorized maintenance division is available." />;
-  return <Dashboard key={JSON.stringify([user?.id, isAdmin, ...scope])} scope={scope} allowAll={Boolean(isAdmin) && scope.size > 1} />;
+  return <Dashboard key={JSON.stringify([user?.id, isAdmin, ...scope])} scope={scope} allowAll={Boolean(isAdmin) && scope.size > 1}
+    canViewTargets={access.can(TARGET_PERMISSION)} isAdmin={Boolean(isAdmin)} />;
 }
 
-function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll: boolean }) {
+function Dashboard({ scope, allowAll, canViewTargets, isAdmin }: {
+  scope: Map<Division, string>; allowAll: boolean; canViewTargets: boolean; isAdmin: boolean;
+}) {
   const { token: t } = theme.useToken();
   const { message } = App.useApp();
   const navigate = useNavigate();
@@ -75,21 +81,46 @@ function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll
   const scopeIds = useMemo(() => Array.from(scope.values()), [scope]);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState('');
   const [exporting, setExporting] = useState<Mode>();
   const [inspecting, setInspecting] = useState<MachineRef>();
-  const summary = useMemo(() => (snapshot ? summarize(snapshot) : undefined), [snapshot]);
+  const [plans, setPlans] = useState<ShiftPlans | null>(null);
+  const [plansLoading, setPlansLoading] = useState(false);
+  const plansFailed = useRef(false);
+  const summary = useMemo(() => (snapshot ? summarize({ ...snapshot, plans }) : undefined), [snapshot, plans]);
+
+  // Machine Targets are a large, slow list. They load after the job cards, so they never hold up or fail the page.
+  const readTargets = canViewTargets || isAdmin;
+  useEffect(() => {
+    if (!snapshot || !readTargets) return;
+    let current = true;
+    setPlansLoading(true);
+    void loadShiftPlans(plansFailed.current).then(result => {
+      plansFailed.current = !result;
+      if (!current) return;
+      setPlans(result);
+      setPlansLoading(false);
+    });
+    return () => { current = false; };
+  }, [snapshot, readTargets]);
+  const planNote = !snapshot?.machinesAvailable || plans ? ''
+    : plansLoading ? 'Loading Machine Targets. MTBF and Fleet Availability use the default 8 h day until they arrive.'
+      : canViewTargets ? 'Machine Targets could not be loaded, so MTBF and Fleet Availability use the default 8 h day. Use Apply Filters to retry.'
+        : 'Your role does not include permission to view Machine Targets, so MTBF and Fleet Availability use the default 8 h day.';
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     setLoading(true);
-    setFailed(false);
+    setFailed('');
     // Defer until after Strict Mode's synchronous mount / cleanup cycle.
     const timer = window.setTimeout(() => {
       loadMaintenance(applied, divisionId, scopeIds, signal)
         .then(data => { if (!signal.aborted) setSnapshot(data); })
-        .catch(() => { if (!signal.aborted) setFailed(true); })
+        .catch(err => {
+          if (signal.aborted) return;
+          setFailed((err as any)?.response?.status === 403 ? 'Your account cannot view job cards for this division.' : describeRequestError(err));
+        })
         .finally(() => { if (!signal.aborted) setLoading(false); });
     }, 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
@@ -126,7 +157,7 @@ function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll
   ];
   const invalidRange = Boolean(draft.from && draft.to && draft.from > draft.to);
   const dirty = (['period', 'from', 'to', 'division'] as const).some(k => draft[k] !== applied[k]);
-  const blocked = loading || failed || !snapshot || Boolean(exporting);
+  const blocked = loading || Boolean(failed) || !snapshot || plansLoading || Boolean(exporting);
   const showRange = (from: string, to: string) => `${from ? dayjs(from).format(DATE_FORMAT) : 'First record'} – ${dayjs(to).format(DATE_FORMAT)}`;
 
   return (
@@ -233,9 +264,10 @@ function Dashboard({ scope, allowAll }: { scope: Map<Division, string>; allowAll
       {loading ? (
         <div role="status"><LoadingState size="large" title="Loading Maintenance" subtitle="Fetching job cards, PM schedules and machines…" /></div>
       ) : failed || !snapshot || !summary ? (
-        <Alert showIcon type="error" message="Unable to load maintenance data. Use Apply Filters to retry." />
+        <Alert showIcon type="error" message="Unable to load job cards. Use Apply Filters to retry." description={failed || undefined} />
       ) : <>
         {snapshot.warnings.map(w => <Alert key={w} type="warning" showIcon message={w} />)}
+        {planNote && <Alert type="info" showIcon message={planNote} />}
         <KpiStrip summary={summary} />
         <LifecyclePipeline cards={snapshot.cards} openJobCards={statuses => jobCardsFor(undefined, statuses)} />
         <MachineHealthGrid machines={summary.reliability} open={snapshot.open} watchlist={summary.watchlist} inspect={inspect} />
