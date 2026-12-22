@@ -6,7 +6,7 @@ import dayjs from 'dayjs';
 import { formatNumber } from '../../utils/numberFormat';
 import {
   DivisionOption, MonthActivity, RegisterOrder, SalesOrderKpiSummary, STATUS_VIEWS, StatusView, UomKpiBucket,
-  dispatchedPercent, lineFulfilment, normalizeSalesUomCode, orderQuantities,
+  dispatchedPercent, lineFulfilment, monthActivityRows, orderQuantities,
 } from './salesOrderRegister.util';
 import './SalesOrderRegister.css';
 
@@ -138,8 +138,14 @@ export const SalesOrderOverview: React.FC<{
 // ===================== THIS MONTH =====================
 
 /** Opening pending + ordered = total load, and how much of that load has left. One line per unit. */
-export const MonthActivityStrip: React.FC<{ activity: MonthActivity | null; loading: boolean; failed: boolean }> = ({ activity, loading, failed }) => {
-  const units = activity?.units || [];
+export const MonthActivityStrip: React.FC<{
+  activity: MonthActivity | null;
+  loading: boolean;
+  failed: boolean;
+  /** Units of the orders on the register, so each one keeps its row even at zero. */
+  registerUnits: string[];
+}> = ({ activity, loading, failed, registerUnits }) => {
+  const units = monthActivityRows(activity, registerUnits);
   return (
     <section className="soc-card soc-panel soc-month" aria-label="This month activity" aria-busy={loading}>
       <div className="soc-label-row">
@@ -150,7 +156,7 @@ export const MonthActivityStrip: React.FC<{ activity: MonthActivity | null; load
         : !activity ? <Skeleton active title={false} paragraph={{ rows: 2 }} />
           : units.length === 0 ? <div className="soc-note">Nothing pending, ordered or dispatched this month</div>
             : units.map((u) => {
-              const uom = normalizeSalesUomCode(u.uom) || 'Units';
+              const { uom } = u;
               const figure = (label: string, value: number, className?: string) => (
                 <div className={className}>
                   <dt>{label}</dt>

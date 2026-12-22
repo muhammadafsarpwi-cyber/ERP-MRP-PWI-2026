@@ -250,6 +250,33 @@ export interface MonthActivity {
   units: MonthUnitActivity[];
 }
 
+/**
+ * One complete row per unit: missing figures count as 0, total load is always
+ * opening + ordered, and a unit the register holds but the month did not touch
+ * still gets its row of zeros.
+ */
+export function monthActivityRows(activity: MonthActivity | null, registerUnits: string[] = []): MonthUnitActivity[] {
+  const rows = new Map<string, MonthUnitActivity>();
+  const row = (unit: string) => {
+    const uom = normalizeSalesUomCode(unit) || 'Units';
+    let r = rows.get(uom);
+    if (!r) {
+      r = { uom, openingPending: 0, orderedThisMonth: 0, totalLoad: 0, dispatchedThisMonth: 0 };
+      rows.set(uom, r);
+    }
+    return r;
+  };
+  (activity?.units || []).forEach((u) => {
+    const r = row(u.uom);
+    r.openingPending += Number(u.openingPending) || 0;
+    r.orderedThisMonth += Number(u.orderedThisMonth) || 0;
+    r.totalLoad = r.openingPending + r.orderedThisMonth;
+    r.dispatchedThisMonth += Number(u.dispatchedThisMonth) || 0;
+  });
+  registerUnits.forEach(row);
+  return Array.from(rows.values());
+}
+
 // ===================== STATUS VIEWS =====================
 
 export type StatusView = 'ALL' | 'DRAFT' | 'PROCESSING' | 'DELIVERED' | 'CLOSED' | 'CANCELLED';

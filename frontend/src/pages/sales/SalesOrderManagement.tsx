@@ -1851,7 +1851,7 @@ const SalesOrderManagement: React.FC = () => {
       </p>
 
       <SalesOrderOverview summary={kpiMetrics} loading={summaryLoading} failed={summaryFailed} cancelledLeftOut={cancelledLeftOut} amounts={amounts} />
-      <MonthActivityStrip activity={monthActivity} loading={monthLoading} failed={monthFailed} />
+      <MonthActivityStrip activity={monthActivity} loading={monthLoading} failed={monthFailed} registerUnits={kpiMetrics.uomBuckets.map((b) => b.uom)} />
 
       <section className="soc-card soc-register" aria-label="Order register">
         <div className="soc-toolbar">
@@ -2430,7 +2430,8 @@ const SalesOrderManagement: React.FC = () => {
         }
         open={confirmModalVisible}
         zIndex={2600}
-        wrapClassName="erp-sheet-confirm-wrap"
+        wrapClassName="erp-sheet-confirm-wrap soc-confirm-wrap"
+        styles={{ wrapper: socVars }}
         onCancel={() => {
           if (!confirmActionLoading) {
             setConfirmModalVisible(false);
@@ -2483,7 +2484,7 @@ const SalesOrderManagement: React.FC = () => {
         ]}
       >
         {confirmTarget && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="soc-confirm" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {LIFECYCLE_ACTIONS.includes(confirmTarget.action) && (
               <div
                 style={{
