@@ -3,15 +3,12 @@ import {
   Alert,
   App as AntApp,
   Button,
-  Card,
-  Col,
   DatePicker,
   Descriptions,
   Divider,
   Form,
   Input,
   Modal,
-  Row,
   Select,
   Space,
   Table,
@@ -22,7 +19,6 @@ import {
 import {
   CalendarOutlined,
   CheckCircleOutlined,
-  ClockCircleOutlined,
   EditOutlined,
   EyeOutlined,
   FieldTimeOutlined,
@@ -33,7 +29,6 @@ import {
   ScheduleOutlined,
   SearchOutlined,
   TeamOutlined,
-  UserOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -41,6 +36,7 @@ import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { EmptyState, KpiCard } from '../../components/dashboard/dashboardShared';
+import { EmployeeFields, HrField, HrSheet, HrSheetFrame, employeeLabel } from '../../components/hr/HrSheet';
 import { describeRequestError } from '../../services/api';
 import {
   createRosterAssignment,
@@ -278,21 +274,6 @@ const ShiftRoster: React.FC = () => {
     setAddOpen(true);
   };
 
-  const closeAdd = () => {
-    if (!form.isFieldsTouched()) {
-      setAddOpen(false);
-      return;
-    }
-    modal.confirm({
-      title: editing ? 'Discard changes?' : 'Discard this draft?',
-      content: 'The unsaved roster assignment will be lost. Are you sure you want to close?',
-      okText: 'Discard',
-      okButtonProps: { danger: true },
-      cancelText: 'Keep Editing',
-      onOk: () => setAddOpen(false),
-    });
-  };
-
   const handleSave = async () => {
     if (saving) return;
     try {
@@ -381,25 +362,6 @@ const ShiftRoster: React.FC = () => {
         (!sectionId || d.sectionId === sectionId),
     );
   }, [options, divisionId, sectionId]);
-
-  const selectedEmployeeId = Form.useWatch('employeeId', form) as string | undefined;
-  const selectedShiftId = Form.useWatch('shiftId', form) as string | undefined;
-  const selectedEmployee = useMemo(
-    () => options?.employees.find((e) => e.id === selectedEmployeeId),
-    [options, selectedEmployeeId],
-  );
-  const selectedShift = useMemo(
-    () => options?.shifts.find((s) => s.id === selectedShiftId),
-    [options, selectedShiftId],
-  );
-
-  const selectedEmployeeOrg = useMemo(() => {
-    const dep = options?.departments.find((d) => d.id === selectedEmployee?.departmentId);
-    if (!dep) return null;
-    const div = options?.divisions.find((x) => x.id === dep.divisionId);
-    const sec = options?.sections.find((x) => x.id === dep.sectionId);
-    return { division: div?.name ?? '—', section: sec?.name ?? '—', department: dep.name };
-  }, [options, selectedEmployee]);
 
   const canMutate = true;
 
@@ -542,24 +504,6 @@ const ShiftRoster: React.FC = () => {
       : undefined;
 
   const noDefaultCompany = data !== null && !data.companyId && data.reason === 'NO_DEFAULT_COMPANY';
-
-  const renderOrgPreview = () =>
-    selectedEmployeeOrg ? (
-      <Descriptions size="small" column={3} bordered>
-        <Descriptions.Item label="Division">{selectedEmployeeOrg.division}</Descriptions.Item>
-        <Descriptions.Item label="Section">{selectedEmployeeOrg.section}</Descriptions.Item>
-        <Descriptions.Item label="Department">{selectedEmployeeOrg.department}</Descriptions.Item>
-      </Descriptions>
-    ) : null;
-
-  const renderShiftPreview = () =>
-    selectedShift ? (
-      <Descriptions size="small" column={3} bordered>
-        <Descriptions.Item label="Shift code">{selectedShift.code?.toUpperCase() ?? '—'}</Descriptions.Item>
-        <Descriptions.Item label="Shift start">{fmtShiftTime(selectedShift.startTime ?? null)}</Descriptions.Item>
-        <Descriptions.Item label="Shift end">{fmtShiftTime(selectedShift.endTime ?? null)}</Descriptions.Item>
-      </Descriptions>
-    ) : null;
 
   return (
     <div className="erp-dashboard">
@@ -809,104 +753,63 @@ const ShiftRoster: React.FC = () => {
       ) : null}
 
       {canMutate && (
-        <Modal
+        <HrSheet
+          document="Shift Roster"
+          name={editing ? 'Edit Shift Assignment' : 'Assign Shift'}
+          editing={!!editing}
           open={addOpen}
-          centered
-          maskClosable={false}
-          width={680}
-          title={
-            <Space>
-              {DETAIL_ICON}
-              {editing ? 'Edit Shift Assignment' : 'Assign Shift'}
-            </Space>
-          }
-          footer={
-            <Space>
-              <Button onClick={closeAdd}>Cancel</Button>
-              <Button type="primary" icon={editing ? <EditOutlined /> : <PlusOutlined />} loading={saving} disabled={saving} onClick={handleSave}>
-                {editing ? 'Save Changes' : 'Create Assignment'}
-              </Button>
-            </Space>
-          }
-          onCancel={closeAdd}
+          onClose={() => setAddOpen(false)}
+          onSave={handleSave}
+          saveText={editing ? 'Save Changes' : 'Create Assignment'}
+          saving={saving}
         >
-          {editing && (
-            <Alert
-              type="info"
-              showIcon
-              className="erp-alert-bar"
-              message="Editing this assignment"
-              description={`${editing.employee.firstName} ${editing.employee.lastName}` +
-                (editing.shift && editing.shift.name ? ` · currently ${editing.shift.name}` : '') +
-                ` on ${editing.rosterDate ?? '—'}`}
-            />
-          )}
-          <Form form={form} layout="vertical">
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item
-                  name="employeeId"
-                  label="Employee"
-                  rules={[{ required: true, message: 'Select an employee from the Employee Master' }]}
-                >
-                  <Select
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select employee"
-                    aria-label="Assignment employee"
-                    options={(options?.employees ?? []).map((e) => ({
-                      value: e.id,
-                      label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}`,
-                    }))}
-                    onChange={() => form.setFieldsValue({ shiftId: undefined })}
-                  />
-                </Form.Item>
-                {renderOrgPreview()}
-              </Col>
-              <Col span={12}>
-                <Form.Item
-                  name="shiftId"
-                  label="Shift"
-                  rules={[{ required: true, message: 'Select a shift from the Shift Master' }]}
-                >
-                  <Select
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select shift (from Shift Master)"
-                    aria-label="Assignment shift"
-                    options={(options?.shifts ?? []).map((s) => ({
-                      value: s.id,
-                      label: `${s.code ?? ''} — ${s.name ?? ''}${s.startTime ? ` (${s.startTime}–${s.endTime ?? ''})` : ''}`,
-                    }))}
-                  />
-                </Form.Item>
-                {renderShiftPreview()}
-              </Col>
-            </Row>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item
-                  name="rosterDate"
-                  label="Roster Date"
-                  rules={[{ required: true, message: 'Select the roster date' }]}
-                >
-                  <DatePicker style={{ width: '100%' }} aria-label="Roster date" />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="assignmentStatus" label="Assignment Status" initialValue="ASSIGNED">
-                  <Select
-                    aria-label="Assignment status"
-                    options={HR_ASSIGNMENT_STATUSES.map((s) => ({ value: s, label: ASSIGNMENT_LABELS[s] }))}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Form.Item name="remarks" label="Remarks">
-              <Input.TextArea rows={2} placeholder="Optional remarks for this assignment" maxLength={500} showCount />
-            </Form.Item>
-          </Form>
-        </Modal>
+          <HrSheetFrame form={form}>
+            {editing && (
+              <Alert
+                type="info"
+                showIcon
+                className="erp-alert-bar"
+                message="Editing this assignment"
+                description={employeeLabel(editing.employee) +
+                  (editing.shift && editing.shift.name ? ` · currently ${editing.shift.name}` : '') +
+                  ` on ${editing.rosterDate ? dayjs(editing.rosterDate).format('DD/MM/YYYY') : '—'}`}
+              />
+            )}
+            <h3>Assignment details</h3>
+            <div className="sheet-fields">
+              <EmployeeFields
+                options={options}
+                message="Select an employee from the Employee Master"
+                ariaLabel="Assignment employee"
+                onEmployeeChange={() => form.setFieldsValue({ shiftId: undefined })}
+              />
+              <HrField name="rosterDate" label="Roster Date" rules={[{ required: true, message: 'Select the roster date' }]}>
+                <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" aria-label="Roster date" />
+              </HrField>
+              <HrField name="shiftId" label="Shift" rules={[{ required: true, message: 'Select a shift from the Shift Master' }]}>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="Select shift (from Shift Master)"
+                  aria-label="Assignment shift"
+                  options={(options?.shifts ?? []).map((s) => ({
+                    value: s.id,
+                    label: `${s.name ?? ''} · [${s.code ?? '—'}]${s.startTime ? ` (${s.startTime}–${s.endTime ?? ''})` : ''}`,
+                  }))}
+                />
+              </HrField>
+              <Form.Item name="assignmentStatus" label="Assignment Status" initialValue="ASSIGNED">
+                <Select
+                  aria-label="Assignment status"
+                  options={HR_ASSIGNMENT_STATUSES.map((s) => ({ value: s, label: ASSIGNMENT_LABELS[s] }))}
+                />
+              </Form.Item>
+              <Form.Item name="remarks" label="Remarks" className="fin-wide">
+                <Input.TextArea rows={2} placeholder="Optional remarks for this assignment" maxLength={500} showCount />
+              </Form.Item>
+            </div>
+          </HrSheetFrame>
+        </HrSheet>
       )}
 
       <Modal

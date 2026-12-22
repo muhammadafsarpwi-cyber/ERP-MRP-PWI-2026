@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Drawer, Form, Input, InputNumber, Modal, Popconfirm,
+  Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Drawer, Form, Input, InputNumber, Popconfirm,
   Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography, theme,
 } from 'antd';
 import {
@@ -11,6 +11,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { KpiCard } from '../../components/dashboard/dashboardShared';
+import { DivisionField, HrField, HrSheet, HrSheetFrame, PkrTotals } from '../../components/hr/HrSheet';
 import { describeRequestError } from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import {
@@ -49,6 +50,8 @@ const Payroll: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [divisions, setDivisions] = useState<Array<{ id: string; name: string }>>([]);
+
+  const runDivisions = createDivisions(divisions);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm();
@@ -442,36 +445,38 @@ const Payroll: React.FC = () => {
       />
 
       {/* New run */}
-      <Modal
-        title="New Payroll Run"
+      <HrSheet
+        document="Payroll Run"
+        name="New Payroll Run"
+        editing={false}
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
-        onOk={submitCreate}
-        okText="Calculate Payroll"
-        confirmLoading={busy}
-        destroyOnClose
+        onClose={() => setCreateOpen(false)}
+        onSave={submitCreate}
+        saveText="Calculate Payroll"
+        saving={busy}
+        width={800}
+        height={520}
       >
-        <Form form={createForm} layout="vertical" requiredMark="optional">
-          <Form.Item name="period" label="Month" rules={[{ required: true, message: 'Select the payroll month' }]}>
-            <DatePicker picker="month" style={{ width: '100%' }} disabledDate={(d) => d.isAfter(dayjs(), 'month')} />
-          </Form.Item>
-          <Form.Item name="divisionId" label="Division" rules={[{ required: true, message: 'Select a division' }]}>
-            <Select
-              placeholder="Select division"
-              options={[
-                ...createDivisions(divisions).map((d) => ({ value: d.id, label: d.name })),
-                ...(canCreateUnassigned ? [{ value: UNASSIGNED, label: 'Employees without a division' }] : []),
-              ]}
+        <HrSheetFrame form={createForm}>
+          <h3>Payroll period</h3>
+          <div className="sheet-fields">
+            <DivisionField
+              divisions={runDivisions}
+              only={!canCreateUnassigned && !divisionsUnrestricted && runDivisions.length === 1 ? runDivisions[0].id : undefined}
+              extra={canCreateUnassigned ? [{ value: UNASSIGNED, label: 'Employees without a division' }] : []}
             />
-          </Form.Item>
-          <Form.Item name="remarks" label="Remarks">
-            <Input.TextArea rows={2} maxLength={2000} />
-          </Form.Item>
+            <HrField name="period" label="Payroll Month" rules={[{ required: true, message: 'Select the payroll month' }]}>
+              <DatePicker picker="month" format="MM/YYYY" placeholder="MM/YYYY" disabledDate={(d) => d.isAfter(dayjs(), 'month')} />
+            </HrField>
+            <Form.Item name="remarks" label="Remarks" className="fin-wide">
+              <Input.TextArea rows={2} maxLength={2000} placeholder="Optional" />
+            </Form.Item>
+          </div>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
             Pulls base pay, allowances, approved overtime and active advance / loan installments. A month can be run only once per division.
           </Typography.Paragraph>
-        </Form>
-      </Modal>
+        </HrSheetFrame>
+      </HrSheet>
 
       {/* Run detail */}
       <Drawer
@@ -563,51 +568,61 @@ const Payroll: React.FC = () => {
       </Drawer>
 
       {/* Line edit */}
-      <Modal
-        title={editLine ? `Edit Line — ${editLine.employeeName} (${editLine.employeeCode})` : ''}
+      <HrSheet
+        document="Payroll Line"
+        name={editLine ? `${editLine.employeeName} · [${editLine.employeeCode}]` : ''}
+        editing
         open={Boolean(editLine)}
-        onCancel={() => setEditLine(null)}
-        onOk={saveLine}
-        okText="Save"
-        confirmLoading={busy}
-        destroyOnClose
+        onClose={() => setEditLine(null)}
+        onSave={saveLine}
+        saveText="Save"
+        saving={busy}
+        height={640}
       >
         {editLine && (
-          <Form form={lineForm} layout="vertical">
-            <Descriptions size="small" column={2} style={{ marginBottom: token.marginSM }}>
-              <Descriptions.Item label="Pay Type">{PAY_TYPE_LABELS[editLine.payType]}</Descriptions.Item>
-              <Descriptions.Item label="Base Rate">{formatPkr(editLine.baseRate)}</Descriptions.Item>
-            </Descriptions>
-            {editLine.payType === 'PIECE_RATE' ? (
-              <Form.Item name="units" label="Units Produced" rules={[{ required: true }]}>
-                <InputNumber min={0} precision={2} style={{ width: '100%' }} />
+          <HrSheetFrame form={lineForm}>
+            <h3>Saved pay · {PAY_TYPE_LABELS[editLine.payType]}</h3>
+            <PkrTotals
+              items={[
+                { label: 'Base rate', value: formatPkr(editLine.baseRate) },
+                { label: 'Gross pay', value: formatPkr(editLine.grossPay) },
+                { label: 'Deductions', value: formatPkr(editLine.totalDeductions) },
+                { label: 'Net pay', value: formatPkr(editLine.netPay) },
+              ]}
+            />
+            <div className="sheet-note">These figures are recalculated when you save.</div>
+            <h3>Adjustments</h3>
+            <div className="sheet-fields">
+              {editLine.payType === 'PIECE_RATE' ? (
+                <HrField name="units" label="Units Produced" className="fin-wide" rules={[{ required: true, message: 'Enter the units produced' }]}>
+                  <InputNumber min={0} precision={2} />
+                </HrField>
+              ) : (
+                <HrField
+                  name="paidDays"
+                  className="fin-wide"
+                  label={`Paid Days (of ${editLine.workingDays.toFixed(2)})`}
+                  rules={[{ required: true, message: 'Enter the paid days' }]}
+                >
+                  <InputNumber min={0} max={editLine.payType === 'MONTHLY' ? editLine.workingDays : 31} precision={2} step={0.5} />
+                </HrField>
+              )}
+              <Form.Item name="otherEarnings" label="Other Earnings (PKR)">
+                <InputNumber min={0} precision={2} />
               </Form.Item>
-            ) : (
-              <Form.Item
-                name="paidDays"
-                label={`Paid Days (of ${editLine.workingDays.toFixed(2)})`}
-                rules={[{ required: true }]}
-              >
-                <InputNumber min={0} max={editLine.payType === 'MONTHLY' ? editLine.workingDays : 31} precision={2} step={0.5} style={{ width: '100%' }} />
+              <Form.Item name="otherDeductions" label="Other Deductions (PKR)">
+                <InputNumber min={0} precision={2} />
               </Form.Item>
-            )}
-            <Space size={token.margin} style={{ display: 'flex' }} align="start">
-              <Form.Item name="otherEarnings" label="Other Earnings (PKR)" style={{ flex: 1 }}>
-                <InputNumber min={0} precision={2} style={{ width: '100%' }} />
+              <Form.Item name="remarks" label="Remarks" className="fin-wide">
+                <Input maxLength={255} placeholder="Optional" />
               </Form.Item>
-              <Form.Item name="otherDeductions" label="Other Deductions (PKR)" style={{ flex: 1 }}>
-                <InputNumber min={0} precision={2} style={{ width: '100%' }} />
-              </Form.Item>
-            </Space>
-            <Form.Item name="remarks" label="Remarks">
-              <Input maxLength={255} />
-            </Form.Item>
+            </div>
             <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
               Advance and loan installments are reduced automatically if needed so net pay never goes below zero.
             </Typography.Paragraph>
-          </Form>
+          </HrSheetFrame>
         )}
-      </Modal>
+      </HrSheet>
     </div>
   );
 };

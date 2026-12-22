@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Drawer, Form, Input, InputNumber, Popconfirm, Space, Switch, Table, Tabs, Tag, Typography, theme,
+  Alert, App as AntApp, Button, Form, Input, InputNumber, Popconfirm, Skeleton, Switch, Table, Tag, theme,
 } from 'antd';
-import { PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { PlusOutlined } from '@ant-design/icons';
+import { HrField, HrSheet, HrSheetFrame } from '../../components/hr/HrSheet';
 import { describeRequestError } from '../../services/api';
 import {
   createAllowanceType, fetchAllowanceTypes, fetchPayrollRules, formatPkr, savePayrollRules, updateAllowanceType,
@@ -93,101 +94,101 @@ const PayrollSetupDrawer: React.FC<PayrollSetupDrawerProps> = ({ open, onClose, 
   };
 
   const minutesField = (name: keyof PayrollRules, label: string, help: string, max: number) => (
-    <Form.Item name={name} label={label} extra={help} rules={[{ required: true }]}>
-      <InputNumber min={0} max={max} precision={0} addonAfter="min" style={{ width: '100%' }} disabled={!canEdit} />
-    </Form.Item>
+    <HrField name={name} label={label} extra={help} rules={[{ required: true }]}>
+      <InputNumber min={0} max={max} precision={0} addonAfter="min" />
+    </HrField>
   );
 
   return (
-    <Drawer title="Payroll Setup" open={open} onClose={onClose} width={640} loading={loading}>
+    <HrSheet
+      document="Company Rules"
+      name="Payroll Setup"
+      open={open}
+      onClose={onClose}
+      onSave={saveRules}
+      saveText="Save Rules"
+      saving={saving}
+      disabled={!rules || loading}
+      readOnly={!canEdit}
+      height={760}
+    >
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: token.margin }} />}
       {!canEdit && (
         <Alert type="info" showIcon message="Read-only: editing needs the Edit HR Payroll permission." style={{ marginBottom: token.margin }} />
       )}
-      <Tabs
-        items={[
-          {
-            key: 'rules',
-            label: 'Attendance & Overtime Rules',
-            children: (
-              <Form form={rulesForm} layout="vertical">
-                {rules && !rules.saved && (
-                  <Alert type="warning" showIcon style={{ marginBottom: token.margin }} message="Company defaults are in use until you save these rules." />
-                )}
-                {minutesField('lateGraceMinutes', 'Late Grace Period', 'Check-in up to this many minutes after shift start is not marked late.', 240)}
-                {minutesField('halfDayMinutes', 'Half-Day Threshold', 'A present day with fewer worked minutes counts as a half day.', 1440)}
-                {minutesField('absentMinutes', 'Absent Threshold', 'A present day with fewer worked minutes counts as absent.', 1440)}
-                <Space size={token.margin} style={{ display: 'flex' }} align="start">
-                  <Form.Item name="overtimeMultiplier" label="Overtime Multiplier" extra="Overtime pay = hours × hourly rate × multiplier." style={{ flex: 1 }} rules={[{ required: true }]}>
-                    <InputNumber min={1} max={5} step={0.25} precision={2} addonAfter="×" style={{ width: '100%' }} disabled={!canEdit} />
-                  </Form.Item>
-                  <Form.Item name="monthlyWorkingDays" label="Working Days per Month" extra="Hourly rate basis for salaried staff." style={{ flex: 1 }} rules={[{ required: true }]}>
-                    <InputNumber min={1} max={31} precision={0} style={{ width: '100%' }} disabled={!canEdit} />
-                  </Form.Item>
-                  <Form.Item name="standardDailyHours" label="Standard Daily Hours" extra="Used when no shift is set." style={{ flex: 1 }} rules={[{ required: true }]}>
-                    <InputNumber min={1} max={24} step={0.5} precision={2} style={{ width: '100%' }} disabled={!canEdit} />
-                  </Form.Item>
-                </Space>
-                <Typography.Paragraph type="secondary">All amounts are in PKR.</Typography.Paragraph>
-                {canEdit && (
-                  <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveRules}>Save Rules</Button>
-                )}
-              </Form>
-            ),
-          },
-          {
-            key: 'allowances',
-            label: 'Allowance Types',
-            children: (
+      {loading ? <Skeleton active /> : (
+        <>
+          <HrSheetFrame form={rulesForm} disabled={!canEdit}>
+            {rules && !rules.saved && (
+              <Alert type="warning" showIcon style={{ marginBottom: token.margin }} message="Company defaults are in use until you save these rules." />
+            )}
+            <h3>Attendance and overtime rules</h3>
+            <div className="sheet-fields">
+              {minutesField('lateGraceMinutes', 'Late Grace Period', 'Check-in up to this many minutes after shift start is not marked late.', 240)}
+              {minutesField('halfDayMinutes', 'Half-Day Threshold', 'A present day with fewer worked minutes counts as a half day.', 1440)}
+              {minutesField('absentMinutes', 'Absent Threshold', 'A present day with fewer worked minutes counts as absent.', 1440)}
+              <HrField name="overtimeMultiplier" label="Overtime Multiplier" extra="Overtime pay = hours × hourly rate × multiplier." rules={[{ required: true }]}>
+                <InputNumber min={1} max={5} step={0.25} precision={2} addonAfter="×" />
+              </HrField>
+              <HrField name="monthlyWorkingDays" label="Working Days per Month" extra="Hourly rate basis for salaried staff." rules={[{ required: true }]}>
+                <InputNumber min={1} max={31} precision={0} />
+              </HrField>
+              <HrField name="standardDailyHours" label="Standard Daily Hours" extra="Used when no shift is set." rules={[{ required: true }]}>
+                <InputNumber min={1} max={24} step={0.5} precision={2} />
+              </HrField>
+            </div>
+            <div className="sheet-note" style={{ marginTop: 0 }}>All amounts are in PKR.</div>
+          </HrSheetFrame>
+          <HrSheetFrame form={allowanceForm}>
+            <h3>Allowance types</h3>
+            <Table<AllowanceType>
+              size="small"
+              rowKey="id"
+              pagination={false}
+              dataSource={allowances}
+              columns={[
+                { title: 'Code', dataIndex: 'code', width: 120 },
+                { title: 'Name', dataIndex: 'name' },
+                { title: 'Default Amount', dataIndex: 'defaultAmount', align: 'right', render: (v: number) => formatPkr(v) },
+                { title: 'Taxable', dataIndex: 'isTaxable', width: 80, render: (v: boolean) => (v ? 'Yes' : 'No') },
+                {
+                  title: 'Status',
+                  dataIndex: 'status',
+                  width: 120,
+                  render: (v: string, row) => (canEdit ? (
+                    <Popconfirm
+                      title={v === 'ACTIVE' ? 'Deactivate this allowance type?' : 'Activate this allowance type?'}
+                      onConfirm={() => toggleAllowance(row)}
+                    >
+                      <Tag color={v === 'ACTIVE' ? 'green' : 'default'} style={{ cursor: 'pointer' }}>{v === 'ACTIVE' ? 'Active' : 'Inactive'}</Tag>
+                    </Popconfirm>
+                  ) : <Tag color={v === 'ACTIVE' ? 'green' : 'default'}>{v === 'ACTIVE' ? 'Active' : 'Inactive'}</Tag>),
+                },
+              ]}
+            />
+            {canEdit && (
               <>
-                <Table<AllowanceType>
-                  size="small"
-                  rowKey="id"
-                  pagination={false}
-                  dataSource={allowances}
-                  columns={[
-                    { title: 'Code', dataIndex: 'code', width: 120 },
-                    { title: 'Name', dataIndex: 'name' },
-                    { title: 'Default Amount', dataIndex: 'defaultAmount', align: 'right', render: (v: number) => formatPkr(v) },
-                    { title: 'Taxable', dataIndex: 'isTaxable', width: 80, render: (v: boolean) => (v ? 'Yes' : 'No') },
-                    {
-                      title: 'Status',
-                      dataIndex: 'status',
-                      width: 120,
-                      render: (v: string, row) => (canEdit ? (
-                        <Popconfirm
-                          title={v === 'ACTIVE' ? 'Deactivate this allowance type?' : 'Activate this allowance type?'}
-                          onConfirm={() => toggleAllowance(row)}
-                        >
-                          <Tag color={v === 'ACTIVE' ? 'green' : 'default'} style={{ cursor: 'pointer' }}>{v === 'ACTIVE' ? 'Active' : 'Inactive'}</Tag>
-                        </Popconfirm>
-                      ) : <Tag color={v === 'ACTIVE' ? 'green' : 'default'}>{v === 'ACTIVE' ? 'Active' : 'Inactive'}</Tag>),
-                    },
-                  ]}
-                />
-                {canEdit && (
-                  <Form form={allowanceForm} layout="inline" style={{ marginTop: token.margin, rowGap: token.marginXS }}>
-                    <Form.Item name="code" rules={[{ required: true, message: 'Code' }, { pattern: /^[A-Za-z0-9_-]+$/, message: 'Letters, digits, - or _' }]}>
-                      <Input placeholder="Code" style={{ width: 110 }} maxLength={30} />
-                    </Form.Item>
-                    <Form.Item name="name" rules={[{ required: true, message: 'Name' }]}>
-                      <Input placeholder="Name" style={{ width: 150 }} maxLength={100} />
-                    </Form.Item>
-                    <Form.Item name="defaultAmount">
-                      <InputNumber placeholder="Default PKR" min={0} precision={2} style={{ width: 130 }} />
-                    </Form.Item>
-                    <Form.Item name="isTaxable" valuePropName="checked" label="Taxable">
-                      <Switch size="small" />
-                    </Form.Item>
-                    <Button icon={<PlusOutlined />} onClick={addAllowance} loading={saving}>Add</Button>
-                  </Form>
-                )}
+                <div className="sheet-fields" style={{ marginTop: token.marginLG }}>
+                  <HrField name="code" label="Code" rules={[{ required: true, message: 'Enter a code' }, { pattern: /^[A-Za-z0-9_-]+$/, message: 'Letters, digits, - or _' }]}>
+                    <Input maxLength={30} placeholder="e.g. HOUSE" />
+                  </HrField>
+                  <HrField name="name" label="Name" rules={[{ required: true, message: 'Enter a name' }]}>
+                    <Input maxLength={100} placeholder="e.g. House Rent" />
+                  </HrField>
+                  <Form.Item name="defaultAmount" label="Default Amount (PKR)">
+                    <InputNumber placeholder="0.00" min={0} precision={2} />
+                  </Form.Item>
+                  <Form.Item name="isTaxable" valuePropName="checked" label="Taxable">
+                    <Switch />
+                  </Form.Item>
+                </div>
+                <Button icon={<PlusOutlined />} onClick={addAllowance} loading={saving}>Add Allowance Type</Button>
               </>
-            ),
-          },
-        ]}
-      />
-    </Drawer>
+            )}
+          </HrSheetFrame>
+        </>
+      )}
+    </HrSheet>
   );
 };
 

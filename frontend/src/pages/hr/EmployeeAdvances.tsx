@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Drawer, Form, Input, InputNumber, Modal,
-  Popconfirm, Radio, Select, Space, Table, Tag, Timeline, Tooltip, Typography, theme,
+  Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Drawer, Form, Input, InputNumber,
+  Popconfirm, Select, Space, Table, Tag, Timeline, Tooltip, Typography, theme,
 } from 'antd';
 import {
   BankOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, DollarOutlined, EyeOutlined, FilterOutlined,
@@ -12,6 +12,8 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { KpiCard } from '../../components/dashboard/dashboardShared';
+import { EmployeeFields, HrField, HrSheet, HrSheetFrame, PkrTotals, employeeLabel } from '../../components/hr/HrSheet';
+import { PillSwitch } from '../../components/finance/FinanceSheet';
 import { describeRequestError } from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import {
@@ -65,6 +67,8 @@ const EmployeeAdvances: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [createForm] = Form.useForm();
   const createType = Form.useWatch('advanceType', createForm) as AdvanceType | undefined;
+  const createAmount = Form.useWatch('requestedAmount', createForm) as number | null | undefined;
+  const createInstallment = Form.useWatch('installmentAmount', createForm) as number | null | undefined;
 
   const [action, setAction] = useState<{ kind: ActionKind; record: AdvanceRecord } | null>(null);
   const [actionForm] = Form.useForm();
@@ -106,7 +110,7 @@ const EmployeeAdvances: React.FC = () => {
 
   const openCreate = () => {
     createForm.resetFields();
-    createForm.setFieldsValue({ advanceType: 'ADVANCE', requestDate: dayjs() });
+    createForm.setFieldsValue({ advanceType: 'ADVANCE', requestDate: dayjs(), employeeId: options?.self.employeeId ?? undefined });
     setCreateOpen(true);
   };
 
@@ -115,7 +119,8 @@ const EmployeeAdvances: React.FC = () => {
     setSaving(true);
     try {
       await createAdvance({
-        employeeId: v.employeeId,
+        // The API reads an omitted employee as the signed-in user.
+        employeeId: v.employeeId === options?.self.employeeId ? undefined : v.employeeId,
         requestDate: v.requestDate ? dayjs(v.requestDate).format('YYYY-MM-DD') : undefined,
         requestedAmount: Number(v.requestedAmount),
         advanceType: v.advanceType,
@@ -413,130 +418,145 @@ const EmployeeAdvances: React.FC = () => {
       </Card>
 
       {/* Create */}
-      <Modal
-        title="New Advance or Loan Request"
+      <HrSheet
+        document="Advance / Loan"
+        name={createType === 'LOAN' ? 'Loan Request' : 'Advance Request'}
+        editing={false}
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
-        onOk={submitCreate}
-        okText="Submit"
-        confirmLoading={saving}
-        destroyOnClose
-        width={560}
+        onClose={() => setCreateOpen(false)}
+        onSave={submitCreate}
+        saveText="Submit"
+        saving={saving}
+        height={800}
       >
-        <Form form={createForm} layout="vertical" requiredMark="optional">
-          <Form.Item name="advanceType" label="Type" rules={[{ required: true }]}>
-            <Radio.Group optionType="button" buttonStyle="solid" options={[{ value: 'ADVANCE', label: 'Advance' }, { value: 'LOAN', label: 'Loan' }]} />
-          </Form.Item>
-          <Form.Item
-            name="employeeId"
-            label="Employee"
-            extra={options?.self.employeeId ? 'Leave empty to request for yourself.' : undefined}
-            rules={options?.self.employeeId ? [] : [{ required: true, message: 'Select an employee' }]}
-          >
-            <Select showSearch allowClear optionFilterProp="label" placeholder="Select employee" options={employeeOptions} />
-          </Form.Item>
-          <Space size={12} style={{ display: 'flex' }} align="start">
-            <Form.Item name="requestDate" label="Request Date" style={{ flex: 1 }}>
-              <DatePicker style={{ width: '100%' }} disabledDate={(d) => d.isAfter(dayjs(), 'day')} />
+        <HrSheetFrame form={createForm}>
+          <PillSwitch
+            label="Request type"
+            value={createType ?? 'ADVANCE'}
+            onChange={(type) => {
+              createForm.setFieldValue('advanceType', type);
+              // Clear a "loan needs an installment" message that no longer applies.
+              createForm.setFields([{ name: 'installmentAmount', errors: [] }]);
+            }}
+            options={[{ key: 'ADVANCE', label: 'Advance' }, { key: 'LOAN', label: 'Loan' }]}
+          />
+          <Form.Item name="advanceType" hidden><Input /></Form.Item>
+          <h3>Request details</h3>
+          <div className="sheet-fields">
+            <EmployeeFields options={options} />
+            <HrField name="requestDate" label="Request Date" rules={[{ required: true, message: 'Select the request date' }]}>
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" disabledDate={(d) => d.isAfter(dayjs(), 'day')} />
+            </HrField>
+            <HrField name="requestedAmount" label="Amount (PKR)" rules={[{ required: true, message: 'Enter the amount' }]}>
+              <InputNumber min={1} precision={2} placeholder="0.00" />
+            </HrField>
+            <HrField
+              name="installmentAmount"
+              label="Monthly Installment (PKR)"
+              needed={createType === 'LOAN'}
+              extra="Deducted from each payroll until the balance is recovered."
+              dependencies={['requestedAmount']}
+              rules={[
+                { required: createType === 'LOAN', message: 'A loan needs a monthly installment' },
+                ({ getFieldValue }) => ({
+                  validator: (_, value) => (value == null || Number(value) <= Number(getFieldValue('requestedAmount') || 0)
+                    ? Promise.resolve()
+                    : Promise.reject(new Error('Installment cannot exceed the amount'))),
+                }),
+              ]}
+            >
+              <InputNumber min={1} precision={2} placeholder="0.00" />
+            </HrField>
+            <HrField name="reason" label="Reason" className="fin-wide" rules={[{ required: true, min: 3, message: 'Enter a reason (at least 3 characters)' }]}>
+              <Input maxLength={255} placeholder="Why is this amount needed?" />
+            </HrField>
+            <Form.Item name="remarks" label="Remarks" className="fin-wide">
+              <Input.TextArea rows={2} maxLength={2000} placeholder="Optional" />
             </Form.Item>
-            <Form.Item name="requestedAmount" label="Amount (PKR)" style={{ flex: 1 }} rules={[{ required: true, message: 'Enter the amount' }]}>
-              <InputNumber min={1} precision={2} style={{ width: '100%' }} />
-            </Form.Item>
-          </Space>
-          <Form.Item
-            name="installmentAmount"
-            label="Monthly Installment (PKR)"
-            extra="Deducted from each payroll until the balance is recovered."
-            dependencies={['requestedAmount']}
-            rules={[
-              { required: createType === 'LOAN', message: 'A loan needs a monthly installment' },
-              ({ getFieldValue }) => ({
-                validator: (_, value) => (value == null || Number(value) <= Number(getFieldValue('requestedAmount') || 0)
-                  ? Promise.resolve()
-                  : Promise.reject(new Error('Installment cannot exceed the amount'))),
-              }),
+          </div>
+          <PkrTotals
+            items={[
+              { label: 'Requested amount', value: formatPkr(createAmount ?? 0) },
+              { label: 'Monthly installment', value: createInstallment ? formatPkr(createInstallment) : '—' },
+              { label: 'Estimated installments', value: createAmount && createInstallment ? Math.ceil(createAmount / createInstallment) : '—' },
             ]}
-          >
-            <InputNumber min={1} precision={2} style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item name="reason" label="Reason" rules={[{ required: true, min: 3, message: 'Enter a reason (at least 3 characters)' }]}>
-            <Input maxLength={255} />
-          </Form.Item>
-          <Form.Item name="remarks" label="Remarks">
-            <Input.TextArea rows={2} maxLength={2000} />
-          </Form.Item>
-        </Form>
-      </Modal>
+          />
+        </HrSheetFrame>
+      </HrSheet>
 
       {/* Row actions */}
-      <Modal
-        title={action ? `${ACTION_TITLES[action.kind]} — ${action.record.refNo}` : ''}
+      <HrSheet
+        document={`Advance / Loan · ${actionRecord?.refNo ?? ''}`}
+        name={action ? ACTION_TITLES[action.kind] : ''}
         open={Boolean(action)}
-        onCancel={() => setAction(null)}
-        onOk={submitAction}
-        okText="Confirm"
-        okButtonProps={{ danger: action?.kind === 'reject' }}
-        confirmLoading={saving}
-        destroyOnClose
-        width={520}
+        onClose={() => setAction(null)}
+        onSave={submitAction}
+        saveText="Confirm"
+        danger={action?.kind === 'reject'}
+        saving={saving}
+        width={800}
+        height={600}
       >
         {actionRecord && (
-          <>
-            <Descriptions size="small" column={2} style={{ marginBottom: 12 }}>
-              <Descriptions.Item label="Employee">{employeeName(actionRecord)}</Descriptions.Item>
-              <Descriptions.Item label="Type">{actionRecord.advanceType === 'LOAN' ? 'Loan' : 'Advance'}</Descriptions.Item>
-              <Descriptions.Item label="Requested">{formatPkr(actionRecord.requestedAmount)}</Descriptions.Item>
-              <Descriptions.Item label="Outstanding">{formatPkr(actionRecord.outstandingAmount)}</Descriptions.Item>
-            </Descriptions>
+          <HrSheetFrame form={actionForm}>
+            <h3>{`${employeeLabel(actionRecord.employee)} · ${actionRecord.advanceType === 'LOAN' ? 'Loan' : 'Advance'}`}</h3>
+            <PkrTotals
+              items={[
+                { label: 'Requested', value: formatPkr(actionRecord.requestedAmount) },
+                { label: 'Approved', value: formatPkr(actionRecord.approvedAmount) },
+                { label: 'Outstanding', value: formatPkr(actionRecord.outstandingAmount) },
+              ]}
+            />
             {action?.kind === 'disburse' && (
               <Alert
-                type="info" showIcon style={{ marginBottom: 12 }}
+                type="info" showIcon style={{ marginBottom: token.marginLG }}
                 message={`${formatPkr(actionRecord.approvedAmount)} will be paid in cash and posted to Employee Advances (1180).`}
               />
             )}
-            <Form form={actionForm} layout="vertical" requiredMark="optional">
+            <div className="sheet-fields">
               {action?.kind === 'approve' && (
                 <>
-                  <Form.Item name="approvedAmount" label="Approved Amount (PKR)" rules={[{ required: true }]}>
-                    <InputNumber min={1} max={actionRecord.requestedAmount} precision={2} style={{ width: '100%' }} />
-                  </Form.Item>
-                  <Form.Item
+                  <HrField name="approvedAmount" label="Approved Amount (PKR)" rules={[{ required: true, message: 'Enter the approved amount' }]}>
+                    <InputNumber min={1} max={actionRecord.requestedAmount} precision={2} placeholder="0.00" />
+                  </HrField>
+                  <HrField
                     name="installmentAmount"
                     label="Monthly Installment (PKR)"
+                    needed={actionRecord.advanceType === 'LOAN'}
                     rules={[{ required: actionRecord.advanceType === 'LOAN', message: 'A loan needs a monthly installment' }]}
                   >
-                    <InputNumber min={1} precision={2} style={{ width: '100%' }} />
-                  </Form.Item>
+                    <InputNumber min={1} precision={2} placeholder="0.00" />
+                  </HrField>
                 </>
               )}
               {action?.kind === 'recover' && (
-                <Form.Item name="amount" label="Recovered Amount (PKR)" rules={[{ required: true }]}>
-                  <InputNumber min={0.01} max={actionRecord.outstandingAmount} precision={2} style={{ width: '100%' }} />
-                </Form.Item>
+                <HrField name="amount" label="Recovered Amount (PKR)" rules={[{ required: true, message: 'Enter the recovered amount' }]}>
+                  <InputNumber min={0.01} max={actionRecord.outstandingAmount} precision={2} placeholder="0.00" />
+                </HrField>
               )}
               {action?.kind === 'installment' && (
-                <Form.Item name="installmentAmount" label="Monthly Installment (PKR)" rules={[{ required: true }]}>
-                  <InputNumber min={1} precision={2} style={{ width: '100%' }} />
-                </Form.Item>
+                <HrField name="installmentAmount" label="Monthly Installment (PKR)" rules={[{ required: true, message: 'Enter the monthly installment' }]}>
+                  <InputNumber min={1} precision={2} placeholder="0.00" />
+                </HrField>
               )}
               {action?.kind === 'pause' && (
-                <Form.Item name="reason" label="Reason" rules={[{ required: true, min: 3, message: 'Enter a reason (at least 3 characters)' }]}>
+                <HrField name="reason" label="Reason" className="fin-wide" rules={[{ required: true, min: 3, message: 'Enter a reason (at least 3 characters)' }]}>
                   <Input maxLength={255} placeholder="e.g. Hardship, unpaid leave" />
-                </Form.Item>
+                </HrField>
               )}
               {action?.kind === 'reject' ? (
-                <Form.Item name="remarks" label="Rejection Reason" rules={[{ required: true, min: 3, message: 'Enter a reason (at least 3 characters)' }]}>
+                <HrField name="remarks" label="Rejection Reason" className="fin-wide" rules={[{ required: true, min: 3, message: 'Enter a reason (at least 3 characters)' }]}>
                   <Input.TextArea rows={2} maxLength={2000} />
-                </Form.Item>
+                </HrField>
               ) : action?.kind !== 'pause' && (
-                <Form.Item name="remarks" label="Remarks">
-                  <Input.TextArea rows={2} maxLength={action?.kind === 'installment' || action?.kind === 'resume' ? 255 : 2000} />
+                <Form.Item name="remarks" label="Remarks" className="fin-wide">
+                  <Input.TextArea rows={2} maxLength={action?.kind === 'installment' || action?.kind === 'resume' ? 255 : 2000} placeholder="Optional" />
                 </Form.Item>
               )}
-            </Form>
-          </>
+            </div>
+          </HrSheetFrame>
         )}
-      </Modal>
+      </HrSheet>
 
       {/* Detail */}
       <Drawer

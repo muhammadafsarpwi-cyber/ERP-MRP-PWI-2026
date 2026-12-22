@@ -1,0 +1,20 @@
+/* HR additions to the shared engineering sheet. Colors come from the --sheet-* and --fin-* theme variables. */
+.hr-sheet .hr-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  margin: 0 0 24px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 12px;
+  background: var(--sheet-tint);
+}
+.hr-sheet .hr-totals > div { min-width: 0; padding: 12px 16px; }
+.hr-sheet .hr-totals dd { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.4; color: var(--sheet-text); overflow-wrap: anywhere; }
+.hr-sheet .fin-pills { margin-bottom: 20px; }
+.hr-sheet .sheet-fields .ant-input-affix-wrapper { min-height: 42px; border-radius: 8px; }
+.hr-sheet .sheet-fields .ant-input-affix-wrapper > input.ant-input { min-height: 0; }
+.hr-sheet :is(.fin-empty, .fin-filled) .ant-input-affix-wrapper {
+  background: var(--fin-state-bg) !important;
+  transition: background-color 180ms, border-color 180ms;
+}
+.hr-sheet :is(.fin-empty, .fin-filled):not(:focus-within) .ant-input-affix-wrapper { border-color: var(--fin-state-border) !important; }
+.hr-sheet .ant-input-affix-wrapper > input.ant-input { background: transparent !important; }

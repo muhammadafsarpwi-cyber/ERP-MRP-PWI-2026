@@ -2,14 +2,14 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   Card, Table, Button, Modal, Form, Input, Select, App, Row, Col, Tag, DatePicker,
   Space, Tooltip, Popconfirm, Drawer, Tabs, Descriptions, Avatar, Dropdown, MenuProps,
-  Upload, Divider, Typography, Checkbox, Progress, Segmented, Badge, Switch, Alert
+  Upload, Divider, Typography, Checkbox, Progress, Segmented, Switch, Alert
 } from 'antd';
 import {
   PlusOutlined, SearchOutlined, FilterOutlined, DownOutlined, ClearOutlined,
   PrinterOutlined, DownloadOutlined, FilePdfOutlined, UploadOutlined, ReloadOutlined,
   EyeOutlined, EditOutlined, PoweroffOutlined, UserOutlined, MailOutlined,
   PhoneOutlined, ApartmentOutlined, CheckCircleOutlined,
-  CloseCircleOutlined, FileExcelOutlined, AppstoreOutlined, SettingOutlined,
+  CloseCircleOutlined, FileExcelOutlined, AppstoreOutlined,
   ToolOutlined, BuildOutlined, DatabaseOutlined, ProjectOutlined, TagOutlined,
   MinusOutlined, WarningOutlined, SyncOutlined, IdcardOutlined, CalendarOutlined,
   HomeOutlined, InboxOutlined, FileTextOutlined, ImportOutlined, ThunderboltOutlined,
@@ -21,6 +21,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
 import { PageHeader, DraggableResizableModal } from '../../components/shared';
+import { DivisionField, HrField, HrSheet, HrSheetFrame, employeeLabel, useSheetDivisions } from '../../components/hr/HrSheet';
 import { usePermission } from '../../hooks/usePermission';
 import EmployeeCompensationDrawer from './EmployeeCompensationDrawer';
 import PayrollSetupDrawer from './PayrollSetupDrawer';
@@ -521,13 +522,14 @@ const EmployeesPage: React.FC = () => {
     return list;
   }, [departments, fDivision, fSection]);
 
-  // In modal, always allow all departments, but sort matching division first
-  const modalDepartmentOptions = useMemo(() => {
-    if (!modalDivision) return departments;
-    const matching = departments.filter((d) => d.divisionId === modalDivision);
-    const others = departments.filter((d) => d.divisionId !== modalDivision);
-    return [...matching, ...others];
-  }, [departments, modalDivision]);
+  // Division choices for the employee form. An employee's current division always stays listed.
+  const sheetScope = useSheetDivisions(divisions);
+  const formDivisions = divisions.filter((d) => d.id === modalDivision || sheetScope.divisions.includes(d));
+  const modalDepartmentOptions = useMemo(() => departments.filter((d) => d.id === selectedDeptId || !d.divisionId
+    || (modalDivision ? d.divisionId === modalDivision : sheetScope.divisions.some((x) => x.id === d.divisionId))),
+  [departments, modalDivision, selectedDeptId, sheetScope.divisions]);
+  const selectedDepartment = selectedDeptId ? deptMap.get(selectedDeptId) : undefined;
+  const departmentWithoutDivision = Boolean(selectedDepartment && !selectedDepartment.divisionId);
 
   // Active filter count
   const activeFilterCount = useMemo(() => {
@@ -725,6 +727,8 @@ const EmployeesPage: React.FC = () => {
         void handleViewEmployee({ ...selectedEmployee, ...payload });
       }
     } catch (error: any) {
+      // Missing fields are marked on the form.
+      if (error?.errorFields) return;
       const msg = error?.response?.data?.message;
       message.error(Array.isArray(msg) ? msg[0] : (msg || 'Operation failed. Check input fields.'));
     } finally {
@@ -2107,211 +2111,110 @@ const EmployeesPage: React.FC = () => {
         )}
       </Drawer>
 
-      {/* ─── Modal: Create / Edit Employee ─────────────────────────────────── */}
-      <Modal
-        title={editingEmployee ? `Edit Employee: ${editingEmployee.employeeCode}` : 'New Employee'}
+      {/* ─── Create / Edit Employee ─── */}
+      <HrSheet
+        document="Employee Profile"
+        name={editingEmployee ? employeeLabel(editingEmployee) : 'New Employee'}
+        editing={!!editingEmployee}
         open={formModalVisible}
-        onOk={handleFormSubmit}
-        onCancel={() => setFormModalVisible(false)}
-        confirmLoading={formSubmitting}
-        width={720}
-        okText={editingEmployee ? 'Update Employee' : 'Save Employee'}
+        onClose={() => setFormModalVisible(false)}
+        onSave={handleFormSubmit}
+        saveText={editingEmployee ? 'Update Employee' : 'Save Employee'}
+        saving={formSubmitting}
+        height={800}
       >
-        <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
-          {/* Section 1: 4 Mandatory Fields */}
-          <div
-            style={{
-              background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-              padding: 14,
-              borderRadius: 8,
-              marginBottom: 16,
-              border: '1px solid var(--theme-border, rgba(255, 255, 255, 0.1))',
-            }}
-          >
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: 'var(--theme-heading, var(--theme-text, #f1f5f9))',
-                marginBottom: 10,
-              }}
-            >
-              Primary Master Details (Mandatory)
-            </div>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item
-                  name="employeeCode"
-                  label="EmployeeID (Code)"
-                  rules={[{ required: true, message: 'Employee Code / ID is required' }]}
-                >
-                  <Input placeholder="e.g. 00400541" />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item
-                  name="firstName"
-                  label="Employee Name (First)"
-                  rules={[{ required: true, message: 'Employee name is required' }]}
-                >
-                  <Input placeholder="e.g. Muhammad Farooq" />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item
-                  name="departmentId"
-                  label="Department"
-                  rules={[{ required: true, message: 'Department is required' }]}
-                >
-                  <Select
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select Department"
-                    options={modalDepartmentOptions.map((d) => ({
-                    value: d.id,
-                    label: d.name,
-                  }))}
-                  />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item
-                  name="designationId"
-                  label="Designation"
-                  rules={[{ required: true, message: 'Designation is required' }]}
-                >
-                  <Select
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select Designation"
-                    options={designations.map((d) => ({
-                      value: d.id,
-                      label: `${d.designationCode} — ${d.designationName}`,
-                    }))}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
+        <HrSheetFrame form={form}>
+          <h3>Organization and identity</h3>
+          <div className="sheet-fields">
+            <DivisionField
+              divisions={formDivisions}
+              only={sheetScope.only}
+              needed={!departmentWithoutDivision}
+              onChange={() => form.setFieldsValue({ departmentId: undefined, sectionId: undefined })}
+            />
+            <HrField name="departmentId" label="Department" rules={[{ required: true, message: 'Department is required' }]}>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="Select department"
+                onChange={(id: string) => {
+                  const department = deptMap.get(id);
+                  form.setFieldsValue({
+                    divisionId: department?.divisionId || form.getFieldValue('divisionId'),
+                    sectionId: department?.sectionId || undefined,
+                  });
+                }}
+                options={modalDepartmentOptions.map((d) => ({ value: d.id, label: d.name }))}
+              />
+            </HrField>
+            <HrField name="firstName" label="Employee Name" rules={[{ required: true, whitespace: true, message: 'Employee name is required' }]}>
+              <Input placeholder="e.g. Muhammad Farooq" />
+            </HrField>
+            <HrField name="employeeCode" label="Employee Code" rules={[{ required: true, whitespace: true, message: 'Employee code is required' }]}>
+              <Input placeholder="e.g. 00400541" />
+            </HrField>
+            <HrField name="designationId" label="Designation" rules={[{ required: true, message: 'Designation is required' }]}>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="Select designation"
+                options={designations.map((d) => ({ value: d.id, label: `${d.designationName} · [${d.designationCode}]` }))}
+              />
+            </HrField>
+            <Form.Item name="sectionId" label="Section">
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="Filled from the department"
+                options={sections
+                  .filter((s) => !modalDivision || s.divisionId === modalDivision)
+                  .map((s) => ({ value: s.id, label: s.name }))}
+              />
+            </Form.Item>
+            {/* Older records may lack these, so an edit can still be saved without them. */}
+            <HrField name="cnic" label="CNIC / National ID" rules={editingEmployee ? [] : [{ required: true, whitespace: true, message: 'CNIC is required' }]}>
+              <Input placeholder="e.g. 42101-1234567-1" />
+            </HrField>
+            <HrField name="phone" label="Phone / Mobile" rules={editingEmployee ? [] : [{ required: true, whitespace: true, message: 'Phone number is required' }]}>
+              <Input placeholder="e.g. 0300-1234567" />
+            </HrField>
           </div>
-
-          {/* Section 2: Organization Hierarchy (Optional) */}
-          <div style={{ marginBottom: 16 }}>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--theme-text-secondary, #94a3b8)',
-                marginBottom: 8,
-              }}
-            >
-              Organization Hierarchy (Auto-resolved from Department)
-            </div>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="divisionId" label="Division">
-                  <Select
-                    allowClear
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select Division"
-                    options={divisions.map((d) => ({ value: d.id, label: d.name }))}
-                  />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="sectionId" label="Section">
-                  <Select
-                    allowClear
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select Section"
-                    options={sections
-                      .filter((s) => !modalDivision || s.divisionId === modalDivision)
-                      .map((s) => ({ value: s.id, label: s.name }))}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
+          <h3>Employment and contact</h3>
+          <div className="sheet-fields">
+            <Form.Item name="joinDate" label="Join Date">
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
+            </Form.Item>
+            <Form.Item name="dateOfBirth" label="Date of Birth">
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
+            </Form.Item>
+            <Form.Item name="employmentType" label="Employment Type">
+              <Select
+                options={[
+                  { value: 'FULL_TIME', label: 'Full Time' },
+                  { value: 'PART_TIME', label: 'Part Time' },
+                  { value: 'CONTRACT', label: 'Contract' },
+                  { value: 'DAILY_WAGE', label: 'Daily Wage' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item name="status" label="Status">
+              <Select
+                options={[
+                  { value: 'ACTIVE', label: 'Active' },
+                  { value: 'INACTIVE', label: 'Inactive' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item name="email" label="Email Address">
+              <Input placeholder="e.g. farooq@example.com" />
+            </Form.Item>
+            <Form.Item name="address" label="Address">
+              <Input placeholder="Residential address and city" />
+            </Form.Item>
           </div>
-
-          {/* Section 3: Contact & Personal Details (Optional) */}
-          <div style={{ marginBottom: 16 }}>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--theme-text-secondary, #94a3b8)',
-                marginBottom: 8,
-              }}
-            >
-              Contact & Employment Details (Optional)
-            </div>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="phone" label="Phone / Mobile">
-                  <Input placeholder="e.g. 0300-1234567" prefix={<PhoneOutlined style={{ color: '#94a3b8' }} />} />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="email" label="Email Address">
-                  <Input placeholder="e.g. farooq@example.com" prefix={<MailOutlined style={{ color: '#94a3b8' }} />} />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="cnic" label="CNIC / National ID">
-                  <Input placeholder="e.g. 42101-1234567-1" prefix={<IdcardOutlined style={{ color: '#94a3b8' }} />} />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="dateOfBirth" label="Date of Birth">
-                  <DatePicker style={{ width: '100%' }} placeholder="Select date of birth" />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="joinDate" label="Join Date">
-                  <DatePicker style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="employmentType" label="Employment Type">
-                  <Select
-                    options={[
-                      { value: 'FULL_TIME', label: 'Full Time' },
-                      { value: 'PART_TIME', label: 'Part Time' },
-                      { value: 'CONTRACT', label: 'Contract' },
-                      { value: 'DAILY_WAGE', label: 'Daily Wage' },
-                    ]}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="status" label="Status">
-                  <Select
-                    options={[
-                      { value: 'ACTIVE', label: 'Active' },
-                      { value: 'INACTIVE', label: 'Inactive' },
-                    ]}
-                  />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="address" label="Address">
-                  <Input placeholder="Residential Address / City" />
-                </Form.Item>
-              </Col>
-            </Row>
-          </div>
-        </Form>
-      </Modal>
+        </HrSheetFrame>
+      </HrSheet>
 
       {/* ─── Modal: Excel / CSV Import (2027 UX Model matching ItemManagement) ─── */}
       <DraggableResizableModal

@@ -4,13 +4,11 @@ import {
   App as AntApp,
   Button,
   Card,
-  Col,
   DatePicker,
   Descriptions,
   Form,
   Input,
   InputNumber,
-  Row,
   Select,
   Space,
   Table,
@@ -38,6 +36,8 @@ import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { EmptyState, KpiCard } from '../../components/dashboard/dashboardShared';
 import DraggableResizableModal from '../../components/shared/DraggableResizableModal';
+import { EmployeeFields, FixedEmployeeFields, HrField, HrSheet, HrSheetFrame, PkrTotals, employeeLabel } from '../../components/hr/HrSheet';
+import { requiredClass } from '../../components/finance/FinanceSheet';
 import { describeRequestError } from '../../services/api';
 import {
   fetchOvertimeRequests,
@@ -239,6 +239,8 @@ const OvertimeApproval: React.FC = () => {
       form.resetFields();
       load(applied);
     } catch (err) {
+      // Missing fields are marked on the form.
+      if ((err as { errorFields?: unknown[] })?.errorFields) return;
       const msg: any = (err as any)?.response?.data?.message;
       message.error(Array.isArray(msg) ? msg[0] : describeRequestError(err));
     } finally {
@@ -254,6 +256,7 @@ const OvertimeApproval: React.FC = () => {
 
   const openEdit = (rec: OvertimeRecord) => {
     setEditing(rec);
+    form.resetFields();
     form.setFieldsValue({
       overtimeDate: rec.overtimeDate ? dayjs(rec.overtimeDate) : undefined,
       shiftId: rec.shift?.id ?? undefined,
@@ -572,54 +575,52 @@ const OvertimeApproval: React.FC = () => {
       </Card>
 
       {/* Create / Edit Modal */}
-      <DraggableResizableModal
-        title={editing ? 'Edit Overtime Request' : 'Request Overtime'}
+      <HrSheet
+        document="Overtime Request"
+        name={editing ? 'Edit Overtime Request' : 'Request Overtime'}
+        editing={!!editing}
         open={addOpen}
-        onCancel={() => { setAddOpen(false); setEditing(null); form.resetFields(); }}
-        onOk={handleCreate}
-        okText={editing ? 'Save' : 'Submit'}
-        confirmLoading={saving}
-        width={520}
-        height={520}
+        onClose={() => { setAddOpen(false); setEditing(null); form.resetFields(); }}
+        onSave={handleCreate}
+        saveText={editing ? 'Save' : 'Submit'}
+        saving={saving}
       >
-        <Form form={form} layout="vertical">
-          {!options?.self?.employeeId && !editing && (
-            <Form.Item name="employeeId" label="Employee" rules={[{ required: true, message: 'Select employee' }]}>
+        <HrSheetFrame form={form}>
+          <h3>Overtime details</h3>
+          <div className="sheet-fields">
+            {editing || options?.self?.employeeId ? (
+              <FixedEmployeeFields
+                options={options}
+                employeeId={editing?.employee.id ?? options?.self?.employeeId}
+                label={editing ? employeeLabel(editing.employee) : `${options?.self?.name ?? ''} · [${options?.self?.employeeCode ?? '—'}]`}
+                division={editing?.employee.department?.division?.name}
+                department={editing?.employee.department?.name}
+              />
+            ) : (
+              <EmployeeFields options={options} />
+            )}
+            <HrField name="overtimeDate" label="Overtime Date" rules={[{ required: true, message: 'Select date' }]}>
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
+            </HrField>
+            <Form.Item name="shiftId" label="Shift">
               <Select
-                showSearch
-                optionFilterProp="label"
-                placeholder="Select employee"
-                options={(options?.employees ?? []).map((e) => ({ value: e.id, label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}` }))}
+                allowClear
+                placeholder="Resolve from attendance"
+                options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: `${s.name ?? ''} · [${s.code ?? '—'}]` }))}
               />
             </Form.Item>
-          )}
-          <Form.Item name="overtimeDate" label="Overtime Date" rules={[{ required: true, message: 'Select date' }]}>
-            <DatePicker style={{ width: '100%' }} />
-          </Form.Item>
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="shiftId" label="Shift">
-                <Select
-                  allowClear
-                  placeholder="Resolve from attendance"
-                  options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: `${s.code ?? ''} — ${s.name ?? ''}` }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="requestedHours" label="Requested Hours" rules={[{ required: true, message: 'Enter hours' }]}>
-                <InputNumber min={0.01} max={24} step={0.5} style={{ width: '100%' }} placeholder="0.5 – 24" />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="reason" label="Reason" rules={[{ required: true, min: 3, max: 255, message: 'Enter a reason (min 3 characters)' }]}>
-            <Input placeholder="e.g. Overtime duty for urgent production run" />
-          </Form.Item>
-          <Form.Item name="remarks" label="Remarks">
-            <Input.TextArea rows={3} placeholder="Additional remarks (optional)" />
-          </Form.Item>
-        </Form>
-      </DraggableResizableModal>
+            <HrField name="requestedHours" label="Requested Hours" rules={[{ required: true, message: 'Enter hours' }]}>
+              <InputNumber min={0.01} max={24} step={0.5} placeholder="0.5 – 24" />
+            </HrField>
+            <HrField name="reason" label="Reason" className="fin-wide" rules={[{ required: true, min: 3, max: 255, message: 'Enter a reason (min 3 characters)' }]}>
+              <Input placeholder="e.g. Overtime duty for urgent production run" />
+            </HrField>
+            <Form.Item name="remarks" label="Remarks" className="fin-wide">
+              <Input.TextArea rows={3} placeholder="Additional remarks (optional)" />
+            </Form.Item>
+          </div>
+        </HrSheetFrame>
+      </HrSheet>
 
       {/* View Modal */}
       <DraggableResizableModal
@@ -698,61 +699,63 @@ const OvertimeApproval: React.FC = () => {
       </DraggableResizableModal>
 
       {/* Decision Modal */}
-      <DraggableResizableModal
-        title={decisionTarget?.action === 'approve' ? 'Approve Overtime Request' : 'Reject Overtime Request'}
+      <HrSheet
+        document="Overtime Request"
+        name={decisionTarget?.action === 'approve' ? 'Approve Overtime Request' : 'Reject Overtime Request'}
         open={!!decisionTarget}
-        onCancel={() => setDecisionTarget(null)}
-        onOk={executeDecision}
-        okText={decisionTarget?.action === 'approve' ? 'Approve' : 'Reject'}
-        okButtonProps={{ danger: decisionTarget?.action === 'reject' }}
-        confirmLoading={decisionSaving}
-        width={460}
-        height={330}
+        onClose={() => setDecisionTarget(null)}
+        onSave={executeDecision}
+        saveText={decisionTarget?.action === 'approve' ? 'Approve' : 'Reject'}
+        danger={decisionTarget?.action === 'reject'}
+        saving={decisionSaving}
+        width={760}
+        height={560}
       >
         {decisionTarget && (
-          <Form layout="vertical">
-            <Descriptions size="small" column={2} style={{ marginBottom: 12 }}>
-              <Descriptions.Item label="Employee">
-                {decisionTarget.rec.employee.employeeCode} — {decisionTarget.rec.employee.firstName} {decisionTarget.rec.employee.lastName}
-              </Descriptions.Item>
-              <Descriptions.Item label="Date">{decisionTarget.rec.overtimeDate}</Descriptions.Item>
-              <Descriptions.Item label="Requested OT">{fmtHours(decisionTarget.rec.requestedHours)}</Descriptions.Item>
-              <Descriptions.Item label="Candidate OT">{fmtMinutes(decisionTarget.rec.attendance?.candidateOvertimeMinutes)}</Descriptions.Item>
-            </Descriptions>
-            {decisionTarget.action === 'approve' ? (
-              <>
-                <Form.Item label="Approved Hours">
-                  <InputNumber
-                    min={0.01}
-                    max={24}
-                    step={0.5}
-                    style={{ width: '100%' }}
-                    value={approvedHours ?? undefined}
-                    onChange={(v) => setApprovedHours(v)}
-                  />
-                </Form.Item>
-                <Form.Item label="Decision Remarks">
+          <HrSheetFrame>
+            <PkrTotals
+              items={[
+                { label: 'Employee', value: employeeLabel(decisionTarget.rec.employee) },
+                { label: 'Date', value: decisionTarget.rec.overtimeDate ? dayjs(decisionTarget.rec.overtimeDate).format('DD/MM/YYYY') : '—' },
+                { label: 'Requested OT', value: fmtHours(decisionTarget.rec.requestedHours) },
+                { label: 'Candidate OT', value: fmtMinutes(decisionTarget.rec.attendance?.candidateOvertimeMinutes) },
+              ]}
+            />
+            <div className="sheet-fields">
+              {decisionTarget.action === 'approve' ? (
+                <>
+                  <Form.Item label="Approved Hours" className={requiredClass(approvedHours != null)}>
+                    <InputNumber
+                      min={0.01}
+                      max={24}
+                      step={0.5}
+                      value={approvedHours ?? undefined}
+                      onChange={(v) => setApprovedHours(v)}
+                    />
+                  </Form.Item>
+                  <Form.Item label="Decision Remarks" className="fin-wide">
+                    <Input.TextArea
+                      rows={2}
+                      value={decisionRemarks}
+                      onChange={(e) => setDecisionRemarks(e.target.value)}
+                      placeholder="Optional remarks for this decision"
+                    />
+                  </Form.Item>
+                </>
+              ) : (
+                <Form.Item label="Rejection Reason" required className={`fin-wide ${requiredClass(decisionRemarks.trim().length >= 3)}`}>
                   <Input.TextArea
-                    rows={2}
+                    rows={3}
                     value={decisionRemarks}
                     onChange={(e) => setDecisionRemarks(e.target.value)}
-                    placeholder="Optional remarks for this decision"
+                    placeholder="Required — why is this overtime request being rejected?"
                   />
                 </Form.Item>
-              </>
-            ) : (
-              <Form.Item label="Rejection Reason" required>
-                <Input.TextArea
-                  rows={3}
-                  value={decisionRemarks}
-                  onChange={(e) => setDecisionRemarks(e.target.value)}
-                  placeholder="Required — why is this overtime request being rejected?"
-                />
-              </Form.Item>
-            )}
-          </Form>
+              )}
+            </div>
+          </HrSheetFrame>
         )}
-      </DraggableResizableModal>
+      </HrSheet>
     </div>
   );
 };

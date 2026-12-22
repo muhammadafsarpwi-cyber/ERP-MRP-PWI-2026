@@ -4,12 +4,10 @@ import {
   App as AntApp,
   Button,
   Card,
-  Col,
   DatePicker,
   Descriptions,
   Form,
   Input,
-  Row,
   Select,
   Space,
   Table,
@@ -38,6 +36,7 @@ import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { EmptyState, KpiCard } from '../../components/dashboard/dashboardShared';
 import DraggableResizableModal from '../../components/shared/DraggableResizableModal';
+import { EmployeeFields, FixedEmployeeFields, HrField, HrSheet, HrSheetFrame, employeeLabel } from '../../components/hr/HrSheet';
 import { describeRequestError } from '../../services/api';
 import {
   fetchLeaveRequests,
@@ -221,6 +220,8 @@ const LeaveManagement: React.FC = () => {
       form.resetFields();
       load(applied);
     } catch (err) {
+      // Missing fields are marked on the form.
+      if ((err as { errorFields?: unknown[] })?.errorFields) return;
       const msg: any = (err as any)?.response?.data?.message;
       message.error(Array.isArray(msg) ? msg[0] : describeRequestError(err));
     } finally {
@@ -237,6 +238,7 @@ const LeaveManagement: React.FC = () => {
 
   const openEdit = (rec: LeaveRequestRecord) => {
     setEditing(rec);
+    form.resetFields();
     form.setFieldsValue({
       employeeId: rec.employee.id,
       leaveTypeId: rec.leaveType?.id,
@@ -527,67 +529,52 @@ const LeaveManagement: React.FC = () => {
       </Card>
 
       {/* Create / Edit Modal */}
-      <DraggableResizableModal
-        title={editing ? 'Edit Leave Request' : 'Request Leave'}
+      <HrSheet
+        document="Leave Request"
+        name={editing ? 'Edit Leave Request' : 'Request Leave'}
+        editing={!!editing}
         open={addOpen}
-        onCancel={() => { setAddOpen(false); setEditing(null); }}
-        onOk={handleCreate}
-        okText={editing ? 'Save' : 'Submit'}
-        confirmLoading={saving}
-        width={520}
-        height={480}
+        onClose={() => { setAddOpen(false); setEditing(null); }}
+        onSave={handleCreate}
+        saveText={editing ? 'Save' : 'Submit'}
+        saving={saving}
+        height={640}
       >
-        <Form form={form} layout="vertical">
-          {editing || options?.self.employeeId ? (
-            <Form.Item label="Employee">
-              <Input
-                value={
-                  editing
-                    ? `${editing.employee.firstName} ${editing.employee.lastName} (${editing.employee.employeeCode ?? ''})`
-                    : `${options?.self.name ?? ''} (${options?.self.employeeCode ?? ''})`
-                }
-                disabled
+        <HrSheetFrame form={form}>
+          <h3>Leave details</h3>
+          <div className="sheet-fields">
+            {editing || options?.self.employeeId ? (
+              <FixedEmployeeFields
+                options={options}
+                employeeId={editing?.employee.id ?? options?.self.employeeId}
+                label={editing ? employeeLabel(editing.employee) : `${options?.self.name ?? ''} · [${options?.self.employeeCode ?? '—'}]`}
+                division={editing?.employee.department?.division?.name}
+                department={editing?.employee.department?.name}
               />
-            </Form.Item>
-          ) : (
-            <Form.Item name="employeeId" label="Employee" rules={[{ required: true, message: 'Select an employee' }]}>
+            ) : (
+              <EmployeeFields options={options} />
+            )}
+            <HrField name="leaveTypeId" label="Leave Type" rules={[{ required: true, message: 'Select a leave type' }]}>
               <Select
-                showSearch
-                optionFilterProp="label"
-                placeholder="Select employee"
-                options={(options?.employees ?? []).map((e) => ({
-                  value: e.id,
-                  label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}`,
+                placeholder="Select leave type"
+                options={(options?.leaveTypes ?? []).map((t) => ({
+                  value: t.id,
+                  label: `${t.name} · [${t.code}]`,
                 }))}
               />
+            </HrField>
+            <HrField name="startDate" label="From Date" rules={[{ required: true, message: 'Start date required' }]}>
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
+            </HrField>
+            <HrField name="endDate" label="To Date" rules={[{ required: true, message: 'End date required' }]}>
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
+            </HrField>
+            <Form.Item name="reason" label="Reason" className="fin-wide">
+              <Input.TextArea rows={3} placeholder="Reason for leave (optional)" />
             </Form.Item>
-          )}
-          <Form.Item name="leaveTypeId" label="Leave Type" rules={[{ required: true, message: 'Select a leave type' }]}>
-            <Select
-              placeholder="Select leave type"
-              options={(options?.leaveTypes ?? []).map((t) => ({
-                value: t.id,
-                label: `${t.code} — ${t.name}`,
-              }))}
-            />
-          </Form.Item>
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="startDate" label="From" rules={[{ required: true, message: 'Start date required' }]}>
-                <DatePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="endDate" label="To" rules={[{ required: true, message: 'End date required' }]}>
-                <DatePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="reason" label="Reason">
-            <Input.TextArea rows={3} placeholder="Reason for leave (optional)" />
-          </Form.Item>
-        </Form>
-      </DraggableResizableModal>
+          </div>
+        </HrSheetFrame>
+      </HrSheet>
 
       {/* View Modal */}
       <DraggableResizableModal
@@ -641,19 +628,20 @@ const LeaveManagement: React.FC = () => {
         )}
       </DraggableResizableModal>
 
-      {/* Decision Modal (Approve / Reject) */}
-      <DraggableResizableModal
-        title={decisionTarget?.action === 'approve' ? 'Approve Leave Request' : 'Reject Leave Request'}
+      {/* Decision Modal */}
+      <HrSheet
+        document="Leave Request"
+        name={decisionTarget?.action === 'approve' ? 'Approve Leave Request' : 'Reject Leave Request'}
         open={!!decisionTarget}
-        onCancel={() => setDecisionTarget(null)}
-        onOk={executeDecision}
-        okText={decisionTarget?.action === 'approve' ? 'Approve' : 'Reject'}
-        okButtonProps={{ danger: decisionTarget?.action === 'reject' }}
-        confirmLoading={decisionSaving}
-        width={440}
-        height={260}
+        onClose={() => setDecisionTarget(null)}
+        onSave={executeDecision}
+        saveText={decisionTarget?.action === 'approve' ? 'Approve' : 'Reject'}
+        danger={decisionTarget?.action === 'reject'}
+        saving={decisionSaving}
+        width={640}
+        height={400}
       >
-        <Form layout="vertical">
+        <HrSheetFrame>
           <Form.Item label="Decision Remarks">
             <Input.TextArea
               rows={3}
@@ -662,8 +650,8 @@ const LeaveManagement: React.FC = () => {
               placeholder="Optional remarks for this decision"
             />
           </Form.Item>
-        </Form>
-      </DraggableResizableModal>
+        </HrSheetFrame>
+      </HrSheet>
     </div>
   );
 };

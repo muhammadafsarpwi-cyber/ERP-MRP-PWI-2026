@@ -316,8 +316,8 @@ describe('Shift Roster page', () => {
     await screen.findByText('EMP-FT5');
 
     fireEvent.click(screen.getByText('Assign Shift'));
-    await openSelect('Assignment employee', 'EMP-FT6 — Unassigned Worker');
-    await openSelect('Assignment shift', 'S-2 — S-2 Evening (16:00–00:00)');
+    await openSelect('Assignment employee', 'Unassigned Worker · [EMP-FT6]');
+    await openSelect('Assignment shift', 'S-2 Evening · [S-2] (16:00–00:00)');
 
     await act(async () => {
       await Promise.resolve();

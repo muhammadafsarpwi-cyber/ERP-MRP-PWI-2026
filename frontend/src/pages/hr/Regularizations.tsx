@@ -4,12 +4,10 @@ import {
   App as AntApp,
   Button,
   Card,
-  Col,
   DatePicker,
   Descriptions,
   Form,
   Input,
-  Row,
   Select,
   Space,
   Table,
@@ -29,13 +27,13 @@ import {
   HourglassOutlined,
   PlusOutlined,
   ReloadOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { EmptyState, KpiCard } from '../../components/dashboard/dashboardShared';
 import DraggableResizableModal from '../../components/shared/DraggableResizableModal';
+import { EmployeeFields, FixedEmployeeFields, HrField, HrSheet, HrSheetFrame, employeeLabel } from '../../components/hr/HrSheet';
 import { describeRequestError } from '../../services/api';
 import {
   fetchRegularizations,
@@ -57,7 +55,6 @@ import type {
   RegularizationsData,
   RegularizationStatus,
   RegularizationType,
-  RegularizationReason,
 } from '../../services/hrRegularizationService';
 import '../dashboard/dashboard.css';
 import './hr-dashboard.css';
@@ -276,6 +273,8 @@ const Regularizations: React.FC = () => {
       form.resetFields();
       load(applied);
     } catch (err) {
+      // Missing fields are marked on the form.
+      if ((err as { errorFields?: unknown[] })?.errorFields) return;
       const msg: any = (err as any)?.response?.data?.message;
       message.error(Array.isArray(msg) ? msg[0] : describeRequestError(err));
     } finally {
@@ -291,6 +290,7 @@ const Regularizations: React.FC = () => {
 
   const openEdit = (rec: RegularizationRecord) => {
     setEditing(rec);
+    form.resetFields();
     form.setFieldsValue({
       correctionType: rec.correctionType,
       reason: rec.reason,
@@ -560,71 +560,69 @@ const Regularizations: React.FC = () => {
       </Card>
 
       {/* Create / Edit Modal */}
-      <DraggableResizableModal
-        title={editing ? 'Edit Regularization' : 'Submit Regularization'}
+      <HrSheet
+        document="Attendance Regularization"
+        name={editing ? 'Edit Regularization' : 'Submit Regularization'}
+        editing={!!editing}
         open={addOpen}
-        onCancel={() => { setAddOpen(false); setEditing(null); form.resetFields(); }}
-        onOk={handleCreate}
-        okText={editing ? 'Save' : 'Submit'}
-        confirmLoading={saving}
-        width={520}
-        height={520}
+        onClose={() => { setAddOpen(false); setEditing(null); form.resetFields(); }}
+        onSave={handleCreate}
+        saveText={editing ? 'Save' : 'Submit'}
+        saving={saving}
       >
-        <Form form={form} layout="vertical">
-          {!options?.self?.employeeId && !editing && (
-            <Form.Item name="employeeId" label="Employee" rules={[{ required: true, message: 'Select employee' }]}>
-              <Select
-                showSearch
-                optionFilterProp="label"
-                placeholder="Select employee"
-                options={(options?.employees ?? []).map((e) => ({ value: e.id, label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}` }))}
+        <HrSheetFrame form={form}>
+          <h3>Attendance correction</h3>
+          <div className="sheet-fields">
+            {editing || options?.self?.employeeId ? (
+              <FixedEmployeeFields
+                options={options}
+                employeeId={editing?.employee.id ?? options?.self?.employeeId}
+                label={editing ? employeeLabel(editing.employee) : `${options?.self?.name ?? ''} · [${options?.self?.employeeCode ?? '—'}]`}
+                division={editing?.employee.department?.division?.name}
+                department={editing?.employee.department?.name}
               />
-            </Form.Item>
-          )}
-          <Form.Item name="attendanceDate" label="Attendance Date" rules={[{ required: true, message: 'Select date' }]}>
-            <DatePicker style={{ width: '100%' }} />
-          </Form.Item>
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="correctionType" label="Correction Type" rules={[{ required: true, message: 'Select type' }]}>
-                <Select
-                  placeholder="Select type"
-                  options={HR_REGULARIZATION_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] ?? t }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="reason" label="Reason" rules={[{ required: true, message: 'Select reason' }]}>
-                <Select
-                  placeholder="Select reason"
-                  options={HR_REGULARIZATION_REASONS.map((r) => ({ value: r, label: REASON_LABELS[r] ?? r }))}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-          {needsCheckIn(selectedCorrectionType) && (
-            <Form.Item name="requestedCheckIn" label="Requested Check In">
-              <DatePicker picker="time" format="HH:mm" style={{ width: '100%' }} />
-            </Form.Item>
-          )}
-          {needsCheckOut(selectedCorrectionType) && (
-            <Form.Item name="requestedCheckOut" label="Requested Check Out">
-              <DatePicker picker="time" format="HH:mm" style={{ width: '100%' }} />
-            </Form.Item>
-          )}
-          {needsStatus(selectedCorrectionType) && (
-            <Form.Item name="requestedStatus" label="Requested Status" rules={[{ required: true, message: 'Select status' }]}>
+            ) : (
+              <EmployeeFields options={options} />
+            )}
+            <HrField name="attendanceDate" label="Attendance Date" rules={[{ required: true, message: 'Select date' }]}>
+              <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
+            </HrField>
+            <HrField name="correctionType" label="Correction Type" rules={[{ required: true, message: 'Select type' }]}>
               <Select
-                placeholder="Select status"
-                options={Object.entries(STATUS_OPTIONS).map(([k, v]) => ({ value: k, label: v }))}
+                placeholder="Select type"
+                options={HR_REGULARIZATION_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] ?? t }))}
               />
+            </HrField>
+            <HrField name="reason" label="Reason" rules={[{ required: true, message: 'Select reason' }]}>
+              <Select
+                placeholder="Select reason"
+                options={HR_REGULARIZATION_REASONS.map((r) => ({ value: r, label: REASON_LABELS[r] ?? r }))}
+              />
+            </HrField>
+            {needsCheckIn(selectedCorrectionType) && (
+              <HrField name="requestedCheckIn" label="Requested Check In" rules={[{ required: true, message: 'Enter the check-in time' }]}>
+                <DatePicker picker="time" format="HH:mm" placeholder="HH:MM" />
+              </HrField>
+            )}
+            {needsCheckOut(selectedCorrectionType) && (
+              <HrField name="requestedCheckOut" label="Requested Check Out" rules={[{ required: true, message: 'Enter the check-out time' }]}>
+                <DatePicker picker="time" format="HH:mm" placeholder="HH:MM" />
+              </HrField>
+            )}
+            {needsStatus(selectedCorrectionType) && (
+              <HrField name="requestedStatus" label="Requested Status" rules={[{ required: true, message: 'Select status' }]}>
+                <Select
+                  placeholder="Select status"
+                  options={Object.entries(STATUS_OPTIONS).map(([k, v]) => ({ value: k, label: v }))}
+                />
+              </HrField>
+            )}
+            <Form.Item name="remarks" label="Remarks" className="fin-wide">
+              <Input.TextArea rows={3} placeholder="Additional remarks (optional)" />
             </Form.Item>
-          )}
-          <Form.Item name="remarks" label="Remarks">
-            <Input.TextArea rows={3} placeholder="Additional remarks (optional)" />
-          </Form.Item>
-        </Form>
-      </DraggableResizableModal>
+          </div>
+        </HrSheetFrame>
+      </HrSheet>
 
       {/* View Modal */}
       <DraggableResizableModal
@@ -680,18 +678,19 @@ const Regularizations: React.FC = () => {
       </DraggableResizableModal>
 
       {/* Decision Modal */}
-      <DraggableResizableModal
-        title={decisionTarget?.action === 'approve' ? 'Approve Regularization' : 'Reject Regularization'}
+      <HrSheet
+        document="Attendance Regularization"
+        name={decisionTarget?.action === 'approve' ? 'Approve Regularization' : 'Reject Regularization'}
         open={!!decisionTarget}
-        onCancel={() => setDecisionTarget(null)}
-        onOk={executeDecision}
-        okText={decisionTarget?.action === 'approve' ? 'Approve' : 'Reject'}
-        okButtonProps={{ danger: decisionTarget?.action === 'reject' }}
-        confirmLoading={decisionSaving}
-        width={440}
-        height={260}
+        onClose={() => setDecisionTarget(null)}
+        onSave={executeDecision}
+        saveText={decisionTarget?.action === 'approve' ? 'Approve' : 'Reject'}
+        danger={decisionTarget?.action === 'reject'}
+        saving={decisionSaving}
+        width={640}
+        height={400}
       >
-        <Form layout="vertical">
+        <HrSheetFrame>
           <Form.Item label="Decision Remarks">
             <Input.TextArea
               rows={3}
@@ -700,8 +699,8 @@ const Regularizations: React.FC = () => {
               placeholder="Optional remarks for this decision"
             />
           </Form.Item>
-        </Form>
-      </DraggableResizableModal>
+        </HrSheetFrame>
+      </HrSheet>
     </div>
   );
 };
