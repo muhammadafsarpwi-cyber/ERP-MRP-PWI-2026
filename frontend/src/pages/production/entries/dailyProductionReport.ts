@@ -324,6 +324,8 @@ export interface ReportRowSource {
   /** Downtime shown in the runtime column (hours + reason). */
   downtimeHours?: number | string;
   downtimeReasonText?: string | null;
+  /** The entry's stop lines. Some entries keep their reason only here. */
+  downtimes?: Array<{ reason?: string | null }> | null;
   /** Persisted running hours — fallback when the row has no shift plan. */
   runningHours?: number | string;
   /** Persisted overtime hours (the `OT (H)` column). Read by the canonical
@@ -544,6 +546,9 @@ export interface ReportLine {
   /** Live runtime summary replacing the static status word —
    *  `11.5 hrs Running (95.8%) / 0.5 hrs Breakdown - Wire jam`. */
   runtime: string;
+  /** Hours stopped, as shown in `runtime`, and the reasons recorded for them. */
+  downtime?: number;
+  downtimeReasons?: string[];
   remarks: string;
   uom: string;
   date: string;
@@ -1208,6 +1213,9 @@ export function buildDailyProductionReport(
       processScrapKg,
       nestedItems: nested,
       runtime: runtimeText(running, downShown, available, blank(row.downtimeReasonText)),
+      downtime: downShown,
+      downtimeReasons: (blank(row.downtimeReasonText) ? [row.downtimeReasonText] : (row.downtimes ?? []).map((d) => d.reason))
+        .map(blank).filter(Boolean),
       remarks: blank(row.remarks) || '—',
       uom,
       date: row.entryDate ? dayjs(row.entryDate).format('YYYY-MM-DD') : '',
@@ -2556,6 +2564,18 @@ function detailLines(lines: ReportLine[]): string[] {
   ].filter(Boolean);
 }
 
+/** Cartons packed per item code. Empty for every department except Spoke Packing. */
+function sectionItemCartons(section: ReportSection): Map<string, number> {
+  const cartons = new Map<string, number>();
+  for (const line of section.lines) {
+    for (const part of isMultiItemLine(line) ? nestedLinesOf(line) : [line]) {
+      const code = part.itemCode || part.item;
+      if (part.cartons != null) cartons.set(code, (cartons.get(code) ?? 0) + part.cartons);
+    }
+  }
+  return cartons;
+}
+
 /** One produced item: name, then its code and packing, then its quantities. */
 function itemLines(
   item: { name: string; notes: string[]; cartons?: number | null; quantity: string; kg: string },
@@ -2592,13 +2612,7 @@ export function buildDailyProductionWhatsApp(
     const kpis = executiveKpis(model);
     model.sections.forEach((section, s) => {
       const uoms = buildSectionItemUomMap(section, resolveSectionPrimaryUom(section));
-      const cartons = new Map<string, number>();
-      for (const line of section.lines) {
-        for (const part of isMultiItemLine(line) ? nestedLinesOf(line) : [line]) {
-          const code = part.itemCode || part.item;
-          if (part.cartons != null) cartons.set(code, (cartons.get(code) ?? 0) + part.cartons);
-        }
-      }
+      const cartons = sectionItemCartons(section);
       blocks.push([
         `*${section.name.toUpperCase()}*`,
         ...outputLines(section.lines),
@@ -2809,8 +2823,41 @@ function fixed2(value: number): string {
   });
 }
 
-/** Token value meaning "drop the whole template line this token sits on". */
-const OMIT_LINE = '\u0000OMIT_LINE\u0000';
+export interface DirectorSummaryOptions {
+  /** `executive` keeps the division and department totals and drops every item. */
+  mode?: 'full' | 'executive';
+  includeItems?: boolean;
+  includeRejection?: boolean;
+  includeHours?: boolean;
+}
+
+/** `Downtime: 1.5h (Wire jam)` and `Overtime: 2h`; hours that are zero are left out. */
+function hoursLines(lines: ReportLine[]): string[] {
+  const downtime = lines.reduce((sum, l) => sum + (l.downtime ?? 0), 0);
+  const overtime = lines.reduce((sum, l) => sum + l.ot, 0);
+  const reasons = [...new Set(lines.filter((l) => (l.downtime ?? 0) > 0)
+    .flatMap((l) => l.downtimeReasons ?? []))];
+  const more = reasons.length > 2 ? ` +${reasons.length - 2} more` : '';
+  return [
+    downtime > 0 ? `Downtime: ${formatNumber(downtime, 2)}h${reasons.length > 0 ? ` (${reasons.slice(0, 2).join(', ')}${more})` : ''}` : '',
+    overtime > 0 ? `Overtime: ${formatNumber(overtime, 2)}h` : '',
+  ].filter(Boolean);
+}
+
+/**
+ * Fits a department template to the chosen options. Saved templates carry no
+ * place for hours, so these go above the item list, and an item list with no
+ * items goes together with its heading.
+ */
+function directorDeptTemplate(template: string, hours: string[], hasItems: boolean): string {
+  const lines = template.split('\n');
+  const rows = lines.findIndex((l) => l.includes('{item_rows}'));
+  if (rows < 0) return [...lines, ...hours].join('\n');
+  const hasHeading = rows > 0 && /:[*_~\s]*$/.test(lines[rows - 1]) && !lines[rows - 1].includes('{');
+  const start = hasHeading ? rows - 1 : rows;
+  lines.splice(start, hasItems ? 0 : rows - start + 1, ...hours);
+  return lines.join('\n');
+}
 
 /**
  * Builds the concise Executive Department Summary WhatsApp message for Directors
@@ -2819,7 +2866,11 @@ const OMIT_LINE = '\u0000OMIT_LINE\u0000';
 export function buildDirectorSummaryWhatsApp(
   model: DailyProductionReport,
   customTemplates?: DirectorSummaryTemplateOptions,
+  options?: DirectorSummaryOptions,
 ): string {
+  const includeItems = options?.mode !== 'executive' && options?.includeItems !== false;
+  const includeRejection = options?.includeRejection !== false;
+  const includeHours = options?.includeHours !== false;
   const stored = getStoredDirectorSummaryTemplates();
   const mainTemplate = customTemplates?.mainTemplate?.trim() || stored.mainTemplate;
   const deptTemplate = customTemplates?.deptTemplate?.trim() || stored.deptTemplate;
@@ -2843,6 +2894,9 @@ export function buildDirectorSummaryWhatsApp(
      * override (22,500 /h × shift hours) is a report-side estimate, never a
      * configured target, so the Director message reads the pre-override value. */
     const target = section.lines.reduce((sum, l) => sum + (l.configuredTarget ?? l.target ?? 0), 0);
+    const cartons = section.lines.every((l) => l.cartons != null)
+      ? section.lines.reduce((sum, l) => sum + (l.cartons ?? 0), 0) : null;
+    const itemCartons = sectionItemCartons(section);
     const achievement = target > 0 ? (totals.actual / target) * 100 : null;
     const achText =
       achievement != null
@@ -2854,8 +2908,11 @@ export function buildDirectorSummaryWhatsApp(
     const rejKg = toNum(totals.rejectionKg);
     const hasRejQty = Math.round(rejQty * 100) !== 0;
     const hasRejKg = Math.round(rejKg * 100) !== 0;
-    let partRejection = OMIT_LINE;
-    if (isKg) {
+    // An empty figure drops its template line, see below.
+    let partRejection = '';
+    if (!includeRejection) {
+      // Turned off for this message.
+    } else if (isKg) {
       const kg = hasRejKg ? rejKg : rejQty;
       if (Math.round(kg * 100) !== 0) partRejection = `${fixed2(kg)} KG`;
     } else if (hasRejQty || hasRejKg) {
@@ -2866,35 +2923,57 @@ export function buildDirectorSummaryWhatsApp(
     }
 
     const scrapKg = toNum(totals.processScrapKg);
-    const processScrap = Math.round(scrapKg * 100) !== 0 ? `${fixed2(scrapKg)} KG` : OMIT_LINE;
+    const processScrap = includeRejection && Math.round(scrapKg * 100) !== 0 ? `${fixed2(scrapKg)} KG` : '';
 
     const itemRowLines: string[] = [];
-    for (const item of kpi.items) {
+    for (const item of includeItems ? kpi.items : []) {
       const qty = Number(String(item.actualPcs).replace(/,/g, ''));
       if (!(Number.isFinite(qty) && qty !== 0)) continue;
       const itemUom = itemUomMap.get(item.code) || deptUom;
       const name = stripItemCode(item.name || '', item.code) || item.code;
-      itemRowLines.push(`  ▪ ${name}: ${item.actualPcs} ${itemUom}`);
+      const packed = itemCartons.get(item.code);
+      itemRowLines.push(`  ▪ ${name}: *${packed != null ? `${quantityText(packed, 'CTN')} · ` : ''}${item.actualPcs} ${itemUom}*`);
     }
 
-    let tpl = deptTemplate;
+    let tpl = directorDeptTemplate(deptTemplate, includeHours ? hoursLines(section.lines) : [], itemRowLines.length > 0);
     if (!achText) tpl = tpl.replace(/\s*\(\s*\{achievement\}\s*\)/g, '');
+    /* A line made only of empty figures is dropped. One that also carries another
+     * figure stays, with a dash in the empty place. */
+    const empty = [partRejection ? '' : '{part_rejection}', processScrap ? '' : '{process_scrap}'];
+    tpl = tpl.split('\n').filter((line) => {
+      const figures = line.match(/\{\w+\}/g) ?? [];
+      return figures.length === 0 || !figures.every((f) => empty.includes(f));
+    }).join('\n');
     const block = applyTemplateTokens(tpl, {
       '{index}': String(position + 1),
       '{department}': kpi.name,
-      '{target}': target > 0 ? `${formatNumber(target, 2)} ${deptUom}` : '0',
-      '{actual}': `${kpi.actual} ${deptUom}`,
+      '{target}': target > 0
+        ? `${cartons != null ? `${quantityText(target / PIECES_PER_CARTON, 'CTN')} · ` : ''}${formatNumber(target, 2)} ${deptUom}` : '0',
+      '{actual}': `${cartons != null ? `${quantityText(cartons, 'CTN')} · ` : ''}${kpi.actual} ${deptUom}`,
       '{achievement}': achText,
-      '{part_rejection}': partRejection,
-      '{process_scrap}': processScrap,
-      '{item_rows}': itemRowLines.length > 0 ? itemRowLines.join('\n') : '  ▪ —',
-    })
-      .split('\n')
-      .filter((line) => !line.includes(OMIT_LINE))
-      .join('\n');
+      '{part_rejection}': partRejection || '—',
+      '{process_scrap}': processScrap || '—',
+      '{item_rows}': itemRowLines.join('\n'),
+    });
 
     deptBlocks.push(block);
   });
+
+  /* One department is its own total. Several are the stages of one flow, so a
+   * piece counts once at each stage it passed; the heading says so. */
+  if (ordered.length > 1) {
+    const all = ordered.flatMap(({ section }) => section.lines)
+      .map((l) => ({ ...l, target: l.configuredTarget ?? l.target }));
+    const rejectionKg = all.reduce((sum, l) => sum + (l.rejectionKg ?? 0), 0);
+    const scrapKg = all.reduce((sum, l) => sum + l.processScrapKg, 0);
+    deptBlocks.unshift([
+      '*DIVISION TOTALS (ALL STAGES)*',
+      ...outputLines(all),
+      includeRejection && Math.round(rejectionKg * 100) !== 0 ? `Part Rejection: ${fixed2(rejectionKg)} KG` : '',
+      includeRejection && Math.round(scrapKg * 100) !== 0 ? `Process Scrap: ${fixed2(scrapKg)} KG` : '',
+      ...(includeHours ? hoursLines(all) : []),
+    ].filter(Boolean).join('\n'));
+  }
 
   /* Through the shared renderer so {generated_by} becomes the signed-in
    * user's name (and {operator_name} resolves) exactly like every other

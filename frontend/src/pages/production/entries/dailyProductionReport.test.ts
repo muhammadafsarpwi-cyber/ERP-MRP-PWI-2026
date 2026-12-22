@@ -1551,6 +1551,46 @@ describe('buildDirectorSummaryWhatsApp', () => {
   });
 });
 
+describe('buildDirectorSummaryWhatsApp options', () => {
+  const model = () => buildDailyProductionReport([
+    makeRow({
+      department: { name: 'Straightener' }, machineNo: 'ST-01', uom: { code: 'PCS' }, targetQuantity: 1000,
+      actualQuantity: 900, scrapQuantity: 10, processScrapKg: 2.5, shift: { name: 'Shift A', plannedHours: 8 },
+      runningHours: 6.5, downtimeHours: 1.5, downtimeReasonText: 'Wire jam',
+    }),
+    makeRow({
+      department: { name: 'Spoke Packing' }, machine: null, machineNo: 'HAND-PACK', uom: { code: 'PCS' },
+      shift: { name: 'General Shift (D)', plannedHours: 8 }, targetQuantity: 180000, actualQuantity: 82080,
+      item: { itemCode: 'SPI-FG-SPK-006', name: 'Spoke 300X17', weightPerPiece: 0.0146 },
+    }),
+  ], opts());
+
+  it('shows division totals, cartons, scrap and downtime by default', () => {
+    const text = buildDirectorSummaryWhatsApp(model());
+    expect(text).toContain('*DIVISION TOTALS (ALL STAGES)*');
+    expect(text).toContain('Target: 125 CTN · 180,000 PCS');
+    expect(text).toContain('Actual: 57 CTN · 82,080 PCS (▼ 45.6%)');
+    expect(text).toContain('Spoke 300X17: *57 CTN · 82,080 PCS*');
+    expect(text).toContain('Downtime: 1.5h (Wire jam)');
+  });
+
+  it('drops whatever is turned off, with its heading', () => {
+    const text = buildDirectorSummaryWhatsApp(model(), undefined, { mode: 'executive', includeRejection: false, includeHours: false });
+    expect(text).not.toMatch(/Item Breakdown|Rejection|Scrap|Downtime|Overtime/);
+    expect(text).toContain('57 CTN');
+  });
+
+  it('keeps the other figures of a shared template line, and reads reasons from the stop lines', () => {
+    const m = buildDailyProductionReport([makeRow({
+      department: { name: 'Straightener' }, machineNo: 'ST-01', uom: { code: 'PCS' }, actualQuantity: 900,
+      shift: { name: 'Shift A', plannedHours: 8 }, downtimeHours: 2, downtimeReasonText: null, downtimes: [{ reason: 'Wire jam' }],
+    })], opts());
+    const text = buildDirectorSummaryWhatsApp(m, { deptTemplate: '{department}\nActual: {actual} | Rejection: {part_rejection}' }, { includeRejection: false });
+    expect(text).toContain('Actual: 900 PCS | Rejection: —');
+    expect(text).toContain('Downtime: 2h (Wire jam)');
+  });
+});
+
 describe('buildDirectorSummaryWhatsApp settings template integration', () => {
   afterEach(() => {
     window.localStorage.removeItem(PROD_DIR_SUMMARY_STORAGE_KEY);

@@ -26,10 +26,11 @@ export interface DailyProductionWhatsAppModalProps {
   reportModel: DailyProductionReport | null;
 }
 
-/** WhatsApp shows *text* as bold and _text_ as italic; the preview does the same. */
-function whatsAppPreview(text: string): React.ReactNode[] {
-  return text.split(/(\*[^*\n]+\*|(?<![A-Za-z0-9])_[^_\n]+_(?![A-Za-z0-9]))/g).map((part, i) => {
-    if (/^\*[^*]+\*$/.test(part)) return <strong key={i}>{part.slice(1, -1)}</strong>;
+/** WhatsApp shows *text* as bold and _text_ as italic; the preview does the same.
+ *  A mark inside a word, as in `CD-250*17`, is plain text. */
+export function whatsAppPreview(text: string): React.ReactNode[] {
+  return text.split(/((?<![A-Za-z0-9])\*(?=\S)[^\n]*?\S\*(?![A-Za-z0-9])|(?<![A-Za-z0-9])_[^_\n]+_(?![A-Za-z0-9]))/g).map((part, i) => {
+    if (/^\*.+\*$/.test(part)) return <strong key={i}>{part.slice(1, -1)}</strong>;
     if (/^_[^_]+_$/.test(part)) return <em key={i}>{part.slice(1, -1)}</em>;
     return part;
   });

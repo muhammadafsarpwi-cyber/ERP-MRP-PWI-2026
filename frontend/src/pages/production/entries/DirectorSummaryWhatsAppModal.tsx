@@ -1,13 +1,17 @@
 import React, { useState, useMemo } from 'react';
-import { Modal, Button, Input, Space, Tag, message, theme } from 'antd';
+import { Button, Input, Radio, Space, Switch, Tag, message, theme } from 'antd';
 import {
   WhatsAppOutlined,
   CopyOutlined,
   CheckOutlined,
   SendOutlined,
 } from '@ant-design/icons';
+import { DraggableResizableModal } from '../../../components/shared';
+import '../../../components/procurement/EngineeringSheetForm.css';
+import { whatsAppPreview } from './DailyProductionWhatsAppModal';
 import {
   DailyProductionReport,
+  DirectorSummaryOptions,
   buildDirectorSummaryWhatsApp,
 } from './dailyProductionReport';
 import {
@@ -30,11 +34,15 @@ export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModal
   const settingsVersion = useWhatsAppSettingsVersion();
   const [phone, setPhone] = useState('');
   const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState<NonNullable<DirectorSummaryOptions['mode']>>('full');
+  const [includeItems, setIncludeItems] = useState(true);
+  const [includeRejection, setIncludeRejection] = useState(true);
+  const [includeHours, setIncludeHours] = useState(true);
 
   const formattedText = useMemo(() => {
     if (!reportModel || !open) return '';
-    return buildDirectorSummaryWhatsApp(reportModel);
-  }, [reportModel, open, settingsVersion]);
+    return buildDirectorSummaryWhatsApp(reportModel, undefined, { mode, includeItems, includeRejection, includeHours });
+  }, [reportModel, open, mode, includeItems, includeRejection, includeHours, settingsVersion]);
 
   const cleanPhone = formatWhatsAppPhoneWithCountryCode(phone);
 
@@ -60,122 +68,131 @@ export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModal
 
   if (!reportModel) return null;
 
+  const label: React.CSSProperties = {
+    display: 'block', marginBottom: token.marginXS, fontSize: token.fontSizeSM, fontWeight: 600,
+    textTransform: 'uppercase', color: token.colorTextSecondary,
+  };
+  const formats: Array<{ value: typeof mode; name: string; help: string }> = [
+    { value: 'full', name: 'Full summary', help: 'Division totals, every department and its items' },
+    { value: 'executive', name: 'Executive summary', help: 'Division and department totals only' },
+  ];
+  const toggles = [
+    { name: 'Item breakdown', checked: mode === 'full' && includeItems, onChange: setIncludeItems, disabled: mode === 'executive' },
+    { name: 'Rejection & scrap', checked: includeRejection, onChange: setIncludeRejection },
+    { name: 'Downtime & overtime', checked: includeHours, onChange: setIncludeHours },
+  ];
+  const departments = reportModel.sections.length;
+
   return (
-    <Modal
+    <DraggableResizableModal
       open={open}
       onCancel={onClose}
-      width={700}
+      width={880}
+      height={760}
+      destroyOnHidden
+      minimizedTitle="Director WhatsApp Summary"
+      wrapClassName="engineering-sheet-window"
+      styles={{ wrapper: {
+        '--sheet-frame-fill': token.colorFillSecondary,
+        '--sheet-frame-border': token.colorBorder,
+        '--sheet-frame-surface': token.colorBgContainer,
+        '--sheet-frame-shadow': token.boxShadow,
+        '--sheet-inner-shadow': token.boxShadowSecondary,
+      } as React.CSSProperties }}
       title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            style={{
-              background: token.colorSuccessBg,
-              color: '#25D366',
-              border: `1px solid ${token.colorSuccessBorder}`,
-              width: 38,
-              height: 38,
-              borderRadius: '50%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 20,
-              flexShrink: 0,
-            }}
-          >
-            <WhatsAppOutlined />
+        <div className="sheet-title" style={{ lineHeight: 1.35, fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorTextHeading }}>
+            <WhatsAppOutlined style={{ marginInlineEnd: token.marginXS, color: token.colorSuccess }} />
+            Director WhatsApp Summary Preview
           </div>
-          <div>
-            <div style={{ fontWeight: 800, fontSize: 15.5, color: token.colorTextHeading }}>
-              Director WhatsApp Summary Preview
-            </div>
-            <div style={{ fontSize: 12, color: token.colorTextSecondary, fontWeight: 400 }}>
-              {reportModel.divisionName} &bull; {reportModel.dateLabel} &bull; {reportModel.sections.length} Department{reportModel.sections.length === 1 ? '' : 's'}
-            </div>
+          <div style={{ fontSize: token.fontSizeSM, fontWeight: 400, color: token.colorTextSecondary }}>
+            {reportModel.divisionName}, {reportModel.dateLabel.replace(/^Date:\s*/, '')}, {departments} department{departments === 1 ? '' : 's'}
           </div>
         </div>
       }
       footer={[
-        <Button key="close" onClick={onClose} style={{ borderRadius: 6 }}>
-          Close
-        </Button>,
+        <Button key="close" onClick={onClose}>Close</Button>,
         <Button
           key="copy"
           icon={copied ? <CheckOutlined style={{ color: token.colorSuccess }} /> : <CopyOutlined />}
           onClick={handleCopy}
-          style={{ fontWeight: 600, borderRadius: 6 }}
         >
-          {copied ? 'Copied!' : 'Copy Message'}
+          {copied ? 'Copied' : 'Copy to Clipboard'}
         </Button>,
-        <Button
-          key="send"
-          type="primary"
-          icon={<SendOutlined />}
-          onClick={handleOpenWhatsApp}
-          style={{
-            background: '#25D366',
-            borderColor: '#25D366',
-            color: '#ffffff',
-            fontWeight: 700,
-            borderRadius: 6,
-          }}
-        >
-          Open in WhatsApp
-        </Button>,
+        <Button key="send" type="primary" icon={<SendOutlined />} onClick={handleOpenWhatsApp}>Send via WhatsApp</Button>,
       ]}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 6 }}>
-        <div>
-          <label
-            style={{
-              display: 'block',
-              fontWeight: 700,
-              fontSize: 12.5,
-              marginBottom: 4,
-              color: token.colorText,
-            }}
-          >
-            Recipient WhatsApp Number (Optional)
-          </label>
-          <Input
-            placeholder="e.g. 923001234567 (with country code, no + or spaces) or leave blank to choose in WhatsApp"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            prefix={<WhatsAppOutlined style={{ color: '#25D366' }} />}
-            allowClear
-            style={{ borderRadius: 6 }}
-          />
-        </div>
-
-        <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <span style={{ fontWeight: 700, fontSize: 12.5, color: token.colorText }}>
-              Executive Department Summary Message
-            </span>
-            <Space size={6}>
-              <Tag color="blue">{reportModel.sections.length} Depts</Tag>
-              <Tag color="cyan">{formattedText.length} chars</Tag>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginLG }}>
+        <div style={{ flex: '1 1 300px', display: 'flex', flexDirection: 'column', gap: token.marginLG }}>
+          <div>
+            <span style={label}>Report format</span>
+            <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)}>
+              <Space direction="vertical" size={token.marginSM}>
+                {formats.map((format) => (
+                  <Radio key={format.value} value={format.value}>
+                    <span style={{ fontWeight: 600 }}>{format.name}</span>
+                    <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{format.help}</div>
+                  </Radio>
+                ))}
+              </Space>
+            </Radio.Group>
+          </div>
+          <div>
+            <span style={label}>Include</span>
+            <Space direction="vertical" size={token.marginSM}>
+              {toggles.map(({ name, ...toggle }) => (
+                <label key={name} style={{ color: toggle.disabled ? token.colorTextDisabled : token.colorText }}>
+                  <Switch size="small" {...toggle} style={{ marginInlineEnd: token.marginXS }} />
+                  {name}
+                </label>
+              ))}
             </Space>
           </div>
-          <div
-            style={{
-              background: 'var(--theme-surface-alt, #f8fafc)',
-              color: 'var(--theme-text, #0f172a)',
-              border: '1px solid var(--theme-border, #e2e8f0)',
-              padding: '14px 16px',
-              borderRadius: 8,
-              maxHeight: 420,
-              overflowY: 'auto',
-              fontFamily: 'Consolas, Monaco, "Courier New", monospace',
-              fontSize: 12.5,
-              lineHeight: 1.6,
-              whiteSpace: 'pre-wrap',
-            }}
-          >
-            {formattedText}
+          <div>
+            <label htmlFor="director-summary-whatsapp-number" style={label}>WhatsApp number (optional)</label>
+            <Input
+              id="director-summary-whatsapp-number"
+              placeholder="923001234567"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              allowClear
+            />
+            <div style={{ marginTop: token.marginXXS, fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+              Include the country code. Leave blank to choose a contact or group in WhatsApp.
+            </div>
+          </div>
+        </div>
+
+        <div style={{ flex: '1 1 380px', minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <span style={label}>Message preview</span>
+            <Tag style={{ marginInlineEnd: 0, fontVariantNumeric: 'tabular-nums' }}>
+              {formattedText.length.toLocaleString('en-US')} characters
+            </Tag>
+          </div>
+          {/* Phone width, so lines wrap here as they will in the chat. */}
+          <div style={{ padding: token.paddingSM, borderRadius: token.borderRadiusLG, background: token.colorFillTertiary }}>
+            <div
+              style={{
+                maxWidth: 380,
+                marginInlineStart: 'auto',
+                padding: token.paddingSM,
+                borderRadius: token.borderRadiusLG,
+                background: token.colorSuccessBg,
+                color: token.colorText,
+                fontSize: token.fontSize,
+                lineHeight: 1.5,
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {whatsAppPreview(formattedText)}
+            </div>
           </div>
         </div>
       </div>
-    </Modal>
+    </DraggableResizableModal>
   );
 };
 
