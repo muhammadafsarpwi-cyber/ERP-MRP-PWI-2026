@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Form, Modal, theme } from 'antd';
+import dayjs from 'dayjs';
 import './jobCardSheet.css';
 
 /** Role of a job card technician row that holds a typed name (external mechanic) instead of a master link. */
@@ -7,6 +8,9 @@ export const EXTERNAL_TECHNICIAN_ROLE = 'EXTERNAL';
 
 /** Display format for manually entered job card action times. */
 export const JOB_CARD_DATE_TIME_FORMAT = 'DD/MM/YYYY HH:mm';
+
+/** How far ahead of the current time an action time may be (keep in step with the backend job card service). */
+export const ACTION_TIME_FUTURE_TOLERANCE_MINUTES = 60;
 
 const userName = (u: any) => {
   if (!u) return '';
@@ -94,6 +98,34 @@ export function SheetFieldLabel({ children, required }: { children: React.ReactN
       color: token.colorTextSecondary, marginBottom: 6, lineHeight: 1.3,
     }}>
       {children}{required && <span style={{ color: token.colorError, marginInlineStart: 4 }} aria-hidden>*</span>}
+    </div>
+  );
+}
+
+/** Read-only opened / started timestamps shown above a completion time picker. */
+export function JobCardTimeReference({ openedAt, startedAt }: { openedAt?: string | null; startedAt?: string | null }) {
+  const { token } = theme.useToken();
+  const show = (iso: string | null | undefined, empty: string) => {
+    const d = iso ? dayjs(iso) : null;
+    return d?.isValid() ? d.format(JOB_CARD_DATE_TIME_FORMAT) : empty;
+  };
+  const badges = [
+    { label: 'Opened Date & Time', value: show(openedAt, 'Not recorded') },
+    { label: 'Started Date & Time', value: show(startedAt, 'Not started') },
+  ];
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
+      {badges.map((b) => (
+        <div key={b.label} style={{
+          flex: '1 1 200px', padding: '10px 14px', background: token.colorFillAlter,
+          border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadiusLG,
+        }}>
+          <SheetFieldLabel>{b.label}</SheetFieldLabel>
+          <div style={{ fontSize: 15, fontWeight: 700, color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>
+            {b.value}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

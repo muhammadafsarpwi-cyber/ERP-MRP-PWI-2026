@@ -86,8 +86,19 @@ export const ACTIVE_JOB_CARD_OVERRIDE_MARKER = 'An Administrator can open anothe
 const REQUEST_ONLY_STOCK_STATUSES = ['OUT_OF_STOCK', 'PENDING_PROCUREMENT'];
 /** Role of a job card technician row that holds a typed name (external mechanic) instead of a master link. */
 export const EXTERNAL_TECHNICIAN_ROLE = 'EXTERNAL';
-/** Allowed clock drift between the browser and the server for a manually entered action time. */
-const ACTION_TIME_FUTURE_TOLERANCE_MS = 15 * 60 * 1000;
+/** How far ahead of the server clock a manually entered action time may be (keep in step with the job card window). */
+const ACTION_TIME_FUTURE_TOLERANCE_MINUTES = 60;
+/** Action times are compared by whole minute, the precision of the date & time picker. */
+const toWholeMinute = (d: Date): number => Math.floor(d.getTime() / 60000);
+/** DD/MM/YYYY HH:mm PKT, for validation messages. */
+const formatActionTime = (d: Date): string => {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Karachi',
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')} PKT`;
+};
 
 @Injectable()
 export class MaintenanceJobCardService implements OnModuleInit {
@@ -3185,26 +3196,30 @@ export class MaintenanceJobCardService implements OnModuleInit {
     minDate?: Date | string | null,
     minLabel?: string,
   ): Date {
-    if (!raw || !String(raw).trim()) return new Date();
+    const min = minDate ? new Date(minDate) : null;
+    const validMin = min && !Number.isNaN(min.getTime()) ? min : null;
+    if (!raw || !String(raw).trim()) {
+      // The previous step may have been logged slightly ahead of the server clock.
+      const now = new Date();
+      return validMin && validMin.getTime() > now.getTime() ? validMin : now;
+    }
     const parsed = new Date(raw);
     if (Number.isNaN(parsed.getTime())) {
       throw new BadRequestException(`Invalid ${fieldLabel}`);
     }
-    if (parsed.getTime() > Date.now() + ACTION_TIME_FUTURE_TOLERANCE_MS) {
-      throw new BadRequestException(`${fieldLabel} cannot be in the future`);
+    if (toWholeMinute(parsed) > toWholeMinute(new Date()) + ACTION_TIME_FUTURE_TOLERANCE_MINUTES) {
+      throw new BadRequestException(
+        `${fieldLabel} (${formatActionTime(parsed)}) cannot be more than ${ACTION_TIME_FUTURE_TOLERANCE_MINUTES} minutes ahead of the current time.`,
+      );
     }
-    if (minDate) {
-      const min = new Date(minDate);
-      if (!Number.isNaN(min.getTime())) {
-        const parsedMin = Math.floor(parsed.getTime() / 60000);
-        const refMin = Math.floor(min.getTime() / 60000);
-        if (parsedMin < refMin) {
-          throw new BadRequestException(`${fieldLabel} cannot be earlier than ${minLabel || 'the previous timestamp'}`);
-        }
-        if (parsed.getTime() < min.getTime()) {
-          return new Date(min.getTime());
-        }
+    if (validMin) {
+      if (toWholeMinute(parsed) < toWholeMinute(validMin)) {
+        throw new BadRequestException(
+          `${fieldLabel} (${formatActionTime(parsed)}) cannot be earlier than ${minLabel || 'the previous step'} (${formatActionTime(validMin)}).`,
+        );
       }
+      // Same minute: keep the stored order exact down to the second.
+      if (parsed.getTime() < validMin.getTime()) return validMin;
     }
     return parsed;
   }

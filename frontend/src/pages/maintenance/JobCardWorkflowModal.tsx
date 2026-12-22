@@ -78,7 +78,9 @@ import { confirmJobCardCost } from './jobCardCost';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
 import {
+  ACTION_TIME_FUTURE_TOLERANCE_MINUTES,
   JOB_CARD_DATE_TIME_FORMAT,
+  JobCardTimeReference,
   completionClass,
   MAXIMIZED_SHEET_HEIGHT,
   SheetFieldLabel,
@@ -322,10 +324,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
   // Editable lifecycle Action Date & Time (defaults to current dayjs(), supports back-dating)
   const [actionDateTime, setActionDateTime] = useState<Dayjs | null>(() => dayjs());
+  const actionTimeEditedRef = useRef(false);
   useEffect(() => {
-    if (open) {
-      setActionDateTime(dayjs());
-    }
+    actionTimeEditedRef.current = false;
   }, [open, currentMode, selectedCardId]);
 
   const minAllowedDateInfo = useMemo(() => {
@@ -347,10 +348,20 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     return null;
   }, [activeCard, currentMode]);
 
+  // Default to now, or to the previous step when that was logged slightly ahead of the clock.
+  const minAllowedMs = minAllowedDateInfo?.date.valueOf();
+  useEffect(() => {
+    if (!open || actionTimeEditedRef.current) return;
+    const now = dayjs();
+    setActionDateTime(minAllowedMs !== undefined && minAllowedMs > now.valueOf() ? dayjs(minAllowedMs) : now);
+  }, [open, currentMode, selectedCardId, minAllowedMs]);
+
   const actionDateTimeError = useMemo(() => {
     if (!['start', 'close', 'rework', 'review'].includes(currentMode)) return '';
     if (!actionDateTime || !actionDateTime.isValid()) return 'Date & Time is required.';
-    if (actionDateTime.isAfter(dayjs().add(15, 'minute'), 'minute')) return 'Date & Time cannot be in the future.';
+    if (actionDateTime.isAfter(dayjs().add(ACTION_TIME_FUTURE_TOLERANCE_MINUTES, 'minute'), 'minute')) {
+      return `Date & Time cannot be more than ${ACTION_TIME_FUTURE_TOLERANCE_MINUTES} minutes ahead of the current time.`;
+    }
     if (minAllowedDateInfo && actionDateTime.isBefore(minAllowedDateInfo.date, 'minute')) {
       const fieldLabel =
         currentMode === 'start'
@@ -379,12 +390,15 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         needConfirm={false}
         style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
         value={actionDateTime}
-        onChange={(val) => setActionDateTime(val)}
+        onChange={(val) => {
+          actionTimeEditedRef.current = true;
+          setActionDateTime(val);
+        }}
         disabledDate={(current) =>
           Boolean(
             current &&
               ((minAllowedDateInfo && current.isBefore(minAllowedDateInfo.date.startOf('day'))) ||
-                current.isAfter(dayjs().endOf('day'))),
+                current.isAfter(dayjs().add(ACTION_TIME_FUTURE_TOLERANCE_MINUTES, 'minute').endOf('day'))),
           )
         }
         status={actionDateTimeError ? 'error' : undefined}
@@ -3894,6 +3908,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <h5 className="erp-jc-section-title">Completion Time, Diagnosis &amp; Corrective Action</h5>
                         </div>
 
+                        <JobCardTimeReference
+                          openedAt={activeCard?.requestedAt || activeCard?.createdAt}
+                          startedAt={activeCard?.startedAt}
+                        />
                         {renderActionDateTimeField('Completion / Close Date & Time')}
 
                         <div className="jc-field-pair">
@@ -4185,6 +4203,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <h5 className="erp-jc-section-title">Rework Completion Time, Diagnosis &amp; Corrective Actions</h5>
                         </div>
 
+                        <JobCardTimeReference
+                          openedAt={activeCard?.requestedAt || activeCard?.createdAt}
+                          startedAt={activeCard?.startedAt}
+                        />
                         {renderActionDateTimeField('Rework Completion Date & Time')}
 
                         <div className="jc-field-pair">
