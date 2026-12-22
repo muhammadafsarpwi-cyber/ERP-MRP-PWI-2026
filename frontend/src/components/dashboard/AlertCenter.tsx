@@ -1,91 +1,60 @@
 import React from 'react';
-import { Badge } from 'antd';
-import {
-  AlertOutlined, CheckCircleOutlined, CloseCircleOutlined, InfoCircleOutlined, RightOutlined,
-  WarningOutlined,
-} from '@ant-design/icons';
+import { CloseCircleOutlined, InfoCircleOutlined, WarningOutlined } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import { EmptyState, SectionCard, SkeletonRows } from './dashboardShared';
 import type { AlertItem } from '../../services/dashboardService';
-import { useNavigate } from 'react-router-dom';
 
 interface AlertCenterProps {
   alerts: AlertItem[];
   loading: boolean;
 }
 
-const severityIcon = (severity: AlertItem['severity']): React.ReactNode => {
-  if (severity === 'error') return <CloseCircleOutlined />;
-  if (severity === 'warning') return <WarningOutlined />;
-  return <InfoCircleOutlined />;
+const ICON: Record<AlertItem['severity'], React.ReactNode> = {
+  error: <CloseCircleOutlined className="dh-error" aria-label="Critical" />,
+  warning: <WarningOutlined className="dh-warning" aria-label="Warning" />,
+  info: <InfoCircleOutlined className="dh-muted" aria-label="Information" />,
+};
+
+/** "1 Machine(s) Not Active" → "1 machine not active" */
+const plainTitle = (title: string): string => {
+  const one = /^1\b/.test(title);
+  return title.replace(/\(s\)/g, one ? '' : 's').toLowerCase().replace(/^(\D)/, (c) => c.toUpperCase());
 };
 
 const AlertCenter: React.FC<AlertCenterProps> = ({ alerts, loading }) => {
   const navigate = useNavigate();
   const critical = alerts.filter((a) => a.severity === 'error').length;
   const warning = alerts.filter((a) => a.severity === 'warning').length;
-
-  if (loading && alerts.length === 0) {
-    return (
-      <SectionCard icon={<AlertOutlined />} title="Alerts" subtitle="Operational exceptions">
-        <SkeletonRows rows={5} />
-      </SectionCard>
-    );
-  }
+  const subtitle = [critical > 0 && `${critical} critical`, warning > 0 && `${warning} warning`].filter(Boolean).join(' · ');
 
   return (
-    <SectionCard
-      icon={<AlertOutlined />}
-      title="Alerts"
-      subtitle="Operational exceptions"
-      extra={
-        alerts.length > 0 ? (
-          <span className="erp-alert-summary">
-            {critical > 0 && <span className="erp-alert-summary__chip erp-alert-summary__chip--error">{critical} Critical</span>}
-            {warning > 0 && <span className="erp-alert-summary__chip erp-alert-summary__chip--warning">{warning} Warning</span>}
-          </span>
-        ) : (
-          <span className="erp-alert-summary__clear">
-            <CheckCircleOutlined aria-hidden="true" /> All Clear
-          </span>
-        )
-      }
-    >
-      {alerts.length > 0 ? (
-        <div className="erp-alert-list">
-          {alerts.slice(0, 10).map((alert, idx) => (
-            <div
-              key={`${alert.title}-${idx}`}
-              className={`erp-alert-row${alert.link ? ' erp-alert-row--link' : ''}`}
-              onClick={() => alert.link && navigate(alert.link)}
-              onKeyDown={(e) => {
-                if ((e.key === 'Enter' || e.key === ' ') && alert.link) navigate(alert.link);
-              }}
-              role={alert.link ? 'button' : undefined}
-              tabIndex={alert.link ? 0 : undefined}
-              aria-label={alert.title}
-            >
-              <span className={`erp-alert-row__icon erp-alert-row__icon--${alert.severity}`} aria-hidden="true">
-                {severityIcon(alert.severity)}
-              </span>
-              <div className="erp-alert-row__body">
-                <div className="erp-alert-row__title">{alert.title}</div>
-                {alert.description && <div className="erp-alert-row__desc">{alert.description}</div>}
-              </div>
-              <div className="erp-alert-row__meta">
-                {alert.count && alert.count > 1 && (
-                  <Badge count={alert.count} size="small" showZero={false} className="erp-alert-row__badge" />
-                )}
-                {alert.link && <RightOutlined className="erp-alert-row__arrow" aria-hidden="true" />}
-              </div>
-            </div>
-          ))}
-        </div>
+    <SectionCard title="Alerts" subtitle={subtitle || undefined}>
+      {loading && alerts.length === 0 ? (
+        <SkeletonRows rows={5} />
+      ) : alerts.length === 0 ? (
+        <EmptyState title="No open alerts" />
       ) : (
-        <EmptyState
-          icon={<CheckCircleOutlined />}
-          title="ALL CLEAR"
-          desc="No active exceptions — all systems nominal"
-        />
+        <ul className="dh-rows">
+          {alerts.slice(0, 10).map((alert, i) => {
+            const body = (
+              <>
+                {ICON[alert.severity] ?? ICON.info}
+                <span className="dh-row__main">
+                  <strong title={plainTitle(alert.title)}>{plainTitle(alert.title)}</strong>
+                  {alert.description && <span className="dh-muted" title={alert.description}>{alert.description}</span>}
+                </span>
+              </>
+            );
+            const link = alert.link;
+            return (
+              <li key={`${alert.title}-${i}`}>
+                {link
+                  ? <button type="button" className="dh-row" onClick={() => navigate(link)}>{body}</button>
+                  : <div className="dh-row">{body}</div>}
+              </li>
+            );
+          })}
+        </ul>
       )}
     </SectionCard>
   );

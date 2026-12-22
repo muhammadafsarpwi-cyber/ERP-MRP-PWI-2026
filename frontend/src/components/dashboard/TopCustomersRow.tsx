@@ -1,17 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Button, Tooltip, Progress, Spin, theme } from 'antd';
-import {
-  RightOutlined,
-  TrophyOutlined,
-  ShoppingCartOutlined,
-  InboxOutlined,
-} from '@ant-design/icons';
+import { Button, Spin } from 'antd';
+import { RightOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { DateRangePreset, dateRangePresetToFilters } from './dashboardShared';
 import { getFiscalQuarterFromIso, getFiscalYearFromIso } from '../../utils/fiscalYear';
+import { fmtFigure, fmtInt, ThinBar } from './dashboardHomeUi';
+import { joinQuantities } from '../../utils/quantityUnits';
 import dashboardService, {
   DashboardFilters,
+  DashboardOrderLoadByUnit,
   DashboardTopCustomersResponse,
 } from '../../services/dashboardService';
 
@@ -23,23 +21,17 @@ export interface CustomerSalesItem {
   cartons: number;
   sharePct: number;
   rank: number;
-  tag: string;
-  color: string;
-  accentBg: string;
+  /** Unit of `salesGross`: GRS, M or KG. */
+  unit: string;
+  otherUnits: Array<{ unit: string; quantity: number }>;
 }
 
+/** Order load per unit, main unit first. Units are never added together. */
 export interface PeriodSummaryData {
-  priorOpenPendingGross: number;
   priorOpenOrdersCount: number;
-  periodNewOrdersGross: number;
   periodNewOrdersCount: number;
-  totalOrderedGross: number;
-  totalSoldGross: number;
-  totalSoldCartons: number;
-  remainingBalanceGross: number;
   remainingPct: number;
-  fulfillmentPct: number;
-  ordersCount: number;
+  units: DashboardOrderLoadByUnit[];
 }
 
 interface TopCustomersRowProps {
@@ -66,24 +58,11 @@ const SHORT_MONTHS = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
-const RANK_STYLES = [
-  { color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.14)', tag: '#1 Top Volume' },
-  { color: '#06b6d4', bg: 'rgba(6, 182, 212, 0.14)', tag: '#2 Volume Partner' },
-  { color: '#10b981', bg: 'rgba(16, 185, 129, 0.14)', tag: '#3 OEM Partner' },
-];
-
 const EMPTY_PERIOD_SUMMARY: PeriodSummaryData = {
-  priorOpenPendingGross: 0,
   priorOpenOrdersCount: 0,
-  periodNewOrdersGross: 0,
   periodNewOrdersCount: 0,
-  totalOrderedGross: 0,
-  totalSoldGross: 0,
-  totalSoldCartons: 0,
-  remainingBalanceGross: 0,
   remainingPct: 0,
-  fulfillmentPct: 0,
-  ordersCount: 0,
+  units: [],
 };
 
 function parseIsoParts(iso?: string | null): { year: number; month: number; day: number } | null {
@@ -218,7 +197,6 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
   onOpenCustomer,
 }) => {
   const navigate = useNavigate();
-  const { token } = theme.useToken();
 
   const [liveCustomers, setLiveCustomers] = useState<CustomerSalesItem[]>([]);
   const [periodSummary, setPeriodSummary] = useState<PeriodSummaryData>(EMPTY_PERIOD_SUMMARY);
@@ -254,35 +232,32 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
 
     const applyPayload = (data: DashboardTopCustomersResponse) => {
       const s = data.summary;
+      const mainUnit = s?.unit || 'GRS';
       setPeriodSummary({
-        priorOpenPendingGross: Number(s?.priorOpenPendingGross || 0),
         priorOpenOrdersCount: Number(s?.priorOpenOrdersCount || 0),
-        periodNewOrdersGross: Number(s?.periodNewOrdersGross || 0),
         periodNewOrdersCount: Number(s?.periodNewOrdersCount || 0),
-        totalOrderedGross: Number(s?.totalOrderLoadGross || 0),
-        totalSoldGross: Number(s?.totalSoldGross || 0),
-        totalSoldCartons: Number(s?.totalSoldCartons || 0),
-        remainingBalanceGross: Number(s?.remainingBalanceGross || 0),
         remainingPct: Number(s?.remainingPct || 0),
-        fulfillmentPct: Number(s?.fulfillmentPct || 0),
-        ordersCount: Number(s?.committedOrdersCount || 0),
+        units: s?.byUnit?.length ? s.byUnit : [{
+          unit: mainUnit,
+          priorOpenPending: Number(s?.priorOpenPendingGross || 0),
+          periodNewOrders: Number(s?.periodNewOrdersGross || 0),
+          totalOrderLoad: Number(s?.totalOrderLoadGross || 0),
+          totalSold: Number(s?.totalSoldGross || 0),
+          remainingBalance: Number(s?.remainingBalanceGross || 0),
+        }],
       });
 
-      const formatted: CustomerSalesItem[] = (data.topCustomers || []).slice(0, 3).map((c, idx) => {
-        const style = RANK_STYLES[idx] || RANK_STYLES[2];
-        return {
-          id: c.id,
-          name: c.name,
-          code: c.code || `CUS-${String(idx + 1).padStart(3, '0')}`,
-          salesGross: Number(c.salesGross || 0),
-          cartons: Number(c.cartons || 0),
-          sharePct: Number(c.sharePct || 0),
-          rank: Number(c.rank || idx + 1),
-          tag: style.tag,
-          color: style.color,
-          accentBg: style.bg,
-        };
-      });
+      const formatted: CustomerSalesItem[] = (data.topCustomers || []).slice(0, 3).map((c, idx) => ({
+        id: c.id,
+        name: c.name,
+        code: c.code || '',
+        salesGross: Number(c.salesGross || 0),
+        cartons: Number(c.cartons || 0),
+        sharePct: Number(c.sharePct || 0),
+        rank: Number(c.rank || idx + 1),
+        unit: c.unit ?? mainUnit,
+        otherUnits: c.otherUnits ?? [],
+      }));
       setLiveCustomers(formatted);
     };
 
@@ -354,385 +329,81 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
     }
   };
 
-  const formatInt = (v: number) => Math.round(Number(v || 0)).toLocaleString();
-  const headingColor = `var(--theme-heading, ${token.colorText})`;
-  const mutedColor = `var(--theme-text-muted, ${token.colorTextSecondary})`;
-  const surfaceBg = `var(--theme-surface, ${token.colorBgContainer})`;
-  const surfaceAltBg = `var(--theme-surface-alt, ${token.colorFillAlter})`;
-  const borderColor = `var(--theme-border, ${token.colorBorderSecondary})`;
-  const borderStrongColor = `var(--theme-border-strong, ${token.colorBorder})`;
+  const loads = periodSummary.units;
+  /** Share of everything sold in the customer's unit, not only of the top three. */
+  const shareOf = (c: CustomerSalesItem): number => {
+    const sold = loads.find((u) => u.unit === c.unit)?.totalSold ?? 0;
+    return sold > 0 ? Math.min(100, (c.salesGross / sold) * 100) : 0;
+  };
 
   return (
-    <div className="erp-dashboard-top-customers-wrapper" style={{ marginBottom: 16 }}>
-      {/* Header with Dynamic Date Preset Title & Active Division Badge */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 8,
-          marginBottom: 10,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <TrophyOutlined style={{ color: '#f59e0b', fontSize: 16 }} />
-          <span style={{ fontSize: 15, fontWeight: 700, color: headingColor }}>
-            {rowTitle}
-          </span>
-          <span
-            data-testid="top-customers-period-badge"
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              color: mutedColor,
-              background: surfaceAltBg,
-              padding: '2px 9px',
-              borderRadius: 12,
-              border: `1px solid ${borderColor}`,
-            }}
-          >
-            {rowSubLabel}
-          </span>
-          <span
-            data-testid="top-customers-division-badge"
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              color: `var(--theme-primary, ${token.colorPrimary})`,
-              background: `var(--theme-accent-soft, ${token.colorPrimaryBg})`,
-              padding: '2px 9px',
-              borderRadius: 12,
-              border: `1px solid ${borderColor}`,
-            }}
-          >
-            {divisionLabel || 'All Divisions'}
-          </span>
-          {isLoading && <Spin size="small" />}
-        </div>
-
-        <Button
-          type="link"
-          size="small"
-          onClick={handleViewAll}
-          style={{ fontSize: 12, color: mutedColor, fontWeight: 600, padding: 0 }}
-        >
-          View all <RightOutlined style={{ fontSize: 10 }} />
+    <section className="dh-customers">
+      <div className="dh-customers__head">
+        <h2>{rowTitle}</h2>
+        <span data-testid="top-customers-period-badge">{rowSubLabel}</span>
+        <span data-testid="top-customers-division-badge">{divisionLabel || 'All Divisions'}</span>
+        {isLoading && <Spin size="small" />}
+        <Button type="link" size="small" className="dh-link" onClick={handleViewAll}>
+          View All <RightOutlined />
         </Button>
       </div>
 
-      {/* Grid: 1 Total Order Load Card + Top 3 Customer Cards */}
-      <div
-        className="erp-dashboard-top-row-grid"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-          gap: 12,
-        }}
-      >
-        {/* Card 1: Total Order Load (Prior Open Pending + Period New Orders vs Sold & Remaining %) */}
-        <div
-          data-testid="total-order-load-card"
-          onClick={handleViewAll}
-          style={{
-            background: surfaceBg,
-            backgroundImage: 'linear-gradient(135deg, rgba(14, 165, 233, 0.08) 0%, rgba(99, 102, 241, 0.08) 100%)',
-            border: '1px solid rgba(14, 165, 233, 0.30)',
-            borderRadius: 12,
-            padding: '12px 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            cursor: 'pointer',
-            boxShadow: '0 1px 3px 0 rgba(0, 0, 0, 0.05)',
-            transition: 'all 0.18s cubic-bezier(0.4, 0, 0.2, 1)',
-            minWidth: 0,
-          }}
-          onMouseEnter={(e) => {
-            (e.currentTarget as HTMLElement).style.borderColor = '#0ea5e9';
-            (e.currentTarget as HTMLElement).style.boxShadow = '0 6px 14px -2px rgba(14, 165, 233, 0.2)';
-            (e.currentTarget as HTMLElement).style.transform = 'translateY(-1px)';
-          }}
-          onMouseLeave={(e) => {
-            (e.currentTarget as HTMLElement).style.borderColor = 'rgba(14, 165, 233, 0.30)';
-            (e.currentTarget as HTMLElement).style.boxShadow = '0 1px 3px 0 rgba(0, 0, 0, 0.05)';
-            (e.currentTarget as HTMLElement).style.transform = 'translateY(0)';
-          }}
-        >
-          {/* Icon & Order Load Metrics */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-            <div
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: 10,
-                background: 'rgba(14, 165, 233, 0.16)',
-                color: '#0284c7',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: 21,
-                flexShrink: 0,
-              }}
+      <div className="dh-customers__grid">
+        <button type="button" data-testid="total-order-load-card" className="dh-tile dh-tile--wide" onClick={handleViewAll}>
+          <span className="dh-tile__top">
+            <span className="dh-label">Total Order Load</span>
+            {loads.length < 2 && (
+              <span className="dh-tile__share"><strong>{fmtFigure(periodSummary.remainingPct)}%</strong> <span>Remaining</span></span>
+            )}
+          </span>
+          {loads.map((u) => (
+            <span
+              key={u.unit}
+              className="dh-load"
+              title={`${periodSummary.priorOpenOrdersCount} orders open before this period and ${periodSummary.periodNewOrdersCount} new orders`}
             >
-              <ShoppingCartOutlined />
-            </div>
+              <span className="dh-load__figures">
+                <strong>Ord: {fmtInt(u.totalOrderLoad)} {u.unit}</strong>
+                <span>Sold: {fmtInt(u.totalSold)} {u.unit}</span>
+                <span>Bal: {fmtInt(u.remainingBalance)} {u.unit}</span>
+              </span>
+              <ThinBar pct={u.totalOrderLoad > 0 ? (u.totalSold / u.totalOrderLoad) * 100 : 0} />
+              <span className="dh-muted">Prior: {fmtInt(u.priorOpenPending)} + New: {fmtInt(u.periodNewOrders)} {u.unit}</span>
+            </span>
+          ))}
+        </button>
 
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 700,
-                  color: headingColor,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                Total Order Load
-              </div>
-
-              <Tooltip
-                title={`${periodSummary.priorOpenOrdersCount} prior open orders (${formatInt(periodSummary.priorOpenPendingGross)} GRS) + ${periodSummary.periodNewOrdersCount} new orders in range (${formatInt(periodSummary.periodNewOrdersGross)} GRS)`}
-              >
-                <div
-                  style={{
-                    fontSize: 11,
-                    color: mutedColor,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  Prior: {formatInt(periodSummary.priorOpenPendingGross)} + New: {formatInt(periodSummary.periodNewOrdersGross)} GRS
-                </div>
-              </Tooltip>
-
-              {/* Ord / Sold / Bal */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '2px 6px',
-                  marginTop: 4,
-                }}
-              >
-                <Tooltip title={`Total Order Load (Prior Open Pending + Period New Orders): ${formatInt(periodSummary.totalOrderedGross)} GRS`}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: headingColor }}>
-                    Ord: {formatInt(periodSummary.totalOrderedGross)} GRS
-                  </span>
-                </Tooltip>
-                <span style={{ fontSize: 10, color: mutedColor }}>·</span>
-                <Tooltip title={`Dispatched / Sold in Selected Period: ${formatInt(periodSummary.totalSoldGross)} GRS (${formatInt(periodSummary.totalSoldCartons)} CTN)`}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#10b981' }}>
-                    Sold: {formatInt(periodSummary.totalSoldGross)} GRS
-                  </span>
-                </Tooltip>
-                <span style={{ fontSize: 10, color: mutedColor }}>·</span>
-                <Tooltip title={`Remaining Open Balance = Total Order Load − Dispatched: ${formatInt(periodSummary.remainingBalanceGross)} GRS`}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#f59e0b' }}>
-                    Bal: {formatInt(periodSummary.remainingBalanceGross)} GRS
-                  </span>
-                </Tooltip>
-              </div>
-            </div>
-          </div>
-
-          {/* Remaining Balance % Ring */}
-          <div style={{ flexShrink: 0, textAlign: 'center' }}>
-            <Tooltip
-              title={`Remaining Balance: ${formatInt(periodSummary.remainingBalanceGross)} GRS (${periodSummary.remainingPct}% of ${formatInt(periodSummary.totalOrderedGross)} GRS Total Order Load)`}
-            >
-              <Progress
-                type="circle"
-                percent={periodSummary.remainingPct}
-                size={60}
-                strokeWidth={7}
-                strokeColor="#f59e0b"
-                trailColor={surfaceAltBg}
-                format={(p) => (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.05 }}>
-                    <span style={{ fontSize: 12, fontWeight: 800, color: headingColor }}>
-                      {p}%
-                    </span>
-                    <span style={{ fontSize: 8.5, fontWeight: 600, color: mutedColor }}>
-                      Remaining
-                    </span>
-                  </div>
-                )}
-              />
-            </Tooltip>
-          </div>
-        </div>
-
-        {/* Cards 2, 3, 4: Top 3 Customers by Sales Volume (or clean empty state when zero) */}
         {displayList.length === 0 ? (
-          <div
-            data-testid="top-customers-empty-card"
-            style={{
-              background: surfaceBg,
-              border: `1px dashed ${borderColor}`,
-              borderRadius: 12,
-              padding: '12px 16px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 12,
-              gridColumn: 'span 2',
-              minHeight: 78,
-            }}
-          >
-            <div
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 10,
-                background: surfaceAltBg,
-                color: mutedColor,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: 18,
-                flexShrink: 0,
-              }}
-            >
-              <InboxOutlined />
-            </div>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 700, color: headingColor }}>
-                No Customer Dispatches in Selected Scope
-              </div>
-              <div style={{ fontSize: 11.5, color: mutedColor }}>
-                No confirmed shipments found for {divisionLabel || 'All Divisions'} during {rowSubLabel}.
-              </div>
-            </div>
+          <div data-testid="top-customers-empty-card" className="dh-tile dh-tile--empty">
+            <strong>{isLoading ? 'Loading dispatches' : 'No customer dispatches in this selection'}</strong>
+            {!isLoading && (
+              <span className="dh-muted">No confirmed shipments for {divisionLabel || 'All Divisions'} in this period</span>
+            )}
           </div>
         ) : (
           displayList.slice(0, 3).map((item, idx) => (
-            <div
+            <button
               key={item.id || idx}
+              type="button"
               data-testid={`top-customer-card-${idx + 1}`}
+              className="dh-tile"
               onClick={() => handleCardClick(item)}
-              style={{
-                background: surfaceBg,
-                border: `1px solid ${borderColor}`,
-                borderRadius: 12,
-                padding: '12px 14px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                cursor: 'pointer',
-                boxShadow: '0 1px 3px 0 rgba(0, 0, 0, 0.05)',
-                transition: 'all 0.18s cubic-bezier(0.4, 0, 0.2, 1)',
-                minWidth: 0,
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLElement).style.borderColor = borderStrongColor;
-                (e.currentTarget as HTMLElement).style.boxShadow = '0 6px 12px -2px rgba(0, 0, 0, 0.08)';
-                (e.currentTarget as HTMLElement).style.transform = 'translateY(-1px)';
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLElement).style.borderColor = borderColor;
-                (e.currentTarget as HTMLElement).style.boxShadow = '0 1px 3px 0 rgba(0, 0, 0, 0.05)';
-                (e.currentTarget as HTMLElement).style.transform = 'translateY(0)';
-              }}
             >
-              {/* Customer Avatar & Sales Details */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                <div
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 10,
-                    background: item.accentBg || 'rgba(14, 165, 233, 0.12)',
-                    color: item.color || '#0ea5e9',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: 20,
-                    flexShrink: 0,
-                    fontWeight: 800,
-                  }}
-                >
-                  {item.rank === 1 ? '🥇' : item.rank === 2 ? '🥈' : '🥉'}
-                </div>
-
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 700,
-                      color: headingColor,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                    title={item.name}
-                  >
-                    {item.name}
-                  </div>
-
-                  <div style={{ fontSize: 11, color: mutedColor, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span>{item.code}</span>
-                    {item.tag && (
-                      <span
-                        style={{
-                          fontSize: 9.5,
-                          fontWeight: 700,
-                          color: item.color,
-                          background: item.accentBg,
-                          padding: '1px 5px',
-                          borderRadius: 4,
-                        }}
-                      >
-                        {item.tag}
-                      </span>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'nowrap' }}>
-                    <Tooltip title={`Actual Total Sales / Dispatched in ${rowSubLabel}`}>
-                      <span style={{ fontSize: 11, fontWeight: 700, color: '#10b981' }}>
-                        {formatInt(item.salesGross)} GRS sold
-                      </span>
-                    </Tooltip>
-                    {item.cartons > 0 && (
-                      <>
-                        <span style={{ fontSize: 10, color: mutedColor }}>·</span>
-                        <span style={{ fontSize: 10, color: mutedColor }}>
-                          {formatInt(item.cartons)} CTN
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Circular Share Ring */}
-              <div style={{ flexShrink: 0, textAlign: 'center' }}>
-                <Tooltip title={`${item.name} contributed ${item.sharePct}% of top sales volume in ${rowSubLabel}`}>
-                  <Progress
-                    type="circle"
-                    percent={item.sharePct}
-                    size={46}
-                    strokeWidth={8}
-                    strokeColor={item.color}
-                    trailColor={surfaceAltBg}
-                    format={(p) => (
-                      <span style={{ fontSize: 11, fontWeight: 700, color: headingColor }}>
-                        {p}%
-                      </span>
-                    )}
-                  />
-                </Tooltip>
-              </div>
-            </div>
+              <span className="dh-label">No. {item.rank}{item.code ? ` · ${item.code}` : ''}</span>
+              <span className="dh-tile__name" title={item.name}>{item.name}</span>
+              <span className="dh-figure dh-figure--next">{fmtInt(item.salesGross)} <small>{item.unit} sold</small></span>
+              <span className="dh-muted">
+                {[
+                  item.unit === 'GRS' && item.cartons > 0 && `${fmtInt(item.cartons)} CTN`,
+                  item.otherUnits.length > 0 && joinQuantities(item.otherUnits),
+                  shareOf(item) > 0 && `${fmtFigure(shareOf(item))}% of sold`,
+                ].filter(Boolean).join(' · ')}
+              </span>
+            </button>
           ))
         )}
       </div>
-    </div>
+    </section>
   );
 };
 

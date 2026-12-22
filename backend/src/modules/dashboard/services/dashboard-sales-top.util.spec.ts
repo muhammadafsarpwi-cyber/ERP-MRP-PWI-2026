@@ -321,4 +321,69 @@ describe('buildDashboardOrderLoadAndTopCustomers', () => {
     expect(spiRes.summary.remainingBalanceGross).toBe(70);
     expect(spiRes.summary.remainingPct).toBe(70);
   });
+
+  it('keeps Control Cable metres as M, with no cartons', () => {
+    const res = buildDashboardOrderLoadAndTopCustomers({
+      orderRows: [
+        makeOrderRow({ order_id: 'so-ccd', order_number: 'SOC-2026-05900', division_id: DIV_CCD, order_date: '2026-11-01', uom_code: 'M', ordered_qty: 50000 }),
+      ],
+      deliveryRows: [
+        makeDeliveryRow({
+          hdr_order_id: 'so-ccd', hdr_soc_number: 'SOC-2026-05900', hdr_division_id: DIV_CCD, item_division_id: DIV_CCD,
+          line_description: 'Cable [SOC: SOC-2026-05900]', uom_code: 'MTR', line_qty: 20000,
+        }),
+      ],
+      dateFrom: '2026-11-01',
+      dateTo: '2026-11-30',
+      divisionId: DIV_CCD,
+    });
+
+    expect(res.summary).toMatchObject({
+      unit: 'M', totalOrderLoadGross: 50000, totalSoldGross: 20000, remainingBalanceGross: 30000, remainingPct: 60, totalSoldCartons: 0,
+    });
+    expect(res.topCustomers[0]).toMatchObject({ unit: 'M', salesGross: 20000, cartons: 0 });
+  });
+
+  it('counts cartons at each item pack size, 10 GRS when not set', () => {
+    const line = { hdr_order_id: 'so-1', delivery_date: '2026-11-10' };
+    const res = buildDashboardOrderLoadAndTopCustomers({
+      orderRows: [makeOrderRow({ order_id: 'so-1', order_date: '2026-11-01', ordered_qty: 100 })],
+      deliveryRows: [
+        makeDeliveryRow({ ...line, line_qty: 40, packaging_size: 20, packaging_unit: 'CTN' }),
+        makeDeliveryRow({ ...line, line_qty: 30, packaging_size: null, packaging_unit: null }),
+      ],
+      dateFrom: '2026-11-01',
+      dateTo: '2026-11-30',
+    });
+
+    expect(res.summary.totalSoldGross).toBe(70);
+    expect(res.summary.totalSoldCartons).toBe(5);
+    expect(res.topCustomers[0]).toMatchObject({ salesGross: 70, cartons: 5 });
+  });
+
+  it('never adds GRS, M and KG together across divisions', () => {
+    const res = buildDashboardOrderLoadAndTopCustomers({
+      orderRows: [
+        makeOrderRow({ order_id: 'so-spi', order_number: 'SOC-2026-05901', order_date: '2026-11-01', order_item_id: 'soi-1', ordered_qty: 100 }),
+        makeOrderRow({ order_id: 'so-ccd', order_number: 'SOC-2026-05902', division_id: DIV_CCD, order_date: '2026-11-01', order_item_id: 'soi-2', uom_code: 'M', ordered_qty: 5000 }),
+        makeOrderRow({ order_id: 'so-ccd', order_number: 'SOC-2026-05902', division_id: DIV_CCD, order_date: '2026-11-01', order_item_id: 'soi-3', uom_code: 'KG', ordered_qty: 40 }),
+      ],
+      deliveryRows: [
+        makeDeliveryRow({ hdr_order_id: 'so-spi', hdr_soc_number: 'SOC-2026-05901', line_description: 'Spoke [SOC: SOC-2026-05901]', line_qty: 30 }),
+        makeDeliveryRow({ hdr_order_id: 'so-ccd', hdr_soc_number: 'SOC-2026-05902', hdr_division_id: DIV_CCD, line_description: 'Cable [SOC: SOC-2026-05902]', uom_code: 'M', line_qty: 1000 }),
+      ],
+      dateFrom: '2026-11-01',
+      dateTo: '2026-11-30',
+    });
+
+    expect(res.summary.unit).toBe('GRS');
+    expect(res.summary.totalOrderLoadGross).toBe(100);
+    expect(res.summary.totalSoldCartons).toBe(3);
+    expect(res.summary.byUnit).toEqual([
+      { unit: 'GRS', priorOpenPending: 0, periodNewOrders: 100, totalOrderLoad: 100, totalSold: 30, remainingBalance: 70 },
+      { unit: 'KG', priorOpenPending: 0, periodNewOrders: 40, totalOrderLoad: 40, totalSold: 0, remainingBalance: 40 },
+      { unit: 'M', priorOpenPending: 0, periodNewOrders: 5000, totalOrderLoad: 5000, totalSold: 1000, remainingBalance: 4000 },
+    ]);
+    expect(res.topCustomers[0]).toMatchObject({ unit: 'GRS', salesGross: 30, otherUnits: [{ unit: 'M', quantity: 1000 }] });
+  });
 });

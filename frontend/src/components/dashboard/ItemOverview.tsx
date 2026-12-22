@@ -1,10 +1,10 @@
 import React, { useMemo } from 'react';
-import { Button, Input, Select, Tag, Typography } from 'antd';
-import { ApartmentOutlined, FilterOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import { Button, Input, Select } from 'antd';
+import { RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { EmptyState, SectionCard, SkeletonRows } from './dashboardShared';
+import { fmtFigure, titleCase } from './dashboardHomeUi';
+import { normalizeQty } from '../../utils/quantityUnits';
 import type { ItemOverview as ItemOverviewType } from '../../services/dashboardService';
-
-const { Text } = Typography;
 
 interface ItemOverviewProps {
   items: ItemOverviewType[];
@@ -18,12 +18,6 @@ interface ItemOverviewProps {
   onOpen: (item: ItemOverviewType) => void;
   nav: () => void;
 }
-
-const typeClass = (t: string): string => {
-  if (t === 'FINISHED_GOOD') return 'finished';
-  if (t === 'RAW_MATERIAL') return 'raw';
-  return 'other';
-};
 
 const stockHealth = (item: ItemOverviewType): 'healthy' | 'low' | 'reserved' => {
   if (!item.stock) return 'healthy';
@@ -39,39 +33,18 @@ const isFinishedGood = (item: ItemOverviewType): boolean => {
   return t === 'FINISHED_GOOD' || c.startsWith('SPI-FG-') || c.startsWith('FG-');
 };
 
-const renderStockQty = (val: number, isFG: boolean, healthClass?: string) => {
-  const num = Number(val) || 0;
-  if (!isFG) {
-    return (
-      <span className={healthClass} style={{ fontWeight: 600, fontSize: 12 }}>
-        {num.toLocaleString('en-US')}
-      </span>
-    );
-  }
-
-  const gross = num / 144;
-  const grossFormatted =
-    gross % 1 === 0
-      ? `${gross.toLocaleString('en-US')} GRS`
-      : `${gross.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} GRS`;
-
+/** Finished pieces also show GRS. Metre and kilogram items keep their own unit. */
+const StockQty: React.FC<{ value: number; item: ItemOverviewType; tone?: string }> = ({ value, item, tone }) => {
+  const qty = Number(value) || 0;
+  const unit = item.uom ? normalizeQty(1, item.uom).unit : null;
+  const pieces = isFinishedGood(item) && (unit === null || unit === 'GRS');
+  const label = pieces ? 'PCS' : item.uom ? (unit === 'M' || unit === 'KG' ? unit : item.uom) : '';
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.25 }}>
-      <span className={healthClass} style={{ fontWeight: 600, fontSize: 12 }}>
-        {num.toLocaleString('en-US')} <span style={{ fontSize: 10, fontWeight: 500, opacity: 0.85 }}>PCS</span>
-      </span>
-      <span
-        style={{
-          fontSize: 11,
-          color: 'var(--theme-primary, #1677ff)',
-          marginTop: 2,
-          fontWeight: 600,
-          letterSpacing: '0.01em',
-        }}
-      >
-        {grossFormatted}
-      </span>
-    </div>
+    <>
+      <span className={tone}>{fmtFigure(qty, 2)}</span>
+      {label && <small> {label}</small>}
+      {pieces && <small className="dh-sub">{fmtFigure(qty / 144)} GRS</small>}
+    </>
   );
 };
 
@@ -111,7 +84,7 @@ const ItemOverview: React.FC<ItemOverviewProps> = ({
 
   if (loading && items.length === 0) {
     return (
-      <SectionCard icon={<ApartmentOutlined />} title="Item Overview">
+      <SectionCard title="Item Overview">
         <SkeletonRows rows={8} />
       </SectionCard>
     );
@@ -124,7 +97,7 @@ const ItemOverview: React.FC<ItemOverviewProps> = ({
 
   return (
     <SectionCard
-      icon={<ApartmentOutlined />}
+      className="dh-flush"
       title="Item Overview"
       subtitle={
         totalItems != null && totalItems !== items.length
@@ -132,7 +105,7 @@ const ItemOverview: React.FC<ItemOverviewProps> = ({
           : `${items.length} items`
       }
       extra={
-        <div className="erp-chart-header__actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="dh-actions">
           <Select
             size="small"
             value={typeFilter}
@@ -140,163 +113,72 @@ const ItemOverview: React.FC<ItemOverviewProps> = ({
             style={{ width: 175 }}
             options={itemTypeOptions}
             aria-label="Filter items by type"
-            dropdownMatchSelectWidth={false}
-            suffixIcon={<FilterOutlined style={{ fontSize: 11 }} />}
+            popupMatchSelectWidth={false}
           />
           <Input
-            placeholder="Search items…"
-            prefix={<SearchOutlined className="erp-input-prefix" aria-hidden="true" />}
+            placeholder="Search"
+            prefix={<SearchOutlined aria-hidden="true" />}
             size="small"
             allowClear
-            className="erp-item-search"
+            className="dh-search"
             value={search}
             onChange={(e) => onSearch(e.target.value)}
             aria-label="Search items"
           />
-          <Button size="small" type="link" className="erp-link-btn" onClick={nav}>
+          <Button size="small" type="link" className="dh-link" onClick={nav}>
             View All <RightOutlined />
           </Button>
         </div>
       }
     >
       {items.length > 0 ? (
-        <div className="erp-scroll-x erp-scroll-y">
-          <table className="erp-data-table erp-item-table">
+        <div className="dh-table-wrap dh-table-wrap--scroll">
+          <table className="dh-table">
             <thead>
               <tr>
-                <th style={{ minWidth: 220 }}>Code & Item</th>
-                <th style={{ minWidth: 150 }}>Type & Warehouse</th>
-                <th style={{ textAlign: 'right', minWidth: 110 }}>Stock (On Hand)</th>
-                <th style={{ textAlign: 'right', minWidth: 100 }}>Reserved</th>
-                <th style={{ textAlign: 'right', minWidth: 110 }}>Available</th>
-                <th style={{ textAlign: 'right', width: 60 }}>Prod</th>
-                <th style={{ textAlign: 'center', width: 65 }}>Route</th>
+                <th>Item</th>
+                <th>Type / Warehouse</th>
+                <th className="is-num">On Hand</th>
+                <th className="is-num">Reserved</th>
+                <th className="is-num">Available</th>
+                <th className="is-num">Entries</th>
+                <th>Route</th>
               </tr>
             </thead>
             <tbody>
               {items.map((item) => {
                 const health = stockHealth(item);
                 const stock = item.stock ?? { onHand: 0, reserved: 0, available: 0 };
-                const whName =
-                  item.warehouseName ||
-                  item.stock?.warehouseName ||
-                  item.warehouseCode ||
-                  item.stock?.warehouseCode ||
-                  null;
-                const isFG = isFinishedGood(item);
+                const warehouse = item.warehouseName || item.stock?.warehouseName || item.warehouseCode || item.stock?.warehouseCode;
 
                 return (
                   <tr
                     key={item.id}
-                    className="erp-item-row"
+                    className="is-clickable"
                     role="button"
                     tabIndex={0}
                     aria-label={`Open ${item.itemCode} ${item.name} details`}
                     onClick={() => onOpen(item)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') onOpen(item);
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpen(item);
+                      }
                     }}
                   >
-                    {/* 1. Merged Code (Top) & Item Name (Bottom) */}
-                    <td style={{ verticalAlign: 'middle', padding: '8px 12px', minWidth: 220 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
-                        <span
-                          className={`erp-item-row__health erp-item-row__health--${health}`}
-                          aria-hidden="true"
-                          title={`Health: ${health}`}
-                        />
-                        <Text
-                          strong
-                          className="erp-item-row__code"
-                          style={{
-                            fontSize: 12,
-                            color: 'var(--theme-text)',
-                            fontFamily: 'monospace',
-                            letterSpacing: '0.02em',
-                            fontWeight: 700,
-                          }}
-                        >
-                          {item.itemCode}
-                        </Text>
-                      </div>
-                      <div
-                        className="erp-item-row__merged-name"
-                        style={{
-                          fontWeight: 500,
-                          color: 'var(--theme-text-secondary)',
-                          fontSize: 11.5,
-                          lineHeight: 1.35,
-                          wordBreak: 'break-word',
-                        }}
-                      >
-                        {item.name}
-                      </div>
+                    <td>
+                      <span className="dh-strong">{item.itemCode}</span>
+                      <small className="dh-sub">{item.name}</small>
                     </td>
-
-                    {/* 2. Merged Type (Top) & Warehouse (Bottom) */}
-                    <td style={{ verticalAlign: 'middle', padding: '8px 12px', minWidth: 150 }}>
-                      <div style={{ marginBottom: 3 }}>
-                        <span className={`erp-type-badge erp-type-badge--${typeClass(item.itemType)}`}>
-                          {item.itemType?.replace(/_/g, ' ') || 'N/A'}
-                        </span>
-                      </div>
-                      <div>
-                        {whName ? (
-                          <Tag
-                            color="cyan"
-                            style={{
-                              fontSize: 11,
-                              margin: 0,
-                              borderRadius: 4,
-                              maxWidth: 180,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              verticalAlign: 'middle',
-                            }}
-                            title={whName}
-                          >
-                            {whName}
-                          </Tag>
-                        ) : (
-                          <span style={{ color: 'var(--theme-text-muted, #64748b)', fontSize: 11 }}>—</span>
-                        )}
-                      </div>
+                    <td>
+                      {titleCase(item.itemType) || '—'}
+                      <small className="dh-sub dh-clip" title={warehouse ?? undefined}>{warehouse ?? 'No warehouse'}</small>
                     </td>
-
-                    {/* 3. Stock On Hand (PCS + GRS for Finished Goods) */}
-                    <td className="erp-num" style={{ verticalAlign: 'middle', padding: '8px 12px' }}>
-                      {renderStockQty(stock.onHand, isFG, health === 'low' ? 'erp-num--danger' : undefined)}
-                    </td>
-
-                    {/* 4. Reserved (PCS + GRS for Finished Goods) */}
-                    <td className="erp-num erp-num--muted" style={{ verticalAlign: 'middle', padding: '8px 12px' }}>
-                      {renderStockQty(stock.reserved, isFG, 'erp-num--muted')}
-                    </td>
-
-                    {/* 5. Available (PCS + GRS for Finished Goods) */}
-                    <td className="erp-num" style={{ verticalAlign: 'middle', padding: '8px 12px' }}>
-                      {renderStockQty(
-                        stock.available,
-                        isFG,
-                        health === 'reserved' ? 'erp-num--warning' : 'erp-num--success'
-                      )}
-                    </td>
-
-                    {/* 6. Production Entries */}
-                    <td className="erp-num" style={{ verticalAlign: 'middle', padding: '8px 12px' }}>
-                      {item.production?.entryCount ?? 0}
-                    </td>
-
-                    {/* 7. Route / Manufacturable */}
-                    <td style={{ textAlign: 'center', verticalAlign: 'middle', padding: '8px 12px' }}>
-                      <span
-                        className={`erp-bool-chip ${
-                          item.isManufacturable ? 'erp-bool-chip--yes' : 'erp-bool-chip--no'
-                        }`}
-                      >
-                        {item.isManufacturable ? 'Yes' : 'No'}
-                      </span>
-                    </td>
+                    <td className="is-num"><StockQty value={stock.onHand} item={item} tone={health === 'low' ? 'erp-num--danger' : undefined} /></td>
+                    <td className="is-num"><StockQty value={stock.reserved} item={item} /></td>
+                    <td className="is-num"><StockQty value={stock.available} item={item} tone={health === 'reserved' ? 'erp-num--warning' : undefined} /></td>
+                    <td className="is-num">{item.production?.entryCount ?? 0}</td>
+                    <td>{item.isManufacturable ? 'Yes' : 'No'}</td>
                   </tr>
                 );
               })}
@@ -305,7 +187,6 @@ const ItemOverview: React.FC<ItemOverviewProps> = ({
         </div>
       ) : (
         <EmptyState
-          icon={<ApartmentOutlined />}
           title={emptyTitle}
           desc={
             search || (typeFilter && typeFilter !== 'ALL')

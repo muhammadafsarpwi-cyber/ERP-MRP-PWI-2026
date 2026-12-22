@@ -7,6 +7,7 @@ import type {
 } from '../../services/dashboardService';
 import { dateRangePresetToFilters, fmtQty } from '../dashboard/dashboardShared';
 import type { DateRangePreset } from '../dashboard/dashboardShared';
+import { joinQuantities } from '../../utils/quantityUnits';
 
 /* ── Types ────────────────────────────────────────────────────────────── */
 export interface Dashboard2027Filters {
@@ -397,8 +398,8 @@ const customersFromDispatch = (res: DashboardTopCustomersResponse, unit: string)
     name: c.name,
     count: c.deliveryCount,
     countLabel: 'delivery' as const,
-    primary: `${fmtQty(c.salesGross)} ${unit}`,
-    secondary: '',
+    primary: `${fmtQty(c.salesGross)} ${c.unit ?? unit}`,
+    secondary: c.otherUnits?.length ? joinQuantities(c.otherUnits) : '',
     payment: null,
     share: res.summary.totalSoldGross > 0 ? c.salesGross / res.summary.totalSoldGross : null,
   }));
@@ -408,8 +409,12 @@ const rankingFromDispatch = (res: DashboardTopCustomersResponse, unit: string): 
     id: c.id, name: c.name, value: res.topCustomers[i].salesGross, text: c.primary, share: c.share,
   })).filter((c) => c.value > 0);
 
-/** The order-load API only converts piece units: meters stay meters, mixed scopes have no unit. */
-export const orderLoadUnit = (kpis: ExecutiveKpis | null): string => {
+/** Unit of the order-load figures. The API states it; older responses fall back to the division. */
+export const orderLoadUnit = (
+  kpis: ExecutiveKpis | null,
+  orderLoad?: DashboardTopCustomersResponse['summary'] | null,
+): string => {
+  if (orderLoad?.unit) return orderLoad.unit;
   if (kpis?.divisionKind === 'SPOKE') return 'GRS';
   return kpis?.divisionKind === 'CABLE' ? 'M' : 'units';
 };
@@ -840,8 +845,8 @@ export const loadDashboard2027 = async (filters: Dashboard2027Filters): Promise<
     sales: salesDigest,
     dispatch,
     dispatchedCustomers: dispatch?.customers
-      ?? (topCustomers ? customersFromDispatch(topCustomers, orderLoadUnit(kpis)) : null),
-    ranking: dispatch?.ranking ?? (topCustomers ? rankingFromDispatch(topCustomers, orderLoadUnit(kpis)) : null),
+      ?? (topCustomers ? customersFromDispatch(topCustomers, orderLoadUnit(kpis, topCustomers.summary)) : null),
+    ranking: dispatch?.ranking ?? (topCustomers ? rankingFromDispatch(topCustomers, orderLoadUnit(kpis, topCustomers.summary)) : null),
     machines: machines ? buildMachines(machines, jobCards ?? []) : null,
     jobCards: jobCards ? buildJobCards(jobCards) : null,
     failed,

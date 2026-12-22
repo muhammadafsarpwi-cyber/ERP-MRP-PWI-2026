@@ -1,135 +1,67 @@
-import React, { useState, useMemo } from 'react';
-import { Button, Select, Space } from 'antd';
-import { RightOutlined, ToolOutlined } from '@ant-design/icons';
-import {
-  achLevel, EmptyState, fmtQty, SectionCard, SkeletonRows,
-} from './dashboardShared';
+import React, { useMemo, useState } from 'react';
+import { Button, Select } from 'antd';
+import { RightOutlined } from '@ant-design/icons';
+import { EmptyState, SectionCard, SkeletonRows } from './dashboardShared';
+import { fmtFigure, fmtInt, fmtPct, ThinBar, toneClass } from './dashboardHomeUi';
+import type { ProductionUnit } from './productionUnits';
 import type { MachinePerformanceItem } from '../../services/dashboardService';
 
 interface MachinePerformanceProps {
   items: MachinePerformanceItem[];
+  /** Unit each department records its output in. */
+  unitByDepartment?: Map<string, ProductionUnit>;
   loading: boolean;
   nav: (path: string) => void;
 }
 
-const safeAch = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0);
+const ALL = 9999;
+const TOP_OPTIONS = [...[5, 8, 10, 15, 20].map((n) => ({ value: n, label: `Top ${n}` })), { value: ALL, label: 'All' }];
 
-const TOP_OPTIONS = [
-  { value: 5, label: 'Top 5' },
-  { value: 8, label: 'Top 8' },
-  { value: 10, label: 'Top 10' },
-  { value: 15, label: 'Top 15' },
-  { value: 20, label: 'Top 20' },
-  { value: 9999, label: 'All' },
-];
-
-const MachinePerformance: React.FC<MachinePerformanceProps> = ({ items, loading, nav }) => {
+const MachinePerformance: React.FC<MachinePerformanceProps> = ({ items, unitByDepartment, loading, nav }) => {
   const [topCount, setTopCount] = useState<number>(8);
-
-  const ranked = useMemo(() => {
-    const sorted = [...items].sort((a, b) => b.avgAchievement - a.avgAchievement);
-    return topCount === 9999 ? sorted : sorted.slice(0, topCount);
-  }, [items, topCount]);
-
-  const subtitle = topCount === 9999
-    ? `All ${items.length} machines by achievement`
-    : `Top ${Math.min(topCount, items.length || topCount)} by achievement`;
-
-  if (loading && items.length === 0) {
-    return (
-      <SectionCard icon={<ToolOutlined />} title="Machine Performance" subtitle="Operational ranking">
-        <SkeletonRows rows={topCount === 9999 ? 8 : Math.min(topCount, 8)} />
-      </SectionCard>
-    );
-  }
+  const ranked = useMemo(
+    () => [...items].sort((a, b) => b.avgAchievement - a.avgAchievement).slice(0, topCount),
+    [items, topCount],
+  );
 
   return (
     <SectionCard
-      icon={<ToolOutlined />}
       title="Machine Performance"
-      subtitle={subtitle}
+      subtitle={items.length > 0 ? `${ranked.length} of ${items.length} by achievement` : undefined}
       extra={
-        <Space size={8} align="center">
-          <Select
-            size="small"
-            value={topCount}
-            onChange={(val) => setTopCount(val)}
-            style={{ width: 95 }}
-            options={TOP_OPTIONS}
-            popupMatchSelectWidth={false}
-          />
-          <Button size="small" type="link" className="erp-link-btn" onClick={() => nav('/master-data/machines')}>
-            View All <RightOutlined />
-          </Button>
-        </Space>
+        <span className="dh-actions">
+          <Select size="small" aria-label="Machines shown" value={topCount} onChange={setTopCount} options={TOP_OPTIONS} popupMatchSelectWidth={false} />
+          <Button size="small" type="link" className="dh-link" onClick={() => nav('/master-data/machines')}>View All <RightOutlined /></Button>
+        </span>
       }
     >
-      {ranked.length > 0 ? (
-        <div
-          className="erp-machines"
-          style={{
-            maxHeight: topCount > 8 ? 480 : undefined,
-            overflowY: topCount > 8 ? 'auto' : undefined,
-            paddingRight: topCount > 8 ? 4 : 0,
-          }}
-        >
+      {loading && items.length === 0 ? (
+        <SkeletonRows rows={Math.min(topCount, 8)} />
+      ) : ranked.length === 0 ? (
+        <EmptyState title="No machine output recorded in this period" />
+      ) : (
+        <ul className={`dh-rows${topCount > 8 ? ' dh-rows--scroll' : ''}`}>
           {ranked.map((m) => {
-            const pct = safeAch(m.avgAchievement);
-            const level = achLevel(pct);
+            const pct = Number.isFinite(m.avgAchievement) ? m.avgAchievement : 0;
+            const unit = unitByDepartment?.get(m.departmentName ?? '') ?? '';
             return (
-              <div
-                key={m.id}
-                className="erp-machine-row"
-                role="button"
-                tabIndex={0}
-                aria-label={`${m.machineName}, achievement ${pct.toFixed(1)} percent`}
-                onClick={() => nav('/production/machines')}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') nav('/production/machines');
-                }}
-              >
-                <div className="erp-machine-row__ident">
-                  <div className="erp-machine-row__code">
-                    <span className={`erp-machine-row__dot erp-machine-row__dot--${level}`} aria-hidden="true" />
-                    {m.machineCode}
-                  </div>
-                  {m.departmentName && <div className="erp-machine-row__dept">{m.departmentName}</div>}
-                </div>
-                <div className="erp-machine-row__gauge">
-                  <div className="erp-machine-row__track">
-                    <div
-                      className={`erp-machine-row__fill erp-machine-row__fill--${level}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <span className={`erp-machine-row__value erp-machine-row__value--${level}`}>
-                    {pct.toFixed(1)}%
+              <li key={m.id}>
+                <button type="button" className="dh-row dh-row--machine" title={m.machineName} onClick={() => nav('/production/machines')}>
+                  <span className="dh-row__main">
+                    <strong>{m.machineCode}</strong>
+                    <span className="dh-muted">{m.departmentName ?? m.machineName}</span>
                   </span>
-                </div>
-                <div className="erp-machine-row__stats">
-                  <span className="erp-machine-row__stat" title="Target">
-                    <i>T</i> {fmtQty(m.targetQuantity)}
+                  <ThinBar pct={pct} />
+                  <span className={`dh-depts__pct ${toneClass(pct, m.targetQuantity > 0)}`}>{m.targetQuantity > 0 ? fmtPct(pct) : '—'}</span>
+                  <span className="dh-row__side">
+                    <span>{fmtFigure(m.actualQuantity)} of {fmtFigure(m.targetQuantity)} {unit}</span>
+                    <span className="dh-muted">{fmtFigure(m.scrapQuantity)} {unit} rejected · {fmtInt(m.entryCount)} entries</span>
                   </span>
-                  <span className="erp-machine-row__stat" title="Actual">
-                    <i>A</i> {fmtQty(m.actualQuantity)}
-                  </span>
-                  <span className="erp-machine-row__stat" title="Scrap">
-                    <i>S</i> {fmtQty(m.scrapQuantity)}
-                  </span>
-                  <span className="erp-machine-row__stat" title="Entries">
-                    <i>E</i> {m.entryCount}
-                  </span>
-                </div>
-              </div>
+                </button>
+              </li>
             );
           })}
-        </div>
-      ) : (
-        <EmptyState
-          icon={<ToolOutlined />}
-          title="No machine performance data available"
-          desc="Performance metrics appear once entries are recorded"
-        />
+        </ul>
       )}
     </SectionCard>
   );

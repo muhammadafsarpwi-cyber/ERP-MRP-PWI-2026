@@ -5,6 +5,7 @@ import { TabKeepAlive } from '../../components/shared';
 import dashboardService from '../../services/dashboardService';
 import type { FilterOption } from '../../services/dashboardService';
 import { tabSessionCache } from '../../services/tabSessionCache';
+import { joinQuantities } from '../../utils/quantityUnits';
 import {
   DATE_RANGE_PRESET_OPTIONS, DEFAULT_DATE_RANGE_PRESET, fmtCompact, fmtQty,
 } from '../../components/dashboard/dashboardShared';
@@ -154,7 +155,12 @@ const Dashboard2027: React.FC = () => {
   const dispatch = data?.dispatch ?? null;
   const orderLoad = data?.orderLoad ?? null;
   const totals = data?.productionSummary?.summary;
-  const unit = orderLoadUnit(data?.kpis ?? null);
+  const unit = orderLoadUnit(data?.kpis ?? null, orderLoad);
+  /** Every unit side by side when the scope mixes them; null when there is only one. */
+  const orderQuantities = (key: 'totalOrderLoad' | 'remainingBalance'): string | null => {
+    const rows = orderLoad?.byUnit ?? [];
+    return rows.length > 1 ? joinQuantities(rows.map((r) => ({ unit: r.unit, quantity: r[key] }))) : null;
+  };
 
   const hours = (totals?.totalRunningHours ?? 0) + (totals?.totalDowntimeHours ?? 0);
   const efficiency = totals && hours > 0 ? (totals.totalRunningHours / hours) * 100 : null;
@@ -238,8 +244,8 @@ const Dashboard2027: React.FC = () => {
                 detail: `${fmtQty(dispatch.deliveryCount)} posted ${dispatch.deliveryCount === 1 ? 'delivery' : 'deliveries'}${dispatch.unposted ? ` · ${dispatch.unposted.total} awaiting stock posting` : ''}`,
               } : undefined}
               facts={[
-                { label: 'Order Load', value: `${fmtQty(orderLoad?.totalOrderLoadGross ?? 0)} ${unit}` },
-                { label: 'Pending', value: `${fmtQty(orderLoad?.remainingBalanceGross ?? 0)} ${unit}` },
+                { label: 'Order Load', value: orderQuantities('totalOrderLoad') ?? `${fmtQty(orderLoad?.totalOrderLoadGross ?? 0)} ${unit}` },
+                { label: 'Pending', value: orderQuantities('remainingBalance') ?? `${fmtQty(orderLoad?.remainingBalanceGross ?? 0)} ${unit}` },
                 { label: 'Orders', value: fmtQty(orderLoad?.committedOrdersCount ?? 0) },
               ]}
             />

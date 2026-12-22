@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
+import { useDashboardVars } from '../../components/dashboard/dashboardHomeUi';
 import KpiStrip from '../../components/dashboard/KpiStrip';
 import type { ExecutiveKpis, ExecutiveUnitTotals } from '../../services/dashboardService';
 
@@ -124,6 +125,7 @@ export const AnimatedKpiStrip: React.FC<React.ComponentProps<typeof KpiStrip>> =
  */
 export const DashboardMotion: React.FC<{ loading: boolean; children: React.ReactNode }> = ({ loading, children }) => {
   const [entering, setEntering] = useState(false);
+  const vars = useDashboardVars();
 
   useLayoutEffect(() => {
     if (loading) {
@@ -135,5 +137,9 @@ export const DashboardMotion: React.FC<{ loading: boolean; children: React.React
     return () => window.clearTimeout(timer);
   }, [loading]);
 
-  return <div className={`erp-dashboard${entering ? ' erp-dashboard--charts-enter' : ''}`}>{children}</div>;
+  return (
+    <div className={`erp-dashboard erp-dash-home${entering ? ' erp-dashboard--charts-enter' : ''}`} style={vars}>
+      {children}
+    </div>
+  );
 };

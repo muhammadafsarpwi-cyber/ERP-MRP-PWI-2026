@@ -382,10 +382,14 @@ export class DashboardController {
   @UseGuards(PermissionGuard)
   @RequireOrgScope()
   @RequirePermission('workspace.dashboard.view', 'manufacturing.dashboard.view')
+  @ApiQuery({ name: 'divisionId', required: false })
   @ApiOperation({ summary: 'Today and upcoming dispatch / production schedule' })
-  async schedule(@Req() req: any) {
+  async schedule(@Req() req: any, @Query('divisionId') divisionId?: string) {
     const companyId = this.getCompanyId(req);
-    const data = await this.dashboardService.getDashboardSchedule(companyId);
+    const data = await this.dashboardService.getDashboardSchedule(companyId, {
+      divisionId,
+      allowedDivisionIds: this.divisions(req),
+    });
     return { success: true, data };
   }
 

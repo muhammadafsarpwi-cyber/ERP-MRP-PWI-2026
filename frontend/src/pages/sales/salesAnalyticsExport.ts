@@ -40,6 +40,8 @@ export interface ReportSection {
 }
 
 export interface SalesAnalyticsReport {
+  /** Report family in the header and file name. Default "Sales Intelligence & Analytics". */
+  reportGroup?: string;
   /** Active tab title, e.g. "Order Fulfillment". */
   tabTitle: string;
   division: string;
@@ -118,8 +120,10 @@ const reportMeta = (report: SalesAnalyticsReport, now: Date): string[] => [
   `Generated: ${formatPktDateTime(now)}`,
 ];
 
+const groupOf = (report: SalesAnalyticsReport) => report.reportGroup || 'Sales Intelligence & Analytics';
+
 const fileBase = (report: SalesAnalyticsReport, now: Date) =>
-  `Sales_Analytics_${report.tabTitle.replace(/[^a-z\d]+/gi, '_').replace(/^_|_$/g, '')}_${pktFileStamp(now)}_PKT`;
+  `${report.reportGroup ? report.reportGroup.replace(/[^a-z\d]+/gi, '_') : 'Sales_Analytics'}_${report.tabTitle.replace(/[^a-z\d]+/gi, '_').replace(/^_|_$/g, '')}_${pktFileStamp(now)}_PKT`;
 
 const hasRows = (report: SalesAnalyticsReport) => report.sections.some((s) => s.rows.length > 0);
 
@@ -241,7 +245,7 @@ export function exportSalesAnalyticsExcel(report: SalesAnalyticsReport): boolean
   };
 
   pushMerged(getCompanyName().toUpperCase(), S.title, 24);
-  pushMerged(`Sales Intelligence & Analytics: ${report.tabTitle}`, S.section, 18);
+  pushMerged(`${groupOf(report)}: ${report.tabTitle}`, S.section, 18);
   reportMeta(report, now).forEach((m) => pushMerged(m, S.meta));
   (report.summary || []).forEach((m) => pushMerged(m, S.meta));
 
@@ -326,7 +330,7 @@ export function exportSalesAnalyticsPdf(report: SalesAnalyticsReport): boolean {
   doc.text(getCompanyName().toUpperCase(), 40, 36);
   doc.setFontSize(11);
   doc.setTextColor(30, 58, 138);
-  doc.text(`Sales Intelligence & Analytics: ${report.tabTitle}`, 40, 53);
+  doc.text(`${groupOf(report)}: ${report.tabTitle}`, 40, 53);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
@@ -427,7 +431,7 @@ export const buildSalesAnalyticsPrintHtml = (report: SalesAnalyticsReport, now: 
     .join('');
   const summary = (report.summary || []).map((s) => `<div class="summary">${html(s)}</div>`).join('');
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/>
-<title>${html(`${report.tabTitle} - Sales Intelligence & Analytics`)}</title>
+<title>${html(`${report.tabTitle} - ${groupOf(report)}`)}</title>
 <style>
   @page { size: A4 landscape; margin: 12mm; }
   * { box-sizing: border-box; }
@@ -454,7 +458,7 @@ export const buildSalesAnalyticsPrintHtml = (report: SalesAnalyticsReport, now: 
 <header>
   <div>
     <div class="company">${html(getCompanyName().toUpperCase())}</div>
-    <div class="tab">Sales Intelligence &amp; Analytics: ${html(report.tabTitle)}</div>
+    <div class="tab">${html(groupOf(report))}: ${html(report.tabTitle)}</div>
     <div class="meta">Division: ${html(report.division)} &nbsp;|&nbsp; Period: ${html(report.period)}</div>
   </div>
   <div class="stamp">Generated<br/><strong>${html(formatPktDateTime(now))}</strong></div>

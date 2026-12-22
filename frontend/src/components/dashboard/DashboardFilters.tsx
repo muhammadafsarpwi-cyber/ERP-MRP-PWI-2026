@@ -139,12 +139,10 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
       className="erp-filter-bar"
       aria-label="Dashboard filters"
       style={{
-        background: 'var(--theme-surface, #ffffff)',
-        border: '1px solid var(--theme-border, #e2e8f0)',
-        borderRadius: 'var(--ui-radius-lg)',
-        padding: '12px 16px',
-        marginBottom: 14,
-        boxShadow: '0 1px 3px 0 rgba(0, 0, 0, 0.04)',
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: token.borderRadiusLG,
+        padding: `${token.paddingSM}px ${token.padding}px`,
       }}
     >
       {/* ── Top Header Row: Filter Toggle & Chips on Left | Date Range on Right ── */}
@@ -154,24 +152,24 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
           alignItems: 'center',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
-          gap: 10,
-          paddingBottom: isOpen ? 10 : 0,
-          borderBottom: isOpen ? '1px solid var(--theme-border, #e2e8f0)' : 'none',
+          gap: 12,
+          paddingBottom: isOpen ? 12 : 0,
+          borderBottom: isOpen ? `1px solid ${token.colorBorderSecondary}` : 'none',
           marginBottom: isOpen ? 12 : 0,
         }}
       >
         {/* Left: Filter Toggle Button, Active Chips */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <Button
             type={isOpen ? 'primary' : 'default'}
             icon={<FilterOutlined />}
             onClick={() => setIsOpen((prev) => !prev)}
             style={{
               fontWeight: 600,
-              borderRadius: 8,
+              borderRadius: token.borderRadius,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 6,
+              gap: 8,
             }}
           >
             <span>{isOpen ? 'Close Filters' : 'Filters'}</span>
@@ -179,8 +177,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               <Badge
                 count={activeCount}
                 style={{
-                  backgroundColor: isOpen ? token.colorBgContainer : 'var(--theme-accent)',
-                  color: isOpen ? token.colorText : 'var(--theme-on-accent)',
+                  backgroundColor: isOpen ? token.colorBgContainer : token.colorPrimary,
+                  color: isOpen ? token.colorText : token.colorTextLightSolid,
                   fontWeight: 700,
                 }}
               />
@@ -188,7 +186,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
           </Button>
 
           {chips.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               {chips.map((chip) => (
                 <Tag
                   key={chip.key}
@@ -198,22 +196,23 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                     onRemove(chip.key);
                   }}
                   style={{
-                    borderRadius: 12,
+                    borderRadius: token.borderRadiusSM,
+                    margin: 0,
                     padding: '2px 8px',
-                    fontSize: 12,
-                    background: token.colorPrimaryBg,
-                    borderColor: token.colorPrimaryBorder,
+                    fontSize: token.fontSizeSM,
+                    background: token.colorFillAlter,
+                    borderColor: token.colorBorderSecondary,
                     color: token.colorText,
                   }}
                 >
-                  <strong>{chip.label}:</strong> {chip.value}
+                  {chip.label}: <strong>{chip.value}</strong>
                 </Tag>
               ))}
               <Button
                 type="link"
                 size="small"
                 onClick={onReset}
-                style={{ fontSize: 12, padding: '0 4px', color: token.colorError }}
+                style={{ fontSize: 12, padding: '0 4px', color: token.colorTextSecondary }}
               >
                 Clear all
               </Button>
@@ -228,7 +227,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
             <CardSelectDropdown
               label="Date Range"
               title="Select Date Range"
-              subtitle="Filter dashboard timeframe (Pakistani FY Jul–Jun)"
+              subtitle="Fiscal year runs July to June"
               allLabel="This Month"
               hideAllOption
               icon={<CalendarOutlined />}
@@ -250,8 +249,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                 if (v) onDateRangeChange(v as DateRangePreset);
               }}
               loading={loading}
-              badgeBg="#f0f9ff"
-              badgeColor="#0284c7"
+              badgeBg={token.colorFillAlter}
+              badgeColor={token.colorTextSecondary}
             />
           </div>
 
@@ -281,7 +280,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               icon={<SearchOutlined />}
               loading={loading}
               onClick={onApply}
-              style={{ fontWeight: 600, borderRadius: 8 }}
+              style={{ fontWeight: 600, borderRadius: token.borderRadius }}
             >
               Apply Filters
             </Button>
@@ -300,7 +299,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                 : screens.md
                 ? 'repeat(3, 1fr)'
                 : '1fr',
-              gap: 10,
+              gap: 12,
               alignItems: 'stretch',
             }}
           >
@@ -308,9 +307,9 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
             <CardSelectDropdown
               label="Division"
               title="Switch Division"
-              subtitle="Every report and KPI follows it"
+              subtitle="Applies to every figure on this page"
               allLabel="All Divisions"
-              allSubtitle="Enterprise overview across all lines"
+              allSubtitle="Each unit shown on its own"
               icon={<ShopOutlined />}
               options={divisions.map((d) => ({
                 id: d.id,
@@ -321,8 +320,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               activeId={filters.divisionId}
               onSelect={(v) => onChange('divisionId', v)}
               loading={optionsLoading}
-              badgeBg="#fef9c3"
-              badgeColor="#854d0e"
+              badgeBg={token.colorFillAlter}
+              badgeColor={token.colorTextSecondary}
             />
 
             {/* 2. Section */}
@@ -343,8 +342,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               loading={optionsLoading}
               disabled={!filters.divisionId && sections.length === 0}
               disabledReason="Please select a Division first"
-              badgeBg="#e0f2fe"
-              badgeColor="#0369a1"
+              badgeBg={token.colorFillAlter}
+              badgeColor={token.colorTextSecondary}
             />
 
             {/* 3. Department */}
@@ -365,8 +364,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               loading={optionsLoading}
               disabled={!filters.divisionId && !filters.sectionId && departments.length === 0}
               disabledReason="Please select Division or Section first"
-              badgeBg="#f3e8ff"
-              badgeColor="#7e22ce"
+              badgeBg={token.colorFillAlter}
+              badgeColor={token.colorTextSecondary}
             />
 
             {/* 4. Shift */}
@@ -386,8 +385,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               activeId={filters.shiftId}
               onSelect={(v) => onChange('shiftId', v)}
               loading={optionsLoading}
-              badgeBg="#ecfdf5"
-              badgeColor="#047857"
+              badgeBg={token.colorFillAlter}
+              badgeColor={token.colorTextSecondary}
             />
 
             {/* 5. Machine */}
@@ -396,7 +395,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               title="Select Machine"
               subtitle="Filter by production equipment"
               allLabel="All Machines"
-              allSubtitle="All floor machines & equipment"
+              allSubtitle="All machines on the floor"
               icon={<ToolOutlined />}
               options={machines.map((m) => ({
                 id: m.machineCode,
@@ -407,8 +406,8 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               activeId={filters.machineId}
               onSelect={(v) => onChange('machineId', v)}
               loading={optionsLoading}
-              badgeBg="#ffedd5"
-              badgeColor="#c2410c"
+              badgeBg={token.colorFillAlter}
+              badgeColor={token.colorTextSecondary}
             />
           </div>
 
@@ -420,17 +419,16 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               alignItems: 'center',
               flexWrap: 'wrap',
               gap: 8,
-              paddingTop: 10,
-              marginTop: 10,
-              borderTop: '1px solid var(--theme-border, #e2e8f0)',
+              paddingTop: 12,
+              marginTop: 12,
+              borderTop: `1px solid ${token.colorBorderSecondary}`,
             }}
           >
             <Button
               icon={<ClearOutlined />}
               onClick={onReset}
               disabled={!hasAnyFilter}
-              danger={hasAnyFilter}
-              style={{ borderRadius: 8 }}
+              style={{ borderRadius: token.borderRadius }}
             >
               Clear Filters
             </Button>
@@ -451,7 +449,7 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               }}
               style={{
                 fontWeight: 600,
-                borderRadius: 8,
+                borderRadius: token.borderRadius,
                 minWidth: 120,
               }}
             >

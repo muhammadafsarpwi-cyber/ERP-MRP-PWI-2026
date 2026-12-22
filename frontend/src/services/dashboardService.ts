@@ -1,3 +1,4 @@
+import { dominantUnit, normalizeQty } from '../utils/quantityUnits';
 import apiService from './api';
 
 export interface DashboardFilters {
@@ -42,6 +43,8 @@ export interface ExecutiveKpis {
   };
   dispatch: {
     dispatched: ExecutiveUnitTotals;
+    /** Spoke cartons dispatched, at each item's pack size. */
+    cartons?: number;
     readyStock: ExecutiveUnitTotals;
     fulfillmentPct: number;
     customers: number;
@@ -63,6 +66,8 @@ export interface ProductionSummary {
     productRejectionPieces?: number;
     productRejectionKg?: number;
     processCuttingScrap?: number;
+    /** Target and actual per physical unit. `totalTarget` and `totalActual` mix units: do not display them. */
+    byUom?: Partial<Record<'PCS' | 'M' | 'KG', { target: number; actual: number; departments: number }>>;
     totalRunningHours: number;
     totalDowntimeHours: number;
     totalOvertimeHours?: number;
@@ -139,6 +144,8 @@ export interface InventorySummary {
     totalOnHand: number;
     totalReserved: number;
     totalAvailable: number;
+    /** On-hand stock per unit. The `total*` figures add different units together: do not display them. */
+    onHandByUnit?: Array<{ unit: string; quantity: number }>;
   }>;
   lowStockItems: Array<{
     itemId: string;
@@ -154,6 +161,7 @@ export interface InventorySummary {
     itemName: string;
     warehouseCode: string;
     quantity: number;
+    uom?: string | null;
     direction: string;
     createdAt: string;
   }>;
@@ -205,6 +213,7 @@ export interface SalesOrderSummaryItem {
   itemCode: string;
   itemName: string;
   uomCode: string;
+  unit?: string;
   orderedGrs: number;
   dispatchedGrs: number;
   balanceGrs: number;
@@ -222,6 +231,9 @@ export interface SalesOrderSummaryOrder {
   status: string;
   currency: string;
   partsCount: number;
+  unit?: string;
+  /** True when the order also has lines in another unit, not included in the totals. */
+  hasOtherUnits?: boolean;
   orderedGrs: number;
   dispatchedGrs: number;
   balanceGrs: number;
@@ -230,8 +242,21 @@ export interface SalesOrderSummaryOrder {
   items: SalesOrderSummaryItem[];
 }
 
+/** Sales order quantities of one physical unit. */
+export interface SalesOrderSummaryByUnit {
+  unit: string;
+  ordered: number;
+  dispatched: number;
+  balance: number;
+  thisMonth: number;
+  lastMonth: number;
+}
+
+/** `*Grs` quantities are in `unit`: GRS for Spoke, M for Control Cable. */
 export interface SalesOrderSummary {
   summary?: {
+    unit?: string | null;
+    byUnit?: SalesOrderSummaryByUnit[];
     totalOrderedGrs: number;
     totalDispatchedGrs: number;
     totalBalanceGrs: number;
@@ -255,6 +280,8 @@ export interface ItemOverview {
   departmentName?: string | null;
   wireSizeMm?: number | null;
   itemType: string;
+  /** Base unit of the item: PCS, GRS, M, KG... */
+  uom?: string | null;
   status: string;
   isManufacturable: boolean;
   isPurchasable: boolean;
@@ -362,11 +389,24 @@ export interface CalendarActivityDay {
   totalActual: number;
 }
 
+/** Order load of one physical unit. Units are shown side by side, never added. */
+export interface DashboardOrderLoadByUnit {
+  unit: string;
+  priorOpenPending: number;
+  periodNewOrders: number;
+  totalOrderLoad: number;
+  totalSold: number;
+  remainingBalance: number;
+}
+
+/** `*Gross` quantities are in `unit`: GRS for Spoke, M for Control Cable. */
 export interface DashboardTopCustomerItem {
   id: string;
   code: string;
   name: string;
   salesGross: number;
+  unit?: string;
+  otherUnits?: Array<{ unit: string; quantity: number }>;
   cartons: number;
   sharePct: number;
   rank: number;
@@ -374,6 +414,8 @@ export interface DashboardTopCustomerItem {
 }
 
 export interface DashboardOrderLoadSummary {
+  unit?: string | null;
+  byUnit?: DashboardOrderLoadByUnit[];
   priorOpenPendingGross: number;
   priorOpenOrdersCount: number;
   periodNewOrdersGross: number;
@@ -462,17 +504,6 @@ class DashboardService {
     return apiService.get('/dashboard/procurement/summary', this.buildParams({ divisionId: filters?.divisionId }), { useEtag: true });
   }
 
-  private convertQtyToGrs(qty: number, uomCode?: string | null): number {
-    const n = Number(qty || 0);
-    if (!n) return 0;
-    const code = (uomCode || 'GRS').toUpperCase().trim();
-    if (code === 'GRS' || code === 'GROSS') return Math.round(n * 100) / 100;
-    if (code === 'PCS' || code === 'PC' || code === 'EA') return Math.round((n / 144) * 100) / 100;
-    if (code === 'DOZ' || code === 'DZ') return Math.round((n / 12) * 100) / 100;
-    if (code === 'PAIR' || code === 'PRS') return Math.round((n / 72) * 100) / 100;
-    return Math.round(n * 100) / 100;
-  }
-
   async getSalesTopCustomers(
     filters?: Pick<DashboardFilters, 'dateFrom' | 'dateTo' | 'divisionId'>,
   ): Promise<{ success: boolean; data: DashboardTopCustomersResponse }> {
@@ -518,12 +549,11 @@ class DashboardService {
       const lastMonthDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
       const lastMonthPrefix = `${lastMonthDate.getUTCFullYear()}-${String(lastMonthDate.getUTCMonth() + 1).padStart(2, '0')}`;
 
-      let totalOrderedGrs = 0;
-      let totalDispatchedGrs = 0;
+      const round2 = (v: number) => Math.round(v * 100) / 100;
+      const units = new Map<string, SalesOrderSummaryByUnit>();
+      const allLineCounts = new Map<string, number>();
       let thisMonthCount = 0;
-      let thisMonthGrs = 0;
       let lastMonthCount = 0;
-      let lastMonthGrs = 0;
 
       const recentOrders: SalesOrderSummaryOrder[] = rawOrders.map((so: any) => {
         const rawItems: any[] = Array.isArray(so.items) ? so.items : [];
@@ -532,8 +562,9 @@ class DashboardService {
           .sort((a, b) => Number(a.lineNumber ?? 0) - Number(b.lineNumber ?? 0))
           .map((li: any) => {
             const uomCode = li.uom?.code ?? 'GRS';
-            const orderedGrs = this.convertQtyToGrs(Number(li.quantity || 0), uomCode);
-            const dispatchedGrs = this.convertQtyToGrs(Number(li.shippedQuantity || 0), uomCode);
+            const orderedLine = normalizeQty(li.quantity, uomCode);
+            const orderedGrs = round2(orderedLine.quantity);
+            const dispatchedGrs = round2(normalizeQty(li.shippedQuantity, uomCode).quantity);
             const balanceGrs = Math.max(0, Math.round((orderedGrs - dispatchedGrs) * 100) / 100);
             const completionPct =
               orderedGrs > 0 ? Math.min(100, Math.round((dispatchedGrs / orderedGrs) * 100)) : 0;
@@ -544,6 +575,7 @@ class DashboardService {
               itemCode: li.item?.itemCode ?? '',
               itemName: li.item?.name ?? li.description ?? 'Item',
               uomCode,
+              unit: orderedLine.unit,
               orderedGrs,
               dispatchedGrs,
               balanceGrs,
@@ -552,27 +584,35 @@ class DashboardService {
             };
           });
 
-        const orderedGrs = Math.round(items.reduce((s, x) => s + x.orderedGrs, 0) * 100) / 100;
-        const dispatchedGrs = Math.round(items.reduce((s, x) => s + x.dispatchedGrs, 0) * 100) / 100;
+        const lineCounts = new Map<string, number>();
+        items.forEach((x) => lineCounts.set(x.unit ?? 'GRS', (lineCounts.get(x.unit ?? 'GRS') || 0) + 1));
+        const orderUnit = dominantUnit(lineCounts) ?? 'GRS';
+        const mainItems = items.filter((x) => x.unit === orderUnit);
+        const orderedGrs = round2(mainItems.reduce((s, x) => s + x.orderedGrs, 0));
+        const dispatchedGrs = round2(mainItems.reduce((s, x) => s + x.dispatchedGrs, 0));
         const balanceGrs = Math.max(0, Math.round((orderedGrs - dispatchedGrs) * 100) / 100);
         const completionPct =
           orderedGrs > 0 ? Math.min(100, Math.round((dispatchedGrs / orderedGrs) * 100)) : 0;
         const statusUpper = String(so.status || '').toUpperCase();
         const isCompleted =
-          (orderedGrs > 0 && balanceGrs <= 0.01) ||
+          (orderedGrs > 0 && items.every((x) => x.balanceGrs <= 0.01)) ||
           ['DELIVERED', 'COMPLETED', 'CLOSED'].includes(statusUpper);
 
         if (statusUpper !== 'CANCELLED') {
-          totalOrderedGrs += orderedGrs;
-          totalDispatchedGrs += dispatchedGrs;
           const dateKey = String(so.orderDate || so.createdAt || '').slice(0, 7);
-          if (dateKey === thisMonthPrefix) {
-            thisMonthCount += 1;
-            thisMonthGrs += orderedGrs;
-          } else if (dateKey === lastMonthPrefix) {
-            lastMonthCount += 1;
-            lastMonthGrs += orderedGrs;
-          }
+          if (dateKey === thisMonthPrefix) thisMonthCount += 1;
+          else if (dateKey === lastMonthPrefix) lastMonthCount += 1;
+          items.forEach((x) => {
+            const unit = x.unit ?? 'GRS';
+            const row = units.get(unit)
+              ?? { unit, ordered: 0, dispatched: 0, balance: 0, thisMonth: 0, lastMonth: 0 };
+            row.ordered += x.orderedGrs;
+            row.dispatched += x.dispatchedGrs;
+            if (dateKey === thisMonthPrefix) row.thisMonth += x.orderedGrs;
+            else if (dateKey === lastMonthPrefix) row.lastMonth += x.orderedGrs;
+            units.set(unit, row);
+            allLineCounts.set(unit, (allLineCounts.get(unit) || 0) + 1);
+          });
         }
 
         return {
@@ -585,6 +625,8 @@ class DashboardService {
           status: so.status ?? 'Draft',
           currency: so.currency ?? 'PKR',
           partsCount: items.length,
+          unit: orderUnit,
+          hasOtherUnits: mainItems.length < items.length,
           orderedGrs,
           dispatchedGrs,
           balanceGrs,
@@ -594,12 +636,18 @@ class DashboardService {
         };
       });
 
-      totalOrderedGrs = Math.round(totalOrderedGrs * 100) / 100;
-      totalDispatchedGrs = Math.round(totalDispatchedGrs * 100) / 100;
-      const totalBalanceGrs = Math.max(
-        0,
-        Math.round((totalOrderedGrs - totalDispatchedGrs) * 100) / 100,
-      );
+      const mainUnit = dominantUnit(allLineCounts);
+      const byUnit = Array.from(units.values())
+        .map((u) => ({
+          unit: u.unit,
+          ordered: round2(u.ordered),
+          dispatched: round2(u.dispatched),
+          balance: Math.max(0, round2(u.ordered - u.dispatched)),
+          thisMonth: round2(u.thisMonth),
+          lastMonth: round2(u.lastMonth),
+        }))
+        .sort((x, y) => Number(y.unit === mainUnit) - Number(x.unit === mainUnit) || x.unit.localeCompare(y.unit));
+      const main = byUnit[0];
 
       const statusBreakdown =
         summaryRes?.data?.statusBreakdown && summaryRes.data.statusBreakdown.length > 0
@@ -618,13 +666,15 @@ class DashboardService {
         success: true,
         data: {
           summary: {
-            totalOrderedGrs,
-            totalDispatchedGrs,
-            totalBalanceGrs,
+            unit: mainUnit,
+            byUnit,
+            totalOrderedGrs: main?.ordered ?? 0,
+            totalDispatchedGrs: main?.dispatched ?? 0,
+            totalBalanceGrs: main?.balance ?? 0,
             thisMonthCount,
-            thisMonthGrs: Math.round(thisMonthGrs * 100) / 100,
+            thisMonthGrs: main?.thisMonth ?? 0,
             lastMonthCount,
-            lastMonthGrs: Math.round(lastMonthGrs * 100) / 100,
+            lastMonthGrs: main?.lastMonth ?? 0,
           },
           recentOrders,
           statusBreakdown,
@@ -635,8 +685,8 @@ class DashboardService {
     }
   }
 
-  async getSchedule(): Promise<{ success: boolean; data: DashboardScheduleItem[] }> {
-    return apiService.get('/dashboard/schedule', undefined, { useEtag: true });
+  async getSchedule(divisionId?: string): Promise<{ success: boolean; data: DashboardScheduleItem[] }> {
+    return apiService.get('/dashboard/schedule', divisionId ? { divisionId } : undefined, { useEtag: true });
   }
 
   async getCalendarActivity(year?: number, month?: number, divisionId?: string): Promise<{ success: boolean; data: CalendarActivityDay[] }> {

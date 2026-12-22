@@ -1,26 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Tooltip } from 'antd';
-import { ClockCircleOutlined, DashboardOutlined, ReloadOutlined } from '@ant-design/icons';
-import { GlobalLoading } from '../shared';
+import { Button } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
+import { pktClock } from './dashboardHomeUi';
 
 export type SystemStatus = 'operational' | 'degraded' | 'loading';
 
 interface DashboardHeaderProps {
   status: SystemStatus;
   refreshing: boolean;
+  /** Applied division and period, e.g. "Spoke Division · This Month". */
+  scopeLabel: string;
   onRefresh: () => void;
 }
 
-/**
- * Command-center header with a live clock (minute precision), a derived
- * operational status indicator and a refresh action. The clock is updated on
- * a 30 s interval and fully cleaned up on unmount.
- *
- * When the dashboard is loading with no cached data yet, the status indicator
- * renders the canonical GlobalLoading radar spinner (the same orbital rings
- * used by the Production Inventory Report) instead of a plain status dot.
- */
-const DashboardHeader: React.FC<DashboardHeaderProps> = ({ status, refreshing, onRefresh }) => {
+const STATUS_TEXT: Record<SystemStatus, string> = {
+  operational: 'Data loaded',
+  degraded: 'Partial data',
+  loading: 'Loading data',
+};
+
+const DashboardHeader: React.FC<DashboardHeaderProps> = ({ status, refreshing, scopeLabel, onRefresh }) => {
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -28,55 +27,18 @@ const DashboardHeader: React.FC<DashboardHeaderProps> = ({ status, refreshing, o
     return () => window.clearInterval(id);
   }, []);
 
-  const dateLabel = now.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
-  const timeLabel = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-
-  const statusText =
-    status === 'operational'
-      ? 'SYSTEM OPERATIONAL'
-      : status === 'degraded'
-        ? 'PARTIAL DATA'
-        : 'LOADING DATA';
-
   return (
-    <header className="erp-header">
-      <div className="erp-header__left">
-        <span className="erp-header__icon" aria-hidden="true">
-          <DashboardOutlined />
-        </span>
-        <div className="erp-header__text">
-          <h1 className="erp-header__title">Command Center</h1>
-          <div className="erp-header__subtitle">Production · Inventory · Procurement · Sales</div>
-        </div>
+    <header className="dh-header">
+      <div>
+        <h1>Production and Dispatch</h1>
+        <p>{scopeLabel}</p>
       </div>
-      <div className="erp-header__right">
-        <span className="erp-header__clock" aria-hidden="true">
-          <ClockCircleOutlined />
-          <span className="erp-header__clock-text">
-            {dateLabel} · {timeLabel}
-          </span>
-        </span>
-        <span
-          className={`erp-header__status erp-header__status--${status}`}
-          role="status"
-          aria-label={statusText}
-        >
-          {status === 'loading' ? (
-            <GlobalLoading spinnerOnly size="small" />
-          ) : (
-            <span className="erp-header__status-dot" aria-hidden="true" />
-          )}
-          {statusText}
-        </span>
-        <Tooltip title="Refresh All Data">
-          <Button
-            className="erp-header__refresh"
-            icon={<ReloadOutlined />}
-            loading={refreshing}
-            onClick={onRefresh}
-            aria-label="Refresh all dashboard data"
-          />
-        </Tooltip>
+      <div className="dh-header__meta">
+        <span className={`dh-header__status dh-header__status--${status}`} role="status">{STATUS_TEXT[status]}</span>
+        <time dateTime={now.toISOString()}>{pktClock(now)}</time>
+        <Button icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh} aria-label="Refresh all dashboard data">
+          Refresh
+        </Button>
       </div>
     </header>
   );

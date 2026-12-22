@@ -30,20 +30,49 @@ export interface DashboardSalesDeliveryRow {
   uom_code: string | null;
   line_qty: number | string | null;
   line_description: string | null;
+  /** The item's own pack: GRS per carton for Spoke. */
+  packaging_size?: number | string | null;
+  packaging_unit?: string | null;
 }
 
+/**
+ * Order load of one physical unit. Piece units fold into GRS and kilometres
+ * into M; units are never added to each other.
+ */
+export interface DashboardOrderLoadByUnit {
+  unit: string;
+  priorOpenPending: number;
+  periodNewOrders: number;
+  totalOrderLoad: number;
+  totalSold: number;
+  remainingBalance: number;
+}
+
+/**
+ * The `*Gross` quantities below are in `unit` (GRS for Spoke, M for Control
+ * Cable). The names are kept for existing API consumers.
+ */
 export interface DashboardTopCustomerEntry {
   id: string;
   code: string;
   name: string;
   salesGross: number;
+  /** Unit of `salesGross`. */
+  unit: string;
+  /** Spoke cartons at each item's pack size (10 GRS when not set). Always 0 for metre and kilogram sales. */
   cartons: number;
+  /** Quantities sold to this customer in any other unit. */
+  otherUnits: Array<{ unit: string; quantity: number }>;
   sharePct: number;
   rank: number;
   deliveryCount: number;
 }
 
 export interface DashboardOrderLoadSummary {
+  /** Unit of every `*Gross` total, or null when the scope has no orders or dispatches. */
+  unit: string | null;
+  /** Every unit in scope, main unit first. */
+  byUnit: DashboardOrderLoadByUnit[];
   priorOpenPendingGross: number;
   priorOpenOrdersCount: number;
   periodNewOrdersGross: number;
@@ -83,18 +112,54 @@ function toIsoDate(val: string | Date | null | undefined): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
 }
 
+const PIECES_TO_GRS: Record<string, number> = {
+  GRS: 1, GROSS: 1, PCS: 144, PC: 144, EA: 144, DOZ: 12, DZ: 12, PAIR: 72, PRS: 72,
+};
+const METRE_CODES = new Set(['M', 'MTR', 'MTRS', 'METER', 'METERS', 'METRE', 'METRES']);
+const KILOGRAM_CODES = new Set(['KG', 'KGS', 'KGM', 'KILOGRAM', 'KILOGRAMS']);
+
 /**
- * Converts order/delivery line quantity into uniform Gross (GRS).
+ * Resolves an order/delivery line quantity to its physical unit: piece units
+ * become GRS, metres stay M and kilograms stay KG. An unknown code keeps its
+ * own unit, so it can never be counted as GRS.
  */
-export function convertDashboardQtyToGrs(qty: number | string | null | undefined, uomCode?: string | null): number {
-  const n = Number(qty || 0);
-  if (!n || Number.isNaN(n)) return 0;
-  const code = String(uomCode || 'GRS').toUpperCase().trim();
-  if (code === 'GRS' || code === 'GROSS') return n;
-  if (code === 'PCS' || code === 'PC' || code === 'EA') return n / 144;
-  if (code === 'DOZ' || code === 'DZ') return n / 12;
-  if (code === 'PAIR' || code === 'PRS') return n / 72;
-  return n;
+export function normalizeDashboardQty(
+  qty: number | string | null | undefined,
+  uomCode?: string | null,
+): { quantity: number; unit: string } {
+  const n = Number(qty || 0) || 0;
+  const code = String(uomCode || 'GRS').toUpperCase().trim() || 'GRS';
+  if (PIECES_TO_GRS[code]) return { quantity: n / PIECES_TO_GRS[code], unit: 'GRS' };
+  if (METRE_CODES.has(code)) return { quantity: n, unit: 'M' };
+  if (code === 'KM') return { quantity: n * 1000, unit: 'M' };
+  if (KILOGRAM_CODES.has(code)) return { quantity: n, unit: 'KG' };
+  return { quantity: n, unit: code };
+}
+
+const DEFAULT_GRS_PER_CARTON = 10;
+
+/** Cartons on one delivery line. Only GRS lines packed in cartons have any. */
+export function lineCartons(row: Pick<DashboardSalesDeliveryRow, 'packaging_size' | 'packaging_unit'>, quantity: number, unit: string): number {
+  if (unit !== 'GRS') return 0;
+  if (!/^(ctn|cartons?)$/i.test(String(row.packaging_unit || 'CTN').trim())) return 0;
+  const size = Number(row.packaging_size) || 0;
+  return quantity / (size > 1 ? size : DEFAULT_GRS_PER_CARTON);
+}
+
+type QtyByUnit = Map<string, number>;
+
+const addQty = (map: QtyByUnit, unit: string, quantity: number): void => {
+  map.set(unit, (map.get(unit) || 0) + quantity);
+};
+
+/** The unit used on most lines. A tie goes to GRS. */
+export function dominantUnit(lineCounts: Map<string, number>): string | null {
+  let best: string | null = null;
+  for (const [unit, count] of lineCounts) {
+    const top = best === null ? -1 : lineCounts.get(best) || 0;
+    if (count > top || (count === top && unit === 'GRS')) best = unit;
+  }
+  return best;
 }
 
 /**
@@ -166,7 +231,16 @@ function isSafetyStockCustomer(name?: string | null): boolean {
 }
 
 function computeTopCustomerShares(
-  sorted: Array<{ id: string; code: string; name: string; salesGross: number; deliveryCount: number }>,
+  sorted: Array<{
+    id: string;
+    code: string;
+    name: string;
+    salesGross: number;
+    cartons: number;
+    otherUnits: Array<{ unit: string; quantity: number }>;
+    deliveryCount: number;
+  }>,
+  unit: string,
 ): DashboardTopCustomerEntry[] {
   const totalTop = sorted.reduce((s, c) => s + c.salesGross, 0);
   if (sorted.length === 0 || totalTop <= 0) return [];
@@ -188,7 +262,9 @@ function computeTopCustomerShares(
       code: c.code || `CUS-${String(idx + 1).padStart(3, '0')}`,
       name: c.name,
       salesGross: round2(c.salesGross),
-      cartons: Math.round(c.salesGross / 10),
+      unit,
+      cartons: unit === 'GRS' ? Math.round(c.cartons) : 0,
+      otherUnits: c.otherUnits,
       sharePct: Math.min(100, Math.max(0, sharePct)),
       rank: idx + 1,
       deliveryCount: c.deliveryCount,
@@ -216,6 +292,8 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
   if (Array.isArray(params.allowedDivisionIds) && params.allowedDivisionIds.length === 0) {
     return {
       summary: {
+        unit: null,
+        byUnit: [],
         priorOpenPendingGross: 0,
         priorOpenOrdersCount: 0,
         periodNewOrdersGross: 0,
@@ -245,7 +323,8 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       customerName: string;
       orderDate: string | null;
       statusUpper: string;
-      orderedGrs: number;
+      ordered: QtyByUnit;
+      lineCounts: Map<string, number>;
     }
   >();
   const orderIdBySocUpper = new Map<string, string>();
@@ -266,7 +345,8 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
         customerName: String(r.customer_name || '').trim(),
         orderDate: toIsoDate(r.order_date),
         statusUpper,
-        orderedGrs: 0,
+        ordered: new Map(),
+        lineCounts: new Map(),
       };
       ordersById.set(r.order_id, order);
       addSocLookupAliases(orderIdBySocUpper, socUpper, r.order_id);
@@ -274,16 +354,22 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
 
     if (r.order_item_id && !seenOrderItemIds.has(r.order_item_id)) {
       seenOrderItemIds.add(r.order_item_id);
-      order.orderedGrs += convertDashboardQtyToGrs(r.ordered_qty, r.uom_code);
+      const line = normalizeDashboardQty(r.ordered_qty, r.uom_code);
+      if (line.quantity > 0) {
+        addQty(order.ordered, line.unit, line.quantity);
+        addQty(order.lineCounts, line.unit, 1);
+      }
     }
   }
 
   // 2. Process committed delivery lines:
   //    - pre-period dispatches (`delivDate < dateFrom`) reduce prior open balance at period start
   //    - in-period dispatches (`dateFrom <= delivDate <= dateTo`) accumulate period Sold & Top 3 Customers
+  // Keyed `orderId|unit`, so metres never settle a GRS balance.
   const dispatchedBeforeDateFromByOrder = new Map<string, number>();
   const dispatchedFromDateOnwardByOrder = new Map<string, number>();
-  let totalPeriodSoldGrs = 0;
+  const soldByUnit: QtyByUnit = new Map();
+  const scopedLineCounts = new Map<string, number>();
 
   const customerMap = new Map<
     string,
@@ -291,10 +377,13 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       id: string;
       code: string;
       name: string;
-      salesGross: number;
+      cartons: number;
+      sold: QtyByUnit;
       deliveryIds: Set<string>;
     }
   >();
+
+  let totalCartons = 0;
 
   for (const d of params.deliveryRows) {
     const delivStatus = String(d.delivery_status || '').toUpperCase().trim();
@@ -316,23 +405,18 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       continue;
     }
 
-    const qtyGrs = convertDashboardQtyToGrs(d.line_qty, d.uom_code);
-    if (qtyGrs <= 0) continue;
+    const { quantity: lineQty, unit: lineUnit } = normalizeDashboardQty(d.line_qty, d.uom_code);
+    if (lineQty <= 0) continue;
+    const orderUnitKey = `${linkedOrderId}|${lineUnit}`;
 
     const delivDate = toIsoDate(d.delivery_date);
 
     if (linkedOrderId && dateFrom && delivDate && delivDate < dateFrom) {
-      dispatchedBeforeDateFromByOrder.set(
-        linkedOrderId,
-        (dispatchedBeforeDateFromByOrder.get(linkedOrderId) || 0) + qtyGrs,
-      );
+      addQty(dispatchedBeforeDateFromByOrder, orderUnitKey, lineQty);
     }
 
     if (linkedOrderId && (!dateFrom || (delivDate && delivDate >= dateFrom))) {
-      dispatchedFromDateOnwardByOrder.set(
-        linkedOrderId,
-        (dispatchedFromDateOnwardByOrder.get(linkedOrderId) || 0) + qtyGrs,
-      );
+      addQty(dispatchedFromDateOnwardByOrder, orderUnitKey, lineQty);
     }
 
     const inPeriod =
@@ -340,7 +424,8 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       (!dateTo || (delivDate !== null && delivDate <= dateTo));
 
     if (inPeriod) {
-      totalPeriodSoldGrs += qtyGrs;
+      addQty(soldByUnit, lineUnit, lineQty);
+      addQty(scopedLineCounts, lineUnit, 1);
 
       const custName = String(d.customer_name || '').trim() || 'Customer';
       const custCode = String(d.customer_code || '').trim();
@@ -352,20 +437,24 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
           id: d.customer_id || custKey,
           code: custCode,
           name: custName,
-          salesGross: 0,
+          cartons: 0,
+          sold: new Map(),
           deliveryIds: new Set<string>(),
         };
         customerMap.set(custKey, agg);
       }
-      agg.salesGross += qtyGrs;
+      addQty(agg.sold, lineUnit, lineQty);
+      const cartons = lineCartons(d, lineQty, lineUnit);
+      agg.cartons += cartons;
+      totalCartons += cartons;
       if (d.delivery_id) agg.deliveryIds.add(d.delivery_id);
     }
   }
 
   // 3. Accumulate Prior Open Pending Balance (< dateFrom) + Selected Period New Orders
-  let priorOpenPendingGross = 0;
+  const priorByUnit: QtyByUnit = new Map();
   let priorOpenOrdersCount = 0;
-  let periodNewOrdersGross = 0;
+  const newByUnit: QtyByUnit = new Map();
   let periodNewOrdersCount = 0;
 
   for (const order of ordersById.values()) {
@@ -381,28 +470,53 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       (!dateTo || (od !== null && od <= dateTo));
 
     if (isPrior) {
-      const dnBefore = dispatchedBeforeDateFromByOrder.get(order.orderId) || 0;
-      const dnFromOnward = dispatchedFromDateOnwardByOrder.get(order.orderId) || 0;
-      const rawPriorPending = Math.max(0, round2(order.orderedGrs - dnBefore));
-      const isClosedPriorWithoutActivity =
-        CLOSED_ORDER_STATUSES.has(order.statusUpper) && dnFromOnward <= 0.01;
-      const effectivePriorPending = isClosedPriorWithoutActivity ? 0 : rawPriorPending;
-
-      if (effectivePriorPending > 0.01) {
-        priorOpenPendingGross += effectivePriorPending;
+      const isClosed = CLOSED_ORDER_STATUSES.has(order.statusUpper);
+      const hasActivityFromDateOnward = [...order.ordered.keys()].some(
+        (unit) => (dispatchedFromDateOnwardByOrder.get(`${order.orderId}|${unit}`) || 0) > 0.01,
+      );
+      let isOpen = false;
+      if (!isClosed || hasActivityFromDateOnward) {
+        for (const [unit, ordered] of order.ordered) {
+          const dnBefore = dispatchedBeforeDateFromByOrder.get(`${order.orderId}|${unit}`) || 0;
+          const pending = Math.max(0, round2(ordered - dnBefore));
+          if (pending <= 0.01) continue;
+          addQty(priorByUnit, unit, pending);
+          isOpen = true;
+        }
+      }
+      if (isOpen) {
         priorOpenOrdersCount += 1;
+        order.lineCounts.forEach((count, unit) => addQty(scopedLineCounts, unit, count));
       }
     } else if (inPeriod) {
-      periodNewOrdersGross += order.orderedGrs;
+      order.ordered.forEach((quantity, unit) => addQty(newByUnit, unit, quantity));
+      order.lineCounts.forEach((count, unit) => addQty(scopedLineCounts, unit, count));
       periodNewOrdersCount += 1;
     }
   }
 
-  const priorRounded = round2(priorOpenPendingGross);
-  const newRounded = round2(periodNewOrdersGross);
-  const totalOrderLoadGross = round2(priorRounded + newRounded);
-  const totalSoldGross = round2(totalPeriodSoldGrs);
-  const remainingBalanceGross = round2(Math.max(0, totalOrderLoadGross - totalSoldGross));
+  const unit = dominantUnit(scopedLineCounts);
+  const byUnit: DashboardOrderLoadByUnit[] = [...scopedLineCounts.keys()]
+    .sort((a, b) => Number(b === unit) - Number(a === unit) || a.localeCompare(b))
+    .map((u) => {
+      const priorOpenPending = round2(priorByUnit.get(u) || 0);
+      const periodNewOrders = round2(newByUnit.get(u) || 0);
+      const totalOrderLoad = round2(priorOpenPending + periodNewOrders);
+      const totalSold = round2(soldByUnit.get(u) || 0);
+      return {
+        unit: u,
+        priorOpenPending,
+        periodNewOrders,
+        totalOrderLoad,
+        totalSold,
+        remainingBalance: round2(Math.max(0, totalOrderLoad - totalSold)),
+      };
+    });
+
+  const main = byUnit[0];
+  const totalOrderLoadGross = main?.totalOrderLoad ?? 0;
+  const totalSoldGross = main?.totalSold ?? 0;
+  const remainingBalanceGross = main?.remainingBalance ?? 0;
 
   const remainingPct =
     totalOrderLoadGross > 0
@@ -413,8 +527,10 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       ? Math.min(100, Math.max(0, Math.round((totalSoldGross / totalOrderLoadGross) * 100)))
       : 0;
 
-  // 4. Rank Top 3 Customers strictly for the selected range + division
+  // 4. Rank Top 3 Customers strictly for the selected range + division, by the
+  //    main unit only: GRS and metres cannot be compared with each other.
   const topSorted = Array.from(customerMap.values())
+    .map((c) => ({ ...c, salesGross: (unit && c.sold.get(unit)) || 0 }))
     .filter((c) => c.salesGross > 0)
     .sort((a, b) => b.salesGross - a.salesGross)
     .slice(0, 3)
@@ -423,18 +539,24 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       code: c.code,
       name: c.name,
       salesGross: c.salesGross,
+      cartons: c.cartons,
+      otherUnits: [...c.sold]
+        .filter(([u]) => u !== unit)
+        .map(([u, quantity]) => ({ unit: u, quantity: round2(quantity) })),
       deliveryCount: c.deliveryIds.size,
     }));
 
   return {
     summary: {
-      priorOpenPendingGross: priorRounded,
+      unit,
+      byUnit,
+      priorOpenPendingGross: main?.priorOpenPending ?? 0,
       priorOpenOrdersCount,
-      periodNewOrdersGross: newRounded,
+      periodNewOrdersGross: main?.periodNewOrders ?? 0,
       periodNewOrdersCount,
       totalOrderLoadGross,
       totalSoldGross,
-      totalSoldCartons: Math.round(totalSoldGross / 10),
+      totalSoldCartons: unit === 'GRS' ? Math.round(totalCartons) : 0,
       remainingBalanceGross,
       remainingPct,
       fulfillmentPct,
@@ -443,6 +565,6 @@ export function buildDashboardOrderLoadAndTopCustomers(params: {
       dateTo,
       divisionId,
     },
-    topCustomers: computeTopCustomerShares(topSorted),
+    topCustomers: computeTopCustomerShares(topSorted, unit ?? 'GRS'),
   };
 }
