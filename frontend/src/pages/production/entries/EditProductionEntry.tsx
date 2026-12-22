@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Form,
@@ -672,7 +673,7 @@ export const EditProductionEntry: React.FC = () => {
           </div>
           <div style={{ background: 'var(--theme-surface-alt, #1e293b)', border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))', borderRadius: 8, padding: '6px 12px', fontSize: 12 }}>
             <Text type="secondary">Shift: </Text>
-            <Text strong>{entry.shift?.name || 'General'}</Text>
+            <Text strong>{formatShiftLabel(entry.shift, { overtimeHours: entryOvertimeHours(entry), handPacking: isHandPackingRow(entry), fallback: 'General Shift' })}</Text>
           </div>
           <div style={{ background: 'var(--theme-surface-alt, #1e293b)', border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))', borderRadius: 8, padding: '6px 12px', fontSize: 12 }}>
             <Text type="secondary">Machine: </Text>

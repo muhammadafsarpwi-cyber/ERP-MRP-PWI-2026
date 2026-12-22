@@ -7,6 +7,8 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import React, { useMemo, useState } from 'react';
+import { isHandPackingRow } from '../shiftLabel';
+import ShiftCell from '../../../components/production/ShiftCell';
 import { Card, Table, Tag, Typography, Space, Input, Button, Row, Col, Statistic, Tooltip } from 'antd';
 import {
   FieldTimeOutlined,
@@ -40,7 +42,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import type { ProductionEntryRow } from './EntryList';
 import { entryOvertimeHours, sumOvertime, aggregateOperatorOvertime } from './overtimeHours';
-import { DepartmentBadge, ShiftBadge } from '../../../components/shared';
+import { DepartmentBadge } from '../../../components/shared';
 import { ChartFrame, Panel } from './analyticsUi';
 import apiService from '../../../services/api';
 
@@ -407,8 +409,8 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
     {
       title: 'Shift',
       key: 'shift',
-      width: 120,
-      render: (_t, r) => <ShiftBadge shift={r.shift} fallback="—" />,
+      width: 150,
+      render: (_t, r) => <ShiftCell shift={r.shift} overtimeHours={entryOvertimeHours(r)} handPacking={isHandPackingRow(r)} />,
     },
     {
       title: 'Machine',

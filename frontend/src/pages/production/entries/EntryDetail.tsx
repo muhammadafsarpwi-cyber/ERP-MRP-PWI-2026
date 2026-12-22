@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Card, Descriptions, Tag, Button, Space, App, Typography, Divider, Popconfirm, Row, Col, Table, Alert, Skeleton, theme,
@@ -854,6 +855,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
   // PHASE 3 — canonical OT (persisted overtime_hours → legacy remarks `OT: X h`),
   // the same definition as the KPI and the OT column. Never runningHours - 8.
   const ot = entryOvertimeHours(entry as any);
+  const shiftLabel = formatShiftLabel(entry.shift, { overtimeHours: ot, handPacking: isHandPackingRow(entry) });
   // ── STEP 2 — CALCULATION MATRIX ──────────────────────────────────────────
   // Total Available Hours = stored planned shift + stored overtime.
   // Actual Running Hours  = Total Available Hours − Total Downtime Hours.
@@ -1131,7 +1133,6 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
       [formatNumber(value, uom === 'PCS' ? 0 : 2), uom].filter(Boolean).join(' ');
     const hours = (value: number | null) => value == null ? '—' : formatNumber(value, 2) + ' h';
     const describe = (...parts: (string | null | undefined)[]) => [...new Set(parts.filter(Boolean))].join(' · ');
-    const shiftTimes = [entry.shift?.startTime, entry.shift?.endTime].filter(Boolean).map(s => s?.slice(0, 5)).join('–');
     const scrapWeight = unit === 'PCS' && scrapQty > 0 && toNum(entry.item?.weightPerPiece) > 0
       ? quantity(scrapQty * toNum(entry.item?.weightPerPiece), 'KG') : '';
     const table = { size: 'middle', pagination: false, scroll: { x: 'max-content' } } as const;
@@ -1169,7 +1170,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
           ['Division', describe(entry.division?.name, entry.division?.divisionCode)],
           ['Department', describe(entry.department?.name, entry.department?.departmentCode)],
           ['Machine', describe(entry.machineNo || entry.machine?.machineCode, entry.machine?.name)],
-          ['Shift', describe(entry.shift?.name, shiftTimes)],
+          ['Shift', shiftLabel],
           ['Operator', entry.operatorName],
           ['Supervisor', entry.supervisorName],
         ]}
@@ -1344,7 +1345,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
       />
       <ContextInfoTile
         label="Shift"
-        value={entry.shift ? `${entry.shift.name} (${entry.shift.startTime ?? ''}–${entry.shift.endTime ?? ''})` : '—'}
+        value={shiftLabel}
       />
       <ContextInfoTile
         label="Machine No."

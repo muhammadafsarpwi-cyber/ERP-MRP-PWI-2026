@@ -27,6 +27,7 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import React, { useMemo, useState } from 'react';
+import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
 import { getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { Badge, Button, Drawer, Modal, Space, Spin, Table, Tabs, Tag, Tooltip, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -457,7 +458,7 @@ const DowntimeAnalytics: React.FC<DowntimeAnalyticsProps> = ({ seed, buildFilter
       title: 'Shift Type',
       key: 'shift',
       width: 150,
-      render: (_, row) => row.shift?.name || row.shift?.shiftCode || '—',
+      render: (_, row) => formatShiftLabel(row.shift, { overtimeHours: entryOvertimeHours(row), handPacking: isHandPackingRow(row) }),
     },
     { title: 'Operator Name', key: 'operator', width: 170, render: (_, row) => operatorLabel(row) },
     {

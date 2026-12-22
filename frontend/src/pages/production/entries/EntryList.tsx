@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
+import ShiftCell from '../../../components/production/ShiftCell';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Card,
@@ -120,7 +122,6 @@ import {
   TableActions,
   StatusBadge,
   DepartmentBadge,
-  ShiftBadge,
   ItemBadge,
   DeleteConfirmModal,
 } from '../../../components/shared';
@@ -2438,41 +2439,14 @@ const EntryList: React.FC = () => {
           <span>Shift</span>
         </span>
       ),
-      width: 135,
-      ellipsis: true,
-      render: (_t, r) => {
-        const resolved = resolveRowShift(r, lookups.shifts);
-        if (!resolved) {
-          return <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>—</span>;
-        }
-        const timeStr =
-          resolved.startTime && resolved.endTime
-            ? `${String(resolved.startTime).slice(0, 5)} – ${String(resolved.endTime).slice(0, 5)}`
-            : (resolved as any).plannedHours
-            ? `${(resolved as any).plannedHours} hrs`
-            : '';
-        return (
-          <div style={{ lineHeight: 1.25, maxWidth: 135 }}>
-            <ShiftBadge shift={resolved} fallback="—" />
-            {timeStr && (
-              <div
-                style={{
-                  fontSize: 10.5,
-                  color: 'var(--theme-text-muted, #64748b)',
-                  marginTop: 2,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  paddingLeft: 2,
-                }}
-                title={`Active Shift Duration: ${timeStr}`}
-              >
-                {timeStr}
-              </div>
-            )}
-          </div>
-        );
-      },
+      width: 150,
+      render: (_t, r) => (
+        <ShiftCell
+          shift={resolveRowShift(r, lookups.shifts)}
+          overtimeHours={entryOvertimeHours(r)}
+          handPacking={isHandPackingRow(r)}
+        />
+      ),
     },
     {
       title: (
@@ -3953,8 +3927,9 @@ const EntryList: React.FC = () => {
                               const completed = ['COMPLETED', 'APPROVED', 'VERIFIED'].includes(status);
                               const active = ['IN PROGRESS', 'SUBMITTED'].includes(status);
                               const shift = resolveRowShift(r, lookups.shifts);
-                              const shiftLabel = shift && shift.shiftCode && shift.name !== shift.shiftCode && !shift.name?.includes('(' + shift.shiftCode + ')')
-                                ? shift.name + ' (' + shift.shiftCode + ')' : shift?.name;
+                              const shiftLabel = formatShiftLabel(shift, {
+                                overtimeHours: entryOvertimeHours(r), handPacking: isHandPackingRow(r), fallback: 'Shift not recorded',
+                              });
                               const department = r.department?.name || lookups.departments.find(d => d.id === r.departmentId)?.name || 'Unassigned';
                               const employee = lookups.hrEmployees.find(e => e.id === r.operatorName || e.employeeCode === r.operatorName);
                               const operator = employee ? lookups.employeeFullName(employee) : r.operatorName || '—';
@@ -4004,7 +3979,7 @@ const EntryList: React.FC = () => {
                                       </span>
                                     </div>
                                     <div className="pe-line">
-                                      <CalendarOutlined /> {date ? dayjs(date).format('DD MMM YYYY') : '—'} · {shiftLabel || 'Shift not recorded'}
+                                      <CalendarOutlined /> {date ? dayjs(date).format('DD MMM YYYY') : '—'} · {shiftLabel}
                                     </div>
                                   </div>
                                   <div>

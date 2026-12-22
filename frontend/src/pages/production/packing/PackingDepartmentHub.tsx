@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
+import { entryOvertimeHours } from '../entries/overtimeHours';
 import { getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import {
@@ -44,6 +46,11 @@ import '../productionItemOpenStock.css';
 dayjs.extend(customParseFormat);
 
 const { Text } = Typography;
+
+/** Shift of a packing row. Machine packing rows keep their own configured shift. */
+const rowShiftLabel = (row: any): string => formatShiftLabel(row.shift?.name ? row.shift : row.shiftName || 'General Shift', {
+  overtimeHours: entryOvertimeHours(row), handPacking: !row.machineNo || isHandPackingRow(row),
+});
 
 export const PackingDepartmentHub: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -370,7 +377,7 @@ export const PackingDepartmentHub: React.FC = () => {
         gross,
         cartons,
         weightKg,
-        shift: entry.shift?.name || entry.shiftName || (isOpeningStock ? 'Opening Stock' : 'General Shift'),
+        shift: isOpeningStock ? 'Opening Stock' : rowShiftLabel(entry),
         operator: entry.operatorName || entry.operator || (isOpeningStock ? 'System Opening' : '—'),
         remarks,
         status: isWithoutNipple ? 'WITHOUT_NIPPLE' : (isOpeningStock ? 'OPENING' : (entry.status || 'Ready')),
@@ -907,7 +914,7 @@ export const PackingDepartmentHub: React.FC = () => {
       key: 'shift',
       render: (_: any, r: any) => (
         <div>
-          <Tag color="blue">{r.shift?.name || 'General Shift'}</Tag>
+          <Tag color="blue">{rowShiftLabel(r)}</Tag>
           <div style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginTop: 2 }}>{r.machineNo || 'Hand Packing'}</div>
         </div>
       ),
@@ -985,7 +992,7 @@ export const PackingDepartmentHub: React.FC = () => {
       render: (_: any, r: any) => (
         <div>
           <span style={{ fontWeight: 600, color: 'var(--theme-text)' }}>{r.operatorName || r.supervisorName || '—'}</span>
-          <div style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>{r.shift?.name || 'General Shift'}</div>
+          <div style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>{rowShiftLabel(r)}</div>
         </div>
       ),
     },

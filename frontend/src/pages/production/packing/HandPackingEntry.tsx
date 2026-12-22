@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { formatPackingShiftLabel, formatShiftLabel } from '../shiftLabel';
 import { getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -7588,8 +7589,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             <Col span={12}>
               <Text type="secondary" style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>Shift & Overtime:</Text>
               <div style={{ fontWeight: 600, color: 'var(--theme-heading, var(--theme-text))' }}>
-                {viewModalData.shiftName}
-                {viewModalData.overtimeHours > 0 && <Tag color="warning" style={{ marginLeft: 6 }}>+{viewModalData.overtimeHours}h OT</Tag>}
+                {formatPackingShiftLabel(viewModalData.shiftName, shifts, viewModalData.overtimeHours)}
               </div>
             </Col>
             <Col span={24}>
@@ -8802,7 +8802,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 color="geekblue"
                 style={{ fontWeight: 700, fontSize: 11.5, padding: '2px 8px', borderRadius: 4, whiteSpace: 'nowrap', margin: 0 }}
               >
-                🕒 {record.shiftName?.includes('General') ? 'General Shift (8:30 AM - 5:30 PM)' : (record.shiftName || 'General Shift')}
+                🕒 {formatPackingShiftLabel(record.shiftName, shifts)}
               </Tag>
               {record.dayOtHours > 0 ? (
                 <Tag
@@ -10303,7 +10303,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               message={
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <span>
-                    🔒 <strong>Adding Batch to Session:</strong> {lockedSession.displayDate} · Shift: <strong>{lockedSession.shiftName || 'General Shift'}</strong> ({lockedSession.overtimeHours || 0}h OT) · Division: <strong>{lockedSession.divisionName || 'Spoke Division'}</strong> · Target: <strong>{lockedSession.targetCartons} Cartons</strong>.
+                    🔒 <strong>Adding Batch to Session:</strong> {lockedSession.displayDate} · Shift: <strong>{formatPackingShiftLabel(lockedSession.shiftName, shifts)}</strong> ({lockedSession.overtimeHours || 0}h OT) · Division: <strong>{lockedSession.divisionName || 'Spoke Division'}</strong> · Target: <strong>{lockedSession.targetCartons} Cartons</strong>.
                     <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 500 }}>
                       (Date, Shift, OT, Target, and Division are locked so session hours and totals are not doubled.)
                     </span>
@@ -10420,7 +10420,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   popupMatchSelectWidth={false}
                   options={shifts.map((s) => ({
                     value: s.id,
-                    label: s.name?.includes('General') ? 'General (8:30 AM - 5:30 PM)' : s.name,
+                    label: formatShiftLabel(s, { handPacking: true }),
                   }))}
                 />
               </div>
