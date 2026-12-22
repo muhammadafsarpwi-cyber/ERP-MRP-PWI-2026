@@ -23,6 +23,9 @@ export type BoardColumnKey = typeof BOARD_COLUMNS[number]['key'];
 export type BoardAction = { label: string; mode: 'start' | 'complete' | 'review' | 'rework' | 'other'; run: () => void };
 
 const ms = (v?: string | null) => { if (!v) return null; const n = new Date(v).getTime(); return Number.isFinite(n) ? n : null; };
+const boardDate = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric',
+});
 const DONE = new Set(['PENDING_VERIFICATION', 'VERIFIED', 'COMPLETED', 'CLOSED', 'APPROVED']);
 
 const duration = (minutes: number) => (minutes < 0.5 ? '< 1m' : formatHoursMinutes(minutes));
@@ -103,6 +106,8 @@ export function JobCardBoardStyles() {
       .jcb-tile:hover,.jcb-tile:focus-visible{border-color:var(--jcb-accent);box-shadow:${t.boxShadowSecondary};transform:translateY(-1px)}
       .jcb-tile:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
       .jcb-row{display:flex;align-items:center;justify-content:space-between;gap:4px 6px;flex-wrap:wrap}
+      .jcb-reference{display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px}
+      .jcb-reference time{font-size:${t.fontSizeSM}px;color:${t.colorTextSecondary};white-space:nowrap}
       .jcb-no{font-weight:700;color:${t.colorText};font-size:${t.fontSizeSM}px}
       .jcb-pill{display:inline-flex;align-items:center;gap:5px;padding:1px 7px}
       .jcb-pill i{width:6px;height:6px;border-radius:50%;background:var(--jcb-accent)}
@@ -138,6 +143,9 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
   const accent: Record<BoardColumnKey, string> = {
     open: t.colorError, progress: t.colorError, review: t.colorWarning, done: t.colorSuccess,
   };
+  const actionColor: Record<BoardAction['mode'], string> = {
+    start: t.colorPrimary, complete: t.colorSuccess, review: t.colorWarning, rework: t.colorError, other: t.colorPrimary,
+  };
   const actionIcon = { start: <PlayCircleOutlined />, complete: <CheckCircleOutlined />, review: <AuditOutlined />, rework: <ToolOutlined />, other: undefined };
   const now = Date.now();
 
@@ -167,6 +175,8 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
                   part && part !== '—' && parts.indexOf(part) === index).join(' · ') || '—';
                 const techs = technicianList(card);
                 const times = cardTimes(card, now);
+                const reported = ms(card.requestedAt);
+                const date = reported ?? ms(card.createdAt);
                 const action = actionFor(card);
                 return (
                   <article key={card.id} className="jcb-tile" tabIndex={0}
@@ -174,7 +184,14 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
                     onClick={e => { if (!(e.target as HTMLElement).closest('button')) onView(card); }}
                     onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) onView(card); }}>
                     <div className="jcb-row">
-                      <span className="jcb-no">{card.jobCardNo || '—'}</span>
+                      <span className="jcb-reference">
+                        <span className="jcb-no">{card.jobCardNo || '—'}</span>
+                        {date != null ? (
+                          <time dateTime={new Date(date).toISOString()} title={reported != null ? 'Reported date (PKT)' : 'Created date (PKT)'}>
+                            {boardDate.format(date)}
+                          </time>
+                        ) : <span className="jcb-muted">Date unavailable</span>}
+                      </span>
                       <span className="jcb-pill"><i aria-hidden />{label(card.currentStatus)}</span>
                     </div>
                     <div className="jcb-machine">
@@ -205,7 +222,11 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
                     <div className="jcb-actions">
                       <Button size="small" icon={<EyeOutlined />} onClick={() => onView(card)}>View</Button>
                       {action && (
-                        <Button size="small" type="primary" icon={actionIcon[action.mode]} onClick={action.run}>{action.label}</Button>
+                        <Button size="small" type="primary" icon={actionIcon[action.mode]} onClick={action.run}
+                          style={{ backgroundColor: actionColor[action.mode], borderColor: actionColor[action.mode],
+                            color: action.mode === 'review' ? t.colorTextBase : t.colorTextLightSolid, fontWeight: 600 }}>
+                          {action.label}
+                        </Button>
                       )}
                     </div>
                   </article>

@@ -3244,25 +3244,19 @@ export class MaintenanceJobCardService implements OnModuleInit {
   }
 
   private async generateJobCardNo(_companyId: string): Promise<string> {
-    const now = new Date();
-    const year = now.getFullYear().toString();
-    const month = (now.getMonth() + 1).toString().padStart(2, '0');
-    const prefix = `JC-${year}${month}-`;
+    const date = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date()).replace(/-/g, '');
+    const prefix = `JC-${date}-`;
 
-    const lastCard = await this.jobCardRepo
+    // Continue the monthly sequence across legacy YYYYMM and new YYYYMMDD numbers.
+    const last = await this.jobCardRepo
       .createQueryBuilder('jc')
       .withDeleted()
-      .where('jc.jobCardNo LIKE :prefix', { prefix: `${prefix}%` })
-      .orderBy('jc.jobCardNo', 'DESC')
-      .getOne();
-
-    let seq = 1;
-    if (lastCard) {
-      const lastSeq = parseInt(lastCard.jobCardNo.split('-').pop() || '0', 10);
-      if (!Number.isNaN(lastSeq)) {
-        seq = lastSeq + 1;
-      }
-    }
+      .select("MAX(CAST(split_part(jc.jobCardNo, '-', 3) AS numeric))", 'lastSeq')
+      .where('jc.jobCardNo ~ :pattern', { pattern: `^JC-${date.slice(0, 6)}([0-9]{2})?-[0-9]+$` })
+      .getRawOne<{ lastSeq: string | null }>();
+    const seq = Number(last?.lastSeq ?? 0) + 1;
 
     for (let attempt = 0; attempt < 20; attempt++) {
       const candidate = `${prefix}${(seq + attempt).toString().padStart(4, '0')}`;
