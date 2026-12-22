@@ -124,17 +124,75 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 /* ---------------------------------------------------------------------
-   4. LOGIN PAGE: two-column industrial layout
+   4. LOGIN PAGE: one full-screen canvas, showcase left, card right
    All colors come from the --pl-* variables, which Login.tsx fills from
    Ant Design theme tokens.
    --------------------------------------------------------------------- */
+/* Soft-tactile surfaces: one light source at the top left. The shade carries a
+   little of the theme accent; its strength depends on Light or Dark mode. */
 .pwi-login {
+  --pl-canvas: color-mix(in srgb, var(--pl-surface) 45%, var(--pl-layout));
+  --pl-soft: color-mix(in srgb, var(--pl-surface) 75%, var(--pl-layout));
+  --pl-shade-ink: color-mix(in srgb, var(--pl-accent) 18%, var(--pl-black));
+  --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 60%, transparent);
+  --pl-glint: color-mix(in srgb, var(--pl-white) 8%, transparent);
+  --pl-raised: 4px 4px 10px var(--pl-shade), -4px -4px 10px var(--pl-glint);
+  --pl-recessed: inset 3px 3px 6px var(--pl-shade), inset -3px -3px 6px var(--pl-glint);
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(494px, 42%);
   min-height: 100vh;
   min-height: 100dvh;
-  background: var(--pl-layout);
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--pl-accent) 7%, var(--pl-canvas)),
+    var(--pl-canvas) 60%
+  );
   color: var(--pl-ink);
+}
+
+html[data-theme='light'] .pwi-login {
+  --pl-canvas: color-mix(in srgb, var(--pl-ink) 4%, var(--pl-layout));
+  --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 16%, transparent);
+  --pl-glint: var(--pl-white);
+}
+
+/* Precision wires behind the whole page */
+.pwi-login-wires {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: color-mix(in srgb, var(--pl-ink) 10%, transparent);
+  stroke-width: 1.5;
+}
+
+.pwi-login-wires .is-light {
+  stroke: color-mix(in srgb, var(--pl-accent) 55%, transparent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 8 100;
+  animation: pwi-login-wire-light 16s linear infinite;
+}
+
+.pwi-login-wires .is-light:nth-last-child(2) {
+  animation-delay: -5s;
+}
+
+.pwi-login-wires .is-light:last-child {
+  animation-delay: -11s;
+}
+
+@keyframes pwi-login-wire-light {
+  from {
+    stroke-dashoffset: 8;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
 }
 
 .pwi-login p,
@@ -145,26 +203,15 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   padding: 0;
 }
 
-/* Brand panel: dark navy steel in every theme, with fine plate seams */
+/* Left side: brand at the top, showcase at the bottom, no surface of its own */
 .pwi-login-brand-panel {
-  --pl-steel: color-mix(in srgb, var(--pl-white) 7%, color-mix(in srgb, var(--pl-navy) 42%, var(--pl-black)));
-  --pl-on-steel: color-mix(in srgb, var(--pl-white) 78%, transparent);
-  --pl-steel-line: color-mix(in srgb, var(--pl-white) 16%, transparent);
   position: relative;
   isolation: isolate;
-  overflow: hidden;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 32px;
   padding: 40px 48px;
-  background:
-    repeating-linear-gradient(
-      90deg,
-      color-mix(in srgb, var(--pl-white) 5%, transparent) 0 1px,
-      transparent 1px 120px
-    ),
-    var(--pl-steel);
-  color: var(--pl-on-steel);
 }
 
 .pwi-login .pwi-login-brand {
@@ -184,7 +231,8 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   width: 64px;
   height: 64px;
   border-radius: 50%;
-  background: var(--pl-plate);
+  background: var(--pl-white);
+  box-shadow: var(--pl-raised);
 }
 
 .pwi-login-plate .erp-brand-mark {
@@ -198,14 +246,14 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   font-size: 20px;
   font-weight: 700;
   line-height: 28px;
-  color: var(--pl-white);
+  color: var(--pl-ink);
 }
 
 .pwi-login .pwi-login-scope {
   margin-top: 4px;
   font-size: 13px;
   line-height: 20px;
-  color: var(--pl-on-steel);
+  color: var(--pl-ink-soft);
 }
 
 /* Division slideshow */
@@ -241,17 +289,17 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   position: absolute;
   z-index: -1;
   top: 104px;
-  right: -120px;
-  width: min(640px, 72vh);
-  height: min(640px, 72vh);
-  color: color-mix(in srgb, var(--pl-white) 62%, transparent);
+  right: 0;
+  width: min(600px, 68vh, 88%);
+  aspect-ratio: 1;
+  color: color-mix(in srgb, var(--pl-ink) 42%, transparent);
   -webkit-mask-image: linear-gradient(to bottom, black 40%, transparent 72%);
   mask-image: linear-gradient(to bottom, black 40%, transparent 72%);
 }
 
 .pwi-login-art .is-lit {
-  stroke: var(--pl-amber);
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--pl-amber) 60%, transparent));
+  stroke: var(--pl-accent);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--pl-accent) 60%, transparent));
 }
 
 .pwi-login .pwi-login-slide h2 {
@@ -259,13 +307,13 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.02em;
-  color: var(--pl-white);
+  color: var(--pl-ink);
 }
 
 .pwi-login-slide-no {
   margin-inline-end: 8px;
   font-variant-numeric: tabular-nums;
-  color: var(--pl-amber);
+  color: var(--pl-link);
 }
 
 .pwi-login .pwi-login-slide ol {
@@ -281,7 +329,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   align-items: center;
   font-size: 15px;
   line-height: 24px;
-  color: var(--pl-white);
+  color: var(--pl-ink);
 }
 
 .pwi-login-slide li + li::before {
@@ -289,7 +337,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   width: 20px;
   height: 2px;
   margin: 0 12px;
-  background: var(--pl-amber);
+  background: var(--pl-accent);
 }
 
 .pwi-login-slide-nav {
@@ -306,14 +354,14 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   font-size: 13px;
   line-height: 20px;
   text-align: start;
-  color: var(--pl-on-steel);
+  color: var(--pl-ink-soft);
   cursor: pointer;
   transition: color 0.15s ease;
 }
 
 .pwi-login-slide-nav button:hover,
 .pwi-login-slide-nav button.is-active {
-  color: var(--pl-white);
+  color: var(--pl-ink);
 }
 
 .pwi-login-slide-nav button.is-active {
@@ -321,7 +369,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 .pwi-login-slide-nav button:focus-visible {
-  outline: 2px solid var(--pl-amber);
+  outline: 2px solid var(--pl-accent);
   outline-offset: 4px;
   border-radius: 4px;
 }
@@ -333,13 +381,13 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   margin: 12px 0 8px;
   border-radius: 2px;
   overflow: hidden;
-  background: var(--pl-steel-line);
+  background: var(--pl-line);
 }
 
 .pwi-login-slide-track > span {
   display: block;
   height: 100%;
-  background: var(--pl-amber);
+  background: var(--pl-accent);
   transform-origin: left;
 }
 
@@ -360,7 +408,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   height: 32px;
   padding: 0;
   align-self: center;
-  border: 1px solid var(--pl-steel-line);
+  border: 1px solid var(--pl-line);
   border-radius: 8px;
 }
 
@@ -369,9 +417,9 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   align-items: center;
   gap: 8px;
   padding-top: 16px;
-  border-top: 1px solid var(--pl-steel-line);
+  border-top: 1px solid var(--pl-line);
   font-size: 13px;
-  color: var(--pl-on-steel);
+  color: var(--pl-ink-soft);
 }
 
 .pwi-login-status-dot {
@@ -438,22 +486,6 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   outline-offset: 2px;
 }
 
-/* Soft-tactile surfaces: one light source at the top left. The shade carries a
-   little of the theme accent; its strength depends on Light or Dark mode. */
-.pwi-login-main {
-  --pl-soft: color-mix(in srgb, var(--pl-surface) 55%, var(--pl-layout));
-  --pl-shade-ink: color-mix(in srgb, var(--pl-accent) 18%, var(--pl-black));
-  --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 60%, transparent);
-  --pl-glint: color-mix(in srgb, var(--pl-white) 8%, transparent);
-  --pl-raised: 4px 4px 10px var(--pl-shade), -4px -4px 10px var(--pl-glint);
-  --pl-recessed: inset 3px 3px 6px var(--pl-shade), inset -3px -3px 6px var(--pl-glint);
-}
-
-html[data-theme='light'] .pwi-login-main {
-  --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 16%, transparent);
-  --pl-glint: var(--pl-white);
-}
-
 .pwi-login-card {
   width: 100%;
   max-width: 430px;
@@ -466,13 +498,15 @@ html[data-theme='light'] .pwi-login-main {
 
 /* Tall enough for the role row, so finding a user never moves the fields. */
 .pwi-login-head {
-  min-height: 180px;
+  container-type: inline-size;
+  min-height: 196px;
   margin-bottom: 20px;
   text-align: center;
 }
 
 .pwi-login-user {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   animation: pwi-login-user-in 0.24s cubic-bezier(0.2, 0, 0, 1);
 }
@@ -497,12 +531,33 @@ html[data-theme='light'] .pwi-login-main {
 }
 
 .pwi-login .pwi-login-head h1 {
-  margin-top: 20px;
+  margin-top: 16px;
   font-size: 22px;
   font-weight: 700;
   line-height: 28px;
   color: var(--pl-ink);
-  overflow-wrap: anywhere;
+}
+
+.pwi-login-user h1 {
+  max-width: 100%;
+}
+
+.pwi-login-greeting {
+  display: block;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--pl-ink-soft);
+}
+
+/* Always one line: the size follows the name length, so long names shrink to fit. */
+.pwi-login-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: clamp(14px, calc(100cqi / (var(--pl-name-length) * 0.62)), 26px);
+  line-height: 32px;
 }
 
 .pwi-login .pwi-login-head p {
@@ -662,9 +717,6 @@ html[data-theme='light'] .pwi-login-main {
   .pwi-login-brand-panel {
     padding: 32px;
   }
-  .pwi-login-art {
-    right: -240px;
-  }
 }
 
 /* Tablet and phone: the panel becomes a compact header above the form. */
@@ -675,6 +727,7 @@ html[data-theme='light'] .pwi-login-main {
   }
   .pwi-login-brand-panel {
     padding: 16px 20px;
+    border-bottom: 1px solid var(--pl-line);
   }
   .pwi-login-showcase,
   .pwi-login .pwi-login-status {
@@ -712,6 +765,7 @@ html[data-theme='light'] .pwi-login-main {
 
 @media (prefers-reduced-motion: reduce) {
   .pwi-login-user,
+  .pwi-login-wires .is-light,
   .pwi-login-slide-track > .is-running {
     animation: none;
   }

@@ -172,34 +172,74 @@ const RodCoil = React.memo(() => (
 ));
 RodCoil.displayName = 'RodCoil';
 
-/** Outer casing cut back in steps: jacket, spiral, liner bore. */
-const CasingCutaway = React.memo(() => (
+/** The gear from the PWI emblem, as one 24-tooth outline. */
+const GEAR_OUTLINE = `M${range(24)
+  .flatMap((i) =>
+    [
+      [330, -5],
+      [388, -3],
+      [388, 3],
+      [330, 5],
+    ].map(([radius, offset]) => {
+      const angle = ((i * 15 + offset) * Math.PI) / 180;
+      return `${(400 + radius * Math.cos(angle)).toFixed(1)} ${(400 + radius * Math.sin(angle)).toFixed(1)}`;
+    }),
+  )
+  .join('L')}Z`;
+
+const Gear = React.memo(() => (
   <svg className="pwi-login-art" viewBox="0 0 800 800" fill="none" stroke="currentColor" aria-hidden="true">
-    <g transform="translate(56 -40) rotate(-24 400 400)">
-      <path d="M800 240 H380 M800 560 H380" strokeWidth="5" />
-      <ellipse cx="380" cy="400" rx="62" ry="160" strokeWidth="5" />
-      <g className="is-lit" strokeWidth="9" strokeLinecap="round">
-        {range(9).map((i) => (
-          <path key={i} d={`M${352 - i * 26} 286 q-44 114 0 228`} />
-        ))}
-      </g>
-      <path d="M118 330 H-60 M118 470 H-60" strokeWidth="3" />
-      <ellipse cx="-60" cy="400" rx="28" ry="70" strokeWidth="3" />
-      <path d="M800 300 H440 M800 500 H440" strokeWidth="1.6" />
-    </g>
+    <path d={GEAR_OUTLINE} strokeWidth="4" strokeLinejoin="round" />
+    <circle cx="400" cy="400" r="286" strokeWidth="2" />
+    <circle cx="400" cy="400" r="170" strokeWidth="6" className="is-lit" />
+    <circle cx="400" cy="400" r="146" strokeWidth="2" />
   </svg>
 ));
-CasingCutaway.displayName = 'CasingCutaway';
+Gear.displayName = 'Gear';
+
+/** Drawn wires crossing the whole page; a light travels along every other one. */
+const WIRE_PATHS = range(6).map(
+  (i) => `M-40 ${120 + i * 130} C 420 ${40 + i * 150}, 900 ${260 + i * 110}, 1640 ${60 + i * 140}`,
+);
+
+const WireField = React.memo(() => (
+  <svg
+    className="pwi-login-wires"
+    viewBox="0 0 1600 900"
+    preserveAspectRatio="xMidYMid slice"
+    fill="none"
+    aria-hidden="true"
+  >
+    {WIRE_PATHS.map((d) => (
+      <path key={d} d={d} />
+    ))}
+    {WIRE_PATHS.filter((_, i) => i % 2 === 0).map((d) => (
+      <path key={`light-${d}`} d={d} pathLength={100} className="is-light" />
+    ))}
+  </svg>
+));
+WireField.displayName = 'WireField';
 
 const DIVISIONS = [
   {
-    name: 'Spoke',
+    title: 'Spoke Division',
+    label: 'Spoke',
     route: ['Straightener', 'Swagging', 'Spoke', 'Spoke Plating', 'Spoke Packing'],
     Art: SpokeWheel,
   },
-  { name: 'Control Cable', route: ['Flattening', 'Spiral', 'PVC', 'Packing', 'Cutting & Packing'], Art: CableSection },
-  { name: 'Wire Rod', route: ['Receiving', 'Stock', 'Issue to Production'], Art: RodCoil },
-  { name: 'Outer Casing', route: ['LDP / Casing Extrusion', 'Quality Control'], Art: CasingCutaway },
+  {
+    title: 'Control Cable Division',
+    label: 'Control Cable',
+    route: ['Flattening', 'Spiral', 'PVC', 'Packing', 'Cutting & Packing'],
+    Art: CableSection,
+  },
+  {
+    title: 'Main Division E-51',
+    label: 'Main E-51',
+    route: ['Core Manufacturing & Quality Operations'],
+    Art: Gear,
+  },
+  { title: 'NB Division', label: 'NB', route: ['Specialized Production & Assembly'], Art: RodCoil },
 ];
 const DIVISION_SLIDE_MS = 7000;
 
@@ -228,15 +268,15 @@ const DivisionShowcase = React.memo(() => {
       onPointerLeave={() => setHovered(false)}
     >
       <div className="pwi-login-slides">
-        {DIVISIONS.map(({ name, route, Art }, i) => (
+        {DIVISIONS.map(({ title, route, Art }, i) => (
           <article
-            key={name}
+            key={title}
             className={`pwi-login-slide${i === active ? ' is-active' : ''}`}
             aria-hidden={i !== active}
           >
             <Art />
             <h2>
-              <span className="pwi-login-slide-no">0{i + 1}</span> {name} Division
+              <span className="pwi-login-slide-no">0{i + 1}</span> {title}
             </h2>
             <ol>
               {route.map((stage) => (
@@ -248,19 +288,19 @@ const DivisionShowcase = React.memo(() => {
       </div>
 
       <div className="pwi-login-slide-nav">
-        {DIVISIONS.map(({ name }, i) => (
+        {DIVISIONS.map(({ title, label }, i) => (
           <button
-            key={name}
+            key={title}
             type="button"
             className={i === active ? 'is-active' : undefined}
             aria-current={i === active}
-            aria-label={`Show ${name} Division`}
+            aria-label={`Show ${title}`}
             onClick={() => setActive(i)}
           >
             <span className="pwi-login-slide-track">
               {i === active && <span className={running ? 'is-running' : undefined} />}
             </span>
-            {name}
+            {label}
           </button>
         ))}
         <button
@@ -277,11 +317,8 @@ const DivisionShowcase = React.memo(() => {
 });
 DivisionShowcase.displayName = 'DivisionShowcase';
 
-/**
- * The brand panel stays dark steel in every theme, so it reads Ant Design's
- * default palette instead of the active one, which inverts in dark mode.
- */
-const steelToken = theme.getDesignToken();
+/** Shadows need true black in both modes; the active palette's base text color flips in Dark. */
+const SHADOW_BLACK = theme.getDesignToken().colorTextBase;
 
 const Login: React.FC = () => {
   const [loading, setLoading] = useState(false);
@@ -612,20 +649,19 @@ const Login: React.FC = () => {
     '--pl-accent': token.colorPrimary,
     '--pl-layout': token.colorBgLayout,
     '--pl-link': token.colorLink,
-    '--pl-plate': token.colorWhite,
     '--pl-on-accent': accentInk(token.colorPrimary),
     '--pl-accent-bg': token.colorPrimaryBg,
-    '--pl-navy': steelToken.blue10,
-    '--pl-black': steelToken.colorTextBase,
-    '--pl-white': steelToken.colorWhite,
-    '--pl-amber': steelToken.gold5,
+    '--pl-black': SHADOW_BLACK,
+    '--pl-white': token.colorWhite,
     '--pl-status':
-      serverOnline === null ? steelToken.colorWhite : serverOnline ? steelToken.colorSuccess : steelToken.colorError,
+      serverOnline === null ? token.colorTextSecondary : serverOnline ? token.colorSuccess : token.colorError,
     fontFamily: token.fontFamily,
   } as React.CSSProperties;
 
   return (
     <div className="pwi-login" style={tokenVars}>
+      <WireField />
+
       <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd">
         <div className="erp-auth-panel-brand pwi-login-brand" data-testid="login-organization">
           <span className="pwi-login-plate">
@@ -634,7 +670,7 @@ const Login: React.FC = () => {
           <div>
             <p className="pwi-login-company">Pakistan Wire Industries (Pvt.) Ltd</p>
             <p className="pwi-login-scope" data-testid="login-core-tagline">
-              Spoke, Control Cable, Wire Rod &amp; Outer Casing Enterprise Resource Planning
+              Enterprise Resource Planning
             </p>
           </div>
         </div>
@@ -665,7 +701,20 @@ const Login: React.FC = () => {
                   <LockOutlined />
                 )}
               </span>
-              <h1 id="login-heading">{preview ? `Welcome back, ${preview.displayName}` : 'Welcome'}</h1>
+              {preview?.displayName ? (
+                <h1 id="login-heading">
+                  <span className="pwi-login-greeting">Welcome back,</span>{' '}
+                  <span
+                    className="pwi-login-name"
+                    title={preview.displayName}
+                    style={{ '--pl-name-length': preview.displayName.length } as React.CSSProperties}
+                  >
+                    {preview.displayName}
+                  </span>
+                </h1>
+              ) : (
+                <h1 id="login-heading">Welcome</h1>
+              )}
               <p>Sign in to continue to PWI ERP</p>
               {preview && (
                 <div className="pwi-login-user-meta" data-testid="login-user-preview">
