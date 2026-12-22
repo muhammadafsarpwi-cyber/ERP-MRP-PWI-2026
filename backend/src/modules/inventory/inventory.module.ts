@@ -29,6 +29,8 @@ import { SerialNumberController } from './controllers/serial-number.controller';
 import { InventoryReceiptController } from './controllers/inventory-receipt.controller';
 import { ImportDemandController } from './controllers/import-demand.controller';
 import { ImportDemandService } from './services/import-demand.service';
+import { BulkStockLevelsController } from './controllers/bulk-stock-levels.controller';
+import { BulkStockLevelsService } from './services/bulk-stock-levels.service';
 import { AuthModule } from '../auth/auth.module';
 import { FinanceModule } from '../finance/finance.module';
 import { ProcurementAuditInterceptor } from '../procurement/interceptors/procurement-audit.interceptor';
@@ -55,14 +57,14 @@ import { UserModule } from '../user/user.module';
     StockAdjustmentController, StockTransferController, InventoryReservationController,
     StockReportController, OpeningStockController, SerialNumberController,
     InventoryReceiptController,
-    ImportDemandController,
+    ImportDemandController, BulkStockLevelsController,
   ],
   providers: [
     ProcurementAuditInterceptor,
     InventoryPolicyService, BatchService, InventoryBalanceService, StockLedgerService,
     StockAdjustmentService, StockTransferService, InventoryReservationService,
     OpeningStockService, SerialNumberService, RawMaterialReceivingService,
-    ImportDemandService,
+    ImportDemandService, BulkStockLevelsService,
   ],
   exports: [InventoryBalanceService, StockLedgerService, InventoryPolicyService, BatchService],
 })

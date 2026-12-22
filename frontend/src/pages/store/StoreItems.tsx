@@ -50,6 +50,8 @@ import {
   DownOutlined,
   TeamOutlined,
   UserOutlined,
+  UploadOutlined,
+  AimOutlined,
 } from '@ant-design/icons';
 import ArAdminActions from '../../components/sales/ArAdminActions';
 import type { ColumnsType } from 'antd/es/table';
@@ -63,6 +65,14 @@ import StoreFilterBar from './components/StoreFilterBar';
 import PartyBadges from './components/reorder/PartyBadges';
 import StoreItemSheet, { type StoreItemLevels, type StoreItemSheetRecord } from './components/reorder/StoreItemSheet';
 import { fetchItemLinks, fetchParties, partyLabel, UNLINKED, type ItemLink, type Parties } from './components/reorder/reorderData';
+import PillSwitch from './components/reorder/PillSwitch';
+import StockLevelImportSheet from './components/stockLevels/StockLevelImportSheet';
+import {
+  downloadStockLevelsXlsx,
+  matchesStockLevelStatus,
+  STOCK_LEVEL_STATUS_LABELS,
+  type StockLevelStatus,
+} from './components/stockLevels/stockLevelExcel';
 import StoreMaterialLifecycleModal from './components/lifecycle/StoreMaterialLifecycleModal';
 import {
   printStoreItemsReport,
@@ -210,7 +220,7 @@ const StoreItems: React.FC = () => {
   const [stores, setStores] = useState<Store[]>([]);
   const [itemMasterMap, setItemMasterMap] = useState<Map<string, { itemCode: string; name: string; itemType?: string; categoryName?: string; uomCode?: string; costPrice?: number }>>(new Map());
   const [allGeneralItems, setAllGeneralItems] = useState<StoreItemRecord[]>([]);
-  const [balanceByWarehouse, setBalanceByWarehouse] = useState<Map<string, Map<string, number>>>(new Map());
+  const [balanceByWarehouse, setBalanceByWarehouse] = useState<Map<string, Map<string, { onHand: number; available: number }>>>(new Map());
 
   // Selection states
   const [selectedDivisionId, setSelectedDivisionId] = useState<string | undefined>();
@@ -223,6 +233,8 @@ const StoreItems: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [stockHealthFilter, setStockHealthFilter] = useState<'ALL' | 'HEALTHY' | 'LOW' | 'OUT'>('ALL');
+  const [levelStatusFilter, setLevelStatusFilter] = useState<StockLevelStatus>('ALL');
+  const [importOpen, setImportOpen] = useState<boolean>(false);
   const [supplierFilter, setSupplierFilter] = useState<string | undefined>();
   const [customerFilter, setCustomerFilter] = useState<string | undefined>();
   const [exporting, setExporting] = useState<boolean>(false);
@@ -277,15 +289,17 @@ const StoreItems: React.FC = () => {
       if (balRes.status === 'fulfilled') {
         const raw = balRes.value;
         const list: any[] = Array.isArray(raw) ? raw : raw?.data || [];
-        const whMap = new Map<string, Map<string, number>>();
+        const whMap = new Map<string, Map<string, { onHand: number; available: number }>>();
         list.forEach((b: any) => {
           const whId = b.warehouseId || b.warehouse_id;
           const itemId = b.itemId || b.item_id;
           if (!whId || !itemId) return;
           const onHand = Number(b.onHand ?? b.on_hand ?? 0);
-          if (!whMap.has(whId)) whMap.set(whId, new Map<string, number>());
+          const available = Number(b.available ?? onHand);
+          if (!whMap.has(whId)) whMap.set(whId, new Map());
           const itemMap = whMap.get(whId)!;
-          itemMap.set(itemId, (itemMap.get(itemId) || 0) + onHand);
+          const sum = itemMap.get(itemId);
+          itemMap.set(itemId, { onHand: (sum?.onHand || 0) + onHand, available: (sum?.available || 0) + available });
         });
         setBalanceByWarehouse(whMap);
       }
@@ -473,15 +487,18 @@ const StoreItems: React.FC = () => {
       })
       .map((it) => {
         let onHand = 0;
+        let available = 0;
         activeWhIds.forEach((whId) => {
-          const whMap = balanceByWarehouse.get(whId);
-          if (whMap) {
-            onHand += whMap.get(it.itemId) || 0;
+          const balance = balanceByWarehouse.get(whId)?.get(it.itemId);
+          if (balance) {
+            onHand += balance.onHand;
+            available += balance.available;
           }
         });
         return {
           ...it,
           onHandStock: onHand,
+          availableStock: available,
         };
       });
 
@@ -513,6 +530,7 @@ const StoreItems: React.FC = () => {
     setCategoryFilter('ALL');
     setStatusFilter('ALL');
     setStockHealthFilter('ALL');
+    setLevelStatusFilter('ALL');
     setSupplierFilter(undefined);
     setCustomerFilter(undefined);
   };
@@ -640,11 +658,19 @@ const StoreItems: React.FC = () => {
     return `Rs ${sign}${abs.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
   };
 
-  // Filtered & sorted items including KPI card stockHealthFilter
-  const filteredItems = useMemo(() => {
-    if (stockHealthFilter === 'ALL') return baseFilteredItems;
-    return baseFilteredItems.filter((item) => getItemStockHealth(item) === stockHealthFilter);
-  }, [baseFilteredItems, stockHealthFilter, getItemStockHealth]);
+  // Counted before the stock level filter, so every pill keeps its number while one is active
+  const levelStatusCounts = useMemo(() => ({
+    MISSING: baseFilteredItems.filter((item) => matchesStockLevelStatus(item, 'MISSING')).length,
+    CONFIGURED: baseFilteredItems.filter((item) => matchesStockLevelStatus(item, 'CONFIGURED')).length,
+  }), [baseFilteredItems]);
+
+  // Filtered & sorted items including KPI card stockHealthFilter and stock level status
+  const filteredItems = useMemo(
+    () => baseFilteredItems.filter((item) =>
+      (stockHealthFilter === 'ALL' || getItemStockHealth(item) === stockHealthFilter)
+      && matchesStockLevelStatus(item, levelStatusFilter)),
+    [baseFilteredItems, stockHealthFilter, levelStatusFilter, getItemStockHealth],
+  );
 
   const buildExportOptions = useCallback((): StoreItemsExportOptions => {
     const activeFilters: string[] = [];
@@ -677,6 +703,9 @@ const StoreItems: React.FC = () => {
             ? 'Low Stock / Reorder'
             : 'Out of Stock';
       activeFilters.push(`Stock Health: ${lbl}`);
+    }
+    if (levelStatusFilter !== 'ALL') {
+      activeFilters.push(`Stock Level Status: ${STOCK_LEVEL_STATUS_LABELS[levelStatusFilter]}`);
     }
     if (supplierFilter) {
       const name = parties.suppliers.find((p) => p.id === supplierFilter)?.name;
@@ -745,6 +774,7 @@ const StoreItems: React.FC = () => {
     categoryFilter,
     statusFilter,
     stockHealthFilter,
+    levelStatusFilter,
     supplierFilter,
     customerFilter,
     parties,
@@ -782,6 +812,37 @@ const StoreItems: React.FC = () => {
     } finally {
       setExporting(false);
     }
+  };
+
+  // Template for the stock level import: the rows in view, with editable level and supplier columns
+  const handleExportStockLevels = () => {
+    const masterDivision = new Map(allGeneralItems.map((it) => [it.itemId, it.divisionId]));
+    const divisionName = new Map(divisions.map((d) => [d.id, d.name]));
+    try {
+      downloadStockLevelsXlsx(filteredItems.map((r) => {
+        const master = itemMasterMap.get(r.itemId);
+        return {
+          itemCode: r.item?.itemCode || master?.itemCode || '',
+          itemName: r.item?.name || master?.name || '',
+          division: divisionName.get(masterDivision.get(r.itemId) || '') || '',
+          uom: r.item?.uomCode || master?.uomCode || '',
+          availableStock: Number(r.availableStock || 0),
+          reorderLevel: Number(r.reorderLevel || 0),
+          targetStock: Number(r.maximumStock || 0),
+          supplierCode: itemLinks?.get(r.itemId)?.preferredSupplier?.code || '',
+        };
+      }), levelStatusFilter);
+      message.success(`Stock levels of ${filteredItems.length.toLocaleString('en-US')} items exported.`);
+    } catch (err) {
+      console.error('Stock level export error:', err);
+      message.error('The stock levels could not be exported.');
+    }
+  };
+
+  const refreshAll = () => {
+    loadInitialLookups();
+    void loadLinks();
+    if (selectedStoreId) loadItems(selectedStoreId);
   };
 
   // Export to CSV
@@ -1312,11 +1373,7 @@ const StoreItems: React.FC = () => {
             </Button>
             <Button
               icon={<ReloadOutlined />}
-              onClick={() => {
-                loadInitialLookups();
-                void loadLinks();
-                if (selectedStoreId) loadItems(selectedStoreId);
-              }}
+              onClick={refreshAll}
               loading={lookupsLoading || loading}
             >
               Refresh
@@ -1377,7 +1434,10 @@ const StoreItems: React.FC = () => {
           <Card
             size="small"
             hoverable
-            onClick={() => setStockHealthFilter('ALL')}
+            onClick={() => {
+              setStockHealthFilter('ALL');
+              setLevelStatusFilter('ALL');
+            }}
             style={{
               cursor: 'pointer',
               borderRadius: 10,
@@ -1616,6 +1676,14 @@ const StoreItems: React.FC = () => {
               value: statusFilter === 'ALL' ? undefined : statusFilter,
             },
             {
+              key: 'levelStatus',
+              label: 'Stock Level Status',
+              icon: <AimOutlined />,
+              allLabel: STOCK_LEVEL_STATUS_LABELS.ALL,
+              options: (['MISSING', 'CONFIGURED'] as const).map((value) => ({ value, label: STOCK_LEVEL_STATUS_LABELS[value] })),
+              value: levelStatusFilter === 'ALL' ? undefined : levelStatusFilter,
+            },
+            {
               key: 'supplier',
               label: 'Preferred Supplier',
               icon: <TeamOutlined />,
@@ -1651,11 +1719,53 @@ const StoreItems: React.FC = () => {
             setSelectedDepartmentId(values.departmentId);
             setCategoryFilter(values.category || 'ALL');
             setStatusFilter(values.status || 'ALL');
+            setLevelStatusFilter((values.levelStatus as StockLevelStatus) || 'ALL');
             setSupplierFilter(values.supplier);
             setCustomerFilter(values.customer);
             setSearchText(text);
           }}
         />
+
+        {/* Stock level setup: one-click status filter, and the Excel round trip for the rows in view */}
+        <div style={{
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap',
+          gap: token.marginSM, marginBottom: token.margin,
+        }}>
+          <PillSwitch<StockLevelStatus>
+            label="Stock Level Status"
+            value={levelStatusFilter}
+            onChange={setLevelStatusFilter}
+            options={[
+              { value: 'ALL', label: STOCK_LEVEL_STATUS_LABELS.ALL },
+              {
+                value: 'MISSING',
+                label: loading || lookupsLoading
+                  ? 'Missing Stock Levels'
+                  : `Missing Stock Levels: ${levelStatusCounts.MISSING.toLocaleString('en-US')} ${levelStatusCounts.MISSING === 1 ? 'item' : 'items'}`,
+              },
+              {
+                value: 'CONFIGURED',
+                label: loading || lookupsLoading
+                  ? STOCK_LEVEL_STATUS_LABELS.CONFIGURED
+                  : `${STOCK_LEVEL_STATUS_LABELS.CONFIGURED}: ${levelStatusCounts.CONFIGURED.toLocaleString('en-US')}`,
+              },
+            ]}
+          />
+          <Space wrap size={8}>
+            <Button
+              icon={<FileExcelOutlined />}
+              disabled={filteredItems.length === 0 || loading || lookupsLoading}
+              onClick={handleExportStockLevels}
+            >
+              Export Stock Levels Excel
+            </Button>
+            {can('store.item.update') && (
+              <Button icon={<UploadOutlined />} disabled={loading || lookupsLoading} onClick={() => setImportOpen(true)}>
+                Import Stock Levels Excel
+              </Button>
+            )}
+          </Space>
+        </div>
 
         {/* Active Auto-Detection Banner */}
         {currentStore && (
@@ -1741,6 +1851,14 @@ const StoreItems: React.FC = () => {
         onClose={() => setSheetItem(null)}
         onLevelsSaved={handleLevelsSaved}
         onLinkSaved={(link) => setItemLinks((current) => new Map(current ?? []).set(link.itemId, link))}
+      />
+
+      <StockLevelImportSheet
+        open={importOpen}
+        storeId={currentStore?.id}
+        storeName={currentStore?.storeName}
+        onClose={() => setImportOpen(false)}
+        onSaved={refreshAll}
       />
 
       <StoreMaterialLifecycleModal

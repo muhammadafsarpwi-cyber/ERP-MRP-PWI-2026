@@ -7,3 +7,4 @@ export { InventoryReservationController } from './inventory-reservation.controll
 export { StockReportController } from './stock-report.controller';
 export { OpeningStockController } from './opening-stock.controller';
 export { SerialNumberController } from './serial-number.controller';
+export { BulkStockLevelsController } from './bulk-stock-levels.controller';

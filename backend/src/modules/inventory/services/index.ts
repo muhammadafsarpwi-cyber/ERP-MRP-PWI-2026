@@ -7,3 +7,4 @@ export { StockTransferService } from './stock-transfer.service';
 export { InventoryReservationService } from './inventory-reservation.service';
 export { OpeningStockService } from './opening-stock.service';
 export { SerialNumberService } from './serial-number.service';
+export { BulkStockLevelsService } from './bulk-stock-levels.service';
