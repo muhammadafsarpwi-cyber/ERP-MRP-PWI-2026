@@ -86,37 +86,40 @@ export function JobCardBoardStyles() {
       .jcb-switch button[aria-pressed=true]{background:${t.colorPrimary};border-color:${t.colorPrimary};color:${t.colorTextLightSolid};font-weight:700;box-shadow:${t.boxShadowSecondary}}
       .jcb-switch button:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
       .jcb-board{display:grid;grid-template-columns:repeat(4,minmax(270px,1fr));gap:20px;overflow-x:auto;padding-bottom:4px;font-variant-numeric:tabular-nums}
-      .jcb-col{display:flex;flex-direction:column;min-width:0;border-radius:16px;background:${t.colorFillAlter};border:1px solid ${t.colorBorderSecondary}}
-      .jcb-col-head{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid ${t.colorBorderSecondary};position:relative}
+      .jcb-col{display:flex;flex-direction:column;min-width:0;border-radius:16px;background:${t.colorFillAlter};border:1px solid color-mix(in srgb,var(--jcb-accent) 40%,${t.colorBorderSecondary})}
+      .jcb-col-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid ${t.colorBorderSecondary};position:relative}
       .jcb-col-head::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;border-radius:16px 16px 0 0;background:var(--jcb-accent)}
       .jcb-col-icon{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:10px;color:var(--jcb-accent);
         background:color-mix(in srgb,var(--jcb-accent) 14%,transparent);border:1px solid color-mix(in srgb,var(--jcb-accent) 30%,transparent)}
       .jcb-col-title{font-weight:700;color:${t.colorText};line-height:1.2}
       .jcb-col-hint{display:block;font-size:${t.fontSizeSM}px;color:${t.colorTextSecondary};font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .jcb-count{margin-inline-start:auto;min-width:32px;text-align:center;padding:2px 10px;border-radius:20px;font-weight:700;
-        background:${t.colorBgContainer};border:1px solid ${t.colorBorder};color:${t.colorText}}
-      .jcb-list{display:grid;gap:12px;padding:12px;align-content:start;max-height:calc(100vh - 300px);min-height:160px;overflow-y:auto}
-      .jcb-tile{position:relative;display:grid;gap:10px;padding:14px 14px 12px 16px;border-radius:12px;background:${t.colorBgContainer};
-        border:1px solid ${t.colorBorderSecondary};box-shadow:${t.boxShadowTertiary};cursor:pointer;outline:none;
+      .jcb-count,.jcb-pill{background:color-mix(in srgb,var(--jcb-accent) 12%,${t.colorBgContainer});border:1px solid var(--jcb-accent);
+        color:${t.colorText};border-radius:20px;font-size:${t.fontSizeSM}px;font-weight:700}
+      .jcb-count{margin-inline-start:auto;min-width:30px;text-align:center;padding:2px 8px;flex-shrink:0}
+      .jcb-list{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:10px;align-content:start;max-height:calc(100vh - 300px);min-height:160px;overflow-y:auto}
+      .jcb-tile{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:9px 10px;border-radius:12px;background:${t.colorBgContainer};
+        border:1px solid ${t.colorBorderSecondary};border-inline-start:4px solid var(--jcb-accent);box-shadow:${t.boxShadowTertiary};cursor:pointer;line-height:1.35;
         transition:border-color ${t.motionDurationMid},box-shadow ${t.motionDurationMid},transform ${t.motionDurationMid}}
-      .jcb-tile::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:var(--jcb-priority)}
-      .jcb-tile:hover,.jcb-tile:focus-visible{border-color:${t.colorPrimaryHover};box-shadow:${t.boxShadowSecondary};transform:translateY(-1px)}
+      .jcb-tile:hover,.jcb-tile:focus-visible{border-color:var(--jcb-accent);box-shadow:${t.boxShadowSecondary};transform:translateY(-1px)}
       .jcb-tile:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
-      .jcb-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-      .jcb-no{font-weight:700;color:${t.colorText};font-size:${t.fontSize}px}
-      .jcb-pill{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:20px;font-size:${t.fontSizeSM}px;font-weight:600;white-space:nowrap;
-        color:var(--jcb-priority);background:color-mix(in srgb,var(--jcb-priority) 12%,transparent);border:1px solid color-mix(in srgb,var(--jcb-priority) 32%,transparent)}
-      .jcb-pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
-      .jcb-machine{min-width:0}
-      .jcb-machine strong{display:block;color:${t.colorText};font-weight:600}
-      .jcb-machine span,.jcb-muted{display:block;font-size:${t.fontSizeSM}px;color:${t.colorTextSecondary};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .jcb-label{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:${t.colorTextTertiary}}
-      .jcb-techs{display:flex;flex-wrap:wrap;gap:4px}
-      .jcb-tech{padding:1px 8px;border-radius:12px;font-size:${t.fontSizeSM}px;background:${t.colorFillTertiary};color:${t.colorText};white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-      .jcb-tech.is-external{background:${t.colorWarningBg};color:${t.colorWarningText};border:1px solid ${t.colorWarningBorder}}
-      .jcb-times{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 10px;border-radius:10px;background:${t.colorFillAlter}}
-      .jcb-times strong{display:block;font-variant-numeric:tabular-nums;font-size:${t.fontSize}px;font-weight:700;color:${t.colorText}}
-      .jcb-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;border-top:1px solid ${t.colorBorderSecondary};padding-top:10px}
+      .jcb-row{display:flex;align-items:center;justify-content:space-between;gap:4px 6px;flex-wrap:wrap}
+      .jcb-no{font-weight:700;color:${t.colorText};font-size:${t.fontSizeSM}px}
+      .jcb-pill{display:inline-flex;align-items:center;gap:5px;padding:1px 7px}
+      .jcb-pill i{width:6px;height:6px;border-radius:50%;background:var(--jcb-accent)}
+      .jcb-machine strong{display:block;color:${t.colorPrimary};font-weight:700;font-size:${t.fontSize}px;overflow-wrap:anywhere}
+      .jcb-muted{font-size:${t.fontSizeSM}px;color:${t.colorTextSecondary}}
+      .jcb-machine .jcb-muted{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin-top:2px}
+      .jcb-label{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:${t.colorTextSecondary}}
+      .jcb-techs{display:flex;align-items:center;gap:6px;color:${t.colorTextSecondary}}
+      .jcb-names{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+      .jcb-tech{padding:1px 6px;border-radius:6px;font-size:${t.fontSizeSM}px;font-weight:700;background:${t.colorFillTertiary};color:${t.colorTextHeading};overflow-wrap:anywhere}
+      .jcb-tech.is-external{background:${t.colorPrimaryBg};color:${t.colorPrimaryText}}
+      .jcb-times{display:grid;grid-template-columns:minmax(min-content,1fr) minmax(min-content,1fr) minmax(0,1.4fr);align-items:center;gap:6px;padding:5px 6px;border-radius:8px;background:${t.colorFillAlter}}
+      .jcb-times>span{grid-column:3;text-align:end}
+      .jcb-times>span>.anticon{display:none}
+      .jcb-times strong{display:block;font-variant-numeric:tabular-nums;font-size:${t.fontSizeSM}px;font-weight:700;color:${t.colorText}}
+      .jcb-times>div+div{border-inline-start:1px solid ${t.colorBorder};padding-inline-start:6px}
+      .jcb-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
       @media(max-width:1300px){.jcb-board{grid-template-columns:repeat(4,minmax(260px,1fr))}}
       @media(max-width:640px){.jcb-board{grid-template-columns:repeat(4,minmax(85vw,1fr));scroll-snap-type:x mandatory}.jcb-col{scroll-snap-align:start}.jcb-list{max-height:none}}
     `}</style>
@@ -132,8 +135,9 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
   machineOf: (card: JobCard) => { name: string; code: string };
 }) {
   const { token: t } = theme.useToken();
-  const accent: Record<BoardColumnKey, string> = { open: t.colorInfo, progress: t.colorWarning, review: t.purple6, done: t.colorSuccess };
-  const priorityColor = { Critical: t.colorError, High: t.colorWarning, Normal: t.colorTextSecondary };
+  const accent: Record<BoardColumnKey, string> = {
+    open: t.colorError, progress: t.colorError, review: t.colorWarning, done: t.colorSuccess,
+  };
   const actionIcon = { start: <PlayCircleOutlined />, complete: <CheckCircleOutlined />, review: <AuditOutlined />, rework: <ToolOutlined />, other: undefined };
   const now = Date.now();
 
@@ -159,29 +163,31 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={total ? 'None on this page' : 'No job cards'} style={{ margin: '24px 0' }} />
               ) : cards.map(card => {
                 const m = machineOf(card);
-                const priority = priorityOf(card.priority);
+                const machine = [m.code, m.name].filter((part, index, parts) =>
+                  part && part !== '—' && parts.indexOf(part) === index).join(' · ') || '—';
                 const techs = technicianList(card);
                 const times = cardTimes(card, now);
                 const action = actionFor(card);
                 return (
                   <article key={card.id} className="jcb-tile" tabIndex={0}
-                    style={{ '--jcb-priority': priorityColor[priority] } as React.CSSProperties}
-                    aria-label={`Job card ${card.jobCardNo || ''}, ${m.code} ${m.name}`}
+                    aria-label={`Job card ${card.jobCardNo || ''}, ${machine}`}
                     onClick={e => { if (!(e.target as HTMLElement).closest('button')) onView(card); }}
                     onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) onView(card); }}>
                     <div className="jcb-row">
                       <span className="jcb-no">{card.jobCardNo || '—'}</span>
-                      <span className="jcb-pill"><i aria-hidden />{priority}</span>
+                      <span className="jcb-pill"><i aria-hidden />{label(card.currentStatus)}</span>
                     </div>
                     <div className="jcb-machine">
-                      <strong>{m.code}</strong>
-                      <span title={m.name}>{m.name}</span>
-                      <span>{label(card.maintenanceType || 'BREAKDOWN')} · {label(card.currentStatus)}</span>
+                      <strong>{machine}</strong>
+                      <div className="jcb-muted">
+                        <span>{label(card.maintenanceType || 'BREAKDOWN')}</span>
+                        <b>{priorityOf(card.priority)} priority</b>
+                      </div>
                     </div>
-                    <div>
-                      <div className="jcb-label"><TeamOutlined /> Technicians</div>
+                    <div className="jcb-techs" role="group" aria-label="Technicians">
+                      <TeamOutlined aria-hidden />
                       {techs.length ? (
-                        <div className="jcb-techs" style={{ marginTop: 4 }}>
+                        <div className="jcb-names">
                           {techs.slice(0, 3).map(tc => (
                             <span key={tc.name} className={`jcb-tech${tc.external ? ' is-external' : ''}`} title={tc.external ? `${tc.name} · External Mechanic` : tc.name}>
                               {tc.name}{tc.external && ' · External'}
@@ -194,7 +200,7 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
                     <div className="jcb-times">
                       <div><span className="jcb-label">Elapsed</span><strong>{times.elapsed == null ? '—' : duration(times.elapsed)}</strong></div>
                       <div><span className="jcb-label">Working</span><strong>{times.working == null ? 'Not started' : duration(times.working)}</strong></div>
-                      <ShiftPlanHint machineId={card.machineId} style={{ gridColumn: '1 / -1' }} />
+                      <ShiftPlanHint machineId={card.machineId} style={{ minWidth: 0, overflowWrap: 'anywhere', justifyContent: 'flex-end' }} />
                     </div>
                     <div className="jcb-actions">
                       <Button size="small" icon={<EyeOutlined />} onClick={() => onView(card)}>View</Button>
