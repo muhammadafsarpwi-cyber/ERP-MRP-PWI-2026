@@ -4908,6 +4908,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                         ]}
                                       >
                                         <DowntimeReasonSelect
+                                          lookups={lookups.downtimeReasons}
                                           placeholder="Downtime reason"
                                           style={{ height: 38 }}
                                           className={reasonId ? 'erp-field-filled' : 'erp-field-unfilled'}

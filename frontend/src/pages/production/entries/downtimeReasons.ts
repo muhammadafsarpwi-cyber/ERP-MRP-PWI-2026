@@ -8,6 +8,7 @@ const options = [
   ['Power Outage / Load Shedding', 'Power Failure'],
   ['Electrical Maintenance', 'Electric Maintenance'],
   ['Mechanical Maintenance', 'Machine Maintenance'],
+  ['Monday Cleaning & Startup', 'Monday Cleaning & Startup'],
   ['Other', 'Other'],
 ] as const;
 export const reasons = options.map(([label]) => label);
@@ -41,10 +42,17 @@ export function classifyReason(value: string, notes = '', parent = ''): Reason {
 }
 
 type Lookup = { id: string; name: string };
+// Keep legacy lookup aliases out of the menu while retaining their company IDs.
+export function builtInReason(value: string) {
+  const key = value.trim().toLowerCase();
+  return options.find(pair => pair.some(name => name.toLowerCase() === key))?.[0];
+}
+
 export function reasonFields(selected: string, lookups: Lookup[]) {
-  const label = classifyReason(lookups.find(r => r.id === selected)?.name ?? selected);
-  const legacy = options.find(([name]) => name === label)?.[1];
-  const match = lookups.find(r => r.name === label) ?? lookups.find(r => r.name === legacy);
+  const lookup = lookups.find(r => r.id === selected || r.name.trim() === selected);
+  const name = lookup?.name.trim() ?? selected;
+  const label = builtInReason(name) ?? (lookup ? name : classifyReason(name));
+  const match = lookup ?? lookups.find(r => builtInReason(r.name) === label);
   return { downtimeReasonId: match?.id ?? null, downtimeReason: label };
 }
 
@@ -56,5 +64,6 @@ export function savedReason(row: {
 }) {
   const text = row.downtimeReasonText?.trim() ||
     (typeof row.downtimeReason === 'string' ? row.downtimeReason : row.downtimeReason?.name);
-  return text ? classifyReason(text, row.remarks ?? '') : row.downtimeReasonId || undefined;
+  if (!text) return row.downtimeReasonId || undefined;
+  return builtInReason(text) ?? (row.downtimeReasonId ? text.trim() : classifyReason(text, row.remarks ?? ''));
 }

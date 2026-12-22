@@ -3907,6 +3907,19 @@ const EntryList: React.FC = () => {
           .pe-record .pe-footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
           .pe-record .pe-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
           .pe-record .pe-actions button { font-size: ${token.fontSizeSM}px; padding-inline: 8px; height: 30px; gap: 4px; }
+          .pe-actions .pe-view { --pe-action-color: ${token.colorPrimary}; }
+          .pe-actions .pe-share { --pe-action-color: ${token.colorSuccess}; }
+          .pe-actions .pe-delete { --pe-action-color: ${token.colorError}; }
+          .pe-record .pe-actions .ant-btn.pe-action:not(:disabled) {
+            color: var(--pe-action-color);
+            border-color: var(--pe-action-color);
+            background: transparent;
+            box-shadow: none;
+          }
+          .pe-record .pe-actions .ant-btn.pe-action:not(:disabled):is(:hover, :focus-visible) {
+            color: ${token.colorWhite};
+            background: var(--pe-action-color);
+          }
         `}</style>
         <Tabs
           className="pe-record-tabs"
@@ -4064,10 +4077,10 @@ const EntryList: React.FC = () => {
                                         onClick={() => setExpandedRowKeys(prev => prev.includes(r.id) ? prev.filter(k => k !== r.id) : [...prev, r.id])}>
                                         ↖↘ {expanded ? 'Hide' : 'Items'}
                                       </Button>}
-                                      <Button type="primary" onClick={() => { setDetailTargetId(r.id); setDetailModalOpen(true); }}>View</Button>
+                                      <Button className="pe-action pe-view" onClick={() => { setDetailTargetId(r.id); setDetailModalOpen(true); }}>View</Button>
                                       <Button onClick={() => { setEditTargetId(r.id); setEditModalOpen(true); }}>Edit</Button>
-                                      <Button icon={<WhatsAppOutlined />} onClick={share}>WhatsApp</Button>
-                                      <Button danger onClick={() => { setDeleteTarget(r); setDeleteModalOpen(true); }}>Delete</Button>
+                                      <Button className="pe-action pe-share" icon={<WhatsAppOutlined />} onClick={share}>WhatsApp</Button>
+                                      <Button className="pe-action pe-delete" onClick={() => { setDeleteTarget(r); setDeleteModalOpen(true); }}>Delete</Button>
                                     </div>
                                   </div>
                                 </article>

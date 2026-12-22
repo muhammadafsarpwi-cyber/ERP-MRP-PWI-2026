@@ -1072,6 +1072,7 @@ export const EditProductionEntry: React.FC = () => {
                             style={{ margin: 0 }}
                           >
                             <DowntimeReasonSelect
+                              lookups={lookups.downtimeReasons}
                               placeholder="Select Reason"
                             />
                           </Form.Item>
